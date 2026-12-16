@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import atexit
+import contextlib
 import hashlib
 import json
 import logging
@@ -29,7 +30,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 try:
     from research.subprocess_win32 import no_window_kwargs
@@ -51,34 +52,65 @@ from ingest import (
     IngestionReport,
     _has_lone_surrogates,
     _is_invalid_filename,
-    assemble_untrusted_context,
+    assemble_untrusted_context,  # noqa: F401
+    format_untrusted_context,  # noqa: F401
+    generate_envelope_nonce,  # noqa: F401
+)
+from ingest import (
     defang_envelope_markers as py_defang_envelope_markers,
-    format_untrusted_context,
-    generate_envelope_nonce,
+)
+from ingest import (
     get_ingest_limits as py_get_ingest_limits,
+)
+from ingest import (
     ingest_file as py_ingest_file,
+)
+from ingest import (
     ingest_folder as py_ingest_folder,
+)
+from ingest import (
     is_junk_dir as py_is_junk_dir,
+)
+from ingest import (
     is_secret_file as py_is_secret_file,
+)
+from ingest import (
     sanitize_header as py_sanitize_header,
+)
+from ingest import (
     sanitize_terminal_output as py_sanitize_terminal_output,
+)
+from ingest import (
     sanitize_text_content as py_sanitize_text_content,
+)
+from ingest import (
     scan_secret_content as py_scan_secret_content,
+)
+from ingest import (
     wrap_untrusted_envelope as py_wrap_untrusted_envelope,
 )
 from value_codec import (
     CodecError,
+)
+from value_codec import (
     decode_envelope_json as py_decode_envelope_json,
+)
+from value_codec import (
     decode_value as py_decode_value,
 )
 from verify_loop import (
     extract_example_assertions as py_extract_example_assertions,
+)
+from verify_loop import (
     verify_verdict_frame as py_verify_verdict_frame,
 )
 
 logger = logging.getLogger("pai.core_bridge")
 
-def _env_first(primary: str, legacy: str, default: Optional[str] = None) -> Optional[str]:
+
+def _env_first(
+    primary: str, legacy: str, default: Optional[str] = None
+) -> Optional[str]:
     val = os.environ.get(primary)
     if val is not None and val != "":
         return val
@@ -88,14 +120,100 @@ def _env_first(primary: str, legacy: str, default: Optional[str] = None) -> Opti
     return default
 
 
-PAI_USE_RUST_CORE = (_env_first("HUGUR_USE_RUST_CORE", "PAI_USE_RUST_CORE", "1") or "1").lower() in ("1", "true", "yes")
-PAI_RUST_FALLBACK_PYTHON = (_env_first("HUGUR_RUST_FALLBACK_PYTHON", "PAI_RUST_FALLBACK_PYTHON", "0") or "0").lower() in ("1", "true", "yes")
-PAI_SHADOW_COMPARE = (_env_first("HUGUR_SHADOW_COMPARE", "PAI_SHADOW_COMPARE", "1") or "1").lower() in ("1", "true", "yes")
+PAI_USE_RUST_CORE = (
+    _env_first("HUGUR_USE_RUST_CORE", "PAI_USE_RUST_CORE", "1") or "1"
+).lower() in ("1", "true", "yes")
+PAI_RUST_FALLBACK_PYTHON = (
+    _env_first("HUGUR_RUST_FALLBACK_PYTHON", "PAI_RUST_FALLBACK_PYTHON", "0") or "0"
+).lower() in ("1", "true", "yes")
+PAI_SHADOW_COMPARE = (
+    _env_first("HUGUR_SHADOW_COMPARE", "PAI_SHADOW_COMPARE", "1") or "1"
+).lower() in ("1", "true", "yes")
 HUGUR_USE_RUST_CORE = PAI_USE_RUST_CORE
 HUGUR_RUST_FALLBACK_PYTHON = PAI_RUST_FALLBACK_PYTHON
 HUGUR_SHADOW_COMPARE = PAI_SHADOW_COMPARE
 
 _FALLBACK_WARNING_EMITTED = False
+
+_BRIDGE_ATTR_NAMES: Tuple[str, ...] = (
+    "PAI_USE_RUST_CORE",
+    "PAI_RUST_FALLBACK_PYTHON",
+    "PAI_SHADOW_COMPARE",
+    "HUGUR_USE_RUST_CORE",
+    "HUGUR_RUST_FALLBACK_PYTHON",
+    "HUGUR_SHADOW_COMPARE",
+)
+
+_BRIDGE_ENV_NAMES: Tuple[str, ...] = (
+    "PAI_USE_RUST_CORE",
+    "HUGUR_USE_RUST_CORE",
+    "PAI_RUST_FALLBACK_PYTHON",
+    "HUGUR_RUST_FALLBACK_PYTHON",
+    "PAI_SHADOW_COMPARE",
+    "HUGUR_SHADOW_COMPARE",
+    "PAI_REQUIRE_RUST_CORE",
+    "HUGUR_REQUIRE_RUST_CORE",
+)
+
+
+@contextlib.contextmanager
+def scoped_bridge_flags(
+    *,
+    use_rust_core: Optional[bool] = None,
+    fallback_python: Optional[bool] = None,
+    shadow_compare: Optional[bool] = None,
+    require_rust_core: Optional[bool] = None,
+) -> Iterator[None]:
+    """
+    Context manager that saves and restores bridge module flags
+    (PAI_USE_RUST_CORE, PAI_RUST_FALLBACK_PYTHON, PAI_SHADOW_COMPARE,
+    and their HUGUR_* aliases) along with their corresponding environment
+    variables on exit.
+    """
+    global PAI_USE_RUST_CORE, PAI_RUST_FALLBACK_PYTHON, PAI_SHADOW_COMPARE
+    global HUGUR_USE_RUST_CORE, HUGUR_RUST_FALLBACK_PYTHON, HUGUR_SHADOW_COMPARE
+
+    saved_attrs = {name: globals()[name] for name in _BRIDGE_ATTR_NAMES}
+    saved_env = {name: os.environ.get(name) for name in _BRIDGE_ENV_NAMES}
+    try:
+        if use_rust_core is not None:
+            flag = bool(use_rust_core)
+            PAI_USE_RUST_CORE = flag
+            HUGUR_USE_RUST_CORE = flag
+            os.environ["PAI_USE_RUST_CORE"] = "1" if flag else "0"
+            os.environ.pop("HUGUR_USE_RUST_CORE", None)
+
+        if fallback_python is not None:
+            flag = bool(fallback_python)
+            PAI_RUST_FALLBACK_PYTHON = flag
+            HUGUR_RUST_FALLBACK_PYTHON = flag
+            os.environ["PAI_RUST_FALLBACK_PYTHON"] = "1" if flag else "0"
+            os.environ.pop("HUGUR_RUST_FALLBACK_PYTHON", None)
+
+        if shadow_compare is not None:
+            flag = bool(shadow_compare)
+            PAI_SHADOW_COMPARE = flag
+            HUGUR_SHADOW_COMPARE = flag
+            os.environ["PAI_SHADOW_COMPARE"] = "1" if flag else "0"
+            os.environ.pop("HUGUR_SHADOW_COMPARE", None)
+
+        if require_rust_core is not None:
+            if require_rust_core:
+                os.environ["PAI_REQUIRE_RUST_CORE"] = "1"
+                os.environ.pop("HUGUR_REQUIRE_RUST_CORE", None)
+            else:
+                os.environ.pop("PAI_REQUIRE_RUST_CORE", None)
+                os.environ.pop("HUGUR_REQUIRE_RUST_CORE", None)
+
+        yield
+    finally:
+        for name, val in saved_attrs.items():
+            globals()[name] = val
+        for name, val in saved_env.items():
+            if val is not None:
+                os.environ[name] = val
+            else:
+                os.environ.pop(name, None)
 
 
 def reset_fallback_warning() -> None:
@@ -106,14 +224,24 @@ def reset_fallback_warning() -> None:
 
 def is_python_fallback_forced() -> bool:
     """Returns True if the 1-release fallback to Python is active via kill switch."""
-    if PAI_RUST_FALLBACK_PYTHON:
+    if PAI_RUST_FALLBACK_PYTHON or HUGUR_RUST_FALLBACK_PYTHON:
         return True
-    return (_env_first("HUGUR_RUST_FALLBACK_PYTHON", "PAI_RUST_FALLBACK_PYTHON", "0") or "0").lower() in ("1", "true", "yes")
+    env = os.environ
+    if (
+        "HUGUR_RUST_FALLBACK_PYTHON" not in env
+        and "PAI_RUST_FALLBACK_PYTHON" not in env
+    ):
+        return False
+    return (
+        _env_first("HUGUR_RUST_FALLBACK_PYTHON", "PAI_RUST_FALLBACK_PYTHON", "0") or "0"
+    ).lower() in ("1", "true", "yes")
 
 
 def is_rust_core_required() -> bool:
     """Returns True if strict fail-closed Rust core execution is required via env."""
-    return (_env_first("HUGUR_REQUIRE_RUST_CORE", "PAI_REQUIRE_RUST_CORE", "0") or "0").lower() in ("1", "true", "yes")
+    return (
+        _env_first("HUGUR_REQUIRE_RUST_CORE", "PAI_REQUIRE_RUST_CORE", "0") or "0"
+    ).lower() in ("1", "true", "yes")
 
 
 def is_core_binary_available() -> bool:
@@ -130,16 +258,20 @@ def is_core_binary_available() -> bool:
 
 def get_bridge_mode() -> str:
     """
-    Returns the active bridge operational mode description:
+    Returns the active bridge operational mode description using the same
+    precedence as is_rust_core_enabled():
     - 'forced fallback (kill-switch)': PAI_RUST_FALLBACK_PYTHON active
-    - 'explicitly-disabled': PAI_USE_RUST_CORE explicitly '0'/'false'
-    - 'explicitly-enabled': PAI_USE_RUST_CORE explicitly '1'/'true' in env
+    - 'required (fail-closed)': HUGUR_REQUIRE_RUST_CORE / PAI_REQUIRE_RUST_CORE active
+    - 'explicitly-enabled': PAI_USE_RUST_CORE explicitly '1'/'true'/'yes' in env
+    - 'explicitly-disabled': PAI_USE_RUST_CORE explicitly '0'/'false' in env or module flag False
     - 'default-on': binary exists and handshake succeeds by default
-    - 'required (fail-closed)': HUGUR_REQUIRE_RUST_CORE / PAI_REQUIRE_RUST_CORE active and binary missing
     - 'binary-missing fallback': defaulted to on, but binary missing/invalid
     """
     if is_python_fallback_forced():
         return "forced fallback (kill-switch)"
+
+    if is_rust_core_required():
+        return "required (fail-closed)"
 
     env_val = _env_first("HUGUR_USE_RUST_CORE", "PAI_USE_RUST_CORE")
     if env_val is not None:
@@ -152,38 +284,35 @@ def get_bridge_mode() -> str:
 
     if is_core_binary_available():
         return "default-on"
-    if is_rust_core_required():
-        return "required (fail-closed)"
     return "binary-missing fallback"
 
 
 def is_rust_core_enabled() -> bool:
     """
     Returns True if Rust core should be used for execution.
-    In Release N:
-    - If kill-switch HUGUR_RUST_FALLBACK_PYTHON / PAI_RUST_FALLBACK_PYTHON=1 is set -> False (pure Python).
-    - If PAI_USE_RUST_CORE module flag is False -> False (pure Python).
-    - If binary exists and passes handshake -> True.
-    - If binary is missing or failed handshake:
-        - If HUGUR_REQUIRE_RUST_CORE / PAI_REQUIRE_RUST_CORE is '1'/'true'/'yes' in env -> True (strict mode; fails closed).
-        - If HUGUR_USE_RUST_CORE / PAI_USE_RUST_CORE is explicitly '1'/'true'/'yes' in env -> True (strict mode; fails closed).
-        - Otherwise (default-on): False (graceful fallback to pure Python with warning).
+    Precedence (consistent with get_bridge_mode()):
+    1. If kill-switch HUGUR_RUST_FALLBACK_PYTHON / PAI_RUST_FALLBACK_PYTHON=1 is set -> False (pure Python).
+    2. If HUGUR_REQUIRE_RUST_CORE / PAI_REQUIRE_RUST_CORE is '1'/'true'/'yes' in env -> True (strict fail-closed).
+    3. If HUGUR_USE_RUST_CORE / PAI_USE_RUST_CORE is set in env -> True for '1'/'true'/'yes', else False.
+    4. If PAI_USE_RUST_CORE module flag is False -> False (pure Python).
+    5. If binary exists and passes handshake -> True (default-on).
+    6. Otherwise -> False (graceful fallback to pure Python with single warning).
     """
     global _FALLBACK_WARNING_EMITTED
     if is_python_fallback_forced():
         return False
 
-    if PAI_USE_RUST_CORE is False:
-        return False
-
-    if is_core_binary_available():
-        return True
-
     if is_rust_core_required():
         return True
 
     env_val = _env_first("HUGUR_USE_RUST_CORE", "PAI_USE_RUST_CORE")
-    if env_val is not None and env_val.lower() in ("1", "true", "yes"):
+    if env_val is not None:
+        return env_val.lower() in ("1", "true", "yes")
+
+    if PAI_USE_RUST_CORE is False:
+        return False
+
+    if is_core_binary_available():
         return True
 
     if not _FALLBACK_WARNING_EMITTED:
@@ -196,15 +325,26 @@ def is_rust_core_enabled() -> bool:
 
 def is_shadow_compare_enabled() -> bool:
     """Returns True if shadow comparison against the Python reference is enabled."""
-    env_val = _env_first("HUGUR_SHADOW_COMPARE", "PAI_SHADOW_COMPARE")
-    if env_val is not None:
-        return env_val.lower() in ("1", "true", "yes")
+    env = os.environ
+    if "HUGUR_SHADOW_COMPARE" in env or "PAI_SHADOW_COMPARE" in env:
+        env_val = _env_first("HUGUR_SHADOW_COMPARE", "PAI_SHADOW_COMPARE")
+        if env_val is not None:
+            return env_val.lower() in ("1", "true", "yes")
     return bool(PAI_SHADOW_COMPARE)
+
 
 MAX_REQUEST_BYTES = 16 * 1024 * 1024  # 16 MiB
 
+try:
+    from research import pai_core_ext as _pai_core_ext
+except ImportError:
+    try:
+        import pai_core_ext as _pai_core_ext
+    except ImportError:
+        _pai_core_ext = None
+
 _CORE_BIN_CACHE: Optional[str] = None
-_CORE_BIN_HASH_CACHE: Optional[Tuple[str, int, int, str]] = None
+_CORE_BIN_HASH_CACHE: Optional[Tuple[str, int, int, int, int, int, str]] = None
 _CORE_BIN_NOT_FOUND: bool = False
 _DISCREPANCY_LOG_PATH_CACHE: Dict[Tuple[Optional[str], Optional[str], str], Path] = {}
 
@@ -215,30 +355,35 @@ def _invalidate_discrepancy_log_path_cache() -> None:
 
 
 def _get_or_compute_binary_hash(bin_path: str) -> str:
-    """Computes and caches the lowercase SHA-256 digest of bin_path validated by (path, size, mtime_ns)."""
+    """Computes and caches the lowercase SHA-256 digest of bin_path validated by (path, dev, ino, size, mtime_ns, ctime_ns)."""
     global _CORE_BIN_HASH_CACHE
-    st = os.stat(bin_path)
-    cached = _CORE_BIN_HASH_CACHE
-    if (
-        cached is not None
-        and cached[0] == bin_path
-        and cached[1] == st.st_size
-        and cached[2] == st.st_mtime_ns
-    ):
-        return cached[3]
     with open(bin_path, "rb") as bf:
+        st = os.fstat(bf.fileno())
+        cache_key = (
+            bin_path,
+            st.st_dev,
+            st.st_ino,
+            st.st_size,
+            st.st_mtime_ns,
+            st.st_ctime_ns,
+        )
+        cached = _CORE_BIN_HASH_CACHE
+        if cached is not None and cached[:6] == cache_key:
+            return cached[6]
         h = hashlib.sha256(bf.read()).hexdigest().lower()
-    _CORE_BIN_HASH_CACHE = (bin_path, st.st_size, st.st_mtime_ns, h)
+    _CORE_BIN_HASH_CACHE = (*cache_key, h)
     return h
 
 
 def reset_core_binary_cache() -> None:
-    """Resets the core binary location cache, hash cache, negative lookup cache, and persistent worker."""
+    """Resets the core binary location cache, hash cache, native extension cache, negative lookup cache, and persistent worker."""
     global _CORE_BIN_CACHE, _CORE_BIN_HASH_CACHE, _CORE_BIN_NOT_FOUND
     _CORE_BIN_CACHE = None
     _CORE_BIN_HASH_CACHE = None
     _CORE_BIN_NOT_FOUND = False
     _shutdown_bridge_worker()
+    if _pai_core_ext is not None:
+        _pai_core_ext.reset_native_ext_cache()
 
 
 def get_core_binary_hash() -> Optional[str]:
@@ -250,6 +395,7 @@ def get_core_binary_hash() -> Optional[str]:
     except Exception:
         pass
     return None
+
 
 _SHADOW_DISCREPANCIES: List[Dict[str, Any]] = []
 _SHADOW_COMPARISONS_COUNT: int = 0
@@ -302,6 +448,7 @@ def is_telemetry_driver() -> bool:
 
 
 def _get_discrepancy_log_path() -> Path:
+    global _DISCREPANCY_LOG_PATH_CACHE
     override = os.environ.get("PAI_SHADOW_LOG")
     pai_dir_env = os.environ.get("PAI_DIR")
     home_dir = Path.home()
@@ -326,6 +473,7 @@ def _get_discrepancy_log_path() -> Path:
             resolved = pai_dir / "shadow_discrepancies.jsonl"
         except OSError:
             import tempfile
+
             temp_pai = Path(tempfile.gettempdir()) / "pai"
             temp_pai.mkdir(parents=True, exist_ok=True)
             resolved = temp_pai / "shadow_discrepancies.jsonl"
@@ -336,11 +484,13 @@ def _get_discrepancy_log_path() -> Path:
 
 class CoreBridgeUnavailableError(RuntimeError):
     """Raised when PAI_USE_RUST_CORE is requested but pai-core binary is unavailable or cannot execute."""
+
     pass
 
 
 class BridgeProtocolError(CoreBridgeUnavailableError):
     """Raised when IPC communication with the pai-core bridge fails due to protocol or serialization errors."""
+
     pass
 
 
@@ -403,7 +553,9 @@ def _get_write_failure_marker_paths(log_path: Optional[Path] = None) -> List[Pat
     return dedup
 
 
-def _record_durable_write_failure(op: str, record_type: str, exc: Exception, source: str) -> None:
+def _record_durable_write_failure(
+    op: str, record_type: str, exc: Exception, source: str
+) -> None:
     """
     Persists a durable write failure marker across processes upon disk write errors (Finding AL).
     Prints a single diagnostic line to sys.stderr and writes JSONL marker entries to durable paths.
@@ -529,7 +681,10 @@ def get_shadow_stats() -> Tuple[int, int, List[Dict[str, Any]]]:
                     if line:
                         try:
                             obj = json.loads(line)
-                            if isinstance(obj, dict) and obj.get("type") == "comparison":
+                            if (
+                                isinstance(obj, dict)
+                                and obj.get("type") == "comparison"
+                            ):
                                 comparisons += 1
                             elif isinstance(obj, dict):
                                 discrepancies.append(obj)
@@ -623,7 +778,9 @@ def get_shadow_telemetry_summary() -> Dict[str, Any]:
     cli_ops: Dict[str, Dict[str, Any]] = {}
     sources: Dict[str, Dict[str, int]] = {}
 
-    def _ensure_op(target_dict: Dict[str, Dict[str, Any]], op_name: str) -> Dict[str, Any]:
+    def _ensure_op(
+        target_dict: Dict[str, Dict[str, Any]], op_name: str
+    ) -> Dict[str, Any]:
         if op_name not in target_dict:
             target_dict[op_name] = {
                 "comparisons": 0,
@@ -679,7 +836,9 @@ def get_shadow_telemetry_summary() -> Dict[str, Any]:
 
                     op_rec = _ensure_op(ops, op_name)
                     src_rec = _ensure_source(source_name)
-                    cli_op_rec = _ensure_op(cli_ops, op_name) if source_name == "cli" else None
+                    cli_op_rec = (
+                        _ensure_op(cli_ops, op_name) if source_name == "cli" else None
+                    )
 
                     bh = obj.get("binary_hash")
                     if bh and isinstance(bh, str):
@@ -702,18 +861,30 @@ def get_shadow_telemetry_summary() -> Dict[str, Any]:
                                 cli_op_rec["comparisons"] += 1
 
                         if isinstance(ts, (int, float)):
-                            if op_rec["first_comparison_timestamp"] is None or ts < op_rec["first_comparison_timestamp"]:
+                            if (
+                                op_rec["first_comparison_timestamp"] is None
+                                or ts < op_rec["first_comparison_timestamp"]
+                            ):
                                 op_rec["first_comparison_timestamp"] = ts
                                 op_rec["first_comparison_iso"] = _format_iso(ts)
-                            if op_rec["last_comparison_timestamp"] is None or ts > op_rec["last_comparison_timestamp"]:
+                            if (
+                                op_rec["last_comparison_timestamp"] is None
+                                or ts > op_rec["last_comparison_timestamp"]
+                            ):
                                 op_rec["last_comparison_timestamp"] = ts
                                 op_rec["last_comparison_iso"] = _format_iso(ts)
 
                             if source_name == "cli" and cli_op_rec is not None:
-                                if cli_op_rec["first_comparison_timestamp"] is None or ts < cli_op_rec["first_comparison_timestamp"]:
+                                if (
+                                    cli_op_rec["first_comparison_timestamp"] is None
+                                    or ts < cli_op_rec["first_comparison_timestamp"]
+                                ):
                                     cli_op_rec["first_comparison_timestamp"] = ts
                                     cli_op_rec["first_comparison_iso"] = _format_iso(ts)
-                                if cli_op_rec["last_comparison_timestamp"] is None or ts > cli_op_rec["last_comparison_timestamp"]:
+                                if (
+                                    cli_op_rec["last_comparison_timestamp"] is None
+                                    or ts > cli_op_rec["last_comparison_timestamp"]
+                                ):
                                     cli_op_rec["last_comparison_timestamp"] = ts
                                     cli_op_rec["last_comparison_iso"] = _format_iso(ts)
 
@@ -819,7 +990,9 @@ def get_shadow_telemetry_summary() -> Dict[str, Any]:
         "driver_comparisons": driver_comparisons,
         "manual_comparisons": max(0, cli_comparisons - driver_comparisons),
         "distinct_content_digests_count": len(distinct_digests),
-        "distinct_inputs_by_op": {op: len(s) for op, s in distinct_inputs_by_op.items()},
+        "distinct_inputs_by_op": {
+            op: len(s) for op, s in distinct_inputs_by_op.items()
+        },
         "first_comparison_timestamp": first_ts,
         "first_comparison_iso": _format_iso(first_ts),
         "last_comparison_timestamp": last_ts,
@@ -892,6 +1065,7 @@ def archive_shadow_log() -> Optional[Path]:
                 return archive_path
             except OSError:
                 import shutil
+
                 shutil.copy2(log_file, archive_path)
                 with open(log_file, "w", encoding="utf-8") as f:
                     f.truncate(0)
@@ -915,10 +1089,10 @@ def reset_shadow_discrepancies() -> None:
     archive_shadow_log()
 
 
-
 def compute_repo_vectors_hash() -> str:
     """Computes SHA-256 over canonical conformance vector files in the repository."""
     import hashlib
+
     base_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "conformance")
     vector_files = [
         "tier_policy_vectors.json",
@@ -958,24 +1132,32 @@ def check_handshake(binary_path: str) -> Dict[str, Any]:
             ),
         )
     except Exception as exc:
-        raise CoreBridgeUnavailableError(f"Failed to execute '{binary_path}' for handshake: {exc}") from exc
+        raise CoreBridgeUnavailableError(
+            f"Failed to execute '{binary_path}' for handshake: {exc}"
+        ) from exc
 
     if proc.returncode != 0:
         err_msg = proc.stderr.decode("utf-8", errors="replace").strip()
-        raise CoreBridgeUnavailableError(f"pai-core handshake failed with exit code {proc.returncode}: {err_msg}")
+        raise CoreBridgeUnavailableError(
+            f"pai-core handshake failed with exit code {proc.returncode}: {err_msg}"
+        )
 
     stdout_str = proc.stdout.decode("utf-8", errors="replace").strip()
     try:
         resp = json.loads(stdout_str)
     except Exception as exc:
-        raise CoreBridgeUnavailableError(f"pai-core handshake returned invalid JSON: {stdout_str[:100]}") from exc
+        raise CoreBridgeUnavailableError(
+            f"pai-core handshake returned invalid JSON: {stdout_str[:100]}"
+        ) from exc
 
     if not isinstance(resp, dict) or resp.get("status") != "ok":
         raise CoreBridgeUnavailableError(f"pai-core handshake rejected: {resp}")
 
     result = resp.get("result", {})
     if not isinstance(result, dict) or result.get("protocol_version") != 1:
-        raise CoreBridgeUnavailableError(f"Incompatible pai-core protocol version: {result}")
+        raise CoreBridgeUnavailableError(
+            f"Incompatible pai-core protocol version: {result}"
+        )
 
     # Verify compiled vector-set hash against current repo vector files
     repo_vectors_hash = compute_repo_vectors_hash()
@@ -998,7 +1180,8 @@ def check_handshake(binary_path: str) -> Dict[str, Any]:
 
 
 def _verify_pinned_binary_hash(bin_path: str) -> None:
-    """Verifies binary SHA-256 matches HUGUR_CORE_SHA256 or PAI_CORE_SHA256 env var if set."""
+    """Verifies binary SHA-256 matches HUGUR_CORE_SHA256 or PAI_CORE_SHA256 env var if set (cached by path/mtime/pin)."""
+    global _PINNED_BIN_VERIFIED_CACHE
     pinned = _env_first("HUGUR_CORE_SHA256", "PAI_CORE_SHA256")
     if pinned:
         pinned = pinned.strip().lower()
@@ -1027,15 +1210,20 @@ def find_core_binary() -> str:
     """
     global _CORE_BIN_CACHE, _CORE_BIN_NOT_FOUND
     if _CORE_BIN_NOT_FOUND:
-        raise CoreBridgeUnavailableError("hugur-core / pai-core binary not found (cached lookup failure)")
+        raise CoreBridgeUnavailableError(
+            "hugur-core / pai-core binary not found (cached lookup failure)"
+        )
 
-    if _CORE_BIN_CACHE and os.path.isfile(_CORE_BIN_CACHE) and os.access(_CORE_BIN_CACHE, os.X_OK):
-        _verify_pinned_binary_hash(_CORE_BIN_CACHE)
+    if _CORE_BIN_CACHE is not None:
+        if "HUGUR_CORE_SHA256" in os.environ or "PAI_CORE_SHA256" in os.environ:
+            _verify_pinned_binary_hash(_CORE_BIN_CACHE)
         return _CORE_BIN_CACHE
 
     root_dir = Path(__file__).resolve().parent.parent
     is_windows = sys.platform == "win32"
-    bin_names = ["hugur-core.exe", "pai-core.exe"] if is_windows else ["hugur-core", "pai-core"]
+    bin_names = (
+        ["hugur-core.exe", "pai-core.exe"] if is_windows else ["hugur-core", "pai-core"]
+    )
 
     # 1. Explicit path override
     explicit_bin = _env_first("HUGUR_CORE_BIN", "PAI_CORE_BIN")
@@ -1080,11 +1268,15 @@ def find_core_binary() -> str:
                 continue
 
     # 3. System PATH lookup (opt-in only via HUGUR_CORE_ALLOW_PATH=1 or PAI_CORE_ALLOW_PATH=1)
-    allow_path = (_env_first("HUGUR_CORE_ALLOW_PATH", "PAI_CORE_ALLOW_PATH", "0") or "0").lower() in ("1", "true", "yes")
+    allow_path = (
+        _env_first("HUGUR_CORE_ALLOW_PATH", "PAI_CORE_ALLOW_PATH", "0") or "0"
+    ).lower() in ("1", "true", "yes")
     if allow_path:
         on_path = None
         for bname in bin_names:
-            on_path = shutil.which(bname.replace(".exe", "")) or (shutil.which(bname) if is_windows else None)
+            on_path = shutil.which(bname.replace(".exe", "")) or (
+                shutil.which(bname) if is_windows else None
+            )
             if on_path:
                 break
         if on_path and os.access(on_path, os.X_OK):
@@ -1117,8 +1309,16 @@ class _BridgeWorker:
         self._lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
         self._binary: Optional[str] = None
-        self._resp_queue: Optional[queue.Queue[Tuple[Optional[bytes], Optional[Exception]]]] = None
+        self._resp_queue: Optional[
+            queue.Queue[Tuple[Optional[bytes], Optional[Exception]]]
+        ] = None
         self._reader_thread: Optional[threading.Thread] = None
+        self._write_queue: Optional[
+            queue.Queue[
+                Optional[Tuple[bytes, threading.Event, List[Optional[Exception]]]]
+            ]
+        ] = None
+        self._writer_thread: Optional[threading.Thread] = None
 
     @property
     def pid(self) -> Optional[int]:
@@ -1126,6 +1326,33 @@ class _BridgeWorker:
             if self._proc is not None and self._proc.poll() is None:
                 return self._proc.pid
             return None
+
+    @staticmethod
+    def _writer_loop(
+        stdin_pipe: Any,
+        write_queue: "queue.Queue[Optional[Tuple[bytes, threading.Event, List[Optional[Exception]]]]]",
+    ) -> None:
+        while True:
+            item = write_queue.get()
+            if item is None:
+                return
+            frame, done_event, err_box = item
+            try:
+                view = memoryview(frame)
+                written_total = 0
+                while written_total < len(view):
+                    n = stdin_pipe.write(view[written_total:])
+                    if not n:
+                        raise BrokenPipeError(
+                            "Short write to pai-core bridge worker stdin"
+                        )
+                    written_total += n
+                stdin_pipe.flush()
+            except Exception as exc:
+                err_box[0] = exc
+                done_event.set()
+                return
+            done_event.set()
 
     @staticmethod
     def _reader_loop(
@@ -1167,37 +1394,53 @@ class _BridgeWorker:
     def _close_locked(self, force_kill: bool = False) -> str:
         proc = self._proc
         reader_thread = self._reader_thread
+        writer_thread = self._writer_thread
+        write_queue = self._write_queue
         self._proc = None
         self._binary = None
         self._resp_queue = None
         self._reader_thread = None
+        self._write_queue = None
+        self._writer_thread = None
         if proc is None:
             return ""
 
-        if proc.stdin is not None:
-            try:
-                proc.stdin.close()
-            except Exception:
-                pass
-
         if force_kill:
+            # Kill the child first so the OS closes the pipe read end and unblocks any
+            # stalled stdin write in the daemon writer thread on both Linux and Windows.
             if proc.poll() is None:
                 try:
-                    proc.terminate()
+                    proc.kill()
                 except Exception:
                     pass
                 try:
-                    proc.wait(timeout=0.5)
+                    proc.wait(timeout=1.0)
                 except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-                    try:
-                        proc.wait(timeout=1.0)
-                    except Exception:
-                        pass
+                    pass
+            if write_queue is not None:
+                try:
+                    write_queue.put_nowait(None)
+                except queue.Full:
+                    pass
         else:
+            if write_queue is not None:
+                try:
+                    write_queue.put_nowait(None)
+                except queue.Full:
+                    pass
+            if (
+                writer_thread is not None
+                and writer_thread is not threading.current_thread()
+            ):
+                try:
+                    writer_thread.join(timeout=0.5)
+                except Exception:
+                    pass
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
             if proc.poll() is None:
                 try:
                     proc.wait(timeout=1.0)
@@ -1222,13 +1465,25 @@ class _BridgeWorker:
         if proc.poll() is not None:
             err_msg = self._collect_stderr_locked(proc)
 
-        if reader_thread is not None and reader_thread is not threading.current_thread():
+        if (
+            writer_thread is not None
+            and writer_thread is not threading.current_thread()
+        ):
+            try:
+                writer_thread.join(timeout=1.0)
+            except Exception:
+                pass
+
+        if (
+            reader_thread is not None
+            and reader_thread is not threading.current_thread()
+        ):
             try:
                 reader_thread.join(timeout=1.0)
             except Exception:
                 pass
 
-        for pipe in (proc.stdout, proc.stderr):
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
             if pipe is not None:
                 try:
                     pipe.close()
@@ -1254,23 +1509,43 @@ class _BridgeWorker:
                 ),
             )
         except Exception as exc:
-            raise BridgeProtocolError(f"pai-core bridge failed to spawn worker: {exc}") from exc
+            raise BridgeProtocolError(
+                f"pai-core bridge failed to spawn worker: {exc}"
+            ) from exc
 
-        resp_queue: queue.Queue[Tuple[Optional[bytes], Optional[Exception]]] = queue.Queue()
+        resp_queue: queue.Queue[Tuple[Optional[bytes], Optional[Exception]]] = (
+            queue.Queue()
+        )
         reader_thread = threading.Thread(
             target=self._reader_loop,
             args=(proc.stdout, resp_queue),
             name="pai-core-bridge-reader",
             daemon=True,
         )
+        write_queue: queue.Queue[
+            Optional[Tuple[bytes, threading.Event, List[Optional[Exception]]]]
+        ] = queue.Queue(maxsize=1)
+        writer_thread = threading.Thread(
+            target=self._writer_loop,
+            args=(proc.stdin, write_queue),
+            name="pai-core-bridge-writer",
+            daemon=True,
+        )
         reader_thread.start()
+        writer_thread.start()
         self._proc = proc
         self._binary = binary
         self._resp_queue = resp_queue
         self._reader_thread = reader_thread
+        self._write_queue = write_queue
+        self._writer_thread = writer_thread
 
-    def request(self, binary: str, req_bytes: bytes, op: str, timeout: float = 10.0) -> bytes:
+    def request(
+        self, binary: str, req_bytes: bytes, op: str, timeout: float = 10.0
+    ) -> Dict[str, Any]:
         with self._lock:
+            deadline = time.monotonic() + timeout
+
             if self._proc is not None:
                 if self._binary != binary:
                     self._close_locked(force_kill=False)
@@ -1288,27 +1563,69 @@ class _BridgeWorker:
 
             proc = self._proc
             resp_queue = self._resp_queue
-            assert proc is not None and proc.stdin is not None and resp_queue is not None
+            write_queue = self._write_queue
+            writer_thread = self._writer_thread
+            assert (
+                proc is not None
+                and proc.stdin is not None
+                and resp_queue is not None
+                and write_queue is not None
+                and writer_thread is not None
+            )
 
-            frame = req_bytes + b"\n"
+            # Reject any pre-existing unread frames in resp_queue before sending a new request.
             try:
-                view = memoryview(frame)
-                written_total = 0
-                while written_total < len(view):
-                    n = proc.stdin.write(view[written_total:])
-                    if not n:
-                        raise BrokenPipeError("Short write to pai-core bridge worker stdin")
-                    written_total += n
-                proc.stdin.flush()
-            except Exception as exc:
+                resp_queue.get_nowait()
+            except queue.Empty:
+                pass
+            else:
+                self._close_locked(force_kill=True)
+                raise BridgeProtocolError(
+                    f"pai-core bridge worker had unexpected unread response frame before op '{op}'"
+                )
+
+            if not writer_thread.is_alive():
                 err_msg = self._close_locked(force_kill=True)
                 detail = f" ({err_msg})" if err_msg else ""
                 raise BridgeProtocolError(
-                    f"pai-core bridge write failed for op '{op}': {exc}{detail}"
-                ) from exc
+                    f"pai-core bridge writer thread is not running for op '{op}'{detail}"
+                )
+
+            frame = req_bytes + b"\n"
+            done_event = threading.Event()
+            err_box: List[Optional[Exception]] = [None]
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._close_locked(force_kill=True)
+                raise TimeoutError(f"pai-core bridge timed out for op '{op}'")
 
             try:
-                line_bytes, read_exc = resp_queue.get(timeout=timeout)
+                write_queue.put((frame, done_event, err_box), timeout=remaining)
+            except queue.Full as exc:
+                self._close_locked(force_kill=True)
+                raise TimeoutError(f"pai-core bridge timed out for op '{op}'") from exc
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not done_event.wait(timeout=remaining):
+                self._close_locked(force_kill=True)
+                raise TimeoutError(f"pai-core bridge timed out for op '{op}'")
+
+            if err_box[0] is not None:
+                write_exc = err_box[0]
+                err_msg = self._close_locked(force_kill=True)
+                detail = f" ({err_msg})" if err_msg else ""
+                raise BridgeProtocolError(
+                    f"pai-core bridge write failed for op '{op}': {write_exc}{detail}"
+                ) from write_exc
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._close_locked(force_kill=True)
+                raise TimeoutError(f"pai-core bridge timed out for op '{op}'")
+
+            try:
+                line_bytes, read_exc = resp_queue.get(timeout=remaining)
             except queue.Empty as exc:
                 self._close_locked(force_kill=True)
                 raise TimeoutError(f"pai-core bridge timed out for op '{op}'") from exc
@@ -1332,9 +1649,37 @@ class _BridgeWorker:
                     raise BridgeProtocolError(
                         f"pai-core bridge failed (exit code {rc}): {err_msg}"
                     )
-                raise BridgeProtocolError(f"pai-core bridge returned empty output for op '{op}'")
+                raise BridgeProtocolError(
+                    f"pai-core bridge returned empty output for op '{op}'"
+                )
 
-            return line_bytes
+            stdout_str = line_bytes.decode("utf-8", errors="replace").strip()
+            if not stdout_str:
+                self._close_locked(force_kill=True)
+                raise BridgeProtocolError(
+                    f"pai-core bridge returned empty output for op '{op}'"
+                )
+
+            try:
+                resp = json.loads(stdout_str)
+            except Exception as exc:
+                self._close_locked(force_kill=True)
+                raise BridgeProtocolError(
+                    f"pai-core bridge returned invalid JSON: {stdout_str[:200]}"
+                ) from exc
+
+            if not isinstance(resp, dict):
+                self._close_locked(force_kill=True)
+                raise TypeError(
+                    f"pai-core bridge response must be a JSON object, got {type(resp).__name__}"
+                )
+
+            status = resp.get("status")
+            if status not in ("ok", "error"):
+                self._close_locked(force_kill=True)
+                raise BridgeProtocolError(f"Unexpected bridge status '{status}'")
+
+            return resp
 
 
 _BRIDGE_WORKER = _BridgeWorker()
@@ -1353,35 +1698,12 @@ def get_bridge_worker_pid() -> Optional[int]:
 atexit.register(_shutdown_bridge_worker)
 
 
-def call_core_bridge(op: str, **kwargs: Any) -> Any:
-    """
-    Executes a single IPC request against the persistent `hugur-core --bridge-stream` worker.
-    Enforces 16 MiB payload size cap, strict shape validation, and fail-closed error propagation.
-    """
-    binary = find_core_binary()
-    payload = {"op": op, **kwargs}
-    try:
-        req_json = json.dumps(payload, ensure_ascii=False)
-        req_bytes = req_json.encode("utf-8")
-    except Exception as exc:
-        raise BridgeProtocolError(f"Failed to serialize bridge payload: {exc}") from exc
-
-    if len(req_bytes) > MAX_REQUEST_BYTES:
-        raise ValueError(f"Request payload size ({len(req_bytes)} bytes) exceeds maximum limit of 16 MiB")
-
-    raw_line = _BRIDGE_WORKER.request(binary, req_bytes, op=op, timeout=10.0)
-    stdout_str = raw_line.decode("utf-8", errors="replace").strip()
-    if not stdout_str:
-        raise BridgeProtocolError(f"pai-core bridge returned empty output for op '{op}'")
-
-    try:
-        resp = json.loads(stdout_str)
-    except Exception as exc:
-        _shutdown_bridge_worker()
-        raise BridgeProtocolError(f"pai-core bridge returned invalid JSON: {stdout_str[:200]}") from exc
-
+def _parse_bridge_response(resp: Any) -> Any:
+    """Validates a decoded bridge JSON response object and raises typed errors on failure."""
     if not isinstance(resp, dict):
-        raise TypeError(f"pai-core bridge response must be a JSON object, got {type(resp).__name__}")
+        raise TypeError(
+            f"pai-core bridge response must be a JSON object, got {type(resp).__name__}"
+        )
 
     status = resp.get("status")
     if status == "error":
@@ -1391,6 +1713,7 @@ def call_core_bridge(op: str, **kwargs: Any) -> Any:
             raise CodecError(err_text)
         if err_type == "UpdateRejected":
             from updater import UpdateRejected
+
             raise UpdateRejected(err_text)
         if err_type == "JsonParseError":
             raise BridgeProtocolError(f"Rust core bridge JSON error: {err_text}")
@@ -1402,9 +1725,157 @@ def call_core_bridge(op: str, **kwargs: Any) -> Any:
     return resp.get("result")
 
 
+def _get_native_ext(binary_path: Optional[str] = None) -> Any:
+    """Returns the verified in-process NativeCoreExt instance if available, else None."""
+    if _pai_core_ext is None:
+        return None
+    try:
+        return _pai_core_ext.load_native_ext(
+            sibling_binary_path=binary_path,
+            vectors_hash_fn=compute_repo_vectors_hash,
+        )
+    except _pai_core_ext.NativeExtensionError as exc:
+        raise CoreBridgeUnavailableError(str(exc)) from exc
+
+
+def _try_native_fast_path(
+    ext: Any, op: str, kwargs: Dict[str, Any]
+) -> Tuple[bool, Any]:
+    """
+    Dispatches lightweight policy primitives directly through zero-JSON C-ABI entrypoints
+    when `kwargs` exactly match the strict schema. Any unknown/invalid kwargs fall through
+    to `ext.bridge_call_json(...)` so serde's `deny_unknown_fields` and type errors remain exact.
+    """
+    n = len(kwargs)
+    if op == "is_secret_file" and n == 1:
+        p = kwargs.get("path")
+        if type(p) is str:
+            return True, ext.is_secret_file(p)
+    elif op == "is_junk_dir" and n == 1:
+        d = kwargs.get("dirname")
+        if type(d) is str:
+            return True, ext.is_junk_dir(d)
+    elif op == "sanitize_header" and n == 1:
+        h = kwargs.get("header")
+        if type(h) is str:
+            return True, ext.sanitize_header(h)
+    elif op == "sanitize_terminal_output" and n == 1:
+        t = kwargs.get("text")
+        if type(t) is str:
+            return True, ext.sanitize_terminal_output(t)
+    elif op == "scan_secret_content" and n in (1, 2):
+        t = kwargs.get("text")
+        if type(t) is str:
+            if n == 1:
+                return True, ext.scan_secret_content(t, None)
+            if "file_path" in kwargs:
+                fp = kwargs["file_path"]
+                if fp is None or type(fp) is str:
+                    return True, ext.scan_secret_content(t, fp)
+    elif op == "sanitize_text_content" and n in (1, 2):
+        t = kwargs.get("text")
+        if type(t) is str:
+            if n == 1:
+                return True, ext.sanitize_text_content(t, 4096)
+            if "max_line_length" in kwargs:
+                ml = kwargs["max_line_length"]
+                if type(ml) is int and 1 <= ml <= 1_000_000:
+                    return True, ext.sanitize_text_content(t, ml)
+    elif op == "defang_envelope_markers" and n in (1, 2):
+        t = kwargs.get("text")
+        if type(t) is str:
+            if n == 1:
+                return True, ext.defang_envelope_markers(t, None)
+            if "nonce" in kwargs:
+                nc = kwargs["nonce"]
+                if nc is None or type(nc) is str:
+                    return True, ext.defang_envelope_markers(t, nc)
+    elif op == "wrap_untrusted_envelope" and n in (2, 3):
+        c = kwargs.get("content")
+        nc = kwargs.get("nonce")
+        if type(c) is str and type(nc) is str:
+            if n == 2:
+                return True, ext.wrap_untrusted_envelope(c, None, nc)
+            if "header" in kwargs:
+                hd = kwargs["header"]
+                if hd is None or type(hd) is str:
+                    return True, ext.wrap_untrusted_envelope(c, hd, nc)
+    elif op == "verify_ed25519" and n == 3:
+        pk = kwargs.get("public_key_hex")
+        msg = kwargs.get("message_hex")
+        sig = kwargs.get("signature_hex")
+        if type(pk) is str and type(msg) is str and type(sig) is str:
+            return True, ext.verify_ed25519_hex(pk, msg, sig)
+    return False, None
+
+
+def call_core_bridge(op: str, **kwargs: Any) -> Any:
+    """
+    Executes a single Rust policy request.
+    Prefers the verified in-process native extension (`pai_core_ext`) when available,
+    falling back to the persistent `hugur-core --bridge-stream` worker.
+    Enforces 16 MiB payload size cap, strict shape validation, and fail-closed error propagation.
+    """
+    binary = find_core_binary()
+
+    # Use in-process native extension when available and find_core_binary returned a real cached binary
+    # (preserves subprocess fallback when tests mock find_core_binary to a dummy path).
+    if binary == _CORE_BIN_CACHE:
+        ext = _get_native_ext(binary_path=binary)
+        if ext is not None:
+            handled, fast_res = _try_native_fast_path(ext, op, kwargs)
+            if handled:
+                return fast_res
+            payload = {"op": op, **kwargs}
+            try:
+                req_json = json.dumps(payload, ensure_ascii=False)
+                req_bytes = req_json.encode("utf-8")
+            except Exception as exc:
+                raise BridgeProtocolError(
+                    f"Failed to serialize bridge payload: {exc}"
+                ) from exc
+            if len(req_bytes) > MAX_REQUEST_BYTES:
+                raise ValueError(
+                    f"Request payload size ({len(req_bytes)} bytes) exceeds maximum limit of 16 MiB"
+                )
+            try:
+                raw_out = ext.bridge_call_json(req_bytes)
+            except Exception as exc:
+                raise BridgeProtocolError(
+                    f"Native extension bridge call failed: {exc}"
+                ) from exc
+            if not raw_out:
+                raise BridgeProtocolError(
+                    f"pai-core native extension returned empty output for op '{op}'"
+                )
+            try:
+                resp = json.loads(raw_out.decode("utf-8", errors="replace"))
+            except Exception as exc:
+                raise BridgeProtocolError(
+                    f"pai-core native extension returned invalid JSON: {raw_out[:200]!r}"
+                ) from exc
+            return _parse_bridge_response(resp)
+
+    payload = {"op": op, **kwargs}
+    try:
+        req_json = json.dumps(payload, ensure_ascii=False)
+        req_bytes = req_json.encode("utf-8")
+    except Exception as exc:
+        raise BridgeProtocolError(f"Failed to serialize bridge payload: {exc}") from exc
+
+    if len(req_bytes) > MAX_REQUEST_BYTES:
+        raise ValueError(
+            f"Request payload size ({len(req_bytes)} bytes) exceeds maximum limit of 16 MiB"
+        )
+
+    resp = _BRIDGE_WORKER.request(binary, req_bytes, op=op, timeout=10.0)
+    return _parse_bridge_response(resp)
+
+
 # ============================================================================
 # Ingest Primitives (with Rust Bridge & Defensive Verification)
 # ============================================================================
+
 
 def is_secret_file(file_path: str) -> bool:
     if not is_rust_core_enabled():
@@ -1413,7 +1884,9 @@ def is_secret_file(file_path: str) -> bool:
         return py_is_secret_file(file_path)
     res = call_core_bridge("is_secret_file", path=file_path)
     if not isinstance(res, bool):
-        raise TypeError(f"is_secret_file expected bool from bridge, got {type(res).__name__}")
+        raise TypeError(
+            f"is_secret_file expected bool from bridge, got {type(res).__name__}"
+        )
     return res
 
 
@@ -1424,21 +1897,27 @@ def is_junk_dir(dirname: str) -> bool:
         return py_is_junk_dir(dirname)
     res = call_core_bridge("is_junk_dir", dirname=dirname)
     if not isinstance(res, bool):
-        raise TypeError(f"is_junk_dir expected bool from bridge, got {type(res).__name__}")
+        raise TypeError(
+            f"is_junk_dir expected bool from bridge, got {type(res).__name__}"
+        )
     return res
 
 
 def scan_secret_content(text: str, file_path: Optional[str] = None) -> Optional[str]:
     if not is_rust_core_enabled():
         return py_scan_secret_content(text, file_path=file_path)
-    if _has_lone_surrogates(text) or (file_path is not None and _is_invalid_filename(file_path)):
+    if _has_lone_surrogates(text) or (
+        file_path is not None and _is_invalid_filename(file_path)
+    ):
         return py_scan_secret_content(text, file_path=file_path)
     kwargs: Dict[str, Any] = {"text": text}
     if file_path is not None:
         kwargs["file_path"] = file_path
     res = call_core_bridge("scan_secret_content", **kwargs)
     if res is not None and not isinstance(res, str):
-        raise TypeError(f"scan_secret_content expected str or None, got {type(res).__name__}")
+        raise TypeError(
+            f"scan_secret_content expected str or None, got {type(res).__name__}"
+        )
     if is_shadow_compare_enabled():
         record_shadow_comparison("scan_secret_content")
         try:
@@ -1463,16 +1942,24 @@ def sanitize_terminal_output(text: str) -> str:
         return py_sanitize_terminal_output(text)
     res = call_core_bridge("sanitize_terminal_output", text=text)
     if not isinstance(res, str):
-        raise TypeError(f"sanitize_terminal_output expected str, got {type(res).__name__}")
+        raise TypeError(
+            f"sanitize_terminal_output expected str, got {type(res).__name__}"
+        )
     return res
 
 
 def sanitize_text_content(raw_utf8: str, max_line_length: int = 4096) -> str:
     if max_line_length <= 0 or max_line_length > 1_000_000:
-        raise ValueError(f"max_line_length must be between 1 and 1000000, got {max_line_length}")
+        raise ValueError(
+            f"max_line_length must be between 1 and 1000000, got {max_line_length}"
+        )
     if not is_rust_core_enabled():
-        return py_sanitize_text_content(raw_utf8.encode("utf-8"), max_line_length=max_line_length)
-    res = call_core_bridge("sanitize_text_content", text=raw_utf8, max_line_length=max_line_length)
+        return py_sanitize_text_content(
+            raw_utf8.encode("utf-8"), max_line_length=max_line_length
+        )
+    res = call_core_bridge(
+        "sanitize_text_content", text=raw_utf8, max_line_length=max_line_length
+    )
     if not isinstance(res, str):
         raise TypeError(f"sanitize_text_content expected str, got {type(res).__name__}")
     return res
@@ -1495,11 +1982,15 @@ def defang_envelope_markers(text: str, nonce: Optional[str] = None) -> str:
         kwargs["nonce"] = nonce
     res = call_core_bridge("defang_envelope_markers", **kwargs)
     if not isinstance(res, str):
-        raise TypeError(f"defang_envelope_markers expected str, got {type(res).__name__}")
+        raise TypeError(
+            f"defang_envelope_markers expected str, got {type(res).__name__}"
+        )
     return res
 
 
-def wrap_untrusted_envelope(content: str, header: Optional[str] = None, nonce: str = "") -> str:
+def wrap_untrusted_envelope(
+    content: str, header: Optional[str] = None, nonce: str = ""
+) -> str:
     if not is_rust_core_enabled():
         return py_wrap_untrusted_envelope(content, header=header, nonce=nonce)
     kwargs: Dict[str, Any] = {"content": content, "nonce": nonce}
@@ -1507,7 +1998,9 @@ def wrap_untrusted_envelope(content: str, header: Optional[str] = None, nonce: s
         kwargs["header"] = header
     res = call_core_bridge("wrap_untrusted_envelope", **kwargs)
     if not isinstance(res, str):
-        raise TypeError(f"wrap_untrusted_envelope expected str, got {type(res).__name__}")
+        raise TypeError(
+            f"wrap_untrusted_envelope expected str, got {type(res).__name__}"
+        )
     return res
 
 
@@ -1524,6 +2017,7 @@ def get_ingest_limits() -> Dict[str, Any]:
 # Codec & Verify Loop Primitives (with Defensive Verification & Shadow Mode)
 # ============================================================================
 
+
 def decode_envelope_json(raw_json: str) -> Any:
     """
     Decodes a tagged envelope JSON string.
@@ -1537,7 +2031,9 @@ def decode_envelope_json(raw_json: str) -> Any:
     # Call Rust bridge
     envelope = call_core_bridge("decode_envelope_json", raw_json=raw_json)
     if not isinstance(envelope, dict):
-        raise CodecError(f"Bridge returned non-dictionary envelope: {type(envelope).__name__}")
+        raise CodecError(
+            f"Bridge returned non-dictionary envelope: {type(envelope).__name__}"
+        )
 
     # Defensive decode in Python
     return py_decode_value(envelope)
@@ -1547,15 +2043,27 @@ def _validate_verdict_result_shape(res: Any) -> Dict[str, Any]:
     """Validates the exact closed schema and value types of VerificationResult."""
     if not isinstance(res, dict):
         raise TypeError(f"verdict result must be a dict, got {type(res).__name__}")
-    required_keys = {"passed", "status", "error_type", "discovered", "executed", "failed", "errors"}
+    required_keys = {
+        "passed",
+        "status",
+        "error_type",
+        "discovered",
+        "executed",
+        "failed",
+        "errors",
+    }
     if set(res.keys()) != required_keys:
-        raise ValueError(f"verdict result keys mismatch: expected {required_keys}, got {set(res.keys())}")
+        raise ValueError(
+            f"verdict result keys mismatch: expected {required_keys}, got {set(res.keys())}"
+        )
     if not isinstance(res["passed"], bool):
         raise TypeError(f"'passed' must be bool, got {type(res['passed']).__name__}")
     if not isinstance(res["status"], str):
         raise TypeError(f"'status' must be str, got {type(res['status']).__name__}")
     if res["error_type"] is not None and not isinstance(res["error_type"], str):
-        raise TypeError(f"'error_type' must be Optional[str], got {type(res['error_type']).__name__}")
+        raise TypeError(
+            f"'error_type' must be Optional[str], got {type(res['error_type']).__name__}"
+        )
     for k in ("discovered", "executed", "failed", "errors"):
         if not isinstance(res[k], int) or isinstance(res[k], bool):
             raise TypeError(f"'{k}' must be int, got {type(res[k]).__name__}")
@@ -1663,7 +2171,9 @@ def verify_verdict_frame(
     return bridge_res
 
 
-def extract_example_assertions(prompt: str, entry_point: Optional[str] = None) -> List[str]:
+def extract_example_assertions(
+    prompt: str, entry_point: Optional[str] = None
+) -> List[str]:
     """
     Extracts canonical assertions from example docstring section.
     When PAI_USE_RUST_CORE is active:
@@ -1761,6 +2271,7 @@ def extract_example_assertions(prompt: str, entry_point: Optional[str] = None) -
 # Crypto & Updater Primitives (Slice 4)
 # ============================================================================
 
+
 def verify_ed25519(public_key: bytes, message: bytes, signature: bytes) -> bool:
     """
     Verifies an Ed25519 signature over `message` with `public_key`.
@@ -1802,7 +2313,9 @@ def verify_ed25519(public_key: bytes, message: bytes, signature: bytes) -> bool:
             "verify_ed25519",
             f"Bridge returned non-bool: {type(rust_ver).__name__}",
         )
-        raise BridgeProtocolError(f"Bridge returned non-bool: {type(rust_ver).__name__}")
+        raise BridgeProtocolError(
+            f"Bridge returned non-bool: {type(rust_ver).__name__}"
+        )
 
     if is_shadow_compare_enabled():
         record_shadow_comparison("verify_ed25519")
@@ -1846,6 +2359,7 @@ def verify_release(
 # Ingestion Primitives (Slice 5)
 # ============================================================================
 
+
 def ingest_file(
     file_path: str,
     root_path: Optional[str] = None,
@@ -1876,7 +2390,11 @@ def ingest_file(
     # Return Python reference fast-path rejection directly before bridge lookup.
     f_str = str(file_path)
     r_str = str(root_path) if root_path is not None else None
-    if _is_invalid_filename(f_str) or _is_invalid_filename(os.path.basename(f_str)) or (r_str is not None and _is_invalid_filename(r_str)):
+    if (
+        _is_invalid_filename(f_str)
+        or _is_invalid_filename(os.path.basename(f_str))
+        or (r_str is not None and _is_invalid_filename(r_str))
+    ):
         return py_ingest_file(
             file_path=file_path,
             root_path=root_path,
@@ -1915,14 +2433,22 @@ def ingest_file(
 
     if is_shadow_compare_enabled():
         content_digest: Optional[str] = None
-        if rust_item is not None and isinstance(rust_item.sha256, str) and rust_item.sha256:
+        if (
+            rust_item is not None
+            and isinstance(rust_item.sha256, str)
+            and rust_item.sha256
+        ):
             content_digest = rust_item.sha256
         else:
             try:
                 with open(file_path, "rb") as f_in:
                     content_digest = hashlib.sha256(f_in.read()).hexdigest()
             except Exception as exc:
-                logger.warning("Failed to compute ingest_file content_digest for %s: %s", file_path, exc)
+                logger.warning(
+                    "Failed to compute ingest_file content_digest for %s: %s",
+                    file_path,
+                    exc,
+                )
         record_shadow_comparison("ingest_file", content_digest=content_digest)
         py_item, py_rej = py_ingest_file(
             file_path=file_path,
@@ -2018,7 +2544,9 @@ def ingest_folder(
     try:
         raw_res = call_core_bridge("ingest_folder", **bridge_kwargs)
         rust_items = [IngestedItem(**it) for it in raw_res.get("items", [])]
-        rust_rejections = [IngestionRejection(**rej) for rej in raw_res.get("rejections", [])]
+        rust_rejections = [
+            IngestionRejection(**rej) for rej in raw_res.get("rejections", [])
+        ]
         rust_report = IngestionReport(
             root=raw_res.get("root", ""),
             items=rust_items,
@@ -2051,7 +2579,11 @@ def ingest_folder(
                     h.update(it.text.encode("utf-8"))
             content_digest = h.hexdigest()
         except Exception as exc:
-            logger.warning("Failed to compute ingest_folder content_digest for %s: %s", folder_path, exc)
+            logger.warning(
+                "Failed to compute ingest_folder content_digest for %s: %s",
+                folder_path,
+                exc,
+            )
         record_shadow_comparison("ingest_folder", content_digest=content_digest)
         py_report = py_ingest_folder(
             folder_path=folder_path,
@@ -2079,4 +2611,3 @@ def ingest_folder(
             return py_report
 
     return rust_report
-

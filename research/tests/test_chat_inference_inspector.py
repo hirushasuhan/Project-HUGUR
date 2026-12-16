@@ -249,7 +249,9 @@ class TestLocalInferenceForwardingAndAdmissionClamp(unittest.TestCase):
                 )
 
         with (
-            patch.object(mgr, "is_llama_server_running", return_value=True),
+            patch.object(
+                mgr, "_ensure_llama_server_for_model", return_value=(True, "ok")
+            ),
             patch("urllib.request.build_opener", return_value=_FakeOpener()),
         ):
             ok, text = mgr.query_llama_cpp(

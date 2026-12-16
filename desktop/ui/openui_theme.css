@@ -128,7 +128,7 @@ body.dark-theme .hugur-openui-root > *,
 
   --openui-text-neutral-primary: #ffffff;
   --openui-text-neutral-secondary: #a3a3a3;
-  --openui-text-neutral-tertiary: #737373;
+  --openui-text-neutral-tertiary: #8c8c8c;
   --openui-text-neutral-link: #ffffff;
   --openui-text-brand: #ffffff;
   --openui-text-accent-primary: #000000;
@@ -141,8 +141,8 @@ body.dark-theme .hugur-openui-root > *,
   --openui-interactive-accent-disabled: rgba(255, 255, 255, 0.3);
 
   --openui-border-default: #222222;
-  --openui-border-interactive: #2e2e2e;
-  --openui-border-interactive-emphasis: #525252;
+  --openui-border-interactive: #6b6b6b;
+  --openui-border-interactive-emphasis: #8c8c8c;
   --openui-border-interactive-selected: #ffffff;
   --openui-border-accent: rgba(255, 255, 255, 0.18);
   --openui-border-accent-emphasis: rgba(255, 255, 255, 0.4);
@@ -186,7 +186,7 @@ body.light-theme .hugur-openui-root > *,
 
   --openui-text-neutral-primary: #000000;
   --openui-text-neutral-secondary: #525252;
-  --openui-text-neutral-tertiary: #737373;
+  --openui-text-neutral-tertiary: #666666;
   --openui-text-neutral-link: #000000;
   --openui-text-brand: #000000;
   --openui-text-accent-primary: #ffffff;
@@ -199,8 +199,8 @@ body.light-theme .hugur-openui-root > *,
   --openui-interactive-accent-disabled: rgba(0, 0, 0, 0.3);
 
   --openui-border-default: #e5e5e5;
-  --openui-border-interactive: #d4d4d4;
-  --openui-border-interactive-emphasis: #737373;
+  --openui-border-interactive: #767676;
+  --openui-border-interactive-emphasis: #525252;
   --openui-border-interactive-selected: #000000;
   --openui-border-accent: rgba(0, 0, 0, 0.12);
   --openui-border-accent-emphasis: rgba(0, 0, 0, 0.35);
@@ -212,7 +212,7 @@ body.light-theme .hugur-openui-root > *,
 
   --openui-text-info-primary: #262626;
   --openui-text-success-primary: #15803d;
-  --openui-text-alert-primary: #a16207;
+  --openui-text-alert-primary: #854d0e;
   --openui-text-danger-primary: #b91c1c;
 
   --openui-font-body: var(--font-sans);
@@ -308,4 +308,9 @@ body.light-theme .hugur-openui-root > *,
 .hugur-openui-root select,
 .hugur-openui-root textarea {
   font-family: var(--font-sans);
+}
+
+.hugur-openui-root :is(button, a, input, select, textarea, summary, [role="button"], [tabindex]):focus-visible {
+  outline: 2px solid var(--border-glow);
+  outline-offset: 2px;
 }
