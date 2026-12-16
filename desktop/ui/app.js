@@ -1224,9 +1224,21 @@ async function applyChatJobLifecycleEvent(payload) {
   if (!payload || !payload.task_id) return;
   const taskId = payload.task_id;
   const status = String(payload.status || "").toLowerCase();
-  const jobInfo = typeof activeChatJobs !== "undefined" ? activeChatJobs.get(taskId) : null;
+  if (status !== "completed" && status !== "error" && status !== "aborted") {
+    return;
+  }
 
-  if (status === "completed" && jobInfo) {
+  const jobInfo = typeof activeChatJobs !== "undefined" ? activeChatJobs.get(taskId) : null;
+  if (!jobInfo) {
+    if (isAppWindowHidden() && !hasPendingBackgroundTasks()) {
+      connectStatusStream("disconnected");
+    }
+    return;
+  }
+
+  if (status === "completed") {
+    if (jobInfo._finalizing) return;
+    jobInfo._finalizing = true;
     try {
       const res = await fetch(`${API_BASE}/api/chat/status?task_id=${encodeURIComponent(taskId)}`);
       if (res.ok) {
@@ -1235,7 +1247,42 @@ async function applyChatJobLifecycleEvent(payload) {
           finalizeCompletedChatJob(taskId, jobInfo, data.task.result || {});
         }
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      jobInfo._finalizing = false;
+    }
+  } else if (status === "error") {
+    activeChatJobs.delete(taskId);
+    const errText = payload.error || "Execution error in background engine";
+    const errorRecord = {
+      role: "assistant",
+      text: `Error: ${errText}`,
+      userPrompt: jobInfo.promptToSend,
+      timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    };
+    if (typeof saveTurnToSessionById === "function") {
+      saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
+    }
+    if (typeof activeSessionId !== "undefined" && activeSessionId === jobInfo.targetSessionId) {
+      const botMsgEl = document.getElementById(jobInfo.botMsgId);
+      if (!botMsgEl) {
+        const curSes = typeof chatSessions !== "undefined" ? chatSessions.find((s) => s.id === activeSessionId) : null;
+        if (curSes && typeof loadSessionMessages === "function") loadSessionMessages(curSes);
+      } else if (typeof updateAssistantError === "function") {
+        updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend);
+      }
+      if (typeof setSendButtonState === "function") setSendButtonState("idle");
+    }
+    if (typeof renderChatHistorySidebar === "function") renderChatHistorySidebar();
+  } else if (status === "aborted") {
+    activeChatJobs.delete(taskId);
+    if (typeof activeSessionId !== "undefined" && activeSessionId === jobInfo.targetSessionId) {
+      if (typeof renderGenerationStopped === "function") {
+        renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
+      }
+      if (typeof setSendButtonState === "function") setSendButtonState("idle");
+    }
+    if (typeof renderChatHistorySidebar === "function") renderChatHistorySidebar();
   }
 
   if (isAppWindowHidden() && !hasPendingBackgroundTasks()) {
@@ -5141,15 +5188,18 @@ async function streamChatJobUntilComplete(taskId) {
         scheduleRender();
       } else if (evName === "done") {
         finished = true;
+        if (!activeChatJobs.has(taskId)) return;
         finalizeCompletedChatJob(taskId, jobInfo, payload.result || {});
       } else if (evName === "aborted") {
         finished = true;
+        if (!activeChatJobs.has(taskId)) return;
         activeChatJobs.delete(taskId);
         renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
         renderChatHistorySidebar();
         setSendButtonState("idle");
       } else if (evName === "error") {
         finished = true;
+        if (!activeChatJobs.has(taskId)) return;
         activeChatJobs.delete(taskId);
         const errText = payload.error || "Execution error in background engine";
         const errorRecord = {
@@ -17348,6 +17398,11 @@ async function updateDeveloperServerConfig(updates) {
     });
     const data = await resp.json().catch(() => ({}));
     if (resp.status === 409 && data.port_conflict) {
+      _devApplyStatusToUI(data);
+      const portInputEl = document.getElementById("dev-port-input");
+      if (portInputEl && data.port) {
+        portInputEl.value = String(_devServerState.port);
+      }
       _devRenderPortConflict(data.error, data.suggested_port);
       showToast(data.error || "Port already in use.", "warning", "Port Conflict");
       return data;
@@ -17428,6 +17483,7 @@ function setupDeveloperLocalServer() {
           });
           const data = await resp.json().catch(() => ({}));
           if (resp.status === 409 && data.port_conflict) {
+            _devApplyStatusToUI(data);
             _devRenderPortConflict(data.error, data.suggested_port);
             showToast(data.error || "Port already in use.", "warning", "Port Conflict");
           } else if (resp.ok && data.running) {

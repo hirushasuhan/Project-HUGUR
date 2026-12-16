@@ -26,9 +26,35 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  python-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install Ruff
+        run: |
+          python -m pip install --upgrade pip
+          pip install ruff==0.17.6
+
+      - name: Ruff Lint Check
+        run: |
+          ruff check .
+
+      - name: Ruff Format Check
+        run: |
+          ruff format --check .
+
   release-preflight:
     if: ${{ inputs.run_release_preflight || inputs.release_version != '' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,6 +81,7 @@ jobs:
 
   trust-root-guard:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -80,9 +107,15 @@ jobs:
             python tools/check_trust_root.py
           fi
 
+      - name: Run CI Gate & Ruleset Governance Tests
+        run: |
+          python tools/test_ci_gate_workflow.py -v
+          python tools/test_check_ruleset_drift.py -v
+
   threat-model-sync:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -99,10 +132,13 @@ jobs:
           python tools/test_check_threat_model_sync.py -v
 
       - name: Verify Threat-Model Synchronization for Boundary Changes
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           python tools/check_threat_model_sync.py \
-            --base "${{ github.event.pull_request.base.sha }}" \
-            --head "${{ github.event.pull_request.head.sha }}"
+            --base "$PR_BASE_SHA" \
+            --head "$PR_HEAD_SHA"
 
   python-research:
     runs-on: windows-latest
@@ -644,13 +680,15 @@ jobs:
   ci-gate:
     name: ci-gate
     runs-on: ubuntu-latest
-    needs: [release-preflight, trust-root-guard, threat-model-sync, python-research, rust-core, linux-portability, packaging-ci]
+    timeout-minutes: 5
+    needs: [python-lint, release-preflight, trust-root-guard, threat-model-sync, python-research, rust-core, linux-portability, packaging-ci]
     if: always()
     steps:
       - name: Verify all required CI jobs succeeded
         shell: bash
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           python3 - <<'PY'
           import json
@@ -668,20 +706,30 @@ jobs:
               print("::error title=ci-gate empty needs payload::No upstream job results were provided to ci-gate.")
               sys.exit(1)
 
+          event_name = os.environ.get("EVENT_NAME", "").strip()
+
           failures = []
           summary_lines = [
               "## CI Gate Summary",
+              "",
+              f"Event: `{event_name or 'unknown'}`",
               "",
               "| Job | Result | Status |",
               "| --- | --- | --- |",
           ]
 
-          CONDITIONAL_JOBS = {"release-preflight", "threat-model-sync"}
+          ALWAYS_CONDITIONAL_JOBS = {"release-preflight"}
+          PUSH_OR_CALL_CONDITIONAL_JOBS = {"threat-model-sync"}
           for job_name in sorted(needs):
               info = needs[job_name]
               result = info.get("result") if isinstance(info, dict) else None
-              if job_name in CONDITIONAL_JOBS:
+              if job_name in ALWAYS_CONDITIONAL_JOBS:
                   passed = result in ("success", "skipped")
+              elif job_name in PUSH_OR_CALL_CONDITIONAL_JOBS:
+                  if event_name in ("push", "workflow_call"):
+                      passed = result in ("success", "skipped")
+                  else:
+                      passed = result == "success"
               else:
                   passed = result == "success"
               status_label = "PASS" if passed else "FAIL"

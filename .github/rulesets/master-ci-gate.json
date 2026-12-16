@@ -1,5 +1,5 @@
 {
-  "name": "Protect master and build-stage with ci-gate",
+  "name": "Protect master and build-stage with ci-gate and Desktop CI Gate",
   "target": "branch",
   "enforcement": "active",
   "conditions": {
@@ -23,8 +23,8 @@
       "type": "pull_request",
       "parameters": {
         "required_approving_review_count": 0,
-        "dismiss_stale_reviews_on_push": false,
-        "require_code_owner_review": false,
+        "dismiss_stale_reviews_on_push": true,
+        "require_code_owner_review": true,
         "require_last_push_approval": false,
         "required_review_thread_resolution": false
       }
@@ -37,6 +37,9 @@
         "required_status_checks": [
           {
             "context": "ci-gate"
+          },
+          {
+            "context": "Desktop CI Gate"
           }
         ]
       }
