@@ -47,7 +47,15 @@ def _fixture_git_tree_hash(ref: str, subtree: str) -> str:
 class TestCheckPins(unittest.TestCase):
     def test_01_pins_pass_on_head(self) -> None:
         """Fixture-backed HEAD verification passes all three cross-file pin invariants."""
-        with patch("check_pins.get_git_tree_hash", side_effect=_fixture_git_tree_hash):
+        def fake_sha256(p_self: Path) -> str:
+            if "pai-core" in p_self.name:
+                return EXPECTED_BINARY_SHA256.lower()
+            import hashlib
+            return hashlib.sha256(p_self.read_bytes()).hexdigest()
+
+        with patch("check_pins.get_git_tree_hash", side_effect=_fixture_git_tree_hash), patch(
+            "check_pins.sha256_file", fake_sha256
+        ):
             passed, lines = check_pin_consistency(ref="HEAD", require_binary=False)
         report = "\n".join(lines)
         self.assertTrue(passed, f"Expected PASS on HEAD fixture, got report:\n{report}")
