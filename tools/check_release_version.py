@@ -83,7 +83,11 @@ def read_release_versions(
     """
     targets: list[tuple[str, Path, object]] = [
         ("VERSION", repo_root / "VERSION", _read_plain_version_file),
-        ("desktop/ui/VERSION", repo_root / "desktop" / "ui" / "VERSION", _read_plain_version_file),
+        (
+            "desktop/ui/VERSION",
+            repo_root / "desktop" / "ui" / "VERSION",
+            _read_plain_version_file,
+        ),
         (
             "desktop/src-tauri/Cargo.toml",
             repo_root / "desktop" / "src-tauri" / "Cargo.toml",
@@ -97,7 +101,11 @@ def read_release_versions(
     ]
     if include_core_crate:
         targets.append(
-            ("core/Cargo.toml", repo_root / "core" / "Cargo.toml", _read_cargo_toml_version)
+            (
+                "core/Cargo.toml",
+                repo_root / "core" / "Cargo.toml",
+                _read_cargo_toml_version,
+            )
         )
 
     versions: dict[str, str] = {}
@@ -134,7 +142,10 @@ def verify_release_versions(
     else:
         root_ver = versions.get("VERSION")
         if not root_ver:
-            errors.insert(0, "Cannot infer expected version because root VERSION could not be read.")
+            errors.insert(
+                0,
+                "Cannot infer expected version because root VERSION could not be read.",
+            )
             return False, "", versions, errors
         try:
             target = normalize_version(root_ver)

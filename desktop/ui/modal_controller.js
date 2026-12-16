@@ -202,7 +202,7 @@
     }
 
     for (const el of desiredInert) {
-      if (!inertedElements.has(el)) {
+      if (!inertedElements.has(el) && !el.inert && !el.hasAttribute("inert")) {
         applyInert(el);
         inertedElements.add(el);
       }

@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -57,7 +57,7 @@ def _rebuild_caches(agents: List[Dict[str, Any]]) -> None:
         if short_a:
             by_alias[short_a] = ag
             by_alias[short_a.replace("_", "-")] = ag
-        for ea in (ag.get("ecc_aliases") or []):
+        for ea in ag.get("ecc_aliases") or []:
             ea_norm = str(ea or "").strip().lower().replace("_", "-")
             if ea_norm and ea_norm not in by_id and ea_norm not in by_alias:
                 by_alias[ea_norm] = ag
@@ -79,7 +79,9 @@ def load_agency_catalog(force_reload: bool = False) -> List[Dict[str, Any]]:
         return []
     try:
         raw = json.loads(cat_path.read_text(encoding="utf-8", errors="replace"))
-        agents = [a for a in (raw.get("agents") or []) if isinstance(a, dict) and a.get("id")]
+        agents = [
+            a for a in (raw.get("agents") or []) if isinstance(a, dict) and a.get("id")
+        ]
         _rebuild_caches(agents)
         return agents
     except Exception:
@@ -109,15 +111,19 @@ def get_agency_agent(handle: str) -> Optional[Dict[str, Any]]:
     # Unambiguous prefix fallback for long slugs (>= 5 chars)
     if len(key) >= 5 and _CATALOG_CACHE:
         prefix_matches = [
-            ag for ag in _CATALOG_CACHE
-            if str(ag.get("short_alias") or "").startswith(key) or str(ag.get("id") or "").startswith(key)
+            ag
+            for ag in _CATALOG_CACHE
+            if str(ag.get("short_alias") or "").startswith(key)
+            or str(ag.get("id") or "").startswith(key)
         ]
         if len(prefix_matches) == 1:
             return prefix_matches[0]
     return None
 
 
-def search_agency_agents(query: str = "", division: str = "", limit: int = 50) -> List[Dict[str, Any]]:
+def search_agency_agents(
+    query: str = "", division: str = "", limit: int = 50
+) -> List[Dict[str, Any]]:
     """Searches the 280+ agent catalog by handle, name, division, tags, or description."""
     agents = load_agency_catalog()
     q = (query or "").strip().lstrip("@").lower().replace("_", "-")
@@ -150,9 +156,17 @@ def search_agency_agents(query: str = "", division: str = "", limit: int = 50) -
             continue
 
         score = 0
-        if short_a == q or aid == q or q in (str(e).lower() for e in (ag.get("ecc_aliases") or [])):
+        if (
+            short_a == q
+            or aid == q
+            or q in (str(e).lower() for e in (ag.get("ecc_aliases") or []))
+        ):
             score = 100
-        elif short_a.startswith(q) or aid.startswith(q) or any(str(e).lower().startswith(q) for e in (ag.get("ecc_aliases") or [])):
+        elif (
+            short_a.startswith(q)
+            or aid.startswith(q)
+            or any(str(e).lower().startswith(q) for e in (ag.get("ecc_aliases") or []))
+        ):
             score = 80
         elif q in short_a or q in aid or q in ecc_al:
             score = 60
@@ -202,7 +216,9 @@ class AgentMentionResolution:
         ]
 
 
-def build_agent_persona_context(agents: Sequence[Dict[str, Any]], max_chars: int = 3600) -> str:
+def build_agent_persona_context(
+    agents: Sequence[Dict[str, Any]], max_chars: int = 3600
+) -> str:
     """Formats one or more resolved Agency agents into a clean instruction block."""
     if not agents:
         return ""
@@ -210,10 +226,14 @@ def build_agent_persona_context(agents: Sequence[Dict[str, Any]], max_chars: int
     used = 0
     for idx, ag in enumerate(agents, 1):
         handle = ag.get("short_alias") or ag.get("id")
-        sys_p = ingest.defang_envelope_markers(str(ag.get("system_prompt") or "")).strip()
+        sys_p = ingest.defang_envelope_markers(
+            str(ag.get("system_prompt") or "")
+        ).strip()
         if ingest.scan_secret_content(sys_p) is not None:
             continue
-        per_budget = max(550, min(1400, (max_chars - used) // max(1, len(agents) - idx + 1)))
+        per_budget = max(
+            550, min(1400, (max_chars - used) // max(1, len(agents) - idx + 1))
+        )
         entry = (
             f"### Summoned Agent {idx}: @{handle} ({ag.get('name', handle)})\n"
             f"- Division: {ag.get('division', 'general')} | Orchestration Slot: {ag.get('nexus_role', 'specialist_developer')}\n"
@@ -268,7 +288,9 @@ def resolve_agent_mentions(prompt: str, max_agents: int = 5) -> AgentMentionReso
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     if not cleaned and matched:
         names = ", ".join(str(a.get("name") or a.get("id")) for a in matched)
-        cleaned = f"Introduce your capabilities, workflow, and how you can help as: {names}."
+        cleaned = (
+            f"Introduce your capabilities, workflow, and how you can help as: {names}."
+        )
 
     role_map: Dict[str, List[Dict[str, Any]]] = {}
     for ag in matched:

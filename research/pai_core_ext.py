@@ -41,7 +41,9 @@ class NativeExtensionError(RuntimeError):
     """Raised when loading, verifying, or invoking the native `pai_core_ext` library fails."""
 
 
-def _env_first(primary: str, legacy: str, default: Optional[str] = None) -> Optional[str]:
+def _env_first(
+    primary: str, legacy: str, default: Optional[str] = None
+) -> Optional[str]:
     val = os.environ.get(primary)
     if val is not None and val != "":
         return val
@@ -84,7 +86,9 @@ def verify_pinned_ext_hash(lib_path: str) -> Optional[str]:
     try:
         mtime = os.path.getmtime(lib_path)
     except OSError as exc:
-        raise NativeExtensionError(f"Native extension library not accessible at '{lib_path}': {exc}") from exc
+        raise NativeExtensionError(
+            f"Native extension library not accessible at '{lib_path}': {exc}"
+        ) from exc
 
     if (
         _VERIFIED_EXT_HASH_CACHE is not None
@@ -116,7 +120,9 @@ class NativeCoreExt:
         try:
             lib = ctypes.CDLL(lib_path)
         except OSError as exc:
-            raise NativeExtensionError(f"Failed to load native extension '{lib_path}': {exc}") from exc
+            raise NativeExtensionError(
+                f"Failed to load native extension '{lib_path}': {exc}"
+            ) from exc
         self._lib = lib
 
         c_u8_p = ctypes.c_char_p
@@ -200,7 +206,14 @@ class NativeCoreExt:
         self._wrap_untrusted_envelope.restype = c_int32
 
         self._verify_ed25519 = lib.pai_ext_verify_ed25519
-        self._verify_ed25519.argtypes = [c_u8_p, c_size_t, c_u8_p, c_size_t, c_u8_p, c_size_t]
+        self._verify_ed25519.argtypes = [
+            c_u8_p,
+            c_size_t,
+            c_u8_p,
+            c_size_t,
+            c_u8_p,
+            c_size_t,
+        ]
         self._verify_ed25519.restype = c_int32
 
         self._bridge_call_json = lib.pai_ext_bridge_call_json
@@ -246,7 +259,9 @@ class NativeCoreExt:
             return False
         raise NativeExtensionError(f"pai_ext_is_junk_dir failed with code {rc}")
 
-    def scan_secret_content(self, text: str, file_path: Optional[str] = None) -> Optional[str]:
+    def scan_secret_content(
+        self, text: str, file_path: Optional[str] = None
+    ) -> Optional[str]:
         tb = text.encode("utf-8")
         if file_path is None:
             fb = None
@@ -256,7 +271,9 @@ class NativeCoreExt:
             flen = len(fb)
         out_ptr = self._c_void_p()
         out_len = self._c_size_t(0)
-        rc = self._scan_secret_content(tb, len(tb), fb, flen, self._byref(out_ptr), self._byref(out_len))
+        rc = self._scan_secret_content(
+            tb, len(tb), fb, flen, self._byref(out_ptr), self._byref(out_len)
+        )
         data = self._take_bytes(out_ptr, out_len)
         if rc == EXT_FALSE:
             return None
@@ -268,7 +285,9 @@ class NativeCoreExt:
         hb = header.encode("utf-8")
         out_ptr = self._c_void_p()
         out_len = self._c_size_t(0)
-        rc = self._sanitize_header(hb, len(hb), self._byref(out_ptr), self._byref(out_len))
+        rc = self._sanitize_header(
+            hb, len(hb), self._byref(out_ptr), self._byref(out_len)
+        )
         data = self._take_bytes(out_ptr, out_len)
         if rc != EXT_OK:
             raise NativeExtensionError(f"pai_ext_sanitize_header failed with code {rc}")
@@ -278,10 +297,14 @@ class NativeCoreExt:
         tb = text.encode("utf-8")
         out_ptr = self._c_void_p()
         out_len = self._c_size_t(0)
-        rc = self._sanitize_terminal_output(tb, len(tb), self._byref(out_ptr), self._byref(out_len))
+        rc = self._sanitize_terminal_output(
+            tb, len(tb), self._byref(out_ptr), self._byref(out_len)
+        )
         data = self._take_bytes(out_ptr, out_len)
         if rc != EXT_OK:
-            raise NativeExtensionError(f"pai_ext_sanitize_terminal_output failed with code {rc}")
+            raise NativeExtensionError(
+                f"pai_ext_sanitize_terminal_output failed with code {rc}"
+            )
         return data.decode("utf-8")
 
     def sanitize_text_content(self, text: str, max_line_length: int = 4096) -> str:
@@ -293,9 +316,13 @@ class NativeCoreExt:
         )
         data = self._take_bytes(out_ptr, out_len)
         if rc == EXT_ERR_INVALID_PARAM:
-            raise ValueError("Rust core bridge error (InvalidParameter): max_line_length must be between 1 and 1000000")
+            raise ValueError(
+                "Rust core bridge error (InvalidParameter): max_line_length must be between 1 and 1000000"
+            )
         if rc != EXT_OK:
-            raise NativeExtensionError(f"pai_ext_sanitize_text_content failed with code {rc}")
+            raise NativeExtensionError(
+                f"pai_ext_sanitize_text_content failed with code {rc}"
+            )
         return data.decode("utf-8")
 
     def defang_envelope_markers(self, text: str, nonce: Optional[str] = None) -> str:
@@ -308,13 +335,19 @@ class NativeCoreExt:
             nlen = len(nb)
         out_ptr = self._c_void_p()
         out_len = self._c_size_t(0)
-        rc = self._defang_envelope_markers(tb, len(tb), nb, nlen, self._byref(out_ptr), self._byref(out_len))
+        rc = self._defang_envelope_markers(
+            tb, len(tb), nb, nlen, self._byref(out_ptr), self._byref(out_len)
+        )
         data = self._take_bytes(out_ptr, out_len)
         if rc != EXT_OK:
-            raise NativeExtensionError(f"pai_ext_defang_envelope_markers failed with code {rc}")
+            raise NativeExtensionError(
+                f"pai_ext_defang_envelope_markers failed with code {rc}"
+            )
         return data.decode("utf-8")
 
-    def wrap_untrusted_envelope(self, content: str, header: Optional[str], nonce: str) -> str:
+    def wrap_untrusted_envelope(
+        self, content: str, header: Optional[str], nonce: str
+    ) -> str:
         cb = content.encode("utf-8")
         if header is None:
             hb = None
@@ -326,14 +359,25 @@ class NativeCoreExt:
         out_ptr = self._c_void_p()
         out_len = self._c_size_t(0)
         rc = self._wrap_untrusted_envelope(
-            cb, len(cb), hb, hlen, nb, len(nb), self._byref(out_ptr), self._byref(out_len)
+            cb,
+            len(cb),
+            hb,
+            hlen,
+            nb,
+            len(nb),
+            self._byref(out_ptr),
+            self._byref(out_len),
         )
         data = self._take_bytes(out_ptr, out_len)
         if rc != EXT_OK:
-            raise NativeExtensionError(f"pai_ext_wrap_untrusted_envelope failed with code {rc}")
+            raise NativeExtensionError(
+                f"pai_ext_wrap_untrusted_envelope failed with code {rc}"
+            )
         return data.decode("utf-8")
 
-    def verify_ed25519_hex(self, public_key_hex: str, message_hex: str, signature_hex: str) -> bool:
+    def verify_ed25519_hex(
+        self, public_key_hex: str, message_hex: str, signature_hex: str
+    ) -> bool:
         pk_clean = public_key_hex.strip()
         sig_clean = signature_hex.strip()
         msg_clean = message_hex.strip()
@@ -346,7 +390,12 @@ class NativeCoreExt:
         except ValueError:
             return False
         rc = self._verify_ed25519(
-            pk_bytes, len(pk_bytes), msg_bytes, len(msg_bytes), sig_bytes, len(sig_bytes)
+            pk_bytes,
+            len(pk_bytes),
+            msg_bytes,
+            len(msg_bytes),
+            sig_bytes,
+            len(sig_bytes),
         )
         if rc == EXT_TRUE:
             return True
@@ -357,10 +406,14 @@ class NativeCoreExt:
     def bridge_call_json(self, req_bytes: bytes) -> bytes:
         out_ptr = self._c_void_p()
         out_len = self._c_size_t(0)
-        rc = self._bridge_call_json(req_bytes, len(req_bytes), self._byref(out_ptr), self._byref(out_len))
+        rc = self._bridge_call_json(
+            req_bytes, len(req_bytes), self._byref(out_ptr), self._byref(out_len)
+        )
         data = self._take_bytes(out_ptr, out_len)
         if rc == EXT_ERR_PANIC:
-            raise NativeExtensionError("pai_ext_bridge_call_json panicked in native extension")
+            raise NativeExtensionError(
+                "pai_ext_bridge_call_json panicked in native extension"
+            )
         return data
 
     def handshake(self, expected_vectors_hash: Optional[str] = None) -> Dict[str, Any]:
@@ -368,12 +421,16 @@ class NativeCoreExt:
         try:
             resp = json.loads(raw_resp.decode("utf-8"))
         except Exception as exc:
-            raise NativeExtensionError(f"Native extension handshake returned invalid JSON: {exc}") from exc
+            raise NativeExtensionError(
+                f"Native extension handshake returned invalid JSON: {exc}"
+            ) from exc
         if not isinstance(resp, dict) or resp.get("status") != "ok":
             raise NativeExtensionError(f"Native extension handshake rejected: {resp}")
         result = resp.get("result", {})
         if not isinstance(result, dict) or result.get("protocol_version") != 1:
-            raise NativeExtensionError(f"Incompatible native extension protocol version: {result}")
+            raise NativeExtensionError(
+                f"Incompatible native extension protocol version: {result}"
+            )
         if expected_vectors_hash is not None:
             ext_hash = result.get("conformance_vectors_hash")
             if ext_hash != expected_vectors_hash:
@@ -437,7 +494,9 @@ def load_native_ext(
     if explicit_ext:
         p = Path(explicit_ext).resolve()
         if not p.is_file():
-            raise NativeExtensionError(f"Configured HUGUR_CORE_EXT/PAI_CORE_EXT='{explicit_ext}' does not exist")
+            raise NativeExtensionError(
+                f"Configured HUGUR_CORE_EXT/PAI_CORE_EXT='{explicit_ext}' does not exist"
+            )
         cand_str = str(p)
         verify_pinned_ext_hash(cand_str)
         ext = NativeCoreExt(cand_str)
@@ -475,7 +534,9 @@ def load_native_ext(
             _NATIVE_EXT_NOT_FOUND = False
             return ext
         except Exception as exc:
-            logger.debug("Native extension candidate %s failed load/handshake: %s", cand_str, exc)
+            logger.debug(
+                "Native extension candidate %s failed load/handshake: %s", cand_str, exc
+            )
             if pinned_hash:
                 raise
             continue
