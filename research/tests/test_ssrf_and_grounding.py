@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import http.server
 import inspect
 import json
@@ -845,6 +846,31 @@ class TestSharedGuardedHttpOpener(unittest.TestCase):
             for hdr in net_guard.SENSITIVE_REDIRECT_HEADERS:
                 self.assertNotIn(hdr, cross_hdrs)
             self.assertIn("user-agent", cross_hdrs)
+
+    def test_net_guard_has_no_duplicate_top_level_definitions(self) -> None:
+        net_guard_path = Path(__file__).resolve().parent.parent / "net_guard.py"
+        tree = ast.parse(
+            net_guard_path.read_text(encoding="utf-8"),
+            filename=str(net_guard_path),
+        )
+        seen: dict[str, int] = {}
+        duplicates: list[str] = []
+        for node in tree.body:
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node.name in seen:
+                    duplicates.append(
+                        f"{node.name} (lines {seen[node.name]} and {node.lineno})"
+                    )
+                else:
+                    seen[node.name] = node.lineno
+        self.assertEqual(
+            duplicates,
+            [],
+            f"Duplicate top-level definitions in net_guard.py: {duplicates}",
+        )
+        self.assertIn("GuardedRedirectHandler", seen)
+        self.assertIn("build_safe_opener", seen)
+        self.assertIn("_call_validator", seen)
 
 
 class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvMixin):

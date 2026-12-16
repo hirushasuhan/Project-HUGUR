@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Unit tests for the Windows CI aggregator gate, ruleset spec, and docs.
+"""Unit tests for the Windows CI aggregator gate, ruleset spec, drift audit, and docs.
 
 Uses Python stdlib only so it runs in any repository environment without extra
 dependencies. Executes the inline Python script directly extracted from the
 `ci-gate` job in `.github/workflows/windows-ci.yml` against both positive and
-negative controls (failure, cancelled, skipped, empty, malformed).
+negative controls (failure, cancelled, skipped, event-aware threat-model-sync,
+empty, malformed).
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 WORKFLOW_PATH = WORKFLOWS_DIR / "windows-ci.yml"
+DESKTOP_WORKFLOW_PATH = WORKFLOWS_DIR / "desktop-ci.yml"
+DRIFT_WORKFLOW_PATH = WORKFLOWS_DIR / "ruleset-drift-audit.yml"
 RULESET_PATH = REPO_ROOT / ".github" / "rulesets" / "master-ci-gate.json"
 PR_TEMPLATE_PATH = REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
 CONTRIBUTING_PATH = REPO_ROOT / "CONTRIBUTING.md"
@@ -33,6 +36,11 @@ REQUIRED_UPSTREAM_JOBS = (
     "rust-core",
     "linux-portability",
     "packaging-ci",
+)
+
+EXPECTED_RULESET_CONTEXTS = (
+    "ci-gate",
+    "Desktop CI Gate",
 )
 
 
@@ -91,7 +99,9 @@ class TestCiGateWorkflow(unittest.TestCase):
         cls.ci_gate_script = extract_ci_gate_python_script(cls.workflow_text)
 
     def _run_gate_script(
-        self, needs_payload: str | None
+        self,
+        needs_payload: str | None,
+        event_name: str | None = "pull_request",
     ) -> tuple[subprocess.CompletedProcess[str], str]:
         with tempfile.NamedTemporaryFile("w+", encoding="utf-8", delete=False) as tmp:
             summary_path = tmp.name
@@ -102,6 +112,10 @@ class TestCiGateWorkflow(unittest.TestCase):
                 env.pop("NEEDS_JSON", None)
             else:
                 env["NEEDS_JSON"] = needs_payload
+            if event_name is None:
+                env.pop("EVENT_NAME", None)
+            else:
+                env["EVENT_NAME"] = event_name
             proc = subprocess.run(
                 [sys.executable, "-c", self.ci_gate_script],
                 env=env,
@@ -133,6 +147,7 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn("runs-on: ubuntu-latest", self.ci_gate_block)
         self.assertIn("if: always()", self.ci_gate_block)
         self.assertIn("NEEDS_JSON: ${{ toJSON(needs) }}", self.ci_gate_block)
+        self.assertIn("EVENT_NAME: ${{ github.event_name }}", self.ci_gate_block)
         # Keep runtime minimal: ci-gate does not need actions/checkout.
         self.assertNotIn("actions/checkout", self.ci_gate_block)
 
@@ -153,6 +168,10 @@ class TestCiGateWorkflow(unittest.TestCase):
         ]
         self.assertEqual(set(declared_needs), set(all_non_gate_jobs))
 
+    def test_windows_ci_runs_ci_gate_and_drift_unit_tests(self) -> None:
+        self.assertIn("tools/test_ci_gate_workflow.py", self.workflow_text)
+        self.assertIn("tools/test_check_ruleset_drift.py", self.workflow_text)
+
     def test_live_network_step_remains_informational(self) -> None:
         py_block = extract_job_block(self.workflow_text, "python-research")
         m = re.search(
@@ -168,7 +187,7 @@ class TestCiGateWorkflow(unittest.TestCase):
         payload = json.dumps(
             {job: {"result": "success"} for job in REQUIRED_UPSTREAM_JOBS}
         )
-        proc, summary = self._run_gate_script(payload)
+        proc, summary = self._run_gate_script(payload, event_name="pull_request")
         self.assertEqual(
             proc.returncode,
             0,
@@ -178,12 +197,76 @@ class TestCiGateWorkflow(unittest.TestCase):
         for job in REQUIRED_UPSTREAM_JOBS:
             self.assertIn(f"| `{job}` | `success` | PASS |", summary)
 
+    def test_ci_gate_event_aware_threat_model_sync_gating(self) -> None:
+        base = {job: {"result": "success"} for job in REQUIRED_UPSTREAM_JOBS}
+        base["release-preflight"] = {"result": "skipped"}
+
+        # pull_request: threat-model-sync=success passes.
+        pr_pass = dict(base, **{"threat-model-sync": {"result": "success"}})
+        proc, summary = self._run_gate_script(
+            json.dumps(pr_pass), event_name="pull_request"
+        )
+        self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr!r}")
+        self.assertIn("| `threat-model-sync` | `success` | PASS |", summary)
+
+        # pull_request: threat-model-sync=skipped MUST fail closed.
+        pr_skip = dict(base, **{"threat-model-sync": {"result": "skipped"}})
+        proc, summary = self._run_gate_script(
+            json.dumps(pr_skip), event_name="pull_request"
+        )
+        self.assertNotEqual(
+            proc.returncode,
+            0,
+            "ci-gate must fail when threat-model-sync is skipped on pull_request",
+        )
+        self.assertIn("threat-model-sync=skipped", proc.stdout)
+        self.assertIn("| `threat-model-sync` | `skipped` | FAIL |", summary)
+
+        # pull_request: threat-model-sync=failure MUST fail.
+        pr_fail = dict(base, **{"threat-model-sync": {"result": "failure"}})
+        proc, _ = self._run_gate_script(json.dumps(pr_fail), event_name="pull_request")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("threat-model-sync=failure", proc.stdout)
+
+        # push and workflow_call: threat-model-sync=skipped passes.
+        for allowed_event in ("push", "workflow_call"):
+            with self.subTest(event_name=allowed_event):
+                proc, summary = self._run_gate_script(
+                    json.dumps(pr_skip), event_name=allowed_event
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"Expected pass on {allowed_event}, got stdout={proc.stdout!r}",
+                )
+                self.assertIn("| `threat-model-sync` | `skipped` | PASS |", summary)
+
+                # failure still fails even on push / workflow_call.
+                proc_fail, _ = self._run_gate_script(
+                    json.dumps(pr_fail), event_name=allowed_event
+                )
+                self.assertNotEqual(proc_fail.returncode, 0)
+
+        # Missing or unexpected EVENT_NAME with skipped threat-model-sync fails closed.
+        for bad_event in (None, "", "workflow_dispatch"):
+            with self.subTest(bad_event=bad_event):
+                proc, _ = self._run_gate_script(
+                    json.dumps(pr_skip), event_name=bad_event
+                )
+                self.assertNotEqual(
+                    proc.returncode,
+                    0,
+                    f"ci-gate must fail closed when EVENT_NAME={bad_event!r}",
+                )
+
     def test_ci_gate_script_negative_controls_fail_closed(self) -> None:
         for bad_result in ("failure", "cancelled", "skipped"):
             with self.subTest(bad_result=bad_result):
                 data = {job: {"result": "success"} for job in REQUIRED_UPSTREAM_JOBS}
                 data["linux-portability"] = {"result": bad_result}
-                proc, summary = self._run_gate_script(json.dumps(data))
+                proc, summary = self._run_gate_script(
+                    json.dumps(data), event_name="pull_request"
+                )
                 self.assertNotEqual(
                     proc.returncode, 0, f"ci-gate must fail when a job is {bad_result}"
                 )
@@ -196,7 +279,7 @@ class TestCiGateWorkflow(unittest.TestCase):
         with self.subTest(case="future_job_failure"):
             data = {job: {"result": "success"} for job in REQUIRED_UPSTREAM_JOBS}
             data["desktop-tauri-ci"] = {"result": "failure"}
-            proc, _ = self._run_gate_script(json.dumps(data))
+            proc, _ = self._run_gate_script(json.dumps(data), event_name="pull_request")
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("desktop-tauri-ci=failure", proc.stdout)
 
@@ -207,7 +290,7 @@ class TestCiGateWorkflow(unittest.TestCase):
             ("malformed_json", "{not-json"),
         ):
             with self.subTest(case=label):
-                proc, _ = self._run_gate_script(payload)
+                proc, _ = self._run_gate_script(payload, event_name="pull_request")
                 self.assertNotEqual(
                     proc.returncode, 0, f"ci-gate must fail closed for {label}"
                 )
@@ -229,16 +312,40 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         self.assertIn("pull_request", rules_by_type)
         self.assertIn("required_status_checks", rules_by_type)
 
+        pr_params = rules_by_type["pull_request"]["parameters"]
+        self.assertIs(pr_params["require_code_owner_review"], True)
+        self.assertIs(pr_params["dismiss_stale_reviews_on_push"], True)
+        self.assertEqual(pr_params["required_approving_review_count"], 0)
+
         status_params = rules_by_type["required_status_checks"]["parameters"]
         self.assertTrue(status_params["strict_required_status_checks_policy"])
         contexts = [c["context"] for c in status_params["required_status_checks"]]
-        self.assertEqual(contexts, ["ci-gate"])
+        self.assertEqual(contexts, list(EXPECTED_RULESET_CONTEXTS))
 
-    def test_documentation_lists_ci_gate_and_all_four_jobs(self) -> None:
+    def test_desktop_ci_workflow_defines_desktop_ci_gate(self) -> None:
+        desktop_text = DESKTOP_WORKFLOW_PATH.read_text(encoding="utf-8")
+        gate_block = extract_job_block(desktop_text, "desktop-ci-gate")
+        self.assertIn("name: Desktop CI Gate", gate_block)
+        self.assertIn("if: always()", gate_block)
+
+    def test_drift_audit_workflow_is_scheduled_and_read_only(self) -> None:
+        self.assertTrue(
+            DRIFT_WORKFLOW_PATH.is_file(),
+            f"Missing drift audit workflow at {DRIFT_WORKFLOW_PATH}",
+        )
+        drift_text = DRIFT_WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn("schedule:", drift_text)
+        self.assertIn("workflow_dispatch:", drift_text)
+        self.assertIn("contents: read", drift_text)
+        self.assertIn("tools/check_ruleset_drift.py", drift_text)
+        self.assertIn("RULESET_AUDIT_TOKEN", drift_text)
+
+    def test_documentation_lists_ci_gates_and_all_four_jobs(self) -> None:
         for path in (CONTRIBUTING_PATH, DOD_PATH, FREEZE_PATH, PR_TEMPLATE_PATH):
             with self.subTest(doc=path.relative_to(REPO_ROOT).as_posix()):
                 content = path.read_text(encoding="utf-8")
-                self.assertIn("ci-gate", content)
+                for context in EXPECTED_RULESET_CONTEXTS:
+                    self.assertIn(context, content)
                 for job in REQUIRED_UPSTREAM_JOBS:
                     self.assertIn(job, content)
 
