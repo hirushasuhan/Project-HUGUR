@@ -99,9 +99,13 @@ def _dpapi_protect_bytes(raw_bytes: bytes) -> bytes:
         )
         if not ok:
             err = ctypes.get_last_error()
-            raise CredentialStoreError(f"DPAPI CryptProtectData failed (Win32 error {err}).")
+            raise CredentialStoreError(
+                f"DPAPI CryptProtectData failed (Win32 error {err})."
+            )
         if not out_blob.pbData or out_blob.cbData == 0:
-            raise CredentialStoreError("DPAPI CryptProtectData returned an empty buffer.")
+            raise CredentialStoreError(
+                "DPAPI CryptProtectData returned an empty buffer."
+            )
         return bytes(out_blob.pbData[: out_blob.cbData])
     finally:
         # SAFETY: Zeroize plaintext buffer before returning and free DPAPI allocation.
@@ -131,9 +135,13 @@ def _dpapi_unprotect_bytes(cipher_bytes: bytes) -> bytes:
         )
         if not ok:
             err = ctypes.get_last_error()
-            raise CredentialStoreError(f"DPAPI CryptUnprotectData failed (Win32 error {err}).")
+            raise CredentialStoreError(
+                f"DPAPI CryptUnprotectData failed (Win32 error {err})."
+            )
         if not out_blob.pbData:
-            raise CredentialStoreError("DPAPI CryptUnprotectData returned a null buffer.")
+            raise CredentialStoreError(
+                "DPAPI CryptUnprotectData returned a null buffer."
+            )
         return bytes(out_blob.pbData[: out_blob.cbData])
     finally:
         if out_blob.pbData:
@@ -188,7 +196,9 @@ def unprotect_secret(blob: str) -> str:
     if not is_dpapi_protected(blob):
         return blob
     if sys.platform != "win32":
-        raise CredentialStoreError("DPAPI-protected credentials can only be decrypted on Windows.")
+        raise CredentialStoreError(
+            "DPAPI-protected credentials can only be decrypted on Windows."
+        )
 
     payload = blob[len(DPAPI_PREFIX) :]
     if not payload:
@@ -204,7 +214,9 @@ def unprotect_secret(blob: str) -> str:
     try:
         return plain_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise CredentialStoreError("Decrypted DPAPI payload is not valid UTF-8.") from exc
+        raise CredentialStoreError(
+            "Decrypted DPAPI payload is not valid UTF-8."
+        ) from exc
 
 
 def harden_secret_file(path: Path) -> None:

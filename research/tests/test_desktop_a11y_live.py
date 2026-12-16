@@ -3,9 +3,7 @@ Automated tests for HUGUR Studio shared ARIA live-region announcer and
 progressbar helper module (WCAG 2.2 SC 4.1.2 & SC 4.1.3).
 """
 
-import os
 import re
-import sys
 import unittest
 from pathlib import Path
 
@@ -25,15 +23,25 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
         cls.app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
         cls.mcp_js = (UI_DIR / "mcp_app_host.js").read_text(encoding="utf-8")
         cls.openui_js = (UI_DIR / "openui_host.js").read_text(encoding="utf-8")
-        cls.bridge_py = (REPO_ROOT / "desktop" / "bridge_server.py").read_text(encoding="utf-8")
+        cls.bridge_py = (REPO_ROOT / "desktop" / "bridge_server.py").read_text(
+            encoding="utf-8"
+        )
 
     def test_a11y_module_exists_and_exposes_shared_api(self):
         self.assertIn("global.HugurA11y = HugurA11y", self.a11y_js)
-        for symbol in ("announceStatus", "announceAlert", "setProgressBar", "setStatusBanner", "announceProgressMilestone"):
+        for symbol in (
+            "announceStatus",
+            "announceAlert",
+            "setProgressBar",
+            "setStatusBanner",
+            "announceProgressMilestone",
+        ):
             self.assertIn(symbol, self.a11y_js)
         # Negative control: textContent-only DOM updates (no innerHTML or native dialogs)
         self.assertNotIn("innerHTML", self.a11y_js)
-        self.assertIsNone(re.search(r"\b(?:window\.)?(?:alert|confirm|prompt)\s*\(", self.a11y_js))
+        self.assertIsNone(
+            re.search(r"\b(?:window\.)?(?:alert|confirm|prompt)\s*\(", self.a11y_js)
+        )
 
     def test_script_load_order_in_index_html(self):
         a11y_pos = self.index_html.find('src="a11y_live.js')
@@ -41,8 +49,12 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
         mcp_pos = self.index_html.find('src="mcp_app_host.js')
         app_pos = self.index_html.find('src="app.js')
         self.assertGreater(a11y_pos, 0, "a11y_live.js script tag missing in index.html")
-        self.assertLess(a11y_pos, openui_pos, "a11y_live.js must load before openui_host.js")
-        self.assertLess(a11y_pos, mcp_pos, "a11y_live.js must load before mcp_app_host.js")
+        self.assertLess(
+            a11y_pos, openui_pos, "a11y_live.js must load before openui_host.js"
+        )
+        self.assertLess(
+            a11y_pos, mcp_pos, "a11y_live.js must load before mcp_app_host.js"
+        )
         self.assertLess(a11y_pos, app_pos, "a11y_live.js must load before app.js")
 
     def test_bridge_server_serves_a11y_live_js(self):
@@ -53,7 +65,9 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
             self.index_html,
             r'id="toast-container"[^>]*role="region"[^>]*aria-label="Notifications"',
         )
-        self.assertIn('toast.setAttribute("role", isAlert ? "alert" : "status")', self.app_js)
+        self.assertIn(
+            'toast.setAttribute("role", isAlert ? "alert" : "status")', self.app_js
+        )
         self.assertIn("window.HugurA11y.announceAlert(announceText)", self.app_js)
         self.assertIn("window.HugurA11y.announceStatus(announceText)", self.app_js)
 
@@ -62,7 +76,10 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
             self.index_html,
             r'id="messages-list"[^>]*role="log"[^>]*aria-live="polite"[^>]*aria-relevant="additions"',
         )
-        self.assertIn('messagesList.setAttribute("aria-busy", state === "generating" ? "true" : "false")', self.app_js)
+        self.assertIn(
+            'messagesList.setAttribute("aria-busy", state === "generating" ? "true" : "false")',
+            self.app_js,
+        )
         self.assertIn('botMsgEl.setAttribute("aria-busy", "true")', self.app_js)
         self.assertIn('botMsgEl.setAttribute("aria-busy", "false")', self.app_js)
 
@@ -74,11 +91,15 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
             "humanizer-status-tag",
             "humanizer-note-bar",
         ):
-            match = re.search(rf'<[^>]+id="{re.escape(banner_id)}"[^>]*>', self.index_html)
+            match = re.search(
+                rf'<[^>]+id="{re.escape(banner_id)}"[^>]*>', self.index_html
+            )
             self.assertIsNotNone(match, f"Missing element #{banner_id}")
             tag = match.group(0)
             self.assertIn('role="status"', tag, f"#{banner_id} missing role=status")
-            self.assertIn('aria-live="polite"', tag, f"#{banner_id} missing aria-live=polite")
+            self.assertIn(
+                'aria-live="polite"', tag, f"#{banner_id} missing aria-live=polite"
+            )
 
     def test_all_progress_tracks_have_progressbar_semantics(self):
         for track_id in (
@@ -90,7 +111,9 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
             "update-progress-track",
             "modal-update-progress-track",
         ):
-            match = re.search(rf'<[^>]+id="{re.escape(track_id)}"[^>]*>', self.index_html)
+            match = re.search(
+                rf'<[^>]+id="{re.escape(track_id)}"[^>]*>', self.index_html
+            )
             self.assertIsNotNone(match, f"Missing progressbar track #{track_id}")
             tag = match.group(0)
             self.assertIn('role="progressbar"', tag)
@@ -112,20 +135,29 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
             r'class="progress-track"[^>]*role="progressbar"[^>]*aria-valuemin="0"[^>]*aria-valuemax="100"[^>]*aria-valuenow="18"[^>]*aria-label="HUGUR Studio startup progress"',
         )
         self.assertIn('<script src="splash.js"></script>', self.splash_html)
-        self.assertIn('trackEl.setAttribute("aria-valuenow", String(pct))', self.splash_js)
+        self.assertIn(
+            'trackEl.setAttribute("aria-valuenow", String(pct))', self.splash_js
+        )
 
     def test_mcp_app_host_live_busy_and_alert_semantics(self):
         self.assertIn('statusMsg.setAttribute("role", "status")', self.mcp_js)
         self.assertIn('statusMsg.setAttribute("aria-live", "polite")', self.mcp_js)
         self.assertIn('ctrlCard.setAttribute("aria-busy", "true")', self.mcp_js)
         self.assertIn('ctrlCard.setAttribute("aria-busy", "false")', self.mcp_js)
-        self.assertIn('statusMsg.setAttribute("role", isError ? "alert" : "status")', self.mcp_js)
+        self.assertIn(
+            'statusMsg.setAttribute("role", isError ? "alert" : "status")', self.mcp_js
+        )
 
     def test_openui_host_streaming_busy_and_fallback_alert(self):
         self.assertIn('"aria-live": "polite"', self.openui_js)
         self.assertIn('"aria-busy": !!isStreaming', self.openui_js)
         self.assertIn('class="hugur-openui-source-pre" role="alert"', self.openui_js)
-        self.assertIn("window.HugurA11y" if "window.HugurA11y" in self.openui_js else "global.HugurA11y", self.openui_js)
+        self.assertIn(
+            "window.HugurA11y"
+            if "window.HugurA11y" in self.openui_js
+            else "global.HugurA11y",
+            self.openui_js,
+        )
 
 
 if __name__ == "__main__":

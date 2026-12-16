@@ -36,7 +36,9 @@ def validate_path_syntax(path_str: str) -> Optional[str]:
         return "Control characters rejected in path."
     if ingest.has_ads_colon(path_str):
         return "Alternate data stream path rejected."
-    norm_parts = [pt for pt in path_str.replace("\\", "/").split("/") if pt not in ("", ".")]
+    norm_parts = [
+        pt for pt in path_str.replace("\\", "/").split("/") if pt not in ("", ".")
+    ]
     for pt in norm_parts:
         # Skip Windows drive prefix like "C:"
         if len(pt) == 2 and pt[1] == ":" and pt[0].isalpha():
@@ -79,7 +81,9 @@ def has_symlink_component(target: Path, root: Optional[Path] = None) -> bool:
         except ValueError:
             # Try against non-resolved root
             try:
-                rel_parts = raw_norm.relative_to(Path(os.path.normpath(str(root)))).parts
+                rel_parts = raw_norm.relative_to(
+                    Path(os.path.normpath(str(root)))
+                ).parts
             except ValueError:
                 return False
         cur = root_res
@@ -106,11 +110,6 @@ def collect_registered_workspace_roots(
                 p = str(proj.get("path") or "").strip()
                 if p:
                     raw_candidates.append(p)
-        active = str(data.get("active_project") or "").strip()
-        if active:
-            act_p = Path(os.path.expanduser(active))
-            if act_p.is_absolute() and act_p.is_dir():
-                raw_candidates.append(active)
     except Exception:
         pass
 
@@ -130,7 +129,9 @@ def collect_registered_workspace_roots(
             expanded = Path(os.path.expanduser(raw))
             if not expanded.is_absolute():
                 continue
-            if os.path.lexists(str(expanded)) and ingest._is_symlink_or_reparse(str(expanded)):
+            if os.path.lexists(str(expanded)) and ingest._is_symlink_or_reparse(
+                str(expanded)
+            ):
                 continue
             resolved = expanded.resolve()
             if not resolved.is_dir():
@@ -178,10 +179,46 @@ def resolve_registered_workspace(
             break
 
     if matched_root is None:
-        return None, 403, "Access denied: path is outside registered project workspaces and connected folders."
+        return (
+            None,
+            403,
+            "Access denied: path is outside registered project workspaces and connected folders.",
+        )
 
-    if has_symlink_component(raw_path, root=matched_root) or has_symlink_component(resolved, root=matched_root):
+    if has_symlink_component(raw_path, root=matched_root) or has_symlink_component(
+        resolved, root=matched_root
+    ):
         return None, 403, "Symlink or junction component rejected inside workspace."
+
+    if require_existing_dir and not resolved.is_dir():
+        return None, 404, "Workspace folder not found."
+
+    return resolved, 200, None
+
+
+def validate_registration_workspace_path(
+    candidate_path: str,
+    *,
+    require_existing_dir: bool = False,
+) -> Tuple[Optional[Path], int, Optional[str]]:
+    """Validate a workspace path submitted to an explicit registration endpoint.
+
+    Enforces path syntax checks (HTTP 400), rejects symlinks/junctions (HTTP 403),
+    and optionally requires an existing directory (HTTP 404).
+    """
+    p_raw = str(candidate_path or "").strip()
+    syntax_err = validate_path_syntax(p_raw)
+    if syntax_err is not None:
+        return None, 400, syntax_err
+
+    raw_path = Path(os.path.expanduser(p_raw))
+    if os.path.lexists(str(raw_path)) and ingest._is_symlink_or_reparse(str(raw_path)):
+        return None, 403, "Symlink or junction workspace path rejected."
+
+    try:
+        resolved = raw_path.resolve()
+    except OSError:
+        return None, 400, "Invalid workspace path."
 
     if require_existing_dir and not resolved.is_dir():
         return None, 404, "Workspace folder not found."

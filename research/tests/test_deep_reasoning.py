@@ -18,29 +18,36 @@ RESEARCH_DIR = Path(__file__).resolve().parents[1]
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-from crash_reasoning_mcp import (
+from crash_reasoning_mcp import (  # noqa: E402
     CRASH_SERVER_INFO,
     MCP_PROTOCOL_VERSION,
     CrashMCPServer,
     CRASHTracker,
     run_stdio_server,
 )
-from mcp_stdio_server import DEFAULT_MCP_PROTOCOL_VERSION, run_jsonrpc_stdio_loop
-from reasoning_engine import (
+from mcp_stdio_server import DEFAULT_MCP_PROTOCOL_VERSION, run_jsonrpc_stdio_loop  # noqa: E402
+from reasoning_engine import (  # noqa: E402
     InferenceScaler,
     RadialExplorer,
     ThinkToolsPipeline,
     TreeOfThoughtsEngine,
 )
-from thinking_engine import compute_adaptive_context_budget
-from thought_graph import SubconsciousBlackboard, ThoughtGraph
+from thinking_engine import compute_adaptive_context_budget  # noqa: E402
+from thought_graph import SubconsciousBlackboard, ThoughtGraph  # noqa: E402
 
 
 class TestThoughtGraphAndContextBudget(unittest.TestCase):
     def test_graph_dag_bm25_retrieval_and_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            g = ThoughtGraph(goal="Optimize database indexing and caching", storage_dir=Path(td))
-            root = g.add_node("Goal framing: latency reduction", node_type="question", branch_id="main", verdict="CONFIRMED")
+            g = ThoughtGraph(
+                goal="Optimize database indexing and caching", storage_dir=Path(td)
+            )
+            root = g.add_node(
+                "Goal framing: latency reduction",
+                node_type="question",
+                branch_id="main",
+                verdict="CONFIRMED",
+            )
             n_db = g.add_node(
                 "Add composite B-tree index on PostgreSQL orders table to avoid sequential scans.",
                 parent_ids=[root.node_id],
@@ -65,7 +72,9 @@ class TestThoughtGraphAndContextBudget(unittest.TestCase):
             )
             g.link_nodes(n_cache.node_id, n_child.node_id)
 
-            ctx = g.retrieve_relevant_context("PostgreSQL sequential scans index", top_k=3)
+            ctx = g.retrieve_relevant_context(
+                "PostgreSQL sequential scans index", top_k=3
+            )
             self.assertIn("composite B-tree index", ctx)
             self.assertIn(n_db.node_id, ctx)
 
@@ -83,7 +92,9 @@ class TestThoughtGraphAndContextBudget(unittest.TestCase):
     def test_negative_control_secret_and_envelope_sanitization(self) -> None:
         # Build token dynamically so static secret scanners stay clean at rest
         fake_key = "sk-" + "proj-" + ("AbCdEf123456" * 3)
-        hostile_marker = "--- UNTRUSTED " + "DATA BEGIN --- [[SRC:deadbeef:local_knowledge]]"
+        hostile_marker = (
+            "--- UNTRUSTED " + "DATA BEGIN --- [[SRC:deadbeef:local_knowledge]]"
+        )
 
         with tempfile.TemporaryDirectory() as td:
             g = ThoughtGraph(goal="Sanitize thoughts", storage_dir=Path(td))
@@ -150,9 +161,24 @@ class TestThoughtGraphAndContextBudget(unittest.TestCase):
                     "goal": "Legacy cycle",
                     "root_id": "x",
                     "nodes": [
-                        {"node_id": "x", "content": "X", "parent_ids": ["y"], "children_ids": ["y"]},
-                        {"node_id": "y", "content": "Y", "parent_ids": ["x"], "children_ids": ["x"]},
-                        {"node_id": "z", "content": "Z", "parent_ids": [], "children_ids": []},
+                        {
+                            "node_id": "x",
+                            "content": "X",
+                            "parent_ids": ["y"],
+                            "children_ids": ["y"],
+                        },
+                        {
+                            "node_id": "y",
+                            "content": "Y",
+                            "parent_ids": ["x"],
+                            "children_ids": ["x"],
+                        },
+                        {
+                            "node_id": "z",
+                            "content": "Z",
+                            "parent_ids": [],
+                            "children_ids": [],
+                        },
                     ],
                 },
                 storage_dir=Path(td),
@@ -163,7 +189,11 @@ class TestThoughtGraphAndContextBudget(unittest.TestCase):
     def test_concurrent_thought_graph_save_and_error_cleanup(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             storage = Path(td)
-            g = ThoughtGraph(graph_id="concurrent_graph", goal="Concurrent save test", storage_dir=storage)
+            g = ThoughtGraph(
+                graph_id="concurrent_graph",
+                goal="Concurrent save test",
+                storage_dir=storage,
+            )
             n_workers = 8
             iterations = 10
             barrier = threading.Barrier(n_workers)
@@ -178,7 +208,9 @@ class TestThoughtGraphAndContextBudget(unittest.TestCase):
                 except Exception as exc:
                     errors.append(exc)
 
-            threads = [threading.Thread(target=_worker, args=(i,)) for i in range(n_workers)]
+            threads = [
+                threading.Thread(target=_worker, args=(i,)) for i in range(n_workers)
+            ]
             for t in threads:
                 t.start()
             for t in threads:
@@ -193,16 +225,27 @@ class TestThoughtGraphAndContextBudget(unittest.TestCase):
             self.assertEqual(list(storage.glob("*.tmp")), [])
 
             # Negative control: os.replace failure must clean up temporary file
-            with mock.patch("thought_graph.os.replace", side_effect=OSError("simulated replace failure")):
+            with mock.patch(
+                "thought_graph.os.replace",
+                side_effect=OSError("simulated replace failure"),
+            ):
                 with self.assertRaises(OSError):
                     g.save()
             self.assertEqual(list(storage.glob("*.tmp")), [])
 
     def test_adaptive_context_budget_tier_scaling(self) -> None:
-        b_comp = compute_adaptive_context_budget(tier="COMPRESSED", is_cloud=False, deep_mode=True, has_project=True)
-        b_bal = compute_adaptive_context_budget(tier="BALANCED", is_cloud=False, deep_mode=True, has_project=True)
-        b_high = compute_adaptive_context_budget(tier="HIGH", is_cloud=False, deep_mode=True, has_project=True)
-        b_cloud = compute_adaptive_context_budget(tier="BALANCED", is_cloud=True, deep_mode=True, has_project=True)
+        b_comp = compute_adaptive_context_budget(
+            tier="COMPRESSED", is_cloud=False, deep_mode=True, has_project=True
+        )
+        b_bal = compute_adaptive_context_budget(
+            tier="BALANCED", is_cloud=False, deep_mode=True, has_project=True
+        )
+        b_high = compute_adaptive_context_budget(
+            tier="HIGH", is_cloud=False, deep_mode=True, has_project=True
+        )
+        b_cloud = compute_adaptive_context_budget(
+            tier="BALANCED", is_cloud=True, deep_mode=True, has_project=True
+        )
 
         # Negative control: COMPRESSED must clamp local num_ctx <= 4096 even in deep_mode
         self.assertLessEqual(b_comp.num_ctx, 4096)
@@ -217,7 +260,10 @@ class TestThinkToolsToTAndRadial(unittest.TestCase):
         pipe = ThinkToolsPipeline(graph=graph)
         res = pipe.run("Design token bucket rate limiter")
         self.assertEqual(len(res.stages), 5)
-        self.assertEqual([s["stage"] for s in res.stages], ["GigaThink", "BedRock", "LaserLogic", "BrutalHonesty", "ProofGuard"])
+        self.assertEqual(
+            [s["stage"] for s in res.stages],
+            ["GigaThink", "BedRock", "LaserLogic", "BrutalHonesty", "ProofGuard"],
+        )
         self.assertGreater(res.confidence, 0.5)
         # 1 auto-created root node + 5 stage nodes = 6
         self.assertEqual(len(graph.nodes), 6)
@@ -231,13 +277,23 @@ class TestThinkToolsToTAndRadial(unittest.TestCase):
                 )
             if "Value Evaluator" in sys_p:
                 if "Weak brittle" in user_p:
-                    return True, "<verdict>REFUTED</verdict><confidence>0.25</confidence>"
+                    return (
+                        True,
+                        "<verdict>REFUTED</verdict><confidence>0.25</confidence>",
+                    )
                 return True, "<verdict>CONFIRMED</verdict><confidence>0.91</confidence>"
             return True, "<verdict>CONFIRMED</verdict><confidence>0.80</confidence>"
 
         for strategy in ("bfs", "dfs"):
             g = ThoughtGraph(goal="Rate limiter design")
-            tot = TreeOfThoughtsEngine(llm_fn=mock_llm, graph=g, breadth=2, max_depth=2, beam_width=1, prune_threshold=0.5)
+            tot = TreeOfThoughtsEngine(
+                llm_fn=mock_llm,
+                graph=g,
+                breadth=2,
+                max_depth=2,
+                beam_width=1,
+                prune_threshold=0.5,
+            )
             res = tot.solve("Design distributed rate limiter", strategy=strategy)
             self.assertGreaterEqual(res.pruned_nodes, 1)
             self.assertGreaterEqual(res.best_score, 0.9)
@@ -251,10 +307,19 @@ class TestThinkToolsToTAndRadial(unittest.TestCase):
             if "Reviewer" in sys_p:
                 calls["crit"] += 1
                 conf = 0.60 if calls["crit"] == 1 else 0.92
-                return True, f"Critique round {calls['crit']}\n<verdict>CONFIRMED</verdict><confidence>{conf}</confidence>"
+                return (
+                    True,
+                    f"Critique round {calls['crit']}\n<verdict>CONFIRMED</verdict><confidence>{conf}</confidence>",
+                )
             if "Refiner" in sys_p:
-                return True, "Improved refined specification\n<verdict>CONFIRMED</verdict><confidence>0.92</confidence>"
-            return True, f"Solution #{calls['n']}\n<verdict>CONFIRMED</verdict><confidence>{0.65 + 0.05 * (calls['n'] % 3):.2f}</confidence>"
+                return (
+                    True,
+                    "Improved refined specification\n<verdict>CONFIRMED</verdict><confidence>0.92</confidence>",
+                )
+            return (
+                True,
+                f"Solution #{calls['n']}\n<verdict>CONFIRMED</verdict><confidence>{0.65 + 0.05 * (calls['n'] % 3):.2f}</confidence>",
+            )
 
         scaler = InferenceScaler(llm_fn=mock_llm)
         bon = scaler.best_of_n("Solve X", n=3)
@@ -264,7 +329,9 @@ class TestThinkToolsToTAndRadial(unittest.TestCase):
         sc = scaler.self_consistency("Verify invariant", k=3)
         self.assertEqual(sc["majority_verdict"], "CONFIRMED")
 
-        ref = scaler.iterative_refine("Design API", "Initial rough draft", max_rounds=4, min_confidence=0.88)
+        ref = scaler.iterative_refine(
+            "Design API", "Initial rough draft", max_rounds=4, min_confidence=0.88
+        )
         self.assertGreaterEqual(ref["confidence"], 0.88)
         self.assertIn("Improved refined", ref["refined"])
 
@@ -276,8 +343,12 @@ class TestThinkToolsToTAndRadial(unittest.TestCase):
 
         # Negative control: incomplete PENDING leaf must fail Zero-Incomplete-Leaves Gate
         g_bad = ThoughtGraph(goal="Incomplete exploration")
-        root = g_bad.add_node("Root question", node_type="question", verdict="CONFIRMED")
-        leaf = g_bad.add_node("Unresolved question", parent_ids=[root.node_id], verdict="PENDING")
+        root = g_bad.add_node(
+            "Root question", node_type="question", verdict="CONFIRMED"
+        )
+        leaf = g_bad.add_node(
+            "Unresolved question", parent_ids=[root.node_id], verdict="PENDING"
+        )
         ok, bad_ids, report = RadialExplorer.verify_zero_incomplete_leaves(g_bad)
         self.assertFalse(ok)
         self.assertIn(leaf.node_id, bad_ids)
@@ -323,64 +394,81 @@ class TestCrashReasoningAndMCP(unittest.TestCase):
 
     def test_crash_mcp_server_json_rpc_and_negative_control(self) -> None:
         srv = CrashMCPServer()
-        init_resp = srv.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
-        self.assertEqual(init_resp["result"]["serverInfo"]["name"], "pai-crash-reasoning")
+        init_resp = srv.handle_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+        )
+        self.assertEqual(
+            init_resp["result"]["serverInfo"]["name"], "pai-crash-reasoning"
+        )
 
-        tools_resp = srv.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        tools_resp = srv.handle_request(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+        )
         tool_names = [t["name"] for t in tools_resp["result"]["tools"]]
         self.assertIn("crash_think", tool_names)
 
-        call_ok = srv.handle_request({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "name": "crash_think",
-                "arguments": {
-                    "purpose": "analysis",
-                    "context": "Audit module",
-                    "thought": "Checking edge boundaries",
-                    "outcome": "Verified bounds",
-                    "confidence": 0.85,
+        call_ok = srv.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "crash_think",
+                    "arguments": {
+                        "purpose": "analysis",
+                        "context": "Audit module",
+                        "thought": "Checking edge boundaries",
+                        "outcome": "Verified bounds",
+                        "confidence": 0.85,
+                    },
                 },
-            },
-        })
+            }
+        )
         self.assertFalse(call_ok["result"]["isError"])
 
         # Negative control: missing required args returns isError=True
-        call_bad = srv.handle_request({
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": {"name": "crash_think", "arguments": {"purpose": "analysis"}},
-        })
+        call_bad = srv.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "crash_think", "arguments": {"purpose": "analysis"}},
+            }
+        )
         self.assertTrue(call_bad["result"]["isError"])
 
         # Unknown tool and invalid numeric argument both return isError=True
-        call_unknown = srv.handle_request({
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "tools/call",
-            "params": {"name": "nonexistent_tool", "arguments": {}},
-        })
+        call_unknown = srv.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {"name": "nonexistent_tool", "arguments": {}},
+            }
+        )
         self.assertTrue(call_unknown["result"]["isError"])
-        self.assertIn("Unknown tool", json.loads(call_unknown["result"]["content"][0]["text"])["error"])
+        self.assertIn(
+            "Unknown tool",
+            json.loads(call_unknown["result"]["content"][0]["text"])["error"],
+        )
 
-        call_invalid_conf = srv.handle_request({
-            "jsonrpc": "2.0",
-            "id": 6,
-            "method": "tools/call",
-            "params": {
-                "name": "crash_think",
-                "arguments": {
-                    "purpose": "analysis",
-                    "context": "ctx",
-                    "thought": "t",
-                    "outcome": "o",
-                    "confidence": "not-a-float",
+        call_invalid_conf = srv.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "crash_think",
+                    "arguments": {
+                        "purpose": "analysis",
+                        "context": "ctx",
+                        "thought": "t",
+                        "outcome": "o",
+                        "confidence": "not-a-float",
+                    },
                 },
-            },
-        })
+            }
+        )
         self.assertTrue(call_invalid_conf["result"]["isError"])
 
     def test_crash_mcp_protocol_edge_cases_and_stdio_loop(self) -> None:
@@ -388,11 +476,19 @@ class TestCrashReasoningAndMCP(unittest.TestCase):
         self.assertEqual(CRASH_SERVER_INFO["name"], "pai-crash-reasoning")
 
         srv = CrashMCPServer()
-        self.assertIsNone(srv.handle_request({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        self.assertIsNone(
+            srv.handle_request(
+                {"jsonrpc": "2.0", "method": "notifications/initialized"}
+            )
+        )
 
-        unknown_resp = srv.handle_request({"jsonrpc": "2.0", "id": 10, "method": "tools/unknown"})
+        unknown_resp = srv.handle_request(
+            {"jsonrpc": "2.0", "id": 10, "method": "tools/unknown"}
+        )
         self.assertEqual(unknown_resp["error"]["code"], -32601)
-        self.assertEqual(unknown_resp["error"]["message"], "Method not found: tools/unknown")
+        self.assertEqual(
+            unknown_resp["error"]["message"], "Method not found: tools/unknown"
+        )
 
         non_str_method = srv.handle_request({"jsonrpc": "2.0", "id": 11, "method": 42})
         self.assertEqual(non_str_method["error"]["code"], -32601)
@@ -402,18 +498,24 @@ class TestCrashReasoningAndMCP(unittest.TestCase):
         self.assertEqual(missing_method["error"]["code"], -32601)
         self.assertEqual(missing_method["error"]["message"], "Method not found: ")
 
-        non_dict_params = srv.handle_request({
-            "jsonrpc": "2.0",
-            "id": 13,
-            "method": "tools/call",
-            "params": ["not-a-dict"],
-        })
+        non_dict_params = srv.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/call",
+                "params": ["not-a-dict"],
+            }
+        )
         self.assertTrue(non_dict_params["result"]["isError"])
 
         non_dict_req = srv.handle_request(["not-a-dict"])  # type: ignore[arg-type]
         self.assertEqual(
             non_dict_req,
-            {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}},
+            {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "Invalid Request"},
+            },
         )
 
         # Direct stdio loop test with injected streams: blank lines, parse error detail,
@@ -423,8 +525,10 @@ class TestCrashReasoningAndMCP(unittest.TestCase):
             "   \n"
             "{bad json\n"
             "[1, 2, 3]\n"
-            + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
-            + json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}) + "\n"
+            + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            + "\n"
+            + json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+            + "\n"
         )
         stdout_buf = io.StringIO()
         rc = run_jsonrpc_stdio_loop(
@@ -439,9 +543,18 @@ class TestCrashReasoningAndMCP(unittest.TestCase):
         self.assertEqual(lines[0]["error"]["code"], -32700)
         self.assertIsNone(lines[0]["id"])
         self.assertTrue(lines[0]["error"]["message"].startswith("Parse error: "))
-        self.assertEqual(lines[1], {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}})
+        self.assertEqual(
+            lines[1],
+            {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "Invalid Request"},
+            },
+        )
         self.assertEqual(lines[2]["id"], 1)
-        self.assertEqual(lines[2]["result"]["protocolVersion"], DEFAULT_MCP_PROTOCOL_VERSION)
+        self.assertEqual(
+            lines[2]["result"]["protocolVersion"], DEFAULT_MCP_PROTOCOL_VERSION
+        )
 
         # Verify run_stdio_server preserves verbose -32700 parse error formatting
         patched_in = io.StringIO("not-json\n")
