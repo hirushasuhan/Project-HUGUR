@@ -327,7 +327,7 @@ def assess_install_and_run_readiness(
 
     required_disk_gb = round(size_gb + need_runtime_gb + 1.5, 2)
     disk_ok = free_gb >= required_disk_gb
-    hw_fit = assess_model_hardware_fit(model_tag, size_gb)
+    hw_fit = assess_model_hardware_fit(model_tag, size_gb, vram_mb=gpu_info["vram_mb"])
     ram_ok = (hw_fit.fit_mode != "LOW_HEADROOM_WARN") or (hw_fit.avail_ram_mb >= 2048.0)
 
     advisories: List[str] = [hw_fit.advisory]
@@ -560,56 +560,48 @@ def find_sd_cpp_binary() -> Optional[Path]:
     return _find_pinned_binary(names, "stable-diffusion.cpp")
 
 
-def _detect_nvidia_vram_mb() -> Optional[int]:
-    """Queries nvidia-smi cleanly with short timeout (never shell=True)."""
-    smi: Optional[Path] = None
-    creationflags = 0
-    if sys.platform == "win32":
-        smi_candidates = [
-            Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
-            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe",
-        ]
-        smi = next((p for p in smi_candidates if p.is_file()), None)
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    elif sys.platform.startswith("linux"):
-        for cand in hardware_deep_probe._LINUX_NVIDIA_SMI_CANDIDATES:
-            resolved = hardware_deep_probe._resolve_trusted_linux_path(cand)
-            if resolved is not None:
-                smi = resolved
-                break
-        creationflags = 0
-    else:
+def _extract_max_nvidia_vram_mb(probe_res: Optional[Dict[str, Any]]) -> Optional[int]:
+    """Extracts the maximum finite positive integer vram_total_mb across NVIDIA GPUs."""
+    if not isinstance(probe_res, dict):
         return None
+    gpus = probe_res.get("gpus")
+    if not isinstance(gpus, list):
+        return None
+    vals: List[int] = []
+    for gpu in gpus:
+        if not isinstance(gpu, dict):
+            continue
+        vendor = str(gpu.get("vendor") or "").strip().lower()
+        if vendor and vendor != "nvidia":
+            continue
+        raw = gpu.get("vram_total_mb")
+        if raw is None or isinstance(raw, bool):
+            continue
+        try:
+            parsed = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(parsed) and parsed > 0:
+            vals.append(int(parsed))
+    return max(vals) if vals else None
 
-    if smi is None:
+
+def _detect_nvidia_vram_mb() -> Optional[int]:
+    """Detects max NVIDIA total VRAM (MB) via in-process NVML, falling back to cached nvidia-smi."""
+    if sys.platform != "win32" and not sys.platform.startswith("linux"):
         return None
     try:
-        proc = subprocess.run(
-            [str(smi), "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-            creationflags=creationflags,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            vals: List[int] = []
-            for raw_line in proc.stdout.strip().splitlines():
-                token = raw_line.strip()
-                if not token:
-                    continue
-                try:
-                    parsed = float(token)
-                except ValueError:
-                    continue
-                if math.isfinite(parsed) and parsed > 0:
-                    vals.append(int(parsed))
-            if vals:
-                return max(vals)
+        nvml_res = hardware_deep_probe._query_gpus_via_nvml()
     except Exception:
-        pass
-    return None
+        nvml_res = None
+    vram_mb = _extract_max_nvidia_vram_mb(nvml_res)
+    if vram_mb is not None:
+        return vram_mb
+    try:
+        smi_res = hardware_deep_probe._query_gpus_via_nvidia_smi()
+    except Exception:
+        smi_res = None
+    return _extract_max_nvidia_vram_mb(smi_res)
 
 
 @dataclass

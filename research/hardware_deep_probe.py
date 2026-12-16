@@ -611,7 +611,7 @@ def _lookup_process_basename(pid: int, nvml_lib: Any = None) -> str:
 
 def _query_gpus_via_nvidia_smi() -> Optional[Dict[str, Any]]:
     global _SMI_CACHE, _SMI_CACHE_TS
-    now = time.time()
+    now = time.monotonic()
     with _SMI_CACHE_LOCK:
         if _SMI_CACHE is not None and (now - _SMI_CACHE_TS) < _SMI_CACHE_TTL_SEC:
             return dict(_SMI_CACHE)

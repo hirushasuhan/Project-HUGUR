@@ -11,6 +11,7 @@ Reduces OOM blocks and inference timeouts on 16 GB RAM + 6–8 GB VRAM systems b
 
 from __future__ import annotations
 
+import concurrent.futures
 import gc
 import json
 import os
@@ -184,16 +185,40 @@ def prepare_memory_for_engine(
     }
 
 
+def _safe_future_result(fut: concurrent.futures.Future, default: Any) -> Any:
+    try:
+        return fut.result()
+    except Exception:
+        return default
+
+
 def get_memory_optimizer_status(
     sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
     include_top_apps: bool = False,
 ) -> Dict[str, Any]:
     """Returns live RAM, VRAM, active resident engines, and optional heavy-app advisory."""
     ram = get_host_ram_stats()
-    vram_mb = local_sidecars._detect_nvidia_vram_mb()
     mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
-    llama_up = mgr.is_llama_server_running(timeout=0.35)
-    ollama_loaded = list_loaded_ollama_models(timeout=0.5)
+    max_workers = 4 if include_top_apps else 3
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=max_workers,
+        thread_name_prefix="pai-mem-probe",
+    ) as pool:
+        f_vram = pool.submit(local_sidecars._detect_nvidia_vram_mb)
+        f_llama = pool.submit(mgr.is_llama_server_running, timeout=0.35)
+        f_ollama = pool.submit(list_loaded_ollama_models, timeout=0.5)
+        f_apps = (
+            pool.submit(get_top_external_memory_consumers, limit=4)
+            if include_top_apps
+            else None
+        )
+        vram_mb = _safe_future_result(f_vram, None)
+        llama_up = bool(_safe_future_result(f_llama, False))
+        ollama_raw = _safe_future_result(f_ollama, [])
+        ollama_loaded = list(ollama_raw) if isinstance(ollama_raw, list) else []
+        top_apps_raw = _safe_future_result(f_apps, []) if f_apps is not None else []
+        top_apps = list(top_apps_raw) if isinstance(top_apps_raw, list) else []
+
     active_engines = []
     if llama_up:
         active_engines.append("llama.cpp (Ternary Bonsai 2.5)")
@@ -206,6 +231,6 @@ def get_memory_optimizer_status(
         "llama_running": llama_up,
         "ollama_loaded_models": ollama_loaded,
         "active_engines": active_engines,
-        "top_external_apps": get_top_external_memory_consumers(limit=4) if include_top_apps else [],
+        "top_external_apps": top_apps,
     }
     return res
