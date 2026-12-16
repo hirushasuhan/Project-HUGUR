@@ -299,7 +299,7 @@ except ImportError:
         _pai_core_ext = None
 
 _CORE_BIN_CACHE: Optional[str] = None
-_CORE_BIN_HASH_CACHE: Optional[Tuple[str, int, int, str]] = None
+_CORE_BIN_HASH_CACHE: Optional[Tuple[str, int, int, int, int, int, str]] = None
 _CORE_BIN_NOT_FOUND: bool = False
 _DISCREPANCY_LOG_PATH_CACHE: Dict[Tuple[Optional[str], Optional[str], str], Path] = {}
 
@@ -310,20 +310,23 @@ def _invalidate_discrepancy_log_path_cache() -> None:
 
 
 def _get_or_compute_binary_hash(bin_path: str) -> str:
-    """Computes and caches the lowercase SHA-256 digest of bin_path validated by (path, size, mtime_ns)."""
+    """Computes and caches the lowercase SHA-256 digest of bin_path validated by (path, dev, ino, size, mtime_ns, ctime_ns)."""
     global _CORE_BIN_HASH_CACHE
-    st = os.stat(bin_path)
-    cached = _CORE_BIN_HASH_CACHE
-    if (
-        cached is not None
-        and cached[0] == bin_path
-        and cached[1] == st.st_size
-        and cached[2] == st.st_mtime_ns
-    ):
-        return cached[3]
     with open(bin_path, "rb") as bf:
+        st = os.fstat(bf.fileno())
+        cache_key = (
+            bin_path,
+            st.st_dev,
+            st.st_ino,
+            st.st_size,
+            st.st_mtime_ns,
+            st.st_ctime_ns,
+        )
+        cached = _CORE_BIN_HASH_CACHE
+        if cached is not None and cached[:6] == cache_key:
+            return cached[6]
         h = hashlib.sha256(bf.read()).hexdigest().lower()
-    _CORE_BIN_HASH_CACHE = (bin_path, st.st_size, st.st_mtime_ns, h)
+    _CORE_BIN_HASH_CACHE = (*cache_key, h)
     return h
 
 
@@ -1219,6 +1222,10 @@ class _BridgeWorker:
         self._binary: Optional[str] = None
         self._resp_queue: Optional[queue.Queue[Tuple[Optional[bytes], Optional[Exception]]]] = None
         self._reader_thread: Optional[threading.Thread] = None
+        self._write_queue: Optional[
+            queue.Queue[Optional[Tuple[bytes, threading.Event, List[Optional[Exception]]]]]
+        ] = None
+        self._writer_thread: Optional[threading.Thread] = None
 
     @property
     def pid(self) -> Optional[int]:
@@ -1226,6 +1233,31 @@ class _BridgeWorker:
             if self._proc is not None and self._proc.poll() is None:
                 return self._proc.pid
             return None
+
+    @staticmethod
+    def _writer_loop(
+        stdin_pipe: Any,
+        write_queue: "queue.Queue[Optional[Tuple[bytes, threading.Event, List[Optional[Exception]]]]]",
+    ) -> None:
+        while True:
+            item = write_queue.get()
+            if item is None:
+                return
+            frame, done_event, err_box = item
+            try:
+                view = memoryview(frame)
+                written_total = 0
+                while written_total < len(view):
+                    n = stdin_pipe.write(view[written_total:])
+                    if not n:
+                        raise BrokenPipeError("Short write to pai-core bridge worker stdin")
+                    written_total += n
+                stdin_pipe.flush()
+            except Exception as exc:
+                err_box[0] = exc
+                done_event.set()
+                return
+            done_event.set()
 
     @staticmethod
     def _reader_loop(
@@ -1267,37 +1299,50 @@ class _BridgeWorker:
     def _close_locked(self, force_kill: bool = False) -> str:
         proc = self._proc
         reader_thread = self._reader_thread
+        writer_thread = self._writer_thread
+        write_queue = self._write_queue
         self._proc = None
         self._binary = None
         self._resp_queue = None
         self._reader_thread = None
+        self._write_queue = None
+        self._writer_thread = None
         if proc is None:
             return ""
 
-        if proc.stdin is not None:
-            try:
-                proc.stdin.close()
-            except Exception:
-                pass
-
         if force_kill:
+            # Kill the child first so the OS closes the pipe read end and unblocks any
+            # stalled stdin write in the daemon writer thread on both Linux and Windows.
             if proc.poll() is None:
                 try:
-                    proc.terminate()
+                    proc.kill()
                 except Exception:
                     pass
                 try:
-                    proc.wait(timeout=0.5)
+                    proc.wait(timeout=1.0)
                 except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-                    try:
-                        proc.wait(timeout=1.0)
-                    except Exception:
-                        pass
+                    pass
+            if write_queue is not None:
+                try:
+                    write_queue.put_nowait(None)
+                except queue.Full:
+                    pass
         else:
+            if write_queue is not None:
+                try:
+                    write_queue.put_nowait(None)
+                except queue.Full:
+                    pass
+            if writer_thread is not None and writer_thread is not threading.current_thread():
+                try:
+                    writer_thread.join(timeout=0.5)
+                except Exception:
+                    pass
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
             if proc.poll() is None:
                 try:
                     proc.wait(timeout=1.0)
@@ -1322,13 +1367,19 @@ class _BridgeWorker:
         if proc.poll() is not None:
             err_msg = self._collect_stderr_locked(proc)
 
+        if writer_thread is not None and writer_thread is not threading.current_thread():
+            try:
+                writer_thread.join(timeout=1.0)
+            except Exception:
+                pass
+
         if reader_thread is not None and reader_thread is not threading.current_thread():
             try:
                 reader_thread.join(timeout=1.0)
             except Exception:
                 pass
 
-        for pipe in (proc.stdout, proc.stderr):
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
             if pipe is not None:
                 try:
                     pipe.close()
@@ -1363,14 +1414,28 @@ class _BridgeWorker:
             name="pai-core-bridge-reader",
             daemon=True,
         )
+        write_queue: queue.Queue[Optional[Tuple[bytes, threading.Event, List[Optional[Exception]]]]] = (
+            queue.Queue(maxsize=1)
+        )
+        writer_thread = threading.Thread(
+            target=self._writer_loop,
+            args=(proc.stdin, write_queue),
+            name="pai-core-bridge-writer",
+            daemon=True,
+        )
         reader_thread.start()
+        writer_thread.start()
         self._proc = proc
         self._binary = binary
         self._resp_queue = resp_queue
         self._reader_thread = reader_thread
+        self._write_queue = write_queue
+        self._writer_thread = writer_thread
 
-    def request(self, binary: str, req_bytes: bytes, op: str, timeout: float = 10.0) -> bytes:
+    def request(self, binary: str, req_bytes: bytes, op: str, timeout: float = 10.0) -> Dict[str, Any]:
         with self._lock:
+            deadline = time.monotonic() + timeout
+
             if self._proc is not None:
                 if self._binary != binary:
                     self._close_locked(force_kill=False)
@@ -1388,27 +1453,69 @@ class _BridgeWorker:
 
             proc = self._proc
             resp_queue = self._resp_queue
-            assert proc is not None and proc.stdin is not None and resp_queue is not None
+            write_queue = self._write_queue
+            writer_thread = self._writer_thread
+            assert (
+                proc is not None
+                and proc.stdin is not None
+                and resp_queue is not None
+                and write_queue is not None
+                and writer_thread is not None
+            )
 
-            frame = req_bytes + b"\n"
+            # Reject any pre-existing unread frames in resp_queue before sending a new request.
             try:
-                view = memoryview(frame)
-                written_total = 0
-                while written_total < len(view):
-                    n = proc.stdin.write(view[written_total:])
-                    if not n:
-                        raise BrokenPipeError("Short write to pai-core bridge worker stdin")
-                    written_total += n
-                proc.stdin.flush()
-            except Exception as exc:
+                resp_queue.get_nowait()
+            except queue.Empty:
+                pass
+            else:
+                self._close_locked(force_kill=True)
+                raise BridgeProtocolError(
+                    f"pai-core bridge worker had unexpected unread response frame before op '{op}'"
+                )
+
+            if not writer_thread.is_alive():
                 err_msg = self._close_locked(force_kill=True)
                 detail = f" ({err_msg})" if err_msg else ""
                 raise BridgeProtocolError(
-                    f"pai-core bridge write failed for op '{op}': {exc}{detail}"
-                ) from exc
+                    f"pai-core bridge writer thread is not running for op '{op}'{detail}"
+                )
+
+            frame = req_bytes + b"\n"
+            done_event = threading.Event()
+            err_box: List[Optional[Exception]] = [None]
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._close_locked(force_kill=True)
+                raise TimeoutError(f"pai-core bridge timed out for op '{op}'")
 
             try:
-                line_bytes, read_exc = resp_queue.get(timeout=timeout)
+                write_queue.put((frame, done_event, err_box), timeout=remaining)
+            except queue.Full as exc:
+                self._close_locked(force_kill=True)
+                raise TimeoutError(f"pai-core bridge timed out for op '{op}'") from exc
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not done_event.wait(timeout=remaining):
+                self._close_locked(force_kill=True)
+                raise TimeoutError(f"pai-core bridge timed out for op '{op}'")
+
+            if err_box[0] is not None:
+                write_exc = err_box[0]
+                err_msg = self._close_locked(force_kill=True)
+                detail = f" ({err_msg})" if err_msg else ""
+                raise BridgeProtocolError(
+                    f"pai-core bridge write failed for op '{op}': {write_exc}{detail}"
+                ) from write_exc
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._close_locked(force_kill=True)
+                raise TimeoutError(f"pai-core bridge timed out for op '{op}'")
+
+            try:
+                line_bytes, read_exc = resp_queue.get(timeout=remaining)
             except queue.Empty as exc:
                 self._close_locked(force_kill=True)
                 raise TimeoutError(f"pai-core bridge timed out for op '{op}'") from exc
@@ -1434,7 +1541,31 @@ class _BridgeWorker:
                     )
                 raise BridgeProtocolError(f"pai-core bridge returned empty output for op '{op}'")
 
-            return line_bytes
+            stdout_str = line_bytes.decode("utf-8", errors="replace").strip()
+            if not stdout_str:
+                self._close_locked(force_kill=True)
+                raise BridgeProtocolError(f"pai-core bridge returned empty output for op '{op}'")
+
+            try:
+                resp = json.loads(stdout_str)
+            except Exception as exc:
+                self._close_locked(force_kill=True)
+                raise BridgeProtocolError(
+                    f"pai-core bridge returned invalid JSON: {stdout_str[:200]}"
+                ) from exc
+
+            if not isinstance(resp, dict):
+                self._close_locked(force_kill=True)
+                raise TypeError(
+                    f"pai-core bridge response must be a JSON object, got {type(resp).__name__}"
+                )
+
+            status = resp.get("status")
+            if status not in ("ok", "error"):
+                self._close_locked(force_kill=True)
+                raise BridgeProtocolError(f"Unexpected bridge status '{status}'")
+
+            return resp
 
 
 _BRIDGE_WORKER = _BridgeWorker()
@@ -1610,17 +1741,7 @@ def call_core_bridge(op: str, **kwargs: Any) -> Any:
     if len(req_bytes) > MAX_REQUEST_BYTES:
         raise ValueError(f"Request payload size ({len(req_bytes)} bytes) exceeds maximum limit of 16 MiB")
 
-    raw_line = _BRIDGE_WORKER.request(binary, req_bytes, op=op, timeout=10.0)
-    stdout_str = raw_line.decode("utf-8", errors="replace").strip()
-    if not stdout_str:
-        raise BridgeProtocolError(f"pai-core bridge returned empty output for op '{op}'")
-
-    try:
-        resp = json.loads(stdout_str)
-    except Exception as exc:
-        _shutdown_bridge_worker()
-        raise BridgeProtocolError(f"pai-core bridge returned invalid JSON: {stdout_str[:200]}") from exc
-
+    resp = _BRIDGE_WORKER.request(binary, req_bytes, op=op, timeout=10.0)
     return _parse_bridge_response(resp)
 
 
