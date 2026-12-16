@@ -218,6 +218,11 @@
       .nav-links { gap: 8px 14px; width: 100%; }
       .card { padding: 16px; }
     }
+    @media (prefers-reduced-motion: reduce) {
+      body, .btn {
+        transition: none;
+      }
+    }
   </style>
 </head>
 <body>

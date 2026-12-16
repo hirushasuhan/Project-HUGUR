@@ -81,7 +81,7 @@
       background: #171717;
       border-radius: 999px;
       overflow: hidden;
-      border: 1px solid #222222;
+      border: 1px solid #6b6b6b;
     }
     .progress-fill {
       height: 100%;
@@ -98,7 +98,7 @@
       padding-top: 10px;
       border-top: 1px solid #171717;
       font-size: 11px;
-      color: #737373;
+      color: #8c8c8c;
     }
     #splash-pct {
       color: #a3a3a3;
@@ -118,13 +118,23 @@
       0%, 100% { opacity: 0.35; transform: scale(0.9); }
       50% { opacity: 1; transform: scale(1.15); }
     }
+    @media (prefers-reduced-motion: reduce) {
+      .pulse-dot {
+        animation: none;
+        opacity: 1;
+        transform: none;
+      }
+      .progress-fill {
+        transition: none;
+      }
+    }
   </style>
 </head>
 <body>
   <div class="splash-shell" data-tauri-drag-region>
     <div class="splash-head" data-tauri-drag-region>
       <div class="splash-logo-wrap">
-        <img src="/assets/hugur-logo-512.png" alt="HUGUR Studio" onerror="this.style.display='none'" />
+        <img id="splash-logo" src="/assets/hugur-logo-512.png" alt="HUGUR Studio" />
       </div>
       <div>
         <div class="splash-title">HUGUR Studio</div>
@@ -134,7 +144,7 @@
 
     <div class="splash-mid">
       <div class="splash-stage" id="splash-stage-text">
-        <span class="pulse-dot"></span><span id="splash-stage-label">Loading AI models, specialist agents, skills & tools...</span>
+        <span class="pulse-dot" aria-hidden="true"></span><span id="splash-stage-label">Loading AI models, specialist agents, skills & tools...</span>
       </div>
       <div class="progress-track">
         <div class="progress-fill" id="splash-progress-fill"></div>
@@ -147,46 +157,6 @@
     </div>
   </div>
 
-  <script>
-    (function () {
-      const labelEl = document.getElementById("splash-stage-label");
-      const fillEl = document.getElementById("splash-progress-fill");
-      const pctEl = document.getElementById("splash-pct");
-      let pct = 18;
-      const updateBar = (stage, nextPct) => {
-        if (stage && labelEl) labelEl.textContent = stage;
-        if (typeof nextPct === "number" && !Number.isNaN(nextPct)) {
-          pct = Math.max(pct, Math.min(100, Math.round(nextPct)));
-          if (fillEl) fillEl.style.width = pct + "%";
-          if (pctEl) pctEl.textContent = pct + "%";
-        }
-      };
-
-      // Smooth fallback progression while waiting for backend resource events
-      const stages = [
-        [32, "Connecting to local HUGUR bridge server..."],
-        [52, "Scanning local AI models & storage roots..."],
-        [70, "Loading Agent & ECC skill catalogs..."],
-        [86, "Checking hardware, Ollama & MCP servers..."],
-      ];
-      let idx = 0;
-      setInterval(() => {
-        if (idx < stages.length && pct < stages[idx][0]) {
-          updateBar(stages[idx][1], stages[idx][0]);
-          idx++;
-        }
-      }, 650);
-
-      try {
-        const unlistenPromise = window.__TAURI__?.event?.listen?.("hugur-startup-progress", (ev) => {
-          const payload = (ev && ev.payload) || {};
-          updateBar(payload.stage || "", payload.percent);
-        });
-        if (unlistenPromise && typeof unlistenPromise.catch === "function") {
-          unlistenPromise.catch(() => {});
-        }
-      } catch (_) {}
-    })();
-  </script>
+  <script src="splash.js"></script>
 </body>
 </html>

@@ -374,83 +374,425 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
             self.assertFalse(ok_bad)
 
     def test_static_preview_entry_discovery_security_and_negative_controls(self):
-        import io
+        import http.client
         import json
+        import threading
         import urllib.error
+        import urllib.parse
         import urllib.request
         import webbrowser
-        from unittest.mock import patch
+        from http.server import ThreadingHTTPServer
+        from unittest.mock import MagicMock, patch
         from desktop import bridge_server
 
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as td_unreg:
             root = Path(td)
-            # 1. Negative control: empty/non-web directory returns explicit helpful error (no blind 404 server)
-            no_html = bridge_server._start_or_reuse_static_preview(str(root))
-            self.assertFalse(no_html["success"])
-            self.assertIn("No HTML entry page", no_html["error"])
+            unreg = Path(td_unreg)
+            (unreg / "index.html").write_text("<html><body>Unregistered</body></html>", encoding="utf-8")
 
-            # 2. Nested public/index.html + secret file guard
-            pub = root / "public"
-            pub.mkdir()
-            (pub / "index.html").write_text(
-                "<!doctype html><html><head><title>Preview App</title></head><body><h1>Hi</h1></body></html>",
-                encoding="utf-8",
-            )
-            (root / ".env").write_text("SECRET_KEY=topsecret\n", encoding="utf-8")
+            fake_projects = {"active_project": str(root), "projects": [{"name": "PreviewApp", "path": str(root)}]}
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = []
 
-            res = bridge_server._start_or_reuse_static_preview(str(root))
-            self.assertTrue(res["success"], res)
-            self.assertEqual(res["entry_file"], "public/index.html")
-            self.assertTrue(res["url"].endswith("/public/index.html"))
-            self.assertTrue(res["preview"]["ok"])
-            self.assertEqual(res["preview"]["title"], "Preview App")
+            with patch.object(bridge_server, "load_projects_data", return_value=fake_projects), \
+                 patch.object(bridge_server, "_connected_folders_mgr", fake_cf):
+                # 0. Negative control: unregistered workspace rejected with 403
+                unreg_res = bridge_server._start_or_reuse_static_preview(str(unreg))
+                self.assertFalse(unreg_res["success"])
+                self.assertEqual(unreg_res.get("status_code"), 403)
 
-            base_url = res["url"].rsplit("public/index.html", 1)[0]
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(f"{base_url}.env", timeout=5)
-            self.assertEqual(ctx.exception.code, 404)
-            ctx.exception.close()
+                # 1. Negative control: registered empty/non-web directory returns explicit helpful error
+                no_html = bridge_server._start_or_reuse_static_preview(str(root))
+                self.assertFalse(no_html["success"])
+                self.assertIn("No HTML entry page", no_html["error"])
 
-            # 3. /api/desktop/open_preview rejects external SSRF URL & uses Win32 loopback startfile fallback cleanly
-            from http.server import ThreadingHTTPServer
-            import http.client
-            import threading
+                # 2. Nested public/index.html + relative CSS asset + secret file guard
+                pub = root / "public"
+                pub.mkdir()
+                (pub / "index.html").write_text(
+                    "<!doctype html><html><head><title>Preview App</title><link rel='stylesheet' href='styles.css'></head><body><h1>Hi</h1></body></html>",
+                    encoding="utf-8",
+                )
+                (pub / "styles.css").write_text("body { color: #222; }\n", encoding="utf-8")
+                (root / ".env").write_text("SECRET_KEY=topsecret\n", encoding="utf-8")
 
-            srv = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
-            port = srv.server_address[1]
-            th = threading.Thread(target=srv.serve_forever, daemon=True)
-            th.start()
-            try:
-                headers = {
-                    "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
-                    "Content-Type": "application/json",
-                }
+                res = bridge_server._start_or_reuse_static_preview(str(root))
+                self.assertTrue(res["success"], res)
+                self.assertEqual(res["entry_file"], "public/index.html")
+                self.assertIn("/_preview/", res["url"])
+                self.assertTrue(res["url"].endswith("/public/index.html"))
+                self.assertTrue(res["preview"]["ok"])
+                self.assertEqual(res["preview"]["title"], "Preview App")
 
-                def post_preview(payload):
-                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-                    conn.request("POST", "/api/desktop/open_preview", body=json.dumps(payload).encode("utf-8"), headers=headers)
+                # Relative CSS asset resolves cleanly under the capability-scoped preview URL
+                css_url = urllib.parse.urljoin(res["url"], "styles.css")
+                with urllib.request.urlopen(css_url, timeout=5) as css_resp:
+                    self.assertEqual(css_resp.status, 200)
+                    self.assertIn("color: #222", css_resp.read().decode("utf-8"))
+
+                # Secret file blocked even with valid capability token
+                base_url = res["url"].rsplit("public/index.html", 1)[0]
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(f"{base_url}.env", timeout=5)
+                self.assertEqual(ctx.exception.code, 404)
+                ctx.exception.close()
+
+                # Direct preview listener negative controls: missing token, wrong token, bad Host, bad Origin -> 403
+                parsed_prev = urllib.parse.urlparse(res["url"])
+                prev_port = parsed_prev.port
+                assert prev_port is not None
+
+                def raw_preview_get(req_path: str, hdrs: dict | None = None) -> int:
+                    conn = http.client.HTTPConnection("127.0.0.1", prev_port, timeout=5)
+                    conn.request("GET", req_path, headers=hdrs or {})
                     resp = conn.getresponse()
-                    data = json.loads(resp.read().decode("utf-8"))
+                    resp.read()
                     conn.close()
-                    return resp.status, data
+                    return resp.status
 
-                st_evil, d_evil = post_preview({"url": "https://evil.example.com/"})
-                self.assertEqual(st_evil, 403)
-                self.assertFalse(d_evil["success"])
+                self.assertEqual(raw_preview_get("/public/index.html"), 403)
+                self.assertEqual(raw_preview_get("/_preview/invalid-token/public/index.html"), 403)
+                self.assertEqual(raw_preview_get(parsed_prev.path, {"Host": "evil.example.com"}), 403)
+                self.assertEqual(raw_preview_get(parsed_prev.path, {"Origin": "http://evil.example.com"}), 403)
 
-                started_urls = []
-                with patch.object(webbrowser, "open", return_value=False), \
-                     patch.object(bridge_server.sys, "platform", "win32"), \
-                     patch.object(bridge_server.os, "startfile", side_effect=lambda u: started_urls.append(u), create=True):
-                    st_ok, d_ok = post_preview({"project_dir": str(root), "open_browser": True, "inspect": True})
-                self.assertEqual(st_ok, 200)
-                self.assertTrue(d_ok["success"])
-                self.assertTrue(d_ok["opened"])
-                self.assertEqual(started_urls, [res["url"]])
-                self.assertEqual(d_ok["entry_file"], "public/index.html")
-            finally:
-                srv.shutdown()
-                srv.server_close()
+                # 3. /api/desktop/open_preview rejects external SSRF URL & unregistered project_dir with 403
+                srv = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+                port = srv.server_address[1]
+                th = threading.Thread(target=srv.serve_forever, daemon=True)
+                th.start()
+                try:
+                    headers = {
+                        "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                        "Content-Type": "application/json",
+                    }
+
+                    def post_preview(payload):
+                        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                        conn.request("POST", "/api/desktop/open_preview", body=json.dumps(payload).encode("utf-8"), headers=headers)
+                        resp = conn.getresponse()
+                        data = json.loads(resp.read().decode("utf-8"))
+                        conn.close()
+                        return resp.status, data
+
+                    st_evil, d_evil = post_preview({"url": "https://evil.example.com/"})
+                    self.assertEqual(st_evil, 403)
+                    self.assertFalse(d_evil["success"])
+
+                    st_unreg, d_unreg = post_preview({"project_dir": str(unreg), "open_browser": False, "inspect": False})
+                    self.assertEqual(st_unreg, 403)
+                    self.assertFalse(d_unreg["success"])
+
+                    started_urls = []
+                    with patch.object(webbrowser, "open", return_value=False), \
+                         patch.object(bridge_server.sys, "platform", "win32"), \
+                         patch.object(bridge_server.os, "startfile", side_effect=lambda u: started_urls.append(u), create=True):
+                        st_ok, d_ok = post_preview({"project_dir": str(root), "open_browser": True, "inspect": True})
+                    self.assertEqual(st_ok, 200)
+                    self.assertTrue(d_ok["success"])
+                    self.assertTrue(d_ok["opened"])
+                    self.assertEqual(started_urls, [res["url"]])
+                    self.assertEqual(d_ok["entry_file"], "public/index.html")
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+
+    def test_team_status_releases_lock_before_idle_office_build(self):
+        import threading
+        import time
+        from desktop import bridge_server
+
+        entered = threading.Event()
+        sent_payloads = []
+        waiter_elapsed_ms = []
+
+        def slow_idle_build():
+            entered.set()
+            time.sleep(0.15)
+            return {
+                "run_id": "",
+                "status": "IDLE",
+                "overall_progress_pct": 0,
+                "active_role": "project_manager",
+                "current_handoff": None,
+                "execution_policy": {"mode": "sequential_local"},
+                "roles": {},
+                "tickets": {"tickets": [{"id": "T1"}]},
+                "budget": {},
+                "org_chart": {},
+                "office_control": {"org_chart": {}, "budget_config": {}, "routines": [], "para": {}},
+                "messages": [],
+                "raw_log": "",
+            }
+
+        def run_status():
+            handler = bridge_server.PAIBridgeHandler.__new__(bridge_server.PAIBridgeHandler)
+            handler._send_json = lambda payload, status=200: sent_payloads.append((status, payload))
+            handler._handle_team_status({"run_id": ["nonexistent_run_id"]})
+
+        def acquire_lock_while_idle_building():
+            self.assertTrue(entered.wait(timeout=3.0), "Idle builder was never entered")
+            t0 = time.perf_counter()
+            with bridge_server._TEAM_RUNS_LOCK:
+                pass
+            waiter_elapsed_ms.append((time.perf_counter() - t0) * 1000.0)
+
+        with mock.patch.object(bridge_server, "_TEAM_RUNS", {}), \
+             mock.patch.object(bridge_server, "_TEAM_LATEST_RUN_ID", ""), \
+             mock.patch.object(bridge_server, "_build_idle_office_state", side_effect=slow_idle_build):
+            t_status = threading.Thread(target=run_status)
+            t_waiter = threading.Thread(target=acquire_lock_while_idle_building)
+            t_status.start()
+            t_waiter.start()
+            t_status.join(timeout=5.0)
+            t_waiter.join(timeout=5.0)
+
+        self.assertEqual(len(waiter_elapsed_ms), 1)
+        self.assertLess(
+            waiter_elapsed_ms[0],
+            20.0,
+            f"Expected _TEAM_RUNS_LOCK acquisition under 20 ms during idle build, got {waiter_elapsed_ms[0]:.2f} ms",
+        )
+        self.assertEqual(len(sent_payloads), 1)
+        self.assertEqual(sent_payloads[0][0], 200)
+        self.assertTrue(sent_payloads[0][1]["success"])
+        self.assertEqual(sent_payloads[0][1]["status"], "IDLE")
+
+    def test_team_status_deduplicates_office_control_snapshot_on_idle_and_refreshes_on_active(self):
+        from desktop import bridge_server
+
+        fake_org = {
+            "project_manager": {
+                "title": "Project Manager",
+                "badge": "Lead",
+                "lifecycle_state": "active",
+                "reports_to": None,
+                "charter": "Coordinate delivery",
+                "desired_skills": ["planning"],
+            }
+        }
+        fake_budget_cfg = {"calls_limit": 24, "token_budget": 90_000}
+        fake_ctrl_snap = {
+            "org_chart": fake_org,
+            "budget_config": fake_budget_cfg,
+            "routines": [],
+            "para": {"projects": 0},
+        }
+        fake_tickets = {"tickets": [{"id": "T-100", "title": "Verify office status"}]}
+        expected_idle_keys = {
+            "success",
+            "run_id",
+            "status",
+            "overall_progress_pct",
+            "active_role",
+            "current_handoff",
+            "execution_policy",
+            "roles",
+            "tickets",
+            "budget",
+            "org_chart",
+            "office_control",
+            "messages",
+            "raw_log",
+        }
+
+        idle_payloads = []
+        with mock.patch.object(bridge_server, "_TEAM_RUNS", {}), \
+             mock.patch.object(bridge_server, "_TEAM_LATEST_RUN_ID", ""), \
+             mock.patch.object(bridge_server._office_control, "snapshot", return_value=fake_ctrl_snap) as mock_snap, \
+             mock.patch.object(bridge_server._office_control, "load_org_roster", side_effect=AssertionError("redundant load_org_roster call")), \
+             mock.patch.object(bridge_server._office_control, "load_budget_config", side_effect=AssertionError("redundant load_budget_config call")), \
+             mock.patch.object(bridge_server._backlog_ticket_board, "snapshot", return_value=fake_tickets), \
+             mock.patch.object(multi_agent, "discover_available_models", return_value=[]):
+            handler = bridge_server.PAIBridgeHandler.__new__(bridge_server.PAIBridgeHandler)
+            handler._send_json = lambda payload, status=200: idle_payloads.append((status, payload))
+            handler._handle_team_status({})
+
+        self.assertEqual(mock_snap.call_count, 1)
+        self.assertEqual(len(idle_payloads), 1)
+        status_code, payload = idle_payloads[0]
+        self.assertEqual(status_code, 200)
+        self.assertEqual(set(payload.keys()), expected_idle_keys)
+        self.assertTrue(payload["success"])
+        self.assertEqual(payload["status"], "IDLE")
+        self.assertEqual(payload["org_chart"], fake_org)
+        self.assertEqual(payload["office_control"], fake_ctrl_snap)
+        self.assertEqual(payload["budget"]["calls_limit"], 24)
+        self.assertEqual(payload["budget"]["token_budget"], 90_000)
+
+        # Active run still refreshes office_control and only calls load_org_roster when org_chart is absent
+        refreshed_ctrl = {**fake_ctrl_snap, "para": {"projects": 3}}
+        active_runs = {
+            "team_active_1": {
+                "run_id": "team_active_1",
+                "status": "RUNNING",
+                "overall_progress_pct": 42,
+                "tickets": fake_tickets,
+                "office_control": fake_ctrl_snap,
+                "_internal": "hidden",
+            }
+        }
+        active_payloads = []
+        with mock.patch.object(bridge_server, "_TEAM_RUNS", active_runs), \
+             mock.patch.object(bridge_server, "_TEAM_LATEST_RUN_ID", "team_active_1"), \
+             mock.patch.object(bridge_server._office_control, "snapshot", return_value=refreshed_ctrl) as mock_active_snap, \
+             mock.patch.object(bridge_server._office_control, "load_org_roster", return_value=fake_org) as mock_active_roster:
+            handler = bridge_server.PAIBridgeHandler.__new__(bridge_server.PAIBridgeHandler)
+            handler._send_json = lambda payload, status=200: active_payloads.append((status, payload))
+            handler._handle_team_status({"run_id": ["team_active_1"]})
+
+        self.assertEqual(mock_active_snap.call_count, 1)
+        self.assertEqual(mock_active_roster.call_count, 1)
+        self.assertEqual(len(active_payloads), 1)
+        act_payload = active_payloads[0][1]
+        self.assertEqual(act_payload["office_control"], refreshed_ctrl)
+        self.assertEqual(act_payload["org_chart"], fake_org)
+        self.assertNotIn("_internal", act_payload)
+
+    def test_loopback_preview_and_open_preview_block_disallowed_redirects(self):
+        import json
+        import os
+        import threading
+        import urllib.request
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from desktop import bridge_server
+        from research import terminal_executor
+
+        class _TestHTTPServer(ThreadingHTTPServer):
+            allow_reuse_address = os.name != "nt"
+
+        canary_hits = []
+
+        class _CanaryHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                canary_hits.append(self.path)
+                body = b"<!doctype html><html><head><title>CanaryRedirectTarget</title></head><body>canary</body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        target_srv = _TestHTTPServer(("127.0.0.2", 0), _CanaryHandler)
+        target_port = target_srv.server_address[1]
+        threading.Thread(target=target_srv.serve_forever, daemon=True).start()
+        canary_url = f"http://127.0.0.2:{target_port}/canary"
+
+        class _RedirectHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/to-canary":
+                    self.send_response(302)
+                    self.send_header("Location", canary_url)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == "/to-metadata":
+                    self.send_response(302)
+                    self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == "/to-file":
+                    self.send_response(302)
+                    self.send_header("Location", "file:///etc/passwd")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == "/loop":
+                    self.send_response(302)
+                    self.send_header("Location", "/loop")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == "/relative":
+                    self.send_response(302)
+                    self.send_header("Location", "/login")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == "/login":
+                    body = b"<!doctype html><html><head><title>Login Page</title></head><body>ok</body></html>"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        redir_srv = _TestHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        redir_port = redir_srv.server_address[1]
+        threading.Thread(target=redir_srv.serve_forever, daemon=True).start()
+
+        bridge_srv = _TestHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+        bridge_port = bridge_srv.server_address[1]
+        threading.Thread(target=bridge_srv.serve_forever, daemon=True).start()
+
+        try:
+            # 1. Direct inspect_loopback_web_preview blocks 302 -> 127.0.0.2 canary without contacting it
+            res_canary = terminal_executor.inspect_loopback_web_preview(f"http://127.0.0.1:{redir_port}/to-canary")
+            self.assertFalse(res_canary["ok"])
+            self.assertTrue(res_canary.get("blocked"))
+            self.assertNotEqual(res_canary.get("title"), "CanaryRedirectTarget")
+
+            # 2. Direct inspect_loopback_web_preview blocks 302 -> link-local metadata IP and file:// scheme
+            res_meta = terminal_executor.inspect_loopback_web_preview(f"http://127.0.0.1:{redir_port}/to-metadata")
+            self.assertFalse(res_meta["ok"])
+            self.assertTrue(res_meta.get("blocked"))
+
+            res_file = terminal_executor.inspect_loopback_web_preview(f"http://127.0.0.1:{redir_port}/to-file")
+            self.assertFalse(res_file["ok"])
+            self.assertTrue(res_file.get("blocked"))
+
+            # 3. Redirect loops are capped cleanly as blocked without leaking tracebacks
+            res_loop = terminal_executor.inspect_loopback_web_preview(f"http://127.0.0.1:{redir_port}/loop")
+            self.assertFalse(res_loop["ok"])
+            self.assertTrue(res_loop.get("blocked"))
+            self.assertNotIn("Traceback", str(res_loop.get("error") or ""))
+
+            # 4. Same-host relative loopback redirect continues to work
+            res_rel = terminal_executor.inspect_loopback_web_preview(f"http://127.0.0.1:{redir_port}/relative")
+            self.assertTrue(res_rel["ok"])
+            self.assertEqual(res_rel["title"], "Login Page")
+
+            # 5. POST /api/desktop/open_preview blocks redirect to disallowed host without hitting canary or opening browser
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{bridge_port}/api/desktop/open_preview",
+                data=json.dumps({
+                    "url": f"http://127.0.0.1:{redir_port}/to-canary",
+                    "open_browser": True,
+                    "inspect": True,
+                }).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                },
+                method="POST",
+            )
+            no_proxy_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with (
+                mock.patch.object(bridge_server.webbrowser, "open", return_value=True) as mock_browser_open,
+                mock.patch.object(bridge_server.os, "startfile", create=True) as mock_startfile,
+                no_proxy_opener.open(req, timeout=5) as resp,
+            ):
+                data = json.loads(resp.read().decode("utf-8"))
+            self.assertFalse(data["preview"]["ok"])
+            self.assertTrue(data["preview"].get("blocked"))
+            self.assertFalse(data["opened"])
+            mock_browser_open.assert_not_called()
+            mock_startfile.assert_not_called()
+            self.assertNotIn("CanaryRedirectTarget", json.dumps(data))
+            self.assertEqual(canary_hits, [])
+        finally:
+            bridge_srv.shutdown()
+            bridge_srv.server_close()
+            redir_srv.shutdown()
+            redir_srv.server_close()
+            target_srv.shutdown()
+            target_srv.server_close()
 
 
 if __name__ == "__main__":
