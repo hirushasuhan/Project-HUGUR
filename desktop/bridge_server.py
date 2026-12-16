@@ -364,6 +364,8 @@ def _create_thread_pool(max_workers: int, thread_name_prefix: str) -> Any:
 
 
 workspace_guard = _LazyModuleProxy("workspace_guard", loader=_import_desktop_module)
+_subprocess_win32_mod = _LazyModuleProxy("subprocess_win32")
+no_window_kwargs = _LazySymbolProxy(_subprocess_win32_mod, "no_window_kwargs")
 _cloud_ai_mod = _LazyModuleProxy("cloud_ai")
 _service_manager_mod = _LazyModuleProxy("service_manager")
 OLLAMA_LOOPBACK_ENDPOINT = _LazySymbolProxy(
@@ -4787,13 +4789,15 @@ def detect_system_hardware() -> Dict[str, Any]:
             } | ConvertTo-Json
             """
             enc = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
-            flags = 0x08000000  # CREATE_NO_WINDOW
             raw = subprocess.check_output(
                 ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
-                creationflags=flags,
-                stdin=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=12.0,
+                **no_window_kwargs(
+                    {
+                        "stdin": subprocess.DEVNULL,
+                        "stderr": subprocess.DEVNULL,
+                        "timeout": 12.0,
+                    }
+                ),
             ).decode("utf-8", errors="replace")
             idx = raw.find("{")
             if idx != -1:
@@ -7775,17 +7779,15 @@ class PAIUpdateManager:
             popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
             if sys.platform == "win32":
                 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
-                CREATE_NO_WINDOW = 0x08000000
                 CREATE_NEW_PROCESS_GROUP = 0x00000200
                 popen_kwargs["creationflags"] = (
-                    CREATE_BREAKAWAY_FROM_JOB
-                    | CREATE_NO_WINDOW
-                    | CREATE_NEW_PROCESS_GROUP
+                    CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP
                 )
             else:
                 popen_kwargs["start_new_session"] = True
             subprocess.Popen(
-                [str(py_bin), str(applicator), "--restart"], **popen_kwargs
+                [str(py_bin), str(applicator), "--restart"],
+                **no_window_kwargs(popen_kwargs),
             )
             append_log(f"[Updater] Launched background applicator for v{target_v}.")
         except Exception as exc:

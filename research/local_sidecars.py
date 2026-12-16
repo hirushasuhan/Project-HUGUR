@@ -43,11 +43,13 @@ try:
         model_resource_manager,
         net_guard,  # noqa: F401
     )
+    from research.subprocess_win32 import no_window_kwargs
 except ModuleNotFoundError:
     import hardware_deep_probe
     import hardware_telemetry
     import ingest
     import model_resource_manager
+    from subprocess_win32 import no_window_kwargs
 
 
 _log = logging.getLogger(__name__)
@@ -1222,18 +1224,16 @@ class SidecarRuntimeManager:
                         cmd.extend(["--cache-ram", str(int(adm["cache_ram_mb"]))])
                     if adm.get("fit_target_mb"):
                         cmd.extend(["--fit-target", str(int(adm["fit_target_mb"]))])
-                    flags = (
-                        getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                        if sys.platform == "win32"
-                        else 0
-                    )
                     try:
                         proc = subprocess.Popen(
                             cmd,
-                            stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            creationflags=flags,
+                            **no_window_kwargs(
+                                {
+                                    "stdin": subprocess.DEVNULL,
+                                    "stdout": subprocess.DEVNULL,
+                                    "stderr": subprocess.DEVNULL,
+                                }
+                            ),
                         )
                         self._llama_proc = proc
                         self._loaded_model_path = canonical_target
@@ -2084,17 +2084,17 @@ class SidecarRuntimeManager:
                 str(height),
                 *low_vram_flags,
             ]
-        flags = (
-            getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
-        )
         try:
             proc = subprocess.run(
                 cmd,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                creationflags=flags,
+                **no_window_kwargs(
+                    {
+                        "stdin": subprocess.DEVNULL,
+                        "capture_output": True,
+                        "text": True,
+                        "timeout": timeout,
+                    }
+                ),
             )
             if proc.returncode != 0 or not out_path.is_file():
                 raw_log = (proc.stderr or "") + "\n" + (proc.stdout or "")
