@@ -27,27 +27,24 @@ _WIN32_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 _WIN32_CREATE_NEW_PROCESS_GROUP = 0x00000200
 _MAX_U32 = 4294967295
 
-_no_window_kwargs_impl: Optional[Any] = None
 
-
-def _resolve_no_window_kwargs() -> Any:
-    """Lazily resolve canonical `no_window_kwargs` without eagerly importing `research`."""
-    global _no_window_kwargs_impl
-    if _no_window_kwargs_impl is not None:
-        return _no_window_kwargs_impl
+def no_window_kwargs(kwargs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Lazily delegate to ``research.subprocess_win32.no_window_kwargs``."""
     try:
-        from research.subprocess_win32 import no_window_kwargs as _impl
+        from research.subprocess_win32 import no_window_kwargs as _no_window_kwargs
+
+        return _no_window_kwargs(kwargs)
     except ImportError:
         try:
-            from subprocess_win32 import (  # type: ignore[no-redef]
-                no_window_kwargs as _impl,
-            )
+            from subprocess_win32 import no_window_kwargs as _no_window_kwargs  # type: ignore[no-redef]
+
+            return _no_window_kwargs(kwargs)
         except ImportError:
             # Standalone fallback when apply_pending_update.py runs outside the repo tree.
             def no_window_kwargs(
-                kwargs: Optional[Dict[str, Any]] = None,
+                inner_kwargs: Optional[Dict[str, Any]] = None,
             ) -> Dict[str, Any]:
-                out: Dict[str, Any] = dict(kwargs or {})
+                out: Dict[str, Any] = dict(inner_kwargs or {})
                 if sys.platform != "win32":
                     return out
                 flags = int(out.get("creationflags") or 0)
@@ -65,16 +62,7 @@ def _resolve_no_window_kwargs() -> Any:
                         out["startupinfo"] = si
                 return out
 
-            _impl = no_window_kwargs
-    _no_window_kwargs_impl = _impl
-    return _impl
-
-
-def no_window_kwargs(
-    kwargs: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """Delegate lazily to `research.subprocess_win32.no_window_kwargs` (with standalone fallback)."""
-    return _resolve_no_window_kwargs()(kwargs)
+            return no_window_kwargs(kwargs)
 
 
 _PRERELEASE_IDENT_RE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
