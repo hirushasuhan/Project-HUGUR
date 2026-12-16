@@ -344,8 +344,22 @@ class TestHardwareDeepProbeSchemaV3(unittest.TestCase):
                 "drm_adapters": topo,
                 "vulkan_present": True,
             }
+            fake_mem = {
+                "available": True,
+                "source": "linux-procfs",
+                "total_phys_mb": 32768.0,
+                "avail_phys_mb": 16384.0,
+                "memory_load_pct": 50.0,
+                "page_avail_mb": 8192.0,
+                "commit_total_mb": 13107.0,
+                "commit_limit_mb": 32768.0,
+                "commit_pct": 40.0,
+                "overcommit_mode": 0,
+                "commit_enforced": False,
+            }
             with mock.patch.object(sys, "platform", "linux"), \
                  mock.patch.object(hardware_deep_probe, "_query_static_host_metadata", return_value=fake_static), \
+                 mock.patch.object(hardware_deep_probe, "read_memory_commit_info", return_value=fake_mem), \
                  mock.patch.object(hardware_deep_probe, "_query_gpus_via_nvml", return_value=None), \
                  mock.patch.object(hardware_deep_probe, "_query_gpus_via_nvidia_smi", return_value=None):
                 snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=5)
