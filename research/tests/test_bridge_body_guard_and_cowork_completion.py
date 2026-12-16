@@ -49,13 +49,13 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-from desktop import bridge_server
-from desktop.bridge_server import (
+from desktop import bridge_server  # noqa: E402
+from desktop.bridge_server import (  # noqa: E402
     _MAX_REQUEST_BODY,
     PAI_BRIDGE_TOKEN,
     PAIBridgeHandler,
 )
-from research.cowork import CoworkOrchestrator
+from research.cowork import CoworkOrchestrator  # noqa: E402
 
 
 def _raw_http_exchange(
@@ -140,7 +140,11 @@ class TestBridgeSentinelBodyGuard(unittest.TestCase):
         )
         status, _, body, response_count = _parse_raw_http_response(raw)
         self.assertEqual(status, 413)
-        self.assertEqual(response_count, 1, f"Expected single HTTP response, got {response_count}: {raw!r}")
+        self.assertEqual(
+            response_count,
+            1,
+            f"Expected single HTTP response, got {response_count}: {raw!r}",
+        )
         payload = json.loads(body.decode("utf-8"))
         self.assertIn("error", payload)
         self.assertFalse(
@@ -166,12 +170,18 @@ class TestBridgeSentinelBodyGuard(unittest.TestCase):
             )
         status, _, body, response_count = _parse_raw_http_response(raw)
         self.assertEqual(status, 413)
-        self.assertEqual(response_count, 1, f"Expected single HTTP response, got {response_count}: {raw!r}")
+        self.assertEqual(
+            response_count,
+            1,
+            f"Expected single HTTP response, got {response_count}: {raw!r}",
+        )
         payload = json.loads(body.decode("utf-8"))
         self.assertIn("error", payload)
         mock_dag.assert_not_called()
 
-    def test_non_object_and_malformed_json_rejected_with_400_on_post_and_patch(self) -> None:
+    def test_non_object_and_malformed_json_rejected_with_400_on_post_and_patch(
+        self,
+    ) -> None:
         bad_payloads = [
             ("json_array", b"[1, 2, 3]"),
             ("json_string", b'"hello"'),
@@ -304,13 +314,43 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
         import research.multi_agent as research_ma
 
         with contextlib.ExitStack() as stack:
-            stack.enter_context(patch.object(bridge_server, "_cowork_orchestrator", orch))
-            stack.enter_context(patch.object(bridge_server, "ensure_ollama_server", return_value=None))
-            for ma_mod in {research_ma, sys.modules.get("research.multi_agent"), sys.modules.get("multi_agent")}:
+            ws_str = str(getattr(orch, "workspace_path", "") or "")
+            if ws_str:
+                stack.enter_context(
+                    patch.object(
+                        bridge_server,
+                        "load_projects_data",
+                        return_value={
+                            "active_project": ws_str,
+                            "projects": [{"name": "CoworkTestWS", "path": ws_str}],
+                        },
+                    )
+                )
+            stack.enter_context(
+                patch.object(bridge_server, "_cowork_orchestrator", orch)
+            )
+            stack.enter_context(
+                patch.object(bridge_server, "ensure_ollama_server", return_value=None)
+            )
+            for ma_mod in {
+                research_ma,
+                sys.modules.get("research.multi_agent"),
+                sys.modules.get("multi_agent"),
+            }:
                 if ma_mod is not None:
-                    stack.enter_context(patch.object(ma_mod, "discover_available_models", return_value=[]))
-                    stack.enter_context(patch.object(ma_mod, "MultiAgentTeam", _FakeMultiAgentTeam))
-            mock_warn = stack.enter_context(patch.object(bridge_server._log, "warning")) if warn_mock else None
+                    stack.enter_context(
+                        patch.object(
+                            ma_mod, "discover_available_models", return_value=[]
+                        )
+                    )
+                    stack.enter_context(
+                        patch.object(ma_mod, "MultiAgentTeam", _FakeMultiAgentTeam)
+                    )
+            mock_warn = (
+                stack.enter_context(patch.object(bridge_server._log, "warning"))
+                if warn_mock
+                else None
+            )
             yield mock_warn
 
     def _post_team_run(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -330,16 +370,22 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
     def test_sync_team_sprint_completes_cowork_task_with_deliverables(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             orch = self._make_isolated_orchestrator(td)
-            task = orch.start_task(title="Bridge Fix", goal="Verify Cowork sync completion", workspace_dir=td)
+            task = orch.start_task(
+                title="Bridge Fix",
+                goal="Verify Cowork sync completion",
+                workspace_dir=td,
+            )
             self.assertEqual(task.status, "RUNNING")
 
             with self._patch_team_sprint_env(orch):
-                status, resp = self._post_team_run({
-                    "task": "Verify Cowork sync completion",
-                    "project_dir": td,
-                    "async_mode": False,
-                    "cowork_task_id": task.task_id,
-                })
+                status, resp = self._post_team_run(
+                    {
+                        "task": "Verify Cowork sync completion",
+                        "project_dir": td,
+                        "async_mode": False,
+                        "cowork_task_id": task.task_id,
+                    }
+                )
 
             self.assertEqual(status, 200)
             self.assertTrue(resp.get("success"))
@@ -350,7 +396,10 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
             assert updated is not None
             self.assertEqual(updated.status, "COMPLETED")
             self.assertIn("2 file artifact(s)", updated.result_summary)
-            self.assertIn("PASS: All architecture and regression checks passed", updated.result_summary)
+            self.assertIn(
+                "PASS: All architecture and regression checks passed",
+                updated.result_summary,
+            )
             self.assertEqual(len(updated.deliverables), 2)
             for item in updated.deliverables:
                 self.assertIsInstance(item, dict)
@@ -358,7 +407,9 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
                 self.assertIsInstance(item.get("name"), str)
                 self.assertIsInstance(item.get("path"), str)
             paths = {d["path"] for d in updated.deliverables}
-            self.assertEqual(paths, {"desktop/bridge_server.py", "research/tests/test_sample.py"})
+            self.assertEqual(
+                paths, {"desktop/bridge_server.py", "research/tests/test_sample.py"}
+            )
 
             # Confirm persisted JSON on disk reflects COMPLETED and deliverables
             disk_path = orch.storage_dir / f"task_{task.task_id}.json"
@@ -370,16 +421,22 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
     def test_async_team_sprint_completes_cowork_task_with_deliverables(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             orch = self._make_isolated_orchestrator(td)
-            task = orch.start_task(title="Async Fix", goal="Verify Cowork async completion", workspace_dir=td)
+            task = orch.start_task(
+                title="Async Fix",
+                goal="Verify Cowork async completion",
+                workspace_dir=td,
+            )
             self.assertEqual(task.status, "RUNNING")
 
             with self._patch_team_sprint_env(orch):
-                status, resp = self._post_team_run({
-                    "task": "Verify Cowork async completion",
-                    "project_dir": td,
-                    "async_mode": True,
-                    "cowork_task_id": task.task_id,
-                })
+                status, resp = self._post_team_run(
+                    {
+                        "task": "Verify Cowork async completion",
+                        "project_dir": td,
+                        "async_mode": True,
+                        "cowork_task_id": task.task_id,
+                    }
+                )
                 self.assertEqual(status, 200)
                 self.assertTrue(resp.get("async"))
                 self.assertEqual(resp.get("status"), "RUNNING")
@@ -398,18 +455,23 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
             self.assertIn("2 file artifact(s)", updated.result_summary)
             self.assertEqual(len(updated.deliverables), 2)
 
-    def test_orchestrator_exception_logged_and_does_not_abort_sync_response(self) -> None:
+    def test_orchestrator_exception_logged_and_does_not_abort_sync_response(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             orch = MagicMock()
+            orch.workspace_path = td
             orch.complete_task.side_effect = RuntimeError("disk full")
 
             with self._patch_team_sprint_env(orch, warn_mock=True) as mock_warn:
-                status, resp = self._post_team_run({
-                    "task": "Verify orchestrator failure resilience",
-                    "project_dir": td,
-                    "async_mode": False,
-                    "cowork_task_id": "task_err_1",
-                })
+                status, resp = self._post_team_run(
+                    {
+                        "task": "Verify orchestrator failure resilience",
+                        "project_dir": td,
+                        "async_mode": False,
+                        "cowork_task_id": "task_err_1",
+                    }
+                )
 
             self.assertEqual(status, 200)
             self.assertTrue(resp.get("success"))

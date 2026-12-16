@@ -192,7 +192,9 @@ EXEMPT_LINE_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 SYNC_DATE_RE = re.compile(r"(?:synced|updated)\s+(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
-PLACEHOLDER_REASONS = frozenset({"<reason>", "reason", "tbd", "todo", "n/a", "none", "-"})
+PLACEHOLDER_REASONS = frozenset(
+    {"<reason>", "reason", "tbd", "todo", "n/a", "none", "-"}
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -353,7 +355,9 @@ def run_git(repo_root: Path, args: Sequence[str]) -> str:
         errors="replace",
     )
     if proc.returncode != 0:
-        detail = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
+        detail = (
+            proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
+        )
         raise RuntimeError(f"git {' '.join(args)} failed: {detail}")
     return proc.stdout
 
@@ -373,7 +377,14 @@ def has_substantive_diff(repo_root: Path, base: str, head: str, doc_path: str) -
     """Return True if doc_path has at least one non-whitespace added/removed line."""
     diff_text = run_git(
         repo_root,
-        ["diff", "--ignore-all-space", "--unified=0", f"{base}...{head}", "--", doc_path],
+        [
+            "diff",
+            "--ignore-all-space",
+            "--unified=0",
+            f"{base}...{head}",
+            "--",
+            doc_path,
+        ],
     )
     for line in diff_text.splitlines():
         if line.startswith(("+++", "---", "@@")):
@@ -464,12 +475,15 @@ def evaluate_gate(
 
     if missing_docs:
         errors.append(
-            "Missing required threat-model document update(s): " + ", ".join(missing_docs)
+            "Missing required threat-model document update(s): "
+            + ", ".join(missing_docs)
         )
 
     if check_git_content and not missing_docs:
         if repo_root is None or not base or not head:
-            raise RuntimeError("Git content verification requires repo_root, base, and head.")
+            raise RuntimeError(
+                "Git content verification requires repo_root, base, and head."
+            )
 
         for doc in REQUIRED_THREAT_DOCS:
             if not has_substantive_diff(repo_root, base, head, doc):
@@ -488,12 +502,15 @@ def evaluate_gate(
         missing_date_docs = [doc for doc, dt in header_dates.items() if not dt]
         if missing_date_docs:
             errors.append(
-                "Missing header sync date (YYYY-MM-DD) in: " + ", ".join(missing_date_docs)
+                "Missing header sync date (YYYY-MM-DD) in: "
+                + ", ".join(missing_date_docs)
             )
         else:
             unique_dates = set(header_dates.values())
             if len(unique_dates) != 1:
-                date_details = ", ".join(f"{doc}={dt}" for doc, dt in header_dates.items())
+                date_details = ", ".join(
+                    f"{doc}={dt}" for doc, dt in header_dates.items()
+                )
                 errors.append(
                     f"Mismatched threat-model header sync dates ({date_details}). "
                     "Update all three document headers to the same YYYY-MM-DD sync date."
@@ -524,7 +541,9 @@ def format_markdown_summary(result: GateResult) -> str:
         lines.append(f"> **Source:** {result.exemption.source}")
         lines.append("")
     elif result.passed:
-        lines.append("**Status:** PASS (all three threat-model documents updated in sync)")
+        lines.append(
+            "**Status:** PASS (all three threat-model documents updated in sync)"
+        )
         if result.header_dates:
             synced_date = next(iter(result.header_dates.values()), "")
             if synced_date:
@@ -575,7 +594,9 @@ def print_report(result: GateResult) -> None:
     print("=" * 80)
 
     if not result.triggered_files:
-        print("PASS: No boundary-triggering paths modified. Threat-model update not required.")
+        print(
+            "PASS: No boundary-triggering paths modified. Threat-model update not required."
+        )
         return
 
     print("Boundary-triggering paths detected:")
@@ -707,7 +728,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             try:
                 pr_body, pr_labels = load_github_event_metadata(event_path)
             except Exception as exc:
-                print(f"ERROR: Failed to parse GitHub event JSON {event_path}: {exc}", file=sys.stderr)
+                print(
+                    f"ERROR: Failed to parse GitHub event JSON {event_path}: {exc}",
+                    file=sys.stderr,
+                )
                 return 1
 
     if args.pr_body_file:
@@ -715,7 +739,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         try:
             pr_body = body_file.read_text(encoding="utf-8")
         except Exception as exc:
-            print(f"ERROR: Failed to read PR body file {body_file}: {exc}", file=sys.stderr)
+            print(
+                f"ERROR: Failed to read PR body file {body_file}: {exc}",
+                file=sys.stderr,
+            )
             return 1
 
     if args.pr_body is not None:
@@ -726,7 +753,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.pr_labels is not None:
         pr_labels = [lbl.strip() for lbl in args.pr_labels.split(",") if lbl.strip()]
     elif not pr_labels and os.environ.get("PR_LABELS"):
-        pr_labels = [lbl.strip() for lbl in os.environ["PR_LABELS"].split(",") if lbl.strip()]
+        pr_labels = [
+            lbl.strip() for lbl in os.environ["PR_LABELS"].split(",") if lbl.strip()
+        ]
 
     summary_path_str = args.summary_file or os.environ.get("GITHUB_STEP_SUMMARY")
     summary_path = Path(summary_path_str) if summary_path_str else None
