@@ -55,6 +55,66 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         self.assertIn(fit.fit_mode, ("GPU_FULL", "HYBRID_GPU_RAM_OFFLOAD", "CPU_RAM_ONLY", "LOW_HEADROOM_WARN"))
         self.assertTrue(len(fit.advisory) > 10)
 
+    def test_linux_nvidia_vram_detection_and_cuda_backend_fit(self) -> None:
+        import subprocess
+
+        resolved_smi = Path("/usr/lib/nvidia/current/nvidia-smi")
+        ok_proc = SimpleNamespace(returncode=0, stdout="8192\n24576.5\n[N/A]\n", stderr="")
+
+        with patch.object(local_sidecars.sys, "platform", "linux"), \
+             patch.object(
+                 local_sidecars.hardware_deep_probe,
+                 "_resolve_trusted_linux_path",
+                 side_effect=lambda p, **_kw: resolved_smi if str(p) == "/usr/bin/nvidia-smi" else None,
+             ), \
+             patch.object(local_sidecars.subprocess, "run", return_value=ok_proc) as mock_run:
+            vram = local_sidecars._detect_nvidia_vram_mb()
+            self.assertEqual(vram, 24576)
+            self.assertIsInstance(vram, int)
+            args, kwargs = mock_run.call_args
+            self.assertEqual(args[0][0], str(resolved_smi))
+            self.assertIs(kwargs.get("shell"), False)
+            self.assertEqual(kwargs.get("creationflags"), 0)
+
+            backend = local_sidecars.detect_gpu_backend()
+            self.assertEqual(backend["backend"], "cuda")
+            self.assertEqual(backend["vram_mb"], 24576)
+            self.assertIn("CUDA", backend["label"])
+
+            fake_snap = {"avail_ram_mb": 16000.0}
+            with patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=fake_snap):
+                fit = local_sidecars.assess_model_hardware_fit("ternary-bonsai-2.5-27b-q2_0", 7.67)
+                self.assertEqual(fit.fit_mode, "GPU_FULL")
+                self.assertEqual(fit.vram_mb, 24576)
+                self.assertEqual(fit.recommended_gpu_layers, 99)
+
+        # Edge cases: [N/A] rows, non-zero exit code, timeout, untrusted symlink, and macOS
+        with patch.object(local_sidecars.sys, "platform", "linux"), \
+             patch.object(local_sidecars.hardware_deep_probe, "_resolve_trusted_linux_path", return_value=resolved_smi):
+            with patch.object(
+                local_sidecars.subprocess,
+                "run",
+                return_value=SimpleNamespace(returncode=0, stdout="[N/A]\n[Not Supported]\n", stderr=""),
+            ):
+                self.assertIsNone(local_sidecars._detect_nvidia_vram_mb())
+            with patch.object(
+                local_sidecars.subprocess,
+                "run",
+                return_value=SimpleNamespace(returncode=1, stdout="", stderr="failed"),
+            ):
+                self.assertIsNone(local_sidecars._detect_nvidia_vram_mb())
+            with patch.object(
+                local_sidecars.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired(cmd=[str(resolved_smi)], timeout=2.0),
+            ):
+                self.assertIsNone(local_sidecars._detect_nvidia_vram_mb())
+
+        with patch.object(local_sidecars.sys, "platform", "darwin"), \
+             patch.object(local_sidecars.subprocess, "run") as mock_darwin_run:
+            self.assertIsNone(local_sidecars._detect_nvidia_vram_mb())
+            mock_darwin_run.assert_not_called()
+
     def test_router_and_multi_agent_prefer_bonsai_when_available(self) -> None:
         installed = ["llama3.2:3b", "qwen2.5-coder:7b", "deepseek-r1:7b", "ternary-bonsai-2.5-27b-q2_0"]
         chosen = cloud_ai.resolve_local_virtual_model("auto:smart", installed)
@@ -399,7 +459,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         with patch.object(ls_mod, "find_llama_server_binary", return_value=Path("llama-server.exe")), \
              patch.object(ls_mod.SidecarRuntimeManager, "is_llama_server_running", return_value=False), \
              patch.object(ls_mod.SidecarRuntimeManager, "list_installed_gguf_models", return_value=[{"name": "ternary-bonsai-2.5-27b-q2_0"}]):
-            with patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            with patch("urllib.request.build_opener", side_effect=OSError("offline")):
                 found = multi_agent.discover_available_models()
                 self.assertIn("ternary-bonsai-2.5-27b-q2_0", found)
 
@@ -431,7 +491,13 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
 
         # 2. 64-layer fit calculation & streaming FLUX peak calibration (~5.5 GB vs 11.5 GB)
         snap = {"avail_ram_mb": 2000.0, "budget": SimpleNamespace(compute_tier="BALANCED")}
+        flux_deep_snap = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 3000.0, "commit_total_mb": 10000.0, "commit_limit_mb": 24000.0},
+            "gpu": {"gpus": [{"name": "Test GPU 6GB", "vram_free_mb": 6141.0, "vram_total_mb": 6141.0}]},
+        }
         with patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=snap), \
+             patch.object(local_sidecars.hardware_deep_probe, "get_deep_hardware_snapshot", return_value=flux_deep_snap), \
              patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=6141):
             fit_27b = local_sidecars.assess_model_hardware_fit("ternary-bonsai-2.5-27b-q2_0", 7.15)
             self.assertGreaterEqual(fit_27b.recommended_gpu_layers, 40)
@@ -660,12 +726,641 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             self.assertEqual(Path(bridge_server.get_model_storage_path()).resolve(), saved_dir.resolve())
 
             # 2. Recommended catalog marks all installed GGUF + local image models as is_installed=True
-            with patch("urllib.request.urlopen", side_effect=OSError("offline")), \
+            with patch("urllib.request.build_opener", side_effect=OSError("offline")), \
                  patch.object(local_sidecars, "assess_model_hardware_fit", return_value=SimpleNamespace(to_dict=lambda: {"fit_mode": "OK", "advisory": "ok"})):
                 recs = bridge_server.load_recommended_catalog()
             by_tag = {r["tag"].lower(): r for r in recs}
             for tag in ("ternary-bonsai-2.5-27b-q2_0", "ternary-bonsai-2.5-27b-ptq1_0", "sdxl-turbo", "sd-turbo"):
                 self.assertTrue(by_tag[tag]["is_installed"], f"Expected {tag} to show installed")
+
+    def test_generate_image_cloud_reencodes_base64_and_rejects_injected_payloads(self) -> None:
+        import base64
+        import json
+
+        png_1x1 = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00\x00\x02\x00\x01"
+            b"\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        png_1x1_b64 = base64.b64encode(png_1x1).decode("ascii")
+        inert_b64_json = png_1x1_b64 + '" data-canary="1'
+        jpeg_bytes = b"\xff\xd8\xff\xe0" + (b"\x00" * 16)
+        jpeg_b64 = base64.b64encode(jpeg_bytes).decode("ascii")
+        webp_bytes = b"RIFF\x10\x00\x00\x00WEBP" + (b"\x00" * 8)
+        webp_b64 = base64.b64encode(webp_bytes).decode("ascii")
+        svg_b64 = base64.b64encode(b"<svg onload=alert(1)></svg>").decode("ascii")
+
+        def _make_urlopen(url_substring: str, payload: dict):
+            def _fake(req_or_url, timeout=30.0, allow_private=False, allow_redirects=True):
+                u = req_or_url.full_url if hasattr(req_or_url, "full_url") else str(req_or_url)
+                if url_substring in u:
+                    return _FakeHTTPResp(json.dumps(payload).encode("utf-8"))
+                raise OSError(f"Simulated failure for fallback endpoint {u}")
+            return _fake
+
+        # 1. OpenAI DALL-E: injected non-base64 attribute payload fails closed
+        with tempfile.TemporaryDirectory() as td, \
+             patch("pathlib.Path.home", return_value=Path(td)), \
+             patch.object(cloud_ai, "is_internet_enabled", return_value=True), \
+             patch.object(cloud_ai, "load_cloud_config", return_value={"configured_models": []}), \
+             patch.object(cloud_ai, "get_provider_key", side_effect=lambda p: "sk-test-key" if p == "openai" else None), \
+             patch.object(cloud_ai, "_validate_cloud_endpoint_url", side_effect=lambda u, allow_private=False: u), \
+             patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen("/images/generations", {"data": [{"b64_json": inert_b64_json}]})):
+            ok, uri_or_err, out_path, _ = cloud_ai.generate_image_cloud("a cat", model="dall-e-3")
+            self.assertFalse(ok)
+            self.assertIsNone(out_path)
+            self.assertNotIn("data-canary", uri_or_err)
+            self.assertNotIn('"', uri_or_err)
+
+        # 2. OpenAI DALL-E: valid line-wrapped base64 is stripped, decoded, and canonically re-encoded
+        wrapped_png_b64 = png_1x1_b64[:16] + "\r\n" + png_1x1_b64[16:32] + "\n" + png_1x1_b64[32:]
+        with tempfile.TemporaryDirectory() as td, \
+             patch("pathlib.Path.home", return_value=Path(td)), \
+             patch.object(cloud_ai, "is_internet_enabled", return_value=True), \
+             patch.object(cloud_ai, "load_cloud_config", return_value={"configured_models": []}), \
+             patch.object(cloud_ai, "get_provider_key", side_effect=lambda p: "sk-test-key" if p == "openai" else None), \
+             patch.object(cloud_ai, "_validate_cloud_endpoint_url", side_effect=lambda u, allow_private=False: u), \
+             patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen("/images/generations", {"data": [{"b64_json": wrapped_png_b64}]})):
+            ok, data_uri, out_path, _ = cloud_ai.generate_image_cloud("a cat", model="dall-e-3")
+            self.assertTrue(ok)
+            self.assertEqual(data_uri, f"data:image/png;base64,{png_1x1_b64}")
+            self.assertEqual(Path(out_path).read_bytes(), png_1x1)
+
+        # 3. Gemini Imagen: rejects injected base64 & non-image SVG, accepts valid JPEG
+        with tempfile.TemporaryDirectory() as td, \
+             patch("pathlib.Path.home", return_value=Path(td)), \
+             patch.object(cloud_ai, "is_internet_enabled", return_value=True), \
+             patch.object(cloud_ai, "load_cloud_config", return_value={"configured_models": []}), \
+             patch.object(cloud_ai, "get_provider_key", side_effect=lambda p: "gem-test-key" if p == "gemini" else None):
+            with patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen(":predict", {"predictions": [{"bytesBase64Encoded": inert_b64_json}]})):
+                ok_bad, _, out_bad, _ = cloud_ai.generate_image_cloud("a cat", model="imagen-3.0-generate-002")
+                self.assertFalse(ok_bad)
+                self.assertIsNone(out_bad)
+            with patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen(":predict", {"predictions": [{"bytesBase64Encoded": svg_b64}]})):
+                ok_svg, _, out_svg, _ = cloud_ai.generate_image_cloud("a cat", model="imagen-3.0-generate-002")
+                self.assertFalse(ok_svg)
+                self.assertIsNone(out_svg)
+            with patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen(":predict", {"predictions": [{"bytesBase64Encoded": jpeg_b64}]})):
+                ok_jpg, uri_jpg, _, _ = cloud_ai.generate_image_cloud("a cat", model="imagen-3.0-generate-002")
+                self.assertTrue(ok_jpg)
+                self.assertEqual(uri_jpg, f"data:image/jpeg;base64,{jpeg_b64}")
+
+        # 4. Cloudflare Workers AI: rejects injected base64, accepts valid WebP
+        with tempfile.TemporaryDirectory() as td, \
+             patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": "abcdef12345678"}), \
+             patch("pathlib.Path.home", return_value=Path(td)), \
+             patch.object(cloud_ai, "is_internet_enabled", return_value=True), \
+             patch.object(cloud_ai, "load_cloud_config", return_value={"configured_models": []}), \
+             patch.object(cloud_ai, "get_provider_key", side_effect=lambda p: "cf-test-key" if p == "cloudflare" else None), \
+             patch.object(cloud_ai, "_validate_cloud_endpoint_url", side_effect=lambda u, allow_private=False: u):
+            with patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen("api.cloudflare.com", {"result": {"image": inert_b64_json}})):
+                ok_cf_bad, _, _, _ = cloud_ai.generate_image_cloud("a cat", model="cloudflare-flux-schnell")
+                self.assertFalse(ok_cf_bad)
+            with patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen("api.cloudflare.com", {"result": {"image": webp_b64}})):
+                ok_cf_ok, uri_cf, _, _ = cloud_ai.generate_image_cloud("a cat", model="cloudflare-flux-schnell")
+                self.assertTrue(ok_cf_ok)
+                self.assertEqual(uri_cf, f"data:image/webp;base64,{webp_b64}")
+
+        # 5. Local loopback diffusion fallback: rejects injected base64, accepts valid PNG
+        with tempfile.TemporaryDirectory() as td, \
+             patch("pathlib.Path.home", return_value=Path(td)), \
+             patch.object(cloud_ai, "is_internet_enabled", return_value=True), \
+             patch.object(cloud_ai, "load_cloud_config", return_value={"configured_models": []}), \
+             patch.object(cloud_ai, "get_provider_key", return_value=None):
+            with patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen("/sdapi/v1/txt2img", {"images": [inert_b64_json]})):
+                ok_sd_bad, _, _, _ = cloud_ai.generate_image_cloud("a cat", model="sd-local")
+                self.assertFalse(ok_sd_bad)
+            with patch.object(cloud_ai, "_guarded_urlopen", side_effect=_make_urlopen("/sdapi/v1/txt2img", {"images": [png_1x1_b64]})):
+                ok_sd_ok, uri_sd, _, _ = cloud_ai.generate_image_cloud("a cat", model="sd-local")
+                self.assertTrue(ok_sd_ok)
+                self.assertEqual(uri_sd, f"data:image/png;base64,{png_1x1_b64}")
+
+    def test_runtime_admission_fails_closed_on_probe_and_solver_exceptions(self) -> None:
+        required_keys = (
+            "allowed",
+            "tier",
+            "fit_mode",
+            "recommended_gpu_layers",
+            "recommended_ctx_size",
+            "avail_ram_mb",
+            "vram_mb",
+            "reason",
+        )
+        plenty_snap = {"avail_ram_mb": 16384.0, "budget": SimpleNamespace(compute_tier="HIGH")}
+
+        # 1. Probe exception must fail closed, log a warning, and never invoke the coarse legacy fallback
+        with patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "1"}), \
+             patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=plenty_snap), \
+             patch.object(local_sidecars.hardware_deep_probe, "get_deep_hardware_snapshot", side_effect=RuntimeError("probe boom")), \
+             patch.object(local_sidecars, "assess_model_hardware_fit") as mock_legacy_fit, \
+             patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=8192), \
+             self.assertLogs(local_sidecars._log, level="WARNING") as cm:
+            adm = local_sidecars.check_runtime_admission("qwen3-8b", 4.8)
+            self.assertFalse(adm["allowed"])
+            self.assertEqual(adm["fit_mode"], "LOW_HEADROOM_WARN")
+            self.assertEqual(adm["tier"], "HIGH")
+            for k in required_keys:
+                self.assertIn(k, adm)
+            self.assertIn("probe boom", adm["reason"])
+            mock_legacy_fit.assert_not_called()
+            self.assertTrue(any("probe boom" in msg for msg in cm.output))
+
+        # 2. Solver exception must also fail closed, log a warning, and skip the coarse fallback
+        valid_deep = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16384.0, "commit_total_mb": 4000.0, "commit_limit_mb": 32000.0},
+            "gpu": {"gpus": [{"name": "Test GPU", "vram_free_mb": 8192.0, "vram_total_mb": 8192.0}]},
+        }
+        with patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "1"}), \
+             patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=plenty_snap), \
+             patch.object(local_sidecars.hardware_deep_probe, "get_deep_hardware_snapshot", return_value=valid_deep), \
+             patch.object(local_sidecars.model_resource_manager, "solve_optimal_runtime_profile", side_effect=ValueError("solver boom")), \
+             patch.object(local_sidecars, "assess_model_hardware_fit") as mock_legacy_fit, \
+             patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=8192), \
+             self.assertLogs(local_sidecars._log, level="WARNING") as cm:
+            adm = local_sidecars.check_runtime_admission("qwen3-8b", 4.8)
+            self.assertFalse(adm["allowed"])
+            self.assertEqual(adm["fit_mode"], "LOW_HEADROOM_WARN")
+            for k in required_keys:
+                self.assertIn(k, adm)
+            self.assertIn("solver boom", adm["reason"])
+            mock_legacy_fit.assert_not_called()
+            self.assertTrue(any("solver boom" in msg for msg in cm.output))
+
+        # 3. Explicit legacy opt-out (HUGUR_KV_PHYSICS_ADMISSION="0") preserves 0.0 MB RAM without falsy fallback
+        zero_snap = {"avail_ram_mb": 0.0, "budget": SimpleNamespace(compute_tier="COMPRESSED")}
+        fake_fit = SimpleNamespace(
+            fit_mode="CPU_RAM_ONLY",
+            recommended_gpu_layers=0,
+            avail_ram_mb=8192.0,
+            vram_mb=0,
+            advisory="fake",
+        )
+        with patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "0"}), \
+             patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=zero_snap), \
+             patch.object(local_sidecars, "assess_model_hardware_fit", return_value=fake_fit):
+            adm_legacy = local_sidecars.check_runtime_admission("qwen3-8b", 4.8)
+            self.assertFalse(adm_legacy["allowed"])
+            self.assertEqual(adm_legacy["avail_ram_mb"], 0.0)
+
+    def test_admission_preserves_kv_on_gpu_and_llama_server_passes_no_kv_offload(self) -> None:
+        # 1. Primary path preserves kv_on_gpu=False from solve_optimal_runtime_profile
+        cpu_only_deep = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16000.0, "commit_total_mb": 8000.0, "commit_limit_mb": 32000.0},
+            "gpu": {"gpus": []},
+        }
+        fake_sys_snap = {"avail_ram_mb": 16000.0, "budget": SimpleNamespace(compute_tier="HIGH")}
+        with patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "1"}), \
+             patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=fake_sys_snap), \
+             patch.object(local_sidecars.hardware_deep_probe, "get_deep_hardware_snapshot", return_value=cpu_only_deep):
+            adm_cpu = local_sidecars.check_runtime_admission("qwen3-8b", 4.8)
+            self.assertTrue(adm_cpu["allowed"])
+            self.assertIn("kv_on_gpu", adm_cpu)
+            self.assertFalse(adm_cpu["kv_on_gpu"])
+
+        # 2. Primary path preserves kv_on_gpu=True when GPU VRAM is ample
+        gpu_deep = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16000.0, "commit_total_mb": 8000.0, "commit_limit_mb": 32000.0},
+            "gpu": {"gpus": [{"name": "Test GPU 12GB", "vram_free_mb": 10500.0, "vram_total_mb": 12288.0}]},
+        }
+        with patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "1"}), \
+             patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=fake_sys_snap), \
+             patch.object(local_sidecars.hardware_deep_probe, "get_deep_hardware_snapshot", return_value=gpu_deep):
+            adm_gpu = local_sidecars.check_runtime_admission("qwen3-8b", 4.8)
+            self.assertTrue(adm_gpu["allowed"])
+            self.assertTrue(adm_gpu["kv_on_gpu"])
+
+        # 3. Fallback path sets kv_on_gpu accurately when KV physics admission is disabled
+        with patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "0"}), \
+             patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=fake_sys_snap), \
+             patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=None):
+            adm_fb_cpu = local_sidecars.check_runtime_admission("qwen3-8b", 4.8)
+            self.assertIn("kv_on_gpu", adm_fb_cpu)
+            self.assertFalse(adm_fb_cpu["kv_on_gpu"])
+
+        with patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "0"}), \
+             patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=fake_sys_snap), \
+             patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=12288):
+            adm_fb_gpu = local_sidecars.check_runtime_admission("qwen3-8b", 4.8)
+            self.assertTrue(adm_fb_gpu["kv_on_gpu"])
+
+        # 4. ensure_llama_server appends --no-kv-offload iff kv_on_gpu is False
+        with tempfile.TemporaryDirectory() as td:
+            gguf_file = Path(td) / "test-model.gguf"
+            gguf_file.write_bytes(b"GGUF" + b"\x00" * 64)
+            fake_bin = Path(td) / "llama-server"
+            fake_bin.write_bytes(b"BIN")
+
+            captured_cmds: list[list[str]] = []
+
+            class _FakeProc:
+                def poll(self):
+                    return None
+
+            def _fake_popen(cmd, **_kwargs):
+                captured_cmds.append(list(cmd))
+                return _FakeProc()
+
+            base_adm = {
+                "allowed": True,
+                "fit_mode": "HYBRID_GPU_RAM_OFFLOAD",
+                "recommended_gpu_layers": 12,
+                "recommended_ctx_size": 4096,
+                "kv_dtype": "q8_0",
+                "n_threads": 4,
+                "cache_ram_mb": 512,
+                "fit_target_mb": 512,
+                "reason": "ok",
+            }
+
+            sc_no_kv = local_sidecars.SidecarRuntimeManager()
+            with patch.object(sc_no_kv, "is_llama_server_running", side_effect=[False, True]), \
+                 patch.object(sc_no_kv, "_start_idle_reaper"), \
+                 patch.object(local_sidecars, "find_llama_server_binary", return_value=fake_bin), \
+                 patch.object(local_sidecars, "check_runtime_admission", return_value={**base_adm, "kv_on_gpu": False}), \
+                 patch.object(local_sidecars.subprocess, "Popen", side_effect=_fake_popen):
+                ok, _ = sc_no_kv.ensure_llama_server(model_path=gguf_file, timeout=5.0)
+                self.assertTrue(ok)
+                self.assertIn("--no-kv-offload", captured_cmds[-1])
+
+            sc_with_kv = local_sidecars.SidecarRuntimeManager()
+            with patch.object(sc_with_kv, "is_llama_server_running", side_effect=[False, True]), \
+                 patch.object(sc_with_kv, "_start_idle_reaper"), \
+                 patch.object(local_sidecars, "find_llama_server_binary", return_value=fake_bin), \
+                 patch.object(local_sidecars, "check_runtime_admission", return_value={**base_adm, "kv_on_gpu": True}), \
+                 patch.object(local_sidecars.subprocess, "Popen", side_effect=_fake_popen):
+                ok2, _ = sc_with_kv.ensure_llama_server(model_path=gguf_file, timeout=5.0)
+                self.assertTrue(ok2)
+                self.assertNotIn("--no-kv-offload", captured_cmds[-1])
+
+    def test_assess_model_hardware_fit_hoisted_vs_direct_parity_all_modes(self) -> None:
+        cases = [
+            # (expected_mode, model_name, size_gb, avail_ram_mb, vram_mb)
+            ("GPU_FULL", "ternary-bonsai-2.5-27b-q2_0", 7.15, 16000.0, 12288),
+            ("HYBRID_GPU_RAM_OFFLOAD", "ternary-bonsai-2.5-27b-q2_0", 7.15, 8000.0, 6144),
+            ("CPU_RAM_ONLY", "ternary-bonsai-2.5-27b-q2_0", 7.15, 12000.0, None),
+            ("LOW_HEADROOM_WARN", "ternary-bonsai-2.5-27b-q2_0", 7.15, 900.0, 4096),
+            ("LOW_HEADROOM_WARN", "ternary-bonsai-2.5-27b-q2_0", 7.15, 900.0, None),
+        ]
+        for expected_mode, model_name, size_gb, avail_ram_mb, vram_mb in cases:
+            snap = {"avail_ram_mb": avail_ram_mb}
+            with patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=snap) as snap_mock, \
+                 patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=vram_mb) as vram_mock:
+                direct = local_sidecars.assess_model_hardware_fit(model_name, size_gb)
+                self.assertEqual(snap_mock.call_count, 1)
+                self.assertEqual(vram_mock.call_count, 1)
+
+            with patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", side_effect=AssertionError("should not probe RAM")), \
+                 patch.object(local_sidecars, "_detect_nvidia_vram_mb", side_effect=AssertionError("should not probe VRAM")):
+                hoisted = local_sidecars.assess_model_hardware_fit(
+                    model_name,
+                    size_gb,
+                    avail_ram_mb=avail_ram_mb,
+                    vram_mb=vram_mb,
+                )
+
+            self.assertEqual(direct.fit_mode, expected_mode)
+            self.assertEqual(hoisted, direct)
+            self.assertEqual(hoisted.to_dict(), direct.to_dict())
+
+    def test_load_recommended_catalog_hoists_hardware_probe_once_or_zero(self) -> None:
+        import json
+        repo_root = str(Path(__file__).resolve().parent.parent.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from desktop import bridge_server
+
+        ls_mod = bridge_server._local_sidecars_mod
+        snap = {"avail_ram_mb": 12288.0}
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. With 6 matching sidecar models, probes execute exactly once
+            cfg_many = Path(td) / "catalog_many.json"
+            many_items = [
+                {"name": "Llama 3.2 3B", "tag": "llama3.2:3b", "runtime": "ollama", "size_gb": 2.0},
+            ] + [
+                {
+                    "name": f"ternary-bonsai-2.5-27b-q2_0-{i}",
+                    "tag": f"ternary-bonsai-2.5-27b-q2_0-{i}",
+                    "runtime": "llama.cpp-ternary" if i % 2 == 0 else "stable-diffusion.cpp",
+                    "size_gb": 7.15 if i % 2 == 0 else 6.8,
+                }
+                for i in range(6)
+            ]
+            cfg_many.write_text(json.dumps(many_items), encoding="utf-8")
+
+            with patch.object(bridge_server, "get_recommended_catalog_path", return_value=cfg_many), \
+                 patch.object(bridge_server, "DEFAULT_RECOMMENDED_MODELS", []), \
+                 patch.object(ls_mod.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=snap) as snap_mock, \
+                 patch.object(ls_mod, "_detect_nvidia_vram_mb", return_value=6144) as vram_mock:
+                recs = bridge_server.load_recommended_catalog(installed_names=set())
+
+            self.assertEqual(snap_mock.call_count, 1)
+            self.assertEqual(vram_mock.call_count, 1)
+            self.assertEqual(len(recs), 7)
+            self.assertNotIn("vram_fit", recs[0])
+            for rec in recs[1:]:
+                self.assertIn("vram_fit", rec)
+                self.assertEqual(rec["vram_fit"]["fit_mode"], "HYBRID_GPU_RAM_OFFLOAD")
+
+            # 2. With zero matching sidecar models, probes execute zero times
+            cfg_none = Path(td) / "catalog_none.json"
+            none_items = [
+                {"name": "Llama 3.2 3B", "tag": "llama3.2:3b", "runtime": "ollama", "size_gb": 2.0},
+                {"name": "No Size Sidecar", "tag": "nosize", "runtime": "llama.cpp", "size_gb": 0},
+            ]
+            cfg_none.write_text(json.dumps(none_items), encoding="utf-8")
+
+            with patch.object(bridge_server, "get_recommended_catalog_path", return_value=cfg_none), \
+                 patch.object(bridge_server, "DEFAULT_RECOMMENDED_MODELS", []), \
+                 patch.object(ls_mod.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=snap) as snap_mock_zero, \
+                 patch.object(ls_mod, "_detect_nvidia_vram_mb", return_value=6144) as vram_mock_zero:
+                recs_none = bridge_server.load_recommended_catalog(installed_names=set())
+
+            self.assertEqual(snap_mock_zero.call_count, 0)
+            self.assertEqual(vram_mock_zero.call_count, 0)
+            self.assertEqual(len(recs_none), 2)
+            for rec in recs_none:
+                self.assertNotIn("vram_fit", rec)
+
+    def test_sidecar_status_summary_hoists_hardware_probe(self) -> None:
+        mgr = local_sidecars.SidecarRuntimeManager()
+        snap = {"avail_ram_mb": 16384.0}
+        with patch.object(local_sidecars, "find_llama_server_binary", return_value=None), \
+             patch.object(local_sidecars, "find_sd_cpp_binary", return_value=None), \
+             patch.object(mgr, "list_installed_gguf_models", return_value=[]), \
+             patch.object(mgr, "list_installed_local_image_models", return_value=[]), \
+             patch.object(mgr, "is_llama_server_running", return_value=False), \
+             patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=snap) as snap_mock, \
+             patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=8192) as vram_mock:
+            summary = mgr.sidecar_status_summary()
+
+        self.assertEqual(snap_mock.call_count, 1)
+        self.assertEqual(vram_mock.call_count, 1)
+        self.assertIn("ternary_bonsai_2_5", summary["hardware_fit"])
+        self.assertIn("flux_1_schnell_q4", summary["hardware_fit"])
+        self.assertEqual(summary["hardware_fit"]["flux_1_schnell_q4"]["fit_mode"], "GPU_FULL")
+
+    def test_sidecar_status_summary_bound_and_returns_expected_keys(self) -> None:
+        mgr = local_sidecars.SidecarRuntimeManager()
+        self.assertTrue(hasattr(mgr, "sidecar_status_summary"))
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"PAI_CONFIG_DIR": td}):
+            with patch.object(mgr, "is_llama_server_running", return_value=False):
+                summary = mgr.sidecar_status_summary()
+            expected_keys = {
+                "llama_cpp_available",
+                "llama_cpp_running",
+                "sd_cpp_available",
+                "installed_gguf",
+                "installed_local_image",
+                "hardware_fit",
+            }
+            self.assertTrue(expected_keys.issubset(summary.keys()))
+            self.assertIn("ternary_bonsai_2_5", summary["hardware_fit"])
+            self.assertIn("flux_1_schnell_q4", summary["hardware_fit"])
+
+    def test_ensure_llama_server_stops_process_on_readiness_timeout_and_clears_handle(self) -> None:
+        from unittest.mock import MagicMock
+        import memory_optimizer
+
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"PAI_CONFIG_DIR": td}):
+            gguf_file = Path(td) / "Ternary-Bonsai-2.5-27B-Q2_0.gguf"
+            gguf_file.write_bytes(b"GGUF_MOCK")
+            fake_bin = Path(td) / ("llama-server.exe" if sys.platform == "win32" else "llama-server")
+            fake_bin.write_bytes(b"MZ")
+
+            mgr = local_sidecars.SidecarRuntimeManager()
+            mock_proc = MagicMock()
+            mock_proc.poll.return_value = None
+
+            # Simulate readiness timeout with a strictly advancing clock
+            tick_val = [100.0]
+            def _advancing_time() -> float:
+                tick_val[0] += 10.0
+                return tick_val[0]
+
+            fake_adm = {
+                "allowed": True,
+                "recommended_ctx_size": 4096,
+                "recommended_gpu_layers": 0,
+                "fit_mode": "CPU_RAM_ONLY",
+                "kv_dtype": "q8_0",
+                "n_threads": 2,
+            }
+            with patch.object(mgr, "is_llama_server_running", return_value=False), \
+                 patch.object(local_sidecars, "find_llama_server_binary", return_value=fake_bin), \
+                 patch.object(local_sidecars, "check_runtime_admission", return_value=fake_adm), \
+                 patch.object(memory_optimizer, "prepare_memory_for_engine", return_value={"actions": []}), \
+                 patch.object(local_sidecars.subprocess, "Popen", return_value=mock_proc), \
+                 patch.object(mgr, "_start_idle_reaper", return_value=None), \
+                 patch.object(mgr, "stop_llama_server", wraps=mgr.stop_llama_server) as mock_stop, \
+                 patch.object(local_sidecars.time, "time", side_effect=_advancing_time), \
+                 patch.object(local_sidecars.time, "sleep", return_value=None):
+                ok, msg = mgr.ensure_llama_server(model_path=gguf_file, timeout=5.0)
+                self.assertFalse(ok)
+                self.assertIn("Timed out", msg)
+                mock_stop.assert_called_once()
+                mock_proc.terminate.assert_called_once()
+                self.assertIsNone(mgr._llama_proc)
+
+            # Early exit during startup must also clear _llama_proc
+            exited_proc = MagicMock()
+            exited_proc.poll.return_value = 1
+            exit_ticks = [100.0]
+            def _exit_time() -> float:
+                exit_ticks[0] += 1.0
+                return exit_ticks[0]
+
+            with patch.object(mgr, "is_llama_server_running", return_value=False), \
+                 patch.object(local_sidecars, "find_llama_server_binary", return_value=fake_bin), \
+                 patch.object(local_sidecars, "check_runtime_admission", return_value=fake_adm), \
+                 patch.object(memory_optimizer, "prepare_memory_for_engine", return_value={"actions": []}), \
+                 patch.object(local_sidecars.subprocess, "Popen", return_value=exited_proc), \
+                 patch.object(mgr, "_start_idle_reaper", return_value=None), \
+                 patch.object(local_sidecars.time, "time", side_effect=_exit_time), \
+                 patch.object(local_sidecars.time, "sleep", return_value=None):
+                ok_e, msg_e = mgr.ensure_llama_server(model_path=gguf_file, timeout=5.0)
+                self.assertFalse(ok_e)
+                self.assertIn("exited during startup", msg_e)
+                self.assertIsNone(mgr._llama_proc)
+
+            # Warm-up timeout stops the stale warming process before respawning
+            stale_proc = MagicMock()
+            stale_proc.poll.return_value = None
+            mgr._llama_proc = stale_proc
+            fresh_proc = MagicMock()
+            fresh_proc.poll.return_value = None
+            warmup_ticks = [100.0]
+            def _warmup_time() -> float:
+                warmup_ticks[0] += 10.0
+                return warmup_ticks[0]
+
+            with patch.object(mgr, "is_llama_server_running", side_effect=[False, False, True]), \
+                 patch.object(local_sidecars, "find_llama_server_binary", return_value=fake_bin), \
+                 patch.object(local_sidecars, "check_runtime_admission", return_value=fake_adm), \
+                 patch.object(memory_optimizer, "prepare_memory_for_engine", return_value={"actions": []}), \
+                 patch.object(local_sidecars.subprocess, "Popen", return_value=fresh_proc), \
+                 patch.object(mgr, "_start_idle_reaper", return_value=None), \
+                 patch.object(local_sidecars.time, "time", side_effect=_warmup_time), \
+                 patch.object(local_sidecars.time, "sleep", return_value=None):
+                # Warm-up loop times out -> stops stale_proc -> respawns fresh_proc
+                # Use a clock that allows fresh_proc loop to check readiness once
+                ok_w, msg_w = mgr.ensure_llama_server(model_path=gguf_file, timeout=5.0)
+                stale_proc.terminate.assert_called_once()
+                self.assertFalse(ok_w)
+                self.assertIsNone(mgr._llama_proc)
+
+    def test_query_llama_cpp_handles_empty_choices_streaming_and_non_streaming(self) -> None:
+        import json
+
+        mgr = local_sidecars.SidecarRuntimeManager()
+
+        # 1. Non-streaming JSON response with empty choices
+        class _JsonOpener:
+            def __init__(self, payload: bytes) -> None:
+                self._payload = payload
+            def open(self, req, timeout=45):
+                return _FakeHTTPResp(self._payload, headers={"Content-Type": "application/json"})
+
+        for bad_payload in (
+            json.dumps({"choices": []}).encode("utf-8"),
+            json.dumps({"choices": None}).encode("utf-8"),
+            json.dumps({"choices": [None]}).encode("utf-8"),
+        ):
+            with patch.object(mgr, "is_llama_server_running", return_value=True), \
+                 patch.object(local_sidecars.urllib.request, "build_opener", return_value=_JsonOpener(bad_payload)):
+                ok, msg = mgr.query_llama_cpp("Hello")
+                self.assertFalse(ok)
+                self.assertIn("Empty response", msg)
+
+        # 2. Streaming SSE response with empty choices and single JSON line with empty choices
+        class _StreamResp:
+            def __init__(self, raw: bytes) -> None:
+                self._lines = raw.splitlines(keepends=True)
+                self._idx = 0
+                self.headers = {"Content-Type": "text/event-stream"}
+            def readline(self) -> bytes:
+                if self._idx >= len(self._lines):
+                    return b""
+                ln = self._lines[self._idx]
+                self._idx += 1
+                return ln
+            def __enter__(self): return self
+            def __exit__(self, *a): return None
+
+        class _StreamOpener:
+            def __init__(self, raw: bytes) -> None:
+                self._raw = raw
+            def open(self, req, timeout=45):
+                return _StreamResp(self._raw)
+
+        sse_empty = b'data: {"choices":[]}\n\ndata: [DONE]\n\n'
+        with patch.object(mgr, "is_llama_server_running", return_value=True), \
+             patch.object(local_sidecars.urllib.request, "build_opener", return_value=_StreamOpener(sse_empty)):
+            ok_se, msg_se = mgr.query_llama_cpp("Hello")
+            self.assertFalse(ok_se)
+            self.assertIn("Empty response", msg_se)
+
+        sse_json_line_empty = b'{"choices":[]}\n'
+        with patch.object(mgr, "is_llama_server_running", return_value=True), \
+             patch.object(local_sidecars.urllib.request, "build_opener", return_value=_StreamOpener(sse_json_line_empty)):
+            ok_jl, msg_jl = mgr.query_llama_cpp("Hello")
+            self.assertFalse(ok_jl)
+            self.assertIn("Empty response", msg_jl)
+
+        # 3. Buffered SSE response (no readline) with empty choices
+        buffered_sse_empty = b'data: {"choices":[]}\n\ndata: [DONE]\n\n'
+        with patch.object(mgr, "is_llama_server_running", return_value=True), \
+             patch.object(local_sidecars.urllib.request, "build_opener", return_value=_JsonOpener(buffered_sse_empty)):
+            ok_bs, msg_bs = mgr.query_llama_cpp("Hello")
+            self.assertFalse(ok_bs)
+            self.assertIn("Empty response", msg_bs)
+
+    def test_verify_binary_runnable_fails_closed_and_cuda_to_vulkan_fallback_overwrites(self) -> None:
+        import subprocess
+        import zipfile as _zf
+
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"PAI_CONFIG_DIR": td}):
+            # 1. Negative control: corrupt/unlaunchable binary fails closed (returns False)
+            corrupt_bin = Path(td) / "corrupt_llama.bin"
+            corrupt_bin.write_bytes(b"\x00\xffNOT_AN_EXECUTABLE")
+            self.assertFalse(sidecar_installer._verify_binary_runnable(corrupt_bin))
+
+            with patch.object(sidecar_installer.subprocess, "run", side_effect=OSError("Exec format error")):
+                self.assertFalse(sidecar_installer._verify_binary_runnable(corrupt_bin))
+            with patch.object(sidecar_installer.subprocess, "run", side_effect=subprocess.TimeoutExpired(cmd=["x"], timeout=5)):
+                self.assertFalse(sidecar_installer._verify_binary_runnable(corrupt_bin))
+
+            # 2. _safe_extract_zip(overwrite=True) replaces existing flattened .exe and .dll files
+            extract_dir = Path(td) / "extract_overwrite"
+            extract_dir.mkdir(parents=True)
+            (extract_dir / "llama-server.exe").write_bytes(b"OLD_CUDA_EXE")
+            (extract_dir / "ggml.dll").write_bytes(b"OLD_CUDA_DLL")
+            vk_nested_zip = Path(td) / "vk_nested.zip"
+            with _zf.ZipFile(vk_nested_zip, "w") as z:
+                z.writestr("build/bin/llama-server.exe", b"NEW_VULKAN_EXE")
+                z.writestr("build/bin/ggml.dll", b"NEW_VULKAN_DLL")
+            sidecar_installer._safe_extract_zip(vk_nested_zip, extract_dir, overwrite=True)
+            self.assertEqual((extract_dir / "llama-server.exe").read_bytes(), b"NEW_VULKAN_EXE")
+            self.assertEqual((extract_dir / "ggml.dll").read_bytes(), b"NEW_VULKAN_DLL")
+
+            # 3. End-to-end CUDA-to-Vulkan fallback in ensure_sidecar_binary() overwrites broken CUDA binary
+            exe_name = "llama-server.exe" if sys.platform == "win32" else "llama-server"
+            cuda_zip_bytes_path = Path(td) / "cuda_src.zip"
+            with _zf.ZipFile(cuda_zip_bytes_path, "w") as z:
+                z.writestr(exe_name, b"BROKEN_CUDA_BIN")
+                z.writestr("ggml-cuda.dll", b"BROKEN_CUDA_DLL")
+                z.writestr("cublas64_12.dll", b"STALE_CUBLAS")
+            vk_zip_bytes_path = Path(td) / "vk_src.zip"
+            with _zf.ZipFile(vk_zip_bytes_path, "w") as z:
+                z.writestr(exe_name, b"GOOD_VULKAN_BIN")
+                z.writestr("ggml-vulkan.dll", b"GOOD_VULKAN_DLL")
+
+            rel_data = {
+                "tag_name": "b12780",
+                "assets": [
+                    {
+                        "name": "llama-b12780-bin-win-cuda-12.4-x64.zip",
+                        "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12780/cuda.zip",
+                        "size": 1000,
+                    },
+                    {
+                        "name": "llama-b12780-bin-win-vulkan-x64.zip",
+                        "browser_download_url": "https://github.com/ggml-org/llama.cpp/releases/download/b12780/vulkan.zip",
+                        "size": 1000,
+                    },
+                ],
+            }
+            cuda_asset = {
+                "name": "llama-b12780-bin-win-cuda-12.4-x64.zip",
+                "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12780/cuda.zip",
+                "size": 1000,
+                "sha256": "",
+            }
+
+            def _fake_download(url, dest_file, **_kw):
+                dest_file.parent.mkdir(parents=True, exist_ok=True)
+                src = cuda_zip_bytes_path if "cuda.zip" in url else vk_zip_bytes_path
+                dest_file.write_bytes(src.read_bytes())
+                return dest_file
+
+            def _fake_verify(p: Path) -> bool:
+                return p.is_file() and p.read_bytes() == b"GOOD_VULKAN_BIN"
+
+            with patch.object(sidecar_installer.local_sidecars, "detect_gpu_backend", return_value={"backend": "cuda"}), \
+                 patch.object(sidecar_installer, "_find_latest_binary_release", return_value=(rel_data, cuda_asset, None)), \
+                 patch.object(sidecar_installer, "_stream_download_resumable", side_effect=_fake_download), \
+                 patch.object(sidecar_installer, "_verify_binary_runnable", side_effect=_fake_verify):
+                ok_fb, msg_fb = sidecar_installer.ensure_sidecar_binary("llama.cpp")
+                self.assertTrue(ok_fb, msg_fb)
+                self.assertIn("VULKAN", msg_fb)
+                dest_dir = Path(td) / "bin" / "llama.cpp"
+                self.assertEqual((dest_dir / exe_name).read_bytes(), b"GOOD_VULKAN_BIN")
+                self.assertFalse((dest_dir / "ggml-cuda.dll").exists())
+                self.assertFalse((dest_dir / "cublas64_12.dll").exists())
+                self.assertTrue((dest_dir / "ggml-vulkan.dll").is_file())
 
 
 if __name__ == "__main__":
