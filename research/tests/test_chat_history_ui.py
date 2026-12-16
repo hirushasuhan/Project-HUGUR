@@ -77,6 +77,7 @@ def _run_js_helper(fn_name: str, *args):
         [node, "-e", NODE_HARNESS],
         input=json.dumps({"fn": fn_name, "args": list(args)}),
         text=True,
+        encoding="utf-8",
         capture_output=True,
         env=env,
         timeout=15,
