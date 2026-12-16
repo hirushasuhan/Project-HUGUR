@@ -4,7 +4,9 @@ Kept in a separate folder; NEVER shown to models during evaluation.
 Contains 3-5 rigorous assertions per task testing edge cases and boundaries.
 """
 
-{
+from typing import Any, Callable, Dict, List
+
+HIDDEN_TESTS: Dict[str, List[Callable[[Any], bool]]] = {
     "code_01": [  # parse_simple_csv
         lambda f: f("") == [],
         lambda f: f("   \n\n  ") == [],

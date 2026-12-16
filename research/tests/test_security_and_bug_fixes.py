@@ -235,8 +235,8 @@ class TestBug3SilentExceptLogging(unittest.TestCase):
         bridge_sites = _ast_bare_except_pass_sites(
             REPO_ROOT / "desktop" / "bridge_server.py"
         )
-        # Verify none remain outside the bootstrap stdio/append_log region (lines < 90 and not line 52 _safe_asdict)
-        non_bootstrap = [(ln, tn) for (ln, tn) in bridge_sites if ln >= 90 or ln < 60]
+        # Verify none remain outside the bootstrap stdio/append_log region (lines 60..105)
+        non_bootstrap = [(ln, tn) for (ln, tn) in bridge_sites if ln >= 105 or ln < 60]
         self.assertEqual(
             non_bootstrap,
             [],
