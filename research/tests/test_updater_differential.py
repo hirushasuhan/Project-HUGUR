@@ -909,6 +909,147 @@ class TestUpdaterDifferential(unittest.TestCase):
         finally:
             pai_core_bridge.reset_shadow_discrepancies()
 
+    def test_semver_prerelease_anti_rollback_differential(self):
+        """SemVer 2.0.0 prerelease highest_seen allows newer beta/stable and blocks replays/downgrades identically in Python and Rust."""
+        state_path = os.path.join(self.install_dir, "state.json")
+        with open(state_path, "w", encoding="utf-8") as f:
+            json.dump({"highest_seen": "1.5.4-beta.1"}, f)
+
+        u = Updater(self.trust_dir, self.install_dir)
+
+        for newer in ("1.5.4-beta.2", "1.5.4-beta.10", "1.5.4-rc.1", "1.5.4", "1.5.5"):
+            rel_dir = make_test_release(self.src_dir, version=newer)
+            py_res = u._verify_release_py(rel_dir, check_rollback=True)
+            rust_res = pai_core_bridge.call_core_bridge(
+                "verify_release",
+                release_dir=rel_dir,
+                trust_root_json=json.dumps(self.trust_cfg),
+                expected_product="pai-core",
+                check_rollback=True,
+                highest_seen_version="1.5.4-beta.1",
+            )
+            self.assertEqual(py_res.version, newer)
+            self.assertEqual(rust_res["version"], newer)
+
+        for blocked in ("1.5.4-beta.1", "1.5.4-alpha.9", "1.5.4-beta.0", "1.5.3"):
+            rel_dir = make_test_release(self.src_dir, version=blocked)
+            with self.assertRaises(UpdateRejected) as cm_py:
+                u._verify_release_py(rel_dir, check_rollback=True)
+            self.assertIn("anti-rollback", str(cm_py.exception))
+
+            with self.assertRaises(Exception) as cm_rust:
+                pai_core_bridge.call_core_bridge(
+                    "verify_release",
+                    release_dir=rel_dir,
+                    trust_root_json=json.dumps(self.trust_cfg),
+                    expected_product="pai-core",
+                    check_rollback=True,
+                    highest_seen_version="1.5.4-beta.1",
+                )
+            self.assertIn("anti-rollback", str(cm_rust.exception))
+
+    def test_semver_conformance_vectors_differential(self):
+        """Validates SemVer 2.0.0 ordering chains and invalid syntax rejections across Python, Rust, and desktop applicator."""
+        import sys
+        from pathlib import Path
+
+        repo_root = str(Path(__file__).resolve().parent.parent.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from desktop import apply_pending_update as apu
+        from updater import parse_version
+
+        ordered_chain = [
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.1",
+            "1.0.0",
+        ]
+        u = Updater(self.trust_dir, self.install_dir)
+        state_path = os.path.join(self.install_dir, "state.json")
+
+        for low, high in zip(ordered_chain, ordered_chain[1:]):
+            self.assertTrue(apu._is_valid_semver(low))
+            self.assertTrue(apu._is_valid_semver(high))
+            self.assertLess(parse_version(low), parse_version(high))
+            self.assertLess(apu._semver_sort_key(low), apu._semver_sort_key(high))
+
+            # high > low must pass both Python and Rust
+            with open(state_path, "w", encoding="utf-8") as f:
+                json.dump({"highest_seen": low}, f)
+            rel_high = make_test_release(self.src_dir, version=high)
+            self.assertEqual(u._verify_release_py(rel_high, check_rollback=True).version, high)
+            rust_high = pai_core_bridge.call_core_bridge(
+                "verify_release",
+                release_dir=rel_high,
+                trust_root_json=json.dumps(self.trust_cfg),
+                expected_product="pai-core",
+                check_rollback=True,
+                highest_seen_version=low,
+            )
+            self.assertEqual(rust_high["version"], high)
+
+            # low < high must be rejected by both Python and Rust
+            with open(state_path, "w", encoding="utf-8") as f:
+                json.dump({"highest_seen": high}, f)
+            rel_low = make_test_release(self.src_dir, version=low)
+            with self.assertRaises(UpdateRejected):
+                u._verify_release_py(rel_low, check_rollback=True)
+            with self.assertRaises(Exception):
+                pai_core_bridge.call_core_bridge(
+                    "verify_release",
+                    release_dir=rel_low,
+                    trust_root_json=json.dumps(self.trust_cfg),
+                    expected_product="pai-core",
+                    check_rollback=True,
+                    highest_seen_version=high,
+                )
+
+        # Invalid SemVer 2.0.0 strings rejected identically everywhere
+        invalid_versions = [
+            "1.0.0+build.1",
+            "1.0.0-alpha+001",
+            "01.2.3",
+            "1.02.3",
+            "1.2.03",
+            "1.0.0-",
+            "1.0.0-.alpha",
+            "1.0.0-alpha.",
+            "1.0.0-alpha..1",
+            "1.0.0-01",
+            "1.0.0-beta.01",
+            "1.0.0-a/b",
+            "1.0.0-a\\b",
+            "../1.0.0",
+            "4294967296.0.0",
+            "1.0.0-4294967296",
+        ]
+        for bad in invalid_versions:
+            self.assertFalse(apu._is_valid_semver(bad), f"applicator must reject {bad!r}")
+            with self.assertRaises(UpdateRejected, msg=f"parse_version must reject {bad!r}"):
+                parse_version(bad)
+
+            def _mutate_ver(m, bad_ver=bad):
+                doc = json.loads(m)
+                doc["version"] = bad_ver
+                return json.dumps(doc).encode("utf-8")
+
+            rel_bad = make_test_release(self.src_dir, version="1.0.0", mutate=_mutate_ver)
+            with self.assertRaises(UpdateRejected):
+                u._verify_release_py(rel_bad, check_rollback=False)
+            with self.assertRaises(Exception):
+                pai_core_bridge.call_core_bridge(
+                    "verify_release",
+                    release_dir=rel_bad,
+                    trust_root_json=json.dumps(self.trust_cfg),
+                    expected_product="pai-core",
+                    check_rollback=False,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
