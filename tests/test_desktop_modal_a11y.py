@@ -19,14 +19,13 @@ Verifies:
      traps Tab cycling, closes on Escape, and restores trigger focus on close.
 """
 
+import json
+import threading
+import unittest
 from collections import Counter
 from html.parser import HTMLParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-import json
 from pathlib import Path
-import threading
-import unittest
-
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
@@ -34,6 +33,7 @@ INDEX_HTML = UI_DIR / "index.html"
 
 try:
     from playwright.sync_api import sync_playwright
+
     HAS_PLAYWRIGHT = True
 except Exception:
     HAS_PLAYWRIGHT = False
@@ -116,7 +116,9 @@ class _MockDesktopBridgeHandler(SimpleHTTPRequestHandler):
                     }
                 )
             if path == "/api/system/preflight":
-                return self._send_json({"success": True, "all_ready": True, "checks": []})
+                return self._send_json(
+                    {"success": True, "all_ready": True, "checks": []}
+                )
             if path == "/api/models":
                 return self._send_json({"success": True, "models": [], "installed": []})
             if path == "/api/cloud/models":
@@ -205,7 +207,9 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
                 )
 
 
-@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright is required for live browser behavioral checks")
+@unittest.skipUnless(
+    HAS_PLAYWRIGHT, "playwright is required for live browser behavioral checks"
+)
 class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -220,9 +224,14 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         cls.page.add_init_script(
             f"window.__HUGUR_API_BASE__ = 'http://127.0.0.1:{cls.port}';"
         )
-        cls.page.goto(f"http://127.0.0.1:{cls.port}/index.html", wait_until="domcontentloaded")
+        cls.page.goto(
+            f"http://127.0.0.1:{cls.port}/index.html", wait_until="domcontentloaded"
+        )
         # Wait for DOMContentLoaded startup handlers to wire modals and controller
-        cls.page.wait_for_function("() => window._modalA11yInitialized === true || document.querySelector('#api-key-modal')?.getAttribute('tabindex') === '-1'", timeout=15000)
+        cls.page.wait_for_function(
+            "() => window._modalA11yInitialized === true || document.querySelector('#api-key-modal')?.getAttribute('tabindex') === '-1'",
+            timeout=15000,
+        )
         # Hide startup overlay if still visible and pin mock API base
         cls.page.evaluate(
             """() => {
@@ -284,7 +293,9 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         self.assertTrue(self._is_hidden("api-key-modal"))
 
         # Click Cloud form toggle button directly -> toggles cfg-api-key only
-        self.page.evaluate("() => document.getElementById('btn-toggle-key-visibility').click()")
+        self.page.evaluate(
+            "() => document.getElementById('btn-toggle-key-visibility').click()"
+        )
         types_after_cloud = self.page.evaluate(
             """() => ({
                 modal: document.getElementById('key-modal-input').type,
@@ -340,7 +351,9 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         self.page.keyboard.press("Escape")
         self.assertTrue(self._is_hidden("online-consent-modal"))
         self.assertFalse(
-            self.page.evaluate("() => document.getElementById('toggle-internet').checked")
+            self.page.evaluate(
+                "() => document.getElementById('toggle-internet').checked"
+            )
         )
 
         # 2. #pai-dialog-modal resolves confirm promise with false and prompt promise with null
