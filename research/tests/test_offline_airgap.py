@@ -783,5 +783,191 @@ class TestLoopbackPreviewAndSetupGuards(unittest.TestCase):
             server_b.server_close()
 
 
+class TestDesktopLocalFirstDefaultsAndPersistence(unittest.TestCase):
+    """Verify fail-closed desktop startup defaults, atomic persistence, and UI privacy controls."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        import tempfile
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self._orig_config_dir = os.environ.get("PAI_CONFIG_DIR")
+        self._orig_internet_env = os.environ.get("PAI_INTERNET_ENABLED")
+        self._orig_factcheck = bridge_server.is_factcheck_enabled()
+        self._orig_model = get_current_model()
+        os.environ["PAI_CONFIG_DIR"] = self._tmpdir.name
+
+    def tearDown(self):
+        if self._orig_config_dir is not None:
+            os.environ["PAI_CONFIG_DIR"] = self._orig_config_dir
+        else:
+            os.environ.pop("PAI_CONFIG_DIR", None)
+        if self._orig_internet_env is not None:
+            os.environ["PAI_INTERNET_ENABLED"] = self._orig_internet_env
+        else:
+            os.environ.pop("PAI_INTERNET_ENABLED", None)
+        bridge_server.set_factcheck_enabled(self._orig_factcheck)
+        set_current_model(self._orig_model)
+        self._tmpdir.cleanup()
+
+    def _post(self, path: str, payload: dict) -> tuple[int, dict]:
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}{path}",
+            data=data,
+            headers={
+                "Content-Type": "application/json",
+                "X-PAI-Token": PAI_BRIDGE_TOKEN,
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read().decode("utf-8"))
+
+    def _get(self, path: str) -> tuple[int, dict]:
+        req = urllib.request.Request(
+            f"{self.base_url}{path}",
+            headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read().decode("utf-8"))
+
+    def test_fresh_startup_fails_closed_when_env_and_config_absent(self):
+        os.environ.pop("PAI_INTERNET_ENABLED", None)
+        bridge_server.set_factcheck_enabled(True)
+        internet_on, factcheck_on = bridge_server.init_desktop_privacy_state()
+        self.assertFalse(internet_on)
+        self.assertFalse(factcheck_on)
+        status, body = self._get("/api/status")
+        self.assertEqual(status, 200)
+        self.assertFalse(body.get("internet_enabled"))
+        self.assertFalse(body.get("factcheck_enabled"))
+
+    def test_explicit_env_override_takes_precedence_on_startup(self):
+        os.environ["PAI_INTERNET_ENABLED"] = "1"
+        internet_on, factcheck_on = bridge_server.init_desktop_privacy_state()
+        self.assertTrue(internet_on)
+        self.assertFalse(factcheck_on)
+
+        os.environ["PAI_INTERNET_ENABLED"] = "0"
+        internet_on, factcheck_on = bridge_server.init_desktop_privacy_state()
+        self.assertFalse(internet_on)
+        self.assertFalse(factcheck_on)
+
+    def test_settings_toggle_persists_atomically_and_survives_restart(self):
+        os.environ.pop("PAI_INTERNET_ENABLED", None)
+        cfg_path = bridge_server.get_pai_config_path()
+        cfg_path.write_text(json.dumps({"models_path": "/tmp/example-models"}), encoding="utf-8")
+
+        bridge_server.init_desktop_privacy_state()
+        # Enable internet then factcheck
+        with patch("os.replace", wraps=os.replace) as mock_replace:
+            st1, b1 = self._post("/api/settings/toggle", {"feature": "internet", "value": True})
+            self.assertEqual(st1, 200)
+            self.assertTrue(b1.get("internet_enabled"))
+            self.assertGreaterEqual(mock_replace.call_count, 1)
+
+        st2, b2 = self._post("/api/settings/toggle", {"feature": "factcheck", "value": True})
+        self.assertEqual(st2, 200)
+        self.assertTrue(b2.get("factcheck_enabled"))
+
+        # Disable factcheck while online and verify restart preserves online=True, factcheck=False
+        st3, b3 = self._post("/api/settings/toggle", {"feature": "factcheck", "value": False})
+        self.assertEqual(st3, 200)
+        self.assertFalse(b3.get("factcheck_enabled"))
+
+        saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved.get("models_path"), "/tmp/example-models")
+        self.assertTrue(saved.get("internet_enabled"))
+        self.assertFalse(saved.get("factcheck_enabled"))
+
+        # Simulate bridge restart with no env override
+        os.environ.pop("PAI_INTERNET_ENABLED", None)
+        bridge_server.set_factcheck_enabled(True)
+        internet_on, factcheck_on = bridge_server.init_desktop_privacy_state()
+        self.assertTrue(internet_on)
+        self.assertFalse(factcheck_on)
+        st_status, body_status = self._get("/api/status")
+        self.assertEqual(st_status, 200)
+        self.assertTrue(body_status.get("internet_enabled"))
+        self.assertFalse(body_status.get("factcheck_enabled"))
+
+        # Toggle internet off -> writes both false and survives restart
+        st4, b4 = self._post("/api/settings/toggle", {"feature": "internet", "value": False})
+        self.assertEqual(st4, 200)
+        self.assertFalse(b4.get("internet_enabled"))
+        self.assertFalse(b4.get("factcheck_enabled"))
+
+        os.environ.pop("PAI_INTERNET_ENABLED", None)
+        bridge_server.set_factcheck_enabled(True)
+        internet_on, factcheck_on = bridge_server.init_desktop_privacy_state()
+        self.assertFalse(internet_on)
+        self.assertFalse(factcheck_on)
+
+    def test_skills_toggle_persists_privacy_preferences(self):
+        os.environ.pop("PAI_INTERNET_ENABLED", None)
+        bridge_server.init_desktop_privacy_state()
+
+        st1, b1 = self._post("/api/skills/toggle", {"skill": "internet", "enabled": True})
+        self.assertEqual(st1, 200)
+        self.assertTrue(b1.get("success"))
+
+        st2, b2 = self._post("/api/skills/toggle", {"skill": "factcheck", "enabled": True})
+        self.assertEqual(st2, 200)
+        self.assertTrue(b2.get("success"))
+
+        saved = json.loads(bridge_server.get_pai_config_path().read_text(encoding="utf-8"))
+        self.assertTrue(saved.get("internet_enabled"))
+        self.assertTrue(saved.get("factcheck_enabled"))
+
+        st3, b3 = self._post("/api/skills/toggle", {"skill": "internet", "enabled": False})
+        self.assertEqual(st3, 200)
+        self.assertTrue(b3.get("success"))
+
+        saved_off = json.loads(bridge_server.get_pai_config_path().read_text(encoding="utf-8"))
+        self.assertFalse(saved_off.get("internet_enabled"))
+        self.assertFalse(saved_off.get("factcheck_enabled"))
+
+    def test_ui_local_first_markup_and_consent_controls(self):
+        ui_dir = REPO_ROOT / "desktop" / "ui"
+        index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+
+        # Toggles ship unchecked by default
+        self.assertIn('<input type="checkbox" id="toggle-internet" />', index_html)
+        self.assertIn('<input type="checkbox" id="toggle-factcheck" />', index_html)
+        self.assertNotIn('id="toggle-internet" checked', index_html)
+        self.assertNotIn('id="toggle-factcheck" checked', index_html)
+
+        # Blocking offline modal removed; opt-in online consent modal and composer bar present
+        self.assertNotIn('id="offline-confirm-modal"', index_html)
+        self.assertIn('id="online-consent-modal"', index_html)
+        self.assertIn('Stay Offline', index_html)
+        self.assertIn('Wikipedia, DuckDuckGo, Wikidata, OpenAlex, and arXiv', index_html)
+        self.assertIn('id="composer-privacy-bar"', index_html)
+        self.assertIn('Local-Only · Prompts stay on device', index_html)
+
+        # Conflicting localStorage factcheck drift removed; composer states present
+        self.assertNotIn("pai_factcheck_enabled", app_js)
+        self.assertIn("Online · Prompts sent to web APIs", app_js)
+        self.assertIn("Online + Fact-Check · Prompts and replies sent to web APIs", app_js)
+
+
 if __name__ == "__main__":
     unittest.main()
