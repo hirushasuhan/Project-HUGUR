@@ -2532,6 +2532,8 @@ async function loadAgencyCatalog(forceRefresh = false) {
         agencyCatalogLoaded = true;
         renderAgencyDivisionOptions();
         renderAgencyDirectory();
+        if (typeof renderHireCatalogDivisionOptions === "function") renderHireCatalogDivisionOptions();
+        if (typeof renderHireCatalogResults === "function") renderHireCatalogResults();
       }
     } catch (err) {
       console.warn("Agency catalog load skipped/failed:", err);
@@ -7623,6 +7625,9 @@ async function fetchOfficeControlPlane() {
     const data = await res.json();
     if (data && data.success) {
       _lastOfficeControlSnapshot = data;
+      if (data.org_chart) {
+        syncOfficeRosterSelectors(data.org_chart);
+      }
       renderOfficeControlPanes(data);
       return data;
     }
@@ -7787,6 +7792,317 @@ function renderOfficeControlPanes(data) {
   }
 }
 
+let _liveOfficeOrgChart = {};
+let _selectedHireCatalogAgent = null;
+let _lastOfficeRosterKeySig = "";
+
+const OFFICE_VALID_SLUG_RE = /^[a-z0-9][a-z0-9_\-]{1,47}$/;
+const OFFICE_ASSIGNEE_BASE_ORDER = [
+  "senior_developer",
+  "specialist_developer",
+  "planner",
+  "explorer",
+  "qa_engineer",
+  "debugger",
+  "project_manager",
+];
+const OFFICE_REPORTS_TO_BASE_ORDER = [
+  "project_manager",
+  "planner",
+  "senior_developer",
+  "specialist_developer",
+  "explorer",
+  "qa_engineer",
+  "debugger",
+];
+
+function normalizeOfficeRoleSlug(rawSlug, fallbackTitle = "") {
+  const candidates = [rawSlug, fallbackTitle];
+  for (const cand of candidates) {
+    let s = String(cand || "")
+      .trim()
+      .toLowerCase()
+      .replace(/^@+/, "")
+      .replace(/[^a-z0-9_\-]+/g, "_")
+      .replace(/^[^a-z0-9]+/, "")
+      .replace(/[_\-]+$/, "")
+      .slice(0, 48)
+      .replace(/[_\-]+$/, "");
+    if (!s || s === "all" || s === "coordinator") {
+      if (s === "all" || s === "coordinator") {
+        s = `specialist_${s}`.slice(0, 48);
+      } else {
+        continue;
+      }
+    }
+    if (s.length < 2) {
+      s = `${s}_agent`;
+    }
+    if (OFFICE_VALID_SLUG_RE.test(s) && s !== "all" && s !== "coordinator") {
+      return s;
+    }
+  }
+  return "specialist";
+}
+
+function normalizeOfficeDesiredSkills(skillsInput) {
+  const rawList = Array.isArray(skillsInput)
+    ? skillsInput
+    : String(skillsInput || "").split(",");
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    const cleaned = String(item || "").trim().replace(/[^a-zA-Z0-9_\-/:.]/g, "");
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+function buildCatalogHirePayload(ag, reportsTo = "project_manager") {
+  const slug = normalizeOfficeRoleSlug(ag?.short_alias || ag?.id || "", ag?.name || "");
+  const title = String(ag?.name || ag?.short_alias || ag?.id || slug).trim().slice(0, 80);
+  const charter = String(ag?.description || ag?.vibe || `Specialist agent owning ${title}.`).trim().slice(0, 600);
+  const desired_skills = normalizeOfficeDesiredSkills(ag?.tags || []);
+  return {
+    action: "hire",
+    role: slug,
+    title,
+    charter,
+    reports_to: reportsTo || "project_manager",
+    desired_skills,
+  };
+}
+
+function isCatalogAgentStaffed(ag) {
+  if (!ag || !_liveOfficeOrgChart) return false;
+  const slug = normalizeOfficeRoleSlug(ag.short_alias || ag.id || "", ag.name || "");
+  if (Object.prototype.hasOwnProperty.call(_liveOfficeOrgChart, slug)) return true;
+  const altUnderscore = slug.replace(/-/g, "_");
+  if (Object.prototype.hasOwnProperty.call(_liveOfficeOrgChart, altUnderscore)) return true;
+  const rawId = String(ag.id || "").trim().toLowerCase();
+  if (rawId && Object.prototype.hasOwnProperty.call(_liveOfficeOrgChart, rawId)) return true;
+  return false;
+}
+
+function _formatOfficeRoleOptionLabel(roleId, entry) {
+  if (OFFICE_ROLE_UI[roleId] && (!entry || !entry.custom)) {
+    return OFFICE_ROLE_UI[roleId].shortTitle;
+  }
+  const title = entry && entry.title ? String(entry.title).trim() : "";
+  return title || String(roleId || "").replace(/[_\-]+/g, " ");
+}
+
+function _syncSelectOptionsPreservingSelection(selectEl, options, fallbackVal) {
+  if (!selectEl || !Array.isArray(options) || options.length === 0) return;
+  const currentOpts = Array.from(selectEl.options);
+  const sameOptions =
+    currentOpts.length === options.length &&
+    currentOpts.every((opt, idx) => opt.value === options[idx].value && opt.textContent === options[idx].label);
+  if (sameOptions) return;
+
+  const prevVal = selectEl.value;
+  const validValues = new Set(options.map((o) => o.value));
+  selectEl.innerHTML = "";
+  options.forEach((o) => {
+    const opt = document.createElement("option");
+    opt.value = o.value;
+    opt.textContent = o.label;
+    selectEl.appendChild(opt);
+  });
+  if (prevVal && validValues.has(prevVal)) {
+    selectEl.value = prevVal;
+  } else if (fallbackVal && validValues.has(fallbackVal)) {
+    selectEl.value = fallbackVal;
+  } else if (options.length > 0) {
+    selectEl.value = options[0].value;
+  }
+}
+
+function updateTeamRosterHeadingCount(count) {
+  const headingEl = document.getElementById("team-roster-heading");
+  const n = Number(count || 0);
+  if (headingEl && n > 0) {
+    headingEl.textContent = `Collaborative AI Engineering Roster (${n} ${n === 1 ? "Role" : "Roles"})`;
+  }
+}
+
+function syncOfficeRosterSelectors(rosterSource) {
+  if (!rosterSource) return;
+  const normalizedMap = {};
+  if (Array.isArray(rosterSource)) {
+    rosterSource.forEach((item) => {
+      if (!item || !item.role) return;
+      const rid = String(item.role).trim();
+      if (!rid) return;
+      normalizedMap[rid] = item;
+    });
+  } else if (typeof rosterSource === "object") {
+    Object.entries(rosterSource).forEach(([rid, entry]) => {
+      const key = String((entry && entry.role) || rid || "").trim();
+      if (!key) return;
+      normalizedMap[key] = entry && typeof entry === "object" ? { role: key, ...entry } : { role: key };
+    });
+  }
+  const roleKeys = Object.keys(normalizedMap);
+  if (roleKeys.length === 0) return;
+
+  _liveOfficeOrgChart = normalizedMap;
+
+  const buildOrderedOptions = (baseOrder, labelPrefix = "") => {
+    const ordered = [];
+    const seen = new Set();
+    baseOrder.forEach((rid) => {
+      if (Object.prototype.hasOwnProperty.call(normalizedMap, rid)) {
+        seen.add(rid);
+        ordered.push({
+          value: rid,
+          label: `${labelPrefix}${_formatOfficeRoleOptionLabel(rid, normalizedMap[rid])}`,
+        });
+      }
+    });
+    const extras = roleKeys
+      .filter((rid) => !seen.has(rid))
+      .sort((a, b) =>
+        _formatOfficeRoleOptionLabel(a, normalizedMap[a]).localeCompare(
+          _formatOfficeRoleOptionLabel(b, normalizedMap[b])
+        )
+      );
+    extras.forEach((rid) => {
+      ordered.push({
+        value: rid,
+        label: `${labelPrefix}${_formatOfficeRoleOptionLabel(rid, normalizedMap[rid])}`,
+      });
+    });
+    return ordered;
+  };
+
+  const assigneeOptions = buildOrderedOptions(OFFICE_ASSIGNEE_BASE_ORDER);
+  const reportsToOptions = buildOrderedOptions(OFFICE_REPORTS_TO_BASE_ORDER, "Reports to: ");
+
+  _syncSelectOptionsPreservingSelection(
+    document.getElementById("ticket-new-assignee"),
+    assigneeOptions,
+    "senior_developer"
+  );
+  _syncSelectOptionsPreservingSelection(
+    document.getElementById("routine-new-role"),
+    assigneeOptions,
+    "qa_engineer"
+  );
+  _syncSelectOptionsPreservingSelection(
+    document.getElementById("hire-reports-to"),
+    reportsToOptions,
+    "project_manager"
+  );
+
+  updateTeamRosterHeadingCount(roleKeys.length);
+
+  const nextKeySig = roleKeys.slice().sort().join("|");
+  if (nextKeySig !== _lastOfficeRosterKeySig) {
+    _lastOfficeRosterKeySig = nextKeySig;
+    renderHireCatalogResults();
+    if (agencyCatalogLoaded && document.getElementById("agency-catalog-grid")) {
+      renderAgencyDirectory();
+    }
+  }
+}
+
+function renderHireCatalogDivisionOptions() {
+  const divSelect = document.getElementById("hire-catalog-division");
+  if (!divSelect) return;
+  const currentVal = divSelect.value || "all";
+  divSelect.innerHTML = `<option value="all">All Divisions (${agencyCatalog.length})</option>`;
+  agencyDivisions.forEach((d) => {
+    const opt = document.createElement("option");
+    opt.value = d.division;
+    opt.textContent = `${d.division.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())} (${d.count})`;
+    divSelect.appendChild(opt);
+  });
+  const hasPrev = Array.from(divSelect.options).some((o) => o.value === currentVal);
+  divSelect.value = hasPrev ? currentVal : "all";
+}
+
+function clearHireCatalogSelection(clearInputs = false) {
+  _selectedHireCatalogAgent = null;
+  const metaEl = document.getElementById("hire-catalog-meta");
+  const clearBtn = document.getElementById("btn-clear-hire-catalog");
+  if (metaEl) metaEl.textContent = "Pick a catalog role or enter a custom specialist below";
+  if (clearBtn) clearBtn.classList.add("hidden");
+  if (clearInputs) {
+    const titleEl = document.getElementById("hire-role-title");
+    const charterEl = document.getElementById("hire-charter");
+    const skillsEl = document.getElementById("hire-skills");
+    if (titleEl) titleEl.value = "";
+    if (charterEl) charterEl.value = "";
+    if (skillsEl) skillsEl.value = "";
+  }
+  renderHireCatalogResults();
+}
+
+function selectHireCatalogAgent(ag) {
+  if (!ag) return;
+  _selectedHireCatalogAgent = ag;
+  const payload = buildCatalogHirePayload(ag, document.getElementById("hire-reports-to")?.value || "project_manager");
+  const titleEl = document.getElementById("hire-role-title");
+  const charterEl = document.getElementById("hire-charter");
+  const skillsEl = document.getElementById("hire-skills");
+  if (titleEl) titleEl.value = payload.title;
+  if (charterEl) charterEl.value = payload.charter;
+  if (skillsEl) skillsEl.value = payload.desired_skills.join(", ");
+
+  const handle = ag.short_alias || ag.id || payload.role;
+  const metaEl = document.getElementById("hire-catalog-meta");
+  const clearBtn = document.getElementById("btn-clear-hire-catalog");
+  if (metaEl) metaEl.textContent = `Selected @${handle} (fields editable)`;
+  if (clearBtn) clearBtn.classList.remove("hidden");
+  renderHireCatalogResults();
+}
+
+function renderHireCatalogResults() {
+  const listEl = document.getElementById("hire-catalog-results");
+  if (!listEl) return;
+  if (!agencyCatalogLoaded && agencyCatalog.length === 0) {
+    listEl.innerHTML = `<div class="text-xs text-muted p-2">Loading specialist catalog...</div>`;
+    return;
+  }
+  const searchEl = document.getElementById("hire-catalog-search");
+  const divEl = document.getElementById("hire-catalog-division");
+  const q = searchEl ? searchEl.value : "";
+  const div = divEl ? divEl.value : "all";
+  const matches = getFilteredAgencyAgents(q, div, 60);
+  if (matches.length === 0) {
+    listEl.innerHTML = `<div class="text-xs text-muted p-2">No matching catalog roles. You can still enter a custom specialist below.</div>`;
+    return;
+  }
+  const selectedId = _selectedHireCatalogAgent ? String(_selectedHireCatalogAgent.id || _selectedHireCatalogAgent.short_alias || "") : "";
+  listEl.innerHTML = "";
+  matches.forEach((ag) => {
+    const handle = ag.short_alias || ag.id;
+    const isSelected = Boolean(selectedId && (ag.id === selectedId || ag.short_alias === selectedId));
+    const staffed = isCatalogAgentStaffed(ag);
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = `office-hire-catalog-item${isSelected ? " selected" : ""}`;
+    item.setAttribute("role", "option");
+    item.setAttribute("aria-selected", isSelected ? "true" : "false");
+    item.innerHTML = `
+      <div class="office-hire-catalog-item-head">
+        <span class="office-hire-catalog-item-name">${escapeHtml(ag.name || handle)}</span>
+        ${staffed ? `<span class="office-staffed-badge">Staffed</span>` : ""}
+      </div>
+      <div class="office-hire-catalog-item-meta">@${escapeHtml(handle)} &bull; ${escapeHtml(ag.division || "")}</div>
+      <div class="office-hire-catalog-item-desc">${escapeHtml(ag.description || ag.vibe || "")}</div>
+    `;
+    item.addEventListener("click", () => selectHireCatalogAgent(ag));
+    listEl.appendChild(item);
+  });
+}
+
 function bindOfficeControlPlaneEvents() {
   document.querySelectorAll("#office-ctrl-tabs [data-ctrl-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -7802,37 +8118,81 @@ function bindOfficeControlPlaneEvents() {
 
   const hireDrawer = document.getElementById("office-hire-drawer");
   document.getElementById("btn-office-hire-agent")?.addEventListener("click", () => {
+    const isOpening = hireDrawer ? hireDrawer.classList.contains("hidden") : false;
     hireDrawer?.classList.toggle("hidden");
+    if (isOpening) {
+      loadAgencyCatalog().then(() => {
+        renderHireCatalogDivisionOptions();
+        renderHireCatalogResults();
+      });
+      renderHireCatalogDivisionOptions();
+      renderHireCatalogResults();
+      document.getElementById("hire-catalog-search")?.focus();
+    }
   });
   document.getElementById("btn-cancel-hire-agent")?.addEventListener("click", () => {
     hireDrawer?.classList.add("hidden");
   });
-  document.getElementById("btn-confirm-hire-agent")?.addEventListener("click", async () => {
+  document.getElementById("hire-catalog-search")?.addEventListener("input", () => {
+    renderHireCatalogResults();
+  });
+  document.getElementById("hire-catalog-division")?.addEventListener("change", () => {
+    renderHireCatalogResults();
+  });
+  document.getElementById("btn-clear-hire-catalog")?.addEventListener("click", () => {
+    clearHireCatalogSelection(true);
+  });
+  document.getElementById("hire-role-title")?.addEventListener("input", (e) => {
+    if (_selectedHireCatalogAgent) {
+      const expected = String(_selectedHireCatalogAgent.name || _selectedHireCatalogAgent.short_alias || "").trim();
+      if (String(e.target.value || "").trim() !== expected) {
+        clearHireCatalogSelection(false);
+      }
+    }
+  });
+  document.getElementById("btn-confirm-hire-agent")?.addEventListener("click", async (e) => {
+    const confirmBtn = e.currentTarget;
+    if (confirmBtn && confirmBtn.disabled) return;
     const title = (document.getElementById("hire-role-title")?.value || "").trim();
     const reports_to = document.getElementById("hire-reports-to")?.value || "project_manager";
-    const charter = (document.getElementById("hire-charter")?.value || "").trim();
+    const charter = (document.getElementById("hire-charter")?.value || "").trim().slice(0, 600);
     const skillsRaw = (document.getElementById("hire-skills")?.value || "").trim();
     if (!title) {
       showToast("Enter a title for the new specialist role.", "warning");
       return;
     }
-    const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 32) || "specialist";
-    const desired_skills = skillsRaw ? skillsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [];
-    const res = await fetch(`${API_BASE}/api/team/hire`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "hire", role: slug, title, charter, reports_to, desired_skills }),
-    });
-    const d = await res.json().catch(() => ({}));
-    if (d.success) {
-      hireDrawer?.classList.add("hidden");
-      if (document.getElementById("hire-role-title")) document.getElementById("hire-role-title").value = "";
-      if (document.getElementById("hire-charter")) document.getElementById("hire-charter").value = "";
-      if (document.getElementById("hire-skills")) document.getElementById("hire-skills").value = "";
-      showToast(`Added ${title} to the Office Org Chart.`, "success", "Specialist Hired");
-      await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
-    } else {
-      showToast(d.error || "Failed to hire specialist.", "error");
+    const slug = _selectedHireCatalogAgent
+      ? normalizeOfficeRoleSlug(_selectedHireCatalogAgent.short_alias || _selectedHireCatalogAgent.id || "", title)
+      : normalizeOfficeRoleSlug(title, "specialist");
+    const desired_skills = normalizeOfficeDesiredSkills(skillsRaw);
+
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = "Adding...";
+    }
+    try {
+      const res = await fetch(`${API_BASE}/api/team/hire`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "hire", role: slug, title, charter, reports_to, desired_skills }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (d.success) {
+        if (d.org_chart) syncOfficeRosterSelectors(d.org_chart);
+        hireDrawer?.classList.add("hidden");
+        clearHireCatalogSelection(true);
+        showToast(`Added ${title} to the Office Org Chart.`, "success", "Specialist Hired");
+        await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
+      } else {
+        showToast(d.error || "Failed to hire specialist.", "error");
+      }
+    } catch (err) {
+      showToast(`Failed to hire specialist: ${err.message}`, "error");
+    } finally {
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = "Add to Org";
+      }
     }
   });
 
@@ -8221,7 +8581,33 @@ function renderVirtualOfficeStage(state) {
     }
   }
 
-  const roles = state.roles || {};
+  const orgChartSnap = (state.office_control && state.office_control.org_chart) || state.org_chart || null;
+  const roles = { ...(state.roles || {}) };
+  if (orgChartSnap && typeof orgChartSnap === "object") {
+    Object.entries(orgChartSnap).forEach(([rid, orgMeta]) => {
+      if (!roles[rid] && orgMeta && typeof orgMeta === "object") {
+        const lifecycle = String(orgMeta.lifecycle_state || "ready");
+        roles[rid] = {
+          role: rid,
+          title: String(orgMeta.title || rid.replace(/[_\-]+/g, " ")),
+          badge: String(orgMeta.badge || rid.slice(0, 2).toUpperCase()),
+          status: lifecycle === "paused" ? "PAUSED" : "WAITING",
+          progress_pct: 0,
+          assigned_model: "auto",
+          current_task: lifecycle === "paused" ? "Paused via Org Control Plane" : "Hired on roster (standby)",
+          thoughts: [],
+          artifacts: [],
+          reports_to: orgMeta.reports_to || "project_manager",
+          charter: String(orgMeta.charter || ""),
+          desired_skills: Array.isArray(orgMeta.desired_skills) ? orgMeta.desired_skills : [],
+          lifecycle_state: lifecycle,
+          custom: Boolean(orgMeta.custom !== false),
+        };
+      }
+    });
+  }
+  syncOfficeRosterSelectors(orgChartSnap || roles);
+
   pmRow.innerHTML = buildOfficeDeskCardHtml(
     "project_manager",
     roles.project_manager || {},
@@ -8443,6 +8829,7 @@ async function loadTeamRoster() {
     const data = await res.json();
     if (data.success) {
       teamRosterData = data.roster;
+      syncOfficeRosterSelectors(data.org_chart || data.roster);
       renderTeamRoster(data.roster, data.available_models);
     }
   } catch (err) {
@@ -8502,6 +8889,9 @@ function buildGroupedModelOptionsHtml(selectedValue = "", includeWorkstationDefa
 
 function renderTeamRoster(roster, availableModels) {
   window.__lastTeamRosterState = { roster, availableModels };
+  if (Array.isArray(roster)) {
+    updateTeamRosterHeadingCount(roster.length);
+  }
   teamRosterCards.innerHTML = "";
   roster.forEach((member) => {
     const card = document.createElement("div");
@@ -8992,6 +9382,7 @@ function renderAgencyDirectory() {
   }
   matches.forEach((ag) => {
     const handle = ag.short_alias || ag.id;
+    const staffed = isCatalogAgentStaffed(ag);
     const card = document.createElement("div");
     card.className = "skill-card agency-role-card";
     card.innerHTML = `
@@ -9002,12 +9393,16 @@ function renderAgencyDirectory() {
             <span class="skill-cat font-mono-target">@${escapeHtml(handle)} &bull; ${escapeHtml(ag.division || "")}</span>
           </div>
         </div>
-        <span class="skill-usage-badge agency">${escapeHtml(ag.nexus_role || "specialist")}</span>
+        <div class="flex-center-gap">
+          ${staffed ? `<span class="office-staffed-badge">Staffed</span>` : ""}
+          <span class="skill-usage-badge agency">${escapeHtml(ag.nexus_role || "specialist")}</span>
+        </div>
       </div>
       <div class="skill-desc">${escapeHtml(ag.description || "")}</div>
       <div class="agency-role-actions">
         <button type="button" class="btn btn-primary btn-sm btn-use-agency-chat">@ Use in Chat</button>
         <button type="button" class="btn btn-secondary btn-sm btn-activate-agency-skill">Activate as Skill</button>
+        <button type="button" class="btn btn-secondary btn-sm btn-hire-agency-office" ${staffed ? "disabled" : ""}>${staffed ? "Staffed in Office" : "Hire to Office"}</button>
       </div>
     `;
     card.querySelector(".btn-use-agency-chat").addEventListener("click", () => {
@@ -9041,6 +9436,37 @@ function renderAgencyDirectory() {
       } catch (err) {
         showToast(`Failed to activate: ${err.message}`, "error");
         btn.disabled = false;
+      }
+    });
+    card.querySelector(".btn-hire-agency-office").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = "Hiring...";
+      const payload = buildCatalogHirePayload(ag, "project_manager");
+      try {
+        const res = await fetch(`${API_BASE}/api/team/hire`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (d.success) {
+          if (d.org_chart) syncOfficeRosterSelectors(d.org_chart);
+          showToast(`Added ${payload.title} to the Virtual Software Office.`, "success", "Specialist Hired");
+          btn.textContent = "Staffed in Office";
+          btn.disabled = true;
+          renderAgencyDirectory();
+          await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
+        } else {
+          showToast(d.error || "Failed to hire specialist into office.", "error");
+          btn.disabled = false;
+          btn.textContent = "Hire to Office";
+        }
+      } catch (err) {
+        showToast(`Failed to hire specialist: ${err.message}`, "error");
+        btn.disabled = false;
+        btn.textContent = "Hire to Office";
       }
     });
     grid.appendChild(card);
