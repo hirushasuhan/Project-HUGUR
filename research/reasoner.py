@@ -16,7 +16,7 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Protocol, Tuple
+from typing import Any, Dict, Optional, Protocol, Tuple
 
 from hardware_telemetry import HardwareBudget
 
@@ -31,14 +31,22 @@ class ReasonerError(Exception):
 def fence(context: str) -> str:
     """Wraps untrusted text in fences; any fence markers INSIDE the text are neutralised first,
     so web content cannot 'close' the fence and smuggle instructions outside it."""
-    safe = context.replace(UNTRUSTED_OPEN, "[fence-removed]").replace(UNTRUSTED_CLOSE, "[fence-removed]")
+    safe = context.replace(UNTRUSTED_OPEN, "[fence-removed]").replace(
+        UNTRUSTED_CLOSE, "[fence-removed]"
+    )
     return f"{UNTRUSTED_OPEN}\n{safe}\n{UNTRUSTED_CLOSE}"
 
 
 class Reasoner(Protocol):
     name: str
 
-    def reason(self, query: str, context: Optional[str], budget: HardwareBudget, nonce: Optional[str] = None) -> str:
+    def reason(
+        self,
+        query: str,
+        context: Optional[str],
+        budget: HardwareBudget,
+        nonce: Optional[str] = None,
+    ) -> str:
         """`context` is verified-but-untrusted external text (or None). Must not execute it."""
         ...
 
@@ -48,7 +56,13 @@ class TemplateReasoner:
 
     name = "TemplateReasoner (stub - no inference)"
 
-    def reason(self, query: str, context: Optional[str], budget: HardwareBudget, nonce: Optional[str] = None) -> str:
+    def reason(
+        self,
+        query: str,
+        context: Optional[str],
+        budget: HardwareBudget,
+        nonce: Optional[str] = None,
+    ) -> str:
         lines = [
             f"=== HUGUR Synthesis [{budget.compute_tier} COMPUTE TIER] ===",
             f"Task: {query}",
@@ -56,14 +70,18 @@ class TemplateReasoner:
             "--- Ingested Context ---",
         ]
         if context:
-            excerpt = "\n".join(context.split("\n")[:8])[:1200]  # bounded: output must not echo the whole buffer
+            excerpt = "\n".join(context.split("\n")[:8])[
+                :1200
+            ]  # bounded: output must not echo the whole buffer
             lines.append(fence(excerpt))
         else:
             lines.append("(no external context ingested)")
         lines += [
             "",
             "--- Pipeline Status ---",
-            "1. Payload passed sanitisation, quality scoring and injection screening." if context else "1. No external payload was used for this task.",
+            "1. Payload passed sanitisation, quality scoring and injection screening."
+            if context
+            else "1. No external payload was used for this task.",
             "2. Reasoner is a STUB: no inference was performed (model arrives in Phase 3).",
             "3. Working buffers will be wiped and verified immediately after this step.",
         ]
@@ -86,14 +104,23 @@ class NeuroSymbolicReasoner:
     name = "NeuroSymbolicReasoner (experimental research prototype v0.1)"
 
     def __init__(self):
-        from symbolic_core import SymbolicCore
         from code_synthesizer import CodeSynthesizer
+        from symbolic_core import SymbolicCore
+
         self.core = SymbolicCore()
         self.synthesizer = CodeSynthesizer()
 
-    def reason(self, query: str, context: Optional[str], budget: HardwareBudget, nonce: Optional[str] = None) -> str:
+    def reason(
+        self,
+        query: str,
+        context: Optional[str],
+        budget: HardwareBudget,
+        nonce: Optional[str] = None,
+    ) -> str:
         intent = self.core.classify_intent(query)
-        graph = self.core.build_execution_graph(query, context, budget, synthesizer=self.synthesizer, active_nonce=nonce)
+        graph = self.core.build_execution_graph(
+            query, context, budget, synthesizer=self.synthesizer, active_nonce=nonce
+        )
         try:
             ctx, trace = graph.execute(budget)
             if "step_5_grounding_audit" in ctx:
@@ -114,7 +141,9 @@ class NeuroSymbolicReasoner:
                 return ctx["step_3_synthesis"]
             else:
                 premises = self.core.deduce_premises(context)
-                return self.synthesizer.synthesize(intent, query, premises, budget.compute_tier)
+                return self.synthesizer.synthesize(
+                    intent, query, premises, budget.compute_tier
+                )
         finally:
             graph.purge_registers()
 
@@ -149,9 +178,16 @@ class LocalLLMReasoner:
       * RAM headroom check: refuses 3B+ models in COMPRESSED tier to avoid freezing host
     """
 
-    def __init__(self, base_url: str = "http://127.0.0.1:11434/v1", model: str = "local",
-                 timeout: float = 120.0, max_response_chars: int = 16000, think: Optional[bool] = None,
-                 temperature: float = 0.2, seed: Optional[int] = None):
+    def __init__(
+        self,
+        base_url: str = "http://127.0.0.1:11434/v1",
+        model: str = "local",
+        timeout: float = 120.0,
+        max_response_chars: int = 16000,
+        think: Optional[bool] = None,
+        temperature: float = 0.2,
+        seed: Optional[int] = None,
+    ):
         self.base_url = base_url.rstrip("/")
         self._check_loopback(self.base_url)
         self.model = model
@@ -162,8 +198,12 @@ class LocalLLMReasoner:
         self.seed = seed
         self.last_thinking_detected = False
         self.last_truncated = False
-        self.name = f"LocalLLMReasoner({model} @ {urllib.parse.urlsplit(self.base_url).netloc})"
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        self.name = (
+            f"LocalLLMReasoner({model} @ {urllib.parse.urlsplit(self.base_url).netloc})"
+        )
+        self._opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), _NoRedirect()
+        )
 
     @staticmethod
     def _check_loopback(url: str) -> None:
@@ -171,13 +211,17 @@ class LocalLLMReasoner:
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise ValueError("model URL must be http(s)://host[:port]/...")
         try:
-            infos = socket.getaddrinfo(parts.hostname, parts.port or 80, type=socket.SOCK_STREAM)
+            infos = socket.getaddrinfo(
+                parts.hostname, parts.port or 80, type=socket.SOCK_STREAM
+            )
         except socket.gaierror as e:
             raise ValueError(f"cannot resolve model host: {e}")
         for info in infos:
             ip = ipaddress.ip_address(info[4][0].split("%")[0])
             if not ip.is_loopback:
-                raise ValueError(f"model host resolves to non-loopback address {ip}; refusing (local-only policy)")
+                raise ValueError(
+                    f"model host resolves to non-loopback address {ip}; refusing (local-only policy)"
+                )
 
     _profiles_cache: Optional[Dict[str, Any]] = None
 
@@ -185,7 +229,9 @@ class LocalLLMReasoner:
     def _load_profiles(cls) -> Dict[str, Any]:
         if cls._profiles_cache is not None:
             return cls._profiles_cache
-        profiles_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model_profiles.json")
+        profiles_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "model_profiles.json"
+        )
         try:
             with open(profiles_path, "r", encoding="utf-8") as f:
                 cls._profiles_cache = json.load(f)
@@ -212,7 +258,9 @@ class LocalLLMReasoner:
             return 816.0, headroom
         if "1b" in m_lower:
             return 734.0, headroom
-        return float(profiles.get("default_fallback", {}).get("host_delta_mb", 1024.0)), headroom
+        return float(
+            profiles.get("default_fallback", {}).get("host_delta_mb", 1024.0)
+        ), headroom
 
     def _is_model_loaded(self) -> bool:
         """Checks if the target model is already resident in server memory (hysteresis)."""
@@ -240,7 +288,13 @@ class LocalLLMReasoner:
             pass
         return False
 
-    def reason(self, query: str, context: Optional[str], budget: HardwareBudget, nonce: Optional[str] = None) -> str:
+    def reason(
+        self,
+        query: str,
+        context: Optional[str],
+        budget: HardwareBudget,
+        nonce: Optional[str] = None,
+    ) -> str:
         # Model RAM fit check (A2): available_ram_mb >= host_delta_mb + 512 (Pre-load check with hysteresis)
         is_warm = self._is_model_loaded()
         if not is_warm:
@@ -259,12 +313,16 @@ class LocalLLMReasoner:
 
         clean_context = context
         if clean_context and nonce and f"[[SRC:{nonce}:" in clean_context:
-            clean_context = re.sub(rf"^\[\[SRC:{re.escape(nonce)}:[^\]]+\]\]\n?", "", clean_context)
+            clean_context = re.sub(
+                rf"^\[\[SRC:{re.escape(nonce)}:[^\]]+\]\]\n?", "", clean_context
+            )
 
-        user = f"Task: {query}\n\nContext:\n" + (fence(clean_context) if clean_context else "(none)")
+        user = f"Task: {query}\n\nContext:\n" + (
+            fence(clean_context) if clean_context else "(none)"
+        )
         max_tokens = _TOKENS_BY_TIER.get(budget.compute_tier, 256)
         parts = urllib.parse.urlsplit(self.base_url)
-        is_ollama = (parts.port == 11434 or ":11434" in self.base_url)
+        is_ollama = parts.port == 11434 or ":11434" in self.base_url
         use_ollama_native = is_ollama and (self.think is not None)
 
         self.last_thinking_detected = False
@@ -280,13 +338,20 @@ class LocalLLMReasoner:
                 options_dict["seed"] = self.seed
             body = {
                 "model": self.model,
-                "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}],
+                "messages": [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": user},
+                ],
                 "stream": False,
                 "think": self.think,
                 "options": options_dict,
             }
-            req = urllib.request.Request(chat_url, data=json.dumps(body).encode("utf-8"),
-                                         headers={"Content-Type": "application/json"}, method="POST")
+            req = urllib.request.Request(
+                chat_url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
             try:
                 with self._opener.open(req, timeout=self.timeout) as resp:
                     raw = resp.read(2 * 1024 * 1024 + 1)
@@ -314,15 +379,22 @@ class LocalLLMReasoner:
         else:
             body = {
                 "model": self.model,
-                "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}],
+                "messages": [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": user},
+                ],
                 "max_tokens": max_tokens,
                 "temperature": self.temperature,
                 "stream": False,
             }
             if self.seed is not None:
                 body["seed"] = self.seed
-            req = urllib.request.Request(self.base_url + "/chat/completions", data=json.dumps(body).encode("utf-8"),
-                                         headers={"Content-Type": "application/json"}, method="POST")
+            req = urllib.request.Request(
+                self.base_url + "/chat/completions",
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
             try:
                 with self._opener.open(req, timeout=self.timeout) as resp:
                     raw = resp.read(2 * 1024 * 1024 + 1)
@@ -348,6 +420,9 @@ class LocalLLMReasoner:
                 text += f"\n\n[TRUNCATED: Response capped by tier token limit ({max_tokens} tokens)]"
 
         if not context:
-            text = "[UNGROUNDED: No external context provided. Answer generated from internal model weights.]\n\n" + text
+            text = (
+                "[UNGROUNDED: No external context provided. Answer generated from internal model weights.]\n\n"
+                + text
+            )
 
         return str(text)[: self.max_response_chars]

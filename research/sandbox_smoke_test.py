@@ -23,7 +23,7 @@ from sandbox_policy import SandboxSpec, make_wsb, read_sandbox_results, validate
 
 SANDBOX_EXE = r"C:\Windows\System32\WindowsSandbox.exe"
 
-PROBE_PS1 = r'''# Windows Sandbox probe (runs inside the guest)
+PROBE_PS1 = r"""# Windows Sandbox probe (runs inside the guest)
 $ErrorActionPreference = "Continue"
 $script:passed = 0; $script:failed = 0; $script:logs = @()
 function Record-Test($name, $ok, $detail) {
@@ -75,21 +75,27 @@ $json = $results | ConvertTo-Json -Compress
 New-Item -ItemType Directory -Path C:\pai\output -Force | Out-Null
 [System.IO.File]::WriteAllText("C:\pai\output\results.json", $json, (New-Object System.Text.UTF8Encoding($false)))  # no BOM
 Write-Output ($script:logs -join "`n")
-'''
+"""
 
 EXPECTED_MIN_TESTS = 7
 
 
 def stage(work_dir: str):
-    input_dir, output_dir = os.path.join(work_dir, "input"), os.path.join(work_dir, "output")
+    input_dir, output_dir = (
+        os.path.join(work_dir, "input"),
+        os.path.join(work_dir, "output"),
+    )
     if os.path.exists(work_dir):
         shutil.rmtree(work_dir, ignore_errors=True)
     os.makedirs(input_dir, exist_ok=True)
     os.makedirs(output_dir, exist_ok=True)
     with open(os.path.join(input_dir, "probe.ps1"), "w", encoding="utf-8") as f:
         f.write(PROBE_PS1.replace("__HOST_WORK_DIR__", work_dir.replace("'", "''")))
-    spec = SandboxSpec(input_dir, output_dir,
-                       r"powershell.exe -ExecutionPolicy Bypass -NoProfile -File C:\pai\input\probe.ps1")
+    spec = SandboxSpec(
+        input_dir,
+        output_dir,
+        r"powershell.exe -ExecutionPolicy Bypass -NoProfile -File C:\pai\input\probe.ps1",
+    )
     xml = make_wsb(spec)
     wsb = os.path.join(work_dir, "pai_isolated_test.wsb")
     with open(wsb, "w", encoding="utf-8") as f:
@@ -101,33 +107,60 @@ def evaluate(output_dir: str) -> bool:
     res = read_sandbox_results(output_dir)
     print(res["stdout_tail"])
     ok = res["tests_failed"] == 0 and res["tests_passed"] >= EXPECTED_MIN_TESTS
-    print(f"\npassed={res['tests_passed']} failed={res['tests_failed']}  ->  {'GATE PASSED' if ok else 'GATE FAILED'}")
+    print(
+        f"\npassed={res['tests_passed']} failed={res['tests_failed']}  ->  {'GATE PASSED' if ok else 'GATE FAILED'}"
+    )
     return ok
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--work-dir", default=os.path.join(os.environ.get("TEMP", "/tmp"), "pai_sandbox_smoke"))
-    ap.add_argument("--launch", action="store_true", help="start Windows Sandbox with the generated config")
-    ap.add_argument("--wait", type=int, default=0, metavar="SECONDS", help="wait for results.json and evaluate it")
-    ap.add_argument("--evaluate-only", action="store_true", help="evaluate an existing output folder (after a manual run)")
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--work-dir",
+        default=os.path.join(os.environ.get("TEMP", "/tmp"), "pai_sandbox_smoke"),
+    )
+    ap.add_argument(
+        "--launch",
+        action="store_true",
+        help="start Windows Sandbox with the generated config",
+    )
+    ap.add_argument(
+        "--wait",
+        type=int,
+        default=0,
+        metavar="SECONDS",
+        help="wait for results.json and evaluate it",
+    )
+    ap.add_argument(
+        "--evaluate-only",
+        action="store_true",
+        help="evaluate an existing output folder (after a manual run)",
+    )
     a = ap.parse_args(argv)
 
     if a.evaluate_only:
         return 0 if evaluate(os.path.join(a.work_dir, "output")) else 1
 
     wsb, out, violations = stage(a.work_dir)
-    print(f".wsb validation: {'PASS' if not violations else 'FAIL ' + str(violations)}\nconfig: {wsb}")
+    print(
+        f".wsb validation: {'PASS' if not violations else 'FAIL ' + str(violations)}\nconfig: {wsb}"
+    )
     if violations:
         return 1
     if not os.path.exists(SANDBOX_EXE):
-        print("Windows Sandbox is not installed/enabled (Windows Features -> Windows Sandbox, then restart). Gate NOT proven.")
+        print(
+            "Windows Sandbox is not installed/enabled (Windows Features -> Windows Sandbox, then restart). Gate NOT proven."
+        )
         return 2
     if a.launch:
         subprocess.Popen([SANDBOX_EXE, wsb])
         print("Sandbox launching... (close its window when done)")
     else:
-        print(f"Double-click {wsb}, wait for the probe to finish, then run:  python sandbox_smoke_test.py --evaluate-only")
+        print(
+            f"Double-click {wsb}, wait for the probe to finish, then run:  python sandbox_smoke_test.py --evaluate-only"
+        )
     if a.wait:
         deadline = time.time() + a.wait
         path = os.path.join(out, "results.json")

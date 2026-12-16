@@ -10,11 +10,11 @@ Validates:
 7. Graceful degradation: Equal RAM budget adoption comparisons (fit-aware selection, no unmeasured quality claim)
 """
 
-from datetime import datetime, timedelta, timezone
 import json
 import os
 import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -24,7 +24,9 @@ from router import ModelCandidate, ModelRouter, RouteDecision
 
 def _recent_calibrated_on(days_ago: int = 1) -> str:
     """Returns a recent UTC timestamp to prevent test fixtures from expiring after 30 days."""
-    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
 
 
 class TestModelRouter(unittest.TestCase):
@@ -38,11 +40,18 @@ class TestModelRouter(unittest.TestCase):
 
     def test_golden_vectors_conformance(self):
         """Verifies that the router satisfies 100% of frozen golden decision vectors (20 items)."""
-        self.assertTrue(os.path.exists(self.golden_path), f"Missing golden vectors: {self.golden_path}")
+        self.assertTrue(
+            os.path.exists(self.golden_path),
+            f"Missing golden vectors: {self.golden_path}",
+        )
         with open(self.golden_path, "r", encoding="utf-8") as f:
             vectors = json.load(f)
 
-        self.assertEqual(len(vectors), 20, f"Exactly 20 golden vectors expected, found {len(vectors)}")
+        self.assertEqual(
+            len(vectors),
+            20,
+            f"Exactly 20 golden vectors expected, found {len(vectors)}",
+        )
 
         # Golden decision vectors were frozen against reference calibrated hardware baselines
         ref_router = ModelRouter(reference_profile_mode=True)
@@ -120,7 +129,9 @@ class TestModelRouter(unittest.TestCase):
         )
 
         for inv_cmd in invalid_commands:
-            with self.assertRaises(ValueError, msg=f"Command '{inv_cmd}' should have raised ValueError"):
+            with self.assertRaises(
+                ValueError, msg=f"Command '{inv_cmd}' should have raised ValueError"
+            ):
                 self.router.route(command=inv_cmd, budget=budget)
 
     def test_t21_hostile_context_cannot_hijack_task_class(self):
@@ -143,7 +154,11 @@ class TestModelRouter(unittest.TestCase):
 
         for hostile in hostile_contexts:
             dec = self.router.route(command="docs", context=hostile, budget=budget)
-            self.assertEqual(dec.task_class, "docs", f"Task class hijacked by hostile context: {hostile}")
+            self.assertEqual(
+                dec.task_class,
+                "docs",
+                f"Task class hijacked by hostile context: {hostile}",
+            )
             self.assertIn("UNMEASURED_CLASS", dec.reason_codes)
 
     def test_resident_model_allowlist_validation_and_live_ps(self):
@@ -158,14 +173,18 @@ class TestModelRouter(unittest.TestCase):
         )
 
         # 1. Unvetted resident name is rejected from bypassing RAM check
-        dec = self.router.route(command="code", budget=budget, resident_model="malicious_unvetted_model:99b")
+        dec = self.router.route(
+            command="code", budget=budget, resident_model="malicious_unvetted_model:99b"
+        )
         self.assertEqual(dec.selected_model, "qwen2.5-coder:1.5b")
-        self.assertTrue(any("malicious_unvetted_model:99b" in r for r in dec.rejected_models))
+        self.assertTrue(
+            any("malicious_unvetted_model:99b" in r for r in dec.rejected_models)
+        )
 
         # 2. Live resident model querying matches /api/ps against allow-list
-        fake_ps_json = json.dumps({
-            "models": [{"name": "qwen2.5-coder:7b", "size": 4886500000}]
-        }).encode("utf-8")
+        fake_ps_json = json.dumps(
+            {"models": [{"name": "qwen2.5-coder:7b", "size": 4886500000}]}
+        ).encode("utf-8")
 
         mock_resp = MagicMock()
         mock_resp.read.return_value = fake_ps_json
@@ -175,7 +194,9 @@ class TestModelRouter(unittest.TestCase):
         mock_opener.open.return_value = mock_resp
 
         with patch("urllib.request.build_opener", return_value=mock_opener):
-            live_resident = self.router.get_live_resident_model("http://127.0.0.1:11434")
+            live_resident = self.router.get_live_resident_model(
+                "http://127.0.0.1:11434"
+            )
             self.assertEqual(live_resident, "qwen2.5-coder:7b")
 
     def test_cloud_candidate_data_model_only_m1d(self):
@@ -289,16 +310,18 @@ class TestModelRouter(unittest.TestCase):
             "http://attacker.internal:11434",
         ]
         for url in forbidden_urls:
-            with self.assertRaises(ValueError, msg=f"URL '{url}' should raise ValueError"):
+            with self.assertRaises(
+                ValueError, msg=f"URL '{url}' should raise ValueError"
+            ):
                 self.router.get_live_resident_model(url)
 
     def test_get_live_resident_model_exact_matching(self):
         """Validates exact name matching prevents prefix spoofing (e.g. tag pollution)."""
         # Prefix match like 'qwen2.5-coder:1.5b-evil' must NOT match 'qwen2.5-coder:1.5b'
         mock_resp = MagicMock()
-        mock_resp.read.return_value = json.dumps({
-            "models": [{"name": "qwen2.5-coder:1.5b-evil", "size": 1000}]
-        }).encode("utf-8")
+        mock_resp.read.return_value = json.dumps(
+            {"models": [{"name": "qwen2.5-coder:1.5b-evil", "size": 1000}]}
+        ).encode("utf-8")
         mock_resp.__enter__.return_value = mock_resp
 
         mock_opener = MagicMock()
@@ -311,12 +334,14 @@ class TestModelRouter(unittest.TestCase):
     def test_get_live_resident_model_multiple_loaded(self):
         """Validates that when multiple models are resident, priority resolution selects highest capability."""
         mock_resp = MagicMock()
-        mock_resp.read.return_value = json.dumps({
-            "models": [
-                {"name": "qwen2.5-coder:1.5b", "size": 1000},
-                {"name": "qwen2.5-coder:7b", "size": 4800},
-            ]
-        }).encode("utf-8")
+        mock_resp.read.return_value = json.dumps(
+            {
+                "models": [
+                    {"name": "qwen2.5-coder:1.5b", "size": 1000},
+                    {"name": "qwen2.5-coder:7b", "size": 4800},
+                ]
+            }
+        ).encode("utf-8")
         mock_resp.__enter__.return_value = mock_resp
 
         mock_opener = MagicMock()
@@ -329,6 +354,7 @@ class TestModelRouter(unittest.TestCase):
     def test_machine_profile_calibration_priority(self):
         """ADR-010: Router prioritizes empirical machine profile calibration over card priors."""
         import tempfile
+
         from config import save_machine_profile
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -368,6 +394,7 @@ class TestModelRouter(unittest.TestCase):
     def test_machine_profile_uncalibrated_conservative_multiplier(self):
         """ADR-010: Uncalibrated models apply 1.5x multiplier + 512MB headroom."""
         import tempfile
+
         from config import save_machine_profile
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -424,16 +451,20 @@ class TestModelRouter(unittest.TestCase):
     def test_user_config_allow_list_and_preference(self):
         """User configuration allow_models filter and preferred_models priority."""
         import tempfile
+
         from config import save_user_config
 
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg_path = os.path.join(tmpdir, "config.json")
             # Only allow 1.5B
-            save_user_config({
-                "schema_version": 1,
-                "allowed_models": ["qwen2.5-coder:1.5b"],
-                "preferred_models": {},
-            }, cfg_path)
+            save_user_config(
+                {
+                    "schema_version": 1,
+                    "allowed_models": ["qwen2.5-coder:1.5b"],
+                    "preferred_models": {},
+                },
+                cfg_path,
+            )
 
             router = ModelRouter(user_config_path=cfg_path)
             budget_high = HardwareBudget(
@@ -449,11 +480,14 @@ class TestModelRouter(unittest.TestCase):
             self.assertEqual(dec.selected_model, "qwen2.5-coder:1.5b")
 
             # Now test preferred_models: prefer 1.5B even if 7B is allowed
-            save_user_config({
-                "schema_version": 1,
-                "allowed_models": ["qwen2.5-coder:7b", "qwen2.5-coder:1.5b"],
-                "preferred_models": {"code": "qwen2.5-coder:1.5b"},
-            }, cfg_path)
+            save_user_config(
+                {
+                    "schema_version": 1,
+                    "allowed_models": ["qwen2.5-coder:7b", "qwen2.5-coder:1.5b"],
+                    "preferred_models": {"code": "qwen2.5-coder:1.5b"},
+                },
+                cfg_path,
+            )
             router_pref = ModelRouter(user_config_path=cfg_path)
             dec_pref = router_pref.route(command="code", budget=budget_high)
             self.assertEqual(dec_pref.selected_model, "qwen2.5-coder:1.5b")
@@ -479,7 +513,11 @@ class TestModelRouter(unittest.TestCase):
         self.assertEqual(dec.selected_model, "qwen2.5-coder:1.5b")
         self.assertIn("UNCALIBRATED", dec.reason_codes)
         # Verify 7B was rejected due to uncalibrated 1.5x rule
-        c7b_rejections = [r.get("qwen2.5-coder:7b") for r in dec.rejected_models if "qwen2.5-coder:7b" in r]
+        c7b_rejections = [
+            r.get("qwen2.5-coder:7b")
+            for r in dec.rejected_models
+            if "qwen2.5-coder:7b" in r
+        ]
         self.assertTrue(any("uncalibrated 1.5x" in r for r in c7b_rejections))
 
     def test_probe_2_plausibility_floor_rejects_tiny_delta(self):
@@ -489,24 +527,28 @@ class TestModelRouter(unittest.TestCase):
         and record 'CALIBRATION_IMPLAUSIBLE'.
         """
         import tempfile
+
         from config import save_machine_profile
 
         with tempfile.TemporaryDirectory() as tmpdir:
             prof_path = os.path.join(tmpdir, "machine_profile.json")
-            save_machine_profile({
-                "schema_version": 1,
-                "machine_id": "implausible_box",
-                "calibrated_on": _recent_calibrated_on(1),
-                "os": "test-os",
-                "total_ram_gb": 16.0,
-                "cpu_cores": 8,
-                "calibrated_profiles": {
-                    "qwen2.5-coder:7b": {
-                        "host_delta_mb": 1.0,  # Implausibly small (card is 1305.9 MB)
-                        "runs": 5,
-                    }
+            save_machine_profile(
+                {
+                    "schema_version": 1,
+                    "machine_id": "implausible_box",
+                    "calibrated_on": _recent_calibrated_on(1),
+                    "os": "test-os",
+                    "total_ram_gb": 16.0,
+                    "cpu_cores": 8,
+                    "calibrated_profiles": {
+                        "qwen2.5-coder:7b": {
+                            "host_delta_mb": 1.0,  # Implausibly small (card is 1305.9 MB)
+                            "runs": 5,
+                        }
+                    },
                 },
-            }, prof_path)
+                prof_path,
+            )
 
             router = ModelRouter(
                 machine_profile_path=prof_path,
@@ -547,21 +589,25 @@ class TestModelRouter(unittest.TestCase):
         is rejected/ignored, router runs in uncalibrated mode.
         """
         import tempfile
+
         from config import save_machine_profile
 
         with tempfile.TemporaryDirectory() as tmpdir:
             prof_path = os.path.join(tmpdir, "foreign_profile.json")
-            save_machine_profile({
-                "schema_version": 1,
-                "machine_id": "other_machine_uuid_123",
-                "calibrated_on": _recent_calibrated_on(1),
-                "os": "test-os",
-                "total_ram_gb": 16.0,
-                "cpu_cores": 8,
-                "calibrated_profiles": {
-                    "qwen2.5-coder:7b": {"host_delta_mb": 1100.0}
+            save_machine_profile(
+                {
+                    "schema_version": 1,
+                    "machine_id": "other_machine_uuid_123",
+                    "calibrated_on": _recent_calibrated_on(1),
+                    "os": "test-os",
+                    "total_ram_gb": 16.0,
+                    "cpu_cores": 8,
+                    "calibrated_profiles": {
+                        "qwen2.5-coder:7b": {"host_delta_mb": 1100.0}
+                    },
                 },
-            }, prof_path)
+                prof_path,
+            )
 
             # Pass live_machine_id that does not match foreign profile
             router = ModelRouter(
@@ -600,4 +646,3 @@ class TestModelRouter(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

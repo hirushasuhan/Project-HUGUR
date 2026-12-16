@@ -17,7 +17,6 @@ Tests:
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -32,15 +31,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from packaging.build_payload import (
+from packaging.build_payload import (  # noqa: E402
     DEFAULT_PLATFORM,
     DEFAULT_TAG,
-    EXPECTED_BINARY_SHA256,
     EXPECTED_CORE_TREE,
-    EXPECTED_RESEARCH_TREE,
-    RC1_RESEARCH_TREE,
     PINNED_PYTHON_VERSION,
-    PINNED_PYTHON_ZIP_SHA256,
+    RC1_RESEARCH_TREE,
     SUPPORTED_PLATFORMS,
     BinaryFormatMismatchError,
     BinaryHashMismatchError,
@@ -65,14 +61,14 @@ from packaging.build_payload import (
 
 # Import research modules read-only for ADR-005 updater compatibility verification
 sys.path.insert(0, str(REPO_ROOT / "research"))
-import datetime
-from unittest.mock import patch
-from cryptography.hazmat.primitives.asymmetric import ed25519
-import ed25519_ref
-import pai_core_bridge
-import pai_setup
-import updater
+import datetime  # noqa: E402
+from unittest.mock import patch  # noqa: E402
 
+import ed25519_ref  # noqa: E402
+import pai_core_bridge  # noqa: E402
+import pai_setup  # noqa: E402
+import updater  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ed25519  # noqa: E402
 
 # ==============================================================================
 # Finding FZ Note: Catalog Bundling & Test Isolation Rules
@@ -88,7 +84,9 @@ import updater
 
 
 def create_sample_catalog(version: int = 2) -> dict:
-    now_str = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    now_str = (
+        datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    )
     return {
         "kind": "catalog",
         "catalog_version": version,
@@ -125,13 +123,24 @@ class TestBuildPayloadP1(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp_dir = tempfile.mkdtemp(prefix="pai_p1_test_")
         self.repo_root = REPO_ROOT
-        self.binary_path = self.repo_root / "core" / "target" / "release" / ("pai-core.exe" if sys.platform == "win32" else "pai-core")
-        self.assertTrue(self.binary_path.is_file(), f"Release binary must exist at {self.binary_path}")
+        self.binary_path = (
+            self.repo_root
+            / "core"
+            / "target"
+            / "release"
+            / ("pai-core.exe" if sys.platform == "win32" else "pai-core")
+        )
+        self.assertTrue(
+            self.binary_path.is_file(),
+            f"Release binary must exist at {self.binary_path}",
+        )
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
-    def test_01_reproducibility_two_builds_produce_byte_identical_manifests(self) -> None:
+    def test_01_reproducibility_two_builds_produce_byte_identical_manifests(
+        self,
+    ) -> None:
         """Requirement: Two builds from the same tag give identical manifests."""
         out1 = Path(self.tmp_dir) / "build_1"
         out2 = Path(self.tmp_dir) / "build_2"
@@ -158,13 +167,19 @@ class TestBuildPayloadP1(unittest.TestCase):
         b2 = m2_path.read_bytes()
 
         self.assertEqual(len(b1), len(b2), "Manifest sizes must match exactly")
-        self.assertEqual(b1, b2, "Two builds from the same tag must produce byte-for-byte identical manifests")
+        self.assertEqual(
+            b1,
+            b2,
+            "Two builds from the same tag must produce byte-for-byte identical manifests",
+        )
         self.assertEqual(res1["manifest"], res2["manifest"])
 
     def test_02_tag_verification_and_negative_control(self) -> None:
         """Control: v1.0.0-rc1 succeeds. Hostile: non-existent tag fails closed."""
         # Negative control (valid tag v1.0.0-rc1)
-        commit, core_tree, res_tree = verify_tag_and_trees(self.repo_root, tag=DEFAULT_TAG, expected_research_tree=RC1_RESEARCH_TREE)
+        commit, core_tree, res_tree = verify_tag_and_trees(
+            self.repo_root, tag=DEFAULT_TAG, expected_research_tree=RC1_RESEARCH_TREE
+        )
         self.assertEqual(core_tree, EXPECTED_CORE_TREE)
         self.assertEqual(res_tree, RC1_RESEARCH_TREE)
 
@@ -286,7 +301,9 @@ class TestBuildPayloadP1(unittest.TestCase):
     def test_07_extracted_blob_integrity_and_tampered_file_rejection(self) -> None:
         """Control: clean extraction passes integrity. Hostile: tampered extracted file fails closed."""
         out = Path(self.tmp_dir) / "test_extract"
-        extract_tag_archive(self.repo_root, DEFAULT_TAG, out, archive_paths=["research"])
+        extract_tag_archive(
+            self.repo_root, DEFAULT_TAG, out, archive_paths=["research"]
+        )
 
         # Negative control: clean extraction passes
         verify_extracted_integrity(self.repo_root, DEFAULT_TAG, out, subpath="research")
@@ -298,12 +315,16 @@ class TestBuildPayloadP1(unittest.TestCase):
             f.write("\n# MALICIOUS INJECTION\n")
 
         with self.assertRaises(ExtractedIntegrityError):
-            verify_extracted_integrity(self.repo_root, DEFAULT_TAG, out, subpath="research")
+            verify_extracted_integrity(
+                self.repo_root, DEFAULT_TAG, out, subpath="research"
+            )
 
         # Hostile input 2: delete a required file
         target_file.unlink()
         with self.assertRaises(ExtractedIntegrityError):
-            verify_extracted_integrity(self.repo_root, DEFAULT_TAG, out, subpath="research")
+            verify_extracted_integrity(
+                self.repo_root, DEFAULT_TAG, out, subpath="research"
+            )
 
     def test_08_unsafe_path_rejection(self) -> None:
         """Hostile: attempts to include unsafe traversal or absolute paths in payload fail closed."""
@@ -394,7 +415,9 @@ class TestBuildPayloadP1(unittest.TestCase):
             "0000000000000000000000000000000000000000",
         ]
         proc_fail = subprocess.run(cmd_fail, capture_output=True, text=True)
-        self.assertNotEqual(proc_fail.returncode, 0, "CLI must fail closed on tree mismatch")
+        self.assertNotEqual(
+            proc_fail.returncode, 0, "CLI must fail closed on tree mismatch"
+        )
         self.assertIn("Core tree ID mismatch", proc_fail.stderr)
 
     def test_12_updater_py_compatibility_and_rejection(self) -> None:
@@ -428,10 +451,14 @@ class TestBuildPayloadP1(unittest.TestCase):
 
         const_sha = res["manifest"]["constitution_sha256"]
         trust_doc = {
-            "keys": [{"id": "test-key-ephemeral", "public_hex": pub.hex(), "revoked": False}],
+            "keys": [
+                {"id": "test-key-ephemeral", "public_hex": pub.hex(), "revoked": False}
+            ],
             "constitution_sha256": const_sha,
         }
-        (trust_root / "trust.json").write_text(json.dumps(trust_doc, indent=2), encoding="utf-8")
+        (trust_root / "trust.json").write_text(
+            json.dumps(trust_doc, indent=2), encoding="utf-8"
+        )
 
         # Sign manifest bytes
         sig = ed25519_ref.sign(priv, raw_manifest_bytes)
@@ -444,7 +471,10 @@ class TestBuildPayloadP1(unittest.TestCase):
         self.assertEqual(verified.version, "1.0.0")
         self.assertEqual(verified.key_id, "test-key-ephemeral")
         self.assertEqual(verified.manifest.get("platform"), DEFAULT_PLATFORM)
-        self.assertEqual(verified.manifest.get("trees"), {"core": EXPECTED_CORE_TREE, "research": RC1_RESEARCH_TREE})
+        self.assertEqual(
+            verified.manifest.get("trees"),
+            {"core": EXPECTED_CORE_TREE, "research": RC1_RESEARCH_TREE},
+        )
 
         # Positive control 2: public Updater.verify_release entry point (Finding BL: covers Rust core path).
         # Profile isolation: disable shadow compare and redirect logs to avoid touching ~/.pai.
@@ -460,7 +490,10 @@ class TestBuildPayloadP1(unittest.TestCase):
             self.assertEqual(verified_pub.version, "1.0.0")
             self.assertEqual(verified_pub.key_id, "test-key-ephemeral")
             self.assertEqual(verified_pub.manifest.get("platform"), DEFAULT_PLATFORM)
-            self.assertEqual(verified_pub.manifest.get("trees"), {"core": EXPECTED_CORE_TREE, "research": RC1_RESEARCH_TREE})
+            self.assertEqual(
+                verified_pub.manifest.get("trees"),
+                {"core": EXPECTED_CORE_TREE, "research": RC1_RESEARCH_TREE},
+            )
         finally:
             pai_core_bridge.PAI_SHADOW_COMPARE = orig_sc
             if orig_env_sc is not None:
@@ -489,14 +522,19 @@ class TestBuildPayloadP1(unittest.TestCase):
         tampered_doc = dict(res["manifest"])
         tampered_doc["version"] = "2.0.0"
         manifest_p.write_bytes(json.dumps(tampered_doc, indent=2).encode("utf-8"))
-        with self.assertRaisesRegex(updater.UpdateRejected, r"signature invalid or signed by an unknown/revoked key"):
+        with self.assertRaisesRegex(
+            updater.UpdateRejected,
+            r"signature invalid or signed by an unknown/revoked key",
+        ):
             u._verify_release_py(str(out), check_rollback=False)
         manifest_p.write_bytes(raw_manifest_bytes)  # restore
 
         # Negative control 3: Unlisted file in payload -> UpdateRejected (unlisted file in release)
         unlisted = out / "unlisted_backdoor.txt"
         unlisted.write_text("evil", encoding="utf-8")
-        with self.assertRaisesRegex(updater.UpdateRejected, r"unlisted file in release: unlisted_backdoor\.txt"):
+        with self.assertRaisesRegex(
+            updater.UpdateRejected, r"unlisted file in release: unlisted_backdoor\.txt"
+        ):
             u._verify_release_py(str(out), check_rollback=False)
         unlisted.unlink()
 
@@ -550,12 +588,14 @@ class TestBuildPayloadP1(unittest.TestCase):
     def test_15_embed_python_zip_extraction_and_pth(self) -> None:
         """Validates that extract_embed_python_zip extracts safely and standardizes Lib/ and DLLs/ (Finding BW)."""
         import zipfile
+
         fake_zip = Path(self.tmp_dir) / "fake_py.zip"
         dest_py = Path(self.tmp_dir) / "extracted_py"
 
         # Create mock stdlib zip inside fake_zip
         inner_stdlib_bytes = b""
         import io
+
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as inner_zf:
             inner_zf.writestr("os.py", b"# mock os\n")
@@ -570,15 +610,29 @@ class TestBuildPayloadP1(unittest.TestCase):
             zf.writestr("test_dir/", b"")  # Directory entry ending in / (Finding BZ)
 
         expected_hash = sha256_file(fake_zip)
-        meta = extract_embed_python_zip(fake_zip, dest_py, expected_sha256=expected_hash)
+        meta = extract_embed_python_zip(
+            fake_zip, dest_py, expected_sha256=expected_hash
+        )
         self.assertEqual(meta["version"], PINNED_PYTHON_VERSION)
         self.assertEqual(meta["sha256"], expected_hash)
         self.assertEqual(meta["layout"], "standardized_lib_dlls")
         self.assertTrue((dest_py / "python.exe").is_file())
-        self.assertTrue((dest_py / "Lib" / "os.py").is_file(), "stdlib must be unpacked into Lib/ (Finding BW)")
-        self.assertTrue((dest_py / "DLLs" / "mock_ext.pyd").is_file(), "*.pyd must be staged in DLLs/ (Finding BW)")
-        self.assertTrue((dest_py / "DLLs" / "mock_dep.dll").is_file(), "*.dll must be staged in DLLs/ (Finding BW)")
-        self.assertTrue((dest_py / "test_dir").is_dir(), "Directory entry must be safely created (Finding BZ)")
+        self.assertTrue(
+            (dest_py / "Lib" / "os.py").is_file(),
+            "stdlib must be unpacked into Lib/ (Finding BW)",
+        )
+        self.assertTrue(
+            (dest_py / "DLLs" / "mock_ext.pyd").is_file(),
+            "*.pyd must be staged in DLLs/ (Finding BW)",
+        )
+        self.assertTrue(
+            (dest_py / "DLLs" / "mock_dep.dll").is_file(),
+            "*.dll must be staged in DLLs/ (Finding BW)",
+        )
+        self.assertTrue(
+            (dest_py / "test_dir").is_dir(),
+            "Directory entry must be safely created (Finding BZ)",
+        )
         pth_text = (dest_py / "python314._pth").read_text(encoding="utf-8")
         self.assertIn(".\\Lib", pth_text)
         self.assertIn(".\\DLLs", pth_text)
@@ -587,6 +641,7 @@ class TestBuildPayloadP1(unittest.TestCase):
     def test_16_embed_python_zip_hostile_hash_and_path_traversal(self) -> None:
         """Negative controls: sha256 mismatch, unpinned/empty hash, size limits, and path traversal fail closed (Finding BZ)."""
         import zipfile
+
         bad_hash_zip = Path(self.tmp_dir) / "bad_hash.zip"
         dest_py = Path(self.tmp_dir) / "bad_py"
 
@@ -603,7 +658,9 @@ class TestBuildPayloadP1(unittest.TestCase):
 
         # 3. Non-hex / malformed hash rejection (Finding BZ)
         with self.assertRaises(PayloadBuildError):
-            extract_embed_python_zip(bad_hash_zip, dest_py, expected_sha256="not_a_valid_64_char_hex_hash")
+            extract_embed_python_zip(
+                bad_hash_zip, dest_py, expected_sha256="not_a_valid_64_char_hex_hash"
+            )
 
         # 4. Path traversal rejection
         traversal_zip = Path(self.tmp_dir) / "traversal.zip"
@@ -621,7 +678,12 @@ class TestBuildPayloadP1(unittest.TestCase):
         oversize_hash = sha256_file(oversize_zip)
 
         with self.assertRaises(PayloadBuildError) as cm:
-            extract_embed_python_zip(oversize_zip, dest_py, expected_sha256=oversize_hash, max_extracted_bytes=1024)
+            extract_embed_python_zip(
+                oversize_zip,
+                dest_py,
+                expected_sha256=oversize_hash,
+                max_extracted_bytes=1024,
+            )
         self.assertIn("Extracted size limit exceeded", str(cm.exception))
 
     def test_17_embed_python_dir_unpinned_rejection_and_developer_flag(self) -> None:
@@ -676,18 +738,27 @@ class TestBuildPayloadP1(unittest.TestCase):
         pub_hex = pub_key.public_bytes_raw().hex()
 
         throwaway_trust_file = Path(self.tmp_dir) / "throwaway_trust.json"
-        throwaway_trust_file.write_text(json.dumps({
-            "version": 1,
-            "keys": [{
-                "id": "rel-test-ephemeral",
-                "public_hex": pub_hex,
-                "revoked": False,
-            }],
-        }), encoding="utf-8")
+        throwaway_trust_file.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "keys": [
+                        {
+                            "id": "rel-test-ephemeral",
+                            "public_hex": pub_hex,
+                            "revoked": False,
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
 
         # Create test catalog older than 90 days (120 days ago) to verify bundled freshness exemption
         cat_data = create_sample_catalog(version=2)
-        old_dt = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=120)
+        old_dt = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
+            days=120
+        )
         cat_data["issued_utc"] = old_dt.isoformat().replace("+00:00", "Z")
         canonical_bytes = pai_setup.canonical_json_bytes(cat_data)
         sig = priv_key.sign(canonical_bytes)
@@ -708,11 +779,16 @@ class TestBuildPayloadP1(unittest.TestCase):
         )
 
         # 1. Verify manifest records bundled_catalog: True and lists catalog in files
-        self.assertTrue(res["manifest"].get("bundled_catalog"), "manifest.json must record bundled_catalog: True")
+        self.assertTrue(
+            res["manifest"].get("bundled_catalog"),
+            "manifest.json must record bundled_catalog: True",
+        )
         self.assertIn("research/catalog.json", res["manifest"]["files"])
 
         # 2. Verify manifest.files lists research/catalog.json
-        manifest_files = (out_payload / "manifest.files").read_text(encoding="utf-8").splitlines()
+        manifest_files = (
+            (out_payload / "manifest.files").read_text(encoding="utf-8").splitlines()
+        )
         self.assertIn("research/catalog.json", manifest_files)
 
         # 3. Verify staged copy on disk
@@ -733,7 +809,9 @@ class TestBuildPayloadP1(unittest.TestCase):
 
             # 5. One-byte tamper in staged copy fails closed with CatalogSecurityError
             raw_text = staged_cat.read_text(encoding="utf-8")
-            tampered_text = raw_text.replace('"catalog_version": 2', '"catalog_version": 3')
+            tampered_text = raw_text.replace(
+                '"catalog_version": 2', '"catalog_version": 3'
+            )
             staged_cat.write_text(tampered_text, encoding="utf-8")
             with self.assertRaises(pai_setup.CatalogSecurityError):
                 pai_setup.load_and_verify_catalog(
@@ -778,9 +856,14 @@ class TestBuildPayloadP1(unittest.TestCase):
                 trust_file=throwaway_trust_file,
             )
         self.assertIn("Bundled catalog verification failed", str(ctx_bad.exception))
-        self.assertFalse(out_bad.exists(), "Payload directory must be removed on catalog verification failure (Finding FD)")
+        self.assertFalse(
+            out_bad.exists(),
+            "Payload directory must be removed on catalog verification failure (Finding FD)",
+        )
 
-    def test_19_finding_fe_and_fg_catalog_source_and_final_version_enforcement(self) -> None:
+    def test_19_finding_fe_and_fg_catalog_source_and_final_version_enforcement(
+        self,
+    ) -> None:
         """
         Findings EO, FE & FG:
           1. Finding FE Case 1: Final version (no -rc/-dev) with --catalog is refused (PayloadBuildError, no payload left).
@@ -798,14 +881,21 @@ class TestBuildPayloadP1(unittest.TestCase):
         pub_hex = pub_key.public_bytes_raw().hex()
 
         throwaway_trust_file = Path(self.tmp_dir) / "throwaway_trust_fe.json"
-        throwaway_trust_file.write_text(json.dumps({
-            "version": 1,
-            "keys": [{
-                "id": "rel-test-fe",
-                "public_hex": pub_hex,
-                "revoked": False,
-            }],
-        }), encoding="utf-8")
+        throwaway_trust_file.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "keys": [
+                        {
+                            "id": "rel-test-fe",
+                            "public_hex": pub_hex,
+                            "revoked": False,
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
 
         cat_data = create_sample_catalog(version=2)
         sig = priv_key.sign(pai_setup.canonical_json_bytes(cat_data))
@@ -825,8 +915,13 @@ class TestBuildPayloadP1(unittest.TestCase):
                 catalog_path=test_cat_path,
                 trust_file=throwaway_trust_file,
             )
-        self.assertIn("--catalog is refused for final release build", str(ctx_ref.exception))
-        self.assertFalse(out_final_refused.exists(), "Payload directory must not exist when --catalog is refused")
+        self.assertIn(
+            "--catalog is refused for final release build", str(ctx_ref.exception)
+        )
+        self.assertFalse(
+            out_final_refused.exists(),
+            "Payload directory must not exist when --catalog is refused",
+        )
 
         # 2. Finding FE Case 2: Pre-release with --catalog records catalog_source: external and catalog_sha256
         out_prerelease = Path(self.tmp_dir) / "out_prerelease_ext"
@@ -841,7 +936,9 @@ class TestBuildPayloadP1(unittest.TestCase):
         )
         self.assertTrue(res_pre["manifest"].get("bundled_catalog"))
         self.assertEqual(res_pre["manifest"].get("catalog_source"), "external")
-        self.assertEqual(res_pre["manifest"].get("catalog_sha256"), sha256_file(test_cat_path))
+        self.assertEqual(
+            res_pre["manifest"].get("catalog_sha256"), sha256_file(test_cat_path)
+        )
         self.assertIn("research/catalog.json", res_pre["manifest"]["files"])
 
         # 3. Finding FE Case 3: Default source records catalog_source: research-tree
@@ -850,9 +947,13 @@ class TestBuildPayloadP1(unittest.TestCase):
 
         def fake_extract(r, t, o, archive_paths=None):
             orig_extract(r, t, o, archive_paths=archive_paths)
-            (Path(o) / "research" / "catalog.json").write_text(json.dumps(cat_data), encoding="utf-8")
+            (Path(o) / "research" / "catalog.json").write_text(
+                json.dumps(cat_data), encoding="utf-8"
+            )
 
-        with patch("packaging.build_payload.extract_tag_archive", side_effect=fake_extract):
+        with patch(
+            "packaging.build_payload.extract_tag_archive", side_effect=fake_extract
+        ):
             res_default = build_payload(
                 repo_root=self.repo_root,
                 out_dir=out_default_source,
@@ -880,7 +981,9 @@ class TestBuildPayloadP1(unittest.TestCase):
         )
         self.assertTrue(res_wt["manifest"].get("bundled_catalog"))
         self.assertEqual(res_wt["manifest"].get("catalog_source"), "working-tree")
-        self.assertEqual(res_wt["manifest"].get("catalog_sha256"), sha256_file(test_cat_path))
+        self.assertEqual(
+            res_wt["manifest"].get("catalog_sha256"), sha256_file(test_cat_path)
+        )
         self.assertIn("research/catalog.json", res_wt["manifest"]["files"])
 
         # 5. Finding FG Case 2: Final release with working-tree catalog fallback is refused fail-closed (no payload left)
@@ -898,7 +1001,10 @@ class TestBuildPayloadP1(unittest.TestCase):
             )
         self.assertIn("research/catalog.json is not in tag", str(ctx_wt.exception))
         self.assertIn("working-tree fallback is refused", str(ctx_wt.exception))
-        self.assertFalse(out_final_wt.exists(), "Payload directory must not exist when working-tree fallback is refused on final build")
+        self.assertFalse(
+            out_final_wt.exists(),
+            "Payload directory must not exist when working-tree fallback is refused on final build",
+        )
 
         # 6. Pre-release without catalog proceeds with warning, bundled_catalog: False
         out_no_catalog = Path(self.tmp_dir) / "out_no_catalog"
@@ -913,7 +1019,9 @@ class TestBuildPayloadP1(unittest.TestCase):
         )
         self.assertFalse(res_none["manifest"].get("bundled_catalog"))
         self.assertNotIn("research/catalog.json", res_none["manifest"]["files"])
-        manifest_files_none = (out_no_catalog / "manifest.files").read_text(encoding="utf-8").splitlines()
+        manifest_files_none = (
+            (out_no_catalog / "manifest.files").read_text(encoding="utf-8").splitlines()
+        )
         self.assertNotIn("research/catalog.json", manifest_files_none)
 
         # 7. Final release without catalog raises PayloadBuildError
@@ -928,7 +1036,9 @@ class TestBuildPayloadP1(unittest.TestCase):
                 working_tree_catalog=nonexistent_cat,
             )
         self.assertIn("Final release build", str(ctx_final.exception))
-        self.assertIn("requires a bundled research/catalog.json", str(ctx_final.exception))
+        self.assertIn(
+            "requires a bundled research/catalog.json", str(ctx_final.exception)
+        )
 
         # 8. An unlisted catalog.json dropped into payload directory causes UpdateRejected
         out_unlisted = Path(self.tmp_dir) / "out_unlisted"
@@ -944,10 +1054,14 @@ class TestBuildPayloadP1(unittest.TestCase):
         priv = os.urandom(32)
         pub = ed25519_ref.secret_to_public(priv)
         trust_doc = {
-            "keys": [{"id": "test-key-ephemeral", "public_hex": pub.hex(), "revoked": False}],
+            "keys": [
+                {"id": "test-key-ephemeral", "public_hex": pub.hex(), "revoked": False}
+            ],
             "constitution_sha256": res_unlisted["manifest"]["constitution_sha256"],
         }
-        (trust_root / "trust.json").write_text(json.dumps(trust_doc, indent=2), encoding="utf-8")
+        (trust_root / "trust.json").write_text(
+            json.dumps(trust_doc, indent=2), encoding="utf-8"
+        )
         manifest_bytes = (out_unlisted / "manifest.json").read_bytes()
         sig = ed25519_ref.sign(priv, manifest_bytes)
         (out_unlisted / updater.SIGNATURE).write_bytes(sig)
