@@ -25,7 +25,19 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from check_release_version import normalize_version, verify_release_versions
+
 ARTIFACT_MANIFEST_REL = Path("packaging") / "release_artifacts.json"
+REQUIRED_ARCHIVE_MEMBERS = (
+    "hugur-desktop.exe",
+    "pai-desktop.exe",
+    "manifest.json",
+    "VERSION",
+)
 
 
 def load_artifact_manifest(repo_root: Path = REPO_ROOT) -> dict[str, object]:
@@ -107,15 +119,134 @@ def verify_release_trust_root(repo_root: Path = REPO_ROOT) -> None:
         )
 
 
+def smoke_test_release(version: str, output_dir: Path) -> None:
+    """Validate packaged zip archives, required contents, manifest, and SHA256SUMS.txt."""
+    expected_zips = [
+        f"pai-payload-{version}-win-x64.zip",
+        f"pai-desktop-{version}-win-x64.zip",
+    ]
+    checksums_path = output_dir / "SHA256SUMS.txt"
+    manifest_path = output_dir / "manifest.json"
+
+    if not checksums_path.is_file():
+        raise FileNotFoundError(f"Missing checksum file: {checksums_path}")
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Missing release manifest: {manifest_path}")
+
+    recorded_sums: dict[str, str] = {}
+    for line_no, raw_line in enumerate(checksums_path.read_text(encoding="utf-8").splitlines(), 1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) != 2 or len(parts[0]) != 64:
+            raise ValueError(f"Malformed SHA256SUMS.txt entry on line {line_no}: {raw_line!r}")
+        digest, fname = parts[0].lower(), parts[1]
+        recorded_sums[fname] = digest
+
+    outer_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if outer_manifest.get("version") != version:
+        raise ValueError(
+            f"Outer manifest.json version mismatch: expected '{version}', found '{outer_manifest.get('version')}'"
+        )
+    outer_files = outer_manifest.get("files", {})
+
+    for zip_name in expected_zips:
+        zip_path = output_dir / zip_name
+        if not zip_path.is_file():
+            raise FileNotFoundError(f"Missing packaged archive: {zip_path}")
+
+        if zip_name not in recorded_sums:
+            raise ValueError(f"Archive '{zip_name}' missing from SHA256SUMS.txt")
+
+        actual_sha = sha256_file(zip_path)
+        if actual_sha != recorded_sums[zip_name]:
+            raise ValueError(
+                f"SHA-256 mismatch for {zip_name}: SHA256SUMS.txt has {recorded_sums[zip_name]}, "
+                f"computed {actual_sha}"
+            )
+
+        manifest_entry = outer_files.get(zip_name)
+        if not isinstance(manifest_entry, dict):
+            raise ValueError(f"Archive '{zip_name}' missing from outer manifest.json")
+        if manifest_entry.get("sha256") != actual_sha:
+            raise ValueError(
+                f"Outer manifest.json SHA-256 mismatch for {zip_name}: "
+                f"manifest has {manifest_entry.get('sha256')}, computed {actual_sha}"
+            )
+        if manifest_entry.get("size") != zip_path.stat().st_size:
+            raise ValueError(
+                f"Outer manifest.json size mismatch for {zip_name}: "
+                f"manifest has {manifest_entry.get('size')}, actual {zip_path.stat().st_size}"
+            )
+
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            bad_member = zf.testzip()
+            if bad_member is not None:
+                raise RuntimeError(f"Corrupted member '{bad_member}' detected in {zip_name}")
+
+            member_map = {info.filename.replace("\\", "/"): info for info in zf.infolist()}
+            for required in REQUIRED_ARCHIVE_MEMBERS:
+                if required not in member_map:
+                    raise ValueError(f"Required entry '{required}' missing from {zip_name}")
+                if member_map[required].file_size <= 0:
+                    raise ValueError(f"Required entry '{required}' is empty in {zip_name}")
+
+            inner_version = zf.read(member_map["VERSION"]).decode("utf-8").strip().lstrip("vV")
+            if inner_version != version:
+                raise ValueError(
+                    f"VERSION inside {zip_name} mismatch: expected '{version}', found '{inner_version}'"
+                )
+
+            inner_manifest = json.loads(zf.read(member_map["manifest.json"]).decode("utf-8"))
+            if inner_manifest.get("version") != version:
+                raise ValueError(
+                    f"Inner manifest.json version mismatch in {zip_name}: "
+                    f"expected '{version}', found '{inner_manifest.get('version')}'"
+                )
+            inner_files = inner_manifest.get("files")
+            if not isinstance(inner_files, dict) or not inner_files:
+                raise ValueError(f"Inner manifest.json in {zip_name} has no file entries")
+            for rel_path, meta in inner_files.items():
+                if rel_path not in member_map:
+                    raise ValueError(
+                        f"Inner manifest.json entry '{rel_path}' missing from {zip_name}"
+                    )
+                if (
+                    isinstance(meta, dict)
+                    and "size" in meta
+                    and member_map[rel_path].file_size != meta["size"]
+                ):
+                    raise ValueError(
+                        f"Size mismatch for '{rel_path}' in {zip_name}: "
+                        f"manifest={meta['size']}, zip={member_map[rel_path].file_size}"
+                    )
+
+    print("  [Smoke Test PASS] Checked both archives, required binaries, manifest.json, and SHA256SUMS.txt")
+
+
 def package_release(
     version: str,
     channel: str,
     output_dir: Path,
     repo_root: Path = REPO_ROOT,
 ) -> None:
+    version = normalize_version(version)
     print("=" * 64)
     print(f"  [Packaging] HUGUR AI Release v{version} ({channel})")
     print("=" * 64)
+
+    # 0. Fail closed if repository version metadata (including desktop/ui/VERSION) does not match
+    versions_ok, _, _, version_errors = verify_release_versions(
+        expected_version=version,
+        repo_root=repo_root,
+        include_core_crate=False,
+    )
+    if not versions_ok:
+        raise ValueError(
+            "Release version mismatch detected before packaging:\n  - "
+            + "\n  - ".join(version_errors)
+        )
 
     artifact_manifest = load_artifact_manifest(repo_root)
     research_data_files = [str(f) for f in artifact_manifest["research_data_files"]]
@@ -347,6 +478,9 @@ def package_release(
     )
     checksums_path.write_text(checksums_content, encoding="utf-8")
 
+    # 8. Post-packaging smoke test
+    smoke_test_release(version, output_dir)
+
     print(f"\n[OK] Release artifacts created successfully in {output_dir}")
     print(f"  - {payload_zip.name} ({size_payload:,} bytes, sha256: {hash_payload[:16]}...)")
     print(f"  - {desktop_zip.name} ({size_desktop:,} bytes, sha256: {hash_desktop[:16]}...)")
@@ -354,20 +488,39 @@ def package_release(
     print(f"  - {checksums_path.name}")
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Package PAI Desktop release artifacts.")
     parser.add_argument("--version", "-v", required=True, help="Release version (e.g. 1.3.0)")
     parser.add_argument("--channel", "-c", default="stable", help="Release channel (stable|beta)")
     parser.add_argument("--output-dir", "-o", default="dist", help="Output directory")
+    parser.add_argument(
+        "--repo-root",
+        default=str(REPO_ROOT),
+        help="Repository root path (default: auto-detected)",
+    )
+    parser.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="Run post-packaging smoke test on existing artifacts in --output-dir without rebuilding",
+    )
 
-    args = parser.parse_args()
-    version = args.version.lstrip("vV")
-    output_dir = Path(args.output_dir)
-    if not output_dir.is_absolute():
-        output_dir = REPO_ROOT / output_dir
+    args = parser.parse_args(argv)
+    try:
+        version = normalize_version(args.version)
+        repo_root = Path(args.repo_root).resolve()
+        output_dir = Path(args.output_dir)
+        if not output_dir.is_absolute():
+            output_dir = repo_root / output_dir
 
-    package_release(version, args.channel, output_dir)
+        if args.verify_only:
+            smoke_test_release(version, output_dir)
+        else:
+            package_release(version, args.channel, output_dir, repo_root=repo_root)
+    except Exception as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

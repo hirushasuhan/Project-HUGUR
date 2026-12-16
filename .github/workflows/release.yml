@@ -220,6 +220,12 @@ jobs:
         run: |
           python tools/check_trust_root.py
 
+      - name: Verify Release Version Alignment
+        env:
+          RELEASE_VERSION: ${{ steps.vars.outputs.VERSION }}
+        run: |
+          python tools/check_release_version.py --version $env:RELEASE_VERSION
+
       - name: Package Desktop Standalone & Payload
         env:
           RELEASE_VERSION: ${{ steps.vars.outputs.VERSION }}

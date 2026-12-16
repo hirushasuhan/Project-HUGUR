@@ -58,6 +58,17 @@ def _create_fake_repo(root: Path) -> None:
     for fname in ("bridge_server.py", "apply_pending_update.py", "desktop_launcher.py", "launch_desktop.bat"):
         _write_bytes(root / "desktop" / fname, f"# {fname}\n".encode("utf-8"))
 
+    # Canonical version metadata files
+    _write_bytes(root / "VERSION", b"1.5.2\n")
+    _write_bytes(
+        root / "desktop" / "src-tauri" / "Cargo.toml",
+        b'[package]\nname = "hugur-desktop"\nversion = "1.5.2"\nedition = "2021"\n',
+    )
+    _write_bytes(
+        root / "desktop" / "src-tauri" / "tauri.conf.json",
+        b'{"productName":"HUGUR Studio","version":"1.5.2"}\n',
+    )
+
     # Canonical UI & OpenUI assets
     _write_bytes(root / "desktop" / "ui" / "index.html", b"<html></html>")
     _write_bytes(root / "desktop" / "ui" / "app.js", b"console.log('ok');")
