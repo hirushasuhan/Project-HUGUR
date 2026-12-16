@@ -3189,7 +3189,9 @@ class TestWorkspaceGuardsAndSensitiveRoutes(unittest.TestCase):
             r"(?:async\s+)?function (?:runContinuousSupervisor|setupAntigravity)\([^)]*\)\s*\{[\s\S]*?\n\}",
             app_js,
         )
-        self.assertIsNotNone(m, "runContinuousSupervisor() not found in desktop/ui/app.js")
+        self.assertIsNotNone(
+            m, "runContinuousSupervisor() not found in desktop/ui/app.js"
+        )
         fn_body = m.group(0)
         self.assertIn("/api/antigravity/run", fn_body)
         self.assertIn("showPaiConfirm", fn_body)
