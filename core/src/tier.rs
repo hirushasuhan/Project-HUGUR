@@ -1,6 +1,8 @@
 //! Tier policy module (VS2)
 //! Direct, pure translation of Python `_calculate_budget`.
 
+#![forbid(unsafe_code)]
+
 use serde::{Deserialize, Serialize};
 
 pub const COMPRESSED_AVAIL_MB: f64 = 512.0;
