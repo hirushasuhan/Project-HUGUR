@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T62`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T63`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -115,6 +115,17 @@ Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIA
 | Information disclosure | File content and paths are excluded by the fixed-schema collectors and raw-file upload is unavailable, verified by `tools/test_stitch_sync.py`. Sizes, times, counts, and the project identifier still disclose activity metadata to Stitch. |
 | Denial of service | A stalled Stitch CLI is bounded by a 30-second subprocess timeout; large directories can still take time to count. |
 | Elevation of privilege | A malicious executable on PATH executes with the caller's user privileges. Users must trust the installed CLI; binary verification remains open. |
+
+### T63 — Beta release manifest identity and offline signing (B8)
+
+| STRIDE category | Risk and control |
+|---|---|
+| Spoofing | A draft could carry a manifest signed by a different key. The finalizer verifies the exact manifest bytes against active `research/trust.json` public keys; tests use forged signatures as a negative control. |
+| Tampering | Repackaging changes ZIP digests. The finalizer recomputes outer SHA-256/size records and the archive verifier checks each inner file hash. |
+| Repudiation | The owner signs offline but the repository does not maintain a tamper-proof signer audit. The signed bytes and GitHub release history provide limited evidence. |
+| Information disclosure | The private key is not sent to CI or stored in the repository; only the 64-byte signature and public manifest are shared. |
+| Denial of service | Missing, invalid, or mismatched signatures stop finalization and delay release. CI still builds an unsigned draft for offline handoff. |
+| Elevation of privilege | Unsigned or wrong-product archives could bypass intended desktop update flow if manually published. `--require-signed` and the finalizer reject them; manual publication without the final gate remains an owner-process residual risk. |
 
 | Priority | Threat(s) | Remediated Action | Affected Files | Verification Suite |
 |---|---|---|---|---|
