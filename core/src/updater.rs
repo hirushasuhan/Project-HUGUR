@@ -3,7 +3,7 @@
 //! Provides cryptographically-verified, fail-closed release verification:
 //! - Ed25519 signature verification over exact manifest bytes
 //! - Pinned Constitution hash validation against trust root
-//! - Strict version syntax (`^\d+\.\d+\.\d+$`) and anti-rollback monotonic check
+//! - Strict SemVer 2.0.0 syntax (without build metadata) and anti-rollback monotonic check
 //! - Path traversal defenses (rejecting leading slashes, backslashes, colons, `..`, empty segments)
 //! - Exact file size and SHA-256 hash validation
 //! - Exhaustive directory walk ensuring no unlisted files exist in release package
@@ -89,26 +89,86 @@ pub struct VerifiedRelease {
     pub manifest: Value,
 }
 
-pub fn parse_version(v: &str) -> Result<(u32, u32, u32), UpdaterError> {
-    let parts: Vec<&str> = v.split('.').collect();
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PrereleaseIdent {
+    Numeric(u32),
+    AlphaNumeric(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SemVer {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+    pub is_stable: bool,
+    pub prerelease: Vec<PrereleaseIdent>,
+}
+
+fn parse_u32_no_leading_zero(part: &str, full: &str) -> Result<u32, UpdaterError> {
+    if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+        return Err(UpdaterError::new(format!("bad version '{}'", full)));
+    }
+    if part.len() > 1 && part.starts_with('0') {
+        return Err(UpdaterError::new(format!("bad version '{}'", full)));
+    }
+    part.parse::<u32>()
+        .map_err(|_| UpdaterError::new(format!("bad version '{}'", full)))
+}
+
+pub fn parse_version(v: &str) -> Result<SemVer, UpdaterError> {
+    if v.contains('+')
+        || v.contains('/')
+        || v.contains('\\')
+        || v.contains("..")
+        || v.contains('\0')
+    {
+        return Err(UpdaterError::new(format!("bad version '{}'", v)));
+    }
+
+    let (core, pre_opt) = match v.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (v, None),
+    };
+
+    let parts: Vec<&str> = core.split('.').collect();
     if parts.len() != 3 {
         return Err(UpdaterError::new(format!("bad version '{}'", v)));
     }
-    for part in &parts {
-        if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
-            return Err(UpdaterError::new(format!("bad version '{}'", v)));
+
+    let major = parse_u32_no_leading_zero(parts[0], v)?;
+    let minor = parse_u32_no_leading_zero(parts[1], v)?;
+    let patch = parse_u32_no_leading_zero(parts[2], v)?;
+
+    let mut prerelease = Vec::new();
+    let is_stable = match pre_opt {
+        None => true,
+        Some(pre) => {
+            if pre.is_empty() {
+                return Err(UpdaterError::new(format!("bad version '{}'", v)));
+            }
+            for ident in pre.split('.') {
+                if ident.is_empty() || !ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                {
+                    return Err(UpdaterError::new(format!("bad version '{}'", v)));
+                }
+                if ident.chars().all(|c| c.is_ascii_digit()) {
+                    let num = parse_u32_no_leading_zero(ident, v)?;
+                    prerelease.push(PrereleaseIdent::Numeric(num));
+                } else {
+                    prerelease.push(PrereleaseIdent::AlphaNumeric(ident.to_string()));
+                }
+            }
+            false
         }
-    }
-    let a = parts[0]
-        .parse::<u32>()
-        .map_err(|_| UpdaterError::new(format!("bad version '{}'", v)))?;
-    let b = parts[1]
-        .parse::<u32>()
-        .map_err(|_| UpdaterError::new(format!("bad version '{}'", v)))?;
-    let c = parts[2]
-        .parse::<u32>()
-        .map_err(|_| UpdaterError::new(format!("bad version '{}'", v)))?;
-    Ok((a, b, c))
+    };
+
+    Ok(SemVer {
+        major,
+        minor,
+        patch,
+        is_stable,
+        prerelease,
+    })
 }
 
 fn hex_to_bytes(hex_str: &str) -> Result<Vec<u8>, UpdaterError> {
@@ -574,12 +634,120 @@ mod tests {
 
     #[test]
     fn test_parse_version() {
-        assert_eq!(parse_version("0.3.0").unwrap(), (0, 3, 0));
-        assert_eq!(parse_version("10.200.34").unwrap(), (10, 200, 34));
-        assert!(parse_version("0.3").is_err());
-        assert!(parse_version("0.3.0.1").is_err());
-        assert!(parse_version("v0.3.0").is_err());
-        assert!(parse_version("0.3.x").is_err());
+        assert_eq!(
+            parse_version("0.3.0").unwrap(),
+            SemVer {
+                major: 0,
+                minor: 3,
+                patch: 0,
+                is_stable: true,
+                prerelease: vec![],
+            }
+        );
+        assert_eq!(
+            parse_version("10.200.34").unwrap(),
+            SemVer {
+                major: 10,
+                minor: 200,
+                patch: 34,
+                is_stable: true,
+                prerelease: vec![],
+            }
+        );
+        assert_eq!(
+            parse_version("1.5.4-beta.10").unwrap(),
+            SemVer {
+                major: 1,
+                minor: 5,
+                patch: 4,
+                is_stable: false,
+                prerelease: vec![
+                    PrereleaseIdent::AlphaNumeric("beta".to_string()),
+                    PrereleaseIdent::Numeric(10),
+                ],
+            }
+        );
+        assert_eq!(
+            parse_version("1.0.0-0.alpha-1.01a").unwrap(),
+            SemVer {
+                major: 1,
+                minor: 0,
+                patch: 0,
+                is_stable: false,
+                prerelease: vec![
+                    PrereleaseIdent::Numeric(0),
+                    PrereleaseIdent::AlphaNumeric("alpha-1".to_string()),
+                    PrereleaseIdent::AlphaNumeric("01a".to_string()),
+                ],
+            }
+        );
+
+        // Invalid syntax, build metadata, leading zeros, empty identifiers, path traversal
+        for bad in [
+            "0.3",
+            "0.3.0.1",
+            "v0.3.0",
+            "0.3.x",
+            "01.2.3",
+            "1.02.3",
+            "1.2.03",
+            "1.0.0+build.1",
+            "1.0.0-alpha+001",
+            "1.0.0-",
+            "1.0.0-.alpha",
+            "1.0.0-alpha.",
+            "1.0.0-alpha..1",
+            "1.0.0-01",
+            "1.0.0-beta.01",
+            "1.0.0-beta.00",
+            "1.0.0-alpha/1",
+            "1.0.0-alpha\\1",
+            "../1.0.0",
+            "1.0.0-alpha beta",
+            "4294967296.0.0",
+            "1.0.0-4294967296",
+        ] {
+            assert!(
+                parse_version(bad).is_err(),
+                "expected parse_version({:?}) to fail",
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn test_semver_prerelease_ordering() {
+        let ordered = [
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.1",
+            "1.0.0",
+            "1.5.4-alpha.9",
+            "1.5.4-beta.1",
+            "1.5.4-beta.2",
+            "1.5.4",
+            "1.5.5",
+        ];
+        for pair in ordered.windows(2) {
+            let left = parse_version(pair[0]).unwrap();
+            let right = parse_version(pair[1]).unwrap();
+            assert!(
+                left < right,
+                "expected {} < {}, got {:?} vs {:?}",
+                pair[0],
+                pair[1],
+                left,
+                right
+            );
+        }
+        // Numeric prerelease identifier has lower precedence than alphanumeric
+        assert!(parse_version("1.0.0-1").unwrap() < parse_version("1.0.0-alpha").unwrap());
+        // ASCII case ordering: 'B' (66) < 'a' (97)
+        assert!(parse_version("1.0.0-Beta").unwrap() < parse_version("1.0.0-alpha").unwrap());
     }
 
     #[test]

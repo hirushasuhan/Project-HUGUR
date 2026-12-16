@@ -24,13 +24,38 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 _MAX_UNCOMPRESSED_ZIP_BYTES = 250 * 1024 * 1024  # 250 MiB zip-bomb cap
-_STRICT_SEMVER_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z")
-_SAFE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$")
+_WIN32_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+_WIN32_CREATE_NO_WINDOW = 0x08000000
+_WIN32_CREATE_NEW_PROCESS_GROUP = 0x00000200
+_MAX_U32 = 4294967295
+_PRERELEASE_IDENT_RE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+_STRICT_SEMVER_RE = re.compile(
+    rf"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+    rf"(?:-{_PRERELEASE_IDENT_RE}(?:\.{_PRERELEASE_IDENT_RE})*)?\Z"
+)
+_SAFE_VERSION_RE = _STRICT_SEMVER_RE
 
 
 def _is_valid_semver(v: Any) -> bool:
-    """Return True only for strict SemVer strings without path traversal or injection characters."""
-    return isinstance(v, str) and ".." not in v and bool(_STRICT_SEMVER_RE.fullmatch(v))
+    """Return True only for strict SemVer 2.0.0 strings (no build metadata) safe as directory names."""
+    if (
+        not isinstance(v, str)
+        or "+" in v
+        or "/" in v
+        or "\\" in v
+        or ".." in v
+        or "\x00" in v
+        or not _STRICT_SEMVER_RE.fullmatch(v)
+    ):
+        return False
+    core, sep, pre = v.partition("-")
+    if any(int(p) > _MAX_U32 for p in core.split(".")):
+        return False
+    if sep:
+        for ident in pre.split("."):
+            if ident.isascii() and ident.isdigit() and int(ident) > _MAX_U32:
+                return False
+    return True
 
 
 def _log_update(msg: str) -> None:
@@ -51,15 +76,13 @@ def _log_update(msg: str) -> None:
 
 
 def is_safe_release_version(version: str) -> bool:
-    """Return True only for canonical SemVer strings safe for use as a release directory name."""
+    """Return True only for canonical SemVer 2.0.0 strings safe for use as a release directory name."""
     if not isinstance(version, str):
         return False
     cleaned = version.strip()
     if not cleaned or len(cleaned) > 128:
         return False
-    if ".." in cleaned or "/" in cleaned or "\\" in cleaned or "\x00" in cleaned:
-        return False
-    return bool(_SAFE_VERSION_RE.fullmatch(cleaned))
+    return _is_valid_semver(cleaned)
 
 
 def get_pai_install_dir() -> Path:
@@ -125,26 +148,25 @@ def _find_trust_root(pai_dir: Path) -> Optional[Path]:
 
 
 def _parse_semver(v: str) -> Tuple[int, int, int, str]:
-    cleaned = str(v or "").strip().lstrip("vV")
-    m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?", cleaned)
-    if not m:
+    cleaned = str(v or "").strip()
+    if not _is_valid_semver(cleaned):
         return (0, 0, 0, "")
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4) or "")
+    core, _, pre = cleaned.partition("-")
+    maj, minr, pat = (int(p) for p in core.split("."))
+    return (maj, minr, pat, pre)
 
 
 def _semver_sort_key(v: str) -> Tuple[int, int, int, int, Tuple[Tuple[int, Any], ...]]:
-    """SemVer 2.0.0 sort key handling numeric prerelease parts (beta.10 > beta.3)."""
+    """SemVer 2.0.0 sort key handling dot-separated prerelease identifiers (beta.10 > beta.3, prerelease < stable)."""
     maj, minr, pat, pre = _parse_semver(v)
     is_stable = 1 if not pre else 0
     pre_parts: List[Tuple[int, Any]] = []
     if pre:
-        for tok in re.split(r"[.-]", pre):
-            if not tok:
-                continue
-            if tok.isdigit():
+        for tok in pre.split("."):
+            if tok.isascii() and tok.isdigit():
                 pre_parts.append((0, int(tok)))
             else:
-                pre_parts.append((1, tok.lower()))
+                pre_parts.append((1, tok))
     return (maj, minr, pat, is_stable, tuple(pre_parts))
 
 
@@ -721,6 +743,7 @@ def check_and_apply_pending() -> bool:
 
     signed_mode = require_signed or has_signature
     updater_instance = None
+    verified_release = None
     if signed_mode:
         if not trust_root:
             _log_update("[REJECTED] Signed update required but trust.json trust root was not found.")
@@ -736,7 +759,7 @@ def check_and_apply_pending() -> bool:
                 from updater import Updater
             updater_instance = Updater(str(trust_root), str(pai_dir), product="pai-desktop")
             if is_dir:
-                updater_instance.verify_release(staged_path, check_rollback=True)
+                verified_release = updater_instance.verify_release(staged_path, check_rollback=True)
             else:
                 with tempfile.TemporaryDirectory() as verify_tmp:
                     with zipfile.ZipFile(staged_path, "r") as zf:
@@ -745,7 +768,7 @@ def check_and_apply_pending() -> bool:
                         shutil.copy2(signature_path, Path(verify_tmp) / "manifest.sig")
                     if manifest_path and os.path.isfile(str(manifest_path)) and not (Path(verify_tmp) / "manifest.json").is_file():
                         shutil.copy2(manifest_path, Path(verify_tmp) / "manifest.json")
-                    updater_instance.verify_release(verify_tmp, check_rollback=True)
+                    verified_release = updater_instance.verify_release(verify_tmp, check_rollback=True)
         except Exception as verif_err:
             _log_update(f"[REJECTED] Signed update verification failed: {verif_err}")
             try:
@@ -753,6 +776,26 @@ def check_and_apply_pending() -> bool:
             except Exception:
                 pass
             return False
+
+        verified_version = getattr(verified_release, "version", None)
+        if not isinstance(verified_version, str) or not _is_valid_semver(verified_version):
+            _log_update(f"[REJECTED] Signed manifest returned invalid version: {verified_version!r}")
+            try:
+                pending_file.unlink()
+            except Exception:
+                pass
+            return False
+        if verified_version != target_version:
+            _log_update(
+                f"[REJECTED] Signed manifest version {verified_version!r} does not match "
+                f"pending_update.json target_version {target_version!r}"
+            )
+            try:
+                pending_file.unlink()
+            except Exception:
+                pass
+            return False
+        clean_v = verified_version
     elif is_zip and allow_unsigned_dev:
         # Explicit non-production developer override: require SHA-256 and/or manifest.json match
         if not expected_sha256 and not (manifest_path and os.path.isfile(str(manifest_path))):
@@ -796,8 +839,14 @@ def check_and_apply_pending() -> bool:
 
         if signed_mode and updater_instance is not None:
             # TOCTOU: re-verify the exact staged directory before atomic promotion
-            updater_instance.verify_release(str(staging_dir), check_rollback=True)
-        _stamp_slot_metadata(staging_dir, clean_v)
+            staged_verified = updater_instance.verify_release(str(staging_dir), check_rollback=True)
+            if getattr(staged_verified, "version", None) != clean_v:
+                raise ValueError(
+                    f"Staged signed manifest version {getattr(staged_verified, 'version', None)!r} "
+                    f"does not match verified version {clean_v!r}"
+                )
+        elif not signed_mode:
+            _stamp_slot_metadata(staging_dir, clean_v)
 
         if dest_dir.exists():
             shutil.rmtree(dest_dir)
@@ -1112,14 +1161,12 @@ def apply_and_restart(grace_seconds: float = 1.8) -> bool:
 
     if sys.platform == "win32" and app_pid is None:
         try:
-            flags = 0x08000000  # CREATE_NO_WINDOW
-            for pid in pids:
-                subprocess.run(["taskkill", "/F", "/PID", str(pid)], creationflags=flags, capture_output=True)
+            flags = _WIN32_CREATE_NO_WINDOW
             subprocess.run(["taskkill", "/F", "/IM", "hugur-desktop.exe"], creationflags=flags, capture_output=True)
             subprocess.run(["taskkill", "/F", "/IM", "pai-desktop.exe"], creationflags=flags, capture_output=True)
             time.sleep(0.4)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_update(f"[WARN] Windows fallback process cleanup failed: {exc}")
 
     applied = check_and_apply_pending()
 
@@ -1131,7 +1178,11 @@ def apply_and_restart(grace_seconds: float = 1.8) -> bool:
     if cmd:
         popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
         if sys.platform == "win32":
-            popen_kwargs["creationflags"] = 0x08000000 | 0x00000200
+            popen_kwargs["creationflags"] = (
+                _WIN32_CREATE_BREAKAWAY_FROM_JOB
+                | _WIN32_CREATE_NO_WINDOW
+                | _WIN32_CREATE_NEW_PROCESS_GROUP
+            )
         else:
             popen_kwargs["start_new_session"] = True
         subprocess.Popen(cmd, **popen_kwargs)

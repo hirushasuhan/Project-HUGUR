@@ -31,7 +31,7 @@ import shutil
 import stat
 import tempfile
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import ed25519_ref
 import pai_core_bridge
@@ -40,7 +40,12 @@ MANIFEST = "manifest.json"
 SIGNATURE = "manifest.sig"
 MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_SIGNATURE_BYTES = 256
-_VERSION_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+\Z")
+_MAX_U32 = 4294967295
+_PRERELEASE_IDENT_RE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+_VERSION_RE = re.compile(
+    rf"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+    rf"(?:-{_PRERELEASE_IDENT_RE}(?:\.{_PRERELEASE_IDENT_RE})*)?\Z"
+)
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -56,14 +61,33 @@ class VerifiedRelease:
     manifest: Dict
 
 
-def parse_version(v: str) -> Tuple[int, int, int]:
-    if not isinstance(v, str) or not _VERSION_RE.fullmatch(v):
+def parse_version(v: str) -> Tuple[int, int, int, int, Tuple[Tuple[int, Any], ...]]:
+    if (
+        not isinstance(v, str)
+        or "+" in v
+        or "/" in v
+        or "\\" in v
+        or ".." in v
+        or "\x00" in v
+        or not _VERSION_RE.fullmatch(v)
+    ):
         raise UpdateRejected(f"bad version '{v}'")
-    parts = v.split(".")
-    nums = [int(p) for p in parts]
-    if any(n > 4294967295 for n in nums):
+    core, sep, pre = v.partition("-")
+    nums = [int(p) for p in core.split(".")]
+    if any(n > _MAX_U32 for n in nums):
         raise UpdateRejected(f"bad version '{v}' (exceeds u32)")
-    return (nums[0], nums[1], nums[2])
+    pre_parts: List[Tuple[int, Any]] = []
+    if sep:
+        for ident in pre.split("."):
+            if ident.isascii() and ident.isdigit():
+                n = int(ident)
+                if n > _MAX_U32:
+                    raise UpdateRejected(f"bad version '{v}' (exceeds u32)")
+                pre_parts.append((0, n))
+            else:
+                pre_parts.append((1, ident))
+    is_stable = 0 if sep else 1
+    return (nums[0], nums[1], nums[2], is_stable, tuple(pre_parts))
 
 
 def _read_bounded_regular_file(path: str, max_bytes: int, label: str) -> bytes:

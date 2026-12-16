@@ -394,8 +394,9 @@ class TestUpdaterSecurity(unittest.TestCase):
             slot_dir = pai_dir / "releases" / "1.5.2"
             curr_doc = json.loads((pai_dir / "releases" / "current.json").read_text(encoding="utf-8"))
             self.assertEqual(curr_doc["version"], "1.5.2")
-            self.assertEqual((slot_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
-            self.assertEqual((slot_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+            # Signed slots remain immutable after Ed25519 verification (no unlisted VERSION stamped)
+            self.assertFalse((slot_dir / "VERSION").exists())
+            self.assertFalse((slot_dir / "ui" / "VERSION").exists())
             self.assertTrue((slot_dir / "research" / "thought_graph.py").is_file())
             # Legacy flat root VERSION must not be modified in place
             self.assertEqual((pai_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.0")
@@ -515,7 +516,8 @@ class TestUpdaterSecurity(unittest.TestCase):
                 slot_dir = hugur_dir / "releases" / "1.5.2"
                 curr_doc = json.loads((hugur_dir / "releases" / "current.json").read_text(encoding="utf-8"))
                 self.assertEqual(curr_doc["version"], "1.5.2")
-                self.assertEqual((slot_dir / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
+                # Signed slots remain immutable after Ed25519 verification (no unlisted root VERSION stamped)
+                self.assertFalse((slot_dir / "VERSION").exists())
                 self.assertEqual((slot_dir / "ui" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.2")
                 self.assertTrue((slot_dir / "ui" / "assets" / "hugur-logo-512.png").is_file())
                 # Legacy flat root files remain untouched
