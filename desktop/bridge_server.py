@@ -12091,41 +12091,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         session_id = str(body.get("session_id") or "").strip()
         if res.get("success") and session_id:
             prompt = str(body.get("prompt") or "").strip()
-            _tr_meta = res.get("topic_routing") or {}
             user_rec = {"role": "user", "text": prompt, "timestamp": time.strftime("%I:%M %p")}
-            assistant_rec = {
-                "role": "assistant",
-                "text": res.get("response", ""),
-                "thinking": res.get("thinking", ""),
-                "topic_id": str(body.get("topic_id") or _tr_meta.get("topic_id") or ""),
-                "workspace_attached": bool(_tr_meta.get("attach_workspace", False)),
-                "model": res.get("model", ""),
-                "timestamp": time.strftime("%I:%M %p"),
-            }
-            dag_parent = body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
-            dag_meta = _chat_job_manager.save_turn_to_session_disk(
-                session_id,
-                user_rec,
-                assistant_rec,
-                parent_turn_id=dag_parent,
-                topic_id=str(body.get("topic_id") or _tr_meta.get("topic_id") or ""),
-                regenerate=bool(body.get("regenerate", False)),
-            )
-            if dag_meta:
-                res["user_turn_id"] = dag_meta.get("user_turn_id")
-                res["assistant_turn_id"] = dag_meta.get("assistant_turn_id")
-                res["user_sibling_count"] = dag_meta.get("user_sibling_count", 1)
-                res["assistant_sibling_count"] = dag_meta.get("assistant_sibling_count", 1)
-                res["dag_active_path"] = dag_meta.get("active_path", [])
-                if isinstance(res.get("topic_routing"), dict):
-                    res["topic_routing"]["topic_id"] = dag_meta.get("topic_id") or res["topic_routing"].get("topic_id")
-                    res["topic_routing"]["branches"] = dag_meta.get("branches", [])
-                else:
-                    res["topic_routing"] = {
-                        "decision": "same_topic",
-                        "topic_id": dag_meta.get("topic_id", ""),
-                        "branches": dag_meta.get("branches", []),
-                    }
+            _persist_chat_turn_and_enrich(session_id, body, res, user_rec)
         status = 200 if res.get("success", True) else 400
         self._send_json(res, status=status)
 
@@ -12235,47 +12202,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if cur_job and cur_job.get("status") == "aborted":
                     return
                 if res.get("success"):
-                    _tr_meta = res.get("topic_routing") or {}
-                    assistant_rec = {
-                        "role": "assistant",
-                        "text": res.get("response", ""),
-                        "thinking": res.get("thinking", ""),
-                        "grounding": res.get("grounding", []),
-                        "factcheck": res.get("factcheck"),
-                        "applied_skills": res.get("applied_skills", []),
-                        "summoned_agents": res.get("summoned_agents", []),
-                        "learned_skill": res.get("learned_skill"),
-                        "workflow_worthy": bool(res.get("workflow_worthy", False)),
-                        "topic_id": _tr_meta.get("topic_id", ""),
-                        "workspace_attached": bool(_tr_meta.get("attach_workspace", False)),
-                        "model": res.get("model", model),
-                        "openui_profile": res.get("openui_profile", "off"),
-                        "timestamp": time.strftime("%I:%M %p")
-                    }
-                    dag_parent = body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
-                    dag_meta = _chat_job_manager.save_turn_to_session_disk(
+                    _persist_chat_turn_and_enrich(
                         session_id,
+                        body,
+                        res,
                         user_rec,
-                        assistant_rec,
-                        parent_turn_id=dag_parent,
-                        topic_id=str(body.get("topic_id") or _tr_meta.get("topic_id") or ""),
-                        regenerate=bool(body.get("regenerate", False)),
+                        fallback_model=model,
                     )
-                    if dag_meta:
-                        res["user_turn_id"] = dag_meta.get("user_turn_id")
-                        res["assistant_turn_id"] = dag_meta.get("assistant_turn_id")
-                        res["user_sibling_count"] = dag_meta.get("user_sibling_count", 1)
-                        res["assistant_sibling_count"] = dag_meta.get("assistant_sibling_count", 1)
-                        res["dag_active_path"] = dag_meta.get("active_path", [])
-                        if isinstance(res.get("topic_routing"), dict):
-                            res["topic_routing"]["topic_id"] = dag_meta.get("topic_id") or res["topic_routing"].get("topic_id")
-                            res["topic_routing"]["branches"] = dag_meta.get("branches", [])
-                        else:
-                            res["topic_routing"] = {
-                                "decision": "same_topic",
-                                "topic_id": dag_meta.get("topic_id", ""),
-                                "branches": dag_meta.get("branches", []),
-                            }
                     _chat_job_manager.update_job(task_id, status="completed", phase="Done", result=res)
                     _chat_job_manager.emit_event(task_id, "done", {"result": res})
                 else:
@@ -12349,6 +12282,59 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "message": f"Autonomous agent supervisor started with AI Team for: '{task_prompt}'.",
             "project_dir": str(p_dir) if p_dir else "None",
         })
+
+
+def _persist_chat_turn_and_enrich(
+    session_id: str,
+    body: Dict[str, Any],
+    res: Dict[str, Any],
+    user_rec: Dict[str, Any],
+    fallback_model: str = "",
+) -> Dict[str, Any]:
+    """Persist a completed chat turn to session disk and enrich ``res`` with DAG metadata."""
+    _tr_meta = res.get("topic_routing") if isinstance(res.get("topic_routing"), dict) else {}
+    resolved_topic_id = str(body.get("topic_id") or _tr_meta.get("topic_id") or "")
+    assistant_rec = {
+        "role": "assistant",
+        "text": res.get("response", ""),
+        "thinking": res.get("thinking", ""),
+        "grounding": res.get("grounding", []),
+        "factcheck": res.get("factcheck"),
+        "applied_skills": res.get("applied_skills", []),
+        "summoned_agents": res.get("summoned_agents", []),
+        "learned_skill": res.get("learned_skill"),
+        "workflow_worthy": bool(res.get("workflow_worthy", False)),
+        "topic_id": resolved_topic_id,
+        "workspace_attached": bool(_tr_meta.get("attach_workspace", False)),
+        "model": res.get("model", fallback_model),
+        "openui_profile": res.get("openui_profile", "off"),
+        "timestamp": time.strftime("%I:%M %p"),
+    }
+    dag_parent = body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
+    dag_meta = _chat_job_manager.save_turn_to_session_disk(
+        session_id,
+        user_rec,
+        assistant_rec,
+        parent_turn_id=dag_parent,
+        topic_id=resolved_topic_id,
+        regenerate=bool(body.get("regenerate", False)),
+    )
+    if dag_meta:
+        res["user_turn_id"] = dag_meta.get("user_turn_id")
+        res["assistant_turn_id"] = dag_meta.get("assistant_turn_id")
+        res["user_sibling_count"] = dag_meta.get("user_sibling_count", 1)
+        res["assistant_sibling_count"] = dag_meta.get("assistant_sibling_count", 1)
+        res["dag_active_path"] = dag_meta.get("active_path", [])
+        if isinstance(res.get("topic_routing"), dict):
+            res["topic_routing"]["topic_id"] = dag_meta.get("topic_id") or res["topic_routing"].get("topic_id")
+            res["topic_routing"]["branches"] = dag_meta.get("branches", [])
+        else:
+            res["topic_routing"] = {
+                "decision": "same_topic",
+                "topic_id": dag_meta.get("topic_id", ""),
+                "branches": dag_meta.get("branches", []),
+            }
+    return dag_meta
 
 
 def _is_posix_parent_alive(parent_pid: int, initial_ppid: int) -> bool:
