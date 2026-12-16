@@ -742,8 +742,11 @@ class TestMCPJsonImportProbeAndRuntimeEnv(unittest.TestCase):
         )
         return script
 
-    def test_build_runtime_env_merges_safe_env_and_injects_non_github_vaulted_secrets(self) -> None:
+    def test_build_runtime_env_merges_safe_env_and_injects_non_github_vaulted_secrets(
+        self,
+    ) -> None:
         import os
+
         prev_aws = os.environ.get("AWS_SECRET_ACCESS_KEY")
         os.environ["AWS_SECRET_ACCESS_KEY"] = "host-" + ("X" * 24)
         try:
@@ -784,7 +787,9 @@ class TestMCPJsonImportProbeAndRuntimeEnv(unittest.TestCase):
             else:
                 os.environ["AWS_SECRET_ACCESS_KEY"] = prev_aws
 
-    def test_parse_mcp_json_config_splits_secrets_and_blocks_shell_and_ssrf(self) -> None:
+    def test_parse_mcp_json_config_splits_secrets_and_blocks_shell_and_ssrf(
+        self,
+    ) -> None:
         fc_tok = "fc-" + ("7" * 24)
         ghp_tok = _synth_ghp_token()
         payload = {
@@ -814,7 +819,10 @@ class TestMCPJsonImportProbeAndRuntimeEnv(unittest.TestCase):
                 },
             }
         }
-        parsed = {p["name"]: p for p in mcp_hub.parse_mcp_json_config(payload, allow_unpinned=True)}
+        parsed = {
+            p["name"]: p
+            for p in mcp_hub.parse_mcp_json_config(payload, allow_unpinned=True)
+        }
 
         fc = parsed["firecrawl-web"]
         self.assertTrue(fc["valid"])
@@ -896,7 +904,9 @@ class TestMCPJsonImportProbeAndRuntimeEnv(unittest.TestCase):
             fc_tok = "fc-" + ("3" * 24)
             token = "test-bridge-token-mcp"
 
-            def _req(port: int, method: str, path: str, body: Optional[Dict[str, Any]] = None):
+            def _req(
+                port: int, method: str, path: str, body: Optional[Dict[str, Any]] = None
+            ):
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
                 headers = {
                     "Host": f"127.0.0.1:{port}",
@@ -914,39 +924,67 @@ class TestMCPJsonImportProbeAndRuntimeEnv(unittest.TestCase):
                 mock.patch.object(bridge_server, "PAI_BRIDGE_TOKEN", token),
                 mock.patch.object(bridge_server, "_mcp_vault", vault),
                 mock.patch.object(bridge_server, "_mcp_hub", hub),
-                mock.patch.object(bridge_server, "get_mcp_config_path", return_value=cfg_path),
+                mock.patch.object(
+                    bridge_server, "get_mcp_config_path", return_value=cfg_path
+                ),
             ):
-                srv = bridge_server.ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+                srv = bridge_server.ThreadingHTTPServer(
+                    ("127.0.0.1", 0), bridge_server.PAIBridgeHandler
+                )
                 port = srv.server_address[1]
                 t = threading.Thread(target=srv.serve_forever, daemon=True)
                 t.start()
                 try:
                     # 1. Negative control: /api/mcp/probe without confirm: true -> 403
-                    st, body = _req(port, "POST", "/api/mcp/probe", {
-                        "name": "firecrawl-web",
-                        "transport": "stdio",
-                        "command": mcp_hub._join_command_tokens([sys.executable, str(mock_script)]),
-                        "confirm": False,
-                    })
+                    st, body = _req(
+                        port,
+                        "POST",
+                        "/api/mcp/probe",
+                        {
+                            "name": "firecrawl-web",
+                            "transport": "stdio",
+                            "command": mcp_hub._join_command_tokens(
+                                [sys.executable, str(mock_script)]
+                            ),
+                            "confirm": False,
+                        },
+                    )
                     self.assertEqual(st, 403)
 
                     # 2. Negative control: /api/mcp/import without confirm: true -> 403
-                    st, body = _req(port, "POST", "/api/mcp/import", {
-                        "mcpServers": {"firecrawl-web": {"command": sys.executable, "args": [str(mock_script)]}},
-                        "confirm": False,
-                    })
+                    st, body = _req(
+                        port,
+                        "POST",
+                        "/api/mcp/import",
+                        {
+                            "mcpServers": {
+                                "firecrawl-web": {
+                                    "command": sys.executable,
+                                    "args": [str(mock_script)],
+                                }
+                            },
+                            "confirm": False,
+                        },
+                    )
                     self.assertEqual(st, 403)
 
                     # 3. Positive control: /api/mcp/probe returns tools without persisting config
-                    st, body = _req(port, "POST", "/api/mcp/probe", {
-                        "name": "firecrawl-web",
-                        "transport": "stdio",
-                        "command": mcp_hub._join_command_tokens([sys.executable, str(mock_script)]),
-                        "secret_env_var": "FIRECRAWL_API_KEY",
-                        "secret_value": fc_tok,
-                        "env": {"CUSTOM_MODE": "probe"},
-                        "confirm": True,
-                    })
+                    st, body = _req(
+                        port,
+                        "POST",
+                        "/api/mcp/probe",
+                        {
+                            "name": "firecrawl-web",
+                            "transport": "stdio",
+                            "command": mcp_hub._join_command_tokens(
+                                [sys.executable, str(mock_script)]
+                            ),
+                            "secret_env_var": "FIRECRAWL_API_KEY",
+                            "secret_value": fc_tok,
+                            "env": {"CUSTOM_MODE": "probe"},
+                            "confirm": True,
+                        },
+                    )
                     self.assertEqual(st, 200)
                     self.assertTrue(body["success"])
                     self.assertEqual(body["results"][0]["tools_count"], 1)
@@ -968,11 +1006,16 @@ class TestMCPJsonImportProbeAndRuntimeEnv(unittest.TestCase):
                             },
                         }
                     }
-                    st, body = _req(port, "POST", "/api/mcp/import", {
-                        "mcp_json": json.dumps(mcp_json_payload),
-                        "connect_now": True,
-                        "confirm": True,
-                    })
+                    st, body = _req(
+                        port,
+                        "POST",
+                        "/api/mcp/import",
+                        {
+                            "mcp_json": json.dumps(mcp_json_payload),
+                            "connect_now": True,
+                            "confirm": True,
+                        },
+                    )
                     self.assertEqual(st, 200)
                     self.assertTrue(body["success"])
                     self.assertEqual(body["imported_count"], 1)
@@ -982,7 +1025,9 @@ class TestMCPJsonImportProbeAndRuntimeEnv(unittest.TestCase):
                     persisted_text = cfg_path.read_text(encoding="utf-8")
                     self.assertNotIn(fc_tok, persisted_text)
                     self.assertIn("CUSTOM_MODE", persisted_text)
-                    self.assertIn("mcp_firecrawl_web_firecrawl_api_key", vault.list_refs())
+                    self.assertIn(
+                        "mcp_firecrawl_web_firecrawl_api_key", vault.list_refs()
+                    )
 
                     # 5. Positive control: GET /api/mcp/tools?server=firecrawl-web returns tool + risk + inputSchema
                     st, body = _req(port, "GET", "/api/mcp/tools?server=firecrawl-web")
