@@ -1010,9 +1010,7 @@ def open_whatsapp(
             "}"
         )
         try:
-            win_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
-                subprocess, "CREATE_NO_WINDOW", 0
-            )
+            win_flags = getattr(subprocess, "DETACHED_PROCESS", 0)
             subprocess.Popen(
                 [
                     "powershell.exe",
@@ -1023,11 +1021,15 @@ def open_whatsapp(
                     "-Command",
                     ps_find_contact,
                 ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL,
-                close_fds=True,
-                creationflags=win_flags,
+                **no_window_kwargs(
+                    {
+                        "stdout": subprocess.DEVNULL,
+                        "stderr": subprocess.DEVNULL,
+                        "stdin": subprocess.DEVNULL,
+                        "close_fds": True,
+                        "creationflags": win_flags,
+                    }
+                ),
             )
         except Exception:
             pass
@@ -1087,16 +1089,18 @@ def open_telegram(
         and not username
     ):
         try:
-            win_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
-                subprocess, "CREATE_NO_WINDOW", 0
-            )
+            win_flags = getattr(subprocess, "DETACHED_PROCESS", 0)
             subprocess.Popen(
                 resolved_exe,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL,
-                close_fds=True,
-                creationflags=win_flags,
+                **no_window_kwargs(
+                    {
+                        "stdout": subprocess.DEVNULL,
+                        "stderr": subprocess.DEVNULL,
+                        "stdin": subprocess.DEVNULL,
+                        "close_fds": True,
+                        "creationflags": win_flags,
+                    }
+                ),
             )
             opened = True
             used_desktop = True
@@ -1148,9 +1152,7 @@ def open_telegram(
             "}"
         )
         try:
-            win_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
-                subprocess, "CREATE_NO_WINDOW", 0
-            )
+            win_flags = getattr(subprocess, "DETACHED_PROCESS", 0)
             subprocess.Popen(
                 [
                     "powershell.exe",
@@ -1161,11 +1163,15 @@ def open_telegram(
                     "-Command",
                     ps_find_contact,
                 ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL,
-                close_fds=True,
-                creationflags=win_flags,
+                **no_window_kwargs(
+                    {
+                        "stdout": subprocess.DEVNULL,
+                        "stderr": subprocess.DEVNULL,
+                        "stdin": subprocess.DEVNULL,
+                        "close_fds": True,
+                        "creationflags": win_flags,
+                    }
+                ),
             )
         except Exception:
             pass
