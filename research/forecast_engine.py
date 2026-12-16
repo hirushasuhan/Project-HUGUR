@@ -31,16 +31,19 @@ from typing import Any, Dict, List, Optional, Tuple
 
 class ForecastError(Exception):
     """Base exception for forecasting pipeline errors."""
+
     pass
 
 
 class InsufficientDataError(ForecastError):
     """Raised when data has fewer than the required minimum points."""
+
     pass
 
 
 class MalformedDataError(ForecastError):
     """Raised when data cannot be parsed, contains unresolvable non-numeric values, or violates invariants."""
+
     pass
 
 
@@ -132,8 +135,14 @@ def _match_and_validate_date(val: str) -> Tuple[bool, bool, Optional[datetime]]:
         if pat.match(prefix):
             try:
                 # Use strptime to validate day-of-month and leap years (e.g. 2026-02-29 fails)
-                parse_len = 10 if "%d" in fmt else (7 if "%m" in fmt and "%d" not in fmt else len(prefix))
-                dt = datetime.strptime(prefix[:parse_len], fmt[:len(prefix[:parse_len])])
+                parse_len = (
+                    10
+                    if "%d" in fmt
+                    else (7 if "%m" in fmt and "%d" not in fmt else len(prefix))
+                )
+                dt = datetime.strptime(
+                    prefix[:parse_len], fmt[: len(prefix[:parse_len])]
+                )
                 return True, True, dt
             except ValueError:
                 return True, False, None
@@ -158,7 +167,9 @@ def parse_csv_series(
         rows = [r for r in reader if r and any(c.strip() for c in r)]
 
     if len(rows) < 2:
-        raise InsufficientDataError("CSV contains insufficient rows (header + at least 10 data rows required)")
+        raise InsufficientDataError(
+            "CSV contains insufficient rows (header + at least 10 data rows required)"
+        )
 
     header = [h.strip() for h in rows[0]]
     data_rows = rows[1:]
@@ -171,12 +182,15 @@ def parse_csv_series(
                 d_idx = idx
                 break
         if d_idx == -1:
-            raise MalformedDataError(f"Specified date column '{date_col}' not found in header: {header}")
+            raise MalformedDataError(
+                f"Specified date column '{date_col}' not found in header: {header}"
+            )
     else:
         # Auto-detect date column: check which column has date-like patterns in sample
         for idx in range(len(header)):
             matches = sum(
-                1 for r in data_rows[:10]
+                1
+                for r in data_rows[:10]
                 if idx < len(r) and _match_and_validate_date(r[idx])[0]
             )
             if matches >= min(5, len(data_rows)):
@@ -194,7 +208,9 @@ def parse_csv_series(
                 v_idx = idx
                 break
         if v_idx == -1:
-            raise MalformedDataError(f"Specified value column '{value_col}' not found in header: {header}")
+            raise MalformedDataError(
+                f"Specified value column '{value_col}' not found in header: {header}"
+            )
     else:
         # Auto-detect first numeric column not equal to date column
         for idx in range(len(header)):
@@ -218,7 +234,9 @@ def parse_csv_series(
                     break
 
     if v_idx == -1 or v_idx == d_idx:
-        raise MalformedDataError("Could not identify a distinct numeric target column in CSV")
+        raise MalformedDataError(
+            "Could not identify a distinct numeric target column in CSV"
+        )
 
     warnings: List[str] = []
     dates: List[str] = []
@@ -245,7 +263,9 @@ def parse_csv_series(
             if math.isnan(num) or math.isinf(num):
                 raise ValueError("NaN or Inf")
         except ValueError:
-            raise MalformedDataError(f"Row {row_num}: non-numeric value in target column: '{raw_v}'")
+            raise MalformedDataError(
+                f"Row {row_num}: non-numeric value in target column: '{raw_v}'"
+            )
 
         # Validate calendar dates (Finding 1)
         looks_like_date, is_valid_date, dt = _match_and_validate_date(d_val)
@@ -277,9 +297,13 @@ def parse_csv_series(
     # Check date sorting (Finding 2)
     is_datetime_series = all(dt is not None for dt in parsed_dts)
     if is_datetime_series:
-        is_sorted = all(parsed_dts[i] <= parsed_dts[i + 1] for i in range(len(parsed_dts) - 1))
+        is_sorted = all(
+            parsed_dts[i] <= parsed_dts[i + 1] for i in range(len(parsed_dts) - 1)
+        )
         if not is_sorted:
-            warnings.append("Timestamps were unsorted; series has been chronologically sorted.")
+            warnings.append(
+                "Timestamps were unsorted; series has been chronologically sorted."
+            )
             paired = sorted(zip(parsed_dts, dates, values), key=lambda x: x[0])
             parsed_dts = [p[0] for p in paired]
             dates = [p[1] for p in paired]
@@ -287,9 +311,13 @@ def parse_csv_series(
 
         valid_dts = [dt for dt in parsed_dts if dt is not None]
         if len(valid_dts) >= 2:
-            all_deltas = [(valid_dts[i + 1] - valid_dts[i]).days for i in range(len(valid_dts) - 1)]
+            all_deltas = [
+                (valid_dts[i + 1] - valid_dts[i]).days
+                for i in range(len(valid_dts) - 1)
+            ]
             med_delta = sorted(all_deltas)[len(all_deltas) // 2]
             if med_delta > 0:
+
                 def _is_irregular_step(d: int) -> bool:
                     if med_delta == 1:
                         return d != 1
@@ -301,7 +329,9 @@ def parse_csv_series(
                         return not (360 <= d <= 370)
                     return abs(d - med_delta) > max(1, int(0.2 * med_delta))
 
-                gap_indices = [i for i, d in enumerate(all_deltas) if _is_irregular_step(d)]
+                gap_indices = [
+                    i for i, d in enumerate(all_deltas) if _is_irregular_step(d)
+                ]
                 if gap_indices:
                     first_i = gap_indices[0]
                     first_d = all_deltas[first_i]
@@ -318,7 +348,9 @@ def parse_csv_series(
     return dates, values, warnings, is_datetime_series, parsed_dts
 
 
-def detect_frequency(dates: List[str], parsed_dts: Optional[List[Optional[datetime]]] = None) -> str:
+def detect_frequency(
+    dates: List[str], parsed_dts: Optional[List[Optional[datetime]]] = None
+) -> str:
     """Infers time series frequency from parsed datetimes."""
     if not parsed_dts or any(dt is None for dt in parsed_dts):
         return "step"
@@ -327,7 +359,10 @@ def detect_frequency(dates: List[str], parsed_dts: Optional[List[Optional[dateti
     if len(valid_dts) < 2:
         return "index"
 
-    deltas = [(valid_dts[i + 1] - valid_dts[i]).days for i in range(min(30, len(valid_dts) - 1))]
+    deltas = [
+        (valid_dts[i + 1] - valid_dts[i]).days
+        for i in range(min(30, len(valid_dts) - 1))
+    ]
     if not deltas:
         return "index"
 
@@ -354,7 +389,9 @@ def forecast_naive(history: List[float], horizon: int) -> List[float]:
     return [last_val] * horizon
 
 
-def forecast_ses(history: List[float], horizon: int, alpha: Optional[float] = None) -> Tuple[List[float], float]:
+def forecast_ses(
+    history: List[float], horizon: int, alpha: Optional[float] = None
+) -> Tuple[List[float], float]:
     """
     Simple Exponential Smoothing (SES).
     Optimizes alpha in [0.1, 0.9] via grid search if not provided.
@@ -380,7 +417,9 @@ def forecast_ses(history: List[float], horizon: int, alpha: Optional[float] = No
     return [level] * horizon, alpha
 
 
-def forecast_holt(history: List[float], horizon: int) -> Tuple[List[float], float, float]:
+def forecast_holt(
+    history: List[float], horizon: int
+) -> Tuple[List[float], float, float]:
     """
     Holt's Linear Trend method.
     Models level and additive linear slope.
@@ -415,7 +454,9 @@ def forecast_holt(history: List[float], horizon: int) -> Tuple[List[float], floa
     return preds, alpha, beta
 
 
-def forecast_seasonal_naive(history: List[float], horizon: int, season_len: int) -> List[float]:
+def forecast_seasonal_naive(
+    history: List[float], horizon: int, season_len: int
+) -> List[float]:
     """Seasonal naive forecast: projects values from the last season cycle."""
     preds = []
     for h in range(horizon):
@@ -427,7 +468,9 @@ def forecast_seasonal_naive(history: List[float], horizon: int, season_len: int)
 # -----------------------------------------------------------------------------
 # Backtesting & Prediction Intervals
 # -----------------------------------------------------------------------------
-def evaluate_metrics(actuals: List[float], preds: List[float]) -> Tuple[float, float, Optional[float]]:
+def evaluate_metrics(
+    actuals: List[float], preds: List[float]
+) -> Tuple[float, float, Optional[float]]:
     """Calculates MAE, RMSE, and MAPE."""
     k = len(actuals)
     if k == 0:
@@ -437,7 +480,11 @@ def evaluate_metrics(actuals: List[float], preds: List[float]) -> Tuple[float, f
     rmse = math.sqrt(sum((a - p) ** 2 for a, p in zip(actuals, preds)) / k)
 
     non_zeros = [(a, p) for a, p in zip(actuals, preds) if abs(a) > 1e-6]
-    mape = (sum(abs((a - p) / a) for a, p in non_zeros) / len(non_zeros) * 100.0) if non_zeros else None
+    mape = (
+        (sum(abs((a - p) / a) for a, p in non_zeros) / len(non_zeros) * 100.0)
+        if non_zeros
+        else None
+    )
 
     return round(mae, 4), round(rmse, 4), round(mape, 2) if mape is not None else None
 
@@ -494,18 +541,27 @@ def run_forecast_pipeline(
         v_val = train_history[cutoff : cutoff + h_val]
 
         # Naive candidate
-        candidate_sse["naive"] += sum((a - p) ** 2 for a, p in zip(v_val, forecast_naive(v_train, h_val)))
+        candidate_sse["naive"] += sum(
+            (a - p) ** 2 for a, p in zip(v_val, forecast_naive(v_train, h_val))
+        )
 
         # SES candidate
-        candidate_sse["ses"] += sum((a - p) ** 2 for a, p in zip(v_val, forecast_ses(v_train, h_val)[0]))
+        candidate_sse["ses"] += sum(
+            (a - p) ** 2 for a, p in zip(v_val, forecast_ses(v_train, h_val)[0])
+        )
 
         # Holt candidate
-        candidate_sse["holt"] += sum((a - p) ** 2 for a, p in zip(v_val, forecast_holt(v_train, h_val)[0]))
+        candidate_sse["holt"] += sum(
+            (a - p) ** 2 for a, p in zip(v_val, forecast_holt(v_train, h_val)[0])
+        )
 
         # Seasonal Naive
         if "snaive" in candidate_sse and season_cand and len(v_train) >= season_cand:
             candidate_sse["snaive"] += sum(
-                (a - p) ** 2 for a, p in zip(v_val, forecast_seasonal_naive(v_train, h_val, season_cand))
+                (a - p) ** 2
+                for a, p in zip(
+                    v_val, forecast_seasonal_naive(v_train, h_val, season_cand)
+                )
             )
 
     # Select best candidate from rolling origin validation
@@ -563,7 +619,7 @@ def run_forecast_pipeline(
             residuals.append(a - pred_val)
 
     res_sample_size = len(residuals)
-    mean_sq_res = sum(r ** 2 for r in residuals) / max(1, res_sample_size)
+    mean_sq_res = sum(r**2 for r in residuals) / max(1, res_sample_size)
     res_std = math.sqrt(mean_sq_res)
 
     uncertainty_notes = None
@@ -576,7 +632,9 @@ def run_forecast_pipeline(
             "Historical backtest has zero residual variance. "
             "An uncalibrated fixed constant floor of 2.0% (not derived from data) was applied to prevent zero-width intervals."
         )
-        warnings.append("Zero residual variance detected on backtest; uncalibrated 2.0% constant floor applied.")
+        warnings.append(
+            "Zero residual variance detected on backtest; uncalibrated 2.0% constant floor applied."
+        )
 
     backtest = BacktestResult(
         holdout_size=h_test,

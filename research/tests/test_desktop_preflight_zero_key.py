@@ -39,7 +39,8 @@ class TestPreflightAndZeroKeyFallback(unittest.TestCase):
     def test_preflight_ready_with_zero_key_cloud_on_linux_without_ollama(self):
         with (
             mock.patch.object(bs.platform, "system", return_value="Linux"),
-            mock.patch.object(bs, "ensure_ollama_server", return_value=False),
+            mock.patch.object(bs, "is_ollama_running", return_value=False),
+            mock.patch.object(bs, "_trigger_ollama_background_boot"),
             mock.patch.object(bs.shutil, "which", return_value=None),
             mock.patch.object(bs, "get_all_installed_local_models", return_value=([], False)),
             mock.patch.object(bs, "load_recommended_catalog", return_value=[]),
@@ -67,7 +68,8 @@ class TestPreflightAndZeroKeyFallback(unittest.TestCase):
     def test_preflight_negative_control_offline_airgap_blocks_cloud_ready(self):
         with (
             mock.patch.object(bs.platform, "system", return_value="Linux"),
-            mock.patch.object(bs, "ensure_ollama_server", return_value=False),
+            mock.patch.object(bs, "is_ollama_running", return_value=False),
+            mock.patch.object(bs, "_trigger_ollama_background_boot"),
             mock.patch.object(bs.shutil, "which", return_value=None),
             mock.patch.object(bs, "get_all_installed_local_models", return_value=([], False)),
             mock.patch.object(bs, "load_recommended_catalog", return_value=[]),
@@ -96,7 +98,8 @@ class TestPreflightAndZeroKeyFallback(unittest.TestCase):
         ]
         with (
             mock.patch.object(bs.platform, "system", return_value="Windows"),
-            mock.patch.object(bs, "ensure_ollama_server", return_value=False),
+            mock.patch.object(bs, "is_ollama_running", return_value=False),
+            mock.patch.object(bs, "_trigger_ollama_background_boot"),
             mock.patch.object(bs.shutil, "which", return_value=None),
             mock.patch.object(bs, "get_all_installed_local_models", return_value=([], False)),
             mock.patch.object(bs, "load_recommended_catalog", return_value=[]),
@@ -115,19 +118,20 @@ class TestPreflightAndZeroKeyFallback(unittest.TestCase):
         app_js = (DESKTOP_DIR / "ui" / "app.js").read_text(encoding="utf-8")
         index_html = (DESKTOP_DIR / "ui" / "index.html").read_text(encoding="utf-8")
 
-        reveal_idx = app_js.index('invokeTauri("app_window_ready")')
-        for deferred_fn in ("loadProjects()", "loadSkills()", "loadAgencyCatalog()", "loadMcpServers()"):
-            # Must be invoked after app_window_ready inside DOMContentLoaded
-            startup_block = app_js[app_js.index("DOMContentLoaded") : app_js.index("setInterval(checkServerHealth")]
-            self.assertIn(deferred_fn, startup_block)
-            self.assertGreater(
-                startup_block.index(deferred_fn),
-                startup_block.index('invokeTauri("app_window_ready")'),
-                f"{deferred_fn} must be deferred after app_window_ready",
-            )
-            self.assertNotIn("showPreflightModal(", startup_block)
+        dom_start = app_js.index('document.addEventListener("DOMContentLoaded"')
+        dom_end = app_js.index("setupWindowLifecycleCoordinator();", dom_start)
+        startup_block = app_js[dom_start:dom_end]
+        reveal_idx = startup_block.index('invokeTauri("app_window_ready")')
+        defer_idx = startup_block.index("hydrateDeferredStartupCatalogs")
+        self.assertGreater(defer_idx, reveal_idx, "hydrateDeferredStartupCatalogs must run after app_window_ready")
+        self.assertNotIn("showPreflightModal(", startup_block)
 
-        self.assertGreater(reveal_idx, 0)
+        helper_start = app_js.index("function hydrateDeferredStartupCatalogs()")
+        helper_end = app_js.index("\n}", helper_start)
+        helper_block = app_js[helper_start:helper_end]
+        for deferred_fn in ("loadProjects()", "loadSkills()", "loadAgencyCatalog()", "loadMcpServers()"):
+            self.assertNotIn(deferred_fn, startup_block[:reveal_idx], f"{deferred_fn} must not block app_window_ready")
+            self.assertIn(deferred_fn, helper_block, f"{deferred_fn} must be deferred in hydrateDeferredStartupCatalogs")
         for required_id in (
             'id="zero-key-setup-banner"',
             'id="btn-banner-setup-local"',

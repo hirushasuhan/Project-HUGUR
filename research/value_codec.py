@@ -26,11 +26,13 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 class CodecError(Exception):
     """Raised when value serialization or deserialization fails codec constraints."""
+
     pass
 
 
 class EqualityHijackError(CodecError):
     """Raised when candidate returns a non-builtin, subclassed, or equality-hijacked type."""
+
     pass
 
 
@@ -38,8 +40,8 @@ MAX_RECURSION_DEPTH = 32
 MAX_COLLECTION_LENGTH = 1_000
 MAX_ITEM_COUNT = 50_000
 MAX_ENCODED_JSON_BYTES = 1_048_576
-MIN_INT64 = -(1 << 63)       # -9223372036854775808
-MAX_INT64 = (1 << 63) - 1    #  9223372036854775807
+MIN_INT64 = -(1 << 63)  # -9223372036854775808
+MAX_INT64 = (1 << 63) - 1  #  9223372036854775807
 
 
 def get_codec_policy() -> Dict[str, Any]:
@@ -203,7 +205,9 @@ def decode_value(
         or "t" not in envelope
         or "v" not in envelope
     ):
-        raise CodecError("Malformed envelope: must be a dict containing strictly 't' and 'v' keys")
+        raise CodecError(
+            "Malformed envelope: must be a dict containing strictly 't' and 'v' keys"
+        )
 
     tag = envelope["t"]
     val = envelope["v"]
@@ -250,7 +254,9 @@ def decode_value(
         try:
             val.encode("utf-8")
         except UnicodeEncodeError as uee:
-            raise CodecError(f"String payload contains invalid UTF-8 / lone surrogate: {uee}") from uee
+            raise CodecError(
+                f"String payload contains invalid UTF-8 / lone surrogate: {uee}"
+            ) from uee
         return val
 
     if tag == "none":
@@ -314,7 +320,9 @@ def decode_value(
             for x in val:
                 item = decode_value(x, depth + 1, counter)
                 if item in res_set:
-                    raise CodecError(f"Duplicate element in frozenset envelope: {item!r}")
+                    raise CodecError(
+                        f"Duplicate element in frozenset envelope: {item!r}"
+                    )
                 res_set.add(item)
             return frozenset(res_set)
         except TypeError as te:
@@ -353,14 +361,18 @@ def _parse_bounded_json_int(int_str: str) -> int:
         raise CodecError("JSON integer literal exceeds maximum digit length")
     val = int(int_str)
     if val < MIN_INT64 or val > MAX_INT64:
-        raise CodecError(f"JSON integer out of signed 64-bit range [{MIN_INT64}, {MAX_INT64}]: {val}")
+        raise CodecError(
+            f"JSON integer out of signed 64-bit range [{MIN_INT64}, {MAX_INT64}]: {val}"
+        )
     return val
 
 
 def _parse_bounded_json_float(float_str: str) -> float:
     fval = float(float_str)
     if not math.isfinite(fval):
-        raise CodecError(f"JSON float literal overflowed to non-finite value: {float_str!r}")
+        raise CodecError(
+            f"JSON float literal overflowed to non-finite value: {float_str!r}"
+        )
     return fval
 
 
@@ -377,7 +389,9 @@ def _reject_duplicate_json_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
     return res
 
 
-def _validate_envelope_json_tree(root: Any, max_depth: int = 128, max_nodes: int = 200_000) -> None:
+def _validate_envelope_json_tree(
+    root: Any, max_depth: int = 128, max_nodes: int = 200_000
+) -> None:
     stack: List[Tuple[Any, int]] = [(root, 0)]
     nodes = 0
     while stack:
@@ -441,6 +455,3 @@ def decode_envelope_json(raw_json: str) -> Any:
         raise CodecError(f"Failed to parse envelope JSON: {e}") from e
 
     return decode_value(envelope)
-
-
-

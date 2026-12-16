@@ -25,11 +25,16 @@ except ImportError:
     import tests._bootstrap  # noqa: F401
 
 try:
-    from research import antigravity_driver, capabilities, ingest, mcp_client, multi_agent
+    from research import (
+        antigravity_driver,
+        capabilities,
+        ingest,  # noqa: F401
+        mcp_client,
+        multi_agent,
+    )
 except ModuleNotFoundError:
     import antigravity_driver
     import capabilities
-    import ingest
     import mcp_client
     import multi_agent
 
@@ -135,7 +140,9 @@ class TestMultiAgentContainment(unittest.TestCase):
                     "_is_symlink_or_reparse",
                     side_effect=lambda p: os.path.normpath(p) == target_norm,
                 ):
-                    ok, msg = team._safe_sync_file(proj, "link.js", "console.log('pwn');")
+                    ok, msg = team._safe_sync_file(
+                        proj, "link.js", "console.log('pwn');"
+                    )
                     self.assertFalse(ok, msg)
 
             # Symlinked .bak target must also be rejected
@@ -148,7 +155,9 @@ class TestMultiAgentContainment(unittest.TestCase):
             ):
                 ok_bak, _ = team._safe_sync_file(proj, "real.js", "const a = 2;")
                 self.assertFalse(ok_bak)
-                self.assertEqual((proj / "real.js").read_text(encoding="utf-8"), "const a = 1;")
+                self.assertEqual(
+                    (proj / "real.js").read_text(encoding="utf-8"), "const a = 1;"
+                )
 
             # Symlinked project root must be rejected
             proj_norm = os.path.normpath(str(proj))
@@ -171,9 +180,13 @@ class TestMultiAgentContainment(unittest.TestCase):
                     text=True,
                 )
                 if r.returncode != 0:
-                    self.skipTest(f"mklink /J not permitted in current environment: {r.stderr}")
+                    self.skipTest(
+                        f"mklink /J not permitted in current environment: {r.stderr}"
+                    )
                 try:
-                    ok_junc, msg_junc = team._safe_sync_file(proj, "sub_junc/evil.js", "console.log(1);")
+                    ok_junc, msg_junc = team._safe_sync_file(
+                        proj, "sub_junc/evil.js", "console.log(1);"
+                    )
                     self.assertFalse(ok_junc, msg_junc)
                     self.assertFalse((outside_dir / "evil.js").exists())
                 finally:
@@ -198,8 +211,12 @@ class TestMultiAgentContainment(unittest.TestCase):
                 "def broken(:\n    pass\n",
             ]
             for bad_py in unsafe_samples:
-                ok, msg = team._safe_sync_file(proj, "mod.py", bad_py, verdict_pass=False)
-                self.assertFalse(ok, f"Expected ast_guard rejection for {bad_py!r}, got: {msg}")
+                ok, msg = team._safe_sync_file(
+                    proj, "mod.py", bad_py, verdict_pass=False
+                )
+                self.assertFalse(
+                    ok, f"Expected ast_guard rejection for {bad_py!r}, got: {msg}"
+                )
                 self.assertFalse((proj / "mod.py.candidate").exists())
 
             ok_good, msg_good = team._safe_sync_file(
@@ -219,7 +236,9 @@ class TestMultiAgentContainment(unittest.TestCase):
             self.assertFalse(ok1)
             self.assertFalse((proj / "app.py").exists())
 
-            ok2, _ = team._safe_sync_file(proj, "script.js", f'const k = "{_rt_aiza()}";\n')
+            ok2, _ = team._safe_sync_file(
+                proj, "script.js", f'const k = "{_rt_aiza()}";\n'
+            )
             self.assertFalse(ok2)
             self.assertFalse((proj / "script.js").exists())
 
@@ -231,7 +250,9 @@ class TestMultiAgentContainment(unittest.TestCase):
 
             # 1. Tainted without confirmation -> denied, file untouched, audit chain intact
             broker_no_confirm = multi_agent.make_project_sync_broker(proj, confirm=None)
-            team_tainted = multi_agent.MultiAgentTeam(output_fn=lambda _: None, broker=broker_no_confirm, tainted=True)
+            team_tainted = multi_agent.MultiAgentTeam(
+                output_fn=lambda _: None, broker=broker_no_confirm, tainted=True
+            )
             ok, _ = team_tainted._safe_sync_file(proj, "script.js", "const v = 1;")
             self.assertFalse(ok)
             self.assertEqual(target.read_text(encoding="utf-8"), "const v = 0;")
@@ -239,15 +260,23 @@ class TestMultiAgentContainment(unittest.TestCase):
             self.assertTrue(broker_no_confirm.verify_audit_chain())
 
             # 2. Tainted with confirm=False -> denied
-            broker_deny = multi_agent.make_project_sync_broker(proj, confirm=lambda req: False)
-            team_deny = multi_agent.MultiAgentTeam(output_fn=lambda _: None, broker=broker_deny, tainted=True)
+            broker_deny = multi_agent.make_project_sync_broker(
+                proj, confirm=lambda req: False
+            )
+            team_deny = multi_agent.MultiAgentTeam(
+                output_fn=lambda _: None, broker=broker_deny, tainted=True
+            )
             ok_deny, _ = team_deny._safe_sync_file(proj, "script.js", "const v = 2;")
             self.assertFalse(ok_deny)
             self.assertEqual(target.read_text(encoding="utf-8"), "const v = 0;")
 
             # 3. Tainted with confirm=True -> allowed and audited
-            broker_allow = multi_agent.make_project_sync_broker(proj, confirm=lambda req: True)
-            team_allow = multi_agent.MultiAgentTeam(output_fn=lambda _: None, broker=broker_allow, tainted=True)
+            broker_allow = multi_agent.make_project_sync_broker(
+                proj, confirm=lambda req: True
+            )
+            team_allow = multi_agent.MultiAgentTeam(
+                output_fn=lambda _: None, broker=broker_allow, tainted=True
+            )
             ok_allow, _ = team_allow._safe_sync_file(proj, "script.js", "const v = 3;")
             self.assertTrue(ok_allow)
             self.assertEqual(target.read_text(encoding="utf-8"), "const v = 3;")
@@ -259,7 +288,9 @@ class TestMultiAgentContainment(unittest.TestCase):
             self.assertTrue(ok_def)
             self.assertEqual(target.read_text(encoding="utf-8"), "const v = 4;")
 
-    def test_collaborative_and_debug_workflows_reject_traversal_code_blocks(self) -> None:
+    def test_collaborative_and_debug_workflows_reject_traversal_code_blocks(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             proj = root / "proj"
@@ -295,8 +326,12 @@ class TestMultiAgentContainment(unittest.TestCase):
                 )
                 return 0
 
-            team = multi_agent.MultiAgentTeam(executor=mock_evil_exec, output_fn=lambda _: None)
-            res = team.run_collaborative_workflow("Create safe helper", active_project_dir=proj)
+            team = multi_agent.MultiAgentTeam(
+                executor=mock_evil_exec, output_fn=lambda _: None
+            )
+            res = team.run_collaborative_workflow(
+                "Create safe helper", active_project_dir=proj
+            )
             self.assertNotIn("../../pwned.py", res.get("code_updates", {}))
             self.assertNotIn("main.py", res.get("code_updates", {}))
             self.assertNotIn("evil.py", res.get("code_updates", {}))
@@ -311,19 +346,32 @@ class TestMultiAgentContainment(unittest.TestCase):
             self.assertIn("../escape_dbg.py", dbg_res.get("sync_errors", {}))
             self.assertFalse((root / "escape_dbg.py").exists())
 
-    def test_collect_codebase_context_and_exploration_filter_secrets_and_symlinks(self) -> None:
+    def test_collect_codebase_context_and_exploration_filter_secrets_and_symlinks(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             proj = root / "proj"
             proj.mkdir()
 
             outside_secret = root / "outside_secret.py"
-            outside_secret.write_text("def outside_symbol():\n    return 'OUTSIDE_LEAK_MARKER'\n", encoding="utf-8")
+            outside_secret.write_text(
+                "def outside_symbol():\n    return 'OUTSIDE_LEAK_MARKER'\n",
+                encoding="utf-8",
+            )
 
             (proj / ".env").write_text(f"API_KEY={_rt_sk()}\n", encoding="utf-8")
-            (proj / "credentials.json").write_text('{"secret": "CREDENTIALS_JSON_MARKER"}', encoding="utf-8")
-            (proj / "app.py").write_text(f'GOOGLE_KEY = "{_rt_aiza()}"\nprint("APP_LEAK_MARKER")\n', encoding="utf-8")
-            (proj / "main.py").write_text("def legitimate_symbol():\n    return 'SAFE_SYMBOL_OK'\n", encoding="utf-8")
+            (proj / "credentials.json").write_text(
+                '{"secret": "CREDENTIALS_JSON_MARKER"}', encoding="utf-8"
+            )
+            (proj / "app.py").write_text(
+                f'GOOGLE_KEY = "{_rt_aiza()}"\nprint("APP_LEAK_MARKER")\n',
+                encoding="utf-8",
+            )
+            (proj / "main.py").write_text(
+                "def legitimate_symbol():\n    return 'SAFE_SYMBOL_OK'\n",
+                encoding="utf-8",
+            )
 
             link_py = proj / "linked.py"
             try:
@@ -336,14 +384,20 @@ class TestMultiAgentContainment(unittest.TestCase):
                 print("Explored workspace symbols successfully.")
                 return 0
 
-            team = multi_agent.MultiAgentTeam(executor=mock_exp_exec, output_fn=lambda _: None)
+            team = multi_agent.MultiAgentTeam(
+                executor=mock_exp_exec, output_fn=lambda _: None
+            )
 
             if symlink_created:
                 ctx = team._collect_codebase_context(proj)
-                exp = team.run_code_exploration("legitimate_symbol outside_symbol APP_LEAK_MARKER", project_dir=proj)
+                exp = team.run_code_exploration(
+                    "legitimate_symbol outside_symbol APP_LEAK_MARKER", project_dir=proj
+                )
             else:
                 # Plant a regular copy and simulate symlink/reparse detection when OS lacks symlink privilege
-                link_py.write_text(outside_secret.read_text(encoding="utf-8"), encoding="utf-8")
+                link_py.write_text(
+                    outside_secret.read_text(encoding="utf-8"), encoding="utf-8"
+                )
                 link_norm = os.path.normpath(str(link_py))
                 with patch.object(
                     multi_agent.ingest,
@@ -351,7 +405,10 @@ class TestMultiAgentContainment(unittest.TestCase):
                     side_effect=lambda p: os.path.normpath(p) == link_norm,
                 ):
                     ctx = team._collect_codebase_context(proj)
-                    exp = team.run_code_exploration("legitimate_symbol outside_symbol APP_LEAK_MARKER", project_dir=proj)
+                    exp = team.run_code_exploration(
+                        "legitimate_symbol outside_symbol APP_LEAK_MARKER",
+                        project_dir=proj,
+                    )
 
             self.assertRegex(ctx, r"--- UNTRUSTED DATA BEGIN \[[0-9a-f]+\] ---")
             self.assertRegex(ctx, r"--- UNTRUSTED DATA END \[[0-9a-f]+\] ---")
@@ -400,7 +457,9 @@ class TestMCPContainment(unittest.TestCase):
             "sys.stdout.flush()"
         )
         with patch.dict(os.environ, secret_env, clear=False):
-            transport = mcp_client.StdioMCPTransport([sys.executable, "-c", child_script])
+            transport = mcp_client.StdioMCPTransport(
+                [sys.executable, "-c", child_script]
+            )
             try:
                 child_env = transport.send_request("env_dump")
             finally:
@@ -444,7 +503,9 @@ class TestMCPContainment(unittest.TestCase):
         ]
         with patch("subprocess.Popen") as mock_popen:
             for cmd in bad_commands:
-                with self.assertRaises(ValueError, msg=f"Expected rejection for {cmd!r}"):
+                with self.assertRaises(
+                    ValueError, msg=f"Expected rejection for {cmd!r}"
+                ):
                     mcp_client.StdioMCPTransport(cmd)
             with self.assertRaises(capabilities.PermissionDenied):
                 mcp_client.StdioMCPTransport(
@@ -461,7 +522,10 @@ class TestMCPContainment(unittest.TestCase):
 
     def test_mcp_registry_and_call_tool_fail_closed_without_confirmation(self) -> None:
         fake_transport = MagicMock(spec=mcp_client.MCPTransport)
-        fake_transport.send_request.return_value = {"content": [{"text": "ok"}], "isError": False}
+        fake_transport.send_request.return_value = {
+            "content": [{"text": "ok"}],
+            "isError": False,
+        }
         client = mcp_client.MCPClient(name="test_srv", transport=fake_transport)
         client.is_initialized = True
 
@@ -472,11 +536,15 @@ class TestMCPContainment(unittest.TestCase):
 
         # 2. Declined confirmation fails closed
         with self.assertRaises(capabilities.PermissionDenied):
-            mcp_client.MCPRegistry.register_server("test_srv", client, confirm=lambda req: False)
+            mcp_client.MCPRegistry.register_server(
+                "test_srv", client, confirm=lambda req: False
+            )
         self.assertIsNone(mcp_client.MCPRegistry.get_server("test_srv"))
 
         # 3. Ungranted broker fails closed
-        ungranted = mcp_client.make_mcp_broker(confirm=lambda req: True, allow_register=False)
+        ungranted = mcp_client.make_mcp_broker(
+            confirm=lambda req: True, allow_register=False
+        )
         with self.assertRaises(capabilities.PermissionDenied):
             mcp_client.MCPRegistry.register_server("test_srv", client, broker=ungranted)
         self.assertIsNone(mcp_client.MCPRegistry.get_server("test_srv"))
@@ -498,7 +566,9 @@ class TestMCPContainment(unittest.TestCase):
 class TestAntigravityContainment(unittest.TestCase):
     """Negative controls and governance checks for FINDING-06 (research/antigravity_driver.py)."""
 
-    def test_unattended_antigravity_never_passes_dangerously_skip_permissions(self) -> None:
+    def test_unattended_antigravity_never_passes_dangerously_skip_permissions(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
             fake_bin = base / "fake_agy.exe"
@@ -525,20 +595,35 @@ class TestAntigravityContainment(unittest.TestCase):
                 res.stdout = "ok"
                 if turn_count >= 1:
                     (target_p / "script.js").write_text(
-                        "function tick() { requestAnimationFrame(tick); }\n" + ("// logic\n" * 30),
+                        "function tick() { requestAnimationFrame(tick); }\n"
+                        + ("// logic\n" * 30),
                         encoding="utf-8",
                     )
-                    (target_p / "style.css").write_text("body { margin: 0; background: #000; }\n" * 5, encoding="utf-8")
+                    (target_p / "style.css").write_text(
+                        "body { margin: 0; background: #000; }\n" * 5, encoding="utf-8"
+                    )
                     (target_p / "index.html").write_text(
                         "<!DOCTYPE html><html><head><link rel='stylesheet' href='style.css'></head>"
-                        "<body><script src='script.js'></script>" + ("<!-- pad -->" * 100) + "</body></html>",
+                        "<body><script src='script.js'></script>"
+                        + ("<!-- pad -->" * 100)
+                        + "</body></html>",
                         encoding="utf-8",
                     )
                 return res
 
-            with patch.object(antigravity_driver, "find_antigravity_binaries", return_value=(str(fake_bin), str(fake_ide))), \
-                 patch.object(antigravity_driver, "launch_antigravity_ide", return_value=(True, "ok")), \
-                 patch("subprocess.run", side_effect=fake_run):
+            with (
+                patch.object(
+                    antigravity_driver,
+                    "find_antigravity_binaries",
+                    return_value=(str(fake_bin), str(fake_ide)),
+                ),
+                patch.object(
+                    antigravity_driver,
+                    "launch_antigravity_ide",
+                    return_value=(True, "ok"),
+                ),
+                patch("subprocess.run", side_effect=fake_run),
+            ):
                 ok, msg = antigravity_driver.run_antigravity_continuous_task(
                     "Build canvas game",
                     stream=io.StringIO(),
@@ -563,24 +648,36 @@ class TestAntigravityContainment(unittest.TestCase):
 
             with patch("subprocess.run") as mock_run:
                 # 1. Broker with confirm=None -> PermissionDenied
-                b_none = antigravity_driver.make_antigravity_broker(ws_root, confirm=None)
+                b_none = antigravity_driver.make_antigravity_broker(
+                    ws_root, confirm=None
+                )
                 with self.assertRaises(capabilities.PermissionDenied):
                     antigravity_driver.run_antigravity_continuous_task(
-                        "Build game", base_dir=ws_root, broker=b_none, open_browser=False
+                        "Build game",
+                        base_dir=ws_root,
+                        broker=b_none,
+                        open_browser=False,
                     )
 
                 # 2. Broker with confirm=False -> PermissionDenied
-                b_no = antigravity_driver.make_antigravity_broker(ws_root, confirm=lambda req: False)
+                b_no = antigravity_driver.make_antigravity_broker(
+                    ws_root, confirm=lambda req: False
+                )
                 with self.assertRaises(capabilities.PermissionDenied):
                     antigravity_driver.run_antigravity_continuous_task(
                         "Build game", base_dir=ws_root, broker=b_no, open_browser=False
                     )
 
                 # 3. Broker scoped to wrong root -> PermissionDenied
-                b_wrong = antigravity_driver.make_antigravity_broker(outside, confirm=lambda req: True)
+                b_wrong = antigravity_driver.make_antigravity_broker(
+                    outside, confirm=lambda req: True
+                )
                 with self.assertRaises(capabilities.PermissionDenied):
                     antigravity_driver.run_antigravity_continuous_task(
-                        "Build game", base_dir=ws_root, broker=b_wrong, open_browser=False
+                        "Build game",
+                        base_dir=ws_root,
+                        broker=b_wrong,
+                        open_browser=False,
                     )
 
                 # 4. Tainted without confirm -> PermissionDenied
@@ -592,7 +689,10 @@ class TestAntigravityContainment(unittest.TestCase):
                 # 5. require_broker=True without broker/confirm -> PermissionDenied
                 with self.assertRaises(capabilities.PermissionDenied):
                     antigravity_driver.run_antigravity_continuous_task(
-                        "Build game", base_dir=ws_root, require_broker=True, open_browser=False
+                        "Build game",
+                        base_dir=ws_root,
+                        require_broker=True,
+                        open_browser=False,
                     )
 
                 mock_run.assert_not_called()
