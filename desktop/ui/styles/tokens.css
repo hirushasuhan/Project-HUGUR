@@ -16,6 +16,7 @@
     --bg-nav: #000000;
     --bg-surface: #0a0a0a;
     --bg-surface-hover: #141414;
+    --bg-hover: #141414;
     --bg-card: #0a0a0a;
     --bg-card-hover: #121212;
     --bg-elevated: #141414;
@@ -28,13 +29,14 @@
     --text-primary: #ffffff;
     --text-secondary: #d4d4d4;
     --text-muted: #a3a3a3;
-    --text-dim: #737373;
+    --text-dim: #8c8c8c;
     --text-inverse: #000000;
 
-    /* Crisp Architectural Hairline Borders */
+    /* Crisp Architectural Hairline Borders (Structural vs Interactive Controls) */
     --border-subtle: #222222;
     --border-frost: #2e2e2e;
-    --border-strong: #3f3f3f;
+    --border-control: #6b6b6b;
+    --border-strong: var(--border-control);
     --border-glow: #ffffff;
 
     /* Inverted High-Contrast Primary Controls */
@@ -55,6 +57,14 @@
     --accent-green: #22c55e;
     --accent-amber: #eab308;
     --accent-red: #ef4444;
+
+    /* Solid Semantic Button Tokens */
+    --btn-success-bg: #22c55e;
+    --btn-success-fg: #000000;
+    --btn-warning-bg: #eab308;
+    --btn-warning-fg: #000000;
+    --btn-danger-bg: #dc2626;
+    --btn-danger-fg: #ffffff;
 
     --status-success: #22c55e;
     --status-success-fg: #4ade80;
@@ -142,6 +152,7 @@
     --bg-nav: #ffffff;
     --bg-surface: #ffffff;
     --bg-surface-hover: #f5f5f5;
+    --bg-hover: #f5f5f5;
     --bg-card: #ffffff;
     --bg-card-hover: #f5f5f5;
     --bg-elevated: #ffffff;
@@ -154,12 +165,13 @@
     --text-primary: #000000;
     --text-secondary: #262626;
     --text-muted: #525252;
-    --text-dim: #737373;
+    --text-dim: #666666;
     --text-inverse: #ffffff;
 
     --border-subtle: #e5e5e5;
     --border-frost: #d4d4d4;
-    --border-strong: #a3a3a3;
+    --border-control: #767676;
+    --border-strong: var(--border-control);
     --border-glow: #000000;
 
     --btn-primary-bg: #000000;
@@ -174,18 +186,25 @@
     --accent-magenta: #525252;
     --accent-gradient: #000000;
 
-    --accent-green: #16a34a;
-    --accent-amber: #ca8a04;
+    --accent-green: #15803d;
+    --accent-amber: #854d0e;
     --accent-red: #dc2626;
 
-    --status-success: #16a34a;
+    --btn-success-bg: #15803d;
+    --btn-success-fg: #ffffff;
+    --btn-warning-bg: #854d0e;
+    --btn-warning-fg: #ffffff;
+    --btn-danger-bg: #dc2626;
+    --btn-danger-fg: #ffffff;
+
+    --status-success: #15803d;
     --status-success-fg: #15803d;
     --status-success-bg: rgba(22, 163, 74, 0.1);
     --status-success-border: rgba(22, 163, 74, 0.35);
     --status-success-border-strong: rgba(22, 163, 74, 0.6);
 
-    --status-warn: #d97706;
-    --status-warn-fg: #a16207;
+    --status-warn: #854d0e;
+    --status-warn-fg: #854d0e;
     --status-warn-bg: rgba(202, 138, 4, 0.12);
     --status-warn-border: rgba(202, 138, 4, 0.35);
     --status-warn-border-strong: rgba(202, 138, 4, 0.6);

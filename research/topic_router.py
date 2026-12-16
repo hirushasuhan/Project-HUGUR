@@ -12,28 +12,29 @@ Also guards `get_project_codebase_context()` and project-scoped skills via
 
 from __future__ import annotations
 
-import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 if __package__ == "research":
+    from research import ingest
     from research.conversation_dag import ConversationDAG, TopicBranch
     from research.thinking_engine import (
-        CoreferenceResolution,
-        _COREF_FILLER,
         _CONTINUATION_PHRASE_RE,
+        _COREF_FILLER,
         _STRONG_PRONOUN_RE,
+        CoreferenceResolution,
         _extract_topic_salience_terms,
         resolve_conversational_coreference,
     )
 else:
+    import ingest
     from conversation_dag import ConversationDAG, TopicBranch
     from thinking_engine import (
-        CoreferenceResolution,
-        _COREF_FILLER,
         _CONTINUATION_PHRASE_RE,
+        _COREF_FILLER,
         _STRONG_PRONOUN_RE,
+        CoreferenceResolution,
         _extract_topic_salience_terms,
         resolve_conversational_coreference,
     )
@@ -77,42 +78,205 @@ _EXPLICIT_WORKSPACE_RE = re.compile(
 
 _DOMAIN_LEXICONS: Dict[str, Set[str]] = {
     "software_dev": {
-        "python", "javascript", "typescript", "react", "vue", "html", "css", "rust", "cargo",
-        "fastapi", "flask", "django", "node", "npm", "api", "endpoint", "server", "database",
-        "sql", "sqlite", "postgres", "bug", "error", "traceback", "exception", "function",
-        "class", "module", "test", "unittest", "pytest", "async", "await", "game", "canvas",
-        "sprite", "shader", "webgl", "component", "state", "refactor", "git", "branch", "commit",
+        "python",
+        "javascript",
+        "typescript",
+        "react",
+        "vue",
+        "html",
+        "css",
+        "rust",
+        "cargo",
+        "fastapi",
+        "flask",
+        "django",
+        "node",
+        "npm",
+        "api",
+        "endpoint",
+        "server",
+        "database",
+        "sql",
+        "sqlite",
+        "postgres",
+        "bug",
+        "error",
+        "traceback",
+        "exception",
+        "function",
+        "class",
+        "module",
+        "test",
+        "unittest",
+        "pytest",
+        "async",
+        "await",
+        "game",
+        "canvas",
+        "sprite",
+        "shader",
+        "webgl",
+        "component",
+        "state",
+        "refactor",
+        "git",
+        "branch",
+        "commit",
     },
     "os_networking": {
-        "windows", "linux", "powershell", "cmd", "bash", "dns", "ip", "tcp", "udp", "http",
-        "ssl", "tls", "cert", "firewall", "port", "localhost", "proxy", "vpn", "wifi", "router",
-        "ethernet", "ipconfig", "netsh", "flushdns", "registry", "driver", "bsod", "service",
-        "process", "pid", "memory", "cpu", "disk", "ntfs",
+        "windows",
+        "linux",
+        "powershell",
+        "cmd",
+        "bash",
+        "dns",
+        "ip",
+        "tcp",
+        "udp",
+        "http",
+        "ssl",
+        "tls",
+        "cert",
+        "firewall",
+        "port",
+        "localhost",
+        "proxy",
+        "vpn",
+        "wifi",
+        "router",
+        "ethernet",
+        "ipconfig",
+        "netsh",
+        "flushdns",
+        "registry",
+        "driver",
+        "bsod",
+        "service",
+        "process",
+        "pid",
+        "memory",
+        "cpu",
+        "disk",
+        "ntfs",
     },
     "pc_automation": {
-        "click", "screen", "window", "mouse", "keyboard", "shortcut", "screenshot", "browser",
-        "playwright", "chrome", "notepad", "whatsapp", "telegram", "email", "desktop", "uia",
+        "click",
+        "screen",
+        "window",
+        "mouse",
+        "keyboard",
+        "shortcut",
+        "screenshot",
+        "browser",
+        "playwright",
+        "chrome",
+        "notepad",
+        "whatsapp",
+        "telegram",
+        "email",
+        "desktop",
+        "uia",
     },
     "math_science": {
-        "photosynthesis", "biology", "physics", "chemistry", "quantum", "gravity", "entropy",
-        "calculus", "derivative", "integral", "matrix", "eigenvalue", "equation", "theorem",
-        "proof", "molecule", "cell", "mitochondria", "orbit", "planet", "thermodynamics",
+        "photosynthesis",
+        "biology",
+        "physics",
+        "chemistry",
+        "quantum",
+        "gravity",
+        "entropy",
+        "calculus",
+        "derivative",
+        "integral",
+        "matrix",
+        "eigenvalue",
+        "equation",
+        "theorem",
+        "proof",
+        "molecule",
+        "cell",
+        "mitochondria",
+        "orbit",
+        "planet",
+        "thermodynamics",
     },
     "finance_crypto": {
-        "bitcoin", "btc", "ethereum", "eth", "crypto", "stock", "price", "usd", "lkr", "market",
-        "inflation", "interest", "rate", "bank", "trading", "portfolio", "tariff",
+        "bitcoin",
+        "btc",
+        "ethereum",
+        "eth",
+        "crypto",
+        "stock",
+        "price",
+        "usd",
+        "lkr",
+        "market",
+        "inflation",
+        "interest",
+        "rate",
+        "bank",
+        "trading",
+        "portfolio",
+        "tariff",
     },
     "writing_docs": {
-        "poem", "story", "essay", "letter", "email", "translate", "sinhala", "grammar",
-        "summarize", "rewrite", "tone", "docx", "pdf", "xlsx", "presentation", "slides",
+        "poem",
+        "story",
+        "essay",
+        "letter",
+        "email",
+        "translate",
+        "sinhala",
+        "grammar",
+        "summarize",
+        "rewrite",
+        "tone",
+        "docx",
+        "pdf",
+        "xlsx",
+        "presentation",
+        "slides",
     },
 }
 
 _ROUTER_STOPWORDS: Set[str] = _COREF_FILLER | {
-    "please", "help", "need", "want", "make", "give", "show", "using", "with", "from",
-    "into", "about", "there", "their", "which", "would", "could", "should", "fixed", "fix",
-    "working", "work", "issue", "problem", "question", "answer", "explanation", "mokada",
-    "karanna", "puluwanda", "one", "oni", "gana", "gena", "mata", "oyaa", "oya",
+    "please",
+    "help",
+    "need",
+    "want",
+    "make",
+    "give",
+    "show",
+    "using",
+    "with",
+    "from",
+    "into",
+    "about",
+    "there",
+    "their",
+    "which",
+    "would",
+    "could",
+    "should",
+    "fixed",
+    "fix",
+    "working",
+    "work",
+    "issue",
+    "problem",
+    "question",
+    "answer",
+    "explanation",
+    "mokada",
+    "karanna",
+    "puluwanda",
+    "one",
+    "oni",
+    "gana",
+    "gena",
+    "mata",
+    "oyaa",
+    "oya",
 }
 
 
@@ -149,18 +313,22 @@ def infer_query_domain(text: str) -> str:
     return best_domain
 
 
-def compute_topic_overlap(query: str, branch: TopicBranch, recent_turns_text: str = "") -> float:
+def compute_topic_overlap(
+    query: str, branch: TopicBranch, recent_turns_text: str = ""
+) -> float:
     """Computes hybrid 0.0-1.0 similarity between current query and a TopicBranch."""
     q_tokens = set(_tokenize_topic_terms(query))
     if not q_tokens:
         return 0.0
 
-    b_text = " ".join([
-        branch.label or "",
-        branch.branch_summary or "",
-        " ".join(branch.centroid_terms or []),
-        recent_turns_text or "",
-    ])
+    b_text = " ".join(
+        [
+            branch.label or "",
+            branch.branch_summary or "",
+            " ".join(branch.centroid_terms or []),
+            recent_turns_text or "",
+        ]
+    )
     b_tokens = set(_tokenize_topic_terms(b_text))
 
     # 1. Weighted lexical & entity overlap (Jaccard boosted by recall against query)
@@ -174,12 +342,26 @@ def compute_topic_overlap(query: str, branch: TopicBranch, recent_turns_text: st
 
     # 2. High-salience identifier/proper-noun or file-path match bonus
     q_salient = {t.lower() for t in _extract_topic_salience_terms(query, max_terms=6)}
-    b_salient = {t.lower() for t in (branch.centroid_terms or [])} | set(_tokenize_topic_terms(branch.branch_summary))
-    q_files = {m.lower() for m in re.findall(r"[\w./\\-]+\.(?:py|js|ts|tsx|jsx|rs|go|html|css|json|md)\b", query)}
-    b_files = {m.lower() for m in re.findall(r"[\w./\\-]+\.(?:py|js|ts|tsx|jsx|rs|go|html|css|json|md)\b", b_text)}
+    b_salient = {t.lower() for t in (branch.centroid_terms or [])} | set(
+        _tokenize_topic_terms(branch.branch_summary)
+    )
+    q_files = {
+        m.lower()
+        for m in re.findall(
+            r"[\w./\\-]+\.(?:py|js|ts|tsx|jsx|rs|go|html|css|json|md)\b", query
+        )
+    }
+    b_files = {
+        m.lower()
+        for m in re.findall(
+            r"[\w./\\-]+\.(?:py|js|ts|tsx|jsx|rs|go|html|css|json|md)\b", b_text
+        )
+    }
     salient_overlap = (q_salient & b_salient) | (q_files & b_files)
     if salient_overlap:
-        salience_score = max(0.85, min(1.0, len(salient_overlap) / max(1, min(len(q_salient), 2))))
+        salience_score = max(
+            0.85, min(1.0, len(salient_overlap) / max(1, min(len(q_salient), 2)))
+        )
     else:
         salience_score = 0.0
 
@@ -197,7 +379,9 @@ def compute_topic_overlap(query: str, branch: TopicBranch, recent_turns_text: st
     else:
         dom_score = 0.05 if q_dom == branch.domain else 0.0
 
-    combined = (0.45 * lex_score) + (0.40 * salience_score) + (0.15 * max(0.0, dom_score))
+    combined = (
+        (0.45 * lex_score) + (0.40 * salience_score) + (0.15 * max(0.0, dom_score))
+    )
     if salient_overlap:
         combined = max(combined, 0.48)
     if dom_score < 0 and not inter and not salient_overlap:
@@ -226,7 +410,9 @@ def should_attach_workspace(
     # 2. Exact symbol match against WorkspaceGraph / project symbol index
     if graph_symbols:
         q_tokens = set(_tokenize_topic_terms(q))
-        sym_low = {str(s).strip().lower() for s in graph_symbols if len(str(s).strip()) >= 3}
+        sym_low = {
+            str(s).strip().lower() for s in graph_symbols if len(str(s).strip()) >= 3
+        }
         if q_tokens & sym_low:
             return True
 
@@ -246,7 +432,11 @@ def should_attach_workspace(
 
     # Coding action verbs on fresh session when workspace is mounted
     if q_dom == "software_dev" and bool(
-        re.search(r"\b(fix|debug|refactor|implement|edit|add|update|bug|test|run|build|deploy|endpoint)\b", q, re.I)
+        re.search(
+            r"\b(fix|debug|refactor|implement|edit|add|update|bug|test|run|build|deploy|endpoint)\b",
+            q,
+            re.I,
+        )
     ):
         return True
 
@@ -255,7 +445,9 @@ def should_attach_workspace(
 
 @dataclass
 class TopicRoutingDecision:
-    decision: str  # "same_topic" | "isolated_side_branch" | "resume_topic" | "soft_boundary"
+    decision: (
+        str  # "same_topic" | "isolated_side_branch" | "resume_topic" | "soft_boundary"
+    )
     target_topic_id: str
     target_topic_label: str
     similarity_active: float
@@ -268,6 +460,47 @@ class TopicRoutingDecision:
     soft_anchor_text: str = ""
     aligned_search_query: str = ""
     reason: str = ""
+
+
+def _safe_spawn_branch(
+    dag: ConversationDAG,
+    *,
+    label: str,
+    fallback_label: str,
+    domain: str = "general_knowledge",
+    parent_topic_id: Optional[str] = None,
+    uses_workspace: bool = False,
+    centroid_terms: Optional[Sequence[str]] = None,
+    source_text: Optional[str] = None,
+) -> TopicBranch:
+    """Spawns a branch for internal routing, falling back to a static label on T48 secret hits."""
+    if source_text and ingest.scan_secret_content(source_text):
+        return dag.spawn_branch(
+            label=fallback_label,
+            domain=domain,
+            parent_topic_id=parent_topic_id,
+            uses_workspace=uses_workspace,
+            centroid_terms=[],
+        )
+    safe_terms = [
+        t for t in (centroid_terms or ()) if not ingest.scan_secret_content(str(t))
+    ]
+    try:
+        return dag.spawn_branch(
+            label=label or fallback_label,
+            domain=domain,
+            parent_topic_id=parent_topic_id,
+            uses_workspace=uses_workspace,
+            centroid_terms=safe_terms,
+        )
+    except ValueError:
+        return dag.spawn_branch(
+            label=fallback_label,
+            domain=domain,
+            parent_topic_id=parent_topic_id,
+            uses_workspace=uses_workspace,
+            centroid_terms=[],
+        )
 
 
 def build_dag_from_legacy_history(
@@ -295,7 +528,9 @@ def build_dag_from_legacy_history(
         if msg["role"] == "assistant":
             active = dag.get_active_branch()
             if active is None:
-                active = dag.spawn_branch(label="Initial Topic", domain=infer_query_domain(msg["content"]))
+                active = dag.spawn_branch(
+                    label="Initial Topic", domain=infer_query_domain(msg["content"])
+                )
             try:
                 dag.append_turn(active.topic_id, "assistant", msg["content"])
             except ValueError:
@@ -307,10 +542,16 @@ def build_dag_from_legacy_history(
         active = dag.get_active_branch()
         if active is None:
             dom = infer_query_domain(msg["content"])
-            b = dag.spawn_branch(
+            b = _safe_spawn_branch(
+                dag,
                 label=(msg["content"][:54] or "Topic"),
+                fallback_label="Topic",
                 domain=dom,
-                uses_workspace=bool(_EXPLICIT_WORKSPACE_RE.search(msg["content"]) or dom == "software_dev"),
+                uses_workspace=bool(
+                    _EXPLICIT_WORKSPACE_RE.search(msg["content"])
+                    or dom == "software_dev"
+                ),
+                source_text=msg["content"],
             )
             try:
                 dag.append_turn(b.topic_id, "user", msg["content"])
@@ -319,17 +560,28 @@ def build_dag_from_legacy_history(
             continue
 
         # Check overlap against active branch using accumulated recent text
-        recent = " ".join(m["content"] for m in dag.get_branch_history(active.topic_id, max_turns=2))
+        recent = " ".join(
+            m["content"] for m in dag.get_branch_history(active.topic_id, max_turns=2)
+        )
         sim = compute_topic_overlap(msg["content"], active, recent_turns_text=recent)
-        has_pronoun = bool(_STRONG_PRONOUN_RE.search(msg["content"]) or _CONTINUATION_PHRASE_RE.search(msg["content"]))
-        standalone_shift = bool(_EXPLICIT_STANDALONE_SHIFT_RE.search(msg["content"])) and not has_pronoun
+        has_pronoun = bool(
+            _STRONG_PRONOUN_RE.search(msg["content"])
+            or _CONTINUATION_PHRASE_RE.search(msg["content"])
+        )
+        standalone_shift = (
+            bool(_EXPLICIT_STANDALONE_SHIFT_RE.search(msg["content"]))
+            and not has_pronoun
+        )
         if sim < 0.18 and not has_pronoun or (standalone_shift and sim < 0.28):
             dom = infer_query_domain(msg["content"])
-            b = dag.spawn_branch(
+            b = _safe_spawn_branch(
+                dag,
                 label=(msg["content"][:54] or "Side Topic"),
+                fallback_label="Side Topic",
                 domain=dom,
                 parent_topic_id=active.topic_id,
                 uses_workspace=bool(_EXPLICIT_WORKSPACE_RE.search(msg["content"])),
+                source_text=msg["content"],
             )
             try:
                 dag.append_turn(b.topic_id, "user", msg["content"])
@@ -347,6 +599,64 @@ def build_dag_from_legacy_history(
 class SemanticTopicRouter:
     """Routes each incoming query cleanly onto the matching or isolated ConversationDAG branch."""
 
+    def route_explicit(
+        self,
+        query: str,
+        *,
+        dag: Optional[ConversationDAG] = None,
+        parent_turn_id: Optional[str] = None,
+        topic_id: Optional[str] = None,
+        history: Optional[Sequence[Dict[str, str]]] = None,
+        has_project: bool = False,
+        graph_symbols: Optional[Sequence[str]] = None,
+    ) -> TopicRoutingDecision:
+        """Builds a validated TopicRoutingDecision for explicit parent_turn_id / topic_id continuations."""
+        clean_q = (query or "").strip()
+        explicit_tid = str(topic_id or "").strip()
+        explicit_pid = str(parent_turn_id).strip() if parent_turn_id is not None else ""
+
+        target_tid = ""
+        if dag is not None:
+            if explicit_tid and explicit_tid in dag.branches:
+                target_tid = explicit_tid
+            elif explicit_pid and explicit_pid in dag.turns:
+                target_tid = dag.turns[explicit_pid].topic_id
+            else:
+                target_tid = dag.active_topic_id or ""
+        else:
+            target_tid = explicit_tid
+
+        target_branch = (
+            dag.branches.get(target_tid) if (dag is not None and target_tid) else None
+        )
+        isolated_hist = [m for m in (history or ()) if isinstance(m, dict)]
+        coref = resolve_conversational_coreference(isolated_hist, clean_q)
+        uses_ws = should_attach_workspace(
+            clean_q,
+            "same_topic",
+            has_project=has_project,
+            graph_symbols=graph_symbols,
+            branch_uses_workspace=bool(target_branch.uses_workspace)
+            if target_branch
+            else False,
+        )
+        return TopicRoutingDecision(
+            decision="same_topic",
+            target_topic_id=target_tid,
+            target_topic_label=target_branch.label
+            if target_branch
+            else "Main Conversation",
+            similarity_active=1.0,
+            best_dormant_id=None,
+            similarity_dormant=0.0,
+            attach_workspace=uses_ws,
+            attach_project_skills=uses_ws,
+            coref=coref,
+            isolated_history=isolated_hist,
+            aligned_search_query=coref.resolved_search_query or clean_q,
+            reason="Explicit DAG parent_turn_id / topic_id branch continuation.",
+        )
+
     def route(
         self,
         query: str,
@@ -361,7 +671,9 @@ class SemanticTopicRouter:
             if dag.branches or not legacy_history:
                 working_dag = dag
             else:
-                working_dag = build_dag_from_legacy_history(legacy_history, session_id=dag.session_id)
+                working_dag = build_dag_from_legacy_history(
+                    legacy_history, session_id=dag.session_id
+                )
         else:
             working_dag = build_dag_from_legacy_history(legacy_history or [])
 
@@ -369,13 +681,20 @@ class SemanticTopicRouter:
         if active is None:
             dom = infer_query_domain(clean_q)
             uses_ws = should_attach_workspace(
-                clean_q, "same_topic", has_project=has_project, graph_symbols=graph_symbols, branch_uses_workspace=(dom == "software_dev")
+                clean_q,
+                "same_topic",
+                has_project=has_project,
+                graph_symbols=graph_symbols,
+                branch_uses_workspace=(dom == "software_dev"),
             )
-            branch = working_dag.spawn_branch(
+            branch = _safe_spawn_branch(
+                working_dag,
                 label=clean_q[:54] or "New Chat",
+                fallback_label="New Chat",
                 domain=dom,
                 uses_workspace=uses_ws,
                 centroid_terms=_extract_topic_salience_terms(clean_q, max_terms=6),
+                source_text=clean_q,
             )
             coref_empty = resolve_conversational_coreference([], clean_q)
             return (
@@ -398,7 +717,9 @@ class SemanticTopicRouter:
 
         active_hist = working_dag.get_branch_history(active.topic_id, max_turns=16)
         active_recent_text = " ".join(m["content"] for m in active_hist[-2:])
-        sim_active = compute_topic_overlap(clean_q, active, recent_turns_text=active_recent_text)
+        sim_active = compute_topic_overlap(
+            clean_q, active, recent_turns_text=active_recent_text
+        )
 
         # Check all dormant branches for explicit/semantic resumption
         best_dormant: Optional[TopicBranch] = None
@@ -413,10 +734,16 @@ class SemanticTopicRouter:
 
         has_strong_pronoun = bool(_STRONG_PRONOUN_RE.search(clean_q))
         has_cont_phrase = bool(_CONTINUATION_PHRASE_RE.search(clean_q))
-        definite_singlish_noun = bool(_SINGLISH_DEFINITE_NOUN_EKA_RE.search(clean_q)) and not has_strong_pronoun
+        definite_singlish_noun = (
+            bool(_SINGLISH_DEFINITE_NOUN_EKA_RE.search(clean_q))
+            and not has_strong_pronoun
+        )
         explicit_resume = bool(_EXPLICIT_RESUME_RE.search(clean_q))
         standalone_shift = (
-            (bool(_EXPLICIT_STANDALONE_SHIFT_RE.search(clean_q)) or definite_singlish_noun)
+            (
+                bool(_EXPLICIT_STANDALONE_SHIFT_RE.search(clean_q))
+                or definite_singlish_noun
+            )
             and not has_strong_pronoun
             and not has_cont_phrase
         )
@@ -435,10 +762,16 @@ class SemanticTopicRouter:
         # 1. Dormant branch resumption
         if best_dormant is not None and (
             (explicit_resume and best_dormant_sim >= 0.14)
-            or (not has_strong_pronoun and best_dormant_sim >= 0.36 and best_dormant_sim > sim_active + 0.10)
+            or (
+                not has_strong_pronoun
+                and best_dormant_sim >= 0.36
+                and best_dormant_sim > sim_active + 0.10
+            )
         ):
             working_dag.switch_active_branch(best_dormant.topic_id)
-            resumed_hist = working_dag.get_branch_history(best_dormant.topic_id, max_turns=8)
+            resumed_hist = working_dag.get_branch_history(
+                best_dormant.topic_id, max_turns=8
+            )
             coref_res = resolve_conversational_coreference(resumed_hist, clean_q)
             uses_ws = should_attach_workspace(
                 clean_q,
@@ -459,7 +792,9 @@ class SemanticTopicRouter:
                     attach_project_skills=uses_ws,
                     coref=coref_res,
                     isolated_history=resumed_hist,
-                    aligned_search_query=coref_res.resolved_search_query if coref_res.needs_resolution else clean_q,
+                    aligned_search_query=coref_res.resolved_search_query
+                    if coref_res.needs_resolution
+                    else clean_q,
                     reason=f"Resumed dormant branch '{best_dormant.label}' (sim={best_dormant_sim:.2f} > active={sim_active:.2f}).",
                 ),
                 working_dag,
@@ -472,7 +807,9 @@ class SemanticTopicRouter:
             if legacy_history:
                 for item in legacy_history[-16:]:
                     if isinstance(item, dict):
-                        r = item.get("role") or ("user" if item.get("is_user") else "assistant")
+                        r = item.get("role") or (
+                            "user" if item.get("is_user") else "assistant"
+                        )
                         c = (item.get("content") or item.get("text") or "").strip()
                         if c and r in ("user", "assistant"):
                             recalled_hist.append({"role": r, "content": c})
@@ -503,7 +840,12 @@ class SemanticTopicRouter:
                 working_dag,
             )
 
-        if coref_active.needs_resolution or has_strong_pronoun or has_cont_phrase or (not standalone_shift and sim_active >= 0.34):
+        if (
+            coref_active.needs_resolution
+            or has_strong_pronoun
+            or has_cont_phrase
+            or (not standalone_shift and sim_active >= 0.34)
+        ):
             uses_ws = should_attach_workspace(
                 clean_q,
                 "same_topic",
@@ -511,8 +853,16 @@ class SemanticTopicRouter:
                 graph_symbols=graph_symbols,
                 branch_uses_workspace=active.uses_workspace,
             )
-            aligned_q = coref_active.resolved_search_query if coref_active.needs_resolution else clean_q
-            if (has_strong_pronoun or has_cont_phrase) and not coref_active.needs_resolution and active.centroid_terms:
+            aligned_q = (
+                coref_active.resolved_search_query
+                if coref_active.needs_resolution
+                else clean_q
+            )
+            if (
+                (has_strong_pronoun or has_cont_phrase)
+                and not coref_active.needs_resolution
+                and active.centroid_terms
+            ):
                 aligned_q = f"{' '.join(active.centroid_terms[:2])} {clean_q}".strip()
             return (
                 TopicRoutingDecision(
@@ -536,14 +886,21 @@ class SemanticTopicRouter:
         if sim_active < 0.18 or standalone_shift:
             new_dom = infer_query_domain(clean_q)
             uses_ws = should_attach_workspace(
-                clean_q, "isolated_side_branch", has_project=has_project, graph_symbols=graph_symbols, branch_uses_workspace=False
+                clean_q,
+                "isolated_side_branch",
+                has_project=has_project,
+                graph_symbols=graph_symbols,
+                branch_uses_workspace=False,
             )
-            side_branch = working_dag.spawn_branch(
+            side_branch = _safe_spawn_branch(
+                working_dag,
                 label=clean_q[:54] or "Side Question",
+                fallback_label="Side Question",
                 domain=new_dom,
                 parent_topic_id=active.topic_id,
                 uses_workspace=uses_ws,
                 centroid_terms=_extract_topic_salience_terms(clean_q, max_terms=6),
+                source_text=clean_q,
             )
             clean_coref = CoreferenceResolution(
                 needs_resolution=False,

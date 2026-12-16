@@ -824,14 +824,14 @@
   }
   .btn-send * { pointer-events: none; }
   .btn-send.btn-stop-mode {
-    background: var(--accent-red);
-    border-color: var(--accent-red);
-    color: var(--text-primary);
+    background: var(--btn-danger-bg);
+    border-color: var(--btn-danger-bg);
+    color: var(--btn-danger-fg);
   }
   .btn-send.btn-stop-mode .stop-icon {
     width: 14px;
     height: 14px;
-    fill: var(--text-primary);
+    fill: var(--btn-danger-fg);
   }
 
   .btn-attach-file {
@@ -3678,7 +3678,7 @@
     cursor: pointer;
     white-space: nowrap;
     flex-shrink: 0;
-    transition: all var(--trans-fast);
+    transition: color var(--trans-fast), border-color var(--trans-fast), background var(--trans-fast);
   }
   .btn-toggle-branches:hover {
     border-color: var(--border-glow);
@@ -3686,15 +3686,23 @@
     background: var(--bg-card-hover);
   }
   .btn-toggle-branches.active,
-  .btn-toggle-branches[aria-pressed="true"] {
+  .btn-toggle-branches[aria-expanded="true"] {
     background: var(--btn-primary-bg);
     color: var(--btn-primary-fg);
     border-color: var(--btn-primary-bg);
   }
   .btn-toggle-branches.active:hover,
-  .btn-toggle-branches[aria-pressed="true"]:hover {
+  .btn-toggle-branches[aria-expanded="true"]:hover {
     background: var(--btn-primary-hover);
     color: var(--btn-primary-fg);
+  }
+
+  .btn-toggle-branches:focus-visible,
+  .btn-close-branches-drawer:focus-visible,
+  .branches-drawer-list:focus-visible,
+  .branch-card:focus-visible {
+    outline: 2px solid var(--text-main);
+    outline-offset: 2px;
   }
 
   .branches-drawer {
@@ -3717,7 +3725,28 @@
     max-width: 0;
     border-left: none;
     opacity: 0;
+    visibility: hidden;
     pointer-events: none;
+  }
+
+  @media (max-width: 768px) {
+    .branches-drawer {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: min(280px, 100%);
+      min-width: 0;
+      max-width: 100%;
+      z-index: 25;
+      box-shadow: var(--shadow-lg);
+    }
+  }
+
+  @media (max-width: 540px) {
+    .branches-drawer {
+      width: 100%;
+    }
   }
 
   .branches-drawer-header {
@@ -3760,7 +3789,7 @@
     color: var(--text-dim);
     cursor: pointer;
     flex-shrink: 0;
-    transition: all var(--trans-fast);
+    transition: color var(--trans-fast), border-color var(--trans-fast), background var(--trans-fast);
   }
   .btn-close-branches-drawer:hover {
     color: var(--text-main);
@@ -4288,6 +4317,11 @@
     font-weight: 600;
   }
 
+  .dev-seg-btn:focus-visible {
+    outline: 2px solid var(--text-main);
+    outline-offset: 2px;
+  }
+
   .dev-code-block {
     margin: 0;
     padding: 12px;
@@ -4300,6 +4334,11 @@
     color: var(--text-secondary);
     overflow-x: auto;
     white-space: pre;
+  }
+
+  .dev-code-block:focus-visible {
+    outline: 2px solid var(--text-main);
+    outline-offset: 2px;
   }
 
   .dev-card-footer-right {
@@ -4350,9 +4389,16 @@
 
   .dev-logs-table-wrap {
     flex: 1;
+    margin: 2px;
+    border-radius: 0 0 var(--radius-md) var(--radius-md);
     overflow-x: auto;
     overflow-y: auto;
     max-height: 540px;
+  }
+
+  .dev-logs-table-wrap:focus-visible {
+    outline: 2px solid var(--text-main);
+    outline-offset: 0;
   }
 
   .dev-logs-table {

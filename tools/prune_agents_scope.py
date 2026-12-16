@@ -11,7 +11,9 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Set
 
-CATALOG_PATH = Path(__file__).resolve().parent.parent / "research" / "agency_agents_catalog.json"
+CATALOG_PATH = (
+    Path(__file__).resolve().parent.parent / "research" / "agency_agents_catalog.json"
+)
 
 DROP_DIVISIONS: Set[str] = {
     "academic",
@@ -150,7 +152,9 @@ def prune_catalog(catalog_path: Path = CATALOG_PATH) -> Dict[str, Any]:
     raw["count"] = len(kept)
     raw["scope_pruned"] = True
     raw["agents"] = kept
-    catalog_path.write_text(json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8")
+    catalog_path.write_text(
+        json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
 
     divs: Dict[str, int] = {}
     for a in kept:

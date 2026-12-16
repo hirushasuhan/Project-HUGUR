@@ -32,15 +32,16 @@ if str(RESEARCH_DIR) not in sys.path:
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ed25519
-
-from pai_setup import CatalogSecurityError, verify_catalog_payload
-from sign_catalog import canonical_catalog_bytes, main, sign_catalog
+from cryptography.hazmat.primitives import serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ed25519  # noqa: E402
+from pai_setup import CatalogSecurityError, verify_catalog_payload  # noqa: E402
+from sign_catalog import canonical_catalog_bytes, main, sign_catalog  # noqa: E402
 
 
 def create_sample_catalog(version: int = 1) -> dict:
-    now_str = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    now_str = (
+        datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    )
     return {
         "kind": "catalog",
         "catalog_version": version,
@@ -90,7 +91,9 @@ class TestSignCatalogTool(unittest.TestCase):
         self.key_raw_file.write_bytes(self.priv_key.private_bytes_raw())
 
         self.key_hex_file = self.tmp_path / "throwaway_ed25519.hex"
-        self.key_hex_file.write_text(self.priv_key.private_bytes_raw().hex(), encoding="ascii")
+        self.key_hex_file.write_text(
+            self.priv_key.private_bytes_raw().hex(), encoding="ascii"
+        )
 
         pem_bytes = self.priv_key.private_bytes(
             encoding=serialization.Encoding.PEM,
@@ -115,7 +118,9 @@ class TestSignCatalogTool(unittest.TestCase):
         self.test_trust_file.write_text(json.dumps(trust_content), encoding="utf-8")
 
         self.catalog_file = self.tmp_path / "catalog_input.json"
-        self.catalog_file.write_text(json.dumps(create_sample_catalog(1)), encoding="utf-8")
+        self.catalog_file.write_text(
+            json.dumps(create_sample_catalog(1)), encoding="utf-8"
+        )
 
         self._stdout_capture = io.StringIO()
         self._old_stdout = sys.stdout
@@ -129,7 +134,9 @@ class TestSignCatalogTool(unittest.TestCase):
         """Tests signing catalog with raw binary, hex string, and PKCS#8 PEM formats."""
         for key_f in (self.key_raw_file, self.key_hex_file, self.key_pem_file):
             out_file = self.tmp_path / f"catalog_signed_{key_f.suffix}.json"
-            sign_catalog(self.catalog_file, key_f, out_file, trust_file=self.test_trust_file)
+            sign_catalog(
+                self.catalog_file, key_f, out_file, trust_file=self.test_trust_file
+            )
             self.assertTrue(out_file.is_file())
 
             signed_data = json.loads(out_file.read_text(encoding="utf-8"))
@@ -137,7 +144,9 @@ class TestSignCatalogTool(unittest.TestCase):
             self.assertEqual(len(signed_data["signature"]), 128)  # 64 bytes in hex
 
             # Verify against pai_setup trust validation with isolated state_path (Finding EL)
-            trust_keys = [{"id": "test-key-1", "public_hex": self.pub_hex, "revoked": False}]
+            trust_keys = [
+                {"id": "test-key-1", "public_hex": self.pub_hex, "revoked": False}
+            ]
             verified = verify_catalog_payload(
                 signed_data,
                 trust_keys=trust_keys,
@@ -154,13 +163,20 @@ class TestSignCatalogTool(unittest.TestCase):
     def test_03_tamper_detection_fail_closed(self) -> None:
         """Asserts that tampering with any field in a signed catalog fails verification."""
         out_file = self.tmp_path / "catalog_signed.json"
-        sign_catalog(self.catalog_file, self.key_raw_file, out_file, trust_file=self.test_trust_file)
+        sign_catalog(
+            self.catalog_file,
+            self.key_raw_file,
+            out_file,
+            trust_file=self.test_trust_file,
+        )
 
         signed_data = json.loads(out_file.read_text(encoding="utf-8"))
         # Tamper with model download size
         signed_data["models"][0]["download_bytes"] += 1
 
-        trust_keys = [{"id": "test-key-1", "public_hex": self.pub_hex, "revoked": False}]
+        trust_keys = [
+            {"id": "test-key-1", "public_hex": self.pub_hex, "revoked": False}
+        ]
         with self.assertRaises(CatalogSecurityError):
             verify_catalog_payload(
                 signed_data,
@@ -171,22 +187,34 @@ class TestSignCatalogTool(unittest.TestCase):
     def test_04_cli_execution_and_exit_codes(self) -> None:
         """Tests sign_catalog CLI main entry point."""
         out_file = self.tmp_path / "cli_signed.json"
-        rc = main([
-            "--catalog", str(self.catalog_file),
-            "--private-key-file", str(self.key_raw_file),
-            "--trust-file", str(self.test_trust_file),
-            "--out", str(out_file),
-        ])
+        rc = main(
+            [
+                "--catalog",
+                str(self.catalog_file),
+                "--private-key-file",
+                str(self.key_raw_file),
+                "--trust-file",
+                str(self.test_trust_file),
+                "--out",
+                str(out_file),
+            ]
+        )
         self.assertEqual(rc, 0)
         self.assertTrue(out_file.is_file())
 
         # Test failure on missing key file
-        rc_fail = main([
-            "--catalog", str(self.catalog_file),
-            "--private-key-file", str(self.tmp_path / "nonexistent.key"),
-            "--trust-file", str(self.test_trust_file),
-            "--out", str(self.tmp_path / "failed.json"),
-        ])
+        rc_fail = main(
+            [
+                "--catalog",
+                str(self.catalog_file),
+                "--private-key-file",
+                str(self.tmp_path / "nonexistent.key"),
+                "--trust-file",
+                str(self.test_trust_file),
+                "--out",
+                str(self.tmp_path / "failed.json"),
+            ]
+        )
         self.assertEqual(rc_fail, 1)
 
     def test_05_key_never_written_or_leaked_in_output(self) -> None:
@@ -203,12 +231,18 @@ class TestSignCatalogTool(unittest.TestCase):
         capture_out, capture_err = io.StringIO(), io.StringIO()
         try:
             sys.stdout, sys.stderr = capture_out, capture_err
-            rc = main([
-                "--catalog", str(self.catalog_file),
-                "--private-key-file", str(corrupt_key),
-                "--trust-file", str(self.test_trust_file),
-                "--out", str(self.tmp_path / "wont_be_written.json"),
-            ])
+            rc = main(
+                [
+                    "--catalog",
+                    str(self.catalog_file),
+                    "--private-key-file",
+                    str(corrupt_key),
+                    "--trust-file",
+                    str(self.test_trust_file),
+                    "--out",
+                    str(self.tmp_path / "wont_be_written.json"),
+                ]
+            )
             self.assertEqual(rc, 1)
         finally:
             sys.stdout, sys.stderr = old_stdout, old_stderr
@@ -233,29 +267,44 @@ class TestSignCatalogTool(unittest.TestCase):
         old_stderr = sys.stderr
         sys.stderr = io.StringIO()
         try:
-            rc = main([
-                "--catalog", str(self.catalog_file),
-                "--private-key-file", str(untrusted_key_file),
-                "--trust-file", str(self.test_trust_file),
-                "--out", str(out_file),
-            ])
+            rc = main(
+                [
+                    "--catalog",
+                    str(self.catalog_file),
+                    "--private-key-file",
+                    str(untrusted_key_file),
+                    "--trust-file",
+                    str(self.test_trust_file),
+                    "--out",
+                    str(out_file),
+                ]
+            )
         finally:
             sys.stderr = old_stderr
 
         self.assertEqual(rc, 1)
-        self.assertFalse(out_file.exists(), "Output file MUST NOT be written when trust verification fails")
+        self.assertFalse(
+            out_file.exists(),
+            "Output file MUST NOT be written when trust verification fails",
+        )
 
     def test_07_finding_ek_out_equal_to_catalog_rejected(self) -> None:
         """Finding EK: Refuses --out path identical to --catalog path."""
         old_stderr = sys.stderr
         sys.stderr = io.StringIO()
         try:
-            rc = main([
-                "--catalog", str(self.catalog_file),
-                "--private-key-file", str(self.key_raw_file),
-                "--trust-file", str(self.test_trust_file),
-                "--out", str(self.catalog_file),
-            ])
+            rc = main(
+                [
+                    "--catalog",
+                    str(self.catalog_file),
+                    "--private-key-file",
+                    str(self.key_raw_file),
+                    "--trust-file",
+                    str(self.test_trust_file),
+                    "--out",
+                    str(self.catalog_file),
+                ]
+            )
         finally:
             sys.stderr = old_stderr
 
@@ -273,15 +322,24 @@ class TestSignCatalogTool(unittest.TestCase):
         env_isolated["LOCALAPPDATA"] = str(isolated_localappdata)
 
         from unittest.mock import patch
+
         with patch.dict(os.environ, env_isolated):
             out_file = self.tmp_path / "catalog_isolated_test.json"
-            sign_catalog(self.catalog_file, self.key_raw_file, out_file, trust_file=self.test_trust_file)
+            sign_catalog(
+                self.catalog_file,
+                self.key_raw_file,
+                out_file,
+                trust_file=self.test_trust_file,
+            )
             self.assertTrue(out_file.is_file())
 
             # Real LOCALAPPDATA\PAI\catalog_state.json in isolated dir should NOT exist,
             # because sign_catalog uses an isolated TemporaryDirectory for verification state!
             real_state = isolated_localappdata / "PAI" / "catalog_state.json"
-            self.assertFalse(real_state.exists(), "Real catalog_state.json must not be touched by sign_catalog")
+            self.assertFalse(
+                real_state.exists(),
+                "Real catalog_state.json must not be touched by sign_catalog",
+            )
 
     def test_09_finding_er_trust_root_logging_and_warning(self) -> None:
         """
@@ -296,19 +354,28 @@ class TestSignCatalogTool(unittest.TestCase):
         capture_out = io.StringIO()
         try:
             sys.stdout = capture_out
-            rc = main([
-                "--catalog", str(self.catalog_file),
-                "--private-key-file", str(self.key_raw_file),
-                "--trust-file", str(self.test_trust_file),
-                "--out", str(out_file),
-            ])
+            rc = main(
+                [
+                    "--catalog",
+                    str(self.catalog_file),
+                    "--private-key-file",
+                    str(self.key_raw_file),
+                    "--trust-file",
+                    str(self.test_trust_file),
+                    "--out",
+                    str(out_file),
+                ]
+            )
         finally:
             sys.stdout = old_stdout
 
         self.assertEqual(rc, 0)
         output = capture_out.getvalue()
         self.assertIn(f"Trust root: {self.test_trust_file.name}", output)
-        self.assertIn(f"WARNING: Using non-default trust root file: {self.test_trust_file.name}", output)
+        self.assertIn(
+            f"WARNING: Using non-default trust root file: {self.test_trust_file.name}",
+            output,
+        )
         self.assertNotIn(self.priv_key.private_bytes_raw().hex(), output)
 
         # Case 2: default trust root (no --trust-file)
@@ -322,11 +389,16 @@ class TestSignCatalogTool(unittest.TestCase):
         try:
             sys.stdout = capture_out_default
             sys.stderr = io.StringIO()
-            rc_default = main([
-                "--catalog", str(self.catalog_file),
-                "--private-key-file", str(self.key_raw_file),
-                "--out", str(out_fail),
-            ])
+            rc_default = main(
+                [
+                    "--catalog",
+                    str(self.catalog_file),
+                    "--private-key-file",
+                    str(self.key_raw_file),
+                    "--out",
+                    str(out_fail),
+                ]
+            )
         finally:
             sys.stdout, sys.stderr = old_stdout, old_stderr
 

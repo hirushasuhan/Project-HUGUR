@@ -48,6 +48,68 @@
     flex-direction: column;
     gap: 2px;
   }
+  /* Composer Outbound Privacy Status Strip */
+  .composer-privacy-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 12px;
+    margin-bottom: 8px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: 1.3;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+  }
+  .composer-privacy-bar.is-online {
+    border-color: var(--border-strong);
+    border-left: 2px solid var(--text-main);
+    color: var(--text-main);
+  }
+  .composer-privacy-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .composer-privacy-icon {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    color: var(--text-muted);
+  }
+  .composer-privacy-bar.is-online .composer-privacy-icon {
+    color: var(--text-main);
+  }
+  .composer-privacy-text {
+    letter-spacing: -0.01em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .composer-privacy-action-btn {
+    padding: 2px 8px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-card);
+    color: var(--text-main);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  }
+  .composer-privacy-action-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--text-main);
+  }
+
   .slash-item,
   .slash-popup-item {
     display: flex;
@@ -56,14 +118,29 @@
     padding: 8px 10px;
     border-radius: var(--radius-sm);
     cursor: pointer;
-    border-left: 2px solid transparent;
+    border-left: 3px solid transparent;
   }
   .slash-item:hover,
+  .slash-item.active,
   .slash-item.selected,
+  .slash-item[aria-selected="true"],
   .slash-popup-item:hover,
-  .slash-popup-item.selected {
+  .slash-popup-item.active,
+  .slash-popup-item.selected,
+  .slash-popup-item[aria-selected="true"] {
+    background: var(--surface-highlight);
+    border-left: 3px solid var(--text-main);
+  }
+  [data-theme="light"] .slash-item:hover,
+  [data-theme="light"] .slash-item.active,
+  [data-theme="light"] .slash-item.selected,
+  [data-theme="light"] .slash-item[aria-selected="true"],
+  [data-theme="light"] .slash-popup-item:hover,
+  [data-theme="light"] .slash-popup-item.active,
+  [data-theme="light"] .slash-popup-item.selected,
+  [data-theme="light"] .slash-popup-item[aria-selected="true"] {
     background: var(--bg-card-hover);
-    border-left: 2px solid var(--text-main);
+    border-left: 3px solid var(--text-main);
   }
   .slash-item-left { display: flex; align-items: center; gap: 10px; }
   .slash-cmd-pill {
@@ -477,7 +554,7 @@
   .btn-secondary {
     background: var(--bg-elevated);
     color: var(--text-main);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-control);
   }
   .btn-secondary:hover {
     background: var(--bg-card-hover);
@@ -485,8 +562,8 @@
   }
   [data-theme="light"] .btn-secondary {
     background: var(--bg-active);
-    color: var(--text-inverse);
-    border-color: var(--border-frost);
+    color: var(--text-primary);
+    border-color: var(--border-control);
   }
   [data-theme="light"] .btn-secondary:hover {
     background: var(--bg-muted-pill);
@@ -498,23 +575,23 @@
     border: 1px solid var(--btn-primary-bg);
   }
   .btn-success {
-    background: var(--accent-green);
-    color: var(--text-primary);
-    border: 1px solid var(--accent-green);
+    background: var(--btn-success-bg);
+    color: var(--btn-success-fg);
+    border: 1px solid var(--btn-success-bg);
   }
   .btn-warning {
-    background: var(--accent-amber);
-    color: var(--text-inverse);
-    border: 1px solid var(--accent-amber);
+    background: var(--btn-warning-bg);
+    color: var(--btn-warning-fg);
+    border: 1px solid var(--btn-warning-bg);
   }
   .spin {
     animation: spin 0.8s linear infinite;
   }
   .btn-danger,
   .btn-danger-solid {
-    background: var(--accent-red);
-    color: var(--text-primary);
-    border: 1px solid var(--accent-red);
+    background: var(--btn-danger-bg);
+    color: var(--btn-danger-fg);
+    border: 1px solid var(--btn-danger-bg);
   }
   .btn-danger:hover,
   .btn-danger-solid:hover {
@@ -854,11 +931,12 @@
   .warning-title { margin: 0 0 4px 0; font-size: var(--text-base); font-weight: 700; color: var(--accent-red); }
   .warning-text { font-size: var(--text-xs); color: var(--text-muted); line-height: 1.45; }
 
-  .offline-service-list { background: var(--bg-base); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 14px; }
-  .offline-service-list-title { font-weight: 700; font-size: var(--text-xs); margin-bottom: 10px; color: var(--accent-amber); }
-  .offline-service-items { list-style: none; padding: 0; margin: 0; font-size: var(--text-xs); display: flex; flex-direction: column; gap: 8px; }
-  .offline-service-item { display: flex; align-items: flex-start; gap: 10px; line-height: 1.45; color: var(--text-main); }
-  .offline-notice-box {
+  .online-consent-list { background: var(--bg-base); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 14px; }
+  .online-consent-list-title { font-weight: 700; font-size: var(--text-xs); margin-bottom: 10px; color: var(--text-main); }
+  .online-consent-items { list-style: none; padding: 0; margin: 0; font-size: var(--text-xs); display: flex; flex-direction: column; gap: 8px; }
+  .online-consent-item { display: flex; align-items: flex-start; gap: 10px; line-height: 1.45; color: var(--text-main); }
+  .online-consent-bullet { color: var(--text-muted); font-weight: 700; line-height: 1.3; }
+  .online-consent-notice {
     background: var(--bg-base); border: 1px solid var(--border-strong); border-left: 3px solid var(--text-main);
     padding: 12px 14px; border-radius: var(--radius-sm); font-size: var(--text-xs); line-height: 1.5;
     color: var(--text-main); display: flex; align-items: flex-start; gap: 10px;
@@ -1192,16 +1270,22 @@
     text-transform: uppercase;
     padding: 2px 8px;
     border-radius: 999px;
-    border: 1px solid var(--border-subtle);
+    border: 1px solid var(--border-control);
     background: transparent;
     color: var(--text-muted);
     cursor: pointer;
+    transition: background var(--trans-fast), color var(--trans-fast), border-color var(--trans-fast);
   }
   .mention-div-chip.active,
+  .mention-div-chip[aria-pressed="true"],
   .mention-div-chip:hover {
     background: var(--btn-primary-bg);
     color: var(--btn-primary-fg);
     border-color: var(--btn-primary-bg);
+  }
+  .mention-div-chip:focus-visible {
+    outline: 2px solid var(--text-main);
+    outline-offset: 2px;
   }
   .mention-agent-badges {
     display: flex;
@@ -1770,7 +1854,15 @@
     margin-bottom: 8px;
   }
 
-  .hm-sev-badge.style { background: rgba(59, 130, 246, 0.18); color: var(--accent); }
+  .hm-sev-badge.style { background: var(--status-info-bg); color: var(--accent); }
+
+  /* Keyboard focus for interactive controls in both monochrome themes (WCAG 2.2 G195). */
+  :is(button, a, summary, input, select, textarea, [role="button"], [tabindex]):focus-visible,
+  .toggle-pill:has(input:focus-visible),
+  .radio-pill:has(input:focus-visible) {
+    outline: 2px solid var(--border-glow);
+    outline-offset: 2px;
+  }
 }
 
 
@@ -1780,7 +1872,8 @@
     display: none;
   }
 
-  .hidden-accessible {
+  .hidden-accessible,
+  .sr-only {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -1802,5 +1895,87 @@
 
   body.tauri-native-titlebar .desktop-titlebar {
     display: none;
+  }
+
+  /* ==========================================================================
+     Reduced Motion Overrides (WCAG 2.2 SC 2.2.2, SC 2.3.3, C39, G4, G186)
+     Placed in @layer utilities so overrides beat all lower layers without !important.
+     ========================================================================== */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation: none;
+      transition: none;
+      scroll-behavior: auto;
+    }
+
+    .pulse-indicator,
+    .dot-flashing,
+    .dot-flashing::before,
+    .dot-flashing::after,
+    .conn-dot.testing {
+      animation: none;
+      opacity: 1;
+      transform: none;
+    }
+
+    .chat-generating-spinner::before,
+    .spin,
+    .spinner-inline,
+    .spinner-small,
+    .toast,
+    .office-wire-active {
+      animation: none;
+    }
+
+    .office-desk-card.working {
+      animation: none;
+      border-color: var(--accent-green);
+      box-shadow: 0 0 0 2px var(--status-success-border);
+    }
+
+    .office-working-dots::after {
+      animation: none;
+      content: "...";
+    }
+  }
+
+  html[data-reduced-motion="true"] *,
+  html[data-reduced-motion="true"] *::before,
+  html[data-reduced-motion="true"] *::after {
+    animation: none;
+    transition: none;
+    scroll-behavior: auto;
+  }
+
+  html[data-reduced-motion="true"] .pulse-indicator,
+  html[data-reduced-motion="true"] .dot-flashing,
+  html[data-reduced-motion="true"] .dot-flashing::before,
+  html[data-reduced-motion="true"] .dot-flashing::after,
+  html[data-reduced-motion="true"] .conn-dot.testing {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+
+  html[data-reduced-motion="true"] .chat-generating-spinner::before,
+  html[data-reduced-motion="true"] .spin,
+  html[data-reduced-motion="true"] .spinner-inline,
+  html[data-reduced-motion="true"] .spinner-small,
+  html[data-reduced-motion="true"] .toast,
+  html[data-reduced-motion="true"] .office-wire-active {
+    animation: none;
+  }
+
+  html[data-reduced-motion="true"] .office-desk-card.working {
+    animation: none;
+    border-color: var(--accent-green);
+    box-shadow: 0 0 0 2px var(--status-success-border);
+  }
+
+  html[data-reduced-motion="true"] .office-working-dots::after {
+    animation: none;
+    content: "...";
   }
 }

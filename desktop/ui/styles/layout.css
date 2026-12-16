@@ -586,7 +586,7 @@
     padding: 2px 7px;
     border-radius: var(--radius-sm);
     background: var(--bg-surface);
-    border: 1px solid var(--border-subtle);
+    border: 1px solid var(--border-control);
     color: var(--text-muted);
     transition: all 0.14s ease;
     user-select: none;
@@ -595,7 +595,7 @@
   }
   .toggle-pill:hover {
     background: var(--bg-card-hover);
-    border-color: var(--border-strong);
+    border-color: var(--border-glow);
     color: var(--text-main);
   }
   .toggle-pill input { display: none; }
@@ -639,6 +639,12 @@
   #toggle-factcheck:checked + .toggle-slider,
   .team-toggle-pill input:checked + .toggle-slider {
     background: var(--text-main);
+  }
+  #toggle-internet:checked ~ .toggle-text .icon-internet-lock {
+    display: none;
+  }
+  #toggle-internet:not(:checked) ~ .toggle-text .icon-internet-globe {
+    display: none;
   }
 
   /* Header Utilities & Theme Mode Toggle */
@@ -983,7 +989,8 @@
     font-family: var(--font-mono);
     color: var(--text-dim);
   }
-  .splash-pulse-dot {
+  .splash-pulse-dot,
+  .pulse-dot {
     display: inline-block;
     width: 7px;
     height: 7px;
@@ -995,5 +1002,17 @@
   @keyframes splashPulse {
     0%, 100% { opacity: 0.35; transform: scale(0.9); }
     50% { opacity: 1; transform: scale(1.15); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pulse-dot,
+    .splash-pulse-dot {
+      animation: none;
+      opacity: 1;
+      transform: none;
+    }
+    .progress-fill,
+    .splash-progress-fill {
+      transition: none;
+    }
   }
 }

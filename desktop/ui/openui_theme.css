@@ -143,7 +143,7 @@
   --openui-interactive-accent-disabled: var(--btn-primary-disabled);
 
   --openui-border-default: var(--border-subtle);
-  --openui-border-interactive: var(--border-frost);
+  --openui-border-interactive: var(--border-control);
   --openui-border-interactive-emphasis: var(--border-strong);
   --openui-border-interactive-selected: var(--border-glow);
   --openui-border-accent: var(--border-accent-subtle);
@@ -252,4 +252,9 @@
 .hugur-openui-root select,
 .hugur-openui-root textarea {
   font-family: var(--font-sans);
+}
+
+.hugur-openui-root :is(button, a, input, select, textarea, summary, [role="button"], [tabindex]):focus-visible {
+  outline: 2px solid var(--border-glow);
+  outline-offset: 2px;
 }
