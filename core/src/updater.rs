@@ -8,7 +8,7 @@
 //! - Exact file size and SHA-256 hash validation
 //! - Exhaustive directory walk ensuring no unlisted files exist in release package
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

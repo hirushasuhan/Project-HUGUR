@@ -10,7 +10,7 @@
 //! - Mandatory fields on security primitives (no permissive defaulting)
 //! - Numeric range checks (e.g. positive bounded `max_line_length`)
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
