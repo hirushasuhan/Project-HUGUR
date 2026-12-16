@@ -28,15 +28,15 @@ if __package__ == "research":
         model_resource_manager,
     )
     from research.atomic_io import atomic_write_text
+    from research.subprocess_win32 import no_window_kwargs
 else:
     import hardware_telemetry
     import ingest
     import model_family_spec
     import model_resource_manager
     from atomic_io import atomic_write_text
+    from subprocess_win32 import no_window_kwargs
 
-
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
 CURATED_FINETUNE_RECIPES: Dict[str, Dict[str, Any]] = {
     "gemma3-270m": {
@@ -234,15 +234,13 @@ def _detect_nvidia_vram_gb() -> Tuple[bool, str, float]:
             "stdin": subprocess.DEVNULL,
             "timeout": 4.0,
         }
-        if sys.platform == "win32":
-            kwargs["creationflags"] = _NO_WINDOW
         proc = subprocess.run(
             [
                 "nvidia-smi",
                 "--query-gpu=name,memory.total",
                 "--format=csv,noheader,nounits",
             ],
-            **kwargs,
+            **no_window_kwargs(kwargs),
         )
         if proc.returncode == 0 and (proc.stdout or "").strip():
             first = proc.stdout.strip().splitlines()[0]
@@ -868,9 +866,7 @@ def launch_local_finetune(
         "stdout": log_fh,
         "stderr": subprocess.STDOUT,
     }
-    if sys.platform == "win32":
-        kwargs["creationflags"] = _NO_WINDOW
-    proc = subprocess.Popen([str(venv_py), str(sp)], **kwargs)
+    proc = subprocess.Popen([str(venv_py), str(sp)], **no_window_kwargs(kwargs))
     return {
         "success": True,
         "pid": proc.pid,
