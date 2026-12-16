@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+
 from PIL import Image, ImageChops
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -66,7 +67,15 @@ def generate_assets(
         square_logo.paste(im, ((side - im.width) // 2, (side - im.height) // 2))
 
     # 1. Generate packaging/assets/hugur.ico (plus pai.ico for backwards compatibility)
-    ico_sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+    ico_sizes = [
+        (16, 16),
+        (24, 24),
+        (32, 32),
+        (48, 48),
+        (64, 64),
+        (128, 128),
+        (256, 256),
+    ]
     hugur_ico_path = assets_dir / "hugur.ico"
     square_logo.save(hugur_ico_path, format="ICO", sizes=ico_sizes)
     results["ico"] = hugur_ico_path
@@ -97,7 +106,9 @@ def generate_assets(
     public_logo_path = public_dir / "hugur-logo-512.png"
     logo_512_q.save(public_logo_path, format="PNG", optimize=True)
     if public_logo_path.stat().st_size >= 200 * 1024:
-        raise ValueError(f"public/hugur-logo-512.png exceeded 200 KB limit: {public_logo_path.stat().st_size} bytes")
+        raise ValueError(
+            f"public/hugur-logo-512.png exceeded 200 KB limit: {public_logo_path.stat().st_size} bytes"
+        )
     results["public_logo"] = public_logo_path
 
     # 5. Desktop UI assets
@@ -124,7 +135,9 @@ def generate_assets(
             ("icon.png", 512),
         ]:
             out_p = tauri_icons_dir / fname
-            square_rgba.resize((dim, dim), Image.Resampling.LANCZOS).save(out_p, format="PNG", optimize=True)
+            square_rgba.resize((dim, dim), Image.Resampling.LANCZOS).save(
+                out_p, format="PNG", optimize=True
+            )
             results[f"tauri_{fname}"] = out_p
 
         tauri_ico = tauri_icons_dir / "icon.ico"
@@ -135,7 +148,9 @@ def generate_assets(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate HUGUR AI branding and icon assets from logo.")
+    parser = argparse.ArgumentParser(
+        description="Generate HUGUR AI branding and icon assets from logo."
+    )
     parser.add_argument(
         "--source",
         default=REPO_ROOT / "public" / "HUGUR Logo.png",

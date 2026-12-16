@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 // Standalone build-time SHA-256 for binding compiled binary to repository conformance vector files,
 // embedding `research/trust.json` at compile time, and configuring Windows `pai-launcher` resources
 // without adding external build-dependencies.
