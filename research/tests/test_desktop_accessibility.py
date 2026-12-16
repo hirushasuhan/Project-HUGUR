@@ -36,6 +36,7 @@ class TestDesktopAccessibility(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
         cls.app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+        cls.style_css = (UI_DIR / "style.css").read_text(encoding="utf-8")
         cls.mcp_host_js = (UI_DIR / "mcp_app_host.js").read_text(encoding="utf-8")
         cls.parsed = _AccessibilityHTMLParser()
         cls.parsed.feed(cls.index_html)
@@ -131,6 +132,98 @@ class TestDesktopAccessibility(unittest.TestCase):
         )
         self.assertNotIn("messages-list", container_ids)
         self.assertIn('"messages-list"', self.app_js)
+
+    def test_native_header_model_select_and_custom_menu_removed(self) -> None:
+        tag, attrs = self.parsed.elements_by_id["header-model-select"]
+        self.assertEqual(tag, "select")
+        classes = attrs.get("class", "").split()
+        self.assertNotIn(
+            "hidden-accessible",
+            classes,
+            "#header-model-select must be visible rather than hidden behind a custom menu",
+        )
+        self.assertTrue(self.parsed.labels_by_for.get("header-model-select"))
+        self.assertTrue(attrs.get("aria-label", "").strip())
+
+        for removed_id in (
+            "custom-model-dropdown",
+            "custom-model-trigger",
+            "custom-model-menu",
+        ):
+            self.assertNotIn(removed_id, self.parsed.elements_by_id)
+            self.assertNotIn(removed_id, self.app_js)
+        for removed_fn in (
+            "setupCustomModelDropdown",
+            "updateTriggerLabel",
+            "selectCustomModel",
+        ):
+            self.assertNotIn(removed_fn, self.app_js)
+        self.assertNotIn(".custom-model-menu", self.style_css)
+        self.assertNotIn(".custom-model-trigger", self.style_css)
+
+    def test_chat_history_rows_use_sibling_native_buttons_and_keyboard_visible_delete(
+        self,
+    ) -> None:
+        self.assertIn(
+            '<button type="button" class="chat-history-item-content"', self.app_js
+        )
+        self.assertIn(
+            'class="btn-delete-session" title="Delete conversation" aria-label=',
+            self.app_js,
+        )
+        self.assertNotIn(
+            'item.addEventListener("click", () => switchChatSession(', self.app_js
+        )
+        delete_rule = re.search(r"\.btn-delete-session\s*\{([^}]*)\}", self.style_css)
+        self.assertIsNotNone(delete_rule)
+        self.assertNotIn("display: none", delete_rule.group(1))
+        self.assertIn(
+            ".chat-history-item:focus-within .btn-delete-session", self.style_css
+        )
+        self.assertIn(".btn-delete-session:focus-visible", self.style_css)
+
+    def test_interactive_pills_files_and_generated_images_use_native_buttons(
+        self,
+    ) -> None:
+        self.assertIn('<button type="button" class="team-file-pill"', self.app_js)
+        self.assertIn('<button type="button" class="phub-model-pill', self.app_js)
+        self.assertIn("aria-pressed=\"${isMActive ? 'true' : 'false'}\"", self.app_js)
+        self.assertIn(
+            '<button type="button" class="generated-chat-image-btn"', self.app_js
+        )
+        file_tree_match = re.search(
+            r"function renderFileTree\(files, basePath\)\s*\{(.*?)\n\}",
+            self.app_js,
+            re.S,
+        )
+        self.assertIsNotNone(file_tree_match)
+        self.assertIn('document.createElement("button")', file_tree_match.group(1))
+        self.assertIn('item.type = "button";', file_tree_match.group(1))
+        self.assertIn('item.setAttribute("aria-current"', file_tree_match.group(1))
+
+    def test_toggle_pill_inputs_are_visually_hidden_not_display_none(self) -> None:
+        toggle_input_rule = re.search(
+            r"\.toggle-pill input\s*\{([^}]*)\}", self.style_css
+        )
+        self.assertIsNotNone(toggle_input_rule)
+        body = toggle_input_rule.group(1)
+        self.assertNotIn("display: none", body)
+        self.assertIn("position: absolute", body)
+        self.assertIn(".toggle-pill:has(input:focus-visible)", self.style_css)
+
+    def test_floating_widgets_are_landmark_regions_without_container_click_handlers(
+        self,
+    ) -> None:
+        for widget_id in ("floating-download-widget", "floating-update-widget"):
+            self.assertIn(widget_id, self.parsed.elements_by_id)
+            _, attrs = self.parsed.elements_by_id[widget_id]
+            self.assertEqual(attrs.get("role"), "region")
+            self.assertTrue(attrs.get("aria-label", "").strip())
+
+        _, close_attrs = self.parsed.elements_by_id["btn-floating-update-close"]
+        self.assertTrue(close_attrs.get("aria-label", "").strip())
+        self.assertNotIn("floatingDownloadWidget.addEventListener", self.app_js)
+        self.assertNotIn("floatingWidget?.addEventListener", self.app_js)
 
 
 if __name__ == "__main__":
