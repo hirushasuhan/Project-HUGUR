@@ -1360,7 +1360,8 @@ class TestBridgeDifferential(unittest.TestCase):
                 # Initial call succeeds and populates stat-validated hash cache
                 self.assertTrue(call_core_bridge("is_secret_file", path=".env"))
                 self.assertIsNotNone(pai_core_bridge._CORE_BIN_HASH_CACHE)
-                self.assertEqual(pai_core_bridge._CORE_BIN_HASH_CACHE[3], orig_sha)
+                self.assertEqual(len(pai_core_bridge._CORE_BIN_HASH_CACHE), 7)
+                self.assertEqual(pai_core_bridge._CORE_BIN_HASH_CACHE[6], orig_sha)
 
                 # Modify binary bytes on disk (size changes -> stat invalidates cache immediately)
                 pai_core_bridge._shutdown_bridge_worker()
@@ -1376,6 +1377,213 @@ class TestBridgeDifferential(unittest.TestCase):
 
                 with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError) as ctx:
                     pai_core_bridge.find_core_binary()
+                self.assertIn("failed pinned SHA-256 check", str(ctx.exception))
+            finally:
+                for k, v in old_env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+                pai_core_bridge.reset_core_binary_cache()
+
+    def test_stray_whitespace_frame_tears_down_worker_and_recovers(self):
+        """Verifies stray frames and malformed responses tear down the worker atomically without 1-frame desync."""
+        from unittest import mock
+
+        with (
+            mock.patch.object(pai_core_bridge, "PAI_USE_RUST_CORE", True),
+            mock.patch.dict(
+                os.environ,
+                {
+                    "HUGUR_USE_RUST_CORE": "1",
+                    "PAI_USE_RUST_CORE": "1",
+                    "HUGUR_RUST_FALLBACK_PYTHON": "0",
+                    "PAI_RUST_FALLBACK_PYTHON": "0",
+                },
+            ),
+        ):
+            pai_core_bridge.reset_core_binary_cache()
+            self.assertTrue(pai_core_bridge.is_secret_file(".env"))
+            proc1 = pai_core_bridge._BRIDGE_WORKER._proc
+            self.assertIsNotNone(proc1)
+
+            # 1. Pre-existing stray whitespace frame in _resp_queue
+            pai_core_bridge._BRIDGE_WORKER._resp_queue.put((b"   \r", None))
+            with self.assertRaises(pai_core_bridge.BridgeProtocolError):
+                call_core_bridge("is_secret_file", path=".env")
+            self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
+            self.assertIsNotNone(proc1.poll(), "Worker must be killed on stray queue residue")
+
+            # Next call spawns a clean worker and returns True (no 1-frame desync)
+            self.assertTrue(pai_core_bridge.is_secret_file(".env"))
+            self.assertIsNotNone(pai_core_bridge.get_bridge_worker_pid())
+
+            # 2. In-flight framing anomalies (blank, invalid JSON, non-dict, unexpected status)
+            anomalies = [
+                ((b"   \t\r", None), pai_core_bridge.BridgeProtocolError),
+                ((b"{not-valid-json", None), pai_core_bridge.BridgeProtocolError),
+                ((b"[1, 2, 3]", None), TypeError),
+                ((b'{"status":"bogus","result":false}', None), pai_core_bridge.BridgeProtocolError),
+            ]
+            for injected, expected_exc in anomalies:
+                proc_before = pai_core_bridge._BRIDGE_WORKER._proc
+                self.assertIsNotNone(proc_before)
+                orig_get = pai_core_bridge._BRIDGE_WORKER._resp_queue.get
+
+                def fake_get(*args, **kwargs):
+                    # Allow pre-write get_nowait() (block=False) to see empty queue, then inject anomaly on read
+                    if args == (False,) or kwargs.get("block") is False:
+                        return orig_get(*args, **kwargs)
+                    return injected
+
+                with mock.patch.object(
+                    pai_core_bridge._BRIDGE_WORKER._resp_queue,
+                    "get",
+                    side_effect=fake_get,
+                ):
+                    with self.assertRaises(expected_exc):
+                        call_core_bridge("is_secret_file", path=".env")
+
+                self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
+                self.assertIsNotNone(proc_before.poll(), f"Worker must be killed on anomaly {injected!r}")
+                self.assertTrue(pai_core_bridge.is_secret_file(".env"))
+
+    def test_stalled_worker_large_payload_times_out_and_shutdown_does_not_block(self):
+        """Verifies a 256 KiB write to a stalled worker times out within budget and does not deadlock shutdown."""
+        import signal
+        from unittest import mock
+
+        pai_core_bridge.reset_core_binary_cache()
+        binary = find_core_binary()
+        payload = {"op": "sanitize_text_content", "text": "A" * (256 * 1024)}
+        req_bytes = json.dumps(payload).encode("utf-8")
+
+        if hasattr(signal, "SIGSTOP"):
+            self.assertTrue(call_core_bridge("is_secret_file", path=".env"))
+            proc = pai_core_bridge._BRIDGE_WORKER._proc
+            self.assertIsNotNone(proc)
+            os.kill(proc.pid, signal.SIGSTOP)
+        else:
+            # On Windows (no SIGSTOP), spawn a child process that never reads stdin so a 256 KiB
+            # write fills the pipe buffer and blocks the daemon writer thread identically.
+            orig_popen = subprocess.Popen
+
+            def sleeping_popen(cmd, **kwargs):
+                return orig_popen([sys.executable, "-c", "import time; time.sleep(30)"], **kwargs)
+
+            with mock.patch.object(pai_core_bridge.subprocess, "Popen", side_effect=sleeping_popen):
+                with pai_core_bridge._BRIDGE_WORKER._lock:
+                    pai_core_bridge._BRIDGE_WORKER._spawn_locked(binary)
+            proc = pai_core_bridge._BRIDGE_WORKER._proc
+            self.assertIsNotNone(proc)
+
+        try:
+            t0 = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                pai_core_bridge._BRIDGE_WORKER.request(
+                    binary, req_bytes, op="sanitize_text_content", timeout=0.2
+                )
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 1.0, f"Stalled write timeout took too long: {elapsed:.3f}s")
+            self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
+            self.assertIsNotNone(proc.poll(), "Stalled worker must be killed and reaped on timeout")
+
+            t_shut = time.monotonic()
+            pai_core_bridge._shutdown_bridge_worker()
+            self.assertLess(time.monotonic() - t_shut, 0.5, "_shutdown_bridge_worker must not block")
+
+            # Subsequent call recovers cleanly with a fresh worker
+            self.assertTrue(call_core_bridge("is_secret_file", path=".env"))
+        finally:
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+
+    def test_verify_ed25519_non_ascii_hex_fails_closed_without_crashing_worker(self):
+        """Verifies non-ASCII UTF-8 hex inputs to VerifyEd25519 return False and keep the persistent worker alive."""
+        pai_core_bridge.reset_core_binary_cache()
+        self.assertTrue(call_core_bridge("is_secret_file", path=".env"))
+        pid_before = pai_core_bridge.get_bridge_worker_pid()
+        self.assertIsNotNone(pid_before)
+
+        valid_pk = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+        valid_sig = (
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+            "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        )
+        non_ascii_pk_64 = "a\u20ac" + ("0" * 60)
+        non_ascii_sig_128 = "a\u20ac" + ("0" * 124)
+        non_ascii_msg = "a\u20ac"
+        self.assertEqual(len(non_ascii_pk_64.encode("utf-8")), 64)
+        self.assertEqual(len(non_ascii_sig_128.encode("utf-8")), 128)
+        self.assertEqual(len(non_ascii_msg.encode("utf-8")), 4)
+
+        for pk, msg, sig in (
+            (non_ascii_pk_64, "", valid_sig),
+            (valid_pk, "", non_ascii_sig_128),
+            (valid_pk, non_ascii_msg, valid_sig),
+        ):
+            res = call_core_bridge(
+                "verify_ed25519",
+                public_key_hex=pk,
+                message_hex=msg,
+                signature_hex=sig,
+            )
+            self.assertIs(res, False)
+            self.assertEqual(
+                pai_core_bridge.get_bridge_worker_pid(),
+                pid_before,
+                "Persistent worker PID must remain alive after non-ASCII VerifyEd25519 input",
+            )
+
+    def test_same_size_mtime_preserved_atomic_replacement_invalidates_hash_cache(self):
+        """Verifies atomic same-size replacement preserving mtime_ns invalidates _CORE_BIN_HASH_CACHE and fails closed."""
+        import hashlib
+
+        orig_bin = find_core_binary()
+        with tempfile.TemporaryDirectory(prefix="pai_pin_replace_test_") as tmp_dir:
+            bin_copy = os.path.join(tmp_dir, os.path.basename(orig_bin))
+            shutil.copy2(orig_bin, bin_copy)
+            os.chmod(bin_copy, 0o755)
+            with open(bin_copy, "rb") as f:
+                orig_bytes = f.read()
+            orig_sha = hashlib.sha256(orig_bytes).hexdigest()
+
+            old_env = {
+                k: os.environ.get(k)
+                for k in ("HUGUR_CORE_BIN", "PAI_CORE_BIN", "HUGUR_CORE_SHA256", "PAI_CORE_SHA256")
+            }
+            try:
+                os.environ["HUGUR_CORE_BIN"] = bin_copy
+                os.environ["HUGUR_CORE_SHA256"] = orig_sha
+                os.environ.pop("PAI_CORE_BIN", None)
+                os.environ.pop("PAI_CORE_SHA256", None)
+                pai_core_bridge.reset_core_binary_cache()
+
+                # Populate _CORE_BIN_HASH_CACHE
+                self.assertTrue(call_core_bridge("is_secret_file", path=".env"))
+                orig_stat = os.stat(bin_copy)
+
+                # Atomically replace with same-size tampered binary preserving mtime_ns
+                pai_core_bridge._shutdown_bridge_worker()
+                tampered_bytes = bytearray(orig_bytes)
+                tampered_bytes[-1] ^= 0xFF
+                tmp_replacement = bin_copy + ".tampered"
+                with open(tmp_replacement, "wb") as f:
+                    f.write(tampered_bytes)
+                os.chmod(tmp_replacement, 0o755)
+                os.utime(tmp_replacement, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+                os.replace(tmp_replacement, bin_copy)
+
+                new_stat = os.stat(bin_copy)
+                self.assertEqual(new_stat.st_size, orig_stat.st_size)
+                self.assertEqual(new_stat.st_mtime_ns, orig_stat.st_mtime_ns)
+
+                with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError) as ctx:
+                    pai_core_bridge._verify_pinned_binary_hash(bin_copy)
                 self.assertIn("failed pinned SHA-256 check", str(ctx.exception))
             finally:
                 for k, v in old_env.items():
