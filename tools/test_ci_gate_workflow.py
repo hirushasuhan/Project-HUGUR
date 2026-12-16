@@ -64,13 +64,20 @@ def extract_top_level_jobs(workflow_text: str) -> list[str]:
 def extract_job_block(workflow_text: str, job_id: str) -> str:
     """Return the indented YAML block for a single job under `jobs:`."""
     lines = workflow_text.splitlines()
+    in_jobs = False
     start = None
     for idx, line in enumerate(lines):
+        if not in_jobs:
+            if re.match(r"^jobs:\s*$", line):
+                in_jobs = True
+            continue
+        if re.match(r"^\S", line):
+            break
         if re.match(rf"^  {re.escape(job_id)}:\s*$", line):
             start = idx
             break
     if start is None:
-        raise AssertionError(f"Job {job_id!r} not found in {WORKFLOW_PATH}")
+        raise AssertionError(f"Job {job_id!r} not found in workflow")
 
     end = len(lines)
     for idx in range(start + 1, len(lines)):
@@ -80,6 +87,50 @@ def extract_job_block(workflow_text: str, job_id: str) -> str:
             end = idx
             break
     return "\n".join(lines[start:end])
+
+
+def find_invalid_job_timeouts(workflow_text: str) -> list[str]:
+    """Return timeout policy violations for all runnable jobs in a workflow.
+
+    Every runnable job with a 4-space-indented `runs-on:` must declare a
+    4-space-indented integer `timeout-minutes` strictly between 0 and 360.
+    Reusable workflow caller jobs (`uses:` without `runs-on:`) are skipped
+    for the timeout requirement and must not set `timeout-minutes`.
+    """
+    violations: list[str] = []
+    for job_id in extract_top_level_jobs(workflow_text):
+        block = extract_job_block(workflow_text, job_id)
+        has_runs_on = bool(re.search(r"^    runs-on:\s*\S", block, flags=re.MULTILINE))
+        has_uses = bool(re.search(r"^    uses:\s*\S", block, flags=re.MULTILINE))
+        timeout_match = re.search(
+            r"^    timeout-minutes:\s*(.+?)\s*$", block, flags=re.MULTILINE
+        )
+
+        if not has_runs_on:
+            if has_uses and timeout_match is not None:
+                violations.append(
+                    f"reusable caller job {job_id!r} must not set timeout-minutes"
+                )
+            continue
+
+        if timeout_match is None:
+            violations.append(f"runnable job {job_id!r} is missing timeout-minutes")
+            continue
+
+        raw_value = timeout_match.group(1).split("#", 1)[0].strip()
+        if not re.fullmatch(r"\d+", raw_value):
+            violations.append(
+                f"runnable job {job_id!r} has non-integer timeout-minutes: {raw_value!r}"
+            )
+            continue
+
+        minutes = int(raw_value)
+        if minutes <= 0 or minutes >= 360:
+            violations.append(
+                f"runnable job {job_id!r} has out-of-range timeout-minutes: {minutes}"
+            )
+
+    return violations
 
 
 def extract_ci_gate_python_script(workflow_text: str) -> str:
@@ -167,6 +218,62 @@ class TestCiGateWorkflow(unittest.TestCase):
             j for j in extract_top_level_jobs(self.workflow_text) if j != "ci-gate"
         ]
         self.assertEqual(set(declared_needs), set(all_non_gate_jobs))
+
+    def test_all_workflows_define_bounded_job_timeouts(self) -> None:
+        workflow_paths = sorted(WORKFLOWS_DIR.glob("*.yml"))
+        self.assertTrue(workflow_paths, f"No workflow files found in {WORKFLOWS_DIR}")
+        for path in workflow_paths:
+            with self.subTest(workflow=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertTrue(
+                    extract_top_level_jobs(text),
+                    f"{path.name} must define at least one job",
+                )
+                violations = find_invalid_job_timeouts(text)
+                self.assertEqual(
+                    violations,
+                    [],
+                    f"{path.name} has job timeout violations: {violations}",
+                )
+
+    def test_job_timeout_validator_negative_controls(self) -> None:
+        sample = textwrap.dedent(
+            """\
+            name: Sample
+            on: push
+            jobs:
+              caller-job:
+                uses: ./.github/workflows/reusable.yml
+              missing-timeout:
+                runs-on: ubuntu-latest
+                steps:
+                  - name: Step with timeout only
+                    timeout-minutes: 10
+                    run: echo ok
+              default-timeout:
+                runs-on: ubuntu-latest
+                timeout-minutes: 360
+                steps:
+                  - run: echo ok
+              non-integer-timeout:
+                runs-on: ubuntu-latest
+                timeout-minutes: "15"
+                steps:
+                  - run: echo ok
+              valid-job:
+                runs-on: ubuntu-latest
+                timeout-minutes: 15
+                steps:
+                  - run: echo ok
+            """
+        )
+        violations = find_invalid_job_timeouts(sample)
+        self.assertEqual(len(violations), 3, f"Unexpected violations: {violations}")
+        self.assertTrue(any("missing-timeout" in v for v in violations))
+        self.assertTrue(any("default-timeout" in v for v in violations))
+        self.assertTrue(any("non-integer-timeout" in v for v in violations))
+        self.assertFalse(any("caller-job" in v for v in violations))
+        self.assertFalse(any("valid-job" in v for v in violations))
 
     def test_windows_ci_runs_ci_gate_and_drift_unit_tests(self) -> None:
         self.assertIn("tools/test_ci_gate_workflow.py", self.workflow_text)
