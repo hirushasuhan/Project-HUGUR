@@ -1467,101 +1467,12 @@ function setupNavigation() {
     }
   });
 
-  const onlineConsentModal = document.getElementById("online-consent-modal");
-  const onlineConsentTitle = document.getElementById("online-consent-title");
-  const onlineConsentLead = document.getElementById("online-consent-lead");
-  const btnCancelOnlineConsent = document.getElementById("btn-cancel-online-consent-modal");
-  const btnCloseOnlineConsent = document.getElementById("btn-close-online-consent-modal");
-  const btnConfirmOnlineConsent = document.getElementById("btn-confirm-online-consent-modal");
+  initOnlineConsentModal();
+
   const btnComposerPrivacyAction = document.getElementById("btn-composer-privacy-action");
-
-  let pendingOnlineConsentMode = null; // "internet" | "factcheck" | "factcheck_and_internet"
-
-  function closeOnlineConsentModal() {
-    if (onlineConsentModal) onlineConsentModal.classList.add("hidden");
-    pendingOnlineConsentMode = null;
-  }
-
-  function openOnlineConsentModal(mode) {
-    pendingOnlineConsentMode = mode;
-    if (onlineConsentTitle && onlineConsentLead && btnConfirmOnlineConsent && btnCancelOnlineConsent) {
-      if (mode === "factcheck") {
-        onlineConsentTitle.textContent = "Enable Live Fact-Checking?";
-        onlineConsentLead.textContent =
-          "Enabling Fact-Check sends up to 3 factual sentences from every model reply to external web APIs (Wikipedia, DuckDuckGo, Wikidata, OpenAlex, and arXiv) for claim verification.";
-        btnCancelOnlineConsent.textContent = "Stay Offline";
-        btnConfirmOnlineConsent.textContent = "Enable Fact-Check";
-      } else if (mode === "factcheck_and_internet") {
-        onlineConsentTitle.textContent = "Enable Online Mode & Fact-Checking?";
-        onlineConsentLead.textContent =
-          "Fact-Checking requires Online mode. Confirming sends chat prompts and up to 3 sentences from every model reply to external web APIs (Wikipedia, DuckDuckGo, Wikidata, OpenAlex, and arXiv).";
-        btnCancelOnlineConsent.textContent = "Stay Offline";
-        btnConfirmOnlineConsent.textContent = "Enable Online & Fact-Check";
-      } else {
-        onlineConsentTitle.textContent = "Enable Online Web Grounding?";
-        onlineConsentLead.textContent =
-          "Enabling Online mode allows HUGUR Studio to send chat prompts (and model replies when Fact-Check is enabled) to external web APIs for live grounding and verification.";
-        btnCancelOnlineConsent.textContent = "Stay Offline";
-        btnConfirmOnlineConsent.textContent = "Enable Online Mode";
-      }
-    }
-    if (onlineConsentModal) {
-      onlineConsentModal.classList.remove("hidden");
-    }
-  }
-
-  if (btnCancelOnlineConsent) {
-    btnCancelOnlineConsent.addEventListener("click", () => {
-      const mode = pendingOnlineConsentMode;
-      closeOnlineConsentModal();
-      if (mode === "internet" || mode === "factcheck_and_internet") {
-        if (toggleInternet) toggleInternet.checked = false;
-      }
-      if (mode === "factcheck" || mode === "factcheck_and_internet") {
-        if (toggleFactcheck) toggleFactcheck.checked = false;
-      }
-      updateComposerPrivacyBar(
-        Boolean(toggleInternet && toggleInternet.checked),
-        Boolean(toggleFactcheck && toggleFactcheck.checked)
-      );
-    });
-  }
-  if (btnCloseOnlineConsent) {
-    btnCloseOnlineConsent.addEventListener("click", () => {
-      const mode = pendingOnlineConsentMode;
-      closeOnlineConsentModal();
-      if (mode === "internet" || mode === "factcheck_and_internet") {
-        if (toggleInternet) toggleInternet.checked = false;
-      }
-      if (mode === "factcheck" || mode === "factcheck_and_internet") {
-        if (toggleFactcheck) toggleFactcheck.checked = false;
-      }
-      updateComposerPrivacyBar(
-        Boolean(toggleInternet && toggleInternet.checked),
-        Boolean(toggleFactcheck && toggleFactcheck.checked)
-      );
-    });
-  }
-  if (btnConfirmOnlineConsent) {
-    btnConfirmOnlineConsent.addEventListener("click", async () => {
-      const mode = pendingOnlineConsentMode;
-      closeOnlineConsentModal();
-      if (mode === "internet") {
-        await applyInternetState(true);
-      } else if (mode === "factcheck") {
-        await applyFactcheckState(true);
-      } else if (mode === "factcheck_and_internet") {
-        const onlineOk = await applyInternetState(true);
-        if (onlineOk) {
-          await applyFactcheckState(true);
-        }
-      }
-    });
-  }
-
   if (btnComposerPrivacyAction) {
     btnComposerPrivacyAction.addEventListener("click", async () => {
-      const isOnline = Boolean(toggleInternet && toggleInternet.checked);
+      const isOnline = isInternetOnline();
       if (!isOnline) {
         openOnlineConsentModal("internet");
       } else {
@@ -1589,7 +1500,7 @@ function setupNavigation() {
       // Opting in to Fact-Check: require explicit outbound consent disclosure first
       e.preventDefault();
       toggleFactcheck.checked = false;
-      if (toggleInternet && !toggleInternet.checked) {
+      if (!isInternetOnline()) {
         openOnlineConsentModal("factcheck_and_internet");
       } else {
         openOnlineConsentModal("factcheck");
@@ -1602,6 +1513,131 @@ function setupNavigation() {
 
   // Start fail-closed in Local-Only state until /api/status syncs persisted backend state
   updateInternetUIState(false, null, false);
+}
+
+let pendingOnlineConsentMode = null; // "internet" | "factcheck" | "factcheck_and_internet"
+let pendingOnlineConsentOptions = null; // { onConfirm?: () => void|Promise<void>, onCancel?: () => void }
+let _onlineConsentModalBound = false;
+
+function isInternetOnline() {
+  return Boolean(toggleInternet && toggleInternet.checked);
+}
+
+function isCloudModelName(modelName) {
+  if (!modelName) return false;
+  const cloudProviders = window.__cloudProviders || [];
+  for (const p of cloudProviders) {
+    if (Array.isArray(p.models) && p.models.includes(modelName)) return true;
+  }
+  const configured = window.__configuredCloudModels || [];
+  for (const cm of configured) {
+    if (cm && cm.model_name === modelName) return true;
+  }
+  return false;
+}
+
+function closeOnlineConsentModal() {
+  const onlineConsentModal = document.getElementById("online-consent-modal");
+  if (onlineConsentModal) onlineConsentModal.classList.add("hidden");
+  pendingOnlineConsentMode = null;
+  pendingOnlineConsentOptions = null;
+}
+
+function openOnlineConsentModal(mode, options) {
+  const onlineConsentModal = document.getElementById("online-consent-modal");
+  const onlineConsentTitle = document.getElementById("online-consent-title");
+  const onlineConsentLead = document.getElementById("online-consent-lead");
+  const btnCancelOnlineConsent = document.getElementById("btn-cancel-online-consent-modal");
+  const btnConfirmOnlineConsent = document.getElementById("btn-confirm-online-consent-modal");
+
+  pendingOnlineConsentMode = mode || "internet";
+  pendingOnlineConsentOptions = options && typeof options === "object" ? options : null;
+
+  if (onlineConsentTitle && onlineConsentLead && btnConfirmOnlineConsent && btnCancelOnlineConsent) {
+    if (pendingOnlineConsentMode === "factcheck") {
+      onlineConsentTitle.textContent = "Enable Live Fact-Checking?";
+      onlineConsentLead.textContent =
+        "Enabling Fact-Check sends up to 3 factual sentences from every model reply to external web APIs (Wikipedia, DuckDuckGo, Wikidata, OpenAlex, and arXiv) for claim verification.";
+      btnCancelOnlineConsent.textContent = "Stay Offline";
+      btnConfirmOnlineConsent.textContent = "Enable Fact-Check";
+    } else if (pendingOnlineConsentMode === "factcheck_and_internet") {
+      onlineConsentTitle.textContent = "Enable Online Mode & Fact-Checking?";
+      onlineConsentLead.textContent =
+        "Fact-Checking requires Online mode. Confirming sends chat prompts and up to 3 sentences from every model reply to external web APIs (Wikipedia, DuckDuckGo, Wikidata, OpenAlex, and arXiv).";
+      btnCancelOnlineConsent.textContent = "Stay Offline";
+      btnConfirmOnlineConsent.textContent = "Enable Online & Fact-Check";
+    } else {
+      onlineConsentTitle.textContent = "Enable Online Web Grounding?";
+      onlineConsentLead.textContent =
+        "Enabling Online mode allows HUGUR Studio to send chat prompts (and model replies when Fact-Check is enabled) to external web APIs for live grounding and verification.";
+      btnCancelOnlineConsent.textContent = "Stay Offline";
+      btnConfirmOnlineConsent.textContent = "Enable Online Mode";
+    }
+  }
+  if (onlineConsentModal) {
+    onlineConsentModal.classList.remove("hidden");
+  }
+}
+
+function handleOnlineConsentCancel() {
+  const mode = pendingOnlineConsentMode;
+  const opts = pendingOnlineConsentOptions;
+  closeOnlineConsentModal();
+  if (mode === "internet" || mode === "factcheck_and_internet") {
+    if (toggleInternet) toggleInternet.checked = false;
+  }
+  if (mode === "factcheck" || mode === "factcheck_and_internet") {
+    if (toggleFactcheck) toggleFactcheck.checked = false;
+  }
+  updateComposerPrivacyBar(
+    Boolean(toggleInternet && toggleInternet.checked),
+    Boolean(toggleFactcheck && toggleFactcheck.checked)
+  );
+  if (opts && typeof opts.onCancel === "function") {
+    opts.onCancel();
+  }
+}
+
+async function handleOnlineConsentConfirm() {
+  const mode = pendingOnlineConsentMode;
+  const opts = pendingOnlineConsentOptions;
+  closeOnlineConsentModal();
+  let confirmedOk = false;
+  if (mode === "internet") {
+    confirmedOk = await applyInternetState(true);
+  } else if (mode === "factcheck") {
+    confirmedOk = await applyFactcheckState(true);
+  } else if (mode === "factcheck_and_internet") {
+    const onlineOk = await applyInternetState(true);
+    if (onlineOk) {
+      confirmedOk = await applyFactcheckState(true);
+    }
+  }
+  if (confirmedOk && opts && typeof opts.onConfirm === "function") {
+    await opts.onConfirm();
+  }
+}
+
+function initOnlineConsentModal() {
+  if (_onlineConsentModalBound) return;
+  _onlineConsentModalBound = true;
+  const btnCancelOnlineConsent = document.getElementById("btn-cancel-online-consent-modal");
+  const btnCloseOnlineConsent = document.getElementById("btn-close-online-consent-modal");
+  const btnConfirmOnlineConsent = document.getElementById("btn-confirm-online-consent-modal");
+  const btnCloudEnableOnline = document.getElementById("btn-cloud-enable-online");
+
+  if (btnCancelOnlineConsent) {
+    btnCancelOnlineConsent.addEventListener("click", handleOnlineConsentCancel);
+  }
+  if (btnCloseOnlineConsent) {
+    btnCloseOnlineConsent.addEventListener("click", handleOnlineConsentCancel);
+  }
+  if (btnConfirmOnlineConsent) {
+    btnConfirmOnlineConsent.addEventListener("click", handleOnlineConsentConfirm);
+  }
+  if (btnCloudEnableOnline) {
+    btnCloudEnableOnline.addEventListener("click", () => openOnlineConsentModal("internet"));
+  }
 }
 
 async function applyFactcheckState(val) {
@@ -1698,24 +1734,24 @@ function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
     ? Boolean(isOnline && isFactcheck)
     : Boolean(isOnline && toggleFactcheck && toggleFactcheck.checked);
 
-  // 1. Factcheck toggle
+  // 1. Factcheck toggle (keep clickable while offline so clicking opens combined consent modal)
   if (toggleFactcheck) {
+    toggleFactcheck.disabled = false;
+    const lbl = toggleFactcheck.closest("label");
     if (!isOnline) {
       toggleFactcheck.checked = false;
-      toggleFactcheck.disabled = true;
-      const lbl = toggleFactcheck.closest("label");
       if (lbl) {
-        lbl.style.opacity = "0.5";
-        lbl.title = "Live Fact-Checking engine is disabled while offline (Internet disconnected)";
+        lbl.classList.add("is-offline-dependent");
+        lbl.style.opacity = "";
+        lbl.title = "Requires Online mode — click to review privacy disclosure and enable Online & Fact-Check";
       }
     } else {
-      toggleFactcheck.disabled = false;
       if (isFactcheck !== undefined) {
         toggleFactcheck.checked = effectiveFactcheck;
       }
-      const lbl = toggleFactcheck.closest("label");
       if (lbl) {
-        lbl.style.opacity = "1";
+        lbl.classList.remove("is-offline-dependent");
+        lbl.style.opacity = "";
         lbl.title = "Toggle real-time fact-checking & citation verification";
       }
     }
@@ -1723,6 +1759,12 @@ function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
 
   // 1b. Composer outbound privacy status strip
   updateComposerPrivacyBar(isOnline, effectiveFactcheck);
+
+  // 1c. Cloud AI offline status banner
+  const cloudOfflineBanner = document.getElementById("cloud-offline-banner");
+  if (cloudOfflineBanner) {
+    cloudOfflineBanner.classList.toggle("hidden", Boolean(isOnline));
+  }
 
   // 2. Web search panel inputs
   const toolSearchQuery = document.getElementById("tool-search-query");
@@ -1749,11 +1791,18 @@ function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
   if (searchResultBox) {
     if (!isOnline) {
       searchResultBox.innerHTML = `
-        <div class="offline-warning-banner" style="padding:16px; border:1px solid var(--accent-red); border-radius:4px; background:var(--bg-card); color:var(--text-main);">
-          <strong style="color:var(--accent-red);">Complete Offline Air-Gap Mode Active</strong>
-          <p style="margin: 6px 0 0; font-size: 13px; color: var(--text-muted);">Live web search, Wikipedia queries, and external intelligence sources are strictly cut off while offline. Re-enable Internet in the top bar to restore web search.</p>
+        <div class="offline-warning-banner">
+          <div class="offline-banner-copy">
+            <strong class="offline-banner-title">Complete Offline Air-Gap Mode Active</strong>
+            <p class="offline-banner-desc">Live web search, Wikipedia queries, and external intelligence sources are strictly cut off while offline. Enable Online mode to restore web search.</p>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm btn-inline-enable-online" id="btn-search-enable-online">Enable Online Mode...</button>
         </div>
       `;
+      const btnSearchEnableOnline = searchResultBox.querySelector("#btn-search-enable-online");
+      if (btnSearchEnableOnline) {
+        btnSearchEnableOnline.addEventListener("click", () => openOnlineConsentModal("internet"));
+      }
     } else if (searchResultBox.innerHTML && searchResultBox.innerHTML.includes("Complete Offline Air-Gap Mode Active")) {
       searchResultBox.textContent = "Enter a search query above or click a suggested topic to explore live internet data.";
     }
@@ -1783,6 +1832,9 @@ function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
   }
   if (window.__lastTeamRosterState && typeof renderTeamRoster === "function") {
     renderTeamRoster(window.__lastTeamRosterState.roster, window.__lastTeamRosterState.availableModels);
+  }
+  if (Array.isArray(window.__cloudProviders) && window.__cloudProviders.length > 0 && typeof renderCloudProvidersHub === "function") {
+    renderCloudProvidersHub(window.__cloudProviders, activeModel, window.__cloudHealth);
   }
 }
 
@@ -9911,6 +9963,30 @@ function renderSkillsList(skills) {
     const toggle = card.querySelector(".skill-toggle-input");
     toggle.addEventListener("change", async (e) => {
       const val = e.target.checked;
+      if (skill.id === "internet") {
+        if (val) {
+          e.target.checked = false;
+          openOnlineConsentModal("internet");
+          return;
+        }
+        await applyInternetState(false);
+        if (isInternetOnline()) {
+          e.target.checked = true;
+        }
+        return;
+      }
+      if (skill.id === "factcheck") {
+        if (val) {
+          e.target.checked = false;
+          openOnlineConsentModal(isInternetOnline() ? "factcheck" : "factcheck_and_internet");
+          return;
+        }
+        const ok = await applyFactcheckState(false);
+        if (!ok) {
+          e.target.checked = true;
+        }
+        return;
+      }
       try {
         const res = await fetch(`${API_BASE}/api/skills/toggle`, {
           method: "POST",
@@ -9918,19 +9994,15 @@ function renderSkillsList(skills) {
           body: JSON.stringify({ skill: skill.id, enabled: val }),
         });
         const d = await res.json();
-        if (d.success) {
+        if (res.ok && d.success) {
           showToast(`Skill "${skill.name}" ${val ? "activated" : "deactivated"}`, "info", "Skill Updated");
-          if (skill.id === "internet") {
-            if (toggleInternet) toggleInternet.checked = val;
-            updateInternetUIState(val, null, val ? Boolean(toggleFactcheck && toggleFactcheck.checked) : false);
-          }
-          if (skill.id === "factcheck") {
-            if (toggleFactcheck) toggleFactcheck.checked = val;
-            updateComposerPrivacyBar(Boolean(toggleInternet && toggleInternet.checked), val);
-          }
           loadSkills();
+        } else {
+          e.target.checked = !val;
+          showToast(d.error || `Failed to toggle skill "${skill.name}"`, "warning", "Skill Toggle Blocked");
         }
       } catch (err) {
+        e.target.checked = !val;
         showToast(`Failed to toggle skill: ${err.message}`, "error");
       }
     });
@@ -11412,6 +11484,12 @@ function populateModelSelectors(models) {
 }
 
 async function switchModel(modelName) {
+  if (!isInternetOnline() && isCloudModelName(modelName)) {
+    openOnlineConsentModal("internet", {
+      onConfirm: () => switchModel(modelName),
+    });
+    return;
+  }
   try {
     const res = await fetch(`${API_BASE}/api/models/switch`, {
       method: "POST",
@@ -11953,6 +12031,11 @@ function setupCloudKeys() {
       return;
     }
 
+    if (!isInternetOnline() && !isLoopbackGw) {
+      openOnlineConsentModal("internet");
+      return;
+    }
+
     btnTestCloudModel.disabled = true;
     if (btnTestCloudLabel) btnTestCloudLabel.textContent = "Pinging...";
     setCloudConnIndicator("testing", "Pinging endpoint...");
@@ -12359,6 +12442,7 @@ async function loadCloudModels() {
         ? data.providers
         : Object.entries(data.providers).map(([k, v]) => ({ id: k, ...v }));
       window.__cloudProviders = providersArr;
+      window.__cloudHealth = data.health;
       renderCloudProvidersHub(data.providers, data.active_model, data.health);
     }
     const customList = data.configured_models || [];
@@ -12395,6 +12479,8 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
     return;
   }
 
+  const online = isInternetOnline();
+
   providerList.forEach((pData) => {
     const pId = pData.id || pData.provider || "custom";
     const card = document.createElement("div");
@@ -12402,7 +12488,10 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
     let statusClass = "status-ready";
     let statusText = "Ready";
     const health = pData.health || {};
-    if (health.rate_limited) {
+    if (!online) {
+      statusClass = "status-offline";
+      statusText = "Offline (Air-Gap)";
+    } else if (health.rate_limited) {
       statusClass = "status-cooldown";
       statusText = `Cooldown (${Math.round(health.cooldown_remaining_sec || 0)}s)`;
     } else if (pData.zero_key && pData.key_count === 0) {
@@ -12413,13 +12502,16 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
       statusText = "No Keys";
     }
 
-    const hasActiveModel = (pData.models || []).includes(activeModel);
-    card.className = `provider-hub-card ${hasActiveModel ? 'active-prov' : ''}`;
+    const hasActiveModel = online && (pData.models || []).includes(activeModel);
+    card.className = `provider-hub-card ${hasActiveModel ? 'active-prov' : ''} ${!online ? 'is-offline-card' : ''}`.trim();
     card.setAttribute("data-provider", pId);
 
     const modelsHtml = (pData.models || []).map((m) => {
-      const isMActive = m === activeModel;
-      return `<span class="phub-model-pill ${isMActive ? 'active' : ''}" data-model="${escapeHtml(m)}" title="Click to activate ${escapeHtml(m)}">${escapeHtml(m)}</span>`;
+      const isMActive = online && m === activeModel;
+      const pillTitle = online
+        ? `Click to activate ${escapeHtml(m)}`
+        : `Offline Air-Gap active — click to review Online consent and activate ${escapeHtml(m)}`;
+      return `<span class="phub-model-pill ${isMActive ? 'active' : ''}" data-model="${escapeHtml(m)}" title="${pillTitle}">${escapeHtml(m)}</span>`;
     }).join("");
 
     const maskedKeys = pData.masked_keys || [];
@@ -12495,9 +12587,14 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
     card.querySelectorAll(".phub-model-pill").forEach((pill) => {
       pill.addEventListener("click", () => {
         const targetModel = pill.getAttribute("data-model");
-        if (targetModel) {
-          switchModel(targetModel);
+        if (!targetModel) return;
+        if (!isInternetOnline()) {
+          openOnlineConsentModal("internet", {
+            onConfirm: () => switchModel(targetModel),
+          });
+          return;
         }
+        switchModel(targetModel);
       });
     });
 
@@ -12544,6 +12641,15 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
     const pingBtn = card.querySelector(".btn-ping-prov");
     if (pingBtn) {
       pingBtn.addEventListener("click", async () => {
+        if (!isInternetOnline()) {
+          openOnlineConsentModal("internet", {
+            onConfirm: () => {
+              const refreshedBtn = document.querySelector(`#cloud-providers-hub .btn-ping-prov[data-provider="${pId}"]`);
+              if (refreshedBtn) refreshedBtn.click();
+            },
+          });
+          return;
+        }
         const latSpan = card.querySelector(`#latency-${pId}`);
         const dotEl = card.querySelector(`#dot-${pId}`);
         pingBtn.disabled = true;
