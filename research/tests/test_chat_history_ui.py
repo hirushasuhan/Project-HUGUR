@@ -105,7 +105,9 @@ class TestChatHistoryHelpers(unittest.TestCase):
         self.assertTrue(_run_js_helper("matchesChatSearch", session, "policy core"))
         self.assertTrue(_run_js_helper("matchesChatSearch", session, "GGUF"))
         self.assertTrue(_run_js_helper("matchesChatSearch", session, "8 mib"))
-        self.assertFalse(_run_js_helper("matchesChatSearch", session, "nonexistent-token"))
+        self.assertFalse(
+            _run_js_helper("matchesChatSearch", session, "nonexistent-token")
+        )
 
         legacy = {"id": "s_legacy"}
         self.assertTrue(_run_js_helper("matchesChatSearch", legacy, ""))
@@ -119,7 +121,9 @@ class TestChatHistoryHelpers(unittest.TestCase):
 
         self.assertGreater(_run_js_helper("sortSessionsByUpdatedDesc", older, newer), 0)
         self.assertLess(_run_js_helper("sortSessionsByUpdatedDesc", newer, older), 0)
-        self.assertGreater(_run_js_helper("sortSessionsByUpdatedDesc", older, created_only), 0)
+        self.assertGreater(
+            _run_js_helper("sortSessionsByUpdatedDesc", older, created_only), 0
+        )
         self.assertEqual(_run_js_helper("getSessionSortTimestamp", corrupt), 0)
 
     def test_sanitize_export_filename_negative_controls(self):
@@ -139,8 +143,13 @@ class TestChatHistoryHelpers(unittest.TestCase):
         self.assertIn("Q4", cleaned_win)
         self.assertIn("Final", cleaned_win)
 
-        self.assertEqual(_run_js_helper("sanitizeExportFilename", "///...***"), "hugur-chat")
-        self.assertEqual(_run_js_helper("sanitizeExportFilename", "", "custom-fallback"), "custom-fallback")
+        self.assertEqual(
+            _run_js_helper("sanitizeExportFilename", "///...***"), "hugur-chat"
+        )
+        self.assertEqual(
+            _run_js_helper("sanitizeExportFilename", "", "custom-fallback"),
+            "custom-fallback",
+        )
 
         long_name = "a" * 120
         cleaned_long = _run_js_helper("sanitizeExportFilename", long_name)
@@ -243,8 +252,12 @@ class TestChatHistoryUIContracts(unittest.TestCase):
         ):
             m = re.search(rf"<[^>]*\bid=\"{re.escape(elem_id)}\"[^>]*>", html)
             self.assertIsNotNone(m, f"Tag not found for #{elem_id}")
-            self.assertIn("aria-label=", m.group(0), f"Missing aria-label on #{elem_id}")
-            self.assertNotRegex(m.group(0), r"\bon[a-z]+\s*=", f"Inline handler on #{elem_id}")
+            self.assertIn(
+                "aria-label=", m.group(0), f"Missing aria-label on #{elem_id}"
+            )
+            self.assertNotRegex(
+                m.group(0), r"\bon[a-z]+\s*=", f"Inline handler on #{elem_id}"
+            )
 
     def test_app_js_guards_title_edited_escaping_and_blob_revoke(self):
         src = APP_JS.read_text(encoding="utf-8")
