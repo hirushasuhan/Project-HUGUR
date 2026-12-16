@@ -282,19 +282,6 @@ def _deserialize_res(val: Any) -> Any:
     return val
 
 
-def get_scrubbed_env(tmp_dir: str) -> Dict[str, str]:
-    """Returns a minimal clean environment with no user tokens, API keys, or project paths."""
-    env = {
-        "SYSTEMROOT": os.environ.get("SYSTEMROOT", "C:\\Windows"),
-        "SystemDrive": os.environ.get("SystemDrive", "C:"),
-        "PATH": os.path.dirname(sys.executable),
-        "TEMP": tmp_dir,
-        "TMP": tmp_dir,
-        "PYTHONIOENCODING": "utf-8",
-    }
-    return env
-
-
 def _parse_worker_json(stdout: str) -> Optional[Dict[str, Any]]:
     """Parses the JSON response emitted by worker.py from SandboxResult.stdout."""
     raw = (stdout or "").strip()

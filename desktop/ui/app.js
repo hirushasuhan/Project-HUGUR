@@ -2362,11 +2362,6 @@ function setupSlashCommands() {
     "/deps", "/release-radar", "/scope"
   ]);
 
-  function updateActiveSlashItem() {
-    chatAutocompleteController.syncActiveItem("slash");
-    activeSlashIndex = chatAutocompleteController.getActiveIndex("slash");
-  }
-
   function renderSlashList(filterText = "") {
     const raw = String(filterText || "");
     const q = raw.trim().toLowerCase();
@@ -2610,11 +2605,6 @@ function setupMentionAutocomplete() {
     if (!m) return null;
     const atPos = pos - m[1].length - 1;
     return { start: atPos, end: pos, query: m[1] || "" };
-  }
-
-  function updateActiveMentionItem() {
-    chatAutocompleteController.syncActiveItem("mention");
-    activeMentionIndex = chatAutocompleteController.getActiveIndex("mention");
   }
 
   function renderDivisionChips({ preserveFocusDivision = null } = {}) {
@@ -3968,10 +3958,6 @@ function saveTurnToSessionById(sessionId, userRecord, assistantRecord) {
 
   saveChatSessions();
   renderChatHistorySidebar();
-}
-
-function saveTurnToActiveSession(userRecord, assistantRecord) {
-  saveTurnToSessionById(activeSessionId, userRecord, assistantRecord);
 }
 
 function isSessionGenerating(sessionId) {

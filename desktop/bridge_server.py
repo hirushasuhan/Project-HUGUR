@@ -2788,32 +2788,6 @@ def save_projects_data(data: Dict[str, Any]) -> None:
     cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-def _resolve_registered_project_dir(p_str: str) -> Optional[Path]:
-    """Resolve p_str and verify it equals or is contained within a registered project root."""
-    raw = (p_str or "").strip()
-    if not raw:
-        return None
-    try:
-        candidate = Path(os.path.expanduser(raw)).resolve()
-    except (OSError, ValueError):
-        return None
-
-    data = load_projects_data()
-    for entry in data.get("projects", []):
-        if not isinstance(entry, dict):
-            continue
-        reg_str = str(entry.get("path") or "").strip()
-        if not reg_str:
-            continue
-        try:
-            reg_root = Path(os.path.expanduser(reg_str)).resolve()
-        except (OSError, ValueError):
-            continue
-        if candidate == reg_root or candidate.is_relative_to(reg_root):
-            return candidate
-    return None
-
-
 def get_current_project_path() -> str:
     """Return the active project workspace path from projects.json, or an empty string."""
     data = load_projects_data()
