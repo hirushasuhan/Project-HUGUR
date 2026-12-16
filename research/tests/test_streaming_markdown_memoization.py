@@ -42,10 +42,47 @@ function extractFunction(src, name) {
   return src.slice(start, start + endMatch.index + endMatch[0].length);
 }
 
+function _escapeMockText(s) {
+  return String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
 // Lightweight DOM implementation for testing streaming & layout read/write ordering
 function createMockDom(onDomWrite) {
+  class MockTextNode {
+    constructor(data) {
+      this.nodeType = 3;
+      this.tagName = "#TEXT";
+      this._data = String(data || "");
+      this.parentNode = null;
+      this.children = [];
+    }
+    get data() { return this._data; }
+    set data(v) {
+      if (onDomWrite) onDomWrite("textData", this);
+      this._data = String(v || "");
+    }
+    get textContent() { return this._data; }
+    set textContent(v) {
+      if (onDomWrite) onDomWrite("textContent", this);
+      this._data = String(v || "");
+    }
+    appendData(delta) {
+      if (onDomWrite) onDomWrite("appendData", this);
+      this._data += String(delta || "");
+    }
+    get outerHTML() {
+      return _escapeMockText(this._data);
+    }
+  }
+
   class MockNode {
     constructor(tagName) {
+      this.nodeType = 1;
       this.tagName = (tagName || "DIV").toUpperCase();
       this.children = [];
       this.parentNode = null;
@@ -71,11 +108,14 @@ function createMockDom(onDomWrite) {
       this._className = String(v || "");
       this.classList._set = new Set(this._className.split(/\s+/).filter(Boolean));
     }
+    get childNodes() { return this.children; }
     get firstChild() { return this.children[0] || null; }
+    get lastChild() { return this.children[this.children.length - 1] || null; }
     get lastElementChild() { return this.children[this.children.length - 1] || null; }
     get innerHTML() {
       if (this.children.length > 0) {
-        return this.children.map((c) => c._rawHtml !== undefined ? c._rawHtml : c.outerHTML).join("\n");
+        const sep = this.classList.contains("stream-md-tail") ? "\n" : "";
+        return this.children.map((c) => c._rawHtml !== undefined ? c._rawHtml : c.outerHTML).join(sep);
       }
       return this._innerHTML;
     }
@@ -83,9 +123,9 @@ function createMockDom(onDomWrite) {
       if (onDomWrite) onDomWrite("innerHTML", this);
       this._innerHTML = String(val || "");
       this.children = [];
-      // If setting innerHTML on a temporary container used for _appendHtmlBefore,
+      // If setting innerHTML on a temporary container used for _appendHtmlBefore / _appendInlineHtmlNodes,
       // expose a single child node carrying the exact HTML fragment.
-      if (this._isTempFragmentHost && this._innerHTML) {
+      if (this._isTempFragmentHost && !this._className && this._innerHTML) {
         const chunkNode = new MockNode("CHUNK");
         chunkNode._rawHtml = this._innerHTML;
         chunkNode.parentNode = this;
@@ -94,12 +134,42 @@ function createMockDom(onDomWrite) {
     }
     get outerHTML() {
       if (this._rawHtml !== undefined) return this._rawHtml;
-      return this._innerHTML;
+      const tag = this.tagName.toLowerCase();
+      if (tag === "br") return "<br />";
+      const attrs = [];
+      if (this._className) attrs.push(`class="${this._className}"`);
+      for (const k of Object.keys(this.attributes)) {
+        attrs.push(`${k}="${this.attributes[k]}"`);
+      }
+      const attrStr = attrs.length ? " " + attrs.join(" ") : "";
+      const inner = this.children.length > 0
+        ? this.children.map((c) => c._rawHtml !== undefined ? c._rawHtml : c.outerHTML).join("")
+        : (this._innerHTML || _escapeMockText(this._textContent));
+      return `<${tag}${attrStr}>${inner}</${tag}>`;
     }
-    get textContent() { return this._textContent; }
+    get textContent() {
+      if (this.children.length > 0) {
+        return this.children.map((c) => c.textContent).join("");
+      }
+      return this._textContent;
+    }
     set textContent(v) {
       if (onDomWrite) onDomWrite("textContent", this);
+      this.children = [];
       this._textContent = String(v || "");
+    }
+    get innerText() {
+      return this.textContent;
+    }
+    closest(sel) {
+      const cls = sel.startsWith(".") ? sel.slice(1) : null;
+      let cur = this;
+      while (cur) {
+        if (cls && cur.classList && cur.classList.contains(cls)) return cur;
+        if (!cls && cur.tagName && cur.tagName.toLowerCase() === sel.toLowerCase()) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
     }
     setAttribute(k, v) { this.attributes[k] = String(v); }
     getAttribute(k) { return k in this.attributes ? this.attributes[k] : null; }
@@ -160,8 +230,8 @@ function createMockDom(onDomWrite) {
       const cls = sel.startsWith(".") ? sel.slice(1) : null;
       const walk = (node) => {
         for (const c of node.children) {
-          if (cls && c.classList.contains(cls)) return c;
-          if (!cls && c.tagName.toLowerCase() === sel.toLowerCase()) return c;
+          if (cls && c.classList && c.classList.contains(cls)) return c;
+          if (!cls && c.tagName && c.tagName.toLowerCase() === sel.toLowerCase()) return c;
           const found = walk(c);
           if (found) return found;
         }
@@ -174,7 +244,7 @@ function createMockDom(onDomWrite) {
       const out = [];
       const walk = (node) => {
         for (const c of node.children) {
-          if (cls && c.classList.contains(cls)) out.push(c);
+          if (cls && c.classList && c.classList.contains(cls)) out.push(c);
           walk(c);
         }
       };
@@ -192,6 +262,9 @@ function createMockDom(onDomWrite) {
       if (tag.toLowerCase() === "div") el._isTempFragmentHost = true;
       return el;
     },
+    createTextNode(text) {
+      return new MockTextNode(text);
+    },
     createDocumentFragment() {
       return new MockNode("#FRAGMENT");
     },
@@ -205,11 +278,27 @@ function createMockDom(onDomWrite) {
       byId[id] = el;
     },
   };
-  return { MockNode, document };
+  return { MockNode, MockTextNode, document };
 }
 
-function buildRuntime({ onDomWrite, onFormatMarkdown } = {}) {
-  const { MockNode, document } = createMockDom(onDomWrite);
+function collectContainerHtml(container) {
+  const parts = [];
+  for (const child of container.children) {
+    let html;
+    if (child._rawHtml !== undefined) {
+      html = child._rawHtml;
+    } else if (child.classList && child.classList.contains("stream-md-tail")) {
+      html = child.innerHTML;
+    } else {
+      html = child.outerHTML;
+    }
+    if (html && html.trim()) parts.push(html);
+  }
+  return parts.join("\n");
+}
+
+function buildRuntime({ onDomWrite, onFormatMarkdown, onApplyInlineMd } = {}) {
+  const { MockNode, MockTextNode, document } = createMockDom(onDomWrite);
   const windowObj = {
     document,
     open: () => {},
@@ -222,16 +311,27 @@ function buildRuntime({ onDomWrite, onFormatMarkdown } = {}) {
     "_isMdTableRow",
     "_isMdTableSep",
     "_splitTableCells",
+    "_buildCodeBlockHeaderInnerHtml",
+    "_buildCodeBlockHtml",
+    "_buildMdTableHeaderMeta",
+    "_renderMdTableRowCellsHtml",
     "formatMarkdown",
     "resetStreamingContainerState",
     "_advanceMarkdownStreamBoundary",
     "_appendHtmlBefore",
+    "_trimCodeElementWhitespace",
+    "_appendInlineHtmlNodes",
+    "_createActiveMarkdownBlock",
+    "_updateActiveMarkdownBlock",
     "_renderIncrementalMarkdown",
     "renderHybridContentIntoContainer",
+    "_updateStreamThinkPre",
     "renderStreamingJobPreview",
+    "copyCodeBlock",
   ];
   const extracted = fnNames.map((n) => extractFunction(appSrc, n)).join("\n\n");
 
+  const copiedItems = [];
   const context = vm.createContext({
     window: windowObj,
     document,
@@ -255,22 +355,32 @@ function buildRuntime({ onDomWrite, onFormatMarkdown } = {}) {
     chatForm: null,
     isSessionGenerating: () => false,
     showPaiConfirm: async () => true,
+    copyToClipboard: (content, btnEl) => {
+      copiedItems.push({ content, btnEl });
+    },
   });
 
   vm.runInContext(hostSrc, context);
   vm.runInContext(`
     const _streamContainerStates = new WeakMap();
     const _hybridSlotStates = new WeakMap();
+    const _streamThinkStates = new WeakMap();
     ${extracted}
     const _origFormatMarkdown = formatMarkdown;
     formatMarkdown = function(text) {
       if (typeof __onFormatMarkdown === "function") __onFormatMarkdown(text);
       return _origFormatMarkdown(text);
     };
+    const _origApplyInlineMd = _applyInlineMd;
+    _applyInlineMd = function(rawEscaped) {
+      if (typeof __onApplyInlineMd === "function") __onApplyInlineMd(rawEscaped);
+      return _origApplyInlineMd(rawEscaped);
+    };
   `, context);
 
   context.__onFormatMarkdown = onFormatMarkdown || null;
-  return { context, document, MockNode, window: windowObj };
+  context.__onApplyInlineMd = onApplyInlineMd || null;
+  return { context, document, MockNode, MockTextNode, window: windowObj, copiedItems };
 }
 
 // ---------------------------------------------------------------------------
@@ -323,12 +433,7 @@ function testParityAndSecurity() {
   context.renderHybridContentIntoContainer(container, fullDoc, { isStreaming: true });
 
   // Collect committed chunks + tail HTML
-  const parts = [];
-  for (const child of container.children) {
-    const html = child._rawHtml !== undefined ? child._rawHtml : child._innerHTML;
-    if (html && html.trim()) parts.push(html);
-  }
-  const streamedHtml = parts.join("\n");
+  const streamedHtml = collectContainerHtml(container);
   const referenceHtml = context.formatMarkdown(fullDoc);
 
   if (streamedHtml !== referenceHtml) {
@@ -582,12 +687,7 @@ function testResetLifecycle() {
   container.innerHTML = "";
   context.renderHybridContentIntoContainer(container, "# Fresh\n\nNew body", { isStreaming: true });
 
-  const parts = [];
-  for (const child of container.children) {
-    const html = child._rawHtml !== undefined ? child._rawHtml : child._innerHTML;
-    if (html && html.trim()) parts.push(html);
-  }
-  const got = parts.join("\n");
+  const got = collectContainerHtml(container);
   const expected = context.formatMarkdown("# Fresh\n\nNew body");
   if (got !== expected) {
     throw new Error(`Reset rebuild mismatch:\nGOT: ${got}\nEXP: ${expected}`);
@@ -595,12 +695,7 @@ function testResetLifecycle() {
 
   // Non-prefix container reuse (e.g. polling fallback text replacement) auto-resets cleanly
   context.renderHybridContentIntoContainer(container, "## Replaced\n\nReplaced body", { isStreaming: true });
-  const parts2 = [];
-  for (const child of container.children) {
-    const html = child._rawHtml !== undefined ? child._rawHtml : child._innerHTML;
-    if (html && html.trim()) parts2.push(html);
-  }
-  if (parts2.join("\n") !== context.formatMarkdown("## Replaced\n\nReplaced body")) {
+  if (collectContainerHtml(container) !== context.formatMarkdown("## Replaced\n\nReplaced body")) {
     throw new Error("Non-prefix container reuse did not auto-reset cleanly");
   }
 
@@ -676,12 +771,326 @@ function runBenchmark() {
   return { singleParseMs: Number(singleParseMs.toFixed(3)), frames: results };
 }
 
+// ---------------------------------------------------------------------------
+// 6. 30 KB Active-Block Streaming Parity & XSS Safety
+// ---------------------------------------------------------------------------
+function testLargeActiveBlocksParityAndXss() {
+  const { context, document, MockNode } = buildRuntime();
+
+  function buildPayload(kind, targetBytes) {
+    let s = "";
+    let i = 0;
+    if (kind === "code") {
+      s = "```python\n";
+      while (s.length < targetBytes - 6) {
+        s += `def fn_${i}(x): return "<script>alert(${i})</script>" + str(x * ${i})\n`;
+        i++;
+      }
+      s += "```\n";
+    } else if (kind === "ul") {
+      while (s.length < targetBytes) {
+        s += `- Bullet ${i}: **bold** \`code_${i}\` [safe](https://example.com/${i}) [bad](javascript:alert(${i})) <script>x</script>\n`;
+        i++;
+      }
+    } else if (kind === "ol") {
+      while (s.length < targetBytes) {
+        s += `${i + 1}. Step ${i}: *italic* [####..] [bad](data:text/html,<script>1</script>)\n`;
+        i++;
+      }
+    } else if (kind === "table") {
+      s = "| Service | Usage | Confidence | Notes |\n| --- | --- | --- | --- |\n";
+      while (s.length < targetBytes) {
+        const u = (i * 19) % 100;
+        const c = 40 + ((i * 11) % 60);
+        s += `| svc-${i} | ${u}% | ${c}% | [bad](javascript:void(0)) <img src=x onerror=alert(1)> |\n`;
+        i++;
+      }
+    } else if (kind === "blockquote") {
+      while (s.length < targetBytes) {
+        s += `> Quote line ${i}: **note** with [bad](vbscript:msgbox(1)) and <script>evil()</script>\n`;
+        i++;
+      }
+    }
+    return s;
+  }
+
+  const kinds = ["code", "ul", "ol", "table", "blockquote"];
+  const verified = {};
+  for (const kind of kinds) {
+    const doc = buildPayload(kind, 30720);
+    const container = document.createElement("div");
+    container._isTempFragmentHost = false;
+    for (let pos = 50; pos < doc.length; pos += 50) {
+      context.renderHybridContentIntoContainer(container, doc.slice(0, pos), { isStreaming: true });
+    }
+    context.renderHybridContentIntoContainer(container, doc, { isStreaming: true });
+
+    const streamedHtml = collectContainerHtml(container);
+    const referenceHtml = context.formatMarkdown(doc);
+    if (streamedHtml !== referenceHtml) {
+      throw new Error(
+        `30KB ${kind} HTML parity mismatch! streamedLen=${streamedHtml.length} refLen=${referenceHtml.length}\n` +
+        `STREAMED HEAD: ${streamedHtml.slice(0, 300)}\nREF HEAD: ${referenceHtml.slice(0, 300)}\n` +
+        `STREAMED TAIL: ${streamedHtml.slice(-300)}\nREF TAIL: ${referenceHtml.slice(-300)}`
+      );
+    }
+    if (/<script/i.test(streamedHtml) || /<img/i.test(streamedHtml) || /javascript:/i.test(streamedHtml) || /data:text\/html/i.test(streamedHtml) || /vbscript:/i.test(streamedHtml)) {
+      throw new Error(`XSS payload leaked into 30KB ${kind} streamed HTML`);
+    }
+    if (kind === "table" && !streamedHtml.includes("chat-meter-wrap")) {
+      throw new Error("Expected progress bar markup in 30KB streamed table");
+    }
+    verified[kind] = { bytes: doc.length, htmlLen: streamedHtml.length };
+  }
+
+  // Open 30 KB thinking trace parity & XSS safety (text nodes only)
+  let thinkDoc = "";
+  let step = 0;
+  while (thinkDoc.length < 30720) {
+    thinkDoc += `Thought ${step}: checking <script>alert(${step})</script> safety invariant.\n`;
+    step++;
+  }
+  const botMsg = new MockNode("DIV");
+  const msgBody = new MockNode("DIV");
+  msgBody.className = "msg-body";
+  botMsg.appendChild(msgBody);
+  document._registerId("bot-think-30k", botMsg);
+  const jobInfo = {
+    targetSessionId: "sess-1",
+    botMsgId: "bot-think-30k",
+    lastPhase: "Thinking...",
+    streamThink: "",
+    streamText: "",
+  };
+  for (let pos = 50; pos < thinkDoc.length; pos += 50) {
+    jobInfo.streamThink = thinkDoc.slice(0, pos);
+    context.renderStreamingJobPreview(jobInfo);
+  }
+  jobInfo.streamThink = thinkDoc;
+  context.renderStreamingJobPreview(jobInfo);
+  const pre = msgBody.querySelector("pre");
+  if (!pre || pre.textContent !== thinkDoc) {
+    throw new Error("30KB thinking preview textContent mismatch");
+  }
+  if (/<script/i.test(pre.outerHTML)) {
+    throw new Error("XSS payload leaked into thinking preview outerHTML");
+  }
+  verified.thinking = { bytes: thinkDoc.length };
+
+  return verified;
+}
+
+// ---------------------------------------------------------------------------
+// 7. Unclosed Fence Fallback & copyCodeBlock on Active + Committed Blocks
+// ---------------------------------------------------------------------------
+function testUnclosedFenceAndCopyCodeBlock() {
+  let inlineCalls = 0;
+  const { context, document, copiedItems } = buildRuntime({
+    onApplyInlineMd: () => { inlineCalls++; },
+  });
+
+  // Fallback formatMarkdown on unclosed trailing fence must NOT invoke _applyInlineMd on code lines
+  const unclosed = "```js\nconst a = **not_bold**;\nconst b = [not_link](javascript:alert(1));\nconst c = '<script>alert(1)</script>';\n";
+  inlineCalls = 0;
+  const unclosedHtml = context.formatMarkdown(unclosed);
+  if (inlineCalls !== 0) {
+    throw new Error(`Expected 0 _applyInlineMd calls on unclosed fence fallback, got ${inlineCalls}`);
+  }
+  if (!unclosedHtml.includes("code-block-wrapper") || unclosedHtml.includes("<strong>") || /<a\b/i.test(unclosedHtml) || /<script/i.test(unclosedHtml)) {
+    throw new Error(`Unclosed fence fallback HTML invalid: ${unclosedHtml}`);
+  }
+
+  // copyCodeBlock on ACTIVE (unclosed) and COMMITTED (closed) code blocks
+  const container = document.createElement("div");
+  container._isTempFragmentHost = false;
+  const activeCode = "```python\ndef hello():\n    return 42\n";
+  context.renderHybridContentIntoContainer(container, activeCode, { isStreaming: true });
+  const activeWrapper = container.querySelector(".code-block-wrapper");
+  if (!activeWrapper) throw new Error("Active code block wrapper not mounted");
+  // Simulate click on copy button inside active wrapper
+  const fakeActiveBtn = document.createElement("button");
+  fakeActiveBtn.className = "btn-copy-code";
+  activeWrapper.appendChild(fakeActiveBtn);
+  context.copyCodeBlock(fakeActiveBtn);
+  if (!copiedItems.length || !copiedItems[0].content.includes("def hello():")) {
+    throw new Error(`copyCodeBlock failed on active code block: ${JSON.stringify(copiedItems)}`);
+  }
+
+  // Now close fence and commit
+  const closedCode = activeCode + "```\n";
+  context.renderHybridContentIntoContainer(container, closedCode, { isStreaming: true });
+  const committedWrapper = container.querySelector(".code-block-wrapper");
+  if (!committedWrapper) throw new Error("Committed code block wrapper not found");
+  const fakeCommittedBtn = document.createElement("button");
+  fakeCommittedBtn.className = "btn-copy-code";
+  committedWrapper.appendChild(fakeCommittedBtn);
+  context.copyCodeBlock(fakeCommittedBtn);
+  if (copiedItems.length < 2 || copiedItems[1].content !== "def hello():\n    return 42") {
+    throw new Error(`copyCodeBlock failed on committed code block: ${JSON.stringify(copiedItems[1])}`);
+  }
+
+  return { unclosedInlineCalls: inlineCalls, activeCopyOk: true, committedCopyOk: true };
+}
+
+// ---------------------------------------------------------------------------
+// 8. O(N) Inline-Parse Regression & Zero Redundant Thinking Writes
+// ---------------------------------------------------------------------------
+function testLinearInlineWorkAndZeroRedundantThinkWrites() {
+  let inlineChars = 0;
+  let preWriteCount = 0;
+  let watchedPre = null;
+
+  const { context, document, MockNode } = buildRuntime({
+    onApplyInlineMd: (s) => { inlineChars += String(s || "").length; },
+    onDomWrite: (op, node) => {
+      if (watchedPre && (node === watchedPre || node.parentNode === watchedPre)) {
+        preWriteCount++;
+      }
+    },
+  });
+
+  function measureInlineChars(doc) {
+    inlineChars = 0;
+    const container = document.createElement("div");
+    container._isTempFragmentHost = false;
+    for (let pos = 50; pos < doc.length; pos += 50) {
+      context.renderHybridContentIntoContainer(container, doc.slice(0, pos), { isStreaming: true });
+    }
+    context.renderHybridContentIntoContainer(container, doc, { isStreaming: true });
+    return inlineChars;
+  }
+
+  // 10 KB code block: 0 inline parse chars
+  let code10k = "```python\n";
+  for (let i = 0; code10k.length < 10240; i++) code10k += `x_${i} = ${i} * **2** + \`a\`\n`;
+  code10k += "```\n";
+  const codeInlineChars = measureInlineChars(code10k);
+  if (codeInlineChars !== 0) {
+    throw new Error(`Expected 0 _applyInlineMd chars for 10KB code block, got ${codeInlineChars}`);
+  }
+
+  // 10 KB bullet list: O(N) inline parse chars (must be < 3x payload length; quadratic would be > 50x)
+  let list10k = "";
+  for (let i = 0; list10k.length < 10240; i++) list10k += `- Item ${i} with **bold** and \`code_${i}\`\n`;
+  const listInlineChars = measureInlineChars(list10k);
+  if (listInlineChars > list10k.length * 4) {
+    throw new Error(`Expected O(N) inline parse chars for 10KB list, got ${listInlineChars} (len=${list10k.length})`);
+  }
+
+  // 10 KB table: O(N) inline parse chars (must be < 3x payload length; quadratic would be > 50x)
+  let table10k = "| Name | Usage | Score | Note |\n| --- | --- | --- | --- |\n";
+  for (let i = 0; table10k.length < 10240; i++) table10k += `| row-${i} | ${(i * 7) % 100}% | 88% | **ok** \`n${i}\` |\n`;
+  const tableInlineChars = measureInlineChars(table10k);
+  if (tableInlineChars > table10k.length * 4) {
+    throw new Error(`Expected O(N) inline parse chars for 10KB table, got ${tableInlineChars} (len=${table10k.length})`);
+  }
+
+  // Zero redundant <pre> writes during 200 answer-token frames + shrink/reset handling
+  const botMsg = new MockNode("DIV");
+  const msgBody = new MockNode("DIV");
+  msgBody.className = "msg-body";
+  botMsg.appendChild(msgBody);
+  document._registerId("bot-think-reg", botMsg);
+  const jobInfo = {
+    targetSessionId: "sess-1",
+    botMsgId: "bot-think-reg",
+    lastPhase: "Thinking...",
+    streamThink: "Initial reasoning step 1.\n",
+    streamText: "",
+  };
+  context.renderStreamingJobPreview(jobInfo);
+  watchedPre = msgBody.querySelector("pre");
+  if (!watchedPre) throw new Error("Expected <pre> in .stream-think-preview");
+
+  // Append 20 thinking deltas
+  preWriteCount = 0;
+  for (let i = 0; i < 20; i++) {
+    jobInfo.streamThink += `Step ${i + 2}.\n`;
+    context.renderStreamingJobPreview(jobInfo);
+  }
+  const thinkDeltaWrites = preWriteCount;
+  if (thinkDeltaWrites !== 20) {
+    throw new Error(`Expected exactly 20 appendData writes for 20 think deltas, got ${thinkDeltaWrites}`);
+  }
+
+  // Stream 200 answer-token frames with unchanged streamThink -> MUST have 0 writes to <pre>
+  preWriteCount = 0;
+  for (let i = 0; i < 200; i++) {
+    jobInfo.streamText += `Answer token ${i} `;
+    context.renderStreamingJobPreview(jobInfo);
+  }
+  const answerFramePreWrites = preWriteCount;
+  if (answerFramePreWrites !== 0) {
+    throw new Error(`Expected 0 <pre> writes during 200 answer frames, got ${answerFramePreWrites}`);
+  }
+
+  // Shrinking / non-prefix streamThink resets cleanly
+  jobInfo.streamThink = "Reset reasoning.";
+  context.renderStreamingJobPreview(jobInfo);
+  if (watchedPre.textContent !== "Reset reasoning.") {
+    throw new Error(`Expected shrunk/non-prefix streamThink reset, got: ${watchedPre.textContent}`);
+  }
+
+  // Clearing streamThink removes stale .stream-think-preview
+  jobInfo.streamThink = "";
+  context.renderStreamingJobPreview(jobInfo);
+  if (msgBody.querySelector(".stream-think-preview") !== null) {
+    throw new Error("Expected empty streamThink to remove stale .stream-think-preview");
+  }
+
+  return {
+    codeInlineChars,
+    listInlineChars,
+    tableInlineChars,
+    thinkDeltaWrites,
+    answerFramePreWrites,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 9. Hybrid OpenUI Trailing Markdown Segment Uses Incremental Active Blocks
+// ---------------------------------------------------------------------------
+function testHybridTrailingMarkdownActiveBlocks() {
+  const { context, document, window } = buildRuntime();
+  window.__HugurOpenUI = {
+    React: { createElement: (type, props, ...children) => ({ type, props: props || {}, children }) },
+    Renderer: "MockRenderer",
+    ThemeProvider: "MockThemeProvider",
+    hugurFullLibrary: { name: "mockLib" },
+    sanitizeHref: (u) => u,
+    createRoot: () => ({ render() {}, unmount() {} }),
+  };
+
+  const container = document.createElement("div");
+  container._isTempFragmentHost = false;
+  const prefix = "# Header\n```openui-lang\nroot = Card([])\n```\n";
+  const trailingTable = "| Metric | Usage |\n| --- | --- |\n| CPU | 75% |\n| RAM | 60% |\n";
+  const full = prefix + trailingTable;
+
+  for (let pos = prefix.length + 10; pos < full.length; pos += 16) {
+    context.renderHybridContentIntoContainer(container, full.slice(0, pos), { isStreaming: true });
+  }
+  context.renderHybridContentIntoContainer(container, full, { isStreaming: true });
+
+  const trailingSlot = container.children[container.children.length - 1];
+  const got = collectContainerHtml(trailingSlot);
+  const expected = context.formatMarkdown(trailingTable);
+  if (got !== expected) {
+    throw new Error(`Hybrid trailing markdown mismatch:\nGOT: ${got}\nEXP: ${expected}`);
+  }
+  return { hybridTrailingOk: true };
+}
+
 const output = {
   parity: testParityAndSecurity(),
   hybrid: testHybridMemoization(),
   scroll: testScrollReflow(),
   reset: testResetLifecycle(),
   benchmark: runBenchmark(),
+  largeActiveBlocks: testLargeActiveBlocksParityAndXss(),
+  unclosedAndCopy: testUnclosedFenceAndCopyCodeBlock(),
+  linearAndThink: testLinearInlineWorkAndZeroRedundantThinkWrites(),
+  hybridTrailing: testHybridTrailingMarkdownActiveBlocks(),
 };
 console.log(JSON.stringify(output, null, 2));
 """
@@ -754,6 +1163,29 @@ class TestStreamingMarkdownMemoization(unittest.TestCase):
                 25.0,
                 f"Expected near-linear scaling 50->500, got {scale_ratio:.2f}x",
             )
+
+    def test_30kb_active_blocks_parity_and_xss(self):
+        large = self.results["largeActiveBlocks"]
+        for kind in ("code", "ul", "ol", "table", "blockquote", "thinking"):
+            self.assertIn(kind, large)
+            self.assertGreaterEqual(large[kind]["bytes"], 30720)
+
+    def test_unclosed_code_fence_fallback_and_copy_code_block(self):
+        uc = self.results["unclosedAndCopy"]
+        self.assertEqual(uc["unclosedInlineCalls"], 0)
+        self.assertTrue(uc["activeCopyOk"])
+        self.assertTrue(uc["committedCopyOk"])
+
+    def test_linear_inline_parse_work_and_zero_redundant_think_writes(self):
+        lt = self.results["linearAndThink"]
+        self.assertEqual(lt["codeInlineChars"], 0)
+        self.assertLess(lt["listInlineChars"], 40960)
+        self.assertLess(lt["tableInlineChars"], 40960)
+        self.assertEqual(lt["thinkDeltaWrites"], 20)
+        self.assertEqual(lt["answerFramePreWrites"], 0)
+
+    def test_hybrid_trailing_markdown_active_blocks(self):
+        self.assertTrue(self.results["hybridTrailing"]["hybridTrailingOk"])
 
 
 if __name__ == "__main__":
