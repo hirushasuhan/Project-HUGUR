@@ -17,8 +17,8 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -36,12 +36,12 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import desktop.bridge_server as bridge_server
-from desktop.bridge_server import (
+import desktop.bridge_server as bridge_server  # noqa: E402
+from desktop.bridge_server import (  # noqa: E402
+    _MAX_RESOLVED_HITL_ACTIONS,
+    PAI_BRIDGE_TOKEN,
     PAIBridgeHandler,
     PAIUpdateManager,
-    PAI_BRIDGE_TOKEN,
-    _MAX_RESOLVED_HITL_ACTIONS,
     _record_resolved_hitl,
     _store_pending_hitl,
 )
@@ -86,12 +86,16 @@ class TestConfirmActionIdempotency(unittest.TestCase):
             bridge_server._pending_hitl_actions.clear()
             bridge_server._resolved_hitl_actions.clear()
 
-    def test_negative_control_missing_confirm_returns_403_without_consuming_action(self):
-        _store_pending_hitl({
-            "action_id": "act-403-check",
-            "kind": "terminal_command",
-            "spec": {"command": "echo hi", "shell": "powershell"},
-        })
+    def test_negative_control_missing_confirm_returns_403_without_consuming_action(
+        self,
+    ):
+        _store_pending_hitl(
+            {
+                "action_id": "act-403-check",
+                "kind": "terminal_command",
+                "spec": {"command": "echo hi", "shell": "powershell"},
+            }
+        )
         code, body = _post_json(
             f"{self.base_url}/api/desktop/confirm_action",
             {"action_id": "act-403-check", "approved": True, "confirm": False},
@@ -103,11 +107,13 @@ class TestConfirmActionIdempotency(unittest.TestCase):
             self.assertIn("act-403-check", bridge_server._pending_hitl_actions)
 
     def test_duplicate_click_returns_already_resolved_200_instead_of_404(self):
-        _store_pending_hitl({
-            "action_id": "act-dup-cancel",
-            "kind": "terminal_command",
-            "spec": {"command": "npm run build", "shell": "powershell"},
-        })
+        _store_pending_hitl(
+            {
+                "action_id": "act-dup-cancel",
+                "kind": "terminal_command",
+                "spec": {"command": "npm run build", "shell": "powershell"},
+            }
+        )
         code1, body1 = _post_json(
             f"{self.base_url}/api/desktop/confirm_action",
             {"action_id": "act-dup-cancel", "approved": False},
@@ -137,11 +143,18 @@ class TestConfirmActionIdempotency(unittest.TestCase):
 
     def test_resolved_hitl_map_is_bounded(self):
         for i in range(_MAX_RESOLVED_HITL_ACTIONS + 25):
-            _record_resolved_hitl(f"act-bound-{i}", {"status": "cancelled", "summary": "ok"})
+            _record_resolved_hitl(
+                f"act-bound-{i}", {"status": "cancelled", "summary": "ok"}
+            )
         with bridge_server._pending_hitl_lock:
-            self.assertLessEqual(len(bridge_server._resolved_hitl_actions), _MAX_RESOLVED_HITL_ACTIONS)
+            self.assertLessEqual(
+                len(bridge_server._resolved_hitl_actions), _MAX_RESOLVED_HITL_ACTIONS
+            )
             self.assertNotIn("act-bound-0", bridge_server._resolved_hitl_actions)
-            self.assertIn(f"act-bound-{_MAX_RESOLVED_HITL_ACTIONS + 24}", bridge_server._resolved_hitl_actions)
+            self.assertIn(
+                f"act-bound-{_MAX_RESOLVED_HITL_ACTIONS + 24}",
+                bridge_server._resolved_hitl_actions,
+            )
 
 
 class TestMcpTogglePolicyFlags(unittest.TestCase):
@@ -161,12 +174,34 @@ class TestMcpTogglePolicyFlags(unittest.TestCase):
         cls.server.server_close()
 
     def test_negative_control_mcp_toggle_requires_confirm(self):
-        store = [{"name": "demo-mcp", "enabled": True, "read_only": False, "lockdown_mode": False}]
-        with patch.object(bridge_server, "load_mcp_servers", side_effect=lambda: [dict(s) for s in store]), \
-             patch.object(bridge_server, "save_mcp_servers", side_effect=lambda items: store.__setitem__(slice(None), items) or True):
+        store = [
+            {
+                "name": "demo-mcp",
+                "enabled": True,
+                "read_only": False,
+                "lockdown_mode": False,
+            }
+        ]
+        with (
+            patch.object(
+                bridge_server,
+                "load_mcp_servers",
+                side_effect=lambda: [dict(s) for s in store],
+            ),
+            patch.object(
+                bridge_server,
+                "save_mcp_servers",
+                side_effect=lambda items: store.__setitem__(slice(None), items) or True,
+            ),
+        ):
             code, body = _post_json(
                 f"{self.base_url}/api/mcp/toggle",
-                {"name": "demo-mcp", "enabled": True, "read_only": True, "lockdown_mode": True},
+                {
+                    "name": "demo-mcp",
+                    "enabled": True,
+                    "read_only": True,
+                    "lockdown_mode": True,
+                },
             )
             self.assertEqual(code, 403)
             self.assertFalse(body.get("success"))
@@ -174,10 +209,27 @@ class TestMcpTogglePolicyFlags(unittest.TestCase):
             self.assertFalse(store[0]["lockdown_mode"])
 
     def test_mcp_toggle_persists_read_only_and_lockdown_flags(self):
-        store = [{"name": "demo-mcp", "enabled": False, "read_only": False, "lockdown_mode": False}]
-        with patch.object(bridge_server, "load_mcp_servers", side_effect=lambda: [dict(s) for s in store]), \
-             patch.object(bridge_server, "save_mcp_servers", side_effect=lambda items: store.__setitem__(slice(None), items) or True), \
-             patch.object(bridge_server._mcp_hub, "disconnect_server"):
+        store = [
+            {
+                "name": "demo-mcp",
+                "enabled": False,
+                "read_only": False,
+                "lockdown_mode": False,
+            }
+        ]
+        with (
+            patch.object(
+                bridge_server,
+                "load_mcp_servers",
+                side_effect=lambda: [dict(s) for s in store],
+            ),
+            patch.object(
+                bridge_server,
+                "save_mcp_servers",
+                side_effect=lambda items: store.__setitem__(slice(None), items) or True,
+            ),
+            patch.object(bridge_server._mcp_hub, "disconnect_server"),
+        ):
             code, body = _post_json(
                 f"{self.base_url}/api/mcp/toggle",
                 {
@@ -239,26 +291,49 @@ class TestUpdateVerificationModeContract(unittest.TestCase):
 
     def test_simulated_update_reports_simulated_verification_mode(self):
         mgr = PAIUpdateManager()
-        info = mgr.simulate_test_update()
+        with patch.dict(
+            os.environ,
+            {"PAI_ENV": "test", "PAI_ALLOW_UNSIGNED_DEV_UPDATE": "1"},
+            clear=False,
+        ):
+            os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
+            info = mgr.simulate_test_update()
+        self.assertTrue(info.get("success"))
         self.assertEqual(info.get("verification_mode"), "simulated")
         self.assertFalse(info.get("has_signature"))
 
     def test_unsigned_sha256_download_reports_sha256_only(self):
         zip_bytes = self._make_zip_bytes()
         sha = hashlib.sha256(zip_bytes).hexdigest()
-        manifest_bytes = json.dumps({
-            "version": "9.9.9",
-            "files": {"payload.zip": {"sha256": sha, "size": len(zip_bytes)}},
-        }).encode("utf-8")
-        srv, base = self._serve_assets({
-            "/payload.zip": zip_bytes,
-            "/manifest.json": manifest_bytes,
-        })
+        manifest_bytes = json.dumps(
+            {
+                "version": "9.9.9",
+                "files": {"payload.zip": {"sha256": sha, "size": len(zip_bytes)}},
+            }
+        ).encode("utf-8")
+        srv, base = self._serve_assets(
+            {
+                "/payload.zip": zip_bytes,
+                "/manifest.json": manifest_bytes,
+            }
+        )
         try:
             mgr = PAIUpdateManager()
-            with patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-                 patch.object(mgr, "_validate_trusted_release_url", side_effect=lambda u, label="": urllib.parse.urlparse(u)), \
-                 patch.object(mgr, "_open_trusted_release_url", side_effect=lambda req, timeout=10.0: urllib.request.urlopen(req, timeout=timeout)):
+            with (
+                patch.object(bridge_server, "is_internet_enabled", return_value=True),
+                patch.object(
+                    mgr,
+                    "_validate_trusted_release_url",
+                    side_effect=lambda u, label="": urllib.parse.urlparse(u),
+                ),
+                patch.object(
+                    mgr,
+                    "_open_trusted_release_url",
+                    side_effect=lambda req, timeout=10.0: urllib.request.urlopen(
+                        req, timeout=timeout
+                    ),
+                ),
+            ):
                 res = mgr.start_download(
                     target_version="9.9.9",
                     download_url=f"{base}/payload.zip",
@@ -279,9 +354,21 @@ class TestUpdateVerificationModeContract(unittest.TestCase):
         srv, base = self._serve_assets({"/payload.zip": zip_bytes})
         try:
             mgr = PAIUpdateManager()
-            with patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-                 patch.object(mgr, "_validate_trusted_release_url", side_effect=lambda u, label="": urllib.parse.urlparse(u)), \
-                 patch.object(mgr, "_open_trusted_release_url", side_effect=lambda req, timeout=10.0: urllib.request.urlopen(req, timeout=timeout)):
+            with (
+                patch.object(bridge_server, "is_internet_enabled", return_value=True),
+                patch.object(
+                    mgr,
+                    "_validate_trusted_release_url",
+                    side_effect=lambda u, label="": urllib.parse.urlparse(u),
+                ),
+                patch.object(
+                    mgr,
+                    "_open_trusted_release_url",
+                    side_effect=lambda req, timeout=10.0: urllib.request.urlopen(
+                        req, timeout=timeout
+                    ),
+                ),
+            ):
                 res = mgr.start_download(
                     target_version="9.9.9",
                     download_url=f"{base}/payload.zip",
@@ -300,15 +387,19 @@ class TestUpdateVerificationModeContract(unittest.TestCase):
     def test_negative_control_invalid_signature_fails_closed(self):
         zip_bytes = self._make_zip_bytes()
         sha = hashlib.sha256(zip_bytes).hexdigest()
-        manifest_bytes = json.dumps({
-            "version": "9.9.9",
-            "files": {"payload.zip": {"sha256": sha, "size": len(zip_bytes)}},
-        }).encode("utf-8")
-        srv, base = self._serve_assets({
-            "/payload.zip": zip_bytes,
-            "/manifest.json": manifest_bytes,
-            "/manifest.sig": b"not-a-valid-ed25519-signature",
-        })
+        manifest_bytes = json.dumps(
+            {
+                "version": "9.9.9",
+                "files": {"payload.zip": {"sha256": sha, "size": len(zip_bytes)}},
+            }
+        ).encode("utf-8")
+        srv, base = self._serve_assets(
+            {
+                "/payload.zip": zip_bytes,
+                "/manifest.json": manifest_bytes,
+                "/manifest.sig": b"not-a-valid-ed25519-signature",
+            }
+        )
         try:
             mgr = PAIUpdateManager()
             with patch.object(bridge_server, "is_internet_enabled", return_value=True):
@@ -330,21 +421,39 @@ class TestUpdateVerificationModeContract(unittest.TestCase):
     def test_valid_ed25519_verification_reports_ed25519_verified(self):
         zip_bytes = self._make_zip_bytes()
         sha = hashlib.sha256(zip_bytes).hexdigest()
-        manifest_bytes = json.dumps({
-            "version": "9.9.9",
-            "files": {"payload.zip": {"sha256": sha, "size": len(zip_bytes)}},
-        }).encode("utf-8")
-        srv, base = self._serve_assets({
-            "/payload.zip": zip_bytes,
-            "/manifest.json": manifest_bytes,
-            "/manifest.sig": b"valid-sig-mock",
-        })
+        manifest_bytes = json.dumps(
+            {
+                "version": "9.9.9",
+                "files": {"payload.zip": {"sha256": sha, "size": len(zip_bytes)}},
+            }
+        ).encode("utf-8")
+        srv, base = self._serve_assets(
+            {
+                "/payload.zip": zip_bytes,
+                "/manifest.json": manifest_bytes,
+                "/manifest.sig": b"valid-sig-mock",
+            }
+        )
         try:
             mgr = PAIUpdateManager()
-            with patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-                 patch.object(mgr, "_validate_trusted_release_url", side_effect=lambda u, label="": urllib.parse.urlparse(u)), \
-                 patch.object(mgr, "_open_trusted_release_url", side_effect=lambda req, timeout=10.0: urllib.request.urlopen(req, timeout=timeout)), \
-                 patch("research.updater.Updater.verify_release", return_value={"ok": True}) as mock_verify:
+            with (
+                patch.object(bridge_server, "is_internet_enabled", return_value=True),
+                patch.object(
+                    mgr,
+                    "_validate_trusted_release_url",
+                    side_effect=lambda u, label="": urllib.parse.urlparse(u),
+                ),
+                patch.object(
+                    mgr,
+                    "_open_trusted_release_url",
+                    side_effect=lambda req, timeout=10.0: urllib.request.urlopen(
+                        req, timeout=timeout
+                    ),
+                ),
+                patch(
+                    "research.updater.Updater.verify_release", return_value={"ok": True}
+                ) as mock_verify,
+            ):
                 res = mgr.start_download(
                     target_version="9.9.9",
                     download_url=f"{base}/payload.zip",
@@ -368,10 +477,16 @@ class TestStudioUIContractStaticGuards(unittest.TestCase):
     def test_modal_safety_callers_normalized_and_fallback_present(self):
         app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
         self.assertIn("options.safety || options.safetyNote", app_js)
-        self.assertNotIn("safetyNote:", app_js, "All showPaiConfirm callers must pass 'safety', not 'safetyNote'.")
+        self.assertNotIn(
+            "safetyNote:",
+            app_js,
+            "All showPaiConfirm callers must pass 'safety', not 'safetyNote'.",
+        )
 
     def test_no_hardcoded_ed25519_claims_in_index_html(self):
-        index_html = (REPO_ROOT / "desktop" / "ui" / "index.html").read_text(encoding="utf-8")
+        index_html = (REPO_ROOT / "desktop" / "ui" / "index.html").read_text(
+            encoding="utf-8"
+        )
         self.assertNotIn("ADR-005 Ed25519 Verified", index_html)
         self.assertNotIn("with Ed25519 verification", index_html)
         self.assertIn('id="modal-security-badge"', index_html)

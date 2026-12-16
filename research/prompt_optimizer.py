@@ -18,8 +18,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, Dict, List, Optional, Sequence, Tuple
-
+from typing import Any, Dict, List, Optional, Tuple
 
 _ANOMALY_RE = re.compile(
     r"\b(fatal|error|err|exception|traceback|failed|failure|critical|panic|denied|blocked|"
@@ -27,11 +26,37 @@ _ANOMALY_RE = re.compile(
     re.IGNORECASE,
 )
 
-_QUERY_STOP = frozenset({
-    "the", "and", "for", "with", "that", "this", "from", "are", "was", "were",
-    "have", "has", "what", "who", "when", "where", "why", "how", "which", "check",
-    "show", "find", "list", "please", "logs", "output", "file",
-})
+_QUERY_STOP = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "are",
+        "was",
+        "were",
+        "have",
+        "has",
+        "what",
+        "who",
+        "when",
+        "where",
+        "why",
+        "how",
+        "which",
+        "check",
+        "show",
+        "find",
+        "list",
+        "please",
+        "logs",
+        "output",
+        "file",
+    }
+)
 
 
 def estimate_tokens_fast(text: str) -> int:
@@ -58,7 +83,9 @@ def _escape_toon_cell(val: Any) -> str:
     return raw
 
 
-def _encode_uniform_list_toon(rows: List[Dict[str, Any]], name: str = "items", max_rows: int = 120) -> Optional[str]:
+def _encode_uniform_list_toon(
+    rows: List[Dict[str, Any]], name: str = "items", max_rows: int = 120
+) -> Optional[str]:
     if not rows or not isinstance(rows, list):
         return None
     sample = rows[:max_rows]
@@ -89,7 +116,9 @@ def _encode_uniform_list_toon(rows: List[Dict[str, Any]], name: str = "items", m
     return "\n".join(lines)
 
 
-def to_toon(data: Any, name: str = "items", min_savings_ratio: float = 0.15) -> Tuple[str, bool]:
+def to_toon(
+    data: Any, name: str = "items", min_savings_ratio: float = 0.15
+) -> Tuple[str, bool]:
     """Serializes uniform object collections into TOON if it saves >= 15% tokens over JSON."""
     raw_json = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     toon_candidate: Optional[str] = None
@@ -107,7 +136,9 @@ def to_toon(data: Any, name: str = "items", min_savings_ratio: float = 0.15) -> 
                     rendered_blocks.append(blk)
                     used_toon = True
                     continue
-            rendered_blocks.append(f"{k}: {json.dumps(v, ensure_ascii=False, separators=(',', ':'))}")
+            rendered_blocks.append(
+                f"{k}: {json.dumps(v, ensure_ascii=False, separators=(',', ':'))}"
+            )
         if used_toon:
             toon_candidate = "\n".join(rendered_blocks)
 
@@ -133,7 +164,9 @@ class CCRCache:
 
     def put(self, original_text: str, label: str = "obs") -> str:
         raw = str(original_text or "")
-        digest = hashlib.sha256(f"{label}:{time.monotonic_ns()}:{len(raw)}".encode("utf-8")).hexdigest()[:10]
+        digest = hashlib.sha256(
+            f"{label}:{time.monotonic_ns()}:{len(raw)}".encode("utf-8")
+        ).hexdigest()[:10]
         ref_id = f"{re.sub(r'[^a-zA-Z0-9_-]', '', label)[:12] or 'obs'}_{digest}"
         raw_bytes = len(raw.encode("utf-8", errors="ignore"))
         if raw_bytes > self.max_total_bytes // 2:
@@ -142,10 +175,13 @@ class CCRCache:
 
         with self._lock:
             while self._store and (
-                len(self._store) >= self.max_items or self._total_bytes + raw_bytes > self.max_total_bytes
+                len(self._store) >= self.max_items
+                or self._total_bytes + raw_bytes > self.max_total_bytes
             ):
                 _old_k, old_v = self._store.popitem(last=False)
-                self._total_bytes = max(0, self._total_bytes - len(old_v.encode("utf-8", errors="ignore")))
+                self._total_bytes = max(
+                    0, self._total_bytes - len(old_v.encode("utf-8", errors="ignore"))
+                )
             self._store[ref_id] = raw
             self._total_bytes += raw_bytes
         return ref_id
@@ -166,10 +202,6 @@ class CCRCache:
 _SESSION_CCR_CACHE = CCRCache()
 
 
-def get_session_ccr_cache() -> CCRCache:
-    return _SESSION_CCR_CACHE
-
-
 def smart_crush_text(
     text: str,
     query: str = "",
@@ -181,7 +213,13 @@ def smart_crush_text(
     raw = str(text or "").strip()
     orig_len = len(raw)
     if orig_len <= max_chars or max_chars < 200:
-        return raw, {"compressed": False, "orig_chars": orig_len, "out_chars": orig_len, "saved_tokens_est": 0, "ccr_ref": ""}
+        return raw, {
+            "compressed": False,
+            "orig_chars": orig_len,
+            "out_chars": orig_len,
+            "saved_tokens_est": 0,
+            "ccr_ref": "",
+        }
 
     lines = raw.splitlines()
     if len(lines) <= 10:
@@ -190,10 +228,17 @@ def smart_crush_text(
         ref = (ccr_cache or _SESSION_CCR_CACHE).put(raw, label=label)
         crushed = f"{raw[:head_len].rstrip()}\n... [Observation masked (SmartCrushed {orig_len - head_len - tail_len} chars) | ccr:{ref}] ...\n{raw[-tail_len:].lstrip()}"
         saved_tok = max(0, estimate_tokens_fast(raw) - estimate_tokens_fast(crushed))
-        return crushed, {"compressed": True, "orig_chars": orig_len, "out_chars": len(crushed), "saved_tokens_est": saved_tok, "ccr_ref": ref}
+        return crushed, {
+            "compressed": True,
+            "orig_chars": orig_len,
+            "out_chars": len(crushed),
+            "saved_tokens_est": saved_tok,
+            "ccr_ref": ref,
+        }
 
     q_tokens = {
-        t for t in re.findall(r"[a-zA-Z0-9_\-]{3,}", (query or "").lower())
+        t
+        for t in re.findall(r"[a-zA-Z0-9_\-]{3,}", (query or "").lower())
         if t not in _QUERY_STOP
     }
 
@@ -214,7 +259,7 @@ def smart_crush_text(
             score += 12
         if q_tokens:
             score += 4 * sum(1 for qt in q_tokens if qt in low)
-        if line.lstrip().startswith(("###", "##", "def ", "class ", "File \"")):
+        if line.lstrip().startswith(("###", "##", "def ", "class ", 'File "')):
             score += 3
         if score > 0:
             scored_mid.append((score, idx))
@@ -241,7 +286,9 @@ def smart_crush_text(
     for idx in sorted_keep:
         if prev != -1 and idx > prev + 1:
             skipped = idx - prev - 1
-            out_lines.append(f"... [{skipped} low-signal lines Observation masked (SmartCrushed) | ccr:{ref}] ...")
+            out_lines.append(
+                f"... [{skipped} low-signal lines Observation masked (SmartCrushed) | ccr:{ref}] ..."
+            )
         out_lines.append(lines[idx])
         prev = idx
 
@@ -256,55 +303,3 @@ def smart_crush_text(
         "saved_tokens_est": saved_tok,
         "ccr_ref": ref,
     }
-
-
-def smart_crush_json(
-    payload: Any,
-    query: str = "",
-    max_chars: int = 2400,
-    use_toon: bool = True,
-    ccr_cache: Optional[CCRCache] = None,
-    label: str = "json",
-) -> Tuple[str, Dict[str, Any]]:
-    """SmartCrushes uniform JSON arrays/dicts preserving anomalies + query hits and encodes in TOON."""
-    raw_json = json.dumps(payload, ensure_ascii=False, indent=2)
-    orig_len = len(raw_json)
-    if isinstance(payload, list) and len(payload) > 8 and all(isinstance(x, dict) for x in payload):
-        q_tokens = {t for t in re.findall(r"[a-zA-Z0-9_\-]{3,}", (query or "").lower()) if t not in _QUERY_STOP}
-        keep_idx: set[int] = set(range(min(3, len(payload)))) | set(range(max(0, len(payload) - 3), len(payload)))
-        for idx, item in enumerate(payload):
-            blob = json.dumps(item, ensure_ascii=False)
-            if _ANOMALY_RE.search(blob) or (q_tokens and any(qt in blob.lower() for qt in q_tokens)):
-                keep_idx.add(idx)
-        kept = [payload[i] for i in sorted(keep_idx)]
-        ref = (ccr_cache or _SESSION_CCR_CACHE).put(raw_json, label=label) if len(kept) < len(payload) else ""
-        encoded, is_toon = to_toon(kept, name=label) if use_toon else (json.dumps(kept, ensure_ascii=False, separators=(",", ":")), False)
-        if ref:
-            encoded += f"\n# crushed {len(payload) - len(kept)} uniform entries -> ref ccr:{ref}"
-        if len(encoded) > max_chars:
-            return smart_crush_text(encoded, query=query, max_chars=max_chars, ccr_cache=ccr_cache, label=label)
-        saved_tok = max(0, estimate_tokens_fast(raw_json) - estimate_tokens_fast(encoded))
-        return encoded, {
-            "compressed": True,
-            "toon_used": is_toon,
-            "orig_chars": orig_len,
-            "out_chars": len(encoded),
-            "saved_tokens_est": saved_tok,
-            "ccr_ref": ref,
-        }
-
-    if use_toon:
-        toon_str, is_toon = to_toon(payload, name=label)
-        if len(toon_str) <= max_chars:
-            saved_tok = max(0, estimate_tokens_fast(raw_json) - estimate_tokens_fast(toon_str))
-            return toon_str, {
-                "compressed": is_toon,
-                "toon_used": is_toon,
-                "orig_chars": orig_len,
-                "out_chars": len(toon_str),
-                "saved_tokens_est": saved_tok,
-                "ccr_ref": "",
-            }
-        return smart_crush_text(toon_str, query=query, max_chars=max_chars, ccr_cache=ccr_cache, label=label)
-
-    return smart_crush_text(raw_json, query=query, max_chars=max_chars, ccr_cache=ccr_cache, label=label)

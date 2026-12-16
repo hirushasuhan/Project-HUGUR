@@ -708,7 +708,9 @@ class TestStreamingMarkdownMemoization(unittest.TestCase):
             timeout=60,
         )
         if proc.returncode != 0:
-            raise AssertionError(f"Node streaming harness failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+            raise AssertionError(
+                f"Node streaming harness failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+            )
         cls.results = json.loads(proc.stdout)
 
     def test_exact_html_parity_and_xss_sanitization(self):
@@ -741,11 +743,17 @@ class TestStreamingMarkdownMemoization(unittest.TestCase):
             max_incremental_ms,
             f"500-frame incremental parse took {f500['incrementalMs']} ms (limit {max_incremental_ms} ms)",
         )
-        self.assertGreater(f500["speedup"], 5.0, f"Expected >5x speedup over baseline, got {f500}")
+        self.assertGreater(
+            f500["speedup"], 5.0, f"Expected >5x speedup over baseline, got {f500}"
+        )
         # Confirm scaling from 50 -> 500 frames is roughly linear (well under quadratic 60x+)
         if f50["incrementalMs"] > 0.05:
             scale_ratio = f500["incrementalMs"] / f50["incrementalMs"]
-            self.assertLess(scale_ratio, 25.0, f"Expected near-linear scaling 50->500, got {scale_ratio:.2f}x")
+            self.assertLess(
+                scale_ratio,
+                25.0,
+                f"Expected near-linear scaling 50->500, got {scale_ratio:.2f}x",
+            )
 
 
 if __name__ == "__main__":
