@@ -840,15 +840,11 @@ class OllamaServiceManager:
             "stdout": subprocess.DEVNULL,
             "stderr": subprocess.DEVNULL,
         }
-        if sys.platform == "win32":
-            popen_kwargs["creationflags"] = getattr(
-                subprocess, "CREATE_NO_WINDOW", 0x08000000
-            )
-        else:
+        if sys.platform != "win32":
             popen_kwargs["start_new_session"] = True
 
         try:
-            proc = subprocess.Popen(cmd, **popen_kwargs)
+            proc = subprocess.Popen(cmd, **no_window_kwargs(popen_kwargs))
             self.child_process = proc
             self.child_pid = proc.pid
 
