@@ -2115,6 +2115,7 @@ class _DeepHardwareSnapshotCoordinator:
             self._generation += 1
             self._cached_snap = None
             self._cached_at = 0.0
+            self._in_flight = None
 
 
 _DEEP_HW_SNAPSHOT_COORDINATOR = _DeepHardwareSnapshotCoordinator(ttl_sec=1.5)

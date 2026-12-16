@@ -1912,12 +1912,14 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
         self,
     ):
         import concurrent.futures
+        import copy
         import time as _time
 
         from desktop import bridge_server
 
         bridge_server._invalidate_deep_hardware_snapshot_cache()
         orig_snap = bridge_server.hardware_deep_probe.get_deep_hardware_snapshot
+        base_snap = orig_snap(cpu_sample_ms=15)
         call_lock = threading.Lock()
         snap_calls = 0
 
@@ -1926,13 +1928,27 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
             with call_lock:
                 snap_calls += 1
             _time.sleep(0.05)
-            return orig_snap(*args, **kwargs)
+            return copy.deepcopy(base_snap)
+
+        class _FastSidecarStub:
+            def get_llama_runtime_telemetry(self, timeout: float = 0.5):
+                return {"running": False, "slots": [], "metrics_excerpt": {}}
 
         with (
             mock.patch.object(
                 bridge_server.hardware_deep_probe,
                 "get_deep_hardware_snapshot",
                 side_effect=_slow_counting_snap,
+            ),
+            mock.patch.object(
+                bridge_server,
+                "get_all_installed_local_models",
+                return_value=([], False),
+            ),
+            mock.patch.object(
+                bridge_server,
+                "_get_active_sidecar_manager",
+                return_value=_FastSidecarStub(),
             ),
             mock.patch.object(
                 bridge_server.memory_optimizer,
