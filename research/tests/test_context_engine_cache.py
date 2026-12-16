@@ -480,6 +480,38 @@ class TestWorkspaceCandidateIndexCache(unittest.TestCase):
             self.assertEqual(mock_read.call_count, 0)
             self.assertEqual(_normalize_nonces(ctx1), _normalize_nonces(ctx2))
 
+    def test_stat_is_symlink_or_reparse_handles_none_file_attributes(self) -> None:
+        """On Windows, synthetic os.stat_result tuples have st_file_attributes=None; must not raise TypeError or weaken rejection."""
+        import stat as stat_mod
+        from types import SimpleNamespace
+
+        import plugin_manager
+
+        reparse_flag = getattr(stat_mod, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        for helper in (
+            context_engine._stat_is_symlink_or_reparse,
+            plugin_manager.PluginBundleManager._stat_is_symlink_or_reparse,
+        ):
+            reg_none = SimpleNamespace(
+                st_mode=stat_mod.S_IFREG | 0o644, st_file_attributes=None
+            )
+            self.assertFalse(helper(reg_none))
+
+            lnk_none = SimpleNamespace(
+                st_mode=stat_mod.S_IFLNK | 0o777, st_file_attributes=None
+            )
+            self.assertTrue(helper(lnk_none))
+
+            junction_reparse = SimpleNamespace(
+                st_mode=stat_mod.S_IFDIR | 0o755, st_file_attributes=reparse_flag | 0x10
+            )
+            self.assertTrue(helper(junction_reparse))
+
+            reg_normal = SimpleNamespace(
+                st_mode=stat_mod.S_IFREG | 0o644, st_file_attributes=0x20
+            )
+            self.assertFalse(helper(reg_normal))
+
 
 if __name__ == "__main__":
     unittest.main()

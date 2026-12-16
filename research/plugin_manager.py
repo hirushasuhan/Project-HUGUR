@@ -669,7 +669,9 @@ class PluginBundleManager:
     def _stat_is_symlink_or_reparse(st: os.stat_result) -> bool:
         if stat.S_ISLNK(st.st_mode):
             return True
-        attrs = getattr(st, "st_file_attributes", 0)
+        attrs = getattr(st, "st_file_attributes", None)
+        if attrs is None:
+            return False
         return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
 
     def _list_cached_subpaths(self, parent_dir: Path) -> Optional[Tuple[Path, ...]]:
