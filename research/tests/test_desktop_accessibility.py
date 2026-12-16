@@ -51,7 +51,7 @@ class TestDesktopAccessibility(unittest.TestCase):
             "mcp-transport-select",
             "agency-division-filter",
             "ft-recipe-select",
-            "setting-hw-profile",
+            "wb-diag-profile-select",
         ]
         for select_id in select_ids:
             self.assertIn(select_id, self.parsed.elements_by_id, f"Missing <select id='{select_id}'>")
