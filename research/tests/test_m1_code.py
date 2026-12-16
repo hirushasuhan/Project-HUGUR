@@ -14,11 +14,16 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from eval_m1_dataset import TASKS
 from eval_m1 import extract_python_code, run_single_task_eval
+from eval_m1_dataset import TASKS
 from hardware_telemetry import HardwareBudget
-from reasoner import LocalLLMReasoner, ReasonerError, fence, UNTRUSTED_OPEN, UNTRUSTED_CLOSE
-
+from reasoner import (
+    UNTRUSTED_CLOSE,
+    UNTRUSTED_OPEN,
+    LocalLLMReasoner,
+    ReasonerError,
+    fence,
+)
 
 
 class TestMilestoneM1(unittest.TestCase):
@@ -38,13 +43,22 @@ class TestMilestoneM1(unittest.TestCase):
             seen_ids.add(t_id)
 
             self.assertTrue(entry_point, f"Task {t_id} missing entry_point")
-            self.assertNotIn(entry_point, seen_entry_points, f"Duplicate entry point: {entry_point}")
+            self.assertNotIn(
+                entry_point, seen_entry_points, f"Duplicate entry point: {entry_point}"
+            )
             seen_entry_points.add(entry_point)
 
-            self.assertTrue(prompt and len(prompt) > 20, f"Task {t_id} has invalid prompt")
-            self.assertTrue(hidden_tests and len(hidden_tests) >= 3, f"Task {t_id} must have >= 3 hidden tests")
+            self.assertTrue(
+                prompt and len(prompt) > 20, f"Task {t_id} has invalid prompt"
+            )
+            self.assertTrue(
+                hidden_tests and len(hidden_tests) >= 3,
+                f"Task {t_id} must have >= 3 hidden tests",
+            )
             for test_fn in hidden_tests:
-                self.assertTrue(callable(test_fn), f"Task {t_id} hidden test must be callable")
+                self.assertTrue(
+                    callable(test_fn), f"Task {t_id} hidden test must be callable"
+                )
 
     def test_prompt_fencing(self):
         """Ensures adversarial context cannot break out of fence boundaries."""
@@ -53,14 +67,16 @@ class TestMilestoneM1(unittest.TestCase):
         self.assertTrue(fenced.startswith(UNTRUSTED_OPEN))
         self.assertTrue(fenced.endswith(UNTRUSTED_CLOSE))
         # Inner markers must be neutralized
-        inner = fenced[len(UNTRUSTED_OPEN):-len(UNTRUSTED_CLOSE)]
+        inner = fenced[len(UNTRUSTED_OPEN) : -len(UNTRUSTED_CLOSE)]
         self.assertNotIn(UNTRUSTED_OPEN, inner)
         self.assertNotIn(UNTRUSTED_CLOSE, inner)
         self.assertIn("[fence-removed]", inner)
 
     def test_ram_fit_refusal(self):
         """Ensures pre-load model RAM fit check refuses when available RAM is insufficient."""
-        reasoner = LocalLLMReasoner(base_url="http://127.0.0.1:11434/v1", model="qwen2.5-coder:1.5b")
+        reasoner = LocalLLMReasoner(
+            base_url="http://127.0.0.1:11434/v1", model="qwen2.5-coder:1.5b"
+        )
         # Mock unloaded state
         with patch.object(reasoner, "_is_model_loaded", return_value=False):
             # Model needs 676.2 + 512.0 = 1188.2 MB
@@ -86,9 +102,13 @@ class TestMilestoneM1(unittest.TestCase):
                 avail_ram_mb=2500.0,  # Sufficient
             )
             mock_resp = MagicMock()
-            mock_resp.read.return_value = json.dumps({
-                "choices": [{"message": {"content": "print('ok')"}, "finish_reason": "stop"}]
-            }).encode("utf-8")
+            mock_resp.read.return_value = json.dumps(
+                {
+                    "choices": [
+                        {"message": {"content": "print('ok')"}, "finish_reason": "stop"}
+                    ]
+                }
+            ).encode("utf-8")
             mock_cm = MagicMock()
             mock_cm.__enter__.return_value = mock_resp
             with patch.object(reasoner._opener, "open", return_value=mock_cm):
@@ -97,7 +117,9 @@ class TestMilestoneM1(unittest.TestCase):
 
     def test_ram_fit_hysteresis_bypass(self):
         """Ensures warm models bypass the pre-load RAM check via hysteresis."""
-        reasoner = LocalLLMReasoner(base_url="http://127.0.0.1:11434/v1", model="qwen2.5-coder:1.5b")
+        reasoner = LocalLLMReasoner(
+            base_url="http://127.0.0.1:11434/v1", model="qwen2.5-coder:1.5b"
+        )
         # Mock warm state
         with patch.object(reasoner, "_is_model_loaded", return_value=True):
             low_ram_budget = HardwareBudget(
@@ -109,9 +131,16 @@ class TestMilestoneM1(unittest.TestCase):
                 avail_ram_mb=500.0,  # Would fail if cold
             )
             mock_resp = MagicMock()
-            mock_resp.read.return_value = json.dumps({
-                "choices": [{"message": {"content": "def foo(): return 1"}, "finish_reason": "stop"}]
-            }).encode("utf-8")
+            mock_resp.read.return_value = json.dumps(
+                {
+                    "choices": [
+                        {
+                            "message": {"content": "def foo(): return 1"},
+                            "finish_reason": "stop",
+                        }
+                    ]
+                }
+            ).encode("utf-8")
             mock_cm = MagicMock()
             mock_cm.__enter__.return_value = mock_resp
             with patch.object(reasoner._opener, "open", return_value=mock_cm):
@@ -135,12 +164,16 @@ class TestMilestoneM1(unittest.TestCase):
     def test_malformed_model_output(self):
         """Tests execution containment of malformed / broken model code."""
         # Syntax error
-        passed, reason = run_single_task_eval("def broken(: pass", "broken", [lambda f: True])
+        passed, reason = run_single_task_eval(
+            "def broken(: pass", "broken", [lambda f: True]
+        )
         self.assertFalse(passed)
         self.assertIn("Syntax", reason)
 
         # Missing entry point
-        passed, reason = run_single_task_eval("def other(): pass", "expected_fn", [lambda f: True])
+        passed, reason = run_single_task_eval(
+            "def other(): pass", "expected_fn", [lambda f: True]
+        )
         self.assertFalse(passed)
         self.assertIn("Entry point 'expected_fn' not defined", reason)
 

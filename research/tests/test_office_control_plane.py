@@ -8,7 +8,6 @@ import os
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -32,7 +31,9 @@ class TestOrgHierarchyAndLifecycle(unittest.TestCase):
             roster = cp.load_org_roster()
             self.assertIn("project_manager", roster)
             self.assertEqual(roster["project_manager"]["reports_to"], "user")
-            self.assertEqual(roster["senior_developer"]["reports_to"], "project_manager")
+            self.assertEqual(
+                roster["senior_developer"]["reports_to"], "project_manager"
+            )
             self.assertTrue(roster["qa_engineer"]["desired_skills"])
 
             # Hire custom specialist cleanly
@@ -63,7 +64,9 @@ class TestOrgHierarchyAndLifecycle(unittest.TestCase):
                 print("ok " * 15)
                 return 0
 
-            team = multi_agent.MultiAgentTeam(model_name="llama3.2:3b", executor=fake_exec, control_plane=cp)
+            team = multi_agent.MultiAgentTeam(
+                model_name="llama3.2:3b", executor=fake_exec, control_plane=cp
+            )
             out = team._call_agent_persona(
                 role="specialist_developer",
                 system_role="Specialist",
@@ -72,15 +75,28 @@ class TestOrgHierarchyAndLifecycle(unittest.TestCase):
             )
             self.assertEqual(out, "")
             self.assertEqual(len(calls), 0)
-            self.assertEqual(team.get_office_snapshot()["roles"]["specialist_developer"]["status"], "PAUSED")
+            self.assertEqual(
+                team.get_office_snapshot()["roles"]["specialist_developer"]["status"],
+                "PAUSED",
+            )
 
 
 class TestAtomicTicketCheckoutAndBlockers(unittest.TestCase):
     def test_single_owner_checkout_409_and_blocker_cycle_rejection(self):
-        board = office_control_plane.TicketBoard(goal_title="Build Arcade Game", run_id="run-1")
-        t1 = board.create_ticket("Architect Core Loop", assignee_role="planner", priority="high")
-        t2 = board.create_ticket("Implement Renderer", assignee_role="senior_developer", blocked_by=[t1.ticket_id])
-        t3 = board.create_ticket("QA Sign-off", assignee_role="qa_engineer", blocked_by=[t2.ticket_id])
+        board = office_control_plane.TicketBoard(
+            goal_title="Build Arcade Game", run_id="run-1"
+        )
+        t1 = board.create_ticket(
+            "Architect Core Loop", assignee_role="planner", priority="high"
+        )
+        t2 = board.create_ticket(
+            "Implement Renderer",
+            assignee_role="senior_developer",
+            blocked_by=[t1.ticket_id],
+        )
+        t3 = board.create_ticket(
+            "QA Sign-off", assignee_role="qa_engineer", blocked_by=[t2.ticket_id]
+        )
 
         # Atomic checkout succeeds for first owner
         ok1, code1, _ = board.checkout_ticket(t1.ticket_id, "planner", "run-1")
@@ -93,7 +109,9 @@ class TestAtomicTicketCheckoutAndBlockers(unittest.TestCase):
         self.assertEqual(code_same, 200)
 
         # Negative control: concurrent claim by another agent returns 409 Conflict
-        ok_conflict, code_conflict, msg_conflict = board.checkout_ticket(t1.ticket_id, "senior_developer", "run-2")
+        ok_conflict, code_conflict, msg_conflict = board.checkout_ticket(
+            t1.ticket_id, "senior_developer", "run-2"
+        )
         self.assertFalse(ok_conflict)
         self.assertEqual(code_conflict, 409)
         self.assertIn("409 Conflict", msg_conflict)
@@ -104,10 +122,14 @@ class TestAtomicTicketCheckoutAndBlockers(unittest.TestCase):
         self.assertIn("circular", msg_cyc.lower())
 
         # Completing t1 wakes t2 automatically
-        ok_up, woken, _ = board.update_ticket(t1.ticket_id, status="done", author_role="planner")
+        ok_up, woken, _ = board.update_ticket(
+            t1.ticket_id, status="done", author_role="planner"
+        )
         self.assertTrue(ok_up)
         self.assertEqual(woken, [t2.ticket_id])
-        self.assertEqual(board.get_ticket(t2.ticket_id).wake_reason, "issue_blockers_resolved")
+        self.assertEqual(
+            board.get_ticket(t2.ticket_id).wake_reason, "issue_blockers_resolved"
+        )
 
 
 class TestBudgetGuardrailsAndParaMemory(unittest.TestCase):
@@ -115,7 +137,9 @@ class TestBudgetGuardrailsAndParaMemory(unittest.TestCase):
         policy = office_control_plane.BudgetPolicy(calls_limit=2, token_budget=500)
         s1 = policy.record_usage("planner", prompt_chars=800, output_chars=800)
         self.assertEqual(s1["calls_used"], 1)
-        self.assertEqual(s1["status"], "warning_80")  # >= 80% via tokens (400/500 = 80%)
+        self.assertEqual(
+            s1["status"], "warning_80"
+        )  # >= 80% via tokens (400/500 = 80%)
         self.assertFalse(s1["paused_hold"])
 
         s2 = policy.record_usage("senior_developer", prompt_chars=400, output_chars=400)
@@ -133,7 +157,9 @@ class TestBudgetGuardrailsAndParaMemory(unittest.TestCase):
             para = office_control_plane.ParaMemoryStore(office_dir=Path(td))
             # Negative control: secret token in memory is blocked fail-closed
             dyn_secret = "".join(["sk-", "SecretMemoryTest" * 2])
-            bad_mem = para.save_entry("projects", "leak", f"Remember key: {dyn_secret}", author_role="planner")
+            bad_mem = para.save_entry(
+                "projects", "leak", f"Remember key: {dyn_secret}", author_role="planner"
+            )
             self.assertFalse(bad_mem["success"])
             self.assertIn("blocked", bad_mem["error"].lower())
 
@@ -145,11 +171,18 @@ class TestBudgetGuardrailsAndParaMemory(unittest.TestCase):
                 author_role="qa_engineer",
             )
             self.assertTrue(ok_mem["success"])
-            tacit_ok = para.save_entry("tacit", "rule1", "Always run syntax verification.", author_role="qa_engineer")
+            tacit_ok = para.save_entry(
+                "tacit",
+                "rule1",
+                "Always run syntax verification.",
+                author_role="qa_engineer",
+            )
             self.assertTrue(tacit_ok["success"])
             ctx = para.format_context_for_role()
             self.assertIn("Always run syntax verification", ctx)
-            proj_txt = (para.life_dir / "areas" / "conventions" / "summary.md").read_text(encoding="utf-8")
+            proj_txt = (
+                para.life_dir / "areas" / "conventions" / "summary.md"
+            ).read_text(encoding="utf-8")
             self.assertIn("[DEFANGED:", proj_txt)
             self.assertNotIn("<system>", proj_txt)
 
@@ -206,7 +239,9 @@ class TestEndToEndSprintAndBridgeEndpoints(unittest.TestCase):
             elif "Graphics, Textures" in prompt or "Systems Architecture" in prompt:
                 print("Procedural design spec ready for downstream build.")
             elif "Principal Software Engineer" in prompt:
-                print("### File: index.html\n```html\n<!DOCTYPE html><html><body><h1>OK</h1></body></html>\n```")
+                print(
+                    "### File: index.html\n```html\n<!DOCTYPE html><html><body><h1>OK</h1></body></html>\n```"
+                )
             else:
                 print("VERDICT: PASS\nCode looks clean and verified.")
             return 0
@@ -223,7 +258,9 @@ class TestEndToEndSprintAndBridgeEndpoints(unittest.TestCase):
                 reports_to="project_manager",
                 desired_skills=["scope-creep-detector"],
             )
-            team = multi_agent.MultiAgentTeam(model_name="llama3.2:3b", executor=mock_exec, control_plane=cp)
+            team = multi_agent.MultiAgentTeam(
+                model_name="llama3.2:3b", executor=mock_exec, control_plane=cp
+            )
             res = team.run_collaborative_workflow(
                 task_prompt="Build a minimal HTML dashboard",
                 active_project_dir=ws_dir,
@@ -231,7 +268,9 @@ class TestEndToEndSprintAndBridgeEndpoints(unittest.TestCase):
                 enable_auto_debug=False,
             )
             self.assertIsNone(res.get("error"))
-            self.assertTrue(any("Keep modules clean and decoupled." in p for p in seen_prompts))
+            self.assertTrue(
+                any("Keep modules clean and decoupled." in p for p in seen_prompts)
+            )
             self.assertTrue(any("scope-creep-detector" in p for p in seen_prompts))
             self.assertEqual(res["tickets"]["counts"].get("done"), 6)
             self.assertGreaterEqual(res["budget"]["calls_used"], 4)
@@ -241,11 +280,17 @@ class TestEndToEndSprintAndBridgeEndpoints(unittest.TestCase):
 
     def test_bridge_control_plane_http_endpoints(self):
         with tempfile.TemporaryDirectory() as td:
-            test_cp = office_control_plane.OfficeControlPlane(office_dir=Path(td) / "office")
+            test_cp = office_control_plane.OfficeControlPlane(
+                office_dir=Path(td) / "office"
+            )
             test_board = office_control_plane.TicketBoard(goal_title="HTTP Test")
-            with mock.patch.object(bridge_server, "_office_control", test_cp), \
-                 mock.patch.object(bridge_server, "_backlog_ticket_board", test_board):
-                srv = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+            with (
+                mock.patch.object(bridge_server, "_office_control", test_cp),
+                mock.patch.object(bridge_server, "_backlog_ticket_board", test_board),
+            ):
+                srv = ThreadingHTTPServer(
+                    ("127.0.0.1", 0), bridge_server.PAIBridgeHandler
+                )
                 port = srv.server_address[1]
                 th = threading.Thread(target=srv.serve_forever, daemon=True)
                 th.start()
@@ -257,7 +302,11 @@ class TestEndToEndSprintAndBridgeEndpoints(unittest.TestCase):
 
                     def req(method, path, payload=None):
                         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-                        body = json.dumps(payload).encode("utf-8") if payload is not None else None
+                        body = (
+                            json.dumps(payload).encode("utf-8")
+                            if payload is not None
+                            else None
+                        )
                         conn.request(method, path, body=body, headers=headers)
                         resp = conn.getresponse()
                         data = json.loads(resp.read().decode("utf-8"))
@@ -269,36 +318,113 @@ class TestEndToEndSprintAndBridgeEndpoints(unittest.TestCase):
                     self.assertIn("org_chart", d0)
 
                     # Hire specialist + pause + negative invalid role
-                    st_bad, _ = req("POST", "/api/team/hire", {"action": "hire", "role": "coordinator", "title": "Invalid"})
+                    st_bad, _ = req(
+                        "POST",
+                        "/api/team/hire",
+                        {"action": "hire", "role": "coordinator", "title": "Invalid"},
+                    )
                     self.assertEqual(st_bad, 400)
-                    st_hire, d_hire = req("POST", "/api/team/hire", {"action": "hire", "role": "sec_auditor", "title": "Sec Auditor", "desired_skills": ["cwe"]})
+                    st_hire, d_hire = req(
+                        "POST",
+                        "/api/team/hire",
+                        {
+                            "action": "hire",
+                            "role": "sec_auditor",
+                            "title": "Sec Auditor",
+                            "desired_skills": ["cwe"],
+                        },
+                    )
                     self.assertEqual(st_hire, 200)
                     self.assertIn("sec_auditor", d_hire["org_chart"])
 
                     # Ticket create + 409 checkout conflict
-                    st_tc, d_tc = req("POST", "/api/team/ticket", {"action": "create", "title": "Fix bug", "assignee_role": "debugger"})
+                    st_tc, d_tc = req(
+                        "POST",
+                        "/api/team/ticket",
+                        {
+                            "action": "create",
+                            "title": "Fix bug",
+                            "assignee_role": "debugger",
+                        },
+                    )
                     self.assertEqual(st_tc, 200)
                     tid = d_tc["ticket"]["ticket_id"]
-                    st_ck1, _ = req("POST", "/api/team/ticket", {"action": "checkout", "ticket_id": tid, "agent_role": "debugger", "run_id": "r1"})
+                    st_ck1, _ = req(
+                        "POST",
+                        "/api/team/ticket",
+                        {
+                            "action": "checkout",
+                            "ticket_id": tid,
+                            "agent_role": "debugger",
+                            "run_id": "r1",
+                        },
+                    )
                     self.assertEqual(st_ck1, 200)
-                    st_ck2, _ = req("POST", "/api/team/ticket", {"action": "checkout", "ticket_id": tid, "agent_role": "planner", "run_id": "r2"})
+                    st_ck2, _ = req(
+                        "POST",
+                        "/api/team/ticket",
+                        {
+                            "action": "checkout",
+                            "ticket_id": tid,
+                            "agent_role": "planner",
+                            "run_id": "r2",
+                        },
+                    )
                     self.assertEqual(st_ck2, 409)
 
                     # Budget update + negative validation
-                    st_bd, _ = req("POST", "/api/team/budget", {"calls_limit": 40, "token_budget": 150000})
+                    st_bd, _ = req(
+                        "POST",
+                        "/api/team/budget",
+                        {"calls_limit": 40, "token_budget": 150000},
+                    )
                     self.assertEqual(st_bd, 200)
 
                     # Routine create + check
-                    st_rt, d_rt = req("POST", "/api/team/routine", {"action": "create", "title": "Hourly Lint", "assignee_role": "qa_engineer"})
+                    st_rt, d_rt = req(
+                        "POST",
+                        "/api/team/routine",
+                        {
+                            "action": "create",
+                            "title": "Hourly Lint",
+                            "assignee_role": "qa_engineer",
+                        },
+                    )
                     self.assertEqual(st_rt, 200)
-                    st_chk, _ = req("POST", "/api/team/routine", {"action": "trigger_check", "routine_id": d_rt["routine"]["id"], "force": True})
+                    st_chk, _ = req(
+                        "POST",
+                        "/api/team/routine",
+                        {
+                            "action": "trigger_check",
+                            "routine_id": d_rt["routine"]["id"],
+                            "force": True,
+                        },
+                    )
                     self.assertEqual(st_chk, 200)
 
                     # PARA memory secret negative control + valid save
                     dyn_secret = "".join(["ghp_", "TestToken" * 4])
-                    st_pm_bad, _ = req("POST", "/api/team/para_memory", {"action": "save", "category": "daily", "name": "leak", "content": dyn_secret})
+                    st_pm_bad, _ = req(
+                        "POST",
+                        "/api/team/para_memory",
+                        {
+                            "action": "save",
+                            "category": "daily",
+                            "name": "leak",
+                            "content": dyn_secret,
+                        },
+                    )
                     self.assertEqual(st_pm_bad, 400)
-                    st_pm_ok, _ = req("POST", "/api/team/para_memory", {"action": "save", "category": "areas", "name": "qa", "content": "Always run smoke check."})
+                    st_pm_ok, _ = req(
+                        "POST",
+                        "/api/team/para_memory",
+                        {
+                            "action": "save",
+                            "category": "areas",
+                            "name": "qa",
+                            "content": "Always run smoke check.",
+                        },
+                    )
                     self.assertEqual(st_pm_ok, 200)
                 finally:
                     srv.shutdown()
