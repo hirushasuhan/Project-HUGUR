@@ -323,6 +323,19 @@ class TestPackageReleaseFailClosed(unittest.TestCase):
                 ),
                 [],
             )
+            extracted = root / "extracted"
+            with zipfile.ZipFile(
+                signed_dir / "pai-desktop-1.5.2-win-x64.zip"
+            ) as archive:
+                archive.extractall(extracted)
+            from research.updater import Updater
+
+            verified = Updater(
+                str(fake_repo / "research"),
+                str(root / "install"),
+                product="pai-desktop",
+            ).verify_release(str(extracted), check_rollback=False)
+            self.assertEqual(verified.version, "1.5.2")
 
     def test_fails_closed_when_openui_spec_missing(self):
         with tempfile.TemporaryDirectory() as td:
