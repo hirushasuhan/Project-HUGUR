@@ -354,6 +354,7 @@
         }
         i = j;
       }
+
       const escaped = policy
         .replace(/&/g, "&amp;")
         .replace(/"/g, "&quot;")
