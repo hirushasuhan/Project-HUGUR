@@ -5629,7 +5629,7 @@ function setupProjects() {
     btnBrowseProjFolder.textContent = "Browsing...";
     try {
       const initPath = projPathInput ? projPathInput.value.trim() : "";
-      const picked = await openNativeFolderDialog("Select Project Workspace Folder", initPath);
+      const picked = await openNativeFolderDialog("Select Project Workspace Folder", initPath, projPathInput);
       if (picked && picked.path) {
         const folderPath = picked.path;
         const folderName = picked.name || folderPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace";
@@ -5713,7 +5713,7 @@ function setupProjects() {
   });
 }
 
-async function openNativeFolderDialog(dialogTitle = "Select Project Workspace Folder", initialPath = "") {
+async function openNativeFolderDialog(dialogTitle = "Select Project Workspace Folder", initialPath = "", manualInputEl = null) {
   try {
     const res = await fetch(`${API_BASE}/api/utils/select_folder`, {
       method: "POST",
@@ -5723,6 +5723,18 @@ async function openNativeFolderDialog(dialogTitle = "Select Project Workspace Fo
     const data = await res.json();
     if (data.success && data.path) {
       return data;
+    }
+    if (data && data.error_code === "dialog_unavailable") {
+      showToast(
+        data.error || "Native folder picker is unavailable on this host. Please enter the folder path manually.",
+        "warning",
+        "Manual Path Entry"
+      );
+      if (manualInputEl && typeof manualInputEl.focus === "function") {
+        manualInputEl.focus();
+        if (typeof manualInputEl.select === "function") manualInputEl.select();
+      }
+      return null;
     }
   } catch (err) {
     console.error("Folder dialog error:", err);
@@ -8973,7 +8985,7 @@ function setupModels() {
       try {
         const targetInput = document.getElementById("pull-model-target-path");
         const initPath = targetInput ? targetInput.value.trim() : "";
-        const picked = await openNativeFolderDialog("Select Custom Model Destination Folder", initPath);
+        const picked = await openNativeFolderDialog("Select Custom Model Destination Folder", initPath, targetInput);
         if (picked && picked.path) {
           if (targetInput) targetInput.value = picked.path;
         }
@@ -9191,7 +9203,7 @@ function setupModels() {
       btnBrowseInstallPath.textContent = "Browsing...";
       try {
         const initPath = (installModalPathInput ? installModalPathInput.value.trim() : "") || currentInstallTargetPath || "";
-        const picked = await openNativeFolderDialog("Select Custom Model Storage Directory", initPath);
+        const picked = await openNativeFolderDialog("Select Custom Model Storage Directory", initPath, installModalPathInput);
         if (picked && picked.path) {
           if (installModalPathInput) {
             installModalPathInput.value = picked.path;
@@ -9224,7 +9236,8 @@ function setupModels() {
           checkInstallPathStorage(data.path);
         }
       } catch (e) {
-        if (installModalPathInput) installModalPathInput.value = "C:\\Users\\hp\\.ollama\\models";
+        showToast("Could not fetch default model storage path. Enter the path manually.", "error", "Storage Path");
+        if (installModalPathInput) installModalPathInput.focus();
       }
     });
   }
@@ -12439,14 +12452,52 @@ function setupHumanizerTool() {
   });
 }
 
+let _detectedPlatformOs = "unknown";
+
+function applyPlatformOsCopy(platformOs) {
+  const norm = String(platformOs || "").trim().toLowerCase();
+  if (norm) _detectedPlatformOs = norm;
+  const isWin = _detectedPlatformOs === "windows";
+
+  const lifecycleDesc = document.getElementById("settings-lifecycle-desc");
+  if (lifecycleDesc) {
+    lifecycleDesc.textContent = isWin
+      ? "Configure whether closing the window keeps HUGUR Studio running in the background (Windows System Tray) or terminates the app completely."
+      : "Configure whether closing the window keeps HUGUR Studio running in the background (System Tray) or terminates the app completely.";
+  }
+
+  const closeHint = document.getElementById("settings-close-behavior-hint");
+  if (closeHint) {
+    closeHint.innerHTML = isWin
+      ? "When set to <strong>Run in Background</strong>, clicking [X] minimizes HUGUR Studio to the Windows Taskbar Notification Area (System Tray). Cowork multi-agent teams, thinking, and background chat tasks continue running uninterrupted without consuming high CPU."
+      : "When set to <strong>Run in Background</strong>, clicking [X] minimizes HUGUR Studio to the System Tray. Cowork multi-agent teams, thinking, and background chat tasks continue running uninterrupted without consuming high CPU.";
+  }
+
+  const notifyLabel = document.getElementById("settings-notify-complete-label");
+  if (notifyLabel) {
+    notifyLabel.textContent = isWin
+      ? "Show Windows Desktop Notification when a background task or Cowork sprint completes"
+      : "Show Desktop Notification when a background task or Cowork sprint completes";
+  }
+
+  const vramLabel = document.getElementById("doc-vram-label");
+  if (vramLabel) {
+    vramLabel.textContent = isWin ? "GPU VRAM & WDDM Headroom:" : "GPU VRAM Headroom:";
+  }
+}
+
 async function loadDoctorTelemetry() {
   try {
     const res = await fetch(`${API_BASE}/api/doctor`);
     const data = await res.json();
     const hw = data.hardware || {};
+    if (data.platform_os) {
+      applyPlatformOsCopy(data.platform_os);
+    }
+    const isWinPlatform = _detectedPlatformOs === "windows" || String(data.platform_os || "").toLowerCase() === "windows";
 
     const elPlatform = document.getElementById("doc-platform");
-    if (elPlatform) elPlatform.textContent = hw.os || data.platform || "Windows 11";
+    if (elPlatform) elPlatform.textContent = hw.os || data.platform || "Unknown OS";
 
     const elCpu = document.getElementById("doc-cpu");
     const deep = data.deep_hardware || {};
@@ -12477,7 +12528,7 @@ async function loadDoctorTelemetry() {
       const g0 = gpus[0] || {};
       if (g0.vram_free_mb != null && g0.vram_total_mb != null) {
         const tempStr = g0.temp_c != null ? `, ${g0.temp_c}°C` : "";
-        const spill = deep.wddm_spillover_risk ? " [WDDM Spill Risk]" : "";
+        const spill = deep.wddm_spillover_risk ? (isWinPlatform ? " [WDDM Spill Risk]" : " [VRAM Spill Risk]") : "";
         elVram.textContent = `${g0.vram_free_mb} / ${g0.vram_total_mb} MB Free${tempStr}${spill}`;
       } else {
         elVram.textContent = g0.name ? `${g0.name} (Shared/Vulkan)` : "Shared Graphics";
@@ -12518,7 +12569,8 @@ async function loadDoctorTelemetry() {
       const tierBadge = document.getElementById("hw-compute-tier-badge");
       const tier = (deepSnap.budget && deepSnap.budget.compute_tier) || "BALANCED";
       if (tierBadge) {
-        tierBadge.textContent = `TIER: ${tier}${deepSnap.wddm_spillover_risk ? " | WDDM SPILL" : ""}`;
+        const spillTag = deepSnap.wddm_spillover_risk ? (isWinPlatform ? " | WDDM SPILL" : " | VRAM SPILL") : "";
+        tierBadge.textContent = `TIER: ${tier}${spillTag}`;
         tierBadge.className = "badge " + (tier === "COMPRESSED" ? "badge-unverified" : "badge-info");
       }
       const advEl = document.getElementById("hw-inline-advisory");

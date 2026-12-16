@@ -743,9 +743,11 @@
       const budget = data.budget || {};
       const prof = data.profile || "auto_balanced";
 
+      const isWin = String(data.platform || data.os || "").toLowerCase().includes("win");
+      const spillLabel = isWin ? " | WDDM SPILL RISK" : " | VRAM SPILL RISK";
       view.tierBadge.className = "badge " + (budget.compute_tier === "COMPRESSED" ? "badge-unverified" : "badge-info");
       view.tierBadge.textContent =
-        (budget.compute_tier || "BALANCED") + (data.wddm_spillover_risk ? " | WDDM SPILL RISK" : "");
+        (budget.compute_tier || "BALANCED") + (data.wddm_spillover_risk ? spillLabel : "");
 
       const isaOn = Object.keys(cpu.isa || {}).filter((k) => cpu.isa[k]);
       view.cpuVal.textContent = `${cpu.physical_cores || "?"}C/${cpu.logical_cores || "?"}T · Load ${cpu.load_pct != null ? cpu.load_pct + "%" : "n/a"}${isaOn.length ? " [" + isaOn.join(",").toUpperCase() + "]" : ""}`;

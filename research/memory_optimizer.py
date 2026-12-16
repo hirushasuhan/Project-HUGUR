@@ -40,10 +40,27 @@ except ModuleNotFoundError:
 
 
 def get_host_ram_stats() -> Dict[str, float]:
-    """Reads live physical and pagefile memory metrics cleanly."""
+    """Reads live physical and pagefile/swap memory metrics cleanly across Windows and Linux."""
     win_stats = memory_probe.get_windows_ram_stats()
     if isinstance(win_stats, dict):
         return win_stats
+
+    try:
+        try:
+            from research import hardware_deep_probe
+        except ModuleNotFoundError:
+            import hardware_deep_probe
+        mem_info = hardware_deep_probe.read_memory_commit_info()
+        if isinstance(mem_info, dict) and mem_info.get("available") and mem_info.get("total_phys_mb"):
+            return {
+                "total_ram_mb": float(mem_info.get("total_phys_mb") or 0.0),
+                "avail_ram_mb": float(mem_info.get("avail_phys_mb") or 0.0),
+                "memory_load_pct": float(mem_info.get("memory_load_pct") or 0.0),
+                "page_avail_mb": float(mem_info.get("page_avail_mb") or 0.0),
+            }
+    except Exception:
+        pass
+
     try:
         from research.hardware_telemetry import HardwareTelemetry
     except ModuleNotFoundError:
