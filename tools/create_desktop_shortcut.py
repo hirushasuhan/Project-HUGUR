@@ -1,4 +1,5 @@
 """Create Desktop and Start Menu Shortcuts for HUGUR Studio."""
+
 import os
 import subprocess
 import sys
@@ -27,16 +28,30 @@ def create_shortcuts() -> bool:
         if not ico_path.is_file():
             ico_path = installed_dir / "assets" / "pai.ico"
         if not ico_path.is_file():
-            ico_path = native_exe if native_exe else (installed_dir / "desktop" / "ui" / "assets" / "hugur.ico")
+            ico_path = (
+                native_exe
+                if native_exe
+                else (installed_dir / "desktop" / "ui" / "assets" / "hugur.ico")
+            )
         pythonw = installed_dir / "python" / "pythonw.exe"
         if not pythonw.is_file():
             pythonw = Path(sys.executable).parent / "pythonw.exe"
     else:
         app_dir = Path(__file__).resolve().parent.parent
         for rel in (
-            app_dir / "desktop" / "src-tauri" / "target" / "release" / "hugur-desktop.exe",
+            app_dir
+            / "desktop"
+            / "src-tauri"
+            / "target"
+            / "release"
+            / "hugur-desktop.exe",
             app_dir / "desktop" / "hugur-desktop.exe",
-            app_dir / "desktop" / "src-tauri" / "target" / "release" / "pai-desktop.exe",
+            app_dir
+            / "desktop"
+            / "src-tauri"
+            / "target"
+            / "release"
+            / "pai-desktop.exe",
             app_dir / "desktop" / "pai-desktop.exe",
         ):
             if rel.is_file():
@@ -60,7 +75,13 @@ def create_shortcuts() -> bool:
             target_args = "-m research.desktop_launcher"
 
     # Also update Start Menu shortcut if present
-    start_menu_root = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+    start_menu_root = (
+        Path(os.environ.get("APPDATA", ""))
+        / "Microsoft"
+        / "Windows"
+        / "Start Menu"
+        / "Programs"
+    )
     shortcut_targets = [shortcut_path]
     for sm_dir in ("HUGUR AI", "Personal Agentic AI"):
         cand_dir = start_menu_root / sm_dir
@@ -81,16 +102,18 @@ def create_shortcuts() -> bool:
 
     vbs_lines = ['Set oWS = WScript.CreateObject("WScript.Shell")']
     for s_target in shortcut_targets:
-        vbs_lines.extend([
-            f'Set oLink = oWS.CreateShortcut("{s_target}")',
-            f'oLink.TargetPath = "{target_path}"',
-            f'oLink.Arguments = "{target_args}"',
-            f'oLink.WorkingDirectory = "{app_dir}"',
-            f'oLink.IconLocation = "{ico_path}, 0"',
-            'oLink.Description = "HUGUR AI (HUGUR Studio)"',
-            'oLink.WindowStyle = 1',
-            'oLink.Save',
-        ])
+        vbs_lines.extend(
+            [
+                f'Set oLink = oWS.CreateShortcut("{s_target}")',
+                f'oLink.TargetPath = "{target_path}"',
+                f'oLink.Arguments = "{target_args}"',
+                f'oLink.WorkingDirectory = "{app_dir}"',
+                f'oLink.IconLocation = "{ico_path}, 0"',
+                'oLink.Description = "HUGUR AI (HUGUR Studio)"',
+                "oLink.WindowStyle = 1",
+                "oLink.Save",
+            ]
+        )
     vbs_code = "\n".join(vbs_lines) + "\n"
     vbs_path = app_dir / "_temp_shortcut.vbs"
     try:
@@ -104,6 +127,7 @@ def create_shortcuts() -> bool:
     finally:
         if vbs_path.is_file():
             vbs_path.unlink()
+
 
 if __name__ == "__main__":
     create_shortcuts()

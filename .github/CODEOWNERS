@@ -1,0 +1,9 @@
+# Code Owners for trust-root and CI governance files.
+# Changes to these files require explicit review from the repository owner
+# (see AGENTS.md and docs/CONSTITUTION.md).
+
+/docs/CONSTITUTION.md @hirushasuhan
+/research/trust.json @hirushasuhan
+/.github/CODEOWNERS @hirushasuhan
+/.github/workflows/ @hirushasuhan
+/tools/check_trust_root.py @hirushasuhan

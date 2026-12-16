@@ -4,6 +4,7 @@ Every security statement has to be backed by a named test or a named residual ri
 (docs/THREAT_MODEL.md). A line that merely QUOTES a banned phrase (e.g. the policy itself) opts out
 with the marker `claims-lint: quote`.
 """
+
 import os
 import re
 import unittest
@@ -27,14 +28,23 @@ class ClaimsLint(unittest.TestCase):
         for dirpath, dirnames, filenames in os.walk(ROOT):
             dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
             for fn in filenames:
-                if not fn.endswith((".md", ".py", ".rs", ".cpp", ".h", ".toml", ".txt")) or fn == "test_claims.py":
+                if (
+                    not fn.endswith(
+                        (".md", ".py", ".rs", ".cpp", ".h", ".toml", ".txt")
+                    )
+                    or fn == "test_claims.py"
+                ):
                     continue
                 path = os.path.join(dirpath, fn)
                 with open(path, encoding="utf-8", errors="replace") as f:
                     for n, line in enumerate(f, 1):
                         if BANNED.search(line) and "claims-lint: quote" not in line:
-                            offenders.append(f"{os.path.relpath(path, ROOT)}:{n}: {line.strip()[:110]}")
-        self.assertEqual(offenders, [], "unfalsifiable claims found:\n" + "\n".join(offenders))
+                            offenders.append(
+                                f"{os.path.relpath(path, ROOT)}:{n}: {line.strip()[:110]}"
+                            )
+        self.assertEqual(
+            offenders, [], "unfalsifiable claims found:\n" + "\n".join(offenders)
+        )
 
     def test_lint_actually_detects_claims(self):
         for bad in (
