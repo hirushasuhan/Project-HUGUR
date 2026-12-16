@@ -916,7 +916,9 @@ function makeSlot(connected = true) {{
                 )
 
         # Verify worker script has no network/host API calls
-        worker_js = (REPO_ROOT / "desktop" / "ui" / "markdown_worker.js").read_text(encoding="utf-8")
+        worker_js = (REPO_ROOT / "desktop" / "ui" / "markdown_worker.js").read_text(
+            encoding="utf-8"
+        )
         self.assertIn('importScripts("markdown_core.js")', worker_js)
         for forbidden in ("fetch(", "XMLHttpRequest", "WebSocket", "__TAURI__"):
             self.assertNotIn(forbidden, worker_js)
