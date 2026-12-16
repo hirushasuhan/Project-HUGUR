@@ -15,9 +15,7 @@ high-speed endpoints for the HUGUR Studio Desktop UI:
 
 from __future__ import annotations
 
-import argparse
 import base64
-import concurrent.futures
 import errno
 import hmac
 import io
@@ -40,11 +38,10 @@ import urllib.request
 import uuid
 import webbrowser
 from collections import deque
-from dataclasses import asdict, is_dataclass
 from functools import partial
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 _log = logging.getLogger(__name__)
 
@@ -90,6 +87,12 @@ def append_log(msg: str) -> None:
         pass
 
 
+try:
+    from desktop import platform_ops
+except ImportError:
+    import platform_ops
+
+
 def _import_research_module(module_name: str) -> Any:
     """Import ``research.<module_name>``, falling back to bare ``<module_name>``."""
     import importlib
@@ -100,212 +103,459 @@ def _import_research_module(module_name: str) -> Any:
         return importlib.import_module(module_name)
 
 
-try:
-    from desktop import workspace_guard
-except ImportError:
-    import workspace_guard  # type: ignore[no-redef]
+def _import_desktop_module(module_name: str) -> Any:
+    """Import ``desktop.<module_name>``, falling back to bare ``<module_name>``."""
+    import importlib
+
+    try:
+        return importlib.import_module(f"desktop.{module_name}")
+    except ImportError:
+        return importlib.import_module(module_name)
 
 
-_cloud_ai_mod = _import_research_module("cloud_ai")
-_service_manager_mod = _import_research_module("service_manager")
-OLLAMA_LOOPBACK_ENDPOINT = _service_manager_mod.OLLAMA_LOOPBACK_ENDPOINT
-fetch_ollama_tags = _service_manager_mod.fetch_ollama_tags
-probe_ollama_endpoint = _service_manager_mod.probe_ollama_endpoint
-CLOUD_PROVIDERS = _cloud_ai_mod.CLOUD_PROVIDERS
-VIRTUAL_MODELS = _cloud_ai_mod.VIRTUAL_MODELS
-add_configured_model = _cloud_ai_mod.add_configured_model
-add_provider_key = _cloud_ai_mod.add_provider_key
-generate_image_cloud = _cloud_ai_mod.generate_image_cloud
-get_active_cloud_model = _cloud_ai_mod.get_active_cloud_model
-get_active_cloud_provider = _cloud_ai_mod.get_active_cloud_provider
-get_configured_models = _cloud_ai_mod.get_configured_models
-get_provider_key = _cloud_ai_mod.get_provider_key
-get_provider_keys = _cloud_ai_mod.get_provider_keys
-has_usable_cloud_keys = _cloud_ai_mod.has_usable_cloud_keys
-is_cloud_model = _cloud_ai_mod.is_cloud_model
-list_available_cloud_models = _cloud_ai_mod.list_available_cloud_models
-load_cloud_config = _cloud_ai_mod.load_cloud_config
-query_cloud_ai = _cloud_ai_mod.query_cloud_ai
-remove_configured_model = _cloud_ai_mod.remove_configured_model
-remove_provider_key = _cloud_ai_mod.remove_provider_key
-resolve_local_virtual_model = _cloud_ai_mod.resolve_local_virtual_model
-run_model_fusion = _cloud_ai_mod.run_model_fusion
-set_active_cloud_model = _cloud_ai_mod.set_active_cloud_model
-set_custom_endpoint = _cloud_ai_mod.set_custom_endpoint
-set_provider_key = _cloud_ai_mod.set_provider_key
-test_provider_connection = _cloud_ai_mod.test_provider_connection
+_UNRESOLVED = object()
 
-_fact_checker_mod = _import_research_module("fact_checker")
-FactualClaim = _fact_checker_mod.FactualClaim
-calculate_information_trust_score = _fact_checker_mod.calculate_information_trust_score
-format_factcheck_report = _fact_checker_mod.format_factcheck_report
-is_factcheck_enabled = _fact_checker_mod.is_factcheck_enabled
-set_factcheck_enabled = _fact_checker_mod.set_factcheck_enabled
-verify_text_claims = _fact_checker_mod.verify_text_claims
 
-_internet_service_mod = _import_research_module("internet_service")
-fetch_live_weather = _internet_service_mod.fetch_live_weather
-filter_relevant_citations = _internet_service_mod.filter_relevant_citations
-get_live_grounding_context = _internet_service_mod.get_live_grounding_context
-is_internet_enabled = _internet_service_mod.is_internet_enabled
-search_web = _internet_service_mod.search_web
-set_internet_enabled = _internet_service_mod.set_internet_enabled
+class _LazyModuleProxy:
+    """Thread-safe lazy proxy for a module loaded via ``_import_research_module`` or a custom loader."""
 
-_humanizer_engine_mod = _import_research_module("humanizer_engine")
-AIDetector = _humanizer_engine_mod.AIDetector
-GrammarChecker = _humanizer_engine_mod.GrammarChecker
-OllamaLogprobScorer = _humanizer_engine_mod.OllamaLogprobScorer
-PlagiarismChecker = _humanizer_engine_mod.PlagiarismChecker
-TextHumanizer = _humanizer_engine_mod.TextHumanizer
+    __slots__ = ("_mod_name", "_resolved", "_lock", "_loader")
 
-_thinking_engine_mod = _import_research_module("thinking_engine")
-assess_temporal_stability = _thinking_engine_mod.assess_temporal_stability
-classify_context_mode = _thinking_engine_mod.classify_context_mode
-compute_adaptive_context_budget = _thinking_engine_mod.compute_adaptive_context_budget
-detect_puzzle_or_constraints = _thinking_engine_mod.detect_puzzle_or_constraints
-enforce_commonmark_compliance = _thinking_engine_mod.enforce_commonmark_compliance
-extract_interactive_question = _thinking_engine_mod.extract_interactive_question
-extract_structured_verdict = _thinking_engine_mod.extract_structured_verdict
-format_cognitive_system_prompt = _thinking_engine_mod.format_cognitive_system_prompt
-format_role_cognitive_prompt = _thinking_engine_mod.format_role_cognitive_prompt
-parse_thinking_response = _thinking_engine_mod.parse_thinking_response
-evaluate_clarification_vs_assumption = _thinking_engine_mod.evaluate_clarification_vs_assumption
-quarantine_untrusted_input = _thinking_engine_mod.quarantine_untrusted_input
-resolve_conversational_coreference = _thinking_engine_mod.resolve_conversational_coreference
-score_query_complexity = _thinking_engine_mod.score_query_complexity
+    def __init__(self, module_name: str, loader: Any = None) -> None:
+        object.__setattr__(self, "_mod_name", module_name)
+        object.__setattr__(self, "_resolved", _UNRESOLVED)
+        object.__setattr__(self, "_lock", threading.RLock())
+        object.__setattr__(self, "_loader", loader or _import_research_module)
 
-_auto_memory_mod = _import_research_module("auto_memory")
-AutoMemoryManager = _auto_memory_mod.AutoMemoryManager
-detect_implicit_preferences = _auto_memory_mod.detect_implicit_preferences
-detect_memory_intent = _auto_memory_mod.detect_memory_intent
+    def _lazy_resolve(self) -> Any:
+        mod = object.__getattribute__(self, "_resolved")
+        if mod is _UNRESOLVED:
+            lock = object.__getattribute__(self, "_lock")
+            with lock:
+                mod = object.__getattribute__(self, "_resolved")
+                if mod is _UNRESOLVED:
+                    loader = object.__getattribute__(self, "_loader")
+                    mod = loader(object.__getattribute__(self, "_mod_name"))
+                    object.__setattr__(self, "_resolved", mod)
+        return mod
 
-StylometryAnalyzer = _import_research_module("stylometry").StylometryAnalyzer
+    @property
+    def __dict__(self) -> Dict[str, Any]:
+        return self._lazy_resolve().__dict__
 
-_cowork_mod = _import_research_module("cowork")
-ConnectedFoldersManager = _cowork_mod.ConnectedFoldersManager
-CoworkOrchestrator = _cowork_mod.CoworkOrchestrator
-StuckDetectorWatchdog = _cowork_mod.StuckDetectorWatchdog
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._lazy_resolve(), name)
 
-ModelCouncilRunner = _import_research_module("council").ModelCouncilRunner
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._lazy_resolve(), name, value)
 
-_thought_graph_mod = _import_research_module("thought_graph")
-SubconsciousBlackboard = _thought_graph_mod.SubconsciousBlackboard
-ThoughtGraph = _thought_graph_mod.ThoughtGraph
+    def __delattr__(self, name: str) -> None:
+        delattr(self._lazy_resolve(), name)
 
-CRASHTracker = _import_research_module("crash_reasoning_mcp").CRASHTracker
+    def __dir__(self) -> List[str]:
+        return dir(self._lazy_resolve())
 
-_reasoning_engine_mod = _import_research_module("reasoning_engine")
-RadialExplorer = _reasoning_engine_mod.RadialExplorer
-ThinkToolsPipeline = _reasoning_engine_mod.ThinkToolsPipeline
-TreeOfThoughtsEngine = _reasoning_engine_mod.TreeOfThoughtsEngine
+    def __repr__(self) -> str:
+        mod = object.__getattribute__(self, "_resolved")
+        if mod is not _UNRESOLVED:
+            return repr(mod)
+        return f"<_LazyModuleProxy {object.__getattribute__(self, '_mod_name')!r} (unloaded)>"
 
-HardwareTelemetry = _import_research_module("hardware_telemetry").HardwareTelemetry
 
-_automation_mod = _import_research_module("automation")
-parse_automation_intent = _automation_mod.parse_automation_intent
-execute_automation_task = _automation_mod.execute_automation_task
-parse_telegram_intent = _automation_mod.parse_telegram_intent
-parse_whatsapp_intent = _automation_mod.parse_whatsapp_intent
+class _LazySymbolProxy:
+    """Thread-safe lazy proxy for a re-exported function, class, or constant on a lazy module."""
 
-_desktop_control_mod = _import_research_module("desktop_control")
-DesktopController = _desktop_control_mod.DesktopController
-find_ui_agent_binary = _desktop_control_mod.find_ui_agent_binary
+    __slots__ = ("_mod_proxy", "_attr_name", "_resolved", "_lock")
 
-DesktopOrchestrator = _import_research_module("desktop_orchestrator").DesktopOrchestrator
+    def __init__(self, mod_proxy: _LazyModuleProxy, attr_name: str) -> None:
+        object.__setattr__(self, "_mod_proxy", mod_proxy)
+        object.__setattr__(self, "_attr_name", attr_name)
+        object.__setattr__(self, "_resolved", _UNRESOLVED)
+        object.__setattr__(self, "_lock", threading.RLock())
 
-ingest = _import_research_module("ingest")
-mcp_client = _import_research_module("mcp_client")
-net_guard = _import_research_module("net_guard")
+    def _lazy_resolve(self) -> Any:
+        val = object.__getattribute__(self, "_resolved")
+        if val is _UNRESOLVED:
+            lock = object.__getattribute__(self, "_lock")
+            with lock:
+                val = object.__getattribute__(self, "_resolved")
+                if val is _UNRESOLVED:
+                    mod = object.__getattribute__(self, "_mod_proxy")._lazy_resolve()
+                    val = getattr(mod, object.__getattribute__(self, "_attr_name"))
+                    object.__setattr__(self, "_resolved", val)
+        return val
 
-_mcp_hub_mod = _import_research_module("mcp_hub")
-MCPHubManager = _mcp_hub_mod.MCPHubManager
-MCPVaultManager = _mcp_hub_mod.MCPVaultManager
+    @property
+    def __dict__(self) -> Dict[str, Any]:
+        return self._lazy_resolve().__dict__
 
-_plugin_manager_mod = _import_research_module("plugin_manager")
-PluginBundleManager = _plugin_manager_mod.PluginBundleManager
-PluginScanner = _plugin_manager_mod.PluginScanner
-load_ecc_commands_catalog = _plugin_manager_mod.load_ecc_commands_catalog
-load_ecc_skills_catalog = _plugin_manager_mod.load_ecc_skills_catalog
-resolve_ecc_slash_command = _plugin_manager_mod.resolve_ecc_slash_command
-resolve_skill_slash_command = _plugin_manager_mod.resolve_skill_slash_command
-sanitize_skill_slug = _plugin_manager_mod.sanitize_skill_slug
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._lazy_resolve()(*args, **kwargs)
 
-finetune_studio = _import_research_module("finetune_studio")
-github_tools = _import_research_module("github_tools")
-pc_diagnostics = _import_research_module("pc_diagnostics")
-prompt_optimizer = _import_research_module("prompt_optimizer")
-terminal_executor = _import_research_module("terminal_executor")
+    def __instancecheck__(self, instance: Any) -> bool:
+        return isinstance(instance, self._lazy_resolve())
 
-_skill_learner_mod = _import_research_module("skill_learner")
-AGENCY_SPECIALIST_SKILLS = _skill_learner_mod.AGENCY_SPECIALIST_SKILLS
-NEXUS_RUNBOOKS = _skill_learner_mod.NEXUS_RUNBOOKS
-SkillDistiller = _skill_learner_mod.SkillDistiller
-assess_workflow_worthiness = _skill_learner_mod.assess_workflow_worthiness
-classify_nexus_runbook = _skill_learner_mod.classify_nexus_runbook
+    def __subclasscheck__(self, subclass: Any) -> bool:
+        return issubclass(subclass, self._lazy_resolve())
 
-_agency_registry_mod = _import_research_module("agency_registry")
-activate_agent_as_skill = _agency_registry_mod.activate_agent_as_skill
-get_agency_agent = _agency_registry_mod.get_agency_agent
-list_agency_divisions = _agency_registry_mod.list_agency_divisions
-load_agency_catalog = _agency_registry_mod.load_agency_catalog
-resolve_agent_mentions = _agency_registry_mod.resolve_agent_mentions
-search_agency_agents = _agency_registry_mod.search_agency_agents
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._lazy_resolve(), name)
 
-_context_engine_mod = _import_research_module("context_engine")
-AgentToolLoop = _context_engine_mod.AgentToolLoop
-ContextWindowAssembler = _context_engine_mod.ContextWindowAssembler
-iterative_retrieve_workspace_context = _context_engine_mod.iterative_retrieve_workspace_context
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._lazy_resolve(), name, value)
 
-_local_sidecars_mod = _import_research_module("local_sidecars")
-BONSAI_MODEL_CATALOG = _local_sidecars_mod.BONSAI_MODEL_CATALOG
-FREE_CLOUD_IMAGE_CATALOG = _local_sidecars_mod.FREE_CLOUD_IMAGE_CATALOG
-LOCAL_IMAGE_MODEL_CATALOG = _local_sidecars_mod.LOCAL_IMAGE_MODEL_CATALOG
-SidecarRuntimeManager = _local_sidecars_mod.SidecarRuntimeManager
-assess_install_and_run_readiness = _local_sidecars_mod.assess_install_and_run_readiness
-assess_model_hardware_fit = _local_sidecars_mod.assess_model_hardware_fit
-probe_hardware_fit_inputs = _local_sidecars_mod.probe_hardware_fit_inputs
-check_runtime_admission = _local_sidecars_mod.check_runtime_admission
-find_sd_cpp_binary = _local_sidecars_mod.find_sd_cpp_binary
-get_gguf_models_dir = _local_sidecars_mod.get_gguf_models_dir
-get_image_models_dir = _local_sidecars_mod.get_image_models_dir
-get_model_spec = _local_sidecars_mod.get_model_spec
+    def __delattr__(self, name: str) -> None:
+        delattr(self._lazy_resolve(), name)
 
-provision_runtime_and_model = _import_research_module("sidecar_installer").provision_runtime_and_model
-memory_optimizer = _import_research_module("memory_optimizer")
+    def __dir__(self) -> List[str]:
+        return dir(self._lazy_resolve())
 
-_office_control_plane_mod = _import_research_module("office_control_plane")
-BudgetPolicy = _office_control_plane_mod.BudgetPolicy
-OfficeControlPlane = _office_control_plane_mod.OfficeControlPlane
-TicketBoard = _office_control_plane_mod.TicketBoard
+    def __getitem__(self, key: Any) -> Any:
+        return self._lazy_resolve()[key]
 
-_conversation_dag_mod = _import_research_module("conversation_dag")
-ConversationDAG = _conversation_dag_mod.ConversationDAG
-extract_distilled_conclusion = _conversation_dag_mod.extract_distilled_conclusion
-_DAG_UNSET = getattr(_conversation_dag_mod, "_UNSET", object())
+    def __setitem__(self, key: Any, value: Any) -> None:
+        self._lazy_resolve()[key] = value
 
-_topic_router_mod = _import_research_module("topic_router")
-SemanticTopicRouter = _topic_router_mod.SemanticTopicRouter
-TopicRoutingDecision = _topic_router_mod.TopicRoutingDecision
-should_attach_workspace = _topic_router_mod.should_attach_workspace
+    def __delitem__(self, key: Any) -> None:
+        del self._lazy_resolve()[key]
 
-WorkspaceGraphBridge = _import_research_module("graph_bridge").WorkspaceGraphBridge
-ReflectionStore = _import_research_module("memory_reflector").ReflectionStore
-McpAppsHostManager = _import_research_module("mcp_apps_host").McpAppsHostManager
+    def __iter__(self) -> Any:
+        return iter(self._lazy_resolve())
 
-_config_mod = _import_research_module("config")
-get_user_config_path = _config_mod.get_user_config_path
-load_user_config = _config_mod.load_user_config
-save_user_config = _config_mod.save_user_config
+    def __len__(self) -> int:
+        return len(self._lazy_resolve())
 
-agent_trace_otel = _import_research_module("agent_trace_otel")
-ast_chassis_verifier = _import_research_module("ast_chassis_verifier")
-hardware_deep_probe = _import_research_module("hardware_deep_probe")
-model_resource_manager = _import_research_module("model_resource_manager")
-openui_catalog = _import_research_module("openui_catalog")
-openui_tools = _import_research_module("openui_tools")
-replay_simulator = _import_research_module("replay_simulator")
-trajectory_evals = _import_research_module("trajectory_evals")
-webapp_verifier = _import_research_module("webapp_verifier")
+    def __contains__(self, item: Any) -> bool:
+        return item in self._lazy_resolve()
+
+    def __bool__(self) -> bool:
+        return bool(self._lazy_resolve())
+
+    def __eq__(self, other: Any) -> bool:
+        if isinstance(other, _LazySymbolProxy):
+            other = other._lazy_resolve()
+        return self._lazy_resolve() == other
+
+    def __ne__(self, other: Any) -> bool:
+        return not self.__eq__(other)
+
+    def __hash__(self) -> int:
+        return hash(self._lazy_resolve())
+
+    def __str__(self) -> str:
+        return str(self._lazy_resolve())
+
+    def __add__(self, other: Any) -> Any:
+        return self._lazy_resolve() + other
+
+    def __radd__(self, other: Any) -> Any:
+        return other + self._lazy_resolve()
+
+    def __repr__(self) -> str:
+        val = object.__getattribute__(self, "_resolved")
+        if val is not _UNRESOLVED:
+            return repr(val)
+        mod_name = object.__getattribute__(object.__getattribute__(self, "_mod_proxy"), "_mod_name")
+        attr_name = object.__getattribute__(self, "_attr_name")
+        return f"<_LazySymbolProxy {mod_name}.{attr_name} (unloaded)>"
+
+
+class _LazySingletonProxy:
+    """Thread-safe lazy proxy for a module-level singleton constructed on first access."""
+
+    __slots__ = ("_factory", "_resolved", "_lock")
+
+    def __init__(self, factory: Any) -> None:
+        object.__setattr__(self, "_factory", factory)
+        object.__setattr__(self, "_resolved", _UNRESOLVED)
+        object.__setattr__(self, "_lock", threading.RLock())
+
+    def _lazy_resolve(self) -> Any:
+        obj = object.__getattribute__(self, "_resolved")
+        if obj is _UNRESOLVED:
+            lock = object.__getattribute__(self, "_lock")
+            with lock:
+                obj = object.__getattribute__(self, "_resolved")
+                if obj is _UNRESOLVED:
+                    obj = object.__getattribute__(self, "_factory")()
+                    object.__setattr__(self, "_resolved", obj)
+        return obj
+
+    @property
+    def __dict__(self) -> Dict[str, Any]:
+        return self._lazy_resolve().__dict__
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._lazy_resolve()(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._lazy_resolve(), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._lazy_resolve(), name, value)
+
+    def __delattr__(self, name: str) -> None:
+        delattr(self._lazy_resolve(), name)
+
+    def __dir__(self) -> List[str]:
+        return dir(self._lazy_resolve())
+
+    def __iter__(self) -> Any:
+        return iter(self._lazy_resolve())
+
+    def __len__(self) -> int:
+        return len(self._lazy_resolve())
+
+    def __getitem__(self, key: Any) -> Any:
+        return self._lazy_resolve()[key]
+
+    def __contains__(self, item: Any) -> bool:
+        return item in self._lazy_resolve()
+
+    def __bool__(self) -> bool:
+        return bool(self._lazy_resolve())
+
+    def __repr__(self) -> str:
+        obj = object.__getattribute__(self, "_resolved")
+        if obj is not _UNRESOLVED:
+            return repr(obj)
+        return "<_LazySingletonProxy (uninitialized)>"
+
+
+def _json_default(obj: Any) -> Any:
+    if isinstance(obj, (_LazySymbolProxy, _LazySingletonProxy)):
+        return obj._lazy_resolve()
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
+def asdict(obj: Any, **kwargs: Any) -> Any:
+    import dataclasses
+
+    return dataclasses.asdict(obj, **kwargs)
+
+
+def is_dataclass(obj: Any) -> bool:
+    import dataclasses
+
+    return dataclasses.is_dataclass(obj)
+
+
+def _create_thread_pool(max_workers: int, thread_name_prefix: str) -> Any:
+    import concurrent.futures
+
+    return concurrent.futures.ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=thread_name_prefix)
+
+
+workspace_guard = _LazyModuleProxy("workspace_guard", loader=_import_desktop_module)
+_cloud_ai_mod = _LazyModuleProxy("cloud_ai")
+_service_manager_mod = _LazyModuleProxy("service_manager")
+OLLAMA_LOOPBACK_ENDPOINT = _LazySymbolProxy(_service_manager_mod, "OLLAMA_LOOPBACK_ENDPOINT")
+fetch_ollama_tags = _LazySymbolProxy(_service_manager_mod, "fetch_ollama_tags")
+probe_ollama_endpoint = _LazySymbolProxy(_service_manager_mod, "probe_ollama_endpoint")
+CLOUD_PROVIDERS = _LazySymbolProxy(_cloud_ai_mod, "CLOUD_PROVIDERS")
+VIRTUAL_MODELS = _LazySymbolProxy(_cloud_ai_mod, "VIRTUAL_MODELS")
+add_configured_model = _LazySymbolProxy(_cloud_ai_mod, "add_configured_model")
+add_provider_key = _LazySymbolProxy(_cloud_ai_mod, "add_provider_key")
+generate_image_cloud = _LazySymbolProxy(_cloud_ai_mod, "generate_image_cloud")
+get_active_cloud_model = _LazySymbolProxy(_cloud_ai_mod, "get_active_cloud_model")
+get_active_cloud_provider = _LazySymbolProxy(_cloud_ai_mod, "get_active_cloud_provider")
+get_configured_models = _LazySymbolProxy(_cloud_ai_mod, "get_configured_models")
+get_provider_key = _LazySymbolProxy(_cloud_ai_mod, "get_provider_key")
+get_provider_keys = _LazySymbolProxy(_cloud_ai_mod, "get_provider_keys")
+has_usable_cloud_keys = _LazySymbolProxy(_cloud_ai_mod, "has_usable_cloud_keys")
+is_cloud_model = _LazySymbolProxy(_cloud_ai_mod, "is_cloud_model")
+list_available_cloud_models = _LazySymbolProxy(_cloud_ai_mod, "list_available_cloud_models")
+load_cloud_config = _LazySymbolProxy(_cloud_ai_mod, "load_cloud_config")
+query_cloud_ai = _LazySymbolProxy(_cloud_ai_mod, "query_cloud_ai")
+remove_configured_model = _LazySymbolProxy(_cloud_ai_mod, "remove_configured_model")
+remove_provider_key = _LazySymbolProxy(_cloud_ai_mod, "remove_provider_key")
+resolve_local_virtual_model = _LazySymbolProxy(_cloud_ai_mod, "resolve_local_virtual_model")
+run_model_fusion = _LazySymbolProxy(_cloud_ai_mod, "run_model_fusion")
+set_active_cloud_model = _LazySymbolProxy(_cloud_ai_mod, "set_active_cloud_model")
+set_custom_endpoint = _LazySymbolProxy(_cloud_ai_mod, "set_custom_endpoint")
+set_provider_key = _LazySymbolProxy(_cloud_ai_mod, "set_provider_key")
+test_provider_connection = _LazySymbolProxy(_cloud_ai_mod, "test_provider_connection")
+
+_fact_checker_mod = _LazyModuleProxy("fact_checker")
+FactualClaim = _LazySymbolProxy(_fact_checker_mod, "FactualClaim")
+calculate_information_trust_score = _LazySymbolProxy(_fact_checker_mod, "calculate_information_trust_score")
+format_factcheck_report = _LazySymbolProxy(_fact_checker_mod, "format_factcheck_report")
+is_factcheck_enabled = _LazySymbolProxy(_fact_checker_mod, "is_factcheck_enabled")
+set_factcheck_enabled = _LazySymbolProxy(_fact_checker_mod, "set_factcheck_enabled")
+verify_text_claims = _LazySymbolProxy(_fact_checker_mod, "verify_text_claims")
+
+_internet_service_mod = _LazyModuleProxy("internet_service")
+fetch_live_weather = _LazySymbolProxy(_internet_service_mod, "fetch_live_weather")
+filter_relevant_citations = _LazySymbolProxy(_internet_service_mod, "filter_relevant_citations")
+get_live_grounding_context = _LazySymbolProxy(_internet_service_mod, "get_live_grounding_context")
+is_internet_enabled = _LazySymbolProxy(_internet_service_mod, "is_internet_enabled")
+search_web = _LazySymbolProxy(_internet_service_mod, "search_web")
+set_internet_enabled = _LazySymbolProxy(_internet_service_mod, "set_internet_enabled")
+
+_humanizer_engine_mod = _LazyModuleProxy("humanizer_engine")
+AIDetector = _LazySymbolProxy(_humanizer_engine_mod, "AIDetector")
+GrammarChecker = _LazySymbolProxy(_humanizer_engine_mod, "GrammarChecker")
+OllamaLogprobScorer = _LazySymbolProxy(_humanizer_engine_mod, "OllamaLogprobScorer")
+PlagiarismChecker = _LazySymbolProxy(_humanizer_engine_mod, "PlagiarismChecker")
+TextHumanizer = _LazySymbolProxy(_humanizer_engine_mod, "TextHumanizer")
+
+_thinking_engine_mod = _LazyModuleProxy("thinking_engine")
+assess_temporal_stability = _LazySymbolProxy(_thinking_engine_mod, "assess_temporal_stability")
+classify_context_mode = _LazySymbolProxy(_thinking_engine_mod, "classify_context_mode")
+compute_adaptive_context_budget = _LazySymbolProxy(_thinking_engine_mod, "compute_adaptive_context_budget")
+detect_puzzle_or_constraints = _LazySymbolProxy(_thinking_engine_mod, "detect_puzzle_or_constraints")
+enforce_commonmark_compliance = _LazySymbolProxy(_thinking_engine_mod, "enforce_commonmark_compliance")
+extract_interactive_question = _LazySymbolProxy(_thinking_engine_mod, "extract_interactive_question")
+extract_structured_verdict = _LazySymbolProxy(_thinking_engine_mod, "extract_structured_verdict")
+format_cognitive_system_prompt = _LazySymbolProxy(_thinking_engine_mod, "format_cognitive_system_prompt")
+format_role_cognitive_prompt = _LazySymbolProxy(_thinking_engine_mod, "format_role_cognitive_prompt")
+parse_thinking_response = _LazySymbolProxy(_thinking_engine_mod, "parse_thinking_response")
+evaluate_clarification_vs_assumption = _LazySymbolProxy(_thinking_engine_mod, "evaluate_clarification_vs_assumption")
+quarantine_untrusted_input = _LazySymbolProxy(_thinking_engine_mod, "quarantine_untrusted_input")
+resolve_conversational_coreference = _LazySymbolProxy(_thinking_engine_mod, "resolve_conversational_coreference")
+score_query_complexity = _LazySymbolProxy(_thinking_engine_mod, "score_query_complexity")
+
+_auto_memory_mod = _LazyModuleProxy("auto_memory")
+AutoMemoryManager = _LazySymbolProxy(_auto_memory_mod, "AutoMemoryManager")
+detect_implicit_preferences = _LazySymbolProxy(_auto_memory_mod, "detect_implicit_preferences")
+detect_memory_intent = _LazySymbolProxy(_auto_memory_mod, "detect_memory_intent")
+
+_stylometry_mod = _LazyModuleProxy("stylometry")
+StylometryAnalyzer = _LazySymbolProxy(_stylometry_mod, "StylometryAnalyzer")
+
+_cowork_mod = _LazyModuleProxy("cowork")
+ConnectedFoldersManager = _LazySymbolProxy(_cowork_mod, "ConnectedFoldersManager")
+CoworkOrchestrator = _LazySymbolProxy(_cowork_mod, "CoworkOrchestrator")
+StuckDetectorWatchdog = _LazySymbolProxy(_cowork_mod, "StuckDetectorWatchdog")
+
+_council_mod = _LazyModuleProxy("council")
+ModelCouncilRunner = _LazySymbolProxy(_council_mod, "ModelCouncilRunner")
+
+_thought_graph_mod = _LazyModuleProxy("thought_graph")
+SubconsciousBlackboard = _LazySymbolProxy(_thought_graph_mod, "SubconsciousBlackboard")
+ThoughtGraph = _LazySymbolProxy(_thought_graph_mod, "ThoughtGraph")
+
+_crash_reasoning_mcp_mod = _LazyModuleProxy("crash_reasoning_mcp")
+CRASHTracker = _LazySymbolProxy(_crash_reasoning_mcp_mod, "CRASHTracker")
+
+_reasoning_engine_mod = _LazyModuleProxy("reasoning_engine")
+RadialExplorer = _LazySymbolProxy(_reasoning_engine_mod, "RadialExplorer")
+ThinkToolsPipeline = _LazySymbolProxy(_reasoning_engine_mod, "ThinkToolsPipeline")
+TreeOfThoughtsEngine = _LazySymbolProxy(_reasoning_engine_mod, "TreeOfThoughtsEngine")
+
+_hardware_telemetry_mod = _LazyModuleProxy("hardware_telemetry")
+HardwareTelemetry = _LazySymbolProxy(_hardware_telemetry_mod, "HardwareTelemetry")
+
+_automation_mod = _LazyModuleProxy("automation")
+parse_automation_intent = _LazySymbolProxy(_automation_mod, "parse_automation_intent")
+execute_automation_task = _LazySymbolProxy(_automation_mod, "execute_automation_task")
+parse_telegram_intent = _LazySymbolProxy(_automation_mod, "parse_telegram_intent")
+parse_whatsapp_intent = _LazySymbolProxy(_automation_mod, "parse_whatsapp_intent")
+
+_desktop_control_mod = _LazyModuleProxy("desktop_control")
+DesktopController = _LazySymbolProxy(_desktop_control_mod, "DesktopController")
+find_ui_agent_binary = _LazySymbolProxy(_desktop_control_mod, "find_ui_agent_binary")
+
+_desktop_orchestrator_mod = _LazyModuleProxy("desktop_orchestrator")
+DesktopOrchestrator = _LazySymbolProxy(_desktop_orchestrator_mod, "DesktopOrchestrator")
+
+ingest = _LazyModuleProxy("ingest")
+mcp_client = _LazyModuleProxy("mcp_client")
+net_guard = _LazyModuleProxy("net_guard")
+
+_mcp_hub_mod = _LazyModuleProxy("mcp_hub")
+MCPHubManager = _LazySymbolProxy(_mcp_hub_mod, "MCPHubManager")
+MCPVaultManager = _LazySymbolProxy(_mcp_hub_mod, "MCPVaultManager")
+
+_plugin_manager_mod = _LazyModuleProxy("plugin_manager")
+PluginBundleManager = _LazySymbolProxy(_plugin_manager_mod, "PluginBundleManager")
+PluginScanner = _LazySymbolProxy(_plugin_manager_mod, "PluginScanner")
+load_ecc_commands_catalog = _LazySymbolProxy(_plugin_manager_mod, "load_ecc_commands_catalog")
+load_ecc_skills_catalog = _LazySymbolProxy(_plugin_manager_mod, "load_ecc_skills_catalog")
+resolve_ecc_slash_command = _LazySymbolProxy(_plugin_manager_mod, "resolve_ecc_slash_command")
+resolve_skill_slash_command = _LazySymbolProxy(_plugin_manager_mod, "resolve_skill_slash_command")
+sanitize_skill_slug = _LazySymbolProxy(_plugin_manager_mod, "sanitize_skill_slug")
+
+finetune_studio = _LazyModuleProxy("finetune_studio")
+github_tools = _LazyModuleProxy("github_tools")
+pc_diagnostics = _LazyModuleProxy("pc_diagnostics")
+prompt_optimizer = _LazyModuleProxy("prompt_optimizer")
+terminal_executor = _LazyModuleProxy("terminal_executor")
+
+_skill_learner_mod = _LazyModuleProxy("skill_learner")
+AGENCY_SPECIALIST_SKILLS = _LazySymbolProxy(_skill_learner_mod, "AGENCY_SPECIALIST_SKILLS")
+NEXUS_RUNBOOKS = _LazySymbolProxy(_skill_learner_mod, "NEXUS_RUNBOOKS")
+SkillDistiller = _LazySymbolProxy(_skill_learner_mod, "SkillDistiller")
+assess_workflow_worthiness = _LazySymbolProxy(_skill_learner_mod, "assess_workflow_worthiness")
+classify_nexus_runbook = _LazySymbolProxy(_skill_learner_mod, "classify_nexus_runbook")
+
+_agency_registry_mod = _LazyModuleProxy("agency_registry")
+activate_agent_as_skill = _LazySymbolProxy(_agency_registry_mod, "activate_agent_as_skill")
+get_agency_agent = _LazySymbolProxy(_agency_registry_mod, "get_agency_agent")
+list_agency_divisions = _LazySymbolProxy(_agency_registry_mod, "list_agency_divisions")
+load_agency_catalog = _LazySymbolProxy(_agency_registry_mod, "load_agency_catalog")
+resolve_agent_mentions = _LazySymbolProxy(_agency_registry_mod, "resolve_agent_mentions")
+search_agency_agents = _LazySymbolProxy(_agency_registry_mod, "search_agency_agents")
+
+_context_engine_mod = _LazyModuleProxy("context_engine")
+AgentToolLoop = _LazySymbolProxy(_context_engine_mod, "AgentToolLoop")
+ContextWindowAssembler = _LazySymbolProxy(_context_engine_mod, "ContextWindowAssembler")
+iterative_retrieve_workspace_context = _LazySymbolProxy(_context_engine_mod, "iterative_retrieve_workspace_context")
+
+_local_sidecars_mod = _LazyModuleProxy("local_sidecars")
+BONSAI_MODEL_CATALOG = _LazySymbolProxy(_local_sidecars_mod, "BONSAI_MODEL_CATALOG")
+FREE_CLOUD_IMAGE_CATALOG = _LazySymbolProxy(_local_sidecars_mod, "FREE_CLOUD_IMAGE_CATALOG")
+LOCAL_IMAGE_MODEL_CATALOG = _LazySymbolProxy(_local_sidecars_mod, "LOCAL_IMAGE_MODEL_CATALOG")
+SidecarRuntimeManager = _LazySymbolProxy(_local_sidecars_mod, "SidecarRuntimeManager")
+assess_install_and_run_readiness = _LazySymbolProxy(_local_sidecars_mod, "assess_install_and_run_readiness")
+assess_model_hardware_fit = _LazySymbolProxy(_local_sidecars_mod, "assess_model_hardware_fit")
+probe_hardware_fit_inputs = _LazySymbolProxy(_local_sidecars_mod, "probe_hardware_fit_inputs")
+check_runtime_admission = _LazySymbolProxy(_local_sidecars_mod, "check_runtime_admission")
+find_sd_cpp_binary = _LazySymbolProxy(_local_sidecars_mod, "find_sd_cpp_binary")
+get_gguf_models_dir = _LazySymbolProxy(_local_sidecars_mod, "get_gguf_models_dir")
+get_image_models_dir = _LazySymbolProxy(_local_sidecars_mod, "get_image_models_dir")
+get_model_spec = _LazySymbolProxy(_local_sidecars_mod, "get_model_spec")
+
+_sidecar_installer_mod = _LazyModuleProxy("sidecar_installer")
+provision_runtime_and_model = _LazySymbolProxy(_sidecar_installer_mod, "provision_runtime_and_model")
+memory_optimizer = _LazyModuleProxy("memory_optimizer")
+
+_office_control_plane_mod = _LazyModuleProxy("office_control_plane")
+BudgetPolicy = _LazySymbolProxy(_office_control_plane_mod, "BudgetPolicy")
+OfficeControlPlane = _LazySymbolProxy(_office_control_plane_mod, "OfficeControlPlane")
+TicketBoard = _LazySymbolProxy(_office_control_plane_mod, "TicketBoard")
+
+_conversation_dag_mod = _LazyModuleProxy("conversation_dag")
+ConversationDAG = _LazySymbolProxy(_conversation_dag_mod, "ConversationDAG")
+extract_distilled_conclusion = _LazySymbolProxy(_conversation_dag_mod, "extract_distilled_conclusion")
+_DAG_UNSET = object()
+
+_topic_router_mod = _LazyModuleProxy("topic_router")
+SemanticTopicRouter = _LazySymbolProxy(_topic_router_mod, "SemanticTopicRouter")
+TopicRoutingDecision = _LazySymbolProxy(_topic_router_mod, "TopicRoutingDecision")
+should_attach_workspace = _LazySymbolProxy(_topic_router_mod, "should_attach_workspace")
+
+_graph_bridge_mod = _LazyModuleProxy("graph_bridge")
+WorkspaceGraphBridge = _LazySymbolProxy(_graph_bridge_mod, "WorkspaceGraphBridge")
+_memory_reflector_mod = _LazyModuleProxy("memory_reflector")
+ReflectionStore = _LazySymbolProxy(_memory_reflector_mod, "ReflectionStore")
+_mcp_apps_host_mod = _LazyModuleProxy("mcp_apps_host")
+McpAppsHostManager = _LazySymbolProxy(_mcp_apps_host_mod, "McpAppsHostManager")
+
+_config_mod = _LazyModuleProxy("config")
+get_user_config_path = _LazySymbolProxy(_config_mod, "get_user_config_path")
+load_user_config = _LazySymbolProxy(_config_mod, "load_user_config")
+save_user_config = _LazySymbolProxy(_config_mod, "save_user_config")
+
+agent_trace_otel = _LazyModuleProxy("agent_trace_otel")
+ast_chassis_verifier = _LazyModuleProxy("ast_chassis_verifier")
+hardware_deep_probe = _LazyModuleProxy("hardware_deep_probe")
+model_resource_manager = _LazyModuleProxy("model_resource_manager")
+openui_catalog = _LazyModuleProxy("openui_catalog")
+openui_tools = _LazyModuleProxy("openui_tools")
+replay_simulator = _LazyModuleProxy("replay_simulator")
+trajectory_evals = _LazyModuleProxy("trajectory_evals")
+webapp_verifier = _LazyModuleProxy("webapp_verifier")
 
 # Desktop PC Control Governance & HITL Pending Actions
 _desktop_control_enabled: bool = False
@@ -500,24 +750,41 @@ def _is_valid_host(host_header: str, bound_port: int) -> bool:
         return False
     return host_header in (f"127.0.0.1:{bound_port}", "127.0.0.1", "localhost", f"localhost:{bound_port}")
 
-# Cowork, Thinking & MCP/Plugin Global Managers
-_cowork_orchestrator = CoworkOrchestrator()
-_connected_folders_mgr = ConnectedFoldersManager()
-_auto_memory_mgr = AutoMemoryManager()
-_stylometry_analyzer = StylometryAnalyzer()
-_council_runner = ModelCouncilRunner()
-_mcp_vault = MCPVaultManager()
-_mcp_hub = MCPHubManager(vault=_mcp_vault, offline_check_fn=is_internet_enabled)
-_plugin_mgr = PluginBundleManager()
-_skill_learner = SkillDistiller(plugin_mgr=_plugin_mgr)
-_office_control = OfficeControlPlane()
-_backlog_ticket_board = TicketBoard(goal_title="Office Task & Issue Queue")
-try:
-    if os.environ.get("PAI_SKIP_PRESET_SEED") != "1":
-        _skill_learner.ensure_agency_presets_seeded(enable_core=True)
-except Exception:
-    _log.warning("Agency preset seeding failed at startup", exc_info=True)
-_sidecar_mgr = SidecarRuntimeManager()
+# Cowork, Thinking & MCP/Plugin Global Managers (lazily constructed on first use)
+_cowork_orchestrator = _LazySingletonProxy(lambda: CoworkOrchestrator())
+_connected_folders_mgr = _LazySingletonProxy(lambda: ConnectedFoldersManager())
+_auto_memory_mgr = _LazySingletonProxy(lambda: AutoMemoryManager())
+_stylometry_analyzer = _LazySingletonProxy(lambda: StylometryAnalyzer())
+_council_runner = _LazySingletonProxy(lambda: ModelCouncilRunner())
+_mcp_vault = _LazySingletonProxy(lambda: MCPVaultManager())
+_mcp_hub = _LazySingletonProxy(lambda: MCPHubManager(vault=_mcp_vault._lazy_resolve(), offline_check_fn=lambda: is_internet_enabled()))
+_plugin_mgr = _LazySingletonProxy(lambda: PluginBundleManager())
+_skill_learner = _LazySingletonProxy(lambda: SkillDistiller(plugin_mgr=_plugin_mgr._lazy_resolve()))
+_office_control = _LazySingletonProxy(lambda: OfficeControlPlane())
+_backlog_ticket_board = _LazySingletonProxy(lambda: TicketBoard(goal_title="Office Task & Issue Queue"))
+_sidecar_mgr = _LazySingletonProxy(lambda: SidecarRuntimeManager())
+
+_PRESET_SEED_LOCK = threading.Lock()
+_PRESET_SEED_DONE = False
+
+
+def _ensure_agency_presets_seeded_once() -> None:
+    """Idempotently seed core agency presets once (deferred out of module import)."""
+    global _PRESET_SEED_DONE
+    if _PRESET_SEED_DONE:
+        return
+    if os.environ.get("PAI_SKIP_PRESET_SEED") == "1":
+        _PRESET_SEED_DONE = True
+        return
+    with _PRESET_SEED_LOCK:
+        if _PRESET_SEED_DONE:
+            return
+        try:
+            _skill_learner.ensure_agency_presets_seeded(enable_core=True)
+        except Exception:
+            _log.warning("Agency preset seeding failed", exc_info=True)
+        finally:
+            _PRESET_SEED_DONE = True
 _chat_abort_event = threading.Event()
 _TEAM_RUNS_LOCK = threading.Lock()
 _TEAM_RUNS: Dict[str, Dict[str, Any]] = {}
@@ -845,6 +1112,7 @@ def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
 def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
     """Thread-safely merge live telemetry or final deliverables into _TEAM_RUNS."""
     global _TEAM_LATEST_RUN_ID
+    clean_snap: Optional[Dict[str, Any]] = None
     with _TEAM_RUNS_LOCK:
         entry = _TEAM_RUNS.setdefault(
             run_id,
@@ -867,6 +1135,111 @@ def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
             oldest = next(iter(_TEAM_RUNS))
             if oldest != run_id:
                 _TEAM_RUNS.pop(oldest, None)
+        clean_snap = {k: v for k, v in entry.items() if not str(k).startswith("_")}
+    if clean_snap is not None:
+        _bridge_event_bus.publish("office", {"success": True, **clean_snap})
+
+
+_MAX_STATUS_SSE_CLIENTS = 16
+
+
+class BridgeEventBus:
+    """Thread-safe multiplexed SSE event bus for HUGUR Studio status push.
+
+    Locks are never held across socket writes or flushes so slow or stalled
+    SSE clients cannot block inference or background worker threads.
+    """
+
+    def __init__(self, max_events: int = 256) -> None:
+        self.lock = threading.Lock()
+        self.cond = threading.Condition(self.lock)
+        self._seq: int = 0
+        self._events: deque = deque(maxlen=max_events)
+        self._active_clients: int = 0
+        self._closed: bool = False
+
+    def publish(self, ev_type: str, data: Dict[str, Any], background_eligible: bool = False) -> int:
+        with self.lock:
+            self._seq += 1
+            seq = self._seq
+            self._events.append((seq, str(ev_type), data, bool(background_eligible)))
+            self.cond.notify_all()
+            return seq
+
+    def acquire_client(self, max_clients: int = _MAX_STATUS_SSE_CLIENTS) -> Tuple[bool, int]:
+        with self.lock:
+            if self._active_clients >= max_clients:
+                return False, self._seq
+            self._active_clients += 1
+            return True, self._seq
+
+    def release_client(self) -> None:
+        with self.lock:
+            self._active_clients = max(0, self._active_clients - 1)
+
+    def active_client_count(self) -> int:
+        with self.lock:
+            return self._active_clients
+
+    def wait_for_events(
+        self,
+        after_seq: int,
+        timeout: float = 15.0,
+        background_only: bool = False,
+    ) -> Tuple[List[Tuple[int, str, Dict[str, Any]]], int, bool]:
+        with self.cond:
+            batch: List[Tuple[int, str, Dict[str, Any]]] = []
+            next_seq = after_seq
+            for seq, ev_type, payload, bg_ok in self._events:
+                if seq > after_seq:
+                    next_seq = max(next_seq, seq)
+                    if not background_only or bg_ok:
+                        batch.append((seq, ev_type, payload))
+            if not batch and not self._closed:
+                self.cond.wait(timeout=max(0.05, float(timeout)))
+                for seq, ev_type, payload, bg_ok in self._events:
+                    if seq > after_seq:
+                        next_seq = max(next_seq, seq)
+                        if not background_only or bg_ok:
+                            batch.append((seq, ev_type, payload))
+            return batch, next_seq, self._closed
+
+    def close_all(self) -> None:
+        with self.lock:
+            self._closed = True
+            self.cond.notify_all()
+
+    def reset(self) -> None:
+        with self.lock:
+            self._closed = False
+
+
+_bridge_event_bus = BridgeEventBus()
+
+
+def _publish_cowork_event(task_id: str, action: str = "update") -> None:
+    """Publish a Cowork task state transition over the multiplexed SSE bus."""
+    try:
+        task_obj = _cowork_orchestrator.get_task(task_id) if task_id else None
+        if task_obj is None:
+            return
+        task_dict = asdict(task_obj)
+        st = str(task_dict.get("status") or "").upper()
+        is_terminal = st in ("COMPLETED", "FAILED", "CANCELLED")
+        _bridge_event_bus.publish(
+            "cowork",
+            {
+                "action": action,
+                "task_id": task_dict.get("task_id", task_id),
+                "status": st,
+                "title": task_dict.get("title", ""),
+                "mode": task_dict.get("mode", ""),
+                "task": task_dict,
+            },
+            background_eligible=is_terminal,
+        )
+    except Exception:
+        _log.debug("_publish_cowork_event failed", exc_info=True)
 
 
 class ChatJobManager:
@@ -878,9 +1251,43 @@ class ChatJobManager:
         self.jobs: Dict[str, Dict[str, Any]] = {}
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
+        self._session_locks_guard = threading.Lock()
+        self._session_locks: Dict[str, threading.RLock] = {}
         self.sessions_dir = Path.home() / ".pai" / "sessions"
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
-        self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="pai_chat_worker")
+        self.executor = _create_thread_pool(max_workers=4, thread_name_prefix="pai_chat_worker")
+
+    def get_session_lock(self, session_id: str) -> threading.RLock:
+        """Returns a per-session reentrant lock keyed by validated session ID."""
+        clean_sid = self._validate_session_id(session_id)
+        with self._session_locks_guard:
+            lock = self._session_locks.get(clean_sid)
+            if lock is None:
+                lock = threading.RLock()
+                self._session_locks[clean_sid] = lock
+            return lock
+
+    @staticmethod
+    def _atomic_write_json(target: Path, payload: Dict[str, Any]) -> None:
+        """Atomically writes JSON to a dot-prefixed temp file in target.parent and replaces target."""
+        raw_json = json.dumps(payload, indent=2, ensure_ascii=False)
+        tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            tmp.write_text(raw_json, encoding="utf-8")
+            for attempt in range(4):
+                try:
+                    os.replace(tmp, target)
+                    return
+                except PermissionError:
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
     def register_job(self, task_id: str, session_id: str, prompt: str, model: str, user_record: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         with self.lock:
@@ -912,18 +1319,31 @@ class ChatJobManager:
             return dict(job)
 
     def update_job(self, task_id: str, **kwargs) -> None:
+        terminal_payload: Optional[Dict[str, Any]] = None
         with self.lock:
             if task_id in self.jobs:
                 self.jobs[task_id].update(kwargs)
                 self.jobs[task_id]["updated_at"] = time.time()
-                if "phase" in kwargs and self.jobs[task_id].get("status") == "running":
+                st = self.jobs[task_id].get("status")
+                if "phase" in kwargs and st == "running":
                     self.jobs[task_id]["events"].append({
                         "type": "phase",
                         "data": {"phase": str(kwargs["phase"])},
                     })
+                if st in ("completed", "error", "aborted"):
+                    terminal_payload = {
+                        "task_id": task_id,
+                        "session_id": self.jobs[task_id].get("session_id", ""),
+                        "status": st,
+                        "prompt": self.jobs[task_id].get("prompt", ""),
+                        "error": self.jobs[task_id].get("error"),
+                    }
                 self.cond.notify_all()
+        if terminal_payload is not None:
+            _bridge_event_bus.publish("chat_job", terminal_payload, background_eligible=True)
 
     def emit_event(self, task_id: str, ev_type: str, data: Dict[str, Any]) -> None:
+        terminal_payload: Optional[Dict[str, Any]] = None
         with self.lock:
             job = self.jobs.get(task_id)
             if not job:
@@ -937,7 +1357,17 @@ class ChatJobManager:
                 job["partial_thinking"] = job.get("partial_thinking", "") + str(data.get("delta") or "")
             job.setdefault("events", []).append({"type": ev_type, "data": data})
             job["updated_at"] = time.time()
+            if ev_type in ("done", "error", "aborted"):
+                terminal_payload = {
+                    "task_id": task_id,
+                    "session_id": job.get("session_id", ""),
+                    "status": "completed" if ev_type == "done" else ev_type,
+                    "prompt": job.get("prompt", ""),
+                    "error": data.get("error") if isinstance(data, dict) else None,
+                }
             self.cond.notify_all()
+        if terminal_payload is not None:
+            _bridge_event_bus.publish("chat_job", terminal_payload, background_eligible=True)
 
     def get_job(self, task_id: str) -> Optional[Dict[str, Any]]:
         with self.lock:
@@ -949,6 +1379,7 @@ class ChatJobManager:
             return out
 
     def cancel_job(self, task_id: str) -> bool:
+        cancelled_payload: Optional[Dict[str, Any]] = None
         with self.lock:
             if task_id in self.jobs:
                 self.jobs[task_id]["status"] = "aborted"
@@ -959,8 +1390,17 @@ class ChatJobManager:
                     "type": "aborted",
                     "data": {"error": "Task stopped by user"},
                 })
+                cancelled_payload = {
+                    "task_id": task_id,
+                    "session_id": self.jobs[task_id].get("session_id", ""),
+                    "status": "aborted",
+                    "prompt": self.jobs[task_id].get("prompt", ""),
+                    "error": "Task stopped by user",
+                }
                 self.cond.notify_all()
-                return True
+        if cancelled_payload is not None:
+            _bridge_event_bus.publish("chat_job", cancelled_payload, background_eligible=True)
+            return True
         return False
 
     def list_jobs(self) -> List[Dict[str, Any]]:
@@ -1007,49 +1447,81 @@ class ChatJobManager:
                 _log.debug('ChatJobManager.load_or_migrate_session_dag suppressed exception', exc_info=True)
         return ConversationDAG(session_id=clean_sid)
 
-    def sync_flat_session_from_dag(self, session_id: str, dag: ConversationDAG) -> None:
-        """Mirrors the DAG's active path to `{session_id}.json` for legacy session list consumers."""
+    def sync_flat_session_from_dag(
+        self,
+        session_id: str,
+        dag: ConversationDAG,
+        turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> None:
+        """Mirrors the DAG's active path to `{session_id}.json` while preserving rich message metadata."""
         try:
-            self.sessions_dir.mkdir(parents=True, exist_ok=True)
             clean_sid = self._validate_session_id(session_id)
-            base = self.sessions_dir.resolve()
-            sess_file = (base / f"{clean_sid}.json").resolve()
-            if not sess_file.is_relative_to(base):
-                return
-            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
-            data: Dict[str, Any] = {
-                "id": session_id,
-                "title": "Conversation",
-                "createdAt": now_iso,
-                "updatedAt": now_iso,
-                "messages": [],
-            }
-            if sess_file.is_file():
-                try:
-                    existing = json.loads(sess_file.read_text(encoding="utf-8"))
-                    if isinstance(existing, dict):
-                        data.update(existing)
-                except Exception:
-                    _log.debug('ChatJobManager.sync_flat_session_from_dag suppressed exception', exc_info=True)
-            active_path = dag.get_active_path()
-            data["messages"] = [
-                {
-                    "role": node.role,
-                    "text": node.content,
-                    "turn_id": node.turn_id,
-                    "parent_turn_id": node.parent_turn_id,
-                    "topic_id": node.topic_id,
-                    "edited": bool(node.edited),
+            with self.get_session_lock(clean_sid):
+                self.sessions_dir.mkdir(parents=True, exist_ok=True)
+                base = self.sessions_dir.resolve()
+                sess_file = (base / f"{clean_sid}.json").resolve()
+                if not sess_file.is_relative_to(base):
+                    return
+                now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+                data: Dict[str, Any] = {
+                    "id": session_id,
+                    "title": "Conversation",
+                    "createdAt": now_iso,
+                    "updatedAt": now_iso,
+                    "messages": [],
                 }
-                for node in active_path
-            ]
-            data["updatedAt"] = now_iso
-            if data.get("title") in ("Conversation", "New Conversation") and active_path:
-                first_user = next((n.content for n in active_path if n.role == "user" and n.content), "")
-                if first_user:
-                    clean_t = re.sub(r"^[\/\#\*\-\s]+", "", first_user).strip()
-                    data["title"] = (clean_t[:28] + "...") if len(clean_t) > 28 else (clean_t or "Conversation")
-            sess_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+                if sess_file.is_file():
+                    try:
+                        existing = json.loads(sess_file.read_text(encoding="utf-8"))
+                        if isinstance(existing, dict):
+                            data.update(existing)
+                    except Exception:
+                        _log.debug('ChatJobManager.sync_flat_session_from_dag suppressed exception', exc_info=True)
+
+                existing_msgs = data.get("messages") if isinstance(data.get("messages"), list) else []
+                by_turn_id: Dict[str, Dict[str, Any]] = {}
+                by_role_text: Dict[Tuple[str, str], deque] = {}
+                for msg in existing_msgs:
+                    if not isinstance(msg, dict):
+                        continue
+                    tid_key = str(msg.get("turn_id") or "").strip()
+                    if tid_key:
+                        by_turn_id[tid_key] = msg
+                    else:
+                        m_role = str(msg.get("role") or ("user" if msg.get("is_user") else "assistant")).strip()
+                        m_text = str(msg.get("text") if msg.get("text") is not None else msg.get("content") or "").strip()
+                        by_role_text.setdefault((m_role, m_text), deque()).append(msg)
+
+                active_path = dag.get_active_path()
+                merged_messages: List[Dict[str, Any]] = []
+                for node in active_path:
+                    base_rec: Dict[str, Any] = {}
+                    if node.turn_id in by_turn_id:
+                        base_rec = dict(by_turn_id[node.turn_id])
+                    else:
+                        fallback_queue = by_role_text.get((node.role, node.content.strip()))
+                        if fallback_queue:
+                            base_rec = dict(fallback_queue.popleft())
+                    if turn_records and node.turn_id in turn_records and isinstance(turn_records[node.turn_id], dict):
+                        base_rec.update(turn_records[node.turn_id])
+                    base_rec.update({
+                        "role": node.role,
+                        "text": node.content,
+                        "turn_id": node.turn_id,
+                        "parent_turn_id": node.parent_turn_id,
+                        "topic_id": node.topic_id,
+                        "edited": bool(node.edited),
+                    })
+                    merged_messages.append(base_rec)
+
+                data["messages"] = merged_messages
+                data["updatedAt"] = now_iso
+                if data.get("title") in ("Conversation", "New Conversation") and active_path:
+                    first_user = next((n.content for n in active_path if n.role == "user" and n.content), "")
+                    if first_user:
+                        clean_t = re.sub(r"^[\/\#\*\-\s]+", "", first_user).strip()
+                        data["title"] = (clean_t[:28] + "...") if len(clean_t) > 28 else (clean_t or "Conversation")
+                self._atomic_write_json(sess_file, data)
         except Exception as e:
             append_log(f"[SessionDisk] Error syncing flat session {session_id}: {e}")
 
@@ -1065,124 +1537,138 @@ class ChatJobManager:
     ) -> Dict[str, Any]:
         dag_meta: Dict[str, Any] = {}
         try:
-            self.sessions_dir.mkdir(parents=True, exist_ok=True)
-            clean_sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", session_id)
-            # Load or lazily migrate DAG BEFORE mutating the flat session JSON so first-turn writes are not duplicated
-            preloaded_dag: Optional[ConversationDAG] = None
-            try:
-                preloaded_dag = self.load_or_migrate_session_dag(session_id)
-            except Exception:
-                preloaded_dag = None
-
-            sess_file = self.sessions_dir / f"{clean_sid}.json"
-            data = {"id": session_id, "title": "Conversation", "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ"), "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ"), "messages": []}
-            if sess_file.is_file():
+            clean_sid = self._validate_session_id(session_id)
+            with self.get_session_lock(clean_sid):
+                self.sessions_dir.mkdir(parents=True, exist_ok=True)
+                # Load or lazily migrate DAG BEFORE mutating session files so first-turn writes are not duplicated
+                preloaded_dag: Optional[ConversationDAG] = None
                 try:
-                    data = json.loads(sess_file.read_text(encoding="utf-8"))
+                    preloaded_dag = self.load_or_migrate_session_dag(session_id)
                 except Exception:
-                    _log.debug('ChatJobManager.save_turn_to_session_disk (line 848) suppressed exception', exc_info=True)
-            
-            data.setdefault("messages", [])
-            msgs = data["messages"]
-            if not regenerate:
-                if not msgs or msgs[-1].get("text") != user_record.get("text") or msgs[-1].get("role") != "user":
-                    msgs.append(user_record)
-            msgs.append(assistant_record)
-            data["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    preloaded_dag = None
 
-            if data.get("title") in ("Conversation", "New Conversation") or len(msgs) <= 2:
-                raw_u = user_record.get("text", "")
-                clean_t = re.sub(r"^[\/\#\*\-\s]+", "", raw_u).strip()
-                if len(clean_t) > 28:
-                    clean_t = clean_t[:28] + "..."
-                data["title"] = clean_t or "Conversation"
-
-            sess_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-
-            # Sync topic-scoped ConversationDAG (fail-closed on secrets per T48)
-            try:
-                dag = preloaded_dag if preloaded_dag is not None else ConversationDAG.load(self.sessions_dir, session_id)
                 u_txt = str(user_record.get("text") or user_record.get("content") or "").strip()
                 a_txt = str(assistant_record.get("text") or assistant_record.get("content") or "").strip()
-                tid = str(topic_id or assistant_record.get("topic_id") or "").strip()
+
                 if u_txt and a_txt:
-                    if not tid or tid not in dag.branches:
-                        if parent_turn_id is not _DAG_UNSET and parent_turn_id and str(parent_turn_id) in dag.turns:
-                            tid = dag.turns[str(parent_turn_id)].topic_id
-                        elif dag.active_topic_id and dag.active_topic_id in dag.branches and (regenerate or parent_turn_id is not _DAG_UNSET):
-                            tid = dag.active_topic_id
-                        else:
-                            dec, dag = SemanticTopicRouter().route(u_txt, dag=dag, has_project=bool(assistant_record.get("workspace_attached")))
-                            dag.session_id = clean_sid
-                            tid = dec.target_topic_id
-
-                    if tid in dag.branches:
-                        dag.switch_active_branch(tid)
-
-                    if regenerate and parent_turn_id is not _DAG_UNSET and parent_turn_id and str(parent_turn_id) in dag.turns:
-                        u_turn = dag.turns[str(parent_turn_id)]
-                        a_turn = dag.append_turn(
-                            tid,
-                            "assistant",
-                            a_txt,
-                            distilled_conclusion=extract_distilled_conclusion(a_txt),
-                            uses_workspace=bool(assistant_record.get("workspace_attached")),
-                            parent_turn_id=u_turn.turn_id,
-                        )
-                    else:
-                        u_turn = dag.append_turn(
-                            tid,
-                            "user",
-                            u_txt,
-                            uses_workspace=bool(assistant_record.get("workspace_attached")),
-                            parent_turn_id=parent_turn_id,
-                        )
-                        a_turn = dag.append_turn(
-                            tid,
-                            "assistant",
-                            a_txt,
-                            distilled_conclusion=extract_distilled_conclusion(a_txt),
-                            uses_workspace=bool(assistant_record.get("workspace_attached")),
-                            parent_turn_id=u_turn.turn_id,
-                        )
-                    dag.save(self.sessions_dir)
-                    self.sync_flat_session_from_dag(session_id, dag)
-
-                    tree_snap = dag.serialize_tree_response()
-                    u_sibs = dag.get_siblings(u_turn.turn_id, topic_id=tid)
-                    a_sibs = dag.get_siblings(a_turn.turn_id, topic_id=tid)
-                    dag_meta = {
-                        "topic_id": tid,
-                        "user_turn_id": u_turn.turn_id,
-                        "assistant_turn_id": a_turn.turn_id,
-                        "user_sibling_count": len(u_sibs),
-                        "assistant_sibling_count": len(a_sibs),
-                        "branches": tree_snap.get("branches", []),
-                        "active_path": tree_snap.get("active_path", []),
-                    }
+                    # Sync topic-scoped ConversationDAG (fail-closed on secrets per T48)
                     try:
-                        ids = agent_trace_otel.TraceCollector.new_ids()
-                        _trace_collector.record_span(
-                            agent_trace_otel.TraceSpan(
-                                trace_id=ids["trace_id"],
-                                span_id=ids["span_id"],
-                                name="chat.turn",
-                                span_type="entry_point",
-                                capability_id="chat.general",
-                                conversation_id=clean_sid,
-                                topic_branch_id=tid or "main",
-                                status="ok",
-                                started_at=time.time(),
-                                model_id=str(assistant_record.get("model") or ""),
-                                intent=u_txt[:240],
-                                input_redacted=u_txt,
-                                output_redacted=a_txt,
+                        dag = preloaded_dag if preloaded_dag is not None else ConversationDAG.load(self.sessions_dir, session_id)
+                        tid = str(topic_id or assistant_record.get("topic_id") or "").strip()
+                        if not tid or tid not in dag.branches:
+                            if parent_turn_id is not _DAG_UNSET and parent_turn_id and str(parent_turn_id) in dag.turns:
+                                tid = dag.turns[str(parent_turn_id)].topic_id
+                            elif dag.active_topic_id and dag.active_topic_id in dag.branches and (regenerate or parent_turn_id is not _DAG_UNSET):
+                                tid = dag.active_topic_id
+                            else:
+                                dec, dag = SemanticTopicRouter().route(u_txt, dag=dag, has_project=bool(assistant_record.get("workspace_attached")))
+                                dag.session_id = clean_sid
+                                tid = dec.target_topic_id
+
+                        if tid in dag.branches:
+                            dag.switch_active_branch(tid)
+
+                        turn_records: Dict[str, Dict[str, Any]] = {}
+                        if regenerate and parent_turn_id is not _DAG_UNSET and parent_turn_id and str(parent_turn_id) in dag.turns:
+                            u_turn = dag.turns[str(parent_turn_id)]
+                            a_turn = dag.append_turn(
+                                tid,
+                                "assistant",
+                                a_txt,
+                                distilled_conclusion=extract_distilled_conclusion(a_txt),
+                                uses_workspace=bool(assistant_record.get("workspace_attached")),
+                                parent_turn_id=u_turn.turn_id,
                             )
-                        )
+                            turn_records[a_turn.turn_id] = dict(assistant_record)
+                        else:
+                            u_turn = dag.append_turn(
+                                tid,
+                                "user",
+                                u_txt,
+                                uses_workspace=bool(assistant_record.get("workspace_attached")),
+                                parent_turn_id=_conversation_dag_mod._UNSET if parent_turn_id is _DAG_UNSET else parent_turn_id,
+                            )
+                            a_turn = dag.append_turn(
+                                tid,
+                                "assistant",
+                                a_txt,
+                                distilled_conclusion=extract_distilled_conclusion(a_txt),
+                                uses_workspace=bool(assistant_record.get("workspace_attached")),
+                                parent_turn_id=u_turn.turn_id,
+                            )
+                            turn_records[u_turn.turn_id] = dict(user_record)
+                            turn_records[a_turn.turn_id] = dict(assistant_record)
+                        dag.save(self.sessions_dir)
+                        self.sync_flat_session_from_dag(session_id, dag, turn_records=turn_records)
+
+                        tree_snap = dag.serialize_tree_response()
+                        u_sibs = dag.get_siblings(u_turn.turn_id, topic_id=tid)
+                        a_sibs = dag.get_siblings(a_turn.turn_id, topic_id=tid)
+                        dag_meta = {
+                            "topic_id": tid,
+                            "user_turn_id": u_turn.turn_id,
+                            "assistant_turn_id": a_turn.turn_id,
+                            "user_sibling_count": len(u_sibs),
+                            "assistant_sibling_count": len(a_sibs),
+                            "branches": tree_snap.get("branches", []),
+                            "active_path": tree_snap.get("active_path", []),
+                        }
+                        try:
+                            ids = agent_trace_otel.TraceCollector.new_ids()
+                            _trace_collector.record_span(
+                                agent_trace_otel.TraceSpan(
+                                    trace_id=ids["trace_id"],
+                                    span_id=ids["span_id"],
+                                    name="chat.turn",
+                                    span_type="entry_point",
+                                    capability_id="chat.general",
+                                    conversation_id=clean_sid,
+                                    topic_branch_id=tid or "main",
+                                    status="ok",
+                                    started_at=time.time(),
+                                    model_id=str(assistant_record.get("model") or ""),
+                                    intent=u_txt[:240],
+                                    input_redacted=u_txt,
+                                    output_redacted=a_txt,
+                                )
+                            )
+                        except Exception:
+                            _log.debug('ChatJobManager.save_turn_to_session_disk (line 910) suppressed exception', exc_info=True)
                     except Exception:
-                        _log.debug('ChatJobManager.save_turn_to_session_disk (line 910) suppressed exception', exc_info=True)
-            except Exception:
-                _log.debug('ChatJobManager.save_turn_to_session_disk (line 912) suppressed exception', exc_info=True)
+                        _log.debug('ChatJobManager.save_turn_to_session_disk (line 912) suppressed exception', exc_info=True)
+                else:
+                    base = self.sessions_dir.resolve()
+                    sess_file = (base / f"{clean_sid}.json").resolve()
+                    if sess_file.is_relative_to(base):
+                        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+                        data: Dict[str, Any] = {
+                            "id": session_id,
+                            "title": "Conversation",
+                            "createdAt": now_iso,
+                            "updatedAt": now_iso,
+                            "messages": [],
+                        }
+                        if sess_file.is_file():
+                            try:
+                                existing = json.loads(sess_file.read_text(encoding="utf-8"))
+                                if isinstance(existing, dict):
+                                    data.update(existing)
+                            except Exception:
+                                _log.debug('ChatJobManager.save_turn_to_session_disk (line 848) suppressed exception', exc_info=True)
+                        data.setdefault("messages", [])
+                        msgs = data["messages"]
+                        if not regenerate:
+                            if not msgs or msgs[-1].get("text") != user_record.get("text") or msgs[-1].get("role") != "user":
+                                msgs.append(user_record)
+                        msgs.append(assistant_record)
+                        data["updatedAt"] = now_iso
+                        if data.get("title") in ("Conversation", "New Conversation") or len(msgs) <= 2:
+                            raw_u = user_record.get("text", "")
+                            clean_t = re.sub(r"^[\/\#\*\-\s]+", "", raw_u).strip()
+                            if len(clean_t) > 28:
+                                clean_t = clean_t[:28] + "..."
+                            data["title"] = clean_t or "Conversation"
+                        self._atomic_write_json(sess_file, data)
         except Exception as e:
             append_log(f"[SessionDisk] Error auto-saving session {session_id}: {e}")
         return dag_meta
@@ -1210,12 +1696,10 @@ class ChatJobManager:
             return []
 
 
-_chat_job_manager = ChatJobManager()
-_agent_executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="pai_agent_worker")
+_chat_job_manager = _LazySingletonProxy(lambda: ChatJobManager())
+_agent_executor = _LazySingletonProxy(lambda: _create_thread_pool(max_workers=4, thread_name_prefix="pai_agent_worker"))
 _GRAPH_BRIDGE_CACHE: Dict[str, WorkspaceGraphBridge] = {}
 _GRAPH_BRIDGE_LOCK = threading.RLock()
-_mcp_apps_host = McpAppsHostManager()
-_trace_collector = agent_trace_otel.TraceCollector()
 
 
 def _mcp_tool_refresh_hw(_args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1231,27 +1715,60 @@ def _mcp_tool_reclaim_mem(_args: Dict[str, Any]) -> Dict[str, Any]:
     return memory_optimizer.prepare_memory_for_engine("manual", sidecar_mgr=_get_active_sidecar_manager())
 
 
-_mcp_apps_host.register_tool("refresh_hardware_deep_status", destructive=False, handler=_mcp_tool_refresh_hw)
-_mcp_apps_host.register_tool("reclaim_idle_memory", destructive=True, handler=_mcp_tool_reclaim_mem)
+def _create_mcp_apps_host() -> Any:
+    host = McpAppsHostManager()
+    host.register_tool("refresh_hardware_deep_status", destructive=False, handler=_mcp_tool_refresh_hw)
+    host.register_tool("reclaim_idle_memory", destructive=True, handler=_mcp_tool_reclaim_mem)
+    return host
+
+
+_mcp_apps_host = _LazySingletonProxy(_create_mcp_apps_host)
+_trace_collector = _LazySingletonProxy(lambda: agent_trace_otel.TraceCollector())
+
+
+class _WorkspaceAccessError(PermissionError):
+    """Raised when a workspace path fails centralized workspace_guard checks."""
+
+    def __init__(self, status_code: int, message: str):
+        super().__init__(message)
+        self.status_code = int(status_code)
+        self.message = str(message)
+
+
+def _resolve_registered_workspace(
+    candidate_path: str,
+    *,
+    require_existing_dir: bool = True,
+) -> Tuple[Optional[Path], int, Optional[str]]:
+    """Resolve candidate_path via workspace_guard against registered projects and connected folders."""
+    return workspace_guard.resolve_registered_workspace(
+        candidate_path,
+        load_projects_fn=load_projects_data,
+        connected_folders_mgr=_connected_folders_mgr,
+        require_existing_dir=require_existing_dir,
+    )
 
 
 def _get_workspace_graph_bridge(project_path: str) -> Optional[WorkspaceGraphBridge]:
-    """Returns a cached WorkspaceGraphBridge for safe local workspace roots (T49)."""
+    """Returns a cached WorkspaceGraphBridge for registered local workspace roots (T49)."""
     if os.environ.get("HUGUR_GRAPHIFY_ENABLE", "1").strip() == "0":
         return None
     raw = str(project_path or "").strip()
     if not raw:
         return None
-    p = Path(raw)
-    if not p.is_dir() or ingest._is_symlink_or_reparse(str(p)):
-        return None
-    key = str(p.resolve())
+    resolved, ws_status, ws_err = _resolve_registered_workspace(raw, require_existing_dir=True)
+    if resolved is None:
+        raise _WorkspaceAccessError(
+            ws_status,
+            ws_err or "Access denied: path is outside registered project workspaces and connected folders.",
+        )
+    key = workspace_guard._norm_key(resolved)
     with _GRAPH_BRIDGE_LOCK:
         bridge = _GRAPH_BRIDGE_CACHE.get(key)
         if bridge is None:
             if len(_GRAPH_BRIDGE_CACHE) >= 8:
                 _GRAPH_BRIDGE_CACHE.pop(next(iter(_GRAPH_BRIDGE_CACHE)))
-            bridge = WorkspaceGraphBridge(Path(key))
+            bridge = WorkspaceGraphBridge(resolved)
             _GRAPH_BRIDGE_CACHE[key] = bridge
         return bridge
 
@@ -1624,6 +2141,7 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
             _log.debug('_run_cowork_background_loop (line 1350) suppressed exception', exc_info=True)
 
     _cowork_orchestrator.complete_task(task_id, summary=final_summary, deliverables=deliv)
+    _publish_cowork_event(task_id, action="complete")
     try:
         _skill_learner.learn_from_sprint(
             task_prompt=f"{task.title}: {task.goal}",
@@ -1653,28 +2171,70 @@ def set_current_model(m: str) -> None:
 
 
 _CURRENT_ACTIVE_OLLAMA_PATH: Optional[str] = None
+_OLLAMA_BOOT_LOCK = threading.Lock()
+_OLLAMA_BOOT_THREAD: Optional[threading.Thread] = None
+_LAST_OLLAMA_STATUS_MESSAGE: str = ""
+_LAST_OLLAMA_SWITCH_RESULT: Optional[Dict[str, Any]] = None
+
+
+def _get_ollama_service_manager():
+    try:
+        from research.service_manager import OllamaServiceManager
+    except ImportError:
+        from service_manager import OllamaServiceManager
+    return OllamaServiceManager.get_instance()
+
+
+def get_last_ollama_status_message() -> str:
+    """Return the latest actionable Ollama lifecycle status message (if any)."""
+    return _LAST_OLLAMA_STATUS_MESSAGE
+
+
+def _trigger_ollama_background_boot(timeout: float = 8.0) -> bool:
+    """Start Ollama asynchronously in a single lock-guarded daemon thread.
+
+    Returns True when a new boot thread is started, or False if one is already running.
+    """
+    global _OLLAMA_BOOT_THREAD
+    with _OLLAMA_BOOT_LOCK:
+        if _OLLAMA_BOOT_THREAD is not None and _OLLAMA_BOOT_THREAD.is_alive():
+            return False
+
+        def _boot_worker() -> None:
+            try:
+                ensure_ollama_server(timeout=timeout)
+            except Exception:
+                _log.debug("Background Ollama boot thread failed", exc_info=True)
+
+        thread = threading.Thread(
+            target=_boot_worker,
+            name="hugur-ollama-boot",
+            daemon=True,
+        )
+        _OLLAMA_BOOT_THREAD = thread
+        thread.start()
+        return True
 
 
 def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
     """Delegate Ollama service lifecycle to research.service_manager.OllamaServiceManager (FINDING-10)."""
-    global _CURRENT_ACTIVE_OLLAMA_PATH
+    global _CURRENT_ACTIVE_OLLAMA_PATH, _LAST_OLLAMA_STATUS_MESSAGE
     target_dir = str(Path(models_path).resolve())
     os.environ["OLLAMA_MODELS"] = target_dir
     try:
-        try:
-            from research.service_manager import OllamaServiceManager
-        except ImportError:
-            from service_manager import OllamaServiceManager
-        mgr = OllamaServiceManager.get_instance()
+        mgr = _get_ollama_service_manager()
         if mgr.is_running():
             _CURRENT_ACTIVE_OLLAMA_PATH = target_dir
+            _LAST_OLLAMA_STATUS_MESSAGE = ""
             return True
         ok = mgr.start_service(readiness_timeout=timeout)
         if ok:
             _CURRENT_ACTIVE_OLLAMA_PATH = target_dir
+            _LAST_OLLAMA_STATUS_MESSAGE = ""
         return ok
     except Exception as exc:
-        append_log(f"[Ollama] OllamaServiceManager delegation failed ({exc}).")
+        _LAST_OLLAMA_STATUS_MESSAGE = f"OllamaServiceManager delegation failed ({exc})."
+        append_log(f"[Ollama] {_LAST_OLLAMA_STATUS_MESSAGE}")
         return False
 
 
@@ -1693,20 +2253,22 @@ def is_ollama_running(timeout: float = 0.8) -> bool:
 
 def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str] = None) -> bool:
     """Ensure Ollama daemon is running on 127.0.0.1:11434 pointing to desired models path."""
-    global _CURRENT_ACTIVE_OLLAMA_PATH
+    global _CURRENT_ACTIVE_OLLAMA_PATH, _LAST_OLLAMA_STATUS_MESSAGE, _LAST_OLLAMA_SWITCH_RESULT
+    _LAST_OLLAMA_STATUS_MESSAGE = ""
     models_dir = custom_models_path or get_model_storage_path()
     resolved_models = str(Path(models_dir).resolve())
+    _LAST_OLLAMA_SWITCH_RESULT = None
 
     # Check if Ollama is currently online
     is_online = probe_ollama_endpoint(
-        OLLAMA_LOOPBACK_ENDPOINT,
+        str(OLLAMA_LOOPBACK_ENDPOINT),
         path="/api/version",
         timeout=1.0,
         headers={"User-Agent": "HUGUR-Desktop/1.5"},
     )
     if not is_online:
         is_online = probe_ollama_endpoint(
-            OLLAMA_LOOPBACK_ENDPOINT,
+            str(OLLAMA_LOOPBACK_ENDPOINT),
             path="/api/tags",
             timeout=1.0,
             headers={"User-Agent": "HUGUR-Desktop/1.5"},
@@ -1714,18 +2276,39 @@ def ensure_ollama_server(timeout: float = 8.0, custom_models_path: Optional[str]
         if not is_online:
             _log.debug("Ollama /api/tags probe failed")
 
-    # If custom_models_path is provided and different from the currently running daemon path, restart it
+    # If custom_models_path is provided and different from the currently running daemon path, stop & respawn it
     if is_online:
-        if _CURRENT_ACTIVE_OLLAMA_PATH is not None and custom_models_path:
-            if _CURRENT_ACTIVE_OLLAMA_PATH != resolved_models:
-                if sys.platform == "win32":
-                    try:
-                        flags = 0x08000000 if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-                        subprocess.run(["taskkill", "/F", "/IM", "ollama.exe"], capture_output=True, creationflags=flags, timeout=3.0)
-                    except Exception:
-                        _log.debug('ensure_ollama_server (line 1438) suppressed exception', exc_info=True)
-                    time.sleep(0.8)
-                is_online = False
+        if custom_models_path and _CURRENT_ACTIVE_OLLAMA_PATH != resolved_models:
+            try:
+                mgr = _get_ollama_service_manager()
+            except Exception:
+                mgr = None
+
+            if sys.platform.startswith("linux") and mgr is not None and callable(getattr(mgr, "switch_model_storage", None)):
+                try:
+                    switch_res = mgr.switch_model_storage(resolved_models, readiness_timeout=timeout)
+                    if isinstance(switch_res, dict):
+                        _LAST_OLLAMA_SWITCH_RESULT = switch_res
+                        if switch_res.get("ok"):
+                            _CURRENT_ACTIVE_OLLAMA_PATH = resolved_models
+                            return True
+                        if switch_res.get("requires_remediation"):
+                            _LAST_OLLAMA_STATUS_MESSAGE = str(switch_res.get("remediation") or "")
+                            return False
+                except Exception as exc:
+                    append_log(f"[Ollama] Linux storage switch failed ({exc}).")
+
+            stopped, stop_msg = platform_ops.stop_ollama_for_storage_switch(
+                mgr,
+                resolved_models,
+                port_release_timeout=5.0,
+            )
+            if not stopped:
+                _LAST_OLLAMA_STATUS_MESSAGE = stop_msg
+                append_log(f"[Ollama] {stop_msg}")
+                _log.warning("[Ollama] %s", stop_msg)
+                return False
+            is_online = False
         else:
             _CURRENT_ACTIVE_OLLAMA_PATH = resolved_models
 
@@ -1962,7 +2545,7 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
     # 1. Probe Ollama live endpoint
     try:
         data = fetch_ollama_tags(
-            OLLAMA_LOOPBACK_ENDPOINT,
+            str(OLLAMA_LOOPBACK_ENDPOINT),
             timeout=1.5,
             headers={"User-Agent": "HUGUR-Desktop/1.5"},
         )
@@ -2120,22 +2703,102 @@ def get_all_installed_local_models(force_refresh: bool = False) -> Tuple[List[Di
     return _materialize_local_models(model_list), ollama_online
 
 
-def delete_local_model(model_name: str) -> Tuple[bool, str]:
-    """Uninstall and delete a local model via Ollama API and thoroughly purge disk manifests and layer blobs."""
-    if not model_name or not model_name.strip():
-        return False, "Model name cannot be empty."
+def _is_safe_relative_entry(entry: str) -> bool:
+    """Return True if a manifest-derived relative path entry is safe to join under a root."""
+    if not isinstance(entry, str) or not entry or not entry.strip():
+        return False
+    if any(ord(c) < 32 or ord(c) == 127 for c in entry):
+        return False
+    if "\\" in entry or entry.startswith("/") or entry.endswith("/"):
+        return False
+    if len(entry) >= 2 and entry[0].isascii() and entry[0].isalpha() and entry[1] == ":":
+        return False
+    if Path(entry).is_absolute():
+        return False
+    parts = entry.split("/")
+    if any(pt in ("", ".", "..") for pt in parts):
+        return False
+    return True
+
+
+def _is_safe_delete_target(candidate: Path, root: Path) -> bool:
+    """Return True if candidate is a non-symlink strict descendant inside resolved root."""
+    try:
+        root_res = root.resolve()
+        if not root_res.is_dir():
+            return False
+        if candidate.is_symlink() or ingest._is_symlink_or_reparse(str(candidate)):
+            return False
+        if workspace_guard.has_symlink_component(candidate, root=root_res) or workspace_guard.has_symlink_component(candidate, root=root):
+            return False
+        cand_res = candidate.resolve()
+        if not cand_res.is_relative_to(root_res):
+            return False
+        if cand_res == root_res or os.path.normcase(str(cand_res)) == os.path.normcase(str(root_res)):
+            return False
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _validate_delete_model_name(model_name: Any) -> Tuple[Optional[str], Optional[str]]:
+    """Validate a user-supplied model name for deletion; return (clean_name, error_message)."""
+    if not isinstance(model_name, str) or not model_name.strip():
+        return None, "Model name cannot be empty."
+    if any(ord(c) < 32 or ord(c) == 127 for c in model_name):
+        return None, "Invalid model name: control characters are not allowed."
 
     m_name = model_name.strip()
+    if "\\" in m_name:
+        return None, "Invalid model name: backslashes are not allowed."
+    if m_name.startswith("/") or m_name.endswith("/") or "//" in m_name:
+        return None, "Invalid model name: leading, trailing, or empty path segments are not allowed."
+
+    slash_parts = m_name.split("/")
+    if any(pt in ("", ".", "..") for pt in slash_parts):
+        return None, "Invalid model name: path traversal segments are not allowed."
+
+    last_seg = slash_parts[-1]
+    if ":" in last_seg:
+        base_name, tag_name = m_name.rsplit(":", 1)
+        base_name = base_name.strip()
+        tag_name = tag_name.strip()
+    else:
+        base_name = m_name
+        tag_name = "latest"
+
+    if not base_name or base_name.startswith("/") or base_name.endswith("/"):
+        return None, "Invalid model name: base model name cannot be empty."
+    base_parts = base_name.split("/")
+    if any(pt in ("", ".", "..") for pt in base_parts):
+        return None, "Invalid model name: path traversal segments are not allowed."
+
+    if not tag_name or "/" in tag_name or "\\" in tag_name or tag_name in (".", ".."):
+        return None, "Invalid model name: invalid model tag."
+
+    pure_model = base_parts[-1].lower()
+    if pure_model in ("", ".", ".."):
+        return None, "Invalid model name: path traversal segments are not allowed."
+
+    return m_name, None
+
+
+def delete_local_model(model_name: str) -> Tuple[bool, str]:
+    """Uninstall and delete a local model via Ollama API and thoroughly purge disk manifests and layer blobs."""
+    m_name, validation_err = _validate_delete_model_name(model_name)
+    if validation_err or not m_name:
+        return False, validation_err or "Model name cannot be empty."
+
     clean_target = m_name.lower()
     freed_bytes = 0
     deleted_manifests = 0
     deleted_blobs = 0
 
     # 1. Parse model base name and tag
-    if ":" in m_name:
-        parts = m_name.split(":", 1)
-        base_name = parts[0].strip()
-        tag_name = parts[1].strip()
+    if ":" in m_name.rsplit("/", 1)[-1]:
+        base_name, tag_name = m_name.rsplit(":", 1)
+        base_name = base_name.strip()
+        tag_name = tag_name.strip()
     else:
         base_name = m_name
         tag_name = "latest"
@@ -2202,6 +2865,8 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
             # B. Gather layer digests from matching manifests before deletion
             digests_to_check: Set[str] = set()
             for mf in matching_manifest_files:
+                if not _is_safe_delete_target(mf, manifests_dir):
+                    continue
                 try:
                     data = json.loads(mf.read_text(encoding="utf-8"))
                     cfg = data.get("config", {})
@@ -2214,7 +2879,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                     deleted_manifests += 1
                     # Clean up empty parent directories up to manifests_dir
                     parent = mf.parent
-                    while parent != manifests_dir:
+                    while parent != manifests_dir and _is_safe_delete_target(parent, manifests_dir):
                         try:
                             parent.rmdir()
                             parent = parent.parent
@@ -2227,7 +2892,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
             if digests_to_check and blobs_dir.is_dir():
                 active_digests: Set[str] = set()
                 for remaining_f in manifests_dir.rglob("*"):
-                    if remaining_f.is_file():
+                    if remaining_f.is_file() and _is_safe_delete_target(remaining_f, manifests_dir):
                         try:
                             rem_data = json.loads(remaining_f.read_text(encoding="utf-8"))
                             rem_cfg = rem_data.get("config", {})
@@ -2241,9 +2906,13 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
 
                 for d in digests_to_check:
                     if d not in active_digests:
+                        if not isinstance(d, str):
+                            continue
                         clean_digest = d.replace(":", "-")
+                        if "/" in clean_digest or not _is_safe_relative_entry(clean_digest):
+                            continue
                         blob_file = blobs_dir / clean_digest
-                        if blob_file.is_file():
+                        if _is_safe_delete_target(blob_file, blobs_dir) and blob_file.is_file():
                             try:
                                 b_size = blob_file.stat().st_size
                                 blob_file.unlink(missing_ok=True)
@@ -2263,7 +2932,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
             active_storage / pure_model,
         ]
         for fc in folder_candidates:
-            if fc.is_dir() and fc != active_storage:
+            if _is_safe_delete_target(fc, active_storage) and fc.is_dir():
                 shutil.rmtree(fc, ignore_errors=True)
     except Exception:
         _log.debug('delete_local_model (line 1874) suppressed exception', exc_info=True)
@@ -2276,25 +2945,30 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
             if not base_d.is_dir():
                 continue
             man_f = base_d / f"{clean_target}.manifest.json"
-            if man_f.is_file():
+            if _is_safe_delete_target(man_f, base_d) and man_f.is_file():
                 try:
                     m_data = json.loads(man_f.read_text(encoding="utf-8"))
                     for fn in (m_data.get("files") or []):
-                        wf = base_d / str(fn)
-                        if wf.is_file():
+                        fn_str = str(fn)
+                        if not _is_safe_relative_entry(fn_str):
+                            continue
+                        wf = base_d / fn_str
+                        if _is_safe_delete_target(wf, base_d) and wf.is_file():
                             freed_bytes += wf.stat().st_size
                             wf.unlink(missing_ok=True)
                     man_f.unlink(missing_ok=True)
                 except Exception:
                     _log.debug('delete_local_model (line 1894) suppressed exception', exc_info=True)
             elif spec and spec.get("filename"):
-                wf = base_d / str(spec["filename"])
-                if wf.is_file():
-                    try:
-                        freed_bytes += wf.stat().st_size
-                        wf.unlink(missing_ok=True)
-                    except Exception:
-                        _log.debug('delete_local_model (line 1902) suppressed exception', exc_info=True)
+                spec_fn = str(spec["filename"])
+                if _is_safe_relative_entry(spec_fn):
+                    wf = base_d / spec_fn
+                    if _is_safe_delete_target(wf, base_d) and wf.is_file():
+                        try:
+                            freed_bytes += wf.stat().st_size
+                            wf.unlink(missing_ok=True)
+                        except Exception:
+                            _log.debug('delete_local_model (line 1902) suppressed exception', exc_info=True)
     if clean_target in ("sd-turbo", "stable-diffusion-v1-5", "sdxl-turbo", "flux-1-schnell-q4", "pollinations-flux", "cloudflare-flux-schnell", "hf-flux-schnell"):
         set_installed_image_model(clean_target, is_installed=False)
 
@@ -2314,74 +2988,78 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
     return True, f"Model '{m_name}' successfully uninstalled.{freed_str}"
 
 
-DEFAULT_RECOMMENDED_MODELS: List[Dict[str, Any]] = [
-    {
-        "name": "llama3.2:3b",
-        "tag": "llama3.2:3b",
-        "size": "2.0 GB",
-        "desc": "Meta Llama 3.2 3B - Ultra fast, low RAM reasoning & chat",
-        "category": "Chat & Fast Reasoning",
-    },
-    {
-        "name": "qwen2.5-coder:7b",
-        "tag": "qwen2.5-coder:7b",
-        "size": "4.7 GB",
-        "desc": "Qwen 2.5 Coder 7B - Best-in-class coding & architecture",
-        "category": "Software Engineering",
-    },
-    {
-        "name": "deepseek-r1:7b",
-        "tag": "deepseek-r1:7b",
-        "size": "4.7 GB",
-        "desc": "DeepSeek R1 7B - Deep chain-of-thought mathematical reasoning",
-        "category": "Deep Reasoning",
-    },
-    {
-        "name": "mistral:7b",
-        "tag": "mistral:7b",
-        "size": "4.1 GB",
-        "desc": "Mistral 7B Instruct - High precision versatile reasoning",
-        "category": "General Intelligence",
-    },
-    {
-        "name": "phi3.5:3.8b",
-        "tag": "phi3.5:3.8b",
-        "size": "2.2 GB",
-        "desc": "Microsoft Phi-3.5 Mini - Lightweight agentic assistant",
-        "category": "Compact Agent",
-    },
-    {
-        "name": "llava:7b",
-        "tag": "llava:7b",
-        "size": "4.7 GB",
-        "desc": "LLaVA 7B - Vision Understanding (Inspects & explains uploaded images; does NOT generate new images)",
-        "category": "Vision Understanding",
-    },
-    {
-        "name": "moondream:latest",
-        "tag": "moondream:latest",
-        "size": "1.7 GB",
-        "desc": "Moondream 2 - Vision Understanding (Inspects & captions uploaded images; does NOT generate new images)",
-        "category": "Vision Understanding",
-    },
-    {
-        "name": "qwen2.5-coder:1.5b",
-        "tag": "qwen2.5-coder:1.5b",
-        "size": "986 MB",
-        "desc": "Qwen 2.5 Coder 1.5B - Ultra-lightweight coding model for fast agentic reasoning",
-        "category": "Software Engineering",
-    },
-    {
-        "name": "llama3.2:1b",
-        "tag": "llama3.2:1b",
-        "size": "1.3 GB",
-        "desc": "Meta Llama 3.2 1B - Ultra-compact, low latency conversational model",
-        "category": "Chat & Fast Reasoning",
-    },
-    *[{k: v for k, v in item.items() if k != "download_url"} for item in BONSAI_MODEL_CATALOG],
-    *[{k: v for k, v in item.items() if k != "download_url"} for item in LOCAL_IMAGE_MODEL_CATALOG],
-    *FREE_CLOUD_IMAGE_CATALOG,
-]
+def _build_default_recommended_models() -> List[Dict[str, Any]]:
+    return [
+        {
+            "name": "llama3.2:3b",
+            "tag": "llama3.2:3b",
+            "size": "2.0 GB",
+            "desc": "Meta Llama 3.2 3B - Ultra fast, low RAM reasoning & chat",
+            "category": "Chat & Fast Reasoning",
+        },
+        {
+            "name": "qwen2.5-coder:7b",
+            "tag": "qwen2.5-coder:7b",
+            "size": "4.7 GB",
+            "desc": "Qwen 2.5 Coder 7B - Best-in-class coding & architecture",
+            "category": "Software Engineering",
+        },
+        {
+            "name": "deepseek-r1:7b",
+            "tag": "deepseek-r1:7b",
+            "size": "4.7 GB",
+            "desc": "DeepSeek R1 7B - Deep chain-of-thought mathematical reasoning",
+            "category": "Deep Reasoning",
+        },
+        {
+            "name": "mistral:7b",
+            "tag": "mistral:7b",
+            "size": "4.1 GB",
+            "desc": "Mistral 7B Instruct - High precision versatile reasoning",
+            "category": "General Intelligence",
+        },
+        {
+            "name": "phi3.5:3.8b",
+            "tag": "phi3.5:3.8b",
+            "size": "2.2 GB",
+            "desc": "Microsoft Phi-3.5 Mini - Lightweight agentic assistant",
+            "category": "Compact Agent",
+        },
+        {
+            "name": "llava:7b",
+            "tag": "llava:7b",
+            "size": "4.7 GB",
+            "desc": "LLaVA 7B - Vision Understanding (Inspects & explains uploaded images; does NOT generate new images)",
+            "category": "Vision Understanding",
+        },
+        {
+            "name": "moondream:latest",
+            "tag": "moondream:latest",
+            "size": "1.7 GB",
+            "desc": "Moondream 2 - Vision Understanding (Inspects & captions uploaded images; does NOT generate new images)",
+            "category": "Vision Understanding",
+        },
+        {
+            "name": "qwen2.5-coder:1.5b",
+            "tag": "qwen2.5-coder:1.5b",
+            "size": "986 MB",
+            "desc": "Qwen 2.5 Coder 1.5B - Ultra-lightweight coding model for fast agentic reasoning",
+            "category": "Software Engineering",
+        },
+        {
+            "name": "llama3.2:1b",
+            "tag": "llama3.2:1b",
+            "size": "1.3 GB",
+            "desc": "Meta Llama 3.2 1B - Ultra-compact, low latency conversational model",
+            "category": "Chat & Fast Reasoning",
+        },
+        *[{k: v for k, v in item.items() if k != "download_url"} for item in BONSAI_MODEL_CATALOG],
+        *[{k: v for k, v in item.items() if k != "download_url"} for item in LOCAL_IMAGE_MODEL_CATALOG],
+        *FREE_CLOUD_IMAGE_CATALOG,
+    ]
+
+
+DEFAULT_RECOMMENDED_MODELS: Any = _LazySingletonProxy(_build_default_recommended_models)
 
 
 def get_recommended_catalog_path() -> Path:
@@ -2557,6 +3235,10 @@ def load_plugins_list(project_path: str = "", include_external: bool = False) ->
     all_plugins = []
     for s in SKILLS_CATALOG:
         enriched = dict(s)
+        if enriched.get("id") == "internet":
+            enriched["enabled"] = is_internet_enabled()
+        elif enriched.get("id") == "factcheck":
+            enriched["enabled"] = is_factcheck_enabled()
         enriched.setdefault("trust_score", 100)
         enriched.setdefault("trust_badge", "CORE")
         enriched.setdefault("scope", "core")
@@ -2568,13 +3250,106 @@ def load_plugins_list(project_path: str = "", include_external: bool = False) ->
     return all_plugins
 
 
-def save_custom_plugin(plugin: Dict[str, Any]) -> bool:
-    ok, _scan = _plugin_mgr.save_plugin(plugin)
-    return ok
-
-
+_DESKTOP_CONFIG_LOCK = threading.Lock()
 def get_pai_config_path() -> Path:
     return _pai_state_dir() / "desktop_config.json"
+
+
+def _load_desktop_config() -> Dict[str, Any]:
+    """Read desktop_config.json safely, returning an empty dict if missing or unreadable."""
+    cfg_path = get_pai_config_path()
+    if not cfg_path.is_file():
+        return {}
+    try:
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        _log.debug("_load_desktop_config failed to read %s", cfg_path, exc_info=True)
+        return {}
+
+
+def _save_desktop_config(updates: Dict[str, Any]) -> bool:
+    """Atomically merge and persist updates into desktop_config.json using os.replace."""
+    cfg_path = get_pai_config_path()
+    tmp_path: Optional[str] = None
+    with _DESKTOP_CONFIG_LOCK:
+        try:
+            cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            data = _load_desktop_config()
+            data.update(updates)
+            fd, tmp_path = tempfile.mkstemp(
+                prefix=".desktop_config_",
+                suffix=".tmp",
+                dir=str(cfg_path.parent),
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+                    json.dump(data, tmp_file, indent=2)
+                    tmp_file.flush()
+                    os.fsync(tmp_file.fileno())
+            except Exception:
+                _log.debug("_save_desktop_config failed while writing temp file", exc_info=True)
+                raise
+            os.replace(tmp_path, cfg_path)
+            tmp_path = None
+            return True
+        except Exception:
+            _log.debug("_save_desktop_config failed to persist %s", cfg_path, exc_info=True)
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except Exception:
+                    _log.debug("_save_desktop_config failed to clean up temp file %s", tmp_path, exc_info=True)
+            return False
+
+
+def _sync_privacy_skills_catalog() -> None:
+    """Synchronize SKILLS_CATALOG internet/factcheck entries with live runtime state."""
+    internet_on = is_internet_enabled()
+    factcheck_on = is_factcheck_enabled()
+    for s in SKILLS_CATALOG:
+        if s.get("id") == "internet":
+            s["enabled"] = internet_on
+        elif s.get("id") == "factcheck":
+            s["enabled"] = factcheck_on
+
+
+def _persist_privacy_preferences(internet_enabled: bool, factcheck_enabled: bool) -> bool:
+    """Persist privacy toggle states atomically to desktop_config.json."""
+    eff_internet = bool(internet_enabled)
+    eff_factcheck = bool(factcheck_enabled) if eff_internet else False
+    _sync_privacy_skills_catalog()
+    return _save_desktop_config({
+        "internet_enabled": eff_internet,
+        "factcheck_enabled": eff_factcheck,
+    })
+
+
+def init_desktop_privacy_state() -> Tuple[bool, bool]:
+    """Initialize fail-closed desktop privacy defaults on bridge startup.
+
+    Precedence:
+      1. Explicit PAI_INTERNET_ENABLED environment variable override (if non-empty).
+      2. Persisted boolean preferences in ~/.pai/desktop_config.json.
+      3. Fail-closed defaults: internet_enabled=False, factcheck_enabled=False.
+    """
+    cfg = _load_desktop_config()
+    env_internet = os.environ.get("PAI_INTERNET_ENABLED")
+    if env_internet is not None and env_internet.strip() != "":
+        internet_on = is_internet_enabled()
+    else:
+        saved_internet = cfg.get("internet_enabled")
+        internet_on = saved_internet if isinstance(saved_internet, bool) else False
+        set_internet_enabled(internet_on)
+
+    if not internet_on:
+        factcheck_on = False
+    else:
+        saved_factcheck = cfg.get("factcheck_enabled")
+        factcheck_on = saved_factcheck if isinstance(saved_factcheck, bool) else False
+    set_factcheck_enabled(factcheck_on)
+    _sync_privacy_skills_catalog()
+    return is_internet_enabled(), is_factcheck_enabled()
 
 
 def _is_ephemeral_temp_path(path_str: str) -> bool:
@@ -2913,6 +3688,7 @@ def detect_system_hardware() -> Dict[str, Any]:
                 v_tot = g.get("vram_total_mb")
                 label = g.get("name") or "Graphics Adapter"
                 gpu_names.append(f"{label} ({round(v_tot / 1024.0, 1)} GB VRAM)" if v_tot else label)
+            default_root = platform_ops.get_default_storage_root()
             _HARDWARE_CACHE = {
                 "os": deep.get("os") or platform.platform(),
                 "cpu": cpu.get("name") or (platform.processor() or "Multi-Core Processor"),
@@ -2921,7 +3697,7 @@ def detect_system_hardware() -> Dict[str, Any]:
                 "gpus": gpu_names or ["Integrated / Dedicated Graphics Adapter"],
                 "ram_total_gb": round(tot_mb / 1024.0, 2),
                 "ram_avail_gb": round(av_mb / 1024.0, 2),
-                "storage": deep.get("storage") or {"drive": "C:", "total_gb": 0.0, "free_gb": 0.0, "used_gb": 0.0},
+                "storage": deep.get("storage") or {"drive": default_root, "total_gb": 0.0, "free_gb": 0.0, "used_gb": 0.0},
             }
             _HARDWARE_CACHE_TS = now
             return _HARDWARE_CACHE
@@ -2930,7 +3706,9 @@ def detect_system_hardware() -> Dict[str, Any]:
 
     if _HARDWARE_CACHE is not None:
         try:
-            total, used, free = shutil.disk_usage("C:" if sys.platform == "win32" else "/")
+            default_root = platform_ops.get_default_storage_root()
+            total, used, free = shutil.disk_usage(default_root)
+            _HARDWARE_CACHE["storage"]["drive"] = default_root
             _HARDWARE_CACHE["storage"]["total_gb"] = round(total / (1024**3), 1)
             _HARDWARE_CACHE["storage"]["free_gb"] = round(free / (1024**3), 1)
             _HARDWARE_CACHE["storage"]["used_gb"] = round(used / (1024**3), 1)
@@ -2994,9 +3772,10 @@ def detect_system_hardware() -> Dict[str, Any]:
             _log.debug('detect_system_hardware (line 2574) suppressed exception', exc_info=True)
 
     # Storage telemetry
+    default_root = platform_ops.get_default_storage_root()
     total, used, free = 0, 0, 0
     try:
-        total, used, free = shutil.disk_usage("C:")
+        total, used, free = shutil.disk_usage(default_root)
     except Exception:
         _log.debug('detect_system_hardware (line 2581) suppressed exception', exc_info=True)
 
@@ -3012,7 +3791,7 @@ def detect_system_hardware() -> Dict[str, Any]:
         "gpus": gpus,
         "ram_total_gb": ram_total_gb,
         "storage": {
-            "drive": "C:",
+            "drive": default_root,
             "total_gb": round(total / (1024**3), 1),
             "free_gb": round(free / (1024**3), 1),
             "used_gb": round(used / (1024**3), 1),
@@ -3036,6 +3815,86 @@ def get_system_hardware_info() -> Dict[str, Any]:
     return info
 
 
+def get_system_capabilities() -> Dict[str, Any]:
+    """Returns host OS, desktop environment, portal, tray, and Ollama service ownership capabilities."""
+    try:
+        ownership = _get_ollama_service_manager().get_ownership_info()
+    except Exception:
+        ownership = {
+            "mode": "stopped",
+            "unit_name": None,
+            "unit_scope": None,
+            "active_state": "inactive",
+            "systemd_available": False,
+            "pid": None,
+        }
+
+    default_models_path = get_model_storage_path()
+
+    if sys.platform.startswith("linux"):
+        try:
+            try:
+                from desktop import linux_portal
+            except ImportError:
+                import linux_portal
+            caps = linux_portal.get_linux_desktop_capabilities()
+        except Exception:
+            caps = {
+                "os_family": "linux",
+                "platform": sys.platform,
+                "desktop_environment": "Linux",
+                "session_type": "headless",
+                "dbus_available": False,
+                "portal_available": False,
+                "folder_picker_backend": "unavailable",
+                "notifications_available": False,
+                "notifications_backend": "unavailable",
+                "tray_supported": False,
+                "tray_reason": "Linux desktop portal helper unavailable.",
+            }
+        return {
+            "success": True,
+            **caps,
+            "ollama_service_ownership": ownership,
+            "default_model_storage_path": default_models_path,
+        }
+
+    if sys.platform == "win32":
+        return {
+            "success": True,
+            "os_family": "windows",
+            "platform": "win32",
+            "desktop_environment": "Windows",
+            "session_type": "win32",
+            "dbus_available": False,
+            "portal_available": False,
+            "folder_picker_backend": "win32-ifiledialog",
+            "notifications_available": True,
+            "notifications_backend": "win32-toast",
+            "tray_supported": True,
+            "tray_reason": "",
+            "ollama_service_ownership": ownership,
+            "default_model_storage_path": default_models_path,
+        }
+
+    return {
+        "success": True,
+        "os_family": "macos" if sys.platform == "darwin" else sys.platform,
+        "platform": sys.platform,
+        "desktop_environment": "macOS" if sys.platform == "darwin" else sys.platform,
+        "session_type": "cocoa" if sys.platform == "darwin" else "unknown",
+        "dbus_available": False,
+        "portal_available": False,
+        "folder_picker_backend": "native",
+        "notifications_available": True,
+        "notifications_backend": "native",
+        "tray_supported": True,
+        "tray_reason": "",
+        "ollama_service_ownership": ownership,
+        "default_model_storage_path": default_models_path,
+    }
+
+
 def _get_or_compile_windows_folder_picker() -> Optional[str]:
     """Return precompiled Win32 GUI folder picker binary (FINDING-14: no on-demand csc.exe compilation)."""
     if sys.platform != "win32":
@@ -3053,164 +3912,52 @@ def _get_or_compile_windows_folder_picker() -> Optional[str]:
 
 
 def open_native_folder_dialog(title: str = "Select Project Workspace Folder", initial_path: str = "") -> Optional[str]:
-    """Open modern native Windows File Explorer folder picker dialog (IFileOpenDialog with FOS_PICKFOLDERS)."""
-    if sys.platform == "win32":
-        # 1. Primary: Native Modern Windows Explorer Dialog (IFileOpenDialog with FOS_PICKFOLDERS)
+    """Open native OS folder picker dialog via XDG Portal (Linux) or desktop.platform_ops and return selected path (or None)."""
+    if sys.platform.startswith("linux"):
         try:
-            picker_exe = _get_or_compile_windows_folder_picker()
-            if picker_exe and os.path.isfile(picker_exe):
-                temp_dir = tempfile.gettempdir()
-                out_txt = os.path.join(temp_dir, f"pai_picked_{os.getpid()}_{int(time.time()*1000)}.txt")
-                cmd = [picker_exe, title, out_txt]
-                if initial_path and os.path.isdir(initial_path):
-                    cmd.append(initial_path)
-                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if sys.platform == "win32" else 0
-                proc = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    creationflags=flags,
-                    timeout=300.0,
-                )
-                if proc.returncode == 0:
-                    if os.path.isfile(out_txt):
-                        with open(out_txt, "r", encoding="utf-8") as f:
-                            selected_path = f.read().strip()
-                        try:
-                            os.remove(out_txt)
-                        except Exception:
-                            _log.debug('open_native_folder_dialog (line 2647) suppressed exception', exc_info=True)
-                        if selected_path and os.path.isdir(selected_path):
-                            return os.path.normpath(selected_path)
-                elif proc.returncode == 2:
-                    # User explicitly clicked Cancel! Return immediately - do not spawn fallback dialogs.
-                    try:
-                        if os.path.isfile(out_txt):
-                            os.remove(out_txt)
-                    except Exception:
-                        _log.debug('open_native_folder_dialog (line 2656) suppressed exception', exc_info=True)
-                    return None
-        except Exception:
-            _log.debug('open_native_folder_dialog (line 2659) suppressed exception', exc_info=True)
-
-        # 2. Secondary Fallback: PowerShell FolderBrowserDialog using dedicated .ps1 file
-        try:
-            temp_dir = tempfile.gettempdir()
-            out_txt = os.path.join(temp_dir, f"pai_picked_ps_{os.getpid()}_{int(time.time()*1000)}.txt")
-            ps1_file = os.path.join(temp_dir, f"pai_picker_{os.getpid()}_{int(time.time()*1000)}.ps1")
-            ps_code = """param([string]$dlgTitle, [string]$targetOut, [string]$initPath)
-Add-Type -AssemblyName System.Windows.Forms
-$top = New-Object System.Windows.Forms.Form
-$top.TopMost = $true
-$top.WindowState = [System.Windows.Forms.FormWindowState]::Minimized
-$top.Show()
-$top.Activate()
-$f = New-Object System.Windows.Forms.FolderBrowserDialog
-$f.Description = if ($dlgTitle) { $dlgTitle } else { "Select Folder" }
-$f.ShowNewFolderButton = $true
-if ($initPath -and [System.IO.Directory]::Exists($initPath)) {
-    $f.SelectedPath = $initPath
-}
-$res = $f.ShowDialog($top)
-$top.Dispose()
-if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
-    [System.IO.File]::WriteAllText($targetOut, $f.SelectedPath, [System.Text.Encoding]::UTF8)
-    exit 0
-} else {
-    exit 2
-}
-"""
-            with open(ps1_file, "w", encoding="utf-8") as f:
-                f.write(ps_code)
-
-            cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1_file, title, out_txt]
-            if initial_path and os.path.isdir(initial_path):
-                cmd.append(initial_path)
-
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if sys.platform == "win32" else 0
-            ps_proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                creationflags=flags,
+            try:
+                from desktop import linux_portal
+            except ImportError:
+                import linux_portal
+            selected, portal_status = linux_portal.open_portal_folder_dialog(
+                title=title,
+                initial_path=initial_path,
                 timeout=180.0,
             )
-            try:
-                os.remove(ps1_file)
-            except Exception:
-                _log.debug('open_native_folder_dialog (line 2705) suppressed exception', exc_info=True)
-
-            if ps_proc.returncode == 0 and os.path.isfile(out_txt):
-                with open(out_txt, "r", encoding="utf-8") as f:
-                    selected_path = f.read().strip()
-                try:
-                    os.remove(out_txt)
-                except Exception:
-                    _log.debug('open_native_folder_dialog (line 2713) suppressed exception', exc_info=True)
-                if selected_path and os.path.isdir(selected_path):
-                    return os.path.normpath(selected_path)
-            elif ps_proc.returncode == 2:
-                # Cancelled in PowerShell dialog
-                try:
-                    if os.path.isfile(out_txt):
-                        os.remove(out_txt)
-                except Exception:
-                    _log.debug('open_native_folder_dialog (line 2722) suppressed exception', exc_info=True)
+            if selected and os.path.isdir(selected):
+                return os.path.normpath(selected)
+            if portal_status in ("selected", "cancelled"):
                 return None
         except Exception:
-            _log.debug('open_native_folder_dialog (line 2725) suppressed exception', exc_info=True)
+            _log.debug("Linux portal folder dialog failed", exc_info=True)
+    res = platform_ops.open_native_folder_dialog(
+        title=title,
+        initial_path=initial_path,
+        picker_exe_resolver=_get_or_compile_windows_folder_picker,
+    )
+    return res.path
 
-        # 3. Tertiary Fallback: Tkinter with topmost window
-        try:
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as tmp:
-                tmp_path = tmp.name
 
-            py_code = (
-                "import sys, os, tkinter as tk, tkinter.filedialog as fd\n"
-                "try:\n"
-                "    r = tk.Tk()\n"
-                "    r.withdraw()\n"
-                "    r.attributes('-topmost', True)\n"
-                "    t = sys.argv[1] if len(sys.argv) > 1 else 'Select Folder'\n"
-                "    out_path = sys.argv[2] if len(sys.argv) > 2 else ''\n"
-                "    init_dir = sys.argv[3] if len(sys.argv) > 3 and os.path.isdir(sys.argv[3]) else None\n"
-                "    p = fd.askdirectory(title=t, initialdir=init_dir, parent=r)\n"
-                "    r.destroy()\n"
-                "    if p and os.path.isdir(p) and out_path:\n"
-                "        with open(out_path, 'w', encoding='utf-8') as f:\n"
-                "            f.write(os.path.normpath(p))\n"
-                "except Exception:\n"
-                "    pass\n"
-            )
-            python_dir = os.path.dirname(sys.executable)
-            pythonw_bin = os.path.join(python_dir, "pythonw.exe")
-            bin_to_run = pythonw_bin if os.path.exists(pythonw_bin) else sys.executable
-            flags = 0x08000000 if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+_DEFAULT_OPEN_NATIVE_FOLDER_DIALOG = open_native_folder_dialog
 
-            cmd = [bin_to_run, "-c", py_code, title, tmp_path]
-            if initial_path and os.path.isdir(initial_path):
-                cmd.append(initial_path)
 
-            subprocess.run(
-                cmd,
-                capture_output=True,
-                creationflags=flags,
-                timeout=180.0,
-            )
-
-            selected_path = ""
-            if os.path.exists(tmp_path):
-                with open(tmp_path, "r", encoding="utf-8") as f:
-                    selected_path = f.read().strip()
-                try:
-                    os.remove(tmp_path)
-                except Exception:
-                    _log.debug('open_native_folder_dialog (line 2772) suppressed exception', exc_info=True)
-
-            if selected_path and os.path.isdir(selected_path):
-                return os.path.normpath(selected_path)
-        except Exception:
-            _log.debug('open_native_folder_dialog (line 2777) suppressed exception', exc_info=True)
-
-    return None
+def _open_native_folder_dialog_result(
+    title: str = "Select Project Workspace Folder",
+    initial_path: str = "",
+) -> platform_ops.FolderDialogResult:
+    """Return structured FolderDialogResult while preserving compatibility with tests that patch open_native_folder_dialog."""
+    if open_native_folder_dialog is _DEFAULT_OPEN_NATIVE_FOLDER_DIALOG:
+        return platform_ops.open_native_folder_dialog(
+            title=title,
+            initial_path=initial_path,
+            picker_exe_resolver=_get_or_compile_windows_folder_picker,
+        )
+    picked = open_native_folder_dialog(title=title, initial_path=initial_path)
+    if isinstance(picked, platform_ops.FolderDialogResult):
+        return picked
+    if picked:
+        return platform_ops.FolderDialogResult(path=str(picked))
+    return platform_ops.FolderDialogResult(cancelled=True)
 
 
 def _read_zip_member_bounded(
@@ -3408,12 +4155,11 @@ def parse_uploaded_file_content(filename: str, raw_bytes: bytes, max_chars: int 
 
 
 def get_system_preflight() -> Dict[str, Any]:
-    """Inspect local prerequisites, start Ollama if offline, and scan models."""
+    """Inspect local prerequisites without blocking on Ollama boot, and scan models."""
     py_ver = platform.python_version()
     py_exe = sys.executable
 
-    # 1. Auto-boot Ollama daemon if offline
-    ollama_online = ensure_ollama_server(timeout=4.0)
+    # 1. Fast read-only Ollama probe; trigger background boot if installed and offline
     ollama_path = shutil.which("ollama")
     if not ollama_path:
         cand_paths = [
@@ -3426,6 +4172,10 @@ def get_system_preflight() -> Dict[str, Any]:
                 ollama_path = str(c)
                 break
     ollama_installed = bool(ollama_path and os.path.isfile(ollama_path))
+
+    ollama_online = is_ollama_running()
+    if not ollama_online and ollama_installed:
+        _trigger_ollama_background_boot(timeout=8.0)
 
     # 2. Local models scan
     models_list, _ = get_all_installed_local_models()
@@ -3575,6 +4325,623 @@ def _execute_local_ollama_query(
                 return False, f"Local model execution error ({model_name}): {exc}"
             time.sleep(1.0)
     return False, f"Local model ({model_name}) request failed after retries."
+
+
+# Preserve reference to original function so OpenAILocalHandler detects test monkeypatches
+# on _execute_local_ollama_query while using native structured adapters in production.
+_ORIGINAL_EXECUTE_LOCAL_OLLAMA_QUERY = _execute_local_ollama_query
+
+_DATA_IMAGE_BASE64_RE = re.compile(
+    r"^data:image/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$",
+    re.IGNORECASE,
+)
+
+
+def _is_gguf_sidecar_model(model_name: str, active_sc: Any) -> bool:
+    """Return True if model_name targets the local llama.cpp GGUF sidecar."""
+    low_m = (model_name or "").strip().lower()
+    if not low_m:
+        return False
+    if low_m.startswith("ternary-bonsai"):
+        return True
+    try:
+        installed = active_sc.list_installed_gguf_models()
+    except Exception:
+        _log.debug("_is_gguf_sidecar_model: failed to list installed GGUF models", exc_info=True)
+        return False
+    return low_m in {str(m.get("name") or "").strip().lower() for m in installed if isinstance(m, dict)}
+
+
+def _normalize_openai_tool_calls(raw_tool_calls: Any) -> List[Dict[str, Any]]:
+    """Translate Ollama or llama-server tool_calls into OpenAI tool_calls with stable call_<id> IDs."""
+    if not isinstance(raw_tool_calls, list):
+        return []
+    normalized: List[Dict[str, Any]] = []
+    for tc in raw_tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function")
+        if not isinstance(fn, dict):
+            continue
+        fn_name = str(fn.get("name") or "").strip()
+        if not fn_name:
+            continue
+        raw_args = fn.get("arguments", {})
+        if isinstance(raw_args, str):
+            args_str = raw_args
+        else:
+            try:
+                args_str = json.dumps(raw_args if raw_args is not None else {}, ensure_ascii=False)
+            except Exception:
+                _log.debug("_normalize_openai_tool_calls: failed serializing arguments", exc_info=True)
+                args_str = "{}"
+        raw_id = str(tc.get("id") or "").strip()
+        call_id = raw_id if raw_id else f"call_{uuid.uuid4().hex[:16]}"
+        normalized.append(
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": fn_name,
+                    "arguments": args_str,
+                },
+            }
+        )
+    return normalized
+
+
+def _extract_and_validate_base64_image(raw_url: str) -> str:
+    """Validate that an image_url is a base64 data:image/... URI (SSRF guard) and return raw base64."""
+    url_str = str(raw_url or "").strip()
+    if not url_str:
+        raise ValueError("image_url must be a non-empty base64 data:image/... URI.")
+    m = _DATA_IMAGE_BASE64_RE.match(url_str)
+    if not m:
+        raise ValueError(
+            "Remote or non-base64 image_url values are rejected to prevent SSRF. "
+            "Only base64 data:image/... URIs are accepted."
+        )
+    b64_clean = re.sub(r"\s+", "", m.group(1))
+    if not b64_clean:
+        raise ValueError("Empty base64 payload in data:image/... URI.")
+    try:
+        decoded = base64.b64decode(b64_clean, validate=True)
+    except Exception as exc:
+        raise ValueError(f"Invalid base64 image_url payload: {exc}") from exc
+    if not decoded:
+        raise ValueError("Decoded image_url payload is empty.")
+    return b64_clean
+
+
+def _prepare_openai_chat_messages(
+    messages: List[Any],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Validate OpenAI chat messages and build both Ollama /api/chat and OpenAI passthrough lists.
+
+    Raises ValueError on malformed messages or disallowed remote image_url values (SSRF guard).
+    """
+    ollama_msgs: List[Dict[str, Any]] = []
+    passthrough_msgs: List[Dict[str, Any]] = []
+
+    for msg in messages:
+        if not isinstance(msg, dict):
+            raise ValueError("Each item in 'messages' must be a JSON object.")
+        raw_role = str(msg.get("role") or "user").strip().lower() or "user"
+        ollama_role = "system" if raw_role == "developer" else raw_role
+        raw_content = msg.get("content")
+
+        text_parts: List[str] = []
+        image_b64s: List[str] = []
+        passthrough_content: Any
+
+        if isinstance(raw_content, list):
+            clean_parts: List[Dict[str, Any]] = []
+            for part in raw_content:
+                if isinstance(part, str):
+                    text_parts.append(part)
+                    clean_parts.append({"type": "text", "text": part})
+                elif isinstance(part, dict):
+                    ptype = str(part.get("type") or "").strip().lower()
+                    if ptype == "text":
+                        txt = str(part.get("text") or "")
+                        text_parts.append(txt)
+                        clean_parts.append({"type": "text", "text": txt})
+                    elif ptype == "image_url":
+                        img_field = part.get("image_url")
+                        img_url = img_field.get("url", "") if isinstance(img_field, dict) else str(img_field or "")
+                        b64_raw = _extract_and_validate_base64_image(img_url)
+                        image_b64s.append(b64_raw)
+                        clean_parts.append({"type": "image_url", "image_url": {"url": str(img_url).strip()}})
+                    else:
+                        clean_parts.append(part)
+                else:
+                    raise ValueError("Message content parts must be strings or objects.")
+            ollama_content = "\n".join(p for p in text_parts if p)
+            passthrough_content = clean_parts
+        elif raw_content is None:
+            ollama_content = ""
+            passthrough_content = None
+        else:
+            ollama_content = str(raw_content)
+            passthrough_content = ollama_content
+
+        o_msg: Dict[str, Any] = {
+            "role": ollama_role,
+            "content": ollama_content,
+        }
+        p_msg: Dict[str, Any] = {
+            "role": raw_role,
+            "content": passthrough_content,
+        }
+
+        if image_b64s:
+            o_msg["images"] = image_b64s
+
+        if raw_role == "assistant" and isinstance(msg.get("tool_calls"), list):
+            ollama_tcs: List[Dict[str, Any]] = []
+            passthrough_tcs: List[Dict[str, Any]] = []
+            for tc in msg["tool_calls"]:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function")
+                if not isinstance(fn, dict):
+                    continue
+                fn_name = str(fn.get("name") or "").strip()
+                if not fn_name:
+                    continue
+                raw_args = fn.get("arguments", {})
+                if isinstance(raw_args, str):
+                    args_str = raw_args
+                    try:
+                        parsed_args = json.loads(raw_args) if raw_args.strip() else {}
+                        if not isinstance(parsed_args, dict):
+                            parsed_args = {"value": parsed_args}
+                    except Exception:
+                        _log.debug("_prepare_openai_chat_messages: non-JSON tool arguments string", exc_info=True)
+                        parsed_args = {"raw": raw_args}
+                elif isinstance(raw_args, dict):
+                    parsed_args = raw_args
+                    args_str = json.dumps(raw_args, ensure_ascii=False)
+                else:
+                    parsed_args = {}
+                    args_str = "{}"
+                tc_id = str(tc.get("id") or "").strip() or f"call_{uuid.uuid4().hex[:16]}"
+                o_tc: Dict[str, Any] = {
+                    "id": tc_id,
+                    "type": "function",
+                    "function": {
+                        "name": fn_name,
+                        "arguments": parsed_args,
+                    },
+                }
+                p_tc: Dict[str, Any] = {
+                    "id": tc_id,
+                    "type": "function",
+                    "function": {
+                        "name": fn_name,
+                        "arguments": args_str,
+                    },
+                }
+                ollama_tcs.append(o_tc)
+                passthrough_tcs.append(p_tc)
+            if ollama_tcs:
+                o_msg["tool_calls"] = ollama_tcs
+                p_msg["tool_calls"] = passthrough_tcs
+
+        if raw_role == "tool":
+            if msg.get("tool_call_id") is not None:
+                tc_id_str = str(msg.get("tool_call_id"))
+                o_msg["tool_call_id"] = tc_id_str
+                p_msg["tool_call_id"] = tc_id_str
+            if msg.get("name") is not None:
+                name_str = str(msg.get("name"))
+                o_msg["name"] = name_str
+                o_msg["tool_name"] = name_str
+                p_msg["name"] = name_str
+
+        ollama_msgs.append(o_msg)
+        passthrough_msgs.append(p_msg)
+
+    return ollama_msgs, passthrough_msgs
+
+
+def _map_openai_response_format_to_ollama(response_format: Any) -> Any:
+    """Map OpenAI response_format (json_object or json_schema) to Ollama /api/chat format field."""
+    if not isinstance(response_format, dict):
+        return None
+    rf_type = str(response_format.get("type") or "").strip().lower()
+    if rf_type == "json_object":
+        return "json"
+    if rf_type == "json_schema":
+        js = response_format.get("json_schema")
+        if isinstance(js, dict) and isinstance(js.get("schema"), dict):
+            return js["schema"]
+        if isinstance(response_format.get("schema"), dict):
+            return response_format["schema"]
+        return "json"
+    return None
+
+
+def _execute_local_ollama_chat(
+    model_name: str,
+    ollama_messages: List[Dict[str, Any]],
+    passthrough_messages: List[Dict[str, Any]],
+    temperature: float = 0.7,
+    num_ctx: int = 4096,
+    max_tokens: Optional[int] = None,
+    top_p: Optional[float] = None,
+    stop: Optional[List[str]] = None,
+    seed: Optional[int] = None,
+    presence_penalty: Optional[float] = None,
+    frequency_penalty: Optional[float] = None,
+    tools: Optional[List[Dict[str, Any]]] = None,
+    tool_choice: Optional[Any] = None,
+    response_format: Optional[Dict[str, Any]] = None,
+    stream: bool = False,
+    include_usage: bool = False,
+    timeout: float = 150.0,
+    on_delta: Optional[Any] = None,
+    abort_fn: Optional[Any] = None,
+) -> Tuple[bool, Dict[str, Any]]:
+    """Execute structured chat completion against Ollama /api/chat or llama-server /v1/chat/completions."""
+    active_sc = _get_active_sidecar_manager()
+    if _is_gguf_sidecar_model(model_name, active_sc):
+        llama_payload: Dict[str, Any] = {
+            "model": model_name,
+            "messages": passthrough_messages,
+            "temperature": temperature,
+            "stream": bool(stream),
+        }
+        if max_tokens is not None:
+            llama_payload["max_tokens"] = int(max_tokens)
+        if top_p is not None:
+            llama_payload["top_p"] = float(top_p)
+        if stop is not None:
+            llama_payload["stop"] = stop
+        if seed is not None:
+            llama_payload["seed"] = int(seed)
+        if presence_penalty is not None:
+            llama_payload["presence_penalty"] = float(presence_penalty)
+        if frequency_penalty is not None:
+            llama_payload["frequency_penalty"] = float(frequency_penalty)
+        if tools:
+            llama_payload["tools"] = tools
+        if tool_choice is not None:
+            llama_payload["tool_choice"] = tool_choice
+        if response_format is not None:
+            llama_payload["response_format"] = response_format
+        if stream and include_usage:
+            llama_payload["stream_options"] = {"include_usage": True}
+
+        ok_l, res_l = active_sc.query_llama_cpp_openai_chat(
+            payload=llama_payload,
+            model_name=model_name,
+            timeout=timeout,
+            on_delta=on_delta,
+            abort_fn=abort_fn,
+        )
+        if not ok_l:
+            return False, res_l
+        norm_tcs = _normalize_openai_tool_calls(res_l.get("tool_calls"))
+        finish_reason = str(res_l.get("finish_reason") or ("tool_calls" if norm_tcs else "stop"))
+        if norm_tcs and finish_reason == "stop":
+            finish_reason = "tool_calls"
+        return True, {
+            "content": str(res_l.get("content") or ""),
+            "tool_calls": norm_tcs,
+            "finish_reason": finish_reason,
+            "usage": res_l.get("usage"),
+        }
+
+    # Pre-inference memory swapper & runtime admission gate before loading Ollama model
+    try:
+        memory_optimizer.prepare_memory_for_engine("ollama", sidecar_mgr=active_sc, target_model=model_name)
+    except Exception:
+        _log.debug("_execute_local_ollama_chat: memory_optimizer.prepare_memory_for_engine failed", exc_info=True)
+
+    adm = check_runtime_admission(model_name, size_gb=0.0)
+    if not adm["allowed"]:
+        return False, {"error": adm["reason"], "status": 503}
+    num_ctx = min(num_ctx, int(adm["recommended_ctx_size"]))
+    ensure_ollama_server(timeout=8.0)
+
+    ollama_url = "http://127.0.0.1:11434/api/chat"
+    options: Dict[str, Any] = {
+        "temperature": temperature,
+        "num_ctx": num_ctx,
+    }
+    if max_tokens is not None:
+        options["num_predict"] = int(max_tokens)
+    if top_p is not None:
+        options["top_p"] = float(top_p)
+    if stop is not None:
+        options["stop"] = stop
+    if seed is not None:
+        options["seed"] = int(seed)
+    if presence_penalty is not None:
+        options["presence_penalty"] = float(presence_penalty)
+    if frequency_penalty is not None:
+        options["frequency_penalty"] = float(frequency_penalty)
+
+    payload: Dict[str, Any] = {
+        "model": model_name,
+        "messages": ollama_messages,
+        "stream": bool(stream),
+        "options": options,
+    }
+    if tools and tool_choice != "none":
+        payload["tools"] = tools
+    ollama_fmt = _map_openai_response_format_to_ollama(response_format)
+    if ollama_fmt is not None:
+        payload["format"] = ollama_fmt
+
+    req_data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    use_stream = bool(stream)
+
+    for attempt in range(2):
+        req = urllib.request.Request(
+            ollama_url,
+            data=req_data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if use_stream and hasattr(resp, "readline"):
+                    content_chunks: List[str] = []
+                    all_tool_calls: List[Dict[str, Any]] = []
+                    prompt_eval_count: Optional[int] = None
+                    eval_count: Optional[int] = None
+                    done_reason: Optional[str] = None
+                    while True:
+                        if callable(abort_fn) and abort_fn():
+                            return False, {"error": "Generation cancelled by user", "status": 499}
+                        raw_ln = resp.readline()
+                        if not raw_ln:
+                            break
+                        ln = raw_ln.decode("utf-8", errors="replace").strip()
+                        if not ln:
+                            continue
+                        try:
+                            obj = json.loads(ln)
+                        except Exception as exc:
+                            _log.debug("_execute_local_ollama_chat: malformed NDJSON line: %s", exc)
+                            continue
+                        msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+                        tok = msg.get("content") or ""
+                        if isinstance(tok, str) and tok:
+                            content_chunks.append(tok)
+                            if callable(on_delta):
+                                try:
+                                    on_delta({"content": tok})
+                                except Exception:
+                                    _log.debug("_execute_local_ollama_chat: on_delta content error", exc_info=True)
+                        raw_tcs = msg.get("tool_calls")
+                        if isinstance(raw_tcs, list) and raw_tcs:
+                            norm_chunk_tcs = _normalize_openai_tool_calls(raw_tcs)
+                            if norm_chunk_tcs:
+                                base_idx = len(all_tool_calls)
+                                indexed_deltas = []
+                                for offset, tc in enumerate(norm_chunk_tcs):
+                                    all_tool_calls.append(tc)
+                                    indexed_deltas.append({"index": base_idx + offset, **tc})
+                                if callable(on_delta):
+                                    try:
+                                        on_delta({"tool_calls": indexed_deltas})
+                                    except Exception:
+                                        _log.debug("_execute_local_ollama_chat: on_delta tool_calls error", exc_info=True)
+                        if isinstance(obj.get("prompt_eval_count"), int):
+                            prompt_eval_count = max(0, int(obj["prompt_eval_count"]))
+                        if isinstance(obj.get("eval_count"), int):
+                            eval_count = max(0, int(obj["eval_count"]))
+                        if obj.get("done_reason"):
+                            done_reason = str(obj["done_reason"]).strip().lower()
+                        if obj.get("done"):
+                            break
+
+                    finish_reason = "tool_calls" if all_tool_calls else ("length" if done_reason == "length" else "stop")
+                    usage: Optional[Dict[str, int]] = None
+                    if prompt_eval_count is not None or eval_count is not None:
+                        pt = prompt_eval_count or 0
+                        ct = eval_count or 0
+                        usage = {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
+                    return True, {
+                        "content": "".join(content_chunks),
+                        "tool_calls": all_tool_calls,
+                        "finish_reason": finish_reason,
+                        "usage": usage,
+                    }
+
+                d = json.loads(resp.read().decode("utf-8"))
+                msg = d.get("message") if isinstance(d.get("message"), dict) else {}
+                content_str = str(msg.get("content") or "")
+                norm_tcs = _normalize_openai_tool_calls(msg.get("tool_calls"))
+                done_reason = str(d.get("done_reason") or "").strip().lower()
+                finish_reason = "tool_calls" if norm_tcs else ("length" if done_reason == "length" else "stop")
+                usage = None
+                pt_raw = d.get("prompt_eval_count")
+                ct_raw = d.get("eval_count")
+                if isinstance(pt_raw, int) or isinstance(ct_raw, int):
+                    pt = max(0, int(pt_raw)) if isinstance(pt_raw, int) else 0
+                    ct = max(0, int(ct_raw)) if isinstance(ct_raw, int) else 0
+                    usage = {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
+                if use_stream and callable(on_delta):
+                    if content_str:
+                        try:
+                            on_delta({"content": content_str})
+                        except Exception:
+                            _log.debug("_execute_local_ollama_chat: fallback on_delta content error", exc_info=True)
+                    if norm_tcs:
+                        try:
+                            on_delta({"tool_calls": [{"index": i, **tc} for i, tc in enumerate(norm_tcs)]})
+                        except Exception:
+                            _log.debug("_execute_local_ollama_chat: fallback on_delta tool_calls error", exc_info=True)
+                return True, {
+                    "content": content_str,
+                    "tool_calls": norm_tcs,
+                    "finish_reason": finish_reason,
+                    "usage": usage,
+                }
+        except urllib.error.HTTPError as exc:
+            err_detail = ""
+            try:
+                raw_b = exc.read().decode("utf-8", errors="replace")
+                err_detail = json.loads(raw_b).get("error", raw_b)
+            except Exception as read_exc:
+                _log.debug("_execute_local_ollama_chat: failed reading HTTPError body: %s", read_exc)
+                err_detail = str(exc)
+            if exc.code in (400, 404) or attempt == 1:
+                status = 404 if (exc.code == 404 or "not found" in str(err_detail).lower()) else (400 if exc.code == 400 else 502)
+                return False, {"error": f"Local model error ({model_name}): {err_detail}", "status": status}
+            time.sleep(1.0)
+        except urllib.error.URLError as exc:
+            reason_s = str(exc.reason).strip() if getattr(exc, "reason", None) else ""
+            if "timed out" in reason_s.lower():
+                return False, {
+                    "error": f"Local model connection timed out ({model_name}). The model was loading into memory; please retry in a moment.",
+                    "status": 502,
+                }
+            if attempt == 1:
+                return False, {"error": f"Local model connection error ({model_name}): {reason_s or exc}", "status": 502}
+            time.sleep(1.0)
+        except Exception as exc:
+            _log.debug("_execute_local_ollama_chat: unexpected error", exc_info=True)
+            if attempt == 1:
+                return False, {"error": f"Local model execution error ({model_name}): {exc}", "status": 502}
+            time.sleep(1.0)
+    return False, {"error": f"Local model ({model_name}) request failed after retries.", "status": 502}
+
+
+def _execute_local_ollama_embeddings(
+    model_name: str,
+    inputs: List[str],
+    dimensions: Optional[int] = None,
+    timeout: float = 120.0,
+) -> Tuple[bool, Dict[str, Any]]:
+    """Generate embeddings via Ollama /api/embed (with /api/embeddings 404 fallback) or llama-server."""
+    active_sc = _get_active_sidecar_manager()
+    if _is_gguf_sidecar_model(model_name, active_sc):
+        return active_sc.query_llama_cpp_embeddings(
+            model_name=model_name,
+            inputs=inputs,
+            dimensions=dimensions,
+            timeout=timeout,
+        )
+
+    # Pre-inference memory swapper & runtime admission gate before loading Ollama embedding model
+    try:
+        memory_optimizer.prepare_memory_for_engine("ollama", sidecar_mgr=active_sc, target_model=model_name)
+    except Exception:
+        _log.debug("_execute_local_ollama_embeddings: memory_optimizer.prepare_memory_for_engine failed", exc_info=True)
+
+    adm = check_runtime_admission(model_name, size_gb=0.0)
+    if not adm["allowed"]:
+        return False, {"error": adm["reason"], "status": 503}
+    ensure_ollama_server(timeout=8.0)
+
+    embed_url = "http://127.0.0.1:11434/api/embed"
+    payload: Dict[str, Any] = {
+        "model": model_name,
+        "input": inputs,
+    }
+    if dimensions is not None:
+        payload["dimensions"] = int(dimensions)
+    req_data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+    try:
+        req = urllib.request.Request(
+            embed_url,
+            data=req_data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+        raw_embeddings = d.get("embeddings")
+        if not isinstance(raw_embeddings, list):
+            return False, {"error": "Ollama /api/embed returned malformed embeddings.", "status": 502}
+        embeddings: List[List[float]] = []
+        for vec in raw_embeddings:
+            if not isinstance(vec, list):
+                return False, {"error": "Ollama /api/embed returned non-vector embedding.", "status": 502}
+            float_vec = [float(x) for x in vec]
+            if dimensions is not None and len(float_vec) > dimensions:
+                float_vec = float_vec[:dimensions]
+            embeddings.append(float_vec)
+        pt_raw = d.get("prompt_eval_count")
+        prompt_tokens = max(0, int(pt_raw)) if isinstance(pt_raw, int) else sum(max(1, len(s) // 4) for s in inputs)
+        return True, {
+            "embeddings": embeddings,
+            "prompt_tokens": prompt_tokens,
+            "total_tokens": prompt_tokens,
+        }
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            err_detail = ""
+            try:
+                raw_b = exc.read().decode("utf-8", errors="replace")
+                err_detail = json.loads(raw_b).get("error", raw_b)
+            except Exception as read_exc:
+                _log.debug("_execute_local_ollama_embeddings: failed reading HTTPError body: %s", read_exc)
+                err_detail = str(exc)
+            status = 404 if "not found" in str(err_detail).lower() else (400 if exc.code == 400 else 502)
+            return False, {"error": f"Local embeddings error ({model_name}): {err_detail}", "status": status}
+        # HTTP 404 from /api/embed: check if model not found vs older Ollama lacking /api/embed
+        err_404_body = ""
+        try:
+            err_404_body = exc.read().decode("utf-8", errors="replace")
+        except Exception as read_exc:
+            _log.debug("_execute_local_ollama_embeddings: failed reading 404 body: %s", read_exc)
+        if "model" in err_404_body.lower() and "not found" in err_404_body.lower():
+            return False, {"error": f"Local embeddings error ({model_name}): {err_404_body}", "status": 404}
+        _log.debug("_execute_local_ollama_embeddings: /api/embed returned 404, falling back to /api/embeddings")
+    except urllib.error.URLError as exc:
+        reason_s = str(exc.reason).strip() if getattr(exc, "reason", None) else ""
+        return False, {"error": f"Local embeddings connection error ({model_name}): {reason_s or exc}", "status": 502}
+    except Exception as exc:
+        _log.debug("_execute_local_ollama_embeddings: unexpected error", exc_info=True)
+        return False, {"error": f"Local embeddings error ({model_name}): {exc}", "status": 502}
+
+    # Legacy Ollama fallback: POST /api/embeddings per input string
+    legacy_url = "http://127.0.0.1:11434/api/embeddings"
+    fallback_embeddings: List[List[float]] = []
+    for text in inputs:
+        legacy_req = urllib.request.Request(
+            legacy_url,
+            data=json.dumps({"model": model_name, "prompt": text}, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(legacy_req, timeout=timeout) as resp:
+                d = json.loads(resp.read().decode("utf-8"))
+            vec = d.get("embedding")
+            if not isinstance(vec, list):
+                return False, {"error": "Ollama /api/embeddings returned malformed embedding.", "status": 502}
+            float_vec = [float(x) for x in vec]
+            if dimensions is not None and len(float_vec) > dimensions:
+                float_vec = float_vec[:dimensions]
+            fallback_embeddings.append(float_vec)
+        except urllib.error.HTTPError as exc:
+            err_detail = ""
+            try:
+                raw_b = exc.read().decode("utf-8", errors="replace")
+                err_detail = json.loads(raw_b).get("error", raw_b)
+            except Exception as read_exc:
+                _log.debug("_execute_local_ollama_embeddings(legacy): failed reading HTTPError body: %s", read_exc)
+                err_detail = str(exc)
+            status = 404 if (exc.code == 404 or "not found" in str(err_detail).lower()) else 502
+            return False, {"error": f"Local embeddings error ({model_name}): {err_detail}", "status": status}
+        except Exception as exc:
+            _log.debug("_execute_local_ollama_embeddings(legacy): unexpected error", exc_info=True)
+            return False, {"error": f"Local embeddings error ({model_name}): {exc}", "status": 502}
+
+    est_tokens = sum(max(1, len(s) // 4) for s in inputs)
+    return True, {
+        "embeddings": fallback_embeddings,
+        "prompt_tokens": est_tokens,
+        "total_tokens": est_tokens,
+    }
 
 
 def _is_headroom_or_sidecar_failure(msg: str) -> bool:
@@ -3964,6 +5331,12 @@ class PAIUpdateManager:
                 "cached_update": cached,
                 "last_checked_time": self.last_checked_time,
             }
+
+    def _publish_update_event(self) -> None:
+        try:
+            _bridge_event_bus.publish("update", self.get_status())
+        except Exception:
+            _log.debug("PAIUpdateManager._publish_update_event failed", exc_info=True)
 
     def _validate_update_url(self, target_url: str) -> None:
         try:
@@ -4400,6 +5773,12 @@ class PAIUpdateManager:
 
     def simulate_test_update(self) -> Dict[str, Any]:
         """Provides a test update simulation for developer demonstration without requiring an upstream GitHub release."""
+        if not _is_simulated_update_allowed():
+            return {
+                "success": False,
+                "error": "Simulated updates are disabled outside explicit dev/test mode.",
+                "code": "simulated_disabled",
+            }
         curr = get_pai_version()
         self.current_version = curr
         maj, min_v, pat, pre = _parse_semver_tuple(curr)
@@ -4439,10 +5818,12 @@ class PAIUpdateManager:
             self.cached_update_info = info
             self.download_state["status"] = "idle"
             self.download_state["verification_mode"] = "simulated"
+        self._publish_update_event()
         return info
 
     def pause_download(self) -> Dict[str, Any]:
         """Pause active update download stream."""
+        paused = False
         with self.lock:
             status = self.download_state.get("status")
             if status == "downloading":
@@ -4450,19 +5831,28 @@ class PAIUpdateManager:
                 self.download_state["status"] = "paused"
                 self.download_state["speed_mbps"] = 0.0
                 append_log("[Updater] Software update download paused by user.")
-                return {"success": True, "status": "paused", "message": "Download paused."}
-            return {"success": False, "error": f"Cannot pause download in '{status}' status."}
+                paused = True
+            else:
+                return {"success": False, "error": f"Cannot pause download in '{status}' status."}
+        if paused:
+            self._publish_update_event()
+        return {"success": True, "status": "paused", "message": "Download paused."}
 
     def resume_download(self) -> Dict[str, Any]:
         """Resume paused update download stream."""
+        resumed = False
         with self.lock:
             status = self.download_state.get("status")
             if status == "paused":
                 self._pause_event.set()
                 self.download_state["status"] = "downloading"
                 append_log("[Updater] Software update download resumed by user.")
-                return {"success": True, "status": "downloading", "message": "Download resumed."}
-            return {"success": False, "error": f"Cannot resume download in '{status}' status."}
+                resumed = True
+            else:
+                return {"success": False, "error": f"Cannot resume download in '{status}' status."}
+        if resumed:
+            self._publish_update_event()
+        return {"success": True, "status": "downloading", "message": "Download resumed."}
 
     def cancel_download(self) -> Dict[str, Any]:
         """Cancel active or paused update download and purge partial artifacts."""
@@ -4486,6 +5876,7 @@ class PAIUpdateManager:
                 os.remove(pkg_path)
             except Exception:
                 _log.debug('PAIUpdateManager.cancel_download (line 3808) suppressed exception', exc_info=True)
+        self._publish_update_event()
         return {"success": True, "status": "idle", "message": "Download cancelled successfully."}
 
     def start_download(
@@ -4497,9 +5888,7 @@ class PAIUpdateManager:
         is_simulated: bool = False,
     ) -> Dict[str, Any]:
         with self.lock:
-            if not is_simulated and not is_internet_enabled():
-                return {"success": False, "error": "Internet access is disabled in settings (Offline Mode active).", "status": "error"}
-
+            is_simulated = bool(is_simulated)
             if self.download_state["status"] == "downloading":
                 return {"success": False, "error": "Download already in progress."}
 
@@ -4514,6 +5903,25 @@ class PAIUpdateManager:
                 signature_url = self.cached_update_info.get("signature_url")
                 if self.cached_update_info.get("is_simulated"):
                     is_simulated = True
+
+            if is_simulated and not _is_simulated_update_allowed():
+                return {
+                    "success": False,
+                    "error": "Simulated updates are disabled outside explicit dev/test mode.",
+                    "status": "error",
+                    "code": "simulated_disabled",
+                }
+
+            if not is_simulated and not is_internet_enabled():
+                return {"success": False, "error": "Internet access is disabled in settings (Offline Mode active).", "status": "error"}
+
+            if not is_simulated and not (download_url and str(download_url).strip()):
+                return {
+                    "success": False,
+                    "error": "Update download_url is required for non-simulated updates.",
+                    "status": "error",
+                    "code": "missing_download_url",
+                }
 
             if target_version is None:
                 target_version = "1.3.0"
@@ -4539,11 +5947,14 @@ class PAIUpdateManager:
                 "is_simulated": is_simulated,
                 "verification_mode": "simulated" if is_simulated else "unverified",
             })
+        self._publish_update_event()
 
         def _worker():
             try:
                 self._active_pkg_path = None
-                if is_simulated or not download_url:
+                if is_simulated:
+                    if not _is_simulated_update_allowed():
+                        raise PermissionError("Simulated updates are disabled outside explicit dev/test mode.")
                     # Explicit developer Test Flow simulation (no real archive)
                     steps = 35
                     step_delay = 0.09
@@ -4558,11 +5969,15 @@ class PAIUpdateManager:
                         s += 1
                         pct = int((s / steps) * 100)
                         bytes_dl = int((s / steps) * total_b)
+                        updated_step = False
                         with self.lock:
                             if self.download_state["status"] == "downloading":
                                 self.download_state["percentage"] = pct
                                 self.download_state["bytes_downloaded"] = bytes_dl
                                 self.download_state["speed_mbps"] = 16.8
+                                updated_step = True
+                        if updated_step:
+                            self._publish_update_event()
 
                     if self._cancel_flag.is_set():
                         return
@@ -4570,6 +5985,7 @@ class PAIUpdateManager:
                     with self.lock:
                         self.download_state["status"] = "verifying"
                         self.download_state["percentage"] = 100
+                    self._publish_update_event()
                     time.sleep(0.5)
 
                     with self.lock:
@@ -4578,6 +5994,7 @@ class PAIUpdateManager:
                         self.download_state["verification_mode"] = "simulated"
                         if isinstance(self.cached_update_info, dict):
                             self.cached_update_info["verification_mode"] = "simulated"
+                    self._publish_update_event()
                     append_log(f"[Updater] Simulated update package v{target_version} staged (verification_mode=simulated).")
                 else:
                     # Validate download, manifest, and signature URLs against HTTPS trusted release host allowlist
@@ -4680,11 +6097,16 @@ class PAIUpdateManager:
                                 elapsed = max(0.01, time.time() - start_time)
                                 speed_mbps = round((dl_so_far * 8) / (elapsed * 1024 * 1024), 1)
                                 pct = min(99, int((dl_so_far / t_bytes) * 100)) if t_bytes > 0 else 50
+                                changed_pct = False
                                 with self.lock:
                                     if self.download_state["status"] == "downloading":
+                                        prev_pct = self.download_state.get("percentage", -1)
                                         self.download_state["bytes_downloaded"] = dl_so_far
                                         self.download_state["percentage"] = pct
                                         self.download_state["speed_mbps"] = speed_mbps
+                                        changed_pct = pct != prev_pct
+                                if changed_pct:
+                                    self._publish_update_event()
 
                                 time.sleep(0.02)
 
@@ -4693,12 +6115,14 @@ class PAIUpdateManager:
                             with self.lock:
                                 self.download_state["status"] = "idle"
                                 self.download_state["percentage"] = 0
+                            self._publish_update_event()
                             append_log("[Updater] Download cancelled.")
                             return
 
                         with self.lock:
                             self.download_state["status"] = "verifying"
                             self.download_state["percentage"] = 100
+                        self._publish_update_event()
 
                         actual_sha256 = sha_h.hexdigest().lower()
                         if expected_size is not None and dl_so_far != expected_size:
@@ -4722,6 +6146,7 @@ class PAIUpdateManager:
                             self.download_state["verification_mode"] = computed_verification_mode
                             if isinstance(self.cached_update_info, dict):
                                 self.cached_update_info["verification_mode"] = computed_verification_mode
+                        self._publish_update_event()
                         append_log(
                             f"[Updater] Update package v{target_version} downloaded & verified "
                             f"(mode={computed_verification_mode}, sha256={actual_sha256[:12]}...)."
@@ -4732,12 +6157,14 @@ class PAIUpdateManager:
                         with self.lock:
                             self.download_state["status"] = "error"
                             self.download_state["error_message"] = f"Download failed: {net_err}"
+                        self._publish_update_event()
                         return
             except Exception as e:
                 append_log(f"[Updater] Download failed: {e}")
                 with self.lock:
                     self.download_state["status"] = "error"
                     self.download_state["error_message"] = str(e)
+                self._publish_update_event()
 
         self._download_thread = threading.Thread(target=_worker, daemon=True)
         self._download_thread.start()
@@ -4754,6 +6181,13 @@ class PAIUpdateManager:
             exp_sha = self.download_state.get("expected_sha256")
             is_sim = bool(self.download_state.get("is_simulated", False))
             verif_mode = self.download_state.get("verification_mode") or ("simulated" if is_sim else "unverified")
+
+        if is_sim and not _is_simulated_update_allowed():
+            return {
+                "success": False,
+                "error": "Simulated updates are disabled outside explicit dev/test mode.",
+                "code": "simulated_disabled",
+            }
 
         try:
             target_v = _validate_strict_semver(target_v)
@@ -4816,7 +6250,12 @@ class PAIUpdateManager:
 
             popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
             if sys.platform == "win32":
-                popen_kwargs["creationflags"] = 0x08000000 | 0x00000200
+                CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+                CREATE_NO_WINDOW = 0x08000000
+                CREATE_NEW_PROCESS_GROUP = 0x00000200
+                popen_kwargs["creationflags"] = (
+                    CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+                )
             else:
                 popen_kwargs["start_new_session"] = True
             subprocess.Popen([str(py_bin), str(applicator), "--restart"], **popen_kwargs)
@@ -4832,7 +6271,16 @@ class PAIUpdateManager:
         }
 
 
-_update_manager = PAIUpdateManager()
+def _is_simulated_update_allowed() -> bool:
+    """Return True only when explicit non-production dev/test flags allow simulated updates."""
+    return (
+        os.environ.get("PAI_REQUIRE_SIGNED_UPDATE", "").strip() != "1"
+        and os.environ.get("PAI_ALLOW_UNSIGNED_DEV_UPDATE", "").strip() == "1"
+        and os.environ.get("PAI_ENV", "").strip().lower() in ("dev", "development", "test")
+    )
+
+
+_update_manager = _LazySingletonProxy(lambda: PAIUpdateManager())
 
 
 def _resolve_ui_dir(desktop_dir: Optional[Path] = None) -> Path:
@@ -4975,6 +6423,18 @@ def _looks_like_image_generation_request(prompt_text: str) -> bool:
 class PAIBridgeHandler(BaseHTTPRequestHandler):
     """Threaded HTTP handler serving desktop frontend requests on 127.0.0.1."""
 
+    # Aligned with desktop/src-tauri/tauri.conf.json for browser-mode parity.
+    BROWSER_UI_CSP = (
+        "default-src 'self' http://127.0.0.1:*; "
+        "script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: http://127.0.0.1:*; "
+        "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "object-src 'none'"
+    )
+
     def log_message(self, format: str, *args: Any) -> None:
         """Suppress or safely route HTTP access logs."""
         if sys.stderr is not None:
@@ -5047,7 +6507,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, data: Any, status: int = 200) -> None:
         try:
-            raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            raw = json.dumps(data, ensure_ascii=False, default=_json_default).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
@@ -5058,20 +6518,45 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
-    def _read_json_body(self) -> Dict[str, Any]:
-        """Read and parse JSON body with FINDING-12 body size cap."""
+    def _read_json_body(self) -> Optional[Dict[str, Any]]:
+        """Read and parse JSON object body with FINDING-12 body size cap.
+
+        Returns ``{}`` when ``Content-Length`` is missing or ``0``.
+        Sends an HTTP 413/400 error response and returns ``None`` on rejected
+        or malformed payloads so callers stop route dispatch immediately.
+        """
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
+            return {}
         try:
-            length = int(self.headers.get("Content-Length", 0))
-            if length > _MAX_REQUEST_BODY:
-                self._send_error_response(413, "Payload Too Large")
-                return {}
-            if length > 0:
-                self._body_drained = True
-                raw = self.rfile.read(length).decode("utf-8")
-                return json.loads(raw)
-        except Exception:
-            _log.debug('PAIBridgeHandler._read_json_body (line 4344) suppressed exception', exc_info=True)
-        return {}
+            length = int(raw_len)
+        except (TypeError, ValueError):
+            self._send_error_response(400, "Invalid Content-Length")
+            return None
+        if length < 0:
+            self._send_error_response(400, "Invalid Content-Length")
+            return None
+        if length > _MAX_REQUEST_BODY:
+            self._send_error_response(413, "Payload Too Large")
+            return None
+        if length == 0:
+            return {}
+        try:
+            self._body_drained = True
+            raw = self.rfile.read(length).decode("utf-8")
+            parsed = json.loads(raw)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            _log.debug("PAIBridgeHandler._read_json_body invalid JSON payload: %s", exc)
+            self._send_error_response(400, "Invalid JSON payload")
+            return None
+        except OSError as exc:
+            _log.debug("PAIBridgeHandler._read_json_body failed to read body: %s", exc)
+            self._send_error_response(400, "Failed to read request body")
+            return None
+        if not isinstance(parsed, dict):
+            self._send_error_response(400, "JSON body must be an object")
+            return None
+        return parsed
 
     def do_GET(self) -> None:
         if not self._validate_request():
@@ -5094,6 +6579,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(content)))
+                self.send_header("Content-Security-Policy", self.BROWSER_UI_CSP)
                 self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
                 self.send_header("Pragma", "no-cache")
                 self.send_header("Expires", "0")
@@ -5214,6 +6700,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "status": "ready"})
         elif path == "/api/status":
             self._handle_status()
+        elif path == "/api/events/stream":
+            mode = (query_params.get("mode", ["foreground"])[0] or "foreground").strip().lower()
+            if mode not in ("foreground", "background"):
+                mode = "foreground"
+            self._handle_events_stream(mode=mode)
         # 2. Models list
         elif path in ("/api/models", "/api/installed-models"):
             self._handle_get_models()
@@ -5241,7 +6732,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_team_office_control(query_params)
         elif path == "/api/graph/overview":
             proj_q = query_params.get("project_path", [""])[0].strip()
-            gb = _get_workspace_graph_bridge(proj_q)
+            try:
+                gb = _get_workspace_graph_bridge(proj_q)
+            except _WorkspaceAccessError as ws_exc:
+                self._send_json({"success": False, "error": ws_exc.message}, status=ws_exc.status_code)
+                return
             if gb is None:
                 self._send_json({"success": False, "error": "Invalid or unavailable workspace path."}, status=400)
             else:
@@ -5264,10 +6759,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": True, "resource": res})
         # 8. Skills list
         elif path == "/api/skills":
+            _ensure_agency_presets_seeded_once()
             self._handle_skills_list(query_params)
         elif path == "/api/skills/read":
+            _ensure_agency_presets_seeded_once()
             sid = query_params.get("id", [""])[0].strip()
             proj_q = query_params.get("project_path", [""])[0].strip()
+            if proj_q:
+                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(proj_q, require_existing_dir=True)
+                if resolved_ws is None:
+                    self._send_json(
+                        {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                        status=ws_status,
+                    )
+                    return
+                proj_q = str(resolved_ws)
             detail = _plugin_mgr.read_skill_bundle_detail(sid, project_path=proj_q, include_external=True) if sid else None
             if detail is None:
                 self._send_json({"success": False, "error": f"Skill '{sid}' not found."}, status=404)
@@ -5388,6 +6894,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             plugins = load_plugins_list()
             self._send_json({"success": True, "plugins": plugins})
         elif path == "/api/skills/learned":
+            _ensure_agency_presets_seeded_once()
             proj_q = query_params.get("project_path", [""])[0]
             self._send_json({
                 "success": True,
@@ -5445,18 +6952,41 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": True, **github_tools.get_github_token_status()})
         elif path == "/api/github/status":
             proj = query_params.get("project_path", [""])[0].strip()
-            self._send_json(github_tools.get_git_status_report(proj))
+            resolved_ws, ws_status, ws_err = _resolve_registered_workspace(proj, require_existing_dir=True)
+            if resolved_ws is None:
+                self._send_json(
+                    {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                    status=ws_status,
+                )
+                return
+            self._send_json(github_tools.get_git_status_report(str(resolved_ws)))
         elif path == "/api/github/ci":
             proj = query_params.get("project_path", [""])[0].strip()
-            self._send_json(github_tools.get_github_ci_report(proj))
+            resolved_ws, ws_status, ws_err = _resolve_registered_workspace(proj, require_existing_dir=True)
+            if resolved_ws is None:
+                self._send_json(
+                    {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                    status=ws_status,
+                )
+                return
+            self._send_json(github_tools.get_github_ci_report(str(resolved_ws)))
         elif path == "/api/github/prs":
             proj = query_params.get("project_path", [""])[0].strip()
-            self._send_json(github_tools.get_github_prs_report(proj))
+            resolved_ws, ws_status, ws_err = _resolve_registered_workspace(proj, require_existing_dir=True)
+            if resolved_ws is None:
+                self._send_json(
+                    {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                    status=ws_status,
+                )
+                return
+            self._send_json(github_tools.get_github_prs_report(str(resolved_ws)))
         elif path == "/api/cowork/runbooks":
             self._send_json({"success": True, "runbooks": list(NEXUS_RUNBOOKS.values())})
-        # 11. Doctor / Hardware telemetry
+        # 11. Doctor / Hardware telemetry / System Capabilities
         elif path in ("/api/doctor", "/api/system/hardware"):
             self._handle_doctor()
+        elif path == "/api/system/capabilities":
+            self._send_json(get_system_capabilities())
         elif path == "/api/hardware/deep_status":
             snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
             mgr = _get_active_sidecar_manager()
@@ -5633,6 +7163,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not self._validate_api_token():
                 return
         body = self._read_json_body()
+        if body is None:
+            return
         if path.startswith("/api/sessions/") and "/turns/" in path:
             self._handle_session_turn_patch(path, body)
         else:
@@ -5696,17 +7228,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": False, "error": "Either topic_id or turn_id is required."}, status=400)
             return
         try:
-            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
-            if turn_id:
-                dag.switch_to_turn(turn_id, topic_id=topic_id or None)
-            else:
-                target = dag.switch_active_branch(topic_id)
-                if target is None:
-                    self._send_json({"success": False, "error": f"Branch not found: {topic_id}"}, status=404)
-                    return
-            dag.save(_chat_job_manager.sessions_dir)
-            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
-            self._send_json(dag.serialize_tree_response())
+            with _chat_job_manager.get_session_lock(session_id):
+                dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+                if turn_id:
+                    dag.switch_to_turn(turn_id, topic_id=topic_id or None)
+                else:
+                    target = dag.switch_active_branch(topic_id)
+                    if target is None:
+                        self._send_json({"success": False, "error": f"Branch not found: {topic_id}"}, status=404)
+                        return
+                dag.save(_chat_job_manager.sessions_dir)
+                _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+                resp = dag.serialize_tree_response()
+            self._send_json(resp)
         except KeyError as exc:
             self._send_json({"success": False, "error": str(exc)}, status=404)
         except ValueError as exc:
@@ -5725,12 +7259,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": False, "error": "turn_id is required to fork a branch."}, status=400)
             return
         try:
-            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
-            new_branch = dag.fork_from_turn(turn_id, label=label or None, activate=True)
-            dag.save(_chat_job_manager.sessions_dir)
-            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
-            resp = dag.serialize_tree_response()
-            resp["branch"] = new_branch.to_dict()
+            with _chat_job_manager.get_session_lock(session_id):
+                dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+                new_branch = dag.fork_from_turn(turn_id, label=label or None, activate=True)
+                dag.save(_chat_job_manager.sessions_dir)
+                _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+                resp = dag.serialize_tree_response()
+                resp["branch"] = new_branch.to_dict()
             self._send_json(resp)
         except KeyError as exc:
             self._send_json({"success": False, "error": str(exc)}, status=404)
@@ -5749,12 +7284,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": False, "error": "Updated turn content is required."}, status=400)
             return
         try:
-            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
-            updated_turn = dag.edit_turn_in_place(turn_id, new_content)
-            dag.save(_chat_job_manager.sessions_dir)
-            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
-            resp = dag.serialize_tree_response()
-            resp["turn"] = updated_turn.to_dict()
+            with _chat_job_manager.get_session_lock(session_id):
+                dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+                updated_turn = dag.edit_turn_in_place(turn_id, new_content)
+                dag.save(_chat_job_manager.sessions_dir)
+                _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+                resp = dag.serialize_tree_response()
+                resp["turn"] = updated_turn.to_dict()
             self._send_json(resp)
         except KeyError as exc:
             self._send_json({"success": False, "error": str(exc)}, status=404)
@@ -5769,13 +7305,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": False, "error": "Invalid turn delete path."}, status=400)
             return
         try:
-            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
-            reparented_to = dag.delete_turn(turn_id)
-            dag.save(_chat_job_manager.sessions_dir)
-            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
-            resp = dag.serialize_tree_response()
-            resp["deleted_turn_id"] = turn_id
-            resp["reparented_to"] = reparented_to
+            with _chat_job_manager.get_session_lock(session_id):
+                dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+                reparented_to = dag.delete_turn(turn_id)
+                dag.save(_chat_job_manager.sessions_dir)
+                _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+                resp = dag.serialize_tree_response()
+                resp["deleted_turn_id"] = turn_id
+                resp["reparented_to"] = reparented_to
             self._send_json(resp)
         except KeyError as exc:
             self._send_json({"success": False, "error": str(exc)}, status=404)
@@ -5794,6 +7331,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not self._validate_api_token():
                 return
         body = self._read_json_body()
+        if body is None:
+            return
 
         # 1. Chat Completion & Grounding
         if path == "/api/chat":
@@ -5832,18 +7371,23 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_pull_model(body)
         # 2b. Local Model Uninstall (Delete)
         elif path == "/api/models/delete":
-            m_name = body.get("name", "").strip() or body.get("model", "").strip()
-            if not m_name:
+            raw_name = body.get("name")
+            if raw_name is None or raw_name == "":
+                raw_name = body.get("model", "")
+            if not isinstance(raw_name, str) or not raw_name.strip():
                 self._send_json({"success": False, "error": "Model name is required for uninstallation."}, status=400)
             else:
-                ok_del, msg_del = delete_local_model(m_name)
+                ok_del, msg_del = delete_local_model(raw_name)
                 st = get_disk_free_for_path(get_model_storage_path())
-                self._send_json({
-                    "success": ok_del,
-                    "message": msg_del,
-                    "error": None if ok_del else msg_del,
-                    "storage": st,
-                })
+                self._send_json(
+                    {
+                        "success": ok_del,
+                        "message": msg_del,
+                        "error": None if ok_del else msg_del,
+                        "storage": st,
+                    },
+                    status=200 if ok_del else 400,
+                )
         # 2c. Refresh Recommended Models Catalog
         elif path == "/api/models/recommended/refresh":
             recs = refresh_recommended_catalog()
@@ -5855,9 +7399,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "error": "Storage path is required."}, status=400)
             else:
                 ok_set = set_model_storage_path(custom_p)
-                ensure_ollama_server(custom_models_path=custom_p)
+                ollama_ok = ensure_ollama_server(custom_models_path=custom_p)
+                switch_info = _LAST_OLLAMA_SWITCH_RESULT
                 st = get_disk_free_for_path(custom_p)
-                self._send_json({"success": ok_set, "path": get_model_storage_path(), "storage": st})
+                resp_payload: Dict[str, Any] = {
+                    "success": ok_set,
+                    "path": get_model_storage_path(),
+                    "storage": st,
+                    "ollama_restarted": bool(ollama_ok),
+                }
+                if not ollama_ok and _LAST_OLLAMA_STATUS_MESSAGE:
+                    resp_payload["ollama_warning"] = _LAST_OLLAMA_STATUS_MESSAGE
+                if isinstance(switch_info, dict):
+                    resp_payload["ollama_service"] = switch_info
+                    if switch_info.get("requires_remediation") and switch_info.get("remediation"):
+                        resp_payload["remediation"] = switch_info["remediation"]
+                self._send_json(resp_payload)
         # 2e. Validate or Create Project Directory Path (fail-closed workspace guard; no implicit makedirs)
         elif path == "/api/projects/validate_path":
             target_p = str(body.get("path") or "").strip()
@@ -6117,7 +7674,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/team/para_memory":
             self._handle_team_para_memory(body)
         elif path == "/api/graph/query":
-            gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
+            try:
+                gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
+            except _WorkspaceAccessError as ws_exc:
+                self._send_json({"success": False, "error": ws_exc.message}, status=ws_exc.status_code)
+                return
             if gb is None:
                 self._send_json({"success": False, "error": "Invalid workspace path for Graphify query."}, status=400)
             else:
@@ -6131,7 +7692,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 self._send_json({"success": True, "pack": _safe_asdict(pack)})
         elif path == "/api/graph/affected":
-            gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
+            try:
+                gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
+            except _WorkspaceAccessError as ws_exc:
+                self._send_json({"success": False, "error": ws_exc.message}, status=ws_exc.status_code)
+                return
             if gb is None:
                 self._send_json({"success": False, "error": "Invalid workspace path."}, status=400)
             else:
@@ -6142,7 +7707,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 self._send_json({"success": True, "affected": _safe_asdict(aff)})
         elif path == "/api/graph/reflect":
-            gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
+            try:
+                gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
+            except _WorkspaceAccessError as ws_exc:
+                self._send_json({"success": False, "error": ws_exc.message}, status=ws_exc.status_code)
+                return
             if gb is None:
                 self._send_json({"success": False, "error": "Invalid workspace path."}, status=400)
             else:
@@ -6160,6 +7729,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     self._send_json({"success": False, "error": str(exc)}, status=400)
         # 9. Skills Toggle
         elif path == "/api/skills/toggle":
+            _ensure_agency_presets_seeded_once()
             self._handle_skill_toggle(body)
         # 10. Toggle Internet / Factcheck
         elif path == "/api/settings/toggle":
@@ -6181,6 +7751,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             new_model = "llama3.2:3b"
                         set_current_model(new_model)
                         switched_to_local = True
+                _persist_privacy_preferences(is_internet_enabled(), is_factcheck_enabled())
                 self._send_json({
                     "success": True,
                     "internet_enabled": is_internet_enabled(),
@@ -6197,6 +7768,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     }, status=400)
                 else:
                     set_factcheck_enabled(val)
+                    _persist_privacy_preferences(is_internet_enabled(), is_factcheck_enabled())
                     self._send_json({"success": True, "factcheck_enabled": is_factcheck_enabled()})
             else:
                 self._send_json({"success": False, "error": f"Unknown feature: {feature}"}, status=400)
@@ -6305,11 +7877,51 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 spec = pending.get("spec") or {}
                 staged_cmd = str(spec.get("command") or "").strip()
                 custom_cmd = str(body.get("custom_command") or "").strip()
-                cmd_to_run = custom_cmd or staged_cmd
                 sh_kind = str(spec.get("shell") or "powershell")
                 cwd_val = spec.get("cwd") or None
-                custom_differs = bool(custom_cmd and custom_cmd != staged_cmd)
-                session_allow = bool(body.get("session_allow", False)) and not custom_differs
+                session_allow = bool(body.get("session_allow", False))
+                if custom_cmd and custom_cmd != staged_cmd:
+                    tier, reason = terminal_executor.assess_terminal_command(
+                        sh_kind,
+                        custom_cmd,
+                        cwd=cwd_val,
+                    )
+                    if tier == "blocked":
+                        self._send_json(
+                            {
+                                "success": False,
+                                "status": "blocked",
+                                "blocked": True,
+                                "error": reason or "Blocked unsafe terminal command.",
+                                "summary": reason or "Blocked unsafe terminal command.",
+                            },
+                            status=403,
+                        )
+                        return
+                    new_action_id = f"term_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}"
+                    restaged_pending = {
+                        "action_id": new_action_id,
+                        "kind": "terminal_command",
+                        "app": pending.get("app") or f"{sh_kind.upper()} Terminal",
+                        "step_description": f"Run `{custom_cmd}` in `{cwd_val or Path.cwd()}`",
+                        "spec": {
+                            "command": custom_cmd,
+                            "shell": sh_kind,
+                            "cwd": str(cwd_val or ""),
+                            "prefix": terminal_executor.extract_permission_prefix(custom_cmd),
+                            "is_dev_server": terminal_executor.is_dev_server_command(custom_cmd),
+                        },
+                    }
+                    _store_pending_hitl(restaged_pending)
+                    self._send_json({
+                        "success": True,
+                        "status": "restaged",
+                        "summary": f"Re-staged custom command for review: `{custom_cmd}`",
+                        "session_allowed_prefix": "",
+                        "pending_confirmation": restaged_pending,
+                    })
+                    return
+                cmd_to_run = str(spec.get("command") or "")
                 tier, reason = terminal_executor.assess_terminal_command(sh_kind, cmd_to_run, cwd=cwd_val)
                 if tier == "blocked":
                     self._send_json(
@@ -6332,8 +7944,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     approved=True,
                 )
                 allowed_prefix = ""
-                if term_res.get("success") and session_allow and not custom_differs and not term_res.get("blocked"):
-                    allowed_prefix = terminal_executor.allow_prefix_for_session(cwd_val, cmd_to_run) or ""
+                if term_res.get("success") and session_allow and not term_res.get("blocked"):
+                    allowed_prefix = (
+                        terminal_executor.allow_prefix_for_session(
+                            cwd_val,
+                            cmd_to_run,
+                            shell_kind=sh_kind,
+                        )
+                        or ""
+                    )
                 term_payload = {
                     "success": bool(term_res.get("success", False)),
                     "status": "completed" if term_res.get("success") else "failed",
@@ -6400,7 +8019,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "error": "Provide a loopback url or project_dir."}, status=400)
                 return
             opened = False
-            if open_browser and target_url:
+            if open_browser and target_url and not preview_info.get("blocked"):
                 try:
                     opened = bool(webbrowser.open(target_url, new=2))
                 except Exception:
@@ -6477,7 +8096,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": True, "structuredContent": {"aborted": True}})
                 return
             if t_name == "graph_affected":
-                gb = _get_workspace_graph_bridge(str(t_args.get("project_path") or get_current_project_path() or ""))
+                try:
+                    gb = _get_workspace_graph_bridge(str(t_args.get("project_path") or get_current_project_path() or ""))
+                except _WorkspaceAccessError as ws_exc:
+                    self._send_json({"success": False, "error": ws_exc.message}, status=ws_exc.status_code)
+                    return
                 if gb is None:
                     self._send_json({"success": False, "error": "No workspace path active."}, status=400)
                     return
@@ -6489,7 +8112,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if not is_confirm:
                     self._send_json({"success": False, "needs_confirmation": True, "error": "confirm required"}, status=403)
                     return
-                gb = _get_workspace_graph_bridge(str(t_args.get("project_path") or get_current_project_path() or ""))
+                try:
+                    gb = _get_workspace_graph_bridge(str(t_args.get("project_path") or get_current_project_path() or ""))
+                except _WorkspaceAccessError as ws_exc:
+                    self._send_json({"success": False, "error": ws_exc.message}, status=ws_exc.status_code)
+                    return
                 if gb is None:
                     self._send_json({"success": False, "error": "No workspace path active."}, status=400)
                     return
@@ -6890,6 +8517,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             comp = trajectory_evals.compare_eval_runs(base_rows, cand_rows, baseline_label=b_lbl, candidate_label=c_lbl)
             self._send_json({"success": True, "comparison": comp})
         elif path == "/api/skills/optimize":
+            _ensure_agency_presets_seeded_once()
             skill_id = str(body.get("skill_id") or "").strip()
             proj_p = str(body.get("project_path") or "").strip()
             scenarios = body.get("scenarios") if isinstance(body.get("scenarios"), list) else None
@@ -6955,6 +8583,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/plugins/delete":
             p_id = body.get("id", "").strip()
             proj_p = str(body.get("project_path") or "").strip()
+            resolved_ws: Optional[Path] = None
+            if proj_p:
+                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(proj_p, require_existing_dir=True)
+                if resolved_ws is None:
+                    self._send_json(
+                        {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                        status=ws_status,
+                    )
+                    return
+                proj_p = str(resolved_ws)
             cfg_p = get_plugins_config_path()
             curr = []
             if cfg_p.is_file():
@@ -6970,13 +8608,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     bundle_dir = _plugin_mgr.bundles_dir / safe_pid
                     if bundle_dir.is_dir():
                         shutil.rmtree(bundle_dir, ignore_errors=True)
-                    if proj_p and p_id.startswith("proj_") and os.path.isdir(proj_p) and not ingest._is_symlink_or_reparse(proj_p):
-                        ws_root = Path(proj_p).resolve()
+                    if resolved_ws is not None and p_id.startswith("proj_"):
                         slug_part = sanitize_skill_slug(p_id[len("proj_"):].replace("_", "-"))
-                        ws_skill_dir = ws_root / ".hugur" / "skills" / slug_part
-                        if ws_skill_dir.is_dir() and not ingest._is_symlink_or_reparse(ws_skill_dir):
+                        ws_skill_dir = resolved_ws / ".hugur" / "skills" / slug_part
+                        if ws_skill_dir.is_dir() and not workspace_guard.has_symlink_component(ws_skill_dir, root=resolved_ws):
                             try:
-                                if ws_skill_dir.resolve().is_relative_to(ws_root):
+                                if ws_skill_dir.resolve().is_relative_to(resolved_ws):
                                     shutil.rmtree(ws_skill_dir, ignore_errors=True)
                             except Exception:
                                 _log.debug('PAIBridgeHandler.do_POST (line 5763) suppressed exception', exc_info=True)
@@ -6985,6 +8622,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "error": str(e)}, status=500)
         # 18b. Distill Workflow Skill Preview (Chat / Multi-Turn Session / Cowork Task)
         elif path == "/api/skills/preview_distill":
+            _ensure_agency_presets_seeded_once()
             u_prompt = str(body.get("prompt") or "").strip()
             a_reply = str(body.get("response") or "").strip()
             sess_id = str(body.get("session_id") or "").strip()
@@ -7034,7 +8672,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(draft_res, status=200 if draft_res.get("success") else 400)
         # 18c. Save Reviewed Distilled Skill (Global or Workspace .hugur/skills)
         elif path == "/api/skills/save_distilled":
+            _ensure_agency_presets_seeded_once()
             proj_p = str(body.get("project_path") or "").strip()
+            scope_val = str(body.get("scope") or "global").strip().lower()
+            if scope_val == "project" or proj_p:
+                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(proj_p, require_existing_dir=True)
+                if resolved_ws is None:
+                    self._send_json(
+                        {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                        status=ws_status,
+                    )
+                    return
+                proj_p = str(resolved_ws)
             res_save = _skill_learner.save_distilled_skill(
                 skill_id=str(body.get("id") or "").strip(),
                 name=str(body.get("name") or "").strip(),
@@ -7043,7 +8692,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 skill_md=str(body.get("skill_md") or "").strip(),
                 category=str(body.get("category") or "Workflow Skill").strip(),
                 tags=body.get("tags") if isinstance(body.get("tags"), list) else None,
-                scope=str(body.get("scope") or "global").strip().lower(),
+                scope=scope_val,
                 project_path=proj_p,
             )
             if res_save.get("success"):
@@ -7051,9 +8700,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(res_save, status=200 if res_save.get("success") else 400)
         # 18d. Update Existing Skill SKILL.md (with fail-closed scan)
         elif path == "/api/skills/update":
+            _ensure_agency_presets_seeded_once()
             sid = str(body.get("id") or "").strip()
             new_md = str(body.get("skill_md") or "").strip()
             proj_p = str(body.get("project_path") or "").strip()
+            req_scope = str(body.get("scope") or "").strip().lower()
+            if req_scope == "project" or proj_p:
+                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(proj_p, require_existing_dir=True)
+                if resolved_ws is None:
+                    self._send_json(
+                        {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                        status=ws_status,
+                    )
+                    return
+                proj_p = str(resolved_ws)
             existing = _plugin_mgr.read_skill_bundle_detail(sid, project_path=proj_p, include_external=True) if sid else None
             if not existing:
                 self._send_json({"success": False, "error": f"Skill '{sid}' not found."}, status=404)
@@ -7062,6 +8722,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if existing.get("workspace_source") and existing["workspace_source"] != ".hugur/skills":
                     # Promoting/updating an external workspace skill writes a trusted copy to .hugur/skills
                     target_scope = "project" if proj_p else "global"
+                if target_scope == "project" and not proj_p:
+                    self._send_json(
+                        {"success": False, "error": "Registered workspace project_path is required for project scope."},
+                        status=400,
+                    )
+                    return
                 upd_res = _skill_learner.save_distilled_skill(
                     skill_id=existing.get("id", sid),
                     name=str(body.get("name") or existing.get("name") or sid),
@@ -7078,10 +8744,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(upd_res, status=200 if upd_res.get("success") else 400)
         # 18e. Legacy / Fast Save Skill from Chat Turn
         elif path == "/api/skills/learn_from_chat":
-            u_prompt = body.get("prompt", "").strip()
-            a_reply = body.get("response", "").strip()
-            sess_id = body.get("session_id", "").strip()
-            proj_p = body.get("project_path", "").strip()
+            _ensure_agency_presets_seeded_once()
+            u_prompt = str(body.get("prompt") or "").strip()
+            a_reply = str(body.get("response") or "").strip()
+            sess_id = str(body.get("session_id") or "").strip()
+            proj_p = str(body.get("project_path") or "").strip()
+            if proj_p:
+                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(proj_p, require_existing_dir=True)
+                if resolved_ws is None:
+                    self._send_json(
+                        {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                        status=ws_status,
+                    )
+                    return
+                proj_p = str(resolved_ws)
             if not u_prompt or not a_reply:
                 self._send_json({"success": False, "error": "Prompt and response required to learn a skill."}, status=400)
             else:
@@ -7112,6 +8788,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 stop_all_sidecars=stop_all,
             )
             res_opt["top_external_apps"] = memory_optimizer.get_top_external_memory_consumers(limit=5)
+            _bridge_event_bus.publish("memory", {"success": True, **res_opt})
             self._send_json({"success": True, **res_opt})
         # 19. Cowork Tasks Create
         elif path == "/api/cowork/tasks/create":
@@ -7132,6 +8809,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 runbook=runbook,
                 model_name=task_model,
             )
+            _publish_cowork_event(task.task_id, action="create")
             if auto_run:
                 _agent_executor.submit(_run_cowork_background_loop, task.task_id, exec_mode)
             self._send_json({"success": True, "task": asdict(task)})
@@ -7147,6 +8825,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             msg = body.get("message", "").strip()
             step_id = body.get("completed_step_id")
             ok_p = _cowork_orchestrator.update_task_progress(tid, message=msg, completed_step_id=step_id)
+            if ok_p:
+                _publish_cowork_event(tid, action="progress")
             self._send_json({"success": ok_p, "task_id": tid})
         # 21. Cowork Task Complete
         elif path == "/api/cowork/tasks/complete":
@@ -7154,17 +8834,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             summary = body.get("summary", "").strip()
             deliv = body.get("deliverables", [])
             ok_c = _cowork_orchestrator.complete_task(tid, summary=summary, deliverables=deliv)
+            if ok_c:
+                _publish_cowork_event(tid, action="complete")
             self._send_json({"success": ok_c, "task_id": tid})
         # 21b. Cowork Task Pause / Resume / Cancel
         elif path == "/api/cowork/tasks/pause":
             tid = body.get("task_id", "").strip()
             reason = body.get("reason", "Paused by user.").strip()
             ok_p = _cowork_orchestrator.pause_task(tid, reason=reason)
+            if ok_p:
+                _publish_cowork_event(tid, action="pause")
             self._send_json({"success": ok_p, "task_id": tid, "status": "PAUSED" if ok_p else "NOT_FOUND"})
         elif path == "/api/cowork/tasks/resume":
             tid = body.get("task_id", "").strip()
             resumed = _cowork_orchestrator.resume_task(tid)
             if resumed:
+                _publish_cowork_event(tid, action="resume")
                 _agent_executor.submit(_run_cowork_background_loop, tid, resumed.mode or "team")
                 self._send_json({"success": True, "task_id": tid, "status": resumed.status, "task": asdict(resumed)})
             else:
@@ -7173,6 +8858,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             tid = body.get("task_id", "").strip()
             reason = body.get("reason", "Cancelled by user.").strip()
             ok_x = _cowork_orchestrator.cancel_task(tid, reason=reason)
+            if ok_x:
+                _publish_cowork_event(tid, action="cancel")
             self._send_json({"success": ok_x, "task_id": tid, "status": "CANCELLED" if ok_x else "NOT_FOUND"})
         # 22. Cowork Connect Folder
         elif path == "/api/cowork/folders/connect":
@@ -7261,7 +8948,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             dl_url = body.get("download_url") if body else None
             manifest_url = body.get("manifest_url") if body else None
             sig_url = body.get("signature_url") if body else None
-            is_sim = body.get("is_simulated", False) if body else False
+            is_sim = bool(body.get("is_simulated", False)) if body else False
             res = _update_manager.start_download(
                 target_version=target_v,
                 download_url=dl_url,
@@ -7269,13 +8956,29 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 signature_url=sig_url,
                 is_simulated=is_sim,
             )
-            self._send_json(res)
+            http_status = 200
+            if isinstance(res, dict) and not res.get("success"):
+                if res.get("code") == "simulated_disabled":
+                    http_status = 403
+                elif res.get("code") == "missing_download_url":
+                    http_status = 403 if not _is_simulated_update_allowed() else 400
+            self._send_json(res, status=http_status)
         elif path == "/api/update/apply":
             res = _update_manager.apply_update()
-            self._send_json(res)
+            http_status = (
+                403
+                if isinstance(res, dict) and not res.get("success") and res.get("code") == "simulated_disabled"
+                else 200
+            )
+            self._send_json(res, status=http_status)
         elif path == "/api/update/simulate_test":
             res = _update_manager.simulate_test_update()
-            self._send_json(res)
+            http_status = (
+                403
+                if isinstance(res, dict) and not res.get("success") and res.get("code") == "simulated_disabled"
+                else 200
+            )
+            self._send_json(res, status=http_status)
         elif path == "/api/update/pause":
             res = _update_manager.pause_download()
             self._send_json(res)
@@ -7604,16 +9307,158 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         res["word_count"] = len(words)
         self._send_json(res)
 
-    def _handle_status(self) -> None:
+    def _build_status_payload(self) -> Dict[str, Any]:
         p_data = load_projects_data()
-        self._send_json({
+        return {
             "version": get_pai_version(),
             "active_model": get_current_model(),
             "active_project": p_data.get("active_project", ""),
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
             "status": "ready",
-        })
+        }
+
+    def _build_memory_status_payload(self, include_apps: bool = False) -> Dict[str, Any]:
+        st_mem = memory_optimizer.get_memory_optimizer_status(
+            sidecar_mgr=_get_active_sidecar_manager(),
+            include_top_apps=include_apps,
+        )
+        return {"success": True, **st_mem}
+
+    def _build_team_status_payload(self, run_id: str = "", task_id: str = "") -> Dict[str, Any]:
+        lookup_id = run_id or (f"cowork_{task_id}" if task_id else "")
+        snap: Optional[Dict[str, Any]] = None
+        with _TEAM_RUNS_LOCK:
+            if lookup_id and lookup_id in _TEAM_RUNS:
+                raw_snap = _TEAM_RUNS[lookup_id]
+                snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
+            elif not lookup_id and _TEAM_LATEST_RUN_ID and _TEAM_LATEST_RUN_ID in _TEAM_RUNS:
+                raw_snap = _TEAM_RUNS[_TEAM_LATEST_RUN_ID]
+                snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
+        built_idle = snap is None
+        if built_idle:
+            raw_snap = _build_idle_office_state()
+            snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
+        if not snap.get("tickets") or not (snap.get("tickets") or {}).get("tickets"):
+            snap["tickets"] = _backlog_ticket_board.snapshot()
+        if "org_chart" not in snap:
+            snap["org_chart"] = _office_control.load_org_roster()
+        if not built_idle or "office_control" not in snap:
+            snap["office_control"] = _office_control.snapshot()
+        return {"success": True, **snap}
+
+    def _handle_status(self) -> None:
+        self._send_json(self._build_status_payload())
+
+    def _handle_events_stream(self, mode: str = "foreground") -> None:
+        """Multiplexed SSE stream for health, memory, Virtual Office, Cowork, update, and chat job events.
+
+        - foreground: emits an immediate snapshot event then pushes state transitions and
+          change-only periodic health/memory updates.
+        - background: skips snapshot and periodic telemetry; emits only lightweight terminal
+          completion events (chat_job, cowork) for tray notifications.
+        """
+        acquired, cursor = _bridge_event_bus.acquire_client()
+        if not acquired:
+            self._send_json(
+                {"success": False, "error": "Too many concurrent SSE event streams."},
+                status=503,
+            )
+            return
+
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self._send_cors_headers()
+            self.end_headers()
+            self.close_connection = True
+
+            is_background = mode == "background"
+            last_health_json = ""
+            last_memory_key: Optional[Tuple[Any, ...]] = None
+            last_periodic_refresh = time.monotonic()
+
+            if not is_background:
+                health_payload = self._build_status_payload()
+                memory_payload = self._build_memory_status_payload(include_apps=False)
+                office_payload = self._build_team_status_payload()
+                update_payload = _update_manager.get_status()
+                cowork_tasks = [asdict(t) for t in _cowork_orchestrator.list_tasks(limit=30)]
+                snapshot_payload = {
+                    "mode": "foreground",
+                    "health": health_payload,
+                    "memory": memory_payload,
+                    "office": office_payload,
+                    "update": update_payload,
+                    "cowork": {"success": True, "tasks": cowork_tasks},
+                }
+                last_health_json = json.dumps(health_payload, sort_keys=True, ensure_ascii=False)
+                last_memory_key = (
+                    round(float(memory_payload.get("avail_ram_mb") or 0) / 100.0),
+                    memory_payload.get("vram_mb"),
+                    tuple(memory_payload.get("active_engines") or ()),
+                )
+                frame = f"id: {cursor}\nevent: snapshot\ndata: {json.dumps(snapshot_payload, ensure_ascii=False)}\n\n".encode("utf-8")
+                self.wfile.write(frame)
+                self.wfile.flush()
+            else:
+                self.wfile.write(b": background-ready\n\n")
+                self.wfile.flush()
+
+            wait_timeout = 25.0 if is_background else 15.0
+            while True:
+                batch, cursor, closed = _bridge_event_bus.wait_for_events(
+                    after_seq=cursor,
+                    timeout=wait_timeout,
+                    background_only=is_background,
+                )
+                if closed:
+                    return
+
+                wrote_any = False
+                for seq, ev_type, ev_payload in batch:
+                    ev_data = json.dumps(ev_payload, ensure_ascii=False)
+                    frame = f"id: {seq}\nevent: {ev_type}\ndata: {ev_data}\n\n".encode("utf-8")
+                    self.wfile.write(frame)
+                    self.wfile.flush()
+                    wrote_any = True
+
+                now = time.monotonic()
+                if not is_background and (now - last_periodic_refresh) >= 20.0:
+                    last_periodic_refresh = now
+                    health_payload = self._build_status_payload()
+                    h_json = json.dumps(health_payload, sort_keys=True, ensure_ascii=False)
+                    if h_json != last_health_json:
+                        last_health_json = h_json
+                        frame = f"id: {cursor}\nevent: health\ndata: {h_json}\n\n".encode("utf-8")
+                        self.wfile.write(frame)
+                        self.wfile.flush()
+                        wrote_any = True
+
+                    memory_payload = self._build_memory_status_payload(include_apps=False)
+                    m_key = (
+                        round(float(memory_payload.get("avail_ram_mb") or 0) / 100.0),
+                        memory_payload.get("vram_mb"),
+                        tuple(memory_payload.get("active_engines") or ()),
+                    )
+                    if m_key != last_memory_key:
+                        last_memory_key = m_key
+                        m_json = json.dumps(memory_payload, ensure_ascii=False)
+                        frame = f"id: {cursor}\nevent: memory\ndata: {m_json}\n\n".encode("utf-8")
+                        self.wfile.write(frame)
+                        self.wfile.flush()
+                        wrote_any = True
+
+                if not wrote_any:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            _log.debug("_handle_events_stream client disconnected", exc_info=True)
+            return
+        finally:
+            _bridge_event_bus.release_client()
 
     def _handle_get_models(self) -> None:
         local_models, ollama_online = get_all_installed_local_models()
@@ -7643,7 +9488,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         for prov_id, meta in CLOUD_PROVIDERS.items():
             if prov_id == "custom" and not cfg.get("custom_endpoint"):
                 continue
-            keys = get_provider_keys(prov_id)
+            keys = get_provider_keys(prov_id, cfg=cfg)
             has_k = bool(keys) or meta.get("zero_key", False)
             q_status = ledger.get_provider_status(prov_id, keys) if ledger else {"status": "READY", "daily_requests": 0}
 
@@ -7701,6 +9546,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         avail_gb = round(float(mem["avail_phys_mb"]) / 1024.0, 2) if mem.get("avail_phys_mb") is not None else hw.get("ram_avail_gb", hw["ram_total_gb"])
         self._send_json({
             "platform": hw["os"],
+            "platform_os": platform_ops.get_platform_os(),
             "python_version": sys.version.split()[0],
             "ram": {
                 "total_gb": hw["ram_total_gb"],
@@ -8134,26 +9980,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         qp = query_params or {}
         run_id = (qp.get("run_id", [""])[0] or "").strip()
         task_id = (qp.get("task_id", [""])[0] or "").strip()
-        lookup_id = run_id or (f"cowork_{task_id}" if task_id else "")
-        snap: Optional[Dict[str, Any]] = None
-        with _TEAM_RUNS_LOCK:
-            if lookup_id and lookup_id in _TEAM_RUNS:
-                raw_snap = _TEAM_RUNS[lookup_id]
-                snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
-            elif not lookup_id and _TEAM_LATEST_RUN_ID and _TEAM_LATEST_RUN_ID in _TEAM_RUNS:
-                raw_snap = _TEAM_RUNS[_TEAM_LATEST_RUN_ID]
-                snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
-        built_idle = snap is None
-        if built_idle:
-            raw_snap = _build_idle_office_state()
-            snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
-        if not snap.get("tickets") or not (snap.get("tickets") or {}).get("tickets"):
-            snap["tickets"] = _backlog_ticket_board.snapshot()
-        if "org_chart" not in snap:
-            snap["org_chart"] = _office_control.load_org_roster()
-        if not built_idle or "office_control" not in snap:
-            snap["office_control"] = _office_control.snapshot()
-        self._send_json({"success": True, **snap})
+        self._send_json(self._build_team_status_payload(run_id=run_id, task_id=task_id))
 
     def _handle_team_office_control(self, query_params: Optional[Dict[str, List[str]]] = None) -> None:
         qp = query_params or {}
@@ -8326,7 +10153,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return
         if action == "trigger_check":
             ws_str = str(body.get("project_dir") or "").strip()
-            ws = Path(ws_str).resolve() if ws_str and Path(ws_str).is_dir() else None
+            ws: Optional[Path] = None
+            if ws_str:
+                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(ws_str, require_existing_dir=True)
+                if resolved_ws is None:
+                    self._send_json(
+                        {"success": False, "error": ws_err or "Access denied: path is outside registered project workspaces and connected folders."},
+                        status=ws_status,
+                    )
+                    return
+                ws = resolved_ws
             res = _office_control.check_and_mark_routine_due(rid, workspace_dir=ws, force=bool(body.get("force", False)))
             ok_rt = res.get("routine") is not None
             self._send_json({"success": ok_rt, **res, "routines": _office_control.load_routines()}, status=200 if ok_rt else 404)
@@ -8378,6 +10214,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     th = roles[ar].setdefault("thoughts", [])
                     th.append("Sprint stopped by user.")
                 snap = {k: v for k, v in entry.items() if not str(k).startswith("_")}
+        if snap:
+            _bridge_event_bus.publish("office", {"success": True, "run_id": target_id, **snap})
         self._send_json({"success": True, "run_id": target_id, "cancelled": bool(ev is not None or snap), **snap})
 
     def _handle_team_run(self, body: Dict[str, Any]) -> None:
@@ -8546,19 +10384,52 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             }
             _store_team_run_snapshot(run_id, payload)
             if cowork_task_id:
-                artifacts = list((res.get("code_updates") or {}).keys())
-                if ok_sprint:
-                    _cowork_orchestrator.complete_task(
+                try:
+                    code_updates = res.get("code_updates")
+                    artifacts = list(code_updates.keys()) if isinstance(code_updates, dict) else []
+                    if ok_sprint:
+                        deliverables: List[Dict[str, str]] = [
+                            {
+                                "name": os.path.basename(str(art).replace("\\", "/")) or str(art),
+                                "path": str(art),
+                                "type": "file",
+                            }
+                            for art in artifacts
+                        ]
+                        qa_verdict_raw = str(res.get("qa_verdict") or "").strip()
+                        qa_first_line = next(
+                            (line.strip() for line in qa_verdict_raw.splitlines() if line.strip()),
+                            "",
+                        )
+                        if len(qa_first_line) > 160:
+                            qa_first_line = qa_first_line[:157] + "..."
+                        qa_status = (qa_first_line or "QA verification completed").rstrip(".")
+                        summary = (
+                            f"Sprint completed with {len(artifacts)} file artifact(s). "
+                            f"QA status: {qa_status}."
+                        )
+                        _cowork_orchestrator.complete_task(
+                            cowork_task_id,
+                            summary=summary,
+                            deliverables=deliverables,
+                        )
+                    else:
+                        _cowork_orchestrator.update_task_progress(
+                            cowork_task_id,
+                            message=f"Sprint ended with status {payload['status']}: {res.get('error') or 'aborted'}",
+                            sender="Project Manager",
+                        )
+                except Exception as exc:
+                    _log.warning(
+                        "[TeamSprint:%s] Post-sprint Cowork update failed for task %s: %s",
+                        run_id,
                         cowork_task_id,
-                        artifacts=artifacts if artifacts else ["Deliverables WBS Plan", "QA Verdict"],
-                        verified=["QA Architecture Review & Code Verification"],
-                        handoff_notes=f"Sprint completed with {len(artifacts)} file artifact(s).",
+                        exc,
+                        exc_info=True,
                     )
-                else:
-                    _cowork_orchestrator.update_task_progress(
-                        cowork_task_id,
-                        message=f"Sprint ended with status {payload['status']}: {res.get('error') or 'aborted'}",
-                        sender="Project Manager",
+                    append_log(
+                        f"[TeamSprint:{run_id}] Post-sprint Cowork update failed for task {cowork_task_id}: "
+                        f"{type(exc).__name__}: {exc}"
                     )
             return payload
 
@@ -8580,13 +10451,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         payload = _execute_sprint()
         self._send_json(payload)
 
-    def _handle_team_explore(self, body: Dict[str, Any]) -> None:
-        query = body.get("query", "").strip()
-        project_dir_str = body.get("project_dir", "").strip()
-        async_mode = bool(body.get("async_mode", False))
-        if not query:
-            self._send_json({"error": "Exploration query required."}, status=400)
-            return
+    def _dispatch_async_team_task(
+        self,
+        project_dir_str: str,
+        async_mode: bool,
+        run_id_prefix: str,
+        task_label: str,
+        thread_prefix: str,
+        workflow_fn: Callable[[Any, Optional[Path]], Dict[str, Any]],
+        result_fields_fn: Callable[[Dict[str, Any]], Dict[str, Any]],
+    ) -> None:
         ensure_ollama_server()
         p_dir = Path(project_dir_str).resolve() if project_dir_str and Path(project_dir_str).is_dir() else None
         try:
@@ -8596,29 +10470,29 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         if not async_mode:
             team = MultiAgentTeam()
-            res = team.run_code_exploration(query=query, project_dir=p_dir)
+            res = workflow_fn(team, p_dir)
             self._send_json({"success": True, **res})
             return
 
-        run_id = f"explore_{secrets.token_hex(6)}"
+        run_id = f"{run_id_prefix}_{secrets.token_hex(6)}"
         cancel_ev = threading.Event()
         init_snap = _build_idle_office_state()
-        init_snap.update({"run_id": run_id, "task": f"Scout: {query}", "status": "RUNNING", "overall_progress_pct": 6, "active_role": "project_manager"})
+        init_snap.update({"run_id": run_id, "task": task_label, "status": "RUNNING", "overall_progress_pct": 6, "active_role": "project_manager"})
         with _TEAM_RUNS_LOCK:
             _TEAM_CANCEL_EVENTS[run_id] = cancel_ev
         _store_team_run_snapshot(run_id, init_snap)
 
-        def _run_exp() -> None:
+        def _run_task() -> None:
             logs: List[str] = []
             def _on_evt(snap: Dict[str, Any]) -> None:
-                snap["task"] = f"Scout: {query}"
+                snap["task"] = task_label
                 deliv = snap.pop("deliverables", None)
                 if isinstance(deliv, dict):
                     snap.update({k: v for k, v in deliv.items() if v})
                 _store_team_run_snapshot(run_id, snap)
             try:
                 team = MultiAgentTeam(output_fn=lambda m: logs.append(str(m)), event_callback=_on_evt, cancel_event=cancel_ev)
-                res = team.run_code_exploration(query=query, project_dir=p_dir)
+                res = workflow_fn(team, p_dir)
                 off = res.get("office_state") or team.get_office_snapshot()
                 _store_team_run_snapshot(run_id, {
                     "run_id": run_id,
@@ -8628,17 +10502,36 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "active_role": off.get("active_role", "project_manager"),
                     "current_handoff": off.get("current_handoff"),
                     "roles": off.get("roles", {}),
-                    "explorer_findings": res.get("findings", ""),
-                    "citations": res.get("citations", []),
-                    "scanned_files": res.get("scanned_files", []),
+                    **result_fields_fn(res),
                     "messages": [{"id": m.msg_id, "sender": m.sender_role, "sender_model": m.sender_model, "recipient": m.recipient_role, "performative": m.performative, "content": m.content, "timestamp": m.timestamp} for m in team.conversation_log],
                     "raw_log": "\n".join(logs),
                 })
             except Exception as exc:
                 _store_team_run_snapshot(run_id, {"run_id": run_id, "success": False, "status": "FAILED", "error": f"{type(exc).__name__}: {exc}"})
 
-        threading.Thread(target=_run_exp, name=f"HUGURScout-{run_id}", daemon=True).start()
+        threading.Thread(target=_run_task, name=f"{thread_prefix}-{run_id}", daemon=True).start()
         self._send_json({"success": True, "async": True, "run_id": run_id, **init_snap})
+
+    def _handle_team_explore(self, body: Dict[str, Any]) -> None:
+        query = body.get("query", "").strip()
+        project_dir_str = body.get("project_dir", "").strip()
+        async_mode = bool(body.get("async_mode", False))
+        if not query:
+            self._send_json({"error": "Exploration query required."}, status=400)
+            return
+        self._dispatch_async_team_task(
+            project_dir_str=project_dir_str,
+            async_mode=async_mode,
+            run_id_prefix="explore",
+            task_label=f"Scout: {query}",
+            thread_prefix="HUGURScout",
+            workflow_fn=lambda team, p_dir: team.run_code_exploration(query=query, project_dir=p_dir),
+            result_fields_fn=lambda res: {
+                "explorer_findings": res.get("findings", ""),
+                "citations": res.get("citations", []),
+                "scanned_files": res.get("scanned_files", []),
+            },
+        )
 
     def _handle_team_plan(self, body: Dict[str, Any]) -> None:
         task = body.get("task", "").strip()
@@ -8664,58 +10557,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if not bug:
             self._send_json({"error": "Bug description required for debugging."}, status=400)
             return
-        ensure_ollama_server()
-        p_dir = Path(project_dir_str).resolve() if project_dir_str and Path(project_dir_str).is_dir() else None
-        try:
-            from research.multi_agent import MultiAgentTeam
-        except ImportError:
-            from multi_agent import MultiAgentTeam
-
-        if not async_mode:
-            team = MultiAgentTeam()
-            res = team.run_debug_workflow(bug_description=bug, project_dir=p_dir, test_cmd=test_cmd or None)
-            self._send_json({"success": True, **res})
-            return
-
-        run_id = f"debug_{secrets.token_hex(6)}"
-        cancel_ev = threading.Event()
-        init_snap = _build_idle_office_state()
-        init_snap.update({"run_id": run_id, "task": f"Debug: {bug}", "status": "RUNNING", "overall_progress_pct": 6, "active_role": "project_manager"})
-        with _TEAM_RUNS_LOCK:
-            _TEAM_CANCEL_EVENTS[run_id] = cancel_ev
-        _store_team_run_snapshot(run_id, init_snap)
-
-        def _run_dbg() -> None:
-            logs: List[str] = []
-            def _on_evt(snap: Dict[str, Any]) -> None:
-                snap["task"] = f"Debug: {bug}"
-                deliv = snap.pop("deliverables", None)
-                if isinstance(deliv, dict):
-                    snap.update({k: v for k, v in deliv.items() if v})
-                _store_team_run_snapshot(run_id, snap)
-            try:
-                team = MultiAgentTeam(output_fn=lambda m: logs.append(str(m)), event_callback=_on_evt, cancel_event=cancel_ev)
-                res = team.run_debug_workflow(bug_description=bug, project_dir=p_dir, test_cmd=test_cmd or None)
-                off = res.get("office_state") or team.get_office_snapshot()
-                _store_team_run_snapshot(run_id, {
-                    "run_id": run_id,
-                    "success": True,
-                    "status": "CANCELLED" if cancel_ev.is_set() else "COMPLETED",
-                    "overall_progress_pct": 100,
-                    "active_role": off.get("active_role", "project_manager"),
-                    "current_handoff": off.get("current_handoff"),
-                    "roles": off.get("roles", {}),
-                    "debug_report": res,
-                    "code_updates": res.get("code_updates", {}),
-                    "qa_verdict": res.get("qa_verdict", ""),
-                    "messages": [{"id": m.msg_id, "sender": m.sender_role, "sender_model": m.sender_model, "recipient": m.recipient_role, "performative": m.performative, "content": m.content, "timestamp": m.timestamp} for m in team.conversation_log],
-                    "raw_log": "\n".join(logs),
-                })
-            except Exception as exc:
-                _store_team_run_snapshot(run_id, {"run_id": run_id, "success": False, "status": "FAILED", "error": f"{type(exc).__name__}: {exc}"})
-
-        threading.Thread(target=_run_dbg, name=f"HUGURDebug-{run_id}", daemon=True).start()
-        self._send_json({"success": True, "async": True, "run_id": run_id, **init_snap})
+        self._dispatch_async_team_task(
+            project_dir_str=project_dir_str,
+            async_mode=async_mode,
+            run_id_prefix="debug",
+            task_label=f"Debug: {bug}",
+            thread_prefix="HUGURDebug",
+            workflow_fn=lambda team, p_dir: team.run_debug_workflow(
+                bug_description=bug, project_dir=p_dir, test_cmd=test_cmd or None
+            ),
+            result_fields_fn=lambda res: {
+                "debug_report": res,
+                "code_updates": res.get("code_updates", {}),
+                "qa_verdict": res.get("qa_verdict", ""),
+            },
+        )
 
     def _handle_skills_list(self, query_params: Optional[Dict[str, List[str]]] = None) -> None:
         qp = query_params or {}
@@ -8794,14 +10650,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     installed_names = [m.get("name") for m in installed_local if m.get("name")]
                     new_model = installed_names[0] if installed_names else "llama3.2:3b"
                     set_current_model(new_model)
+            _persist_privacy_preferences(is_internet_enabled(), is_factcheck_enabled())
         elif s_id == "factcheck":
             if val and not is_internet_enabled():
                 self._send_json({"success": False, "error": "Factcheck requires internet.", "enabled": False}, status=400)
                 return
             set_factcheck_enabled(val)
+            _persist_privacy_preferences(is_internet_enabled(), is_factcheck_enabled())
         for s in SKILLS_CATALOG:
             if s["id"] == s_id:
                 s["enabled"] = val
+        if s_id in ("internet", "factcheck"):
+            _sync_privacy_skills_catalog()
         # Update custom plugins config if applicable
         p_cfg = get_plugins_config_path()
         if p_cfg.is_file():
@@ -8922,7 +10782,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return
         _emit_sse({"status": f"Connecting to Ollama & checking {clean_model}...", "completed": 0, "total": 100})
         if not ensure_ollama_server(custom_models_path=target_storage):
-            _emit_sse({"status": "error", "error": "Ollama service is offline and could not be started. Please start Ollama."})
+            err_msg = _LAST_OLLAMA_STATUS_MESSAGE or "Ollama service is offline and could not be started. Please start Ollama."
+            _emit_sse({"status": "error", "error": err_msg})
             return
 
         readiness_ol = assess_install_and_run_readiness(clean_model, target_path=target_storage)
@@ -8976,10 +10837,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 _log.debug('PAIBridgeHandler._handle_pull_model (line 7628) suppressed exception', exc_info=True)
 
     def _handle_select_folder(self, title: str = "Select Project Workspace Folder", initial_path: str = "") -> None:
-        """Open native Windows folder picker dialog and return selected path."""
-        folder = open_native_folder_dialog(title=title, initial_path=initial_path)
-        if folder:
-            self._send_json({"success": True, "path": folder, "name": Path(folder).name})
+        """Open native OS folder picker dialog and return selected path or structured status."""
+        res = _open_native_folder_dialog_result(title=title, initial_path=initial_path)
+        if res.path:
+            self._send_json({"success": True, "path": res.path, "name": Path(res.path).name})
+        elif res.unavailable:
+            self._send_json({
+                "success": False,
+                "cancelled": False,
+                "error_code": res.error_code or "dialog_unavailable",
+                "error": res.message or "Native folder picker is unavailable on this host. Enter the path manually.",
+            })
         else:
             self._send_json({"success": False, "cancelled": True})
 
@@ -9026,13 +10894,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         desktop_dir = Path.home() / "Desktop"
         init_dir = str(desktop_dir) if desktop_dir.is_dir() else str(Path.home())
-        selected_folder = open_native_folder_dialog(
+        dialog_res = _open_native_folder_dialog_result(
             title="Choose Folder to Save Image (Default: Desktop)",
             initial_path=init_dir,
         )
-        if not selected_folder:
-            self._send_json({"success": False, "cancelled": True})
+        if not dialog_res.path:
+            if dialog_res.unavailable:
+                self._send_json({
+                    "success": False,
+                    "cancelled": False,
+                    "error_code": dialog_res.error_code or "dialog_unavailable",
+                    "error": dialog_res.message or "Native folder picker is unavailable on this host.",
+                })
+            else:
+                self._send_json({"success": False, "cancelled": True})
             return
+        selected_folder = dialog_res.path
 
         dest_dir = Path(selected_folder).resolve()
         if not dest_dir.is_dir():
@@ -9877,7 +11754,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         is_regenerate_req = bool(body.get("regenerate", False))
 
         topic_isolation_enabled = os.environ.get("HUGUR_TOPIC_ISOLATION", "1").strip() != "0"
-        active_graph_bridge = _get_workspace_graph_bridge(project_path) if project_path else None
+        try:
+            active_graph_bridge = _get_workspace_graph_bridge(project_path) if project_path else None
+        except _WorkspaceAccessError:
+            active_graph_bridge = None
         graph_symbols_hint = active_graph_bridge.all_symbol_names() if (active_graph_bridge and active_graph_bridge.nodes) else None
         session_dag = None
         if session_id_val and (topic_isolation_enabled or has_explicit_parent or explicit_topic_id):
@@ -9908,26 +11788,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         topic_routing: Optional[TopicRoutingDecision] = None
         if session_dag is not None and (has_explicit_parent or explicit_topic_id):
-            target_tid = explicit_topic_id if (explicit_topic_id and explicit_topic_id in session_dag.branches) else ""
-            if not target_tid and has_explicit_parent and explicit_parent_turn_id and str(explicit_parent_turn_id) in session_dag.turns:
-                target_tid = session_dag.turns[str(explicit_parent_turn_id)].topic_id
-            if not target_tid:
-                target_tid = session_dag.active_topic_id or ""
-            target_branch = session_dag.branches.get(target_tid) if target_tid else None
-            coref_explicit = resolve_conversational_coreference(history, mention_clean_query)
-            topic_routing = TopicRoutingDecision(
-                decision="same_topic",
-                target_topic_id=target_tid,
-                target_topic_label=target_branch.label if target_branch else "Main Conversation",
-                similarity_active=1.0,
-                similarity_best_dormant=0.0,
-                attach_workspace=bool(project_path and (target_branch.uses_workspace if target_branch else True)),
-                attach_project_skills=bool(project_path),
-                isolated_history=list(history or []),
-                aligned_search_query=coref_explicit.rewritten_query or mention_clean_query,
-                coref=coref_explicit,
-                reason="Explicit DAG parent_turn_id / topic_id branch continuation.",
-            )
+            try:
+                topic_routing = SemanticTopicRouter().route_explicit(
+                    mention_clean_query,
+                    dag=session_dag,
+                    parent_turn_id=explicit_parent_turn_id if has_explicit_parent else None,
+                    topic_id=explicit_topic_id or None,
+                    history=history,
+                    has_project=bool(project_path),
+                    graph_symbols=graph_symbols_hint,
+                )
+            except Exception:
+                _log.warning(
+                    "PAIBridgeHandler._execute_chat_pipeline_sync explicit topic routing failed; falling back cleanly.",
+                    exc_info=True,
+                )
+                topic_routing = None
         elif topic_isolation_enabled:
             try:
                 topic_routing, session_dag = SemanticTopicRouter().route(
@@ -9938,6 +11814,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     graph_symbols=graph_symbols_hint,
                 )
             except Exception:
+                _log.warning(
+                    "PAIBridgeHandler._execute_chat_pipeline_sync automatic topic routing failed; falling back cleanly.",
+                    exc_info=True,
+                )
                 topic_routing = None
 
         if topic_routing is not None:
@@ -11089,41 +12969,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         session_id = str(body.get("session_id") or "").strip()
         if res.get("success") and session_id:
             prompt = str(body.get("prompt") or "").strip()
-            _tr_meta = res.get("topic_routing") or {}
             user_rec = {"role": "user", "text": prompt, "timestamp": time.strftime("%I:%M %p")}
-            assistant_rec = {
-                "role": "assistant",
-                "text": res.get("response", ""),
-                "thinking": res.get("thinking", ""),
-                "topic_id": str(body.get("topic_id") or _tr_meta.get("topic_id") or ""),
-                "workspace_attached": bool(_tr_meta.get("attach_workspace", False)),
-                "model": res.get("model", ""),
-                "timestamp": time.strftime("%I:%M %p"),
-            }
-            dag_parent = body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
-            dag_meta = _chat_job_manager.save_turn_to_session_disk(
-                session_id,
-                user_rec,
-                assistant_rec,
-                parent_turn_id=dag_parent,
-                topic_id=str(body.get("topic_id") or _tr_meta.get("topic_id") or ""),
-                regenerate=bool(body.get("regenerate", False)),
-            )
-            if dag_meta:
-                res["user_turn_id"] = dag_meta.get("user_turn_id")
-                res["assistant_turn_id"] = dag_meta.get("assistant_turn_id")
-                res["user_sibling_count"] = dag_meta.get("user_sibling_count", 1)
-                res["assistant_sibling_count"] = dag_meta.get("assistant_sibling_count", 1)
-                res["dag_active_path"] = dag_meta.get("active_path", [])
-                if isinstance(res.get("topic_routing"), dict):
-                    res["topic_routing"]["topic_id"] = dag_meta.get("topic_id") or res["topic_routing"].get("topic_id")
-                    res["topic_routing"]["branches"] = dag_meta.get("branches", [])
-                else:
-                    res["topic_routing"] = {
-                        "decision": "same_topic",
-                        "topic_id": dag_meta.get("topic_id", ""),
-                        "branches": dag_meta.get("branches", []),
-                    }
+            _persist_chat_turn_and_enrich(session_id, body, res, user_rec)
         status = 200 if res.get("success", True) else 400
         self._send_json(res, status=status)
 
@@ -11233,47 +13080,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if cur_job and cur_job.get("status") == "aborted":
                     return
                 if res.get("success"):
-                    _tr_meta = res.get("topic_routing") or {}
-                    assistant_rec = {
-                        "role": "assistant",
-                        "text": res.get("response", ""),
-                        "thinking": res.get("thinking", ""),
-                        "grounding": res.get("grounding", []),
-                        "factcheck": res.get("factcheck"),
-                        "applied_skills": res.get("applied_skills", []),
-                        "summoned_agents": res.get("summoned_agents", []),
-                        "learned_skill": res.get("learned_skill"),
-                        "workflow_worthy": bool(res.get("workflow_worthy", False)),
-                        "topic_id": _tr_meta.get("topic_id", ""),
-                        "workspace_attached": bool(_tr_meta.get("attach_workspace", False)),
-                        "model": res.get("model", model),
-                        "openui_profile": res.get("openui_profile", "off"),
-                        "timestamp": time.strftime("%I:%M %p")
-                    }
-                    dag_parent = body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
-                    dag_meta = _chat_job_manager.save_turn_to_session_disk(
+                    _persist_chat_turn_and_enrich(
                         session_id,
+                        body,
+                        res,
                         user_rec,
-                        assistant_rec,
-                        parent_turn_id=dag_parent,
-                        topic_id=str(body.get("topic_id") or _tr_meta.get("topic_id") or ""),
-                        regenerate=bool(body.get("regenerate", False)),
+                        fallback_model=model,
                     )
-                    if dag_meta:
-                        res["user_turn_id"] = dag_meta.get("user_turn_id")
-                        res["assistant_turn_id"] = dag_meta.get("assistant_turn_id")
-                        res["user_sibling_count"] = dag_meta.get("user_sibling_count", 1)
-                        res["assistant_sibling_count"] = dag_meta.get("assistant_sibling_count", 1)
-                        res["dag_active_path"] = dag_meta.get("active_path", [])
-                        if isinstance(res.get("topic_routing"), dict):
-                            res["topic_routing"]["topic_id"] = dag_meta.get("topic_id") or res["topic_routing"].get("topic_id")
-                            res["topic_routing"]["branches"] = dag_meta.get("branches", [])
-                        else:
-                            res["topic_routing"] = {
-                                "decision": "same_topic",
-                                "topic_id": dag_meta.get("topic_id", ""),
-                                "branches": dag_meta.get("branches", []),
-                            }
                     _chat_job_manager.update_job(task_id, status="completed", phase="Done", result=res)
                     _chat_job_manager.emit_event(task_id, "done", {"result": res})
                 else:
@@ -11349,6 +13162,59 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         })
 
 
+def _persist_chat_turn_and_enrich(
+    session_id: str,
+    body: Dict[str, Any],
+    res: Dict[str, Any],
+    user_rec: Dict[str, Any],
+    fallback_model: str = "",
+) -> Dict[str, Any]:
+    """Persist a completed chat turn to session disk and enrich ``res`` with DAG metadata."""
+    _tr_meta = res.get("topic_routing") if isinstance(res.get("topic_routing"), dict) else {}
+    resolved_topic_id = str(body.get("topic_id") or _tr_meta.get("topic_id") or "")
+    assistant_rec = {
+        "role": "assistant",
+        "text": res.get("response", ""),
+        "thinking": res.get("thinking", ""),
+        "grounding": res.get("grounding", []),
+        "factcheck": res.get("factcheck"),
+        "applied_skills": res.get("applied_skills", []),
+        "summoned_agents": res.get("summoned_agents", []),
+        "learned_skill": res.get("learned_skill"),
+        "workflow_worthy": bool(res.get("workflow_worthy", False)),
+        "topic_id": resolved_topic_id,
+        "workspace_attached": bool(_tr_meta.get("attach_workspace", False)),
+        "model": res.get("model", fallback_model),
+        "openui_profile": res.get("openui_profile", "off"),
+        "timestamp": time.strftime("%I:%M %p"),
+    }
+    dag_parent = body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
+    dag_meta = _chat_job_manager.save_turn_to_session_disk(
+        session_id,
+        user_rec,
+        assistant_rec,
+        parent_turn_id=dag_parent,
+        topic_id=resolved_topic_id,
+        regenerate=bool(body.get("regenerate", False)),
+    )
+    if dag_meta:
+        res["user_turn_id"] = dag_meta.get("user_turn_id")
+        res["assistant_turn_id"] = dag_meta.get("assistant_turn_id")
+        res["user_sibling_count"] = dag_meta.get("user_sibling_count", 1)
+        res["assistant_sibling_count"] = dag_meta.get("assistant_sibling_count", 1)
+        res["dag_active_path"] = dag_meta.get("active_path", [])
+        if isinstance(res.get("topic_routing"), dict):
+            res["topic_routing"]["topic_id"] = dag_meta.get("topic_id") or res["topic_routing"].get("topic_id")
+            res["topic_routing"]["branches"] = dag_meta.get("branches", [])
+        else:
+            res["topic_routing"] = {
+                "decision": "same_topic",
+                "topic_id": dag_meta.get("topic_id", ""),
+                "branches": dag_meta.get("branches", []),
+            }
+    return dag_meta
+
+
 def _is_posix_parent_alive(parent_pid: int, initial_ppid: int) -> bool:
     """Check whether the monitored POSIX parent process is still alive."""
     if parent_pid <= 1:
@@ -11407,6 +13273,7 @@ _OPENAI_HTTP_STATUS_TEXT = {
     404: "404 Not Found",
     409: "409 Conflict",
     413: "413 Payload Too Large",
+    415: "415 Unsupported Media Type",
     500: "500 Internal Server Error",
     502: "502 Bad Gateway",
 }
@@ -11495,6 +13362,77 @@ def _is_valid_openai_host(host_header: str, bound_port: int) -> bool:
     return h in allowed
 
 
+def _is_loopback_origin(origin: str) -> bool:
+    """Return True if origin is strictly an http(s) loopback origin with no credentials, path, or query."""
+    if not origin or not isinstance(origin, str):
+        return False
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in origin):
+        return False
+    if "?" in origin or "#" in origin or ";" in origin:
+        return False
+    try:
+        parsed = urllib.parse.urlparse(origin)
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return False
+    if parsed.netloc.endswith(":"):
+        return False
+    if port is not None and not (1 <= port <= 65535):
+        return False
+    if parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+        return False
+    return not (parsed.path or parsed.params or parsed.query or parsed.fragment)
+
+
+_OPENAI_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _parse_http_origin(origin_header: str) -> Optional[Tuple[str, str, Optional[int]]]:
+    """Parse an HTTP(S) Origin header into (scheme, hostname, port) or None if invalid."""
+    raw = (origin_header or "").strip()
+    if not raw or raw == "*" or raw.lower() == "null":
+        return None
+    if any(ch in raw for ch in ("\r", "\n", "\x00")):
+        return None
+    try:
+        parsed = urllib.parse.urlparse(raw)
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https"):
+        return None
+    if not parsed.hostname:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    if parsed.path or parsed.params or parsed.query or parsed.fragment:
+        return None
+    return (parsed.scheme, parsed.hostname.lower(), port)
+
+
+def _is_valid_openai_origin(
+    origin_header: str,
+    allowed_origins: Optional[List[str]] = None,
+) -> bool:
+    """Allow only loopback http(s) origins (127.0.0.1, localhost, ::1) or explicit allowlist."""
+    parsed = _parse_http_origin(origin_header)
+    if parsed is None:
+        return False
+    _scheme, hostname, _port = parsed
+    if hostname in _OPENAI_LOOPBACK_HOSTS:
+        return _is_loopback_origin(origin_header)
+    if allowed_origins:
+        for candidate in allowed_origins:
+            cand_parsed = _parse_http_origin(str(candidate or ""))
+            if cand_parsed is not None and cand_parsed == parsed:
+                return True
+    return False
+
+
 def _find_free_loopback_port(preferred: int) -> int:
     """Find an available loopback port near preferred, falling back to OS ephemeral."""
     start = max(1024, min(65500, preferred + 1))
@@ -11529,7 +13467,7 @@ class _LoopbackOpenAIHTTPServer(ThreadingHTTPServer):
 
 
 class OpenAILocalHandler(BaseHTTPRequestHandler):
-    """Isolated HTTP handler serving /v1/models and /v1/chat/completions only.
+    """Isolated HTTP handler serving /v1/models, /v1/chat/completions, and /v1/embeddings only.
 
     Never exposes internal /api/* routes, PAI_BRIDGE_TOKEN, or desktop filesystem actions.
     """
@@ -11545,11 +13483,40 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         if not self._owner.cors_enabled:
             return
         origin = (self.headers.get("Origin") or "").strip()
-        self.send_header("Access-Control-Allow-Origin", origin if origin else "*")
+        if not origin or not _is_valid_openai_origin(origin, getattr(self._owner, "cors_allowed_origins", None)):
+            return
+        self.send_header("Access-Control-Allow-Origin", origin)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Requested-With")
         self.send_header("Access-Control-Max-Age", "600")
         self.send_header("Vary", "Origin")
+
+    def _graceful_close_after_error(self) -> None:
+        """Half-close write side and briefly drain bounded unread POST bytes to prevent TCP RST on Windows."""
+        conn = getattr(self, "connection", None)
+        if conn is None:
+            return
+        try:
+            conn.shutdown(socket.SHUT_WR)
+        except OSError:
+            return
+        prev_timeout = None
+        try:
+            prev_timeout = conn.gettimeout()
+            conn.settimeout(0.05)
+            drained = 0
+            while drained < 8192:
+                chunk = conn.recv(min(4096, 8192 - drained))
+                if not chunk:
+                    break
+                drained += len(chunk)
+        except OSError:
+            return
+        finally:
+            try:
+                conn.settimeout(prev_timeout)
+            except OSError:
+                return
 
     def _send_openai_json(self, payload: Dict[str, Any], status: int = 200) -> None:
         try:
@@ -11561,8 +13528,41 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             self._emit_cors_headers()
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
+            if status >= 400 and getattr(self, "command", "") == "POST":
+                self._graceful_close_after_error()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
+
+    def _drain_small_request_body(self, max_bytes: int = 65536) -> None:
+        """Drain a small unread request body before sending an early error response.
+
+        On Windows (Winsock2), closing a socket while unread request bytes remain
+        in the receive buffer emits a TCP RST (WSAECONNRESET) that can discard
+        the HTTP 401/403/415 response before the client reads it.
+        """
+        if getattr(self, "_body_consumed", False):
+            return
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            return
+        if length <= 0 or length > max_bytes:
+            return
+        self._body_consumed = True
+        prev_timeout = None
+        try:
+            prev_timeout = self.connection.gettimeout()
+            if prev_timeout is None or prev_timeout > 0.5:
+                self.connection.settimeout(0.5)
+            self.rfile.read(length)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError):
+            pass
+        finally:
+            try:
+                self.connection.settimeout(prev_timeout)
+            except OSError:
+                pass
 
     def _send_openai_error(
         self,
@@ -11572,6 +13572,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         code: Optional[str] = None,
         param: Optional[str] = None,
     ) -> None:
+        if getattr(self, "command", "") in ("POST", "PUT", "PATCH") and status != 413:
+            self._drain_small_request_body()
         self._send_openai_json(
             {
                 "error": {
@@ -11584,10 +13586,31 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             status=status,
         )
 
+    def _drain_small_request_body(self, max_bytes: int = 65536) -> None:
+        """Drain small unread POST bodies before closing so Windows clients receive 401/403/404 instead of TCP RST."""
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            length = 0
+        if 0 < length <= max_bytes:
+            prev_timeout = None
+            try:
+                prev_timeout = self.connection.gettimeout()
+                self.connection.settimeout(1.0)
+                self.rfile.read(length)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError):
+                _log.debug("OpenAILocalHandler: failed draining small request body", exc_info=True)
+            finally:
+                try:
+                    self.connection.settimeout(prev_timeout)
+                except OSError:
+                    _log.debug("OpenAILocalHandler: failed restoring socket timeout", exc_info=True)
+
     def _validate_host(self, started: float, method: str, path: str) -> bool:
         bound_port = self.server.server_address[1]
         host_hdr = self.headers.get("Host", "")
         if not _is_valid_openai_host(host_hdr, bound_port):
+            self._drain_small_request_body()
             msg = "Forbidden: invalid Host header"
             self._owner.record_log(
                 method=method,
@@ -11601,6 +13624,67 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _validate_origin(self, started: float, method: str, path: str) -> bool:
+        raw_origin = self.headers.get("Origin")
+        origin = raw_origin.strip() if raw_origin is not None else ""
+        sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if self._owner.cors_enabled:
+            bad_origin = raw_origin is not None and not _is_valid_openai_origin(
+                origin, getattr(self._owner, "cors_allowed_origins", None)
+            )
+            cross_site_without_origin = raw_origin is None and sec_fetch_site == "cross-site"
+            if bad_origin or cross_site_without_origin:
+                msg = "Forbidden: Origin is not an allowed loopback origin."
+                self._owner.record_log(
+                    method=method,
+                    path=path,
+                    status=403,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error="Origin not allowed",
+                    headers=self.headers,
+                )
+                self._send_openai_error(403, msg, err_type="permission_error", code="origin_not_allowed")
+                return False
+            return True
+
+        bound_port = self.server.server_address[1]
+        allowed_same_origins = {
+            f"http://127.0.0.1:{bound_port}",
+            f"http://localhost:{bound_port}",
+            f"http://[::1]:{bound_port}",
+        }
+        origin_rejected = raw_origin is not None and origin.lower() not in allowed_same_origins
+        if origin_rejected or sec_fetch_site == "cross-site":
+            msg = "CORS is disabled on the HUGUR Local OpenAI Server."
+            self._owner.record_log(
+                method=method,
+                path=path,
+                status=403,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error="CORS disabled",
+                headers=self.headers,
+            )
+            self._send_openai_error(403, msg, err_type="permission_error", code="cors_disabled")
+            return False
+        return True
+
+    def _validate_json_content_type(self, started: float, method: str, path: str) -> bool:
+        content_type_raw = self.headers.get("Content-Type") or ""
+        media_type = content_type_raw.split(";", 1)[0].strip().lower()
+        if media_type != "application/json":
+            msg = "Unsupported Media Type: Content-Type must be application/json."
+            self._owner.record_log(
+                method=method,
+                path=path,
+                status=415,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error="Unsupported Media Type",
+                headers=self.headers,
+            )
+            self._send_openai_error(415, msg, err_type="invalid_request_error", code="unsupported_media_type")
+            return False
+        return True
+
     def _validate_bearer_auth(self, started: float, method: str, path: str) -> bool:
         if not self._owner.require_auth:
             return True
@@ -11610,6 +13694,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         if auth_hdr.lower().startswith("bearer "):
             token = auth_hdr[7:].strip()
         if not token or not expected or not hmac.compare_digest(token, expected):
+            self._drain_small_request_body()
             msg = "Incorrect API key provided or missing Authorization: Bearer header."
             self._owner.record_log(
                 method=method,
@@ -11627,6 +13712,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         started = time.perf_counter()
         path = urllib.parse.urlparse(self.path).path
         if not self._validate_host(started, "OPTIONS", path):
+            return
+        if not self._validate_origin(started, "OPTIONS", path):
             return
         if not path.startswith("/v1/"):
             msg = f"Unknown endpoint: {path}"
@@ -11652,6 +13739,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             )
             self._send_openai_error(403, msg, err_type="permission_error", code="cors_disabled")
             return
+        if not self._validate_origin(started, "OPTIONS", path):
+            return
         self._owner.record_log(
             method="OPTIONS",
             path=path,
@@ -11675,6 +13764,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         if path in ("/v1/models", "/v1/models/"):
             if not self._validate_bearer_auth(started, "GET", path):
                 return
+            if not self._validate_origin(started, "GET", path):
+                return
             models_payload = self._owner.list_openai_models()
             self._owner.record_log(
                 method="GET",
@@ -11687,6 +13778,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
         if path.startswith("/v1/models/"):
             if not self._validate_bearer_auth(started, "GET", path):
+                return
+            if not self._validate_origin(started, "GET", path):
                 return
             requested_id = urllib.parse.unquote(path[len("/v1/models/"):]).strip()
             models_payload = self._owner.list_openai_models()
@@ -11734,7 +13827,12 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if not self._validate_host(started, "POST", path):
             return
-        if path not in ("/v1/chat/completions", "/v1/chat/completions/"):
+        if path in ("/v1/chat/completions", "/v1/chat/completions/"):
+            norm_path = "/v1/chat/completions"
+        elif path in ("/v1/embeddings", "/v1/embeddings/"):
+            norm_path = "/v1/embeddings"
+        else:
+            self._drain_small_request_body()
             msg = f"Unknown endpoint: {path}"
             self._owner.record_log(
                 method="POST",
@@ -11746,7 +13844,11 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             )
             self._send_openai_error(404, msg, code="not_found")
             return
-        if not self._validate_bearer_auth(started, "POST", "/v1/chat/completions"):
+        if not self._validate_bearer_auth(started, "POST", norm_path):
+            return
+        if not self._validate_origin(started, "POST", "/v1/chat/completions"):
+            return
+        if not self._validate_json_content_type(started, "POST", "/v1/chat/completions"):
             return
 
         try:
@@ -11757,7 +13859,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             msg = "Request body exceeds maximum allowed size."
             self._owner.record_log(
                 method="POST",
-                path="/v1/chat/completions",
+                path=norm_path,
                 status=413,
                 latency_ms=(time.perf_counter() - started) * 1000.0,
                 error=msg,
@@ -11767,6 +13869,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
 
         try:
+            self._body_consumed = True
             raw_body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
             body = json.loads(raw_body)
             if not isinstance(body, dict):
@@ -11775,7 +13878,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             msg = f"Invalid JSON payload: {exc}"
             self._owner.record_log(
                 method="POST",
-                path="/v1/chat/completions",
+                path=norm_path,
                 status=400,
                 latency_ms=(time.perf_counter() - started) * 1000.0,
                 error="Invalid JSON payload",
@@ -11784,6 +13887,165 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             self._send_openai_error(400, msg, code="invalid_json")
             return
 
+        if norm_path == "/v1/embeddings":
+            self._handle_embeddings(started, body)
+            return
+        self._handle_chat_completions(started, body)
+
+    def _handle_embeddings(self, started: float, body: Dict[str, Any]) -> None:
+        model_name = str(body.get("model") or "").strip()
+        if not model_name:
+            msg = "Missing required parameter: 'model'."
+            self._owner.record_log(
+                method="POST",
+                path="/v1/embeddings",
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, param="model", code="missing_model")
+            return
+
+        raw_input = body.get("input")
+        inputs: List[str] = []
+        if isinstance(raw_input, str):
+            if not raw_input:
+                msg = "Invalid parameter: 'input' must be a non-empty string or list of non-empty strings."
+                self._owner.record_log(
+                    method="POST",
+                    path="/v1/embeddings",
+                    model=model_name,
+                    status=400,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error=msg,
+                    headers=self.headers,
+                )
+                self._send_openai_error(400, msg, param="input", code="invalid_input")
+                return
+            inputs = [raw_input]
+        elif isinstance(raw_input, list) and len(raw_input) > 0 and all(isinstance(x, str) and len(x) > 0 for x in raw_input):
+            inputs = list(raw_input)
+        else:
+            msg = "Invalid parameter: 'input' must be a non-empty string or list of non-empty strings."
+            self._owner.record_log(
+                method="POST",
+                path="/v1/embeddings",
+                model=model_name,
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, param="input", code="invalid_input")
+            return
+
+        encoding_format = str(body.get("encoding_format") or "float").strip().lower()
+        if encoding_format not in ("float", "base64"):
+            msg = "Invalid parameter: 'encoding_format' must be 'float' or 'base64'."
+            self._owner.record_log(
+                method="POST",
+                path="/v1/embeddings",
+                model=model_name,
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, param="encoding_format", code="invalid_encoding_format")
+            return
+
+        dimensions: Optional[int] = None
+        if "dimensions" in body and body.get("dimensions") is not None:
+            raw_dim = body.get("dimensions")
+            if isinstance(raw_dim, bool) or not isinstance(raw_dim, int) or raw_dim <= 0:
+                msg = "Invalid parameter: 'dimensions' must be a positive integer."
+                self._owner.record_log(
+                    method="POST",
+                    path="/v1/embeddings",
+                    model=model_name,
+                    status=400,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error=msg,
+                    headers=self.headers,
+                )
+                self._send_openai_error(400, msg, param="dimensions", code="invalid_dimensions")
+                return
+            dimensions = raw_dim
+
+        ok, res = _execute_local_ollama_embeddings(
+            model_name=model_name,
+            inputs=inputs,
+            dimensions=dimensions,
+        )
+        if not ok:
+            err_msg = str(res.get("error") or "Local embeddings backend returned an error.")
+            status_code = int(res.get("status") or 502)
+            self._owner.record_log(
+                method="POST",
+                path="/v1/embeddings",
+                model=model_name,
+                stream=False,
+                status=status_code,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=err_msg[:240],
+                headers=self.headers,
+            )
+            self._send_openai_error(
+                status_code,
+                err_msg,
+                err_type="server_error" if status_code >= 500 else "invalid_request_error",
+                code="model_not_found" if status_code == 404 else "backend_error",
+            )
+            return
+
+        embeddings_list = res.get("embeddings") or []
+        data_items: List[Dict[str, Any]] = []
+        if encoding_format == "base64":
+            import struct
+            for idx, vec in enumerate(embeddings_list):
+                packed = struct.pack(f"<{len(vec)}f", *[float(v) for v in vec])
+                data_items.append(
+                    {
+                        "object": "embedding",
+                        "index": idx,
+                        "embedding": base64.b64encode(packed).decode("ascii"),
+                    }
+                )
+        else:
+            for idx, vec in enumerate(embeddings_list):
+                data_items.append(
+                    {
+                        "object": "embedding",
+                        "index": idx,
+                        "embedding": vec,
+                    }
+                )
+
+        prompt_tokens = int(res.get("prompt_tokens", 0))
+        total_tokens = int(res.get("total_tokens", prompt_tokens))
+        resp_payload = {
+            "object": "list",
+            "data": data_items,
+            "model": model_name,
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "total_tokens": total_tokens,
+            },
+        }
+        self._owner.record_log(
+            method="POST",
+            path="/v1/embeddings",
+            model=model_name,
+            stream=False,
+            status=200,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            token_estimate=total_tokens,
+            headers=self.headers,
+        )
+        self._send_openai_json(resp_payload, status=200)
+
+    def _handle_chat_completions(self, started: float, body: Dict[str, Any]) -> None:
         model_name = str(body.get("model") or "").strip()
         messages = body.get("messages")
         if not model_name:
@@ -11813,23 +14075,88 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
 
         try:
+            ollama_messages, passthrough_messages = _prepare_openai_chat_messages(messages)
+        except ValueError as exc:
+            msg = str(exc)
+            err_code = "invalid_image_url" if "image_url" in msg.lower() else "invalid_messages"
+            self._owner.record_log(
+                method="POST",
+                path="/v1/chat/completions",
+                model=model_name,
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg[:240],
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, param="messages", code=err_code)
+            return
+
+        try:
             temperature = float(body.get("temperature", 0.7))
         except (TypeError, ValueError):
             temperature = 0.7
         temperature = max(0.0, min(2.0, temperature))
 
-        max_tokens_raw = body.get("max_tokens")
+        max_tokens_raw = body.get("max_completion_tokens")
+        if max_tokens_raw is None:
+            max_tokens_raw = body.get("max_tokens")
+        max_tokens: Optional[int] = None
         num_ctx = 4096
         if max_tokens_raw is not None:
             try:
-                req_max = max(64, min(32768, int(max_tokens_raw)))
-                num_ctx = max(num_ctx, min(32768, req_max * 2))
+                if not isinstance(max_tokens_raw, bool):
+                    req_max = max(1, min(32768, int(max_tokens_raw)))
+                    max_tokens = req_max
+                    num_ctx = max(num_ctx, min(32768, req_max * 2))
             except (TypeError, ValueError):
-                pass
+                _log.debug("_handle_chat_completions: ignoring invalid max_tokens=%r", max_tokens_raw)
+
+        top_p: Optional[float] = None
+        if body.get("top_p") is not None:
+            try:
+                top_p = max(0.0, min(1.0, float(body.get("top_p"))))
+            except (TypeError, ValueError):
+                _log.debug("_handle_chat_completions: ignoring invalid top_p")
+
+        stop: Optional[List[str]] = None
+        raw_stop = body.get("stop")
+        if isinstance(raw_stop, str) and raw_stop:
+            stop = [raw_stop]
+        elif isinstance(raw_stop, list):
+            stop_list = [str(s) for s in raw_stop if isinstance(s, str) and s]
+            if stop_list:
+                stop = stop_list
+
+        seed: Optional[int] = None
+        if body.get("seed") is not None and not isinstance(body.get("seed"), bool):
+            try:
+                seed = int(body.get("seed"))
+            except (TypeError, ValueError):
+                _log.debug("_handle_chat_completions: ignoring invalid seed")
+
+        presence_penalty: Optional[float] = None
+        if body.get("presence_penalty") is not None:
+            try:
+                presence_penalty = max(-2.0, min(2.0, float(body.get("presence_penalty"))))
+            except (TypeError, ValueError):
+                _log.debug("_handle_chat_completions: ignoring invalid presence_penalty")
+
+        frequency_penalty: Optional[float] = None
+        if body.get("frequency_penalty") is not None:
+            try:
+                frequency_penalty = max(-2.0, min(2.0, float(body.get("frequency_penalty"))))
+            except (TypeError, ValueError):
+                _log.debug("_handle_chat_completions: ignoring invalid frequency_penalty")
+
+        tools = body.get("tools") if isinstance(body.get("tools"), list) else None
+        tool_choice = body.get("tool_choice")
+        response_format = body.get("response_format") if isinstance(body.get("response_format"), dict) else None
+        stream_options = body.get("stream_options") if isinstance(body.get("stream_options"), dict) else None
+        include_usage = bool(stream_options and stream_options.get("include_usage"))
 
         stream = bool(body.get("stream", False))
         prompt_text = _format_openai_messages_to_prompt(messages)
-        prompt_tokens = max(1, len(prompt_text) // 4)
+        est_prompt_tokens = max(1, len(prompt_text) // 4)
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         created_ts = int(time.time())
 
@@ -11840,21 +14167,65 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 created_ts=created_ts,
                 model_name=model_name,
                 prompt_text=prompt_text,
-                prompt_tokens=prompt_tokens,
+                prompt_tokens=est_prompt_tokens,
                 temperature=temperature,
                 num_ctx=num_ctx,
+                ollama_messages=ollama_messages,
+                passthrough_messages=passthrough_messages,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                stop=stop,
+                seed=seed,
+                presence_penalty=presence_penalty,
+                frequency_penalty=frequency_penalty,
+                tools=tools,
+                tool_choice=tool_choice,
+                response_format=response_format,
+                include_usage=include_usage,
             )
             return
 
-        ok, reply_text = _execute_local_ollama_query(
-            model_name=model_name,
-            prompt=prompt_text,
-            temperature=temperature,
-            num_ctx=num_ctx,
-        )
+        if _execute_local_ollama_query is not _ORIGINAL_EXECUTE_LOCAL_OLLAMA_QUERY:
+            ok, reply_text = _execute_local_ollama_query(
+                model_name=model_name,
+                prompt=prompt_text,
+                temperature=temperature,
+                num_ctx=num_ctx,
+            )
+            if not ok:
+                err_msg = str(reply_text or "Local inference backend returned an error.")
+                status_code = 404 if "not found" in err_msg.lower() or "not installed" in err_msg.lower() else 502
+                res_obj: Dict[str, Any] = {"error": err_msg, "status": status_code}
+            else:
+                res_obj = {
+                    "content": str(reply_text or ""),
+                    "tool_calls": [],
+                    "finish_reason": "stop",
+                    "usage": None,
+                }
+        else:
+            ok, res_obj = _execute_local_ollama_chat(
+                model_name=model_name,
+                ollama_messages=ollama_messages,
+                passthrough_messages=passthrough_messages,
+                temperature=temperature,
+                num_ctx=num_ctx,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                stop=stop,
+                seed=seed,
+                presence_penalty=presence_penalty,
+                frequency_penalty=frequency_penalty,
+                tools=tools,
+                tool_choice=tool_choice,
+                response_format=response_format,
+                stream=False,
+                include_usage=False,
+            )
+
         if not ok:
-            err_msg = str(reply_text or "Local inference backend returned an error.")
-            status_code = 404 if "not found" in err_msg.lower() or "not installed" in err_msg.lower() else 502
+            err_msg = str(res_obj.get("error") or "Local inference backend returned an error.")
+            status_code = int(res_obj.get("status") or (404 if "not found" in err_msg.lower() or "not installed" in err_msg.lower() else 502))
             self._owner.record_log(
                 method="POST",
                 path="/v1/chat/completions",
@@ -11862,7 +14233,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 stream=False,
                 status=status_code,
                 latency_ms=(time.perf_counter() - started) * 1000.0,
-                token_estimate=prompt_tokens,
+                token_estimate=est_prompt_tokens,
                 error=err_msg[:240],
                 headers=self.headers,
             )
@@ -11874,7 +14245,26 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             )
             return
 
-        completion_tokens = max(1, len(reply_text) // 4) if reply_text else 0
+        reply_text = str(res_obj.get("content") or "")
+        tool_calls = res_obj.get("tool_calls") or []
+        finish_reason = str(res_obj.get("finish_reason") or ("tool_calls" if tool_calls else "stop"))
+        backend_usage = res_obj.get("usage")
+        if isinstance(backend_usage, dict):
+            prompt_tokens = int(backend_usage.get("prompt_tokens", est_prompt_tokens))
+            completion_tokens = int(backend_usage.get("completion_tokens", 0))
+            total_tokens = int(backend_usage.get("total_tokens", prompt_tokens + completion_tokens))
+        else:
+            prompt_tokens = est_prompt_tokens
+            completion_tokens = max(1, len(reply_text) // 4) if reply_text else 0
+            total_tokens = prompt_tokens + completion_tokens
+
+        assistant_msg: Dict[str, Any] = {
+            "role": "assistant",
+            "content": reply_text if reply_text else (None if tool_calls else ""),
+        }
+        if tool_calls:
+            assistant_msg["tool_calls"] = tool_calls
+
         resp_payload = {
             "id": completion_id,
             "object": "chat.completion",
@@ -11883,17 +14273,14 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             "choices": [
                 {
                     "index": 0,
-                    "message": {
-                        "role": "assistant",
-                        "content": reply_text,
-                    },
-                    "finish_reason": "stop",
+                    "message": assistant_msg,
+                    "finish_reason": finish_reason,
                 }
             ],
             "usage": {
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
-                "total_tokens": prompt_tokens + completion_tokens,
+                "total_tokens": total_tokens,
             },
         }
         self._owner.record_log(
@@ -11903,7 +14290,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             stream=False,
             status=200,
             latency_ms=(time.perf_counter() - started) * 1000.0,
-            token_estimate=prompt_tokens + completion_tokens,
+            token_estimate=total_tokens,
             headers=self.headers,
         )
         self._send_openai_json(resp_payload, status=200)
@@ -11918,9 +14305,22 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         prompt_tokens: int,
         temperature: float,
         num_ctx: int,
+        ollama_messages: Optional[List[Dict[str, Any]]] = None,
+        passthrough_messages: Optional[List[Dict[str, Any]]] = None,
+        max_tokens: Optional[int] = None,
+        top_p: Optional[float] = None,
+        stop: Optional[List[str]] = None,
+        seed: Optional[int] = None,
+        presence_penalty: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_choice: Optional[Any] = None,
+        response_format: Optional[Dict[str, Any]] = None,
+        include_usage: bool = False,
     ) -> None:
         disconnected = [False]
         emitted_chars = [0]
+        emitted_tool_calls = [False]
 
         def _write_sse_chunk(chunk_obj: Dict[str, Any]) -> None:
             if disconnected[0]:
@@ -11981,21 +14381,84 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 }
             )
 
-        ok, full_text = _execute_local_ollama_query(
-            model_name=model_name,
-            prompt=prompt_text,
-            temperature=temperature,
-            num_ctx=num_ctx,
-            on_token=_on_token,
-            abort_fn=lambda: disconnected[0],
-        )
+        def _on_delta(delta_obj: Dict[str, Any]) -> None:
+            if disconnected[0] or not isinstance(delta_obj, dict):
+                return
+            tok = delta_obj.get("content")
+            if isinstance(tok, str) and tok:
+                _on_token(tok)
+            tc_deltas = delta_obj.get("tool_calls")
+            if isinstance(tc_deltas, list) and tc_deltas:
+                emitted_tool_calls[0] = True
+                _write_sse_chunk(
+                    {
+                        "id": completion_id,
+                        "object": "chat.completion.chunk",
+                        "created": created_ts,
+                        "model": model_name,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"tool_calls": tc_deltas},
+                                "finish_reason": None,
+                            }
+                        ],
+                    }
+                )
+
+        if _execute_local_ollama_query is not _ORIGINAL_EXECUTE_LOCAL_OLLAMA_QUERY:
+            ok, full_text = _execute_local_ollama_query(
+                model_name=model_name,
+                prompt=prompt_text,
+                temperature=temperature,
+                num_ctx=num_ctx,
+                on_token=_on_token,
+                abort_fn=lambda: disconnected[0],
+            )
+            res_obj: Dict[str, Any] = (
+                {
+                    "content": str(full_text or ""),
+                    "tool_calls": [],
+                    "finish_reason": "stop",
+                    "usage": None,
+                }
+                if ok
+                else {"error": str(full_text or "Local inference backend returned an error."), "status": 502}
+            )
+        else:
+            ok, res_obj = _execute_local_ollama_chat(
+                model_name=model_name,
+                ollama_messages=ollama_messages or [],
+                passthrough_messages=passthrough_messages or [],
+                temperature=temperature,
+                num_ctx=num_ctx,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                stop=stop,
+                seed=seed,
+                presence_penalty=presence_penalty,
+                frequency_penalty=frequency_penalty,
+                tools=tools,
+                tool_choice=tool_choice,
+                response_format=response_format,
+                stream=True,
+                include_usage=include_usage,
+                on_delta=_on_delta,
+                abort_fn=lambda: disconnected[0],
+            )
 
         err_msg = ""
-        if ok and emitted_chars[0] == 0 and full_text:
-            # Backend returned non-streamed text despite on_token callback
-            _on_token(full_text)
-        elif not ok:
-            err_msg = str(full_text or "Local inference backend returned an error.")
+        finish_reason = "stop"
+        if ok:
+            full_text = str(res_obj.get("content") or "")
+            tool_calls = res_obj.get("tool_calls") or []
+            if emitted_chars[0] == 0 and full_text:
+                _on_token(full_text)
+            if not emitted_tool_calls[0] and tool_calls:
+                _on_delta({"tool_calls": [{"index": i, **tc} for i, tc in enumerate(tool_calls)]})
+            finish_reason = str(res_obj.get("finish_reason") or ("tool_calls" if (emitted_tool_calls[0] or tool_calls) else "stop"))
+        else:
+            err_msg = str(res_obj.get("error") or "Local inference backend returned an error.")
             if not disconnected[0]:
                 _write_sse_chunk(
                     {
@@ -12008,15 +14471,24 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                     }
                 )
 
-        completion_tokens = max(1, emitted_chars[0] // 4) if emitted_chars[0] > 0 else 0
+        backend_usage = res_obj.get("usage") if ok else None
+        if isinstance(backend_usage, dict):
+            final_prompt_tokens = int(backend_usage.get("prompt_tokens", prompt_tokens))
+            final_completion_tokens = int(backend_usage.get("completion_tokens", 0))
+            final_total_tokens = int(backend_usage.get("total_tokens", final_prompt_tokens + final_completion_tokens))
+        else:
+            final_prompt_tokens = prompt_tokens
+            final_completion_tokens = max(1, emitted_chars[0] // 4) if emitted_chars[0] > 0 else 0
+            final_total_tokens = final_prompt_tokens + final_completion_tokens
+
         self._owner.record_log(
             method="POST",
             path="/v1/chat/completions",
             model=model_name,
             stream=True,
-            status=200 if ok else 502,
+            status=200 if ok else int(res_obj.get("status") or 502),
             latency_ms=(time.perf_counter() - started) * 1000.0,
-            token_estimate=prompt_tokens + completion_tokens,
+            token_estimate=final_total_tokens,
             error=err_msg[:240] if err_msg else "",
             headers=self.headers,
         )
@@ -12033,11 +14505,26 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                             {
                                 "index": 0,
                                 "delta": {},
-                                "finish_reason": "stop",
+                                "finish_reason": finish_reason,
                             }
                         ],
                     }
                 )
+                if include_usage:
+                    _write_sse_chunk(
+                        {
+                            "id": completion_id,
+                            "object": "chat.completion.chunk",
+                            "created": created_ts,
+                            "model": model_name,
+                            "choices": [],
+                            "usage": {
+                                "prompt_tokens": final_prompt_tokens,
+                                "completion_tokens": final_completion_tokens,
+                                "total_tokens": final_total_tokens,
+                            },
+                        }
+                    )
             try:
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
@@ -12062,9 +14549,10 @@ class OpenAILocalServer:
 
         self.host: str = HOST  # Strictly 127.0.0.1 (Threat T21)
         self.port: int = _OPENAI_DEFAULT_PORT
-        self.require_auth: bool = False
+        self.require_auth: bool = True
         self.api_key: str = _generate_local_openai_api_key()
         self.cors_enabled: bool = False
+        self.cors_allowed_origins: List[str] = []
         self.auto_start: bool = False
         self._load_config()
 
@@ -12076,11 +14564,18 @@ class OpenAILocalServer:
                     p = int(raw.get("port", _OPENAI_DEFAULT_PORT))
                     if 1024 <= p <= 65535:
                         self.port = p
-                    self.require_auth = bool(raw.get("require_auth", False))
+                    self.require_auth = bool(raw.get("require_auth", True))
                     key = str(raw.get("api_key") or "").strip()
                     if key:
                         self.api_key = key
                     self.cors_enabled = bool(raw.get("cors_enabled", False))
+                    raw_origins = raw.get("cors_allowed_origins")
+                    if isinstance(raw_origins, list):
+                        self.cors_allowed_origins = [
+                            str(o).strip()
+                            for o in raw_origins
+                            if isinstance(o, str) and _parse_http_origin(o) is not None
+                        ]
                     self.auto_start = bool(raw.get("auto_start", False))
         except Exception:
             _log.debug("OpenAILocalServer._load_config fallback to defaults", exc_info=True)
@@ -12093,6 +14588,7 @@ class OpenAILocalServer:
                 "require_auth": self.require_auth,
                 "api_key": self.api_key,
                 "cors_enabled": self.cors_enabled,
+                "cors_allowed_origins": list(self.cors_allowed_origins),
                 "auto_start": self.auto_start,
             }
             tmp_path = self._config_path.with_suffix(".json.tmp")
@@ -12363,6 +14859,12 @@ class OpenAILocalServer:
                 self.require_auth = bool(updates["require_auth"])
             if "cors_enabled" in updates:
                 self.cors_enabled = bool(updates["cors_enabled"])
+            if "cors_allowed_origins" in updates and isinstance(updates["cors_allowed_origins"], list):
+                self.cors_allowed_origins = [
+                    str(o).strip()
+                    for o in updates["cors_allowed_origins"]
+                    if isinstance(o, str) and _parse_http_origin(o) is not None
+                ]
             if "auto_start" in updates:
                 self.auto_start = bool(updates["auto_start"])
             if updates.get("rotate_key"):
@@ -12384,7 +14886,7 @@ class OpenAILocalServer:
         return res
 
 
-_openai_local_server = OpenAILocalServer()
+_openai_local_server = _LazySingletonProxy(lambda: OpenAILocalServer())
 
 
 def run_bridge_server():
@@ -12395,6 +14897,8 @@ def run_bridge_server():
     prints PAI_BRIDGE_READY JSON marker on stdout for Tauri/launcher discovery.
     """
     global PORT
+    import argparse
+
     parser = argparse.ArgumentParser(description="HUGUR Desktop Bridge Server")
     parser.add_argument("--port", type=int, default=PORT, help="Port to bind (0 for ephemeral)")
     parser.add_argument(
@@ -12405,6 +14909,9 @@ def run_bridge_server():
     )
     args, _unknown = parser.parse_known_args()
     PORT = args.port
+
+    # Fail-closed local-first defaults (respects explicit PAI_INTERNET_ENABLED env override or saved desktop_config.json)
+    init_desktop_privacy_state()
 
     try:
         server = ThreadingHTTPServer((HOST, PORT), PAIBridgeHandler)
@@ -12430,6 +14937,7 @@ def run_bridge_server():
     PORT = actual_port
     # FINDING-01: Readiness marker for Tauri/desktop_launcher port discovery (no token in stdout)
     print(f'PAI_BRIDGE_READY {{"port": {actual_port}}}', flush=True)
+    threading.Thread(target=_ensure_agency_presets_seeded_once, daemon=True, name="pai_preset_seed").start()
     threading.Thread(target=ensure_hugur_cli_on_path, daemon=True).start()
     if _openai_local_server.auto_start:
         auto_res = _openai_local_server.start()

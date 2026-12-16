@@ -23,7 +23,13 @@ import urllib.request
 from typing import Optional, Tuple
 
 from data_verifier import DataVerifier, VerifiedPayload
-from net_guard import GuardedRedirect, UrlRejected, validate_url
+from net_guard import (
+    GuardedRedirect,
+    UrlRejected,
+    _attach_pinned_ips,
+    build_safe_opener,
+    validate_url,
+)
 from outbound_policy import OutboundPolicy
 from raw_http import RawHttpClient, RawHttpError
 
@@ -139,12 +145,17 @@ class NetworkPipeline:
             self.policy.check(url, purpose)  # allow-list / offline mode / visible log (ADR-002)
             if self.transport == "raw":
                 return self._raw_get(url, max_bytes, accept)
-            validate_url(url, self.allow_private)
+            _, validated_ips = validate_url(url, self.allow_private)
             headers = dict(self.default_headers)
             if accept:
                 headers["Accept"] = accept
-            opener = urllib.request.build_opener(_GuardedRedirect(self.allow_private, self.policy))
-            with opener.open(urllib.request.Request(url, headers=headers), timeout=self.timeout_sec) as resp:
+            opener = build_safe_opener(
+                allow_private=self.allow_private,
+                redirect_handler=_GuardedRedirect(self.allow_private, self.policy),
+            )
+            req = urllib.request.Request(url, headers=headers)
+            _attach_pinned_ips(req, validated_ips)
+            with opener.open(req, timeout=self.timeout_sec) as resp:
                 body = resp.read(max_bytes + 1)  # +1 detects truncation
                 return resp.headers.get("Content-Type", ""), body[:max_bytes], len(body) > max_bytes
         except UrlRejected as e:

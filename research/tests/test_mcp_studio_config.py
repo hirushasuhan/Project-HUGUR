@@ -31,7 +31,7 @@ class _FakeInspectorTransport(mcp_client.MCPTransport):
         self.closed = False
         self._tools = tools or [
             {
-                "name": "firecrawl_scrape",
+                "name": "fetch_firecrawl_scrape",
                 "description": "Scrape a single webpage URL and extract clean markdown or structured metadata.",
                 "inputSchema": {
                     "type": "object",
@@ -44,7 +44,7 @@ class _FakeInspectorTransport(mcp_client.MCPTransport):
                 "annotations": {"readOnlyHint": True},
             },
             {
-                "name": "firecrawl_crawl",
+                "name": "get_firecrawl_crawl",
                 "description": "Crawl a website recursively with bounded depth.",
                 "inputSchema": {
                     "type": "object",
@@ -227,7 +227,7 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
 
         full = hub.tool_index.search_tools(query="scrape", server="firecrawl-web", include_schema=True)
         self.assertEqual(len(full), 1)
-        self.assertEqual(full[0]["tool"], "firecrawl_scrape")
+        self.assertEqual(full[0]["tool"], "fetch_firecrawl_scrape")
         self.assertEqual(full[0]["risk"], Risk.READ.name)
         self.assertIn("url", full[0]["input_schema"]["properties"])
 
@@ -462,7 +462,7 @@ class TestMCPStudioBridgeEndpoints(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertTrue(tdata["success"])
         self.assertEqual(len(tdata["tools"]), 2)
-        self.assertEqual(tdata["tools"][0]["tool"], "firecrawl_crawl")
+        self.assertEqual(tdata["tools"][0]["tool"], "fetch_firecrawl_scrape")
         self.assertIn("input_schema", tdata["tools"][0])
         self.assertIn("properties", tdata["tools"][0]["input_schema"])
 
