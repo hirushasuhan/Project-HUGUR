@@ -878,9 +878,43 @@ class ChatJobManager:
         self.jobs: Dict[str, Dict[str, Any]] = {}
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
+        self._session_locks_guard = threading.Lock()
+        self._session_locks: Dict[str, threading.RLock] = {}
         self.sessions_dir = Path.home() / ".pai" / "sessions"
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="pai_chat_worker")
+
+    def get_session_lock(self, session_id: str) -> threading.RLock:
+        """Returns a per-session reentrant lock keyed by validated session ID."""
+        clean_sid = self._validate_session_id(session_id)
+        with self._session_locks_guard:
+            lock = self._session_locks.get(clean_sid)
+            if lock is None:
+                lock = threading.RLock()
+                self._session_locks[clean_sid] = lock
+            return lock
+
+    @staticmethod
+    def _atomic_write_json(target: Path, payload: Dict[str, Any]) -> None:
+        """Atomically writes JSON to a dot-prefixed temp file in target.parent and replaces target."""
+        raw_json = json.dumps(payload, indent=2, ensure_ascii=False)
+        tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            tmp.write_text(raw_json, encoding="utf-8")
+            for attempt in range(4):
+                try:
+                    os.replace(tmp, target)
+                    return
+                except PermissionError:
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
     def register_job(self, task_id: str, session_id: str, prompt: str, model: str, user_record: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         with self.lock:
@@ -1007,49 +1041,81 @@ class ChatJobManager:
                 _log.debug('ChatJobManager.load_or_migrate_session_dag suppressed exception', exc_info=True)
         return ConversationDAG(session_id=clean_sid)
 
-    def sync_flat_session_from_dag(self, session_id: str, dag: ConversationDAG) -> None:
-        """Mirrors the DAG's active path to `{session_id}.json` for legacy session list consumers."""
+    def sync_flat_session_from_dag(
+        self,
+        session_id: str,
+        dag: ConversationDAG,
+        turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> None:
+        """Mirrors the DAG's active path to `{session_id}.json` while preserving rich message metadata."""
         try:
-            self.sessions_dir.mkdir(parents=True, exist_ok=True)
             clean_sid = self._validate_session_id(session_id)
-            base = self.sessions_dir.resolve()
-            sess_file = (base / f"{clean_sid}.json").resolve()
-            if not sess_file.is_relative_to(base):
-                return
-            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
-            data: Dict[str, Any] = {
-                "id": session_id,
-                "title": "Conversation",
-                "createdAt": now_iso,
-                "updatedAt": now_iso,
-                "messages": [],
-            }
-            if sess_file.is_file():
-                try:
-                    existing = json.loads(sess_file.read_text(encoding="utf-8"))
-                    if isinstance(existing, dict):
-                        data.update(existing)
-                except Exception:
-                    _log.debug('ChatJobManager.sync_flat_session_from_dag suppressed exception', exc_info=True)
-            active_path = dag.get_active_path()
-            data["messages"] = [
-                {
-                    "role": node.role,
-                    "text": node.content,
-                    "turn_id": node.turn_id,
-                    "parent_turn_id": node.parent_turn_id,
-                    "topic_id": node.topic_id,
-                    "edited": bool(node.edited),
+            with self.get_session_lock(clean_sid):
+                self.sessions_dir.mkdir(parents=True, exist_ok=True)
+                base = self.sessions_dir.resolve()
+                sess_file = (base / f"{clean_sid}.json").resolve()
+                if not sess_file.is_relative_to(base):
+                    return
+                now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+                data: Dict[str, Any] = {
+                    "id": session_id,
+                    "title": "Conversation",
+                    "createdAt": now_iso,
+                    "updatedAt": now_iso,
+                    "messages": [],
                 }
-                for node in active_path
-            ]
-            data["updatedAt"] = now_iso
-            if data.get("title") in ("Conversation", "New Conversation") and active_path:
-                first_user = next((n.content for n in active_path if n.role == "user" and n.content), "")
-                if first_user:
-                    clean_t = re.sub(r"^[\/\#\*\-\s]+", "", first_user).strip()
-                    data["title"] = (clean_t[:28] + "...") if len(clean_t) > 28 else (clean_t or "Conversation")
-            sess_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+                if sess_file.is_file():
+                    try:
+                        existing = json.loads(sess_file.read_text(encoding="utf-8"))
+                        if isinstance(existing, dict):
+                            data.update(existing)
+                    except Exception:
+                        _log.debug('ChatJobManager.sync_flat_session_from_dag suppressed exception', exc_info=True)
+
+                existing_msgs = data.get("messages") if isinstance(data.get("messages"), list) else []
+                by_turn_id: Dict[str, Dict[str, Any]] = {}
+                by_role_text: Dict[Tuple[str, str], deque] = {}
+                for msg in existing_msgs:
+                    if not isinstance(msg, dict):
+                        continue
+                    tid_key = str(msg.get("turn_id") or "").strip()
+                    if tid_key:
+                        by_turn_id[tid_key] = msg
+                    else:
+                        m_role = str(msg.get("role") or ("user" if msg.get("is_user") else "assistant")).strip()
+                        m_text = str(msg.get("text") if msg.get("text") is not None else msg.get("content") or "").strip()
+                        by_role_text.setdefault((m_role, m_text), deque()).append(msg)
+
+                active_path = dag.get_active_path()
+                merged_messages: List[Dict[str, Any]] = []
+                for node in active_path:
+                    base_rec: Dict[str, Any] = {}
+                    if node.turn_id in by_turn_id:
+                        base_rec = dict(by_turn_id[node.turn_id])
+                    else:
+                        fallback_queue = by_role_text.get((node.role, node.content.strip()))
+                        if fallback_queue:
+                            base_rec = dict(fallback_queue.popleft())
+                    if turn_records and node.turn_id in turn_records and isinstance(turn_records[node.turn_id], dict):
+                        base_rec.update(turn_records[node.turn_id])
+                    base_rec.update({
+                        "role": node.role,
+                        "text": node.content,
+                        "turn_id": node.turn_id,
+                        "parent_turn_id": node.parent_turn_id,
+                        "topic_id": node.topic_id,
+                        "edited": bool(node.edited),
+                    })
+                    merged_messages.append(base_rec)
+
+                data["messages"] = merged_messages
+                data["updatedAt"] = now_iso
+                if data.get("title") in ("Conversation", "New Conversation") and active_path:
+                    first_user = next((n.content for n in active_path if n.role == "user" and n.content), "")
+                    if first_user:
+                        clean_t = re.sub(r"^[\/\#\*\-\s]+", "", first_user).strip()
+                        data["title"] = (clean_t[:28] + "...") if len(clean_t) > 28 else (clean_t or "Conversation")
+                self._atomic_write_json(sess_file, data)
         except Exception as e:
             append_log(f"[SessionDisk] Error syncing flat session {session_id}: {e}")
 
@@ -1065,124 +1131,138 @@ class ChatJobManager:
     ) -> Dict[str, Any]:
         dag_meta: Dict[str, Any] = {}
         try:
-            self.sessions_dir.mkdir(parents=True, exist_ok=True)
-            clean_sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", session_id)
-            # Load or lazily migrate DAG BEFORE mutating the flat session JSON so first-turn writes are not duplicated
-            preloaded_dag: Optional[ConversationDAG] = None
-            try:
-                preloaded_dag = self.load_or_migrate_session_dag(session_id)
-            except Exception:
-                preloaded_dag = None
-
-            sess_file = self.sessions_dir / f"{clean_sid}.json"
-            data = {"id": session_id, "title": "Conversation", "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ"), "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ"), "messages": []}
-            if sess_file.is_file():
+            clean_sid = self._validate_session_id(session_id)
+            with self.get_session_lock(clean_sid):
+                self.sessions_dir.mkdir(parents=True, exist_ok=True)
+                # Load or lazily migrate DAG BEFORE mutating session files so first-turn writes are not duplicated
+                preloaded_dag: Optional[ConversationDAG] = None
                 try:
-                    data = json.loads(sess_file.read_text(encoding="utf-8"))
+                    preloaded_dag = self.load_or_migrate_session_dag(session_id)
                 except Exception:
-                    _log.debug('ChatJobManager.save_turn_to_session_disk (line 848) suppressed exception', exc_info=True)
-            
-            data.setdefault("messages", [])
-            msgs = data["messages"]
-            if not regenerate:
-                if not msgs or msgs[-1].get("text") != user_record.get("text") or msgs[-1].get("role") != "user":
-                    msgs.append(user_record)
-            msgs.append(assistant_record)
-            data["updatedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    preloaded_dag = None
 
-            if data.get("title") in ("Conversation", "New Conversation") or len(msgs) <= 2:
-                raw_u = user_record.get("text", "")
-                clean_t = re.sub(r"^[\/\#\*\-\s]+", "", raw_u).strip()
-                if len(clean_t) > 28:
-                    clean_t = clean_t[:28] + "..."
-                data["title"] = clean_t or "Conversation"
-
-            sess_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-
-            # Sync topic-scoped ConversationDAG (fail-closed on secrets per T48)
-            try:
-                dag = preloaded_dag if preloaded_dag is not None else ConversationDAG.load(self.sessions_dir, session_id)
                 u_txt = str(user_record.get("text") or user_record.get("content") or "").strip()
                 a_txt = str(assistant_record.get("text") or assistant_record.get("content") or "").strip()
-                tid = str(topic_id or assistant_record.get("topic_id") or "").strip()
+
                 if u_txt and a_txt:
-                    if not tid or tid not in dag.branches:
-                        if parent_turn_id is not _DAG_UNSET and parent_turn_id and str(parent_turn_id) in dag.turns:
-                            tid = dag.turns[str(parent_turn_id)].topic_id
-                        elif dag.active_topic_id and dag.active_topic_id in dag.branches and (regenerate or parent_turn_id is not _DAG_UNSET):
-                            tid = dag.active_topic_id
-                        else:
-                            dec, dag = SemanticTopicRouter().route(u_txt, dag=dag, has_project=bool(assistant_record.get("workspace_attached")))
-                            dag.session_id = clean_sid
-                            tid = dec.target_topic_id
-
-                    if tid in dag.branches:
-                        dag.switch_active_branch(tid)
-
-                    if regenerate and parent_turn_id is not _DAG_UNSET and parent_turn_id and str(parent_turn_id) in dag.turns:
-                        u_turn = dag.turns[str(parent_turn_id)]
-                        a_turn = dag.append_turn(
-                            tid,
-                            "assistant",
-                            a_txt,
-                            distilled_conclusion=extract_distilled_conclusion(a_txt),
-                            uses_workspace=bool(assistant_record.get("workspace_attached")),
-                            parent_turn_id=u_turn.turn_id,
-                        )
-                    else:
-                        u_turn = dag.append_turn(
-                            tid,
-                            "user",
-                            u_txt,
-                            uses_workspace=bool(assistant_record.get("workspace_attached")),
-                            parent_turn_id=parent_turn_id,
-                        )
-                        a_turn = dag.append_turn(
-                            tid,
-                            "assistant",
-                            a_txt,
-                            distilled_conclusion=extract_distilled_conclusion(a_txt),
-                            uses_workspace=bool(assistant_record.get("workspace_attached")),
-                            parent_turn_id=u_turn.turn_id,
-                        )
-                    dag.save(self.sessions_dir)
-                    self.sync_flat_session_from_dag(session_id, dag)
-
-                    tree_snap = dag.serialize_tree_response()
-                    u_sibs = dag.get_siblings(u_turn.turn_id, topic_id=tid)
-                    a_sibs = dag.get_siblings(a_turn.turn_id, topic_id=tid)
-                    dag_meta = {
-                        "topic_id": tid,
-                        "user_turn_id": u_turn.turn_id,
-                        "assistant_turn_id": a_turn.turn_id,
-                        "user_sibling_count": len(u_sibs),
-                        "assistant_sibling_count": len(a_sibs),
-                        "branches": tree_snap.get("branches", []),
-                        "active_path": tree_snap.get("active_path", []),
-                    }
+                    # Sync topic-scoped ConversationDAG (fail-closed on secrets per T48)
                     try:
-                        ids = agent_trace_otel.TraceCollector.new_ids()
-                        _trace_collector.record_span(
-                            agent_trace_otel.TraceSpan(
-                                trace_id=ids["trace_id"],
-                                span_id=ids["span_id"],
-                                name="chat.turn",
-                                span_type="entry_point",
-                                capability_id="chat.general",
-                                conversation_id=clean_sid,
-                                topic_branch_id=tid or "main",
-                                status="ok",
-                                started_at=time.time(),
-                                model_id=str(assistant_record.get("model") or ""),
-                                intent=u_txt[:240],
-                                input_redacted=u_txt,
-                                output_redacted=a_txt,
+                        dag = preloaded_dag if preloaded_dag is not None else ConversationDAG.load(self.sessions_dir, session_id)
+                        tid = str(topic_id or assistant_record.get("topic_id") or "").strip()
+                        if not tid or tid not in dag.branches:
+                            if parent_turn_id is not _DAG_UNSET and parent_turn_id and str(parent_turn_id) in dag.turns:
+                                tid = dag.turns[str(parent_turn_id)].topic_id
+                            elif dag.active_topic_id and dag.active_topic_id in dag.branches and (regenerate or parent_turn_id is not _DAG_UNSET):
+                                tid = dag.active_topic_id
+                            else:
+                                dec, dag = SemanticTopicRouter().route(u_txt, dag=dag, has_project=bool(assistant_record.get("workspace_attached")))
+                                dag.session_id = clean_sid
+                                tid = dec.target_topic_id
+
+                        if tid in dag.branches:
+                            dag.switch_active_branch(tid)
+
+                        turn_records: Dict[str, Dict[str, Any]] = {}
+                        if regenerate and parent_turn_id is not _DAG_UNSET and parent_turn_id and str(parent_turn_id) in dag.turns:
+                            u_turn = dag.turns[str(parent_turn_id)]
+                            a_turn = dag.append_turn(
+                                tid,
+                                "assistant",
+                                a_txt,
+                                distilled_conclusion=extract_distilled_conclusion(a_txt),
+                                uses_workspace=bool(assistant_record.get("workspace_attached")),
+                                parent_turn_id=u_turn.turn_id,
                             )
-                        )
+                            turn_records[a_turn.turn_id] = dict(assistant_record)
+                        else:
+                            u_turn = dag.append_turn(
+                                tid,
+                                "user",
+                                u_txt,
+                                uses_workspace=bool(assistant_record.get("workspace_attached")),
+                                parent_turn_id=parent_turn_id,
+                            )
+                            a_turn = dag.append_turn(
+                                tid,
+                                "assistant",
+                                a_txt,
+                                distilled_conclusion=extract_distilled_conclusion(a_txt),
+                                uses_workspace=bool(assistant_record.get("workspace_attached")),
+                                parent_turn_id=u_turn.turn_id,
+                            )
+                            turn_records[u_turn.turn_id] = dict(user_record)
+                            turn_records[a_turn.turn_id] = dict(assistant_record)
+                        dag.save(self.sessions_dir)
+                        self.sync_flat_session_from_dag(session_id, dag, turn_records=turn_records)
+
+                        tree_snap = dag.serialize_tree_response()
+                        u_sibs = dag.get_siblings(u_turn.turn_id, topic_id=tid)
+                        a_sibs = dag.get_siblings(a_turn.turn_id, topic_id=tid)
+                        dag_meta = {
+                            "topic_id": tid,
+                            "user_turn_id": u_turn.turn_id,
+                            "assistant_turn_id": a_turn.turn_id,
+                            "user_sibling_count": len(u_sibs),
+                            "assistant_sibling_count": len(a_sibs),
+                            "branches": tree_snap.get("branches", []),
+                            "active_path": tree_snap.get("active_path", []),
+                        }
+                        try:
+                            ids = agent_trace_otel.TraceCollector.new_ids()
+                            _trace_collector.record_span(
+                                agent_trace_otel.TraceSpan(
+                                    trace_id=ids["trace_id"],
+                                    span_id=ids["span_id"],
+                                    name="chat.turn",
+                                    span_type="entry_point",
+                                    capability_id="chat.general",
+                                    conversation_id=clean_sid,
+                                    topic_branch_id=tid or "main",
+                                    status="ok",
+                                    started_at=time.time(),
+                                    model_id=str(assistant_record.get("model") or ""),
+                                    intent=u_txt[:240],
+                                    input_redacted=u_txt,
+                                    output_redacted=a_txt,
+                                )
+                            )
+                        except Exception:
+                            _log.debug('ChatJobManager.save_turn_to_session_disk (line 910) suppressed exception', exc_info=True)
                     except Exception:
-                        _log.debug('ChatJobManager.save_turn_to_session_disk (line 910) suppressed exception', exc_info=True)
-            except Exception:
-                _log.debug('ChatJobManager.save_turn_to_session_disk (line 912) suppressed exception', exc_info=True)
+                        _log.debug('ChatJobManager.save_turn_to_session_disk (line 912) suppressed exception', exc_info=True)
+                else:
+                    base = self.sessions_dir.resolve()
+                    sess_file = (base / f"{clean_sid}.json").resolve()
+                    if sess_file.is_relative_to(base):
+                        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+                        data: Dict[str, Any] = {
+                            "id": session_id,
+                            "title": "Conversation",
+                            "createdAt": now_iso,
+                            "updatedAt": now_iso,
+                            "messages": [],
+                        }
+                        if sess_file.is_file():
+                            try:
+                                existing = json.loads(sess_file.read_text(encoding="utf-8"))
+                                if isinstance(existing, dict):
+                                    data.update(existing)
+                            except Exception:
+                                _log.debug('ChatJobManager.save_turn_to_session_disk (line 848) suppressed exception', exc_info=True)
+                        data.setdefault("messages", [])
+                        msgs = data["messages"]
+                        if not regenerate:
+                            if not msgs or msgs[-1].get("text") != user_record.get("text") or msgs[-1].get("role") != "user":
+                                msgs.append(user_record)
+                        msgs.append(assistant_record)
+                        data["updatedAt"] = now_iso
+                        if data.get("title") in ("Conversation", "New Conversation") or len(msgs) <= 2:
+                            raw_u = user_record.get("text", "")
+                            clean_t = re.sub(r"^[\/\#\*\-\s]+", "", raw_u).strip()
+                            if len(clean_t) > 28:
+                                clean_t = clean_t[:28] + "..."
+                            data["title"] = clean_t or "Conversation"
+                        self._atomic_write_json(sess_file, data)
         except Exception as e:
             append_log(f"[SessionDisk] Error auto-saving session {session_id}: {e}")
         return dag_meta
@@ -3575,6 +3655,623 @@ def _execute_local_ollama_query(
     return False, f"Local model ({model_name}) request failed after retries."
 
 
+# Preserve reference to original function so OpenAILocalHandler detects test monkeypatches
+# on _execute_local_ollama_query while using native structured adapters in production.
+_ORIGINAL_EXECUTE_LOCAL_OLLAMA_QUERY = _execute_local_ollama_query
+
+_DATA_IMAGE_BASE64_RE = re.compile(
+    r"^data:image/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$",
+    re.IGNORECASE,
+)
+
+
+def _is_gguf_sidecar_model(model_name: str, active_sc: Any) -> bool:
+    """Return True if model_name targets the local llama.cpp GGUF sidecar."""
+    low_m = (model_name or "").strip().lower()
+    if not low_m:
+        return False
+    if low_m.startswith("ternary-bonsai"):
+        return True
+    try:
+        installed = active_sc.list_installed_gguf_models()
+    except Exception:
+        _log.debug("_is_gguf_sidecar_model: failed to list installed GGUF models", exc_info=True)
+        return False
+    return low_m in {str(m.get("name") or "").strip().lower() for m in installed if isinstance(m, dict)}
+
+
+def _normalize_openai_tool_calls(raw_tool_calls: Any) -> List[Dict[str, Any]]:
+    """Translate Ollama or llama-server tool_calls into OpenAI tool_calls with stable call_<id> IDs."""
+    if not isinstance(raw_tool_calls, list):
+        return []
+    normalized: List[Dict[str, Any]] = []
+    for tc in raw_tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function")
+        if not isinstance(fn, dict):
+            continue
+        fn_name = str(fn.get("name") or "").strip()
+        if not fn_name:
+            continue
+        raw_args = fn.get("arguments", {})
+        if isinstance(raw_args, str):
+            args_str = raw_args
+        else:
+            try:
+                args_str = json.dumps(raw_args if raw_args is not None else {}, ensure_ascii=False)
+            except Exception:
+                _log.debug("_normalize_openai_tool_calls: failed serializing arguments", exc_info=True)
+                args_str = "{}"
+        raw_id = str(tc.get("id") or "").strip()
+        call_id = raw_id if raw_id else f"call_{uuid.uuid4().hex[:16]}"
+        normalized.append(
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": fn_name,
+                    "arguments": args_str,
+                },
+            }
+        )
+    return normalized
+
+
+def _extract_and_validate_base64_image(raw_url: str) -> str:
+    """Validate that an image_url is a base64 data:image/... URI (SSRF guard) and return raw base64."""
+    url_str = str(raw_url or "").strip()
+    if not url_str:
+        raise ValueError("image_url must be a non-empty base64 data:image/... URI.")
+    m = _DATA_IMAGE_BASE64_RE.match(url_str)
+    if not m:
+        raise ValueError(
+            "Remote or non-base64 image_url values are rejected to prevent SSRF. "
+            "Only base64 data:image/... URIs are accepted."
+        )
+    b64_clean = re.sub(r"\s+", "", m.group(1))
+    if not b64_clean:
+        raise ValueError("Empty base64 payload in data:image/... URI.")
+    try:
+        decoded = base64.b64decode(b64_clean, validate=True)
+    except Exception as exc:
+        raise ValueError(f"Invalid base64 image_url payload: {exc}") from exc
+    if not decoded:
+        raise ValueError("Decoded image_url payload is empty.")
+    return b64_clean
+
+
+def _prepare_openai_chat_messages(
+    messages: List[Any],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Validate OpenAI chat messages and build both Ollama /api/chat and OpenAI passthrough lists.
+
+    Raises ValueError on malformed messages or disallowed remote image_url values (SSRF guard).
+    """
+    ollama_msgs: List[Dict[str, Any]] = []
+    passthrough_msgs: List[Dict[str, Any]] = []
+
+    for msg in messages:
+        if not isinstance(msg, dict):
+            raise ValueError("Each item in 'messages' must be a JSON object.")
+        raw_role = str(msg.get("role") or "user").strip().lower() or "user"
+        ollama_role = "system" if raw_role == "developer" else raw_role
+        raw_content = msg.get("content")
+
+        text_parts: List[str] = []
+        image_b64s: List[str] = []
+        passthrough_content: Any
+
+        if isinstance(raw_content, list):
+            clean_parts: List[Dict[str, Any]] = []
+            for part in raw_content:
+                if isinstance(part, str):
+                    text_parts.append(part)
+                    clean_parts.append({"type": "text", "text": part})
+                elif isinstance(part, dict):
+                    ptype = str(part.get("type") or "").strip().lower()
+                    if ptype == "text":
+                        txt = str(part.get("text") or "")
+                        text_parts.append(txt)
+                        clean_parts.append({"type": "text", "text": txt})
+                    elif ptype == "image_url":
+                        img_field = part.get("image_url")
+                        img_url = img_field.get("url", "") if isinstance(img_field, dict) else str(img_field or "")
+                        b64_raw = _extract_and_validate_base64_image(img_url)
+                        image_b64s.append(b64_raw)
+                        clean_parts.append({"type": "image_url", "image_url": {"url": str(img_url).strip()}})
+                    else:
+                        clean_parts.append(part)
+                else:
+                    raise ValueError("Message content parts must be strings or objects.")
+            ollama_content = "\n".join(p for p in text_parts if p)
+            passthrough_content = clean_parts
+        elif raw_content is None:
+            ollama_content = ""
+            passthrough_content = None
+        else:
+            ollama_content = str(raw_content)
+            passthrough_content = ollama_content
+
+        o_msg: Dict[str, Any] = {
+            "role": ollama_role,
+            "content": ollama_content,
+        }
+        p_msg: Dict[str, Any] = {
+            "role": raw_role,
+            "content": passthrough_content,
+        }
+
+        if image_b64s:
+            o_msg["images"] = image_b64s
+
+        if raw_role == "assistant" and isinstance(msg.get("tool_calls"), list):
+            ollama_tcs: List[Dict[str, Any]] = []
+            passthrough_tcs: List[Dict[str, Any]] = []
+            for tc in msg["tool_calls"]:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function")
+                if not isinstance(fn, dict):
+                    continue
+                fn_name = str(fn.get("name") or "").strip()
+                if not fn_name:
+                    continue
+                raw_args = fn.get("arguments", {})
+                if isinstance(raw_args, str):
+                    args_str = raw_args
+                    try:
+                        parsed_args = json.loads(raw_args) if raw_args.strip() else {}
+                        if not isinstance(parsed_args, dict):
+                            parsed_args = {"value": parsed_args}
+                    except Exception:
+                        _log.debug("_prepare_openai_chat_messages: non-JSON tool arguments string", exc_info=True)
+                        parsed_args = {"raw": raw_args}
+                elif isinstance(raw_args, dict):
+                    parsed_args = raw_args
+                    args_str = json.dumps(raw_args, ensure_ascii=False)
+                else:
+                    parsed_args = {}
+                    args_str = "{}"
+                tc_id = str(tc.get("id") or "").strip() or f"call_{uuid.uuid4().hex[:16]}"
+                o_tc: Dict[str, Any] = {
+                    "id": tc_id,
+                    "type": "function",
+                    "function": {
+                        "name": fn_name,
+                        "arguments": parsed_args,
+                    },
+                }
+                p_tc: Dict[str, Any] = {
+                    "id": tc_id,
+                    "type": "function",
+                    "function": {
+                        "name": fn_name,
+                        "arguments": args_str,
+                    },
+                }
+                ollama_tcs.append(o_tc)
+                passthrough_tcs.append(p_tc)
+            if ollama_tcs:
+                o_msg["tool_calls"] = ollama_tcs
+                p_msg["tool_calls"] = passthrough_tcs
+
+        if raw_role == "tool":
+            if msg.get("tool_call_id") is not None:
+                tc_id_str = str(msg.get("tool_call_id"))
+                o_msg["tool_call_id"] = tc_id_str
+                p_msg["tool_call_id"] = tc_id_str
+            if msg.get("name") is not None:
+                name_str = str(msg.get("name"))
+                o_msg["name"] = name_str
+                o_msg["tool_name"] = name_str
+                p_msg["name"] = name_str
+
+        ollama_msgs.append(o_msg)
+        passthrough_msgs.append(p_msg)
+
+    return ollama_msgs, passthrough_msgs
+
+
+def _map_openai_response_format_to_ollama(response_format: Any) -> Any:
+    """Map OpenAI response_format (json_object or json_schema) to Ollama /api/chat format field."""
+    if not isinstance(response_format, dict):
+        return None
+    rf_type = str(response_format.get("type") or "").strip().lower()
+    if rf_type == "json_object":
+        return "json"
+    if rf_type == "json_schema":
+        js = response_format.get("json_schema")
+        if isinstance(js, dict) and isinstance(js.get("schema"), dict):
+            return js["schema"]
+        if isinstance(response_format.get("schema"), dict):
+            return response_format["schema"]
+        return "json"
+    return None
+
+
+def _execute_local_ollama_chat(
+    model_name: str,
+    ollama_messages: List[Dict[str, Any]],
+    passthrough_messages: List[Dict[str, Any]],
+    temperature: float = 0.7,
+    num_ctx: int = 4096,
+    max_tokens: Optional[int] = None,
+    top_p: Optional[float] = None,
+    stop: Optional[List[str]] = None,
+    seed: Optional[int] = None,
+    presence_penalty: Optional[float] = None,
+    frequency_penalty: Optional[float] = None,
+    tools: Optional[List[Dict[str, Any]]] = None,
+    tool_choice: Optional[Any] = None,
+    response_format: Optional[Dict[str, Any]] = None,
+    stream: bool = False,
+    include_usage: bool = False,
+    timeout: float = 150.0,
+    on_delta: Optional[Any] = None,
+    abort_fn: Optional[Any] = None,
+) -> Tuple[bool, Dict[str, Any]]:
+    """Execute structured chat completion against Ollama /api/chat or llama-server /v1/chat/completions."""
+    active_sc = _get_active_sidecar_manager()
+    if _is_gguf_sidecar_model(model_name, active_sc):
+        llama_payload: Dict[str, Any] = {
+            "model": model_name,
+            "messages": passthrough_messages,
+            "temperature": temperature,
+            "stream": bool(stream),
+        }
+        if max_tokens is not None:
+            llama_payload["max_tokens"] = int(max_tokens)
+        if top_p is not None:
+            llama_payload["top_p"] = float(top_p)
+        if stop is not None:
+            llama_payload["stop"] = stop
+        if seed is not None:
+            llama_payload["seed"] = int(seed)
+        if presence_penalty is not None:
+            llama_payload["presence_penalty"] = float(presence_penalty)
+        if frequency_penalty is not None:
+            llama_payload["frequency_penalty"] = float(frequency_penalty)
+        if tools:
+            llama_payload["tools"] = tools
+        if tool_choice is not None:
+            llama_payload["tool_choice"] = tool_choice
+        if response_format is not None:
+            llama_payload["response_format"] = response_format
+        if stream and include_usage:
+            llama_payload["stream_options"] = {"include_usage": True}
+
+        ok_l, res_l = active_sc.query_llama_cpp_openai_chat(
+            payload=llama_payload,
+            model_name=model_name,
+            timeout=timeout,
+            on_delta=on_delta,
+            abort_fn=abort_fn,
+        )
+        if not ok_l:
+            return False, res_l
+        norm_tcs = _normalize_openai_tool_calls(res_l.get("tool_calls"))
+        finish_reason = str(res_l.get("finish_reason") or ("tool_calls" if norm_tcs else "stop"))
+        if norm_tcs and finish_reason == "stop":
+            finish_reason = "tool_calls"
+        return True, {
+            "content": str(res_l.get("content") or ""),
+            "tool_calls": norm_tcs,
+            "finish_reason": finish_reason,
+            "usage": res_l.get("usage"),
+        }
+
+    # Pre-inference memory swapper & runtime admission gate before loading Ollama model
+    try:
+        memory_optimizer.prepare_memory_for_engine("ollama", sidecar_mgr=active_sc, target_model=model_name)
+    except Exception:
+        _log.debug("_execute_local_ollama_chat: memory_optimizer.prepare_memory_for_engine failed", exc_info=True)
+
+    adm = check_runtime_admission(model_name, size_gb=0.0)
+    if not adm["allowed"]:
+        return False, {"error": adm["reason"], "status": 503}
+    num_ctx = min(num_ctx, int(adm["recommended_ctx_size"]))
+    ensure_ollama_server(timeout=8.0)
+
+    ollama_url = "http://127.0.0.1:11434/api/chat"
+    options: Dict[str, Any] = {
+        "temperature": temperature,
+        "num_ctx": num_ctx,
+    }
+    if max_tokens is not None:
+        options["num_predict"] = int(max_tokens)
+    if top_p is not None:
+        options["top_p"] = float(top_p)
+    if stop is not None:
+        options["stop"] = stop
+    if seed is not None:
+        options["seed"] = int(seed)
+    if presence_penalty is not None:
+        options["presence_penalty"] = float(presence_penalty)
+    if frequency_penalty is not None:
+        options["frequency_penalty"] = float(frequency_penalty)
+
+    payload: Dict[str, Any] = {
+        "model": model_name,
+        "messages": ollama_messages,
+        "stream": bool(stream),
+        "options": options,
+    }
+    if tools and tool_choice != "none":
+        payload["tools"] = tools
+    ollama_fmt = _map_openai_response_format_to_ollama(response_format)
+    if ollama_fmt is not None:
+        payload["format"] = ollama_fmt
+
+    req_data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    use_stream = bool(stream)
+
+    for attempt in range(2):
+        req = urllib.request.Request(
+            ollama_url,
+            data=req_data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if use_stream and hasattr(resp, "readline"):
+                    content_chunks: List[str] = []
+                    all_tool_calls: List[Dict[str, Any]] = []
+                    prompt_eval_count: Optional[int] = None
+                    eval_count: Optional[int] = None
+                    done_reason: Optional[str] = None
+                    while True:
+                        if callable(abort_fn) and abort_fn():
+                            return False, {"error": "Generation cancelled by user", "status": 499}
+                        raw_ln = resp.readline()
+                        if not raw_ln:
+                            break
+                        ln = raw_ln.decode("utf-8", errors="replace").strip()
+                        if not ln:
+                            continue
+                        try:
+                            obj = json.loads(ln)
+                        except Exception as exc:
+                            _log.debug("_execute_local_ollama_chat: malformed NDJSON line: %s", exc)
+                            continue
+                        msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+                        tok = msg.get("content") or ""
+                        if isinstance(tok, str) and tok:
+                            content_chunks.append(tok)
+                            if callable(on_delta):
+                                try:
+                                    on_delta({"content": tok})
+                                except Exception:
+                                    _log.debug("_execute_local_ollama_chat: on_delta content error", exc_info=True)
+                        raw_tcs = msg.get("tool_calls")
+                        if isinstance(raw_tcs, list) and raw_tcs:
+                            norm_chunk_tcs = _normalize_openai_tool_calls(raw_tcs)
+                            if norm_chunk_tcs:
+                                base_idx = len(all_tool_calls)
+                                indexed_deltas = []
+                                for offset, tc in enumerate(norm_chunk_tcs):
+                                    all_tool_calls.append(tc)
+                                    indexed_deltas.append({"index": base_idx + offset, **tc})
+                                if callable(on_delta):
+                                    try:
+                                        on_delta({"tool_calls": indexed_deltas})
+                                    except Exception:
+                                        _log.debug("_execute_local_ollama_chat: on_delta tool_calls error", exc_info=True)
+                        if isinstance(obj.get("prompt_eval_count"), int):
+                            prompt_eval_count = max(0, int(obj["prompt_eval_count"]))
+                        if isinstance(obj.get("eval_count"), int):
+                            eval_count = max(0, int(obj["eval_count"]))
+                        if obj.get("done_reason"):
+                            done_reason = str(obj["done_reason"]).strip().lower()
+                        if obj.get("done"):
+                            break
+
+                    finish_reason = "tool_calls" if all_tool_calls else ("length" if done_reason == "length" else "stop")
+                    usage: Optional[Dict[str, int]] = None
+                    if prompt_eval_count is not None or eval_count is not None:
+                        pt = prompt_eval_count or 0
+                        ct = eval_count or 0
+                        usage = {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
+                    return True, {
+                        "content": "".join(content_chunks),
+                        "tool_calls": all_tool_calls,
+                        "finish_reason": finish_reason,
+                        "usage": usage,
+                    }
+
+                d = json.loads(resp.read().decode("utf-8"))
+                msg = d.get("message") if isinstance(d.get("message"), dict) else {}
+                content_str = str(msg.get("content") or "")
+                norm_tcs = _normalize_openai_tool_calls(msg.get("tool_calls"))
+                done_reason = str(d.get("done_reason") or "").strip().lower()
+                finish_reason = "tool_calls" if norm_tcs else ("length" if done_reason == "length" else "stop")
+                usage = None
+                pt_raw = d.get("prompt_eval_count")
+                ct_raw = d.get("eval_count")
+                if isinstance(pt_raw, int) or isinstance(ct_raw, int):
+                    pt = max(0, int(pt_raw)) if isinstance(pt_raw, int) else 0
+                    ct = max(0, int(ct_raw)) if isinstance(ct_raw, int) else 0
+                    usage = {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
+                if use_stream and callable(on_delta):
+                    if content_str:
+                        try:
+                            on_delta({"content": content_str})
+                        except Exception:
+                            _log.debug("_execute_local_ollama_chat: fallback on_delta content error", exc_info=True)
+                    if norm_tcs:
+                        try:
+                            on_delta({"tool_calls": [{"index": i, **tc} for i, tc in enumerate(norm_tcs)]})
+                        except Exception:
+                            _log.debug("_execute_local_ollama_chat: fallback on_delta tool_calls error", exc_info=True)
+                return True, {
+                    "content": content_str,
+                    "tool_calls": norm_tcs,
+                    "finish_reason": finish_reason,
+                    "usage": usage,
+                }
+        except urllib.error.HTTPError as exc:
+            err_detail = ""
+            try:
+                raw_b = exc.read().decode("utf-8", errors="replace")
+                err_detail = json.loads(raw_b).get("error", raw_b)
+            except Exception as read_exc:
+                _log.debug("_execute_local_ollama_chat: failed reading HTTPError body: %s", read_exc)
+                err_detail = str(exc)
+            if exc.code in (400, 404) or attempt == 1:
+                status = 404 if (exc.code == 404 or "not found" in str(err_detail).lower()) else (400 if exc.code == 400 else 502)
+                return False, {"error": f"Local model error ({model_name}): {err_detail}", "status": status}
+            time.sleep(1.0)
+        except urllib.error.URLError as exc:
+            reason_s = str(exc.reason).strip() if getattr(exc, "reason", None) else ""
+            if "timed out" in reason_s.lower():
+                return False, {
+                    "error": f"Local model connection timed out ({model_name}). The model was loading into memory; please retry in a moment.",
+                    "status": 502,
+                }
+            if attempt == 1:
+                return False, {"error": f"Local model connection error ({model_name}): {reason_s or exc}", "status": 502}
+            time.sleep(1.0)
+        except Exception as exc:
+            _log.debug("_execute_local_ollama_chat: unexpected error", exc_info=True)
+            if attempt == 1:
+                return False, {"error": f"Local model execution error ({model_name}): {exc}", "status": 502}
+            time.sleep(1.0)
+    return False, {"error": f"Local model ({model_name}) request failed after retries.", "status": 502}
+
+
+def _execute_local_ollama_embeddings(
+    model_name: str,
+    inputs: List[str],
+    dimensions: Optional[int] = None,
+    timeout: float = 120.0,
+) -> Tuple[bool, Dict[str, Any]]:
+    """Generate embeddings via Ollama /api/embed (with /api/embeddings 404 fallback) or llama-server."""
+    active_sc = _get_active_sidecar_manager()
+    if _is_gguf_sidecar_model(model_name, active_sc):
+        return active_sc.query_llama_cpp_embeddings(
+            model_name=model_name,
+            inputs=inputs,
+            dimensions=dimensions,
+            timeout=timeout,
+        )
+
+    # Pre-inference memory swapper & runtime admission gate before loading Ollama embedding model
+    try:
+        memory_optimizer.prepare_memory_for_engine("ollama", sidecar_mgr=active_sc, target_model=model_name)
+    except Exception:
+        _log.debug("_execute_local_ollama_embeddings: memory_optimizer.prepare_memory_for_engine failed", exc_info=True)
+
+    adm = check_runtime_admission(model_name, size_gb=0.0)
+    if not adm["allowed"]:
+        return False, {"error": adm["reason"], "status": 503}
+    ensure_ollama_server(timeout=8.0)
+
+    embed_url = "http://127.0.0.1:11434/api/embed"
+    payload: Dict[str, Any] = {
+        "model": model_name,
+        "input": inputs,
+    }
+    if dimensions is not None:
+        payload["dimensions"] = int(dimensions)
+    req_data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+    try:
+        req = urllib.request.Request(
+            embed_url,
+            data=req_data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+        raw_embeddings = d.get("embeddings")
+        if not isinstance(raw_embeddings, list):
+            return False, {"error": "Ollama /api/embed returned malformed embeddings.", "status": 502}
+        embeddings: List[List[float]] = []
+        for vec in raw_embeddings:
+            if not isinstance(vec, list):
+                return False, {"error": "Ollama /api/embed returned non-vector embedding.", "status": 502}
+            float_vec = [float(x) for x in vec]
+            if dimensions is not None and len(float_vec) > dimensions:
+                float_vec = float_vec[:dimensions]
+            embeddings.append(float_vec)
+        pt_raw = d.get("prompt_eval_count")
+        prompt_tokens = max(0, int(pt_raw)) if isinstance(pt_raw, int) else sum(max(1, len(s) // 4) for s in inputs)
+        return True, {
+            "embeddings": embeddings,
+            "prompt_tokens": prompt_tokens,
+            "total_tokens": prompt_tokens,
+        }
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            err_detail = ""
+            try:
+                raw_b = exc.read().decode("utf-8", errors="replace")
+                err_detail = json.loads(raw_b).get("error", raw_b)
+            except Exception as read_exc:
+                _log.debug("_execute_local_ollama_embeddings: failed reading HTTPError body: %s", read_exc)
+                err_detail = str(exc)
+            status = 404 if "not found" in str(err_detail).lower() else (400 if exc.code == 400 else 502)
+            return False, {"error": f"Local embeddings error ({model_name}): {err_detail}", "status": status}
+        # HTTP 404 from /api/embed: check if model not found vs older Ollama lacking /api/embed
+        err_404_body = ""
+        try:
+            err_404_body = exc.read().decode("utf-8", errors="replace")
+        except Exception as read_exc:
+            _log.debug("_execute_local_ollama_embeddings: failed reading 404 body: %s", read_exc)
+        if "model" in err_404_body.lower() and "not found" in err_404_body.lower():
+            return False, {"error": f"Local embeddings error ({model_name}): {err_404_body}", "status": 404}
+        _log.debug("_execute_local_ollama_embeddings: /api/embed returned 404, falling back to /api/embeddings")
+    except urllib.error.URLError as exc:
+        reason_s = str(exc.reason).strip() if getattr(exc, "reason", None) else ""
+        return False, {"error": f"Local embeddings connection error ({model_name}): {reason_s or exc}", "status": 502}
+    except Exception as exc:
+        _log.debug("_execute_local_ollama_embeddings: unexpected error", exc_info=True)
+        return False, {"error": f"Local embeddings error ({model_name}): {exc}", "status": 502}
+
+    # Legacy Ollama fallback: POST /api/embeddings per input string
+    legacy_url = "http://127.0.0.1:11434/api/embeddings"
+    fallback_embeddings: List[List[float]] = []
+    for text in inputs:
+        legacy_req = urllib.request.Request(
+            legacy_url,
+            data=json.dumps({"model": model_name, "prompt": text}, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(legacy_req, timeout=timeout) as resp:
+                d = json.loads(resp.read().decode("utf-8"))
+            vec = d.get("embedding")
+            if not isinstance(vec, list):
+                return False, {"error": "Ollama /api/embeddings returned malformed embedding.", "status": 502}
+            float_vec = [float(x) for x in vec]
+            if dimensions is not None and len(float_vec) > dimensions:
+                float_vec = float_vec[:dimensions]
+            fallback_embeddings.append(float_vec)
+        except urllib.error.HTTPError as exc:
+            err_detail = ""
+            try:
+                raw_b = exc.read().decode("utf-8", errors="replace")
+                err_detail = json.loads(raw_b).get("error", raw_b)
+            except Exception as read_exc:
+                _log.debug("_execute_local_ollama_embeddings(legacy): failed reading HTTPError body: %s", read_exc)
+                err_detail = str(exc)
+            status = 404 if (exc.code == 404 or "not found" in str(err_detail).lower()) else 502
+            return False, {"error": f"Local embeddings error ({model_name}): {err_detail}", "status": status}
+        except Exception as exc:
+            _log.debug("_execute_local_ollama_embeddings(legacy): unexpected error", exc_info=True)
+            return False, {"error": f"Local embeddings error ({model_name}): {exc}", "status": 502}
+
+    est_tokens = sum(max(1, len(s) // 4) for s in inputs)
+    return True, {
+        "embeddings": fallback_embeddings,
+        "prompt_tokens": est_tokens,
+        "total_tokens": est_tokens,
+    }
+
+
 def _is_headroom_or_sidecar_failure(msg: str) -> bool:
     low = (msg or "").lower()
     return any(
@@ -4973,6 +5670,18 @@ def _looks_like_image_generation_request(prompt_text: str) -> bool:
 class PAIBridgeHandler(BaseHTTPRequestHandler):
     """Threaded HTTP handler serving desktop frontend requests on 127.0.0.1."""
 
+    # Aligned with desktop/src-tauri/tauri.conf.json for browser-mode parity.
+    BROWSER_UI_CSP = (
+        "default-src 'self' http://127.0.0.1:*; "
+        "script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: http://127.0.0.1:*; "
+        "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "object-src 'none'"
+    )
+
     def log_message(self, format: str, *args: Any) -> None:
         """Suppress or safely route HTTP access logs."""
         if sys.stderr is not None:
@@ -5056,20 +5765,45 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
-    def _read_json_body(self) -> Dict[str, Any]:
-        """Read and parse JSON body with FINDING-12 body size cap."""
+    def _read_json_body(self) -> Optional[Dict[str, Any]]:
+        """Read and parse JSON object body with FINDING-12 body size cap.
+
+        Returns ``{}`` when ``Content-Length`` is missing or ``0``.
+        Sends an HTTP 413/400 error response and returns ``None`` on rejected
+        or malformed payloads so callers stop route dispatch immediately.
+        """
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
+            return {}
         try:
-            length = int(self.headers.get("Content-Length", 0))
-            if length > _MAX_REQUEST_BODY:
-                self._send_error_response(413, "Payload Too Large")
-                return {}
-            if length > 0:
-                self._body_drained = True
-                raw = self.rfile.read(length).decode("utf-8")
-                return json.loads(raw)
-        except Exception:
-            _log.debug('PAIBridgeHandler._read_json_body (line 4344) suppressed exception', exc_info=True)
-        return {}
+            length = int(raw_len)
+        except (TypeError, ValueError):
+            self._send_error_response(400, "Invalid Content-Length")
+            return None
+        if length < 0:
+            self._send_error_response(400, "Invalid Content-Length")
+            return None
+        if length > _MAX_REQUEST_BODY:
+            self._send_error_response(413, "Payload Too Large")
+            return None
+        if length == 0:
+            return {}
+        try:
+            self._body_drained = True
+            raw = self.rfile.read(length).decode("utf-8")
+            parsed = json.loads(raw)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            _log.debug("PAIBridgeHandler._read_json_body invalid JSON payload: %s", exc)
+            self._send_error_response(400, "Invalid JSON payload")
+            return None
+        except OSError as exc:
+            _log.debug("PAIBridgeHandler._read_json_body failed to read body: %s", exc)
+            self._send_error_response(400, "Failed to read request body")
+            return None
+        if not isinstance(parsed, dict):
+            self._send_error_response(400, "JSON body must be an object")
+            return None
+        return parsed
 
     def do_GET(self) -> None:
         if not self._validate_request():
@@ -5092,6 +5826,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(content)))
+                self.send_header("Content-Security-Policy", self.BROWSER_UI_CSP)
                 self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
                 self.send_header("Pragma", "no-cache")
                 self.send_header("Expires", "0")
@@ -5598,6 +6333,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not self._validate_api_token():
                 return
         body = self._read_json_body()
+        if body is None:
+            return
         if path.startswith("/api/sessions/") and "/turns/" in path:
             self._handle_session_turn_patch(path, body)
         else:
@@ -5661,17 +6398,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": False, "error": "Either topic_id or turn_id is required."}, status=400)
             return
         try:
-            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
-            if turn_id:
-                dag.switch_to_turn(turn_id, topic_id=topic_id or None)
-            else:
-                target = dag.switch_active_branch(topic_id)
-                if target is None:
-                    self._send_json({"success": False, "error": f"Branch not found: {topic_id}"}, status=404)
-                    return
-            dag.save(_chat_job_manager.sessions_dir)
-            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
-            self._send_json(dag.serialize_tree_response())
+            with _chat_job_manager.get_session_lock(session_id):
+                dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+                if turn_id:
+                    dag.switch_to_turn(turn_id, topic_id=topic_id or None)
+                else:
+                    target = dag.switch_active_branch(topic_id)
+                    if target is None:
+                        self._send_json({"success": False, "error": f"Branch not found: {topic_id}"}, status=404)
+                        return
+                dag.save(_chat_job_manager.sessions_dir)
+                _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+                resp = dag.serialize_tree_response()
+            self._send_json(resp)
         except KeyError as exc:
             self._send_json({"success": False, "error": str(exc)}, status=404)
         except ValueError as exc:
@@ -5690,12 +6429,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": False, "error": "turn_id is required to fork a branch."}, status=400)
             return
         try:
-            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
-            new_branch = dag.fork_from_turn(turn_id, label=label or None, activate=True)
-            dag.save(_chat_job_manager.sessions_dir)
-            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
-            resp = dag.serialize_tree_response()
-            resp["branch"] = new_branch.to_dict()
+            with _chat_job_manager.get_session_lock(session_id):
+                dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+                new_branch = dag.fork_from_turn(turn_id, label=label or None, activate=True)
+                dag.save(_chat_job_manager.sessions_dir)
+                _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+                resp = dag.serialize_tree_response()
+                resp["branch"] = new_branch.to_dict()
             self._send_json(resp)
         except KeyError as exc:
             self._send_json({"success": False, "error": str(exc)}, status=404)
@@ -5714,12 +6454,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": False, "error": "Updated turn content is required."}, status=400)
             return
         try:
-            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
-            updated_turn = dag.edit_turn_in_place(turn_id, new_content)
-            dag.save(_chat_job_manager.sessions_dir)
-            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
-            resp = dag.serialize_tree_response()
-            resp["turn"] = updated_turn.to_dict()
+            with _chat_job_manager.get_session_lock(session_id):
+                dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+                updated_turn = dag.edit_turn_in_place(turn_id, new_content)
+                dag.save(_chat_job_manager.sessions_dir)
+                _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+                resp = dag.serialize_tree_response()
+                resp["turn"] = updated_turn.to_dict()
             self._send_json(resp)
         except KeyError as exc:
             self._send_json({"success": False, "error": str(exc)}, status=404)
@@ -5734,13 +6475,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": False, "error": "Invalid turn delete path."}, status=400)
             return
         try:
-            dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
-            reparented_to = dag.delete_turn(turn_id)
-            dag.save(_chat_job_manager.sessions_dir)
-            _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
-            resp = dag.serialize_tree_response()
-            resp["deleted_turn_id"] = turn_id
-            resp["reparented_to"] = reparented_to
+            with _chat_job_manager.get_session_lock(session_id):
+                dag = _chat_job_manager.load_or_migrate_session_dag(session_id, persist_if_migrated=False)
+                reparented_to = dag.delete_turn(turn_id)
+                dag.save(_chat_job_manager.sessions_dir)
+                _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+                resp = dag.serialize_tree_response()
+                resp["deleted_turn_id"] = turn_id
+                resp["reparented_to"] = reparented_to
             self._send_json(resp)
         except KeyError as exc:
             self._send_json({"success": False, "error": str(exc)}, status=404)
@@ -5759,6 +6501,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not self._validate_api_token():
                 return
         body = self._read_json_body()
+        if body is None:
+            return
 
         # 1. Chat Completion & Grounding
         if path == "/api/chat":
@@ -6270,11 +7014,51 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 spec = pending.get("spec") or {}
                 staged_cmd = str(spec.get("command") or "").strip()
                 custom_cmd = str(body.get("custom_command") or "").strip()
-                cmd_to_run = custom_cmd or staged_cmd
                 sh_kind = str(spec.get("shell") or "powershell")
                 cwd_val = spec.get("cwd") or None
-                custom_differs = bool(custom_cmd and custom_cmd != staged_cmd)
-                session_allow = bool(body.get("session_allow", False)) and not custom_differs
+                session_allow = bool(body.get("session_allow", False))
+                if custom_cmd and custom_cmd != staged_cmd:
+                    tier, reason = terminal_executor.assess_terminal_command(
+                        sh_kind,
+                        custom_cmd,
+                        cwd=cwd_val,
+                    )
+                    if tier == "blocked":
+                        self._send_json(
+                            {
+                                "success": False,
+                                "status": "blocked",
+                                "blocked": True,
+                                "error": reason or "Blocked unsafe terminal command.",
+                                "summary": reason or "Blocked unsafe terminal command.",
+                            },
+                            status=403,
+                        )
+                        return
+                    new_action_id = f"term_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}"
+                    restaged_pending = {
+                        "action_id": new_action_id,
+                        "kind": "terminal_command",
+                        "app": pending.get("app") or f"{sh_kind.upper()} Terminal",
+                        "step_description": f"Run `{custom_cmd}` in `{cwd_val or Path.cwd()}`",
+                        "spec": {
+                            "command": custom_cmd,
+                            "shell": sh_kind,
+                            "cwd": str(cwd_val or ""),
+                            "prefix": terminal_executor.extract_permission_prefix(custom_cmd),
+                            "is_dev_server": terminal_executor.is_dev_server_command(custom_cmd),
+                        },
+                    }
+                    _store_pending_hitl(restaged_pending)
+                    self._send_json({
+                        "success": True,
+                        "status": "restaged",
+                        "summary": f"Re-staged custom command for review: `{custom_cmd}`",
+                        "session_allowed_prefix": "",
+                        "pending_confirmation": restaged_pending,
+                    })
+                    return
+                cmd_to_run = str(spec.get("command") or "")
                 tier, reason = terminal_executor.assess_terminal_command(sh_kind, cmd_to_run, cwd=cwd_val)
                 if tier == "blocked":
                     self._send_json(
@@ -6297,8 +7081,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     approved=True,
                 )
                 allowed_prefix = ""
-                if term_res.get("success") and session_allow and not custom_differs and not term_res.get("blocked"):
-                    allowed_prefix = terminal_executor.allow_prefix_for_session(cwd_val, cmd_to_run) or ""
+                if term_res.get("success") and session_allow and not term_res.get("blocked"):
+                    allowed_prefix = (
+                        terminal_executor.allow_prefix_for_session(
+                            cwd_val,
+                            cmd_to_run,
+                            shell_kind=sh_kind,
+                        )
+                        or ""
+                    )
                 term_payload = {
                     "success": bool(term_res.get("success", False)),
                     "status": "completed" if term_res.get("success") else "failed",
@@ -6365,7 +7156,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": False, "error": "Provide a loopback url or project_dir."}, status=400)
                 return
             opened = False
-            if open_browser and target_url:
+            if open_browser and target_url and not preview_info.get("blocked"):
                 try:
                     opened = bool(webbrowser.open(target_url, new=2))
                 except Exception:
@@ -8335,19 +9126,52 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             }
             _store_team_run_snapshot(run_id, payload)
             if cowork_task_id:
-                artifacts = list((res.get("code_updates") or {}).keys())
-                if ok_sprint:
-                    _cowork_orchestrator.complete_task(
+                try:
+                    code_updates = res.get("code_updates")
+                    artifacts = list(code_updates.keys()) if isinstance(code_updates, dict) else []
+                    if ok_sprint:
+                        deliverables: List[Dict[str, str]] = [
+                            {
+                                "name": os.path.basename(str(art).replace("\\", "/")) or str(art),
+                                "path": str(art),
+                                "type": "file",
+                            }
+                            for art in artifacts
+                        ]
+                        qa_verdict_raw = str(res.get("qa_verdict") or "").strip()
+                        qa_first_line = next(
+                            (line.strip() for line in qa_verdict_raw.splitlines() if line.strip()),
+                            "",
+                        )
+                        if len(qa_first_line) > 160:
+                            qa_first_line = qa_first_line[:157] + "..."
+                        qa_status = (qa_first_line or "QA verification completed").rstrip(".")
+                        summary = (
+                            f"Sprint completed with {len(artifacts)} file artifact(s). "
+                            f"QA status: {qa_status}."
+                        )
+                        _cowork_orchestrator.complete_task(
+                            cowork_task_id,
+                            summary=summary,
+                            deliverables=deliverables,
+                        )
+                    else:
+                        _cowork_orchestrator.update_task_progress(
+                            cowork_task_id,
+                            message=f"Sprint ended with status {payload['status']}: {res.get('error') or 'aborted'}",
+                            sender="Project Manager",
+                        )
+                except Exception as exc:
+                    _log.warning(
+                        "[TeamSprint:%s] Post-sprint Cowork update failed for task %s: %s",
+                        run_id,
                         cowork_task_id,
-                        artifacts=artifacts if artifacts else ["Deliverables WBS Plan", "QA Verdict"],
-                        verified=["QA Architecture Review & Code Verification"],
-                        handoff_notes=f"Sprint completed with {len(artifacts)} file artifact(s).",
+                        exc,
+                        exc_info=True,
                     )
-                else:
-                    _cowork_orchestrator.update_task_progress(
-                        cowork_task_id,
-                        message=f"Sprint ended with status {payload['status']}: {res.get('error') or 'aborted'}",
-                        sender="Project Manager",
+                    append_log(
+                        f"[TeamSprint:{run_id}] Post-sprint Cowork update failed for task {cowork_task_id}: "
+                        f"{type(exc).__name__}: {exc}"
                     )
             return payload
 
@@ -9697,26 +10521,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         topic_routing: Optional[TopicRoutingDecision] = None
         if session_dag is not None and (has_explicit_parent or explicit_topic_id):
-            target_tid = explicit_topic_id if (explicit_topic_id and explicit_topic_id in session_dag.branches) else ""
-            if not target_tid and has_explicit_parent and explicit_parent_turn_id and str(explicit_parent_turn_id) in session_dag.turns:
-                target_tid = session_dag.turns[str(explicit_parent_turn_id)].topic_id
-            if not target_tid:
-                target_tid = session_dag.active_topic_id or ""
-            target_branch = session_dag.branches.get(target_tid) if target_tid else None
-            coref_explicit = resolve_conversational_coreference(history, mention_clean_query)
-            topic_routing = TopicRoutingDecision(
-                decision="same_topic",
-                target_topic_id=target_tid,
-                target_topic_label=target_branch.label if target_branch else "Main Conversation",
-                similarity_active=1.0,
-                similarity_best_dormant=0.0,
-                attach_workspace=bool(project_path and (target_branch.uses_workspace if target_branch else True)),
-                attach_project_skills=bool(project_path),
-                isolated_history=list(history or []),
-                aligned_search_query=coref_explicit.rewritten_query or mention_clean_query,
-                coref=coref_explicit,
-                reason="Explicit DAG parent_turn_id / topic_id branch continuation.",
-            )
+            try:
+                topic_routing = SemanticTopicRouter().route_explicit(
+                    mention_clean_query,
+                    dag=session_dag,
+                    parent_turn_id=explicit_parent_turn_id if has_explicit_parent else None,
+                    topic_id=explicit_topic_id or None,
+                    history=history,
+                    has_project=bool(project_path),
+                    graph_symbols=graph_symbols_hint,
+                )
+            except Exception:
+                _log.warning(
+                    "PAIBridgeHandler._execute_chat_pipeline_sync explicit topic routing failed; falling back cleanly.",
+                    exc_info=True,
+                )
+                topic_routing = None
         elif topic_isolation_enabled:
             try:
                 topic_routing, session_dag = SemanticTopicRouter().route(
@@ -9727,6 +10547,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     graph_symbols=graph_symbols_hint,
                 )
             except Exception:
+                _log.warning(
+                    "PAIBridgeHandler._execute_chat_pipeline_sync automatic topic routing failed; falling back cleanly.",
+                    exc_info=True,
+                )
                 topic_routing = None
 
         if topic_routing is not None:
@@ -11196,6 +12020,7 @@ _OPENAI_HTTP_STATUS_TEXT = {
     404: "404 Not Found",
     409: "409 Conflict",
     413: "413 Payload Too Large",
+    415: "415 Unsupported Media Type",
     500: "500 Internal Server Error",
     502: "502 Bad Gateway",
 }
@@ -11284,6 +12109,77 @@ def _is_valid_openai_host(host_header: str, bound_port: int) -> bool:
     return h in allowed
 
 
+def _is_loopback_origin(origin: str) -> bool:
+    """Return True if origin is strictly an http(s) loopback origin with no credentials, path, or query."""
+    if not origin or not isinstance(origin, str):
+        return False
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in origin):
+        return False
+    if "?" in origin or "#" in origin or ";" in origin:
+        return False
+    try:
+        parsed = urllib.parse.urlparse(origin)
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return False
+    if parsed.netloc.endswith(":"):
+        return False
+    if port is not None and not (1 <= port <= 65535):
+        return False
+    if parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+        return False
+    return not (parsed.path or parsed.params or parsed.query or parsed.fragment)
+
+
+_OPENAI_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _parse_http_origin(origin_header: str) -> Optional[Tuple[str, str, Optional[int]]]:
+    """Parse an HTTP(S) Origin header into (scheme, hostname, port) or None if invalid."""
+    raw = (origin_header or "").strip()
+    if not raw or raw == "*" or raw.lower() == "null":
+        return None
+    if any(ch in raw for ch in ("\r", "\n", "\x00")):
+        return None
+    try:
+        parsed = urllib.parse.urlparse(raw)
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https"):
+        return None
+    if not parsed.hostname:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    if parsed.path or parsed.params or parsed.query or parsed.fragment:
+        return None
+    return (parsed.scheme, parsed.hostname.lower(), port)
+
+
+def _is_valid_openai_origin(
+    origin_header: str,
+    allowed_origins: Optional[List[str]] = None,
+) -> bool:
+    """Allow only loopback http(s) origins (127.0.0.1, localhost, ::1) or explicit allowlist."""
+    parsed = _parse_http_origin(origin_header)
+    if parsed is None:
+        return False
+    _scheme, hostname, _port = parsed
+    if hostname in _OPENAI_LOOPBACK_HOSTS:
+        return _is_loopback_origin(origin_header)
+    if allowed_origins:
+        for candidate in allowed_origins:
+            cand_parsed = _parse_http_origin(str(candidate or ""))
+            if cand_parsed is not None and cand_parsed == parsed:
+                return True
+    return False
+
+
 def _find_free_loopback_port(preferred: int) -> int:
     """Find an available loopback port near preferred, falling back to OS ephemeral."""
     start = max(1024, min(65500, preferred + 1))
@@ -11318,7 +12214,7 @@ class _LoopbackOpenAIHTTPServer(ThreadingHTTPServer):
 
 
 class OpenAILocalHandler(BaseHTTPRequestHandler):
-    """Isolated HTTP handler serving /v1/models and /v1/chat/completions only.
+    """Isolated HTTP handler serving /v1/models, /v1/chat/completions, and /v1/embeddings only.
 
     Never exposes internal /api/* routes, PAI_BRIDGE_TOKEN, or desktop filesystem actions.
     """
@@ -11334,11 +12230,40 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         if not self._owner.cors_enabled:
             return
         origin = (self.headers.get("Origin") or "").strip()
-        self.send_header("Access-Control-Allow-Origin", origin if origin else "*")
+        if not origin or not _is_valid_openai_origin(origin, getattr(self._owner, "cors_allowed_origins", None)):
+            return
+        self.send_header("Access-Control-Allow-Origin", origin)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Requested-With")
         self.send_header("Access-Control-Max-Age", "600")
         self.send_header("Vary", "Origin")
+
+    def _graceful_close_after_error(self) -> None:
+        """Half-close write side and briefly drain bounded unread POST bytes to prevent TCP RST on Windows."""
+        conn = getattr(self, "connection", None)
+        if conn is None:
+            return
+        try:
+            conn.shutdown(socket.SHUT_WR)
+        except OSError:
+            return
+        prev_timeout = None
+        try:
+            prev_timeout = conn.gettimeout()
+            conn.settimeout(0.05)
+            drained = 0
+            while drained < 8192:
+                chunk = conn.recv(min(4096, 8192 - drained))
+                if not chunk:
+                    break
+                drained += len(chunk)
+        except OSError:
+            return
+        finally:
+            try:
+                conn.settimeout(prev_timeout)
+            except OSError:
+                return
 
     def _send_openai_json(self, payload: Dict[str, Any], status: int = 200) -> None:
         try:
@@ -11350,8 +12275,41 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             self._emit_cors_headers()
             self.end_headers()
             self.wfile.write(raw)
+            self.wfile.flush()
+            if status >= 400 and getattr(self, "command", "") == "POST":
+                self._graceful_close_after_error()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
+
+    def _drain_small_request_body(self, max_bytes: int = 65536) -> None:
+        """Drain a small unread request body before sending an early error response.
+
+        On Windows (Winsock2), closing a socket while unread request bytes remain
+        in the receive buffer emits a TCP RST (WSAECONNRESET) that can discard
+        the HTTP 401/403/415 response before the client reads it.
+        """
+        if getattr(self, "_body_consumed", False):
+            return
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            return
+        if length <= 0 or length > max_bytes:
+            return
+        self._body_consumed = True
+        prev_timeout = None
+        try:
+            prev_timeout = self.connection.gettimeout()
+            if prev_timeout is None or prev_timeout > 0.5:
+                self.connection.settimeout(0.5)
+            self.rfile.read(length)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError):
+            pass
+        finally:
+            try:
+                self.connection.settimeout(prev_timeout)
+            except OSError:
+                pass
 
     def _send_openai_error(
         self,
@@ -11361,6 +12319,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         code: Optional[str] = None,
         param: Optional[str] = None,
     ) -> None:
+        if getattr(self, "command", "") in ("POST", "PUT", "PATCH") and status != 413:
+            self._drain_small_request_body()
         self._send_openai_json(
             {
                 "error": {
@@ -11373,10 +12333,31 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             status=status,
         )
 
+    def _drain_small_request_body(self, max_bytes: int = 65536) -> None:
+        """Drain small unread POST bodies before closing so Windows clients receive 401/403/404 instead of TCP RST."""
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            length = 0
+        if 0 < length <= max_bytes:
+            prev_timeout = None
+            try:
+                prev_timeout = self.connection.gettimeout()
+                self.connection.settimeout(1.0)
+                self.rfile.read(length)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError):
+                _log.debug("OpenAILocalHandler: failed draining small request body", exc_info=True)
+            finally:
+                try:
+                    self.connection.settimeout(prev_timeout)
+                except OSError:
+                    _log.debug("OpenAILocalHandler: failed restoring socket timeout", exc_info=True)
+
     def _validate_host(self, started: float, method: str, path: str) -> bool:
         bound_port = self.server.server_address[1]
         host_hdr = self.headers.get("Host", "")
         if not _is_valid_openai_host(host_hdr, bound_port):
+            self._drain_small_request_body()
             msg = "Forbidden: invalid Host header"
             self._owner.record_log(
                 method=method,
@@ -11390,6 +12371,67 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _validate_origin(self, started: float, method: str, path: str) -> bool:
+        raw_origin = self.headers.get("Origin")
+        origin = raw_origin.strip() if raw_origin is not None else ""
+        sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if self._owner.cors_enabled:
+            bad_origin = raw_origin is not None and not _is_valid_openai_origin(
+                origin, getattr(self._owner, "cors_allowed_origins", None)
+            )
+            cross_site_without_origin = raw_origin is None and sec_fetch_site == "cross-site"
+            if bad_origin or cross_site_without_origin:
+                msg = "Forbidden: Origin is not an allowed loopback origin."
+                self._owner.record_log(
+                    method=method,
+                    path=path,
+                    status=403,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error="Origin not allowed",
+                    headers=self.headers,
+                )
+                self._send_openai_error(403, msg, err_type="permission_error", code="origin_not_allowed")
+                return False
+            return True
+
+        bound_port = self.server.server_address[1]
+        allowed_same_origins = {
+            f"http://127.0.0.1:{bound_port}",
+            f"http://localhost:{bound_port}",
+            f"http://[::1]:{bound_port}",
+        }
+        origin_rejected = raw_origin is not None and origin.lower() not in allowed_same_origins
+        if origin_rejected or sec_fetch_site == "cross-site":
+            msg = "CORS is disabled on the HUGUR Local OpenAI Server."
+            self._owner.record_log(
+                method=method,
+                path=path,
+                status=403,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error="CORS disabled",
+                headers=self.headers,
+            )
+            self._send_openai_error(403, msg, err_type="permission_error", code="cors_disabled")
+            return False
+        return True
+
+    def _validate_json_content_type(self, started: float, method: str, path: str) -> bool:
+        content_type_raw = self.headers.get("Content-Type") or ""
+        media_type = content_type_raw.split(";", 1)[0].strip().lower()
+        if media_type != "application/json":
+            msg = "Unsupported Media Type: Content-Type must be application/json."
+            self._owner.record_log(
+                method=method,
+                path=path,
+                status=415,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error="Unsupported Media Type",
+                headers=self.headers,
+            )
+            self._send_openai_error(415, msg, err_type="invalid_request_error", code="unsupported_media_type")
+            return False
+        return True
+
     def _validate_bearer_auth(self, started: float, method: str, path: str) -> bool:
         if not self._owner.require_auth:
             return True
@@ -11399,6 +12441,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         if auth_hdr.lower().startswith("bearer "):
             token = auth_hdr[7:].strip()
         if not token or not expected or not hmac.compare_digest(token, expected):
+            self._drain_small_request_body()
             msg = "Incorrect API key provided or missing Authorization: Bearer header."
             self._owner.record_log(
                 method=method,
@@ -11416,6 +12459,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         started = time.perf_counter()
         path = urllib.parse.urlparse(self.path).path
         if not self._validate_host(started, "OPTIONS", path):
+            return
+        if not self._validate_origin(started, "OPTIONS", path):
             return
         if not path.startswith("/v1/"):
             msg = f"Unknown endpoint: {path}"
@@ -11441,6 +12486,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             )
             self._send_openai_error(403, msg, err_type="permission_error", code="cors_disabled")
             return
+        if not self._validate_origin(started, "OPTIONS", path):
+            return
         self._owner.record_log(
             method="OPTIONS",
             path=path,
@@ -11464,6 +12511,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         if path in ("/v1/models", "/v1/models/"):
             if not self._validate_bearer_auth(started, "GET", path):
                 return
+            if not self._validate_origin(started, "GET", path):
+                return
             models_payload = self._owner.list_openai_models()
             self._owner.record_log(
                 method="GET",
@@ -11476,6 +12525,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
         if path.startswith("/v1/models/"):
             if not self._validate_bearer_auth(started, "GET", path):
+                return
+            if not self._validate_origin(started, "GET", path):
                 return
             requested_id = urllib.parse.unquote(path[len("/v1/models/"):]).strip()
             models_payload = self._owner.list_openai_models()
@@ -11523,7 +12574,12 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if not self._validate_host(started, "POST", path):
             return
-        if path not in ("/v1/chat/completions", "/v1/chat/completions/"):
+        if path in ("/v1/chat/completions", "/v1/chat/completions/"):
+            norm_path = "/v1/chat/completions"
+        elif path in ("/v1/embeddings", "/v1/embeddings/"):
+            norm_path = "/v1/embeddings"
+        else:
+            self._drain_small_request_body()
             msg = f"Unknown endpoint: {path}"
             self._owner.record_log(
                 method="POST",
@@ -11535,7 +12591,11 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             )
             self._send_openai_error(404, msg, code="not_found")
             return
-        if not self._validate_bearer_auth(started, "POST", "/v1/chat/completions"):
+        if not self._validate_bearer_auth(started, "POST", norm_path):
+            return
+        if not self._validate_origin(started, "POST", "/v1/chat/completions"):
+            return
+        if not self._validate_json_content_type(started, "POST", "/v1/chat/completions"):
             return
 
         try:
@@ -11546,7 +12606,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             msg = "Request body exceeds maximum allowed size."
             self._owner.record_log(
                 method="POST",
-                path="/v1/chat/completions",
+                path=norm_path,
                 status=413,
                 latency_ms=(time.perf_counter() - started) * 1000.0,
                 error=msg,
@@ -11556,6 +12616,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
 
         try:
+            self._body_consumed = True
             raw_body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
             body = json.loads(raw_body)
             if not isinstance(body, dict):
@@ -11564,7 +12625,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             msg = f"Invalid JSON payload: {exc}"
             self._owner.record_log(
                 method="POST",
-                path="/v1/chat/completions",
+                path=norm_path,
                 status=400,
                 latency_ms=(time.perf_counter() - started) * 1000.0,
                 error="Invalid JSON payload",
@@ -11573,6 +12634,165 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             self._send_openai_error(400, msg, code="invalid_json")
             return
 
+        if norm_path == "/v1/embeddings":
+            self._handle_embeddings(started, body)
+            return
+        self._handle_chat_completions(started, body)
+
+    def _handle_embeddings(self, started: float, body: Dict[str, Any]) -> None:
+        model_name = str(body.get("model") or "").strip()
+        if not model_name:
+            msg = "Missing required parameter: 'model'."
+            self._owner.record_log(
+                method="POST",
+                path="/v1/embeddings",
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, param="model", code="missing_model")
+            return
+
+        raw_input = body.get("input")
+        inputs: List[str] = []
+        if isinstance(raw_input, str):
+            if not raw_input:
+                msg = "Invalid parameter: 'input' must be a non-empty string or list of non-empty strings."
+                self._owner.record_log(
+                    method="POST",
+                    path="/v1/embeddings",
+                    model=model_name,
+                    status=400,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error=msg,
+                    headers=self.headers,
+                )
+                self._send_openai_error(400, msg, param="input", code="invalid_input")
+                return
+            inputs = [raw_input]
+        elif isinstance(raw_input, list) and len(raw_input) > 0 and all(isinstance(x, str) and len(x) > 0 for x in raw_input):
+            inputs = list(raw_input)
+        else:
+            msg = "Invalid parameter: 'input' must be a non-empty string or list of non-empty strings."
+            self._owner.record_log(
+                method="POST",
+                path="/v1/embeddings",
+                model=model_name,
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, param="input", code="invalid_input")
+            return
+
+        encoding_format = str(body.get("encoding_format") or "float").strip().lower()
+        if encoding_format not in ("float", "base64"):
+            msg = "Invalid parameter: 'encoding_format' must be 'float' or 'base64'."
+            self._owner.record_log(
+                method="POST",
+                path="/v1/embeddings",
+                model=model_name,
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, param="encoding_format", code="invalid_encoding_format")
+            return
+
+        dimensions: Optional[int] = None
+        if "dimensions" in body and body.get("dimensions") is not None:
+            raw_dim = body.get("dimensions")
+            if isinstance(raw_dim, bool) or not isinstance(raw_dim, int) or raw_dim <= 0:
+                msg = "Invalid parameter: 'dimensions' must be a positive integer."
+                self._owner.record_log(
+                    method="POST",
+                    path="/v1/embeddings",
+                    model=model_name,
+                    status=400,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error=msg,
+                    headers=self.headers,
+                )
+                self._send_openai_error(400, msg, param="dimensions", code="invalid_dimensions")
+                return
+            dimensions = raw_dim
+
+        ok, res = _execute_local_ollama_embeddings(
+            model_name=model_name,
+            inputs=inputs,
+            dimensions=dimensions,
+        )
+        if not ok:
+            err_msg = str(res.get("error") or "Local embeddings backend returned an error.")
+            status_code = int(res.get("status") or 502)
+            self._owner.record_log(
+                method="POST",
+                path="/v1/embeddings",
+                model=model_name,
+                stream=False,
+                status=status_code,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=err_msg[:240],
+                headers=self.headers,
+            )
+            self._send_openai_error(
+                status_code,
+                err_msg,
+                err_type="server_error" if status_code >= 500 else "invalid_request_error",
+                code="model_not_found" if status_code == 404 else "backend_error",
+            )
+            return
+
+        embeddings_list = res.get("embeddings") or []
+        data_items: List[Dict[str, Any]] = []
+        if encoding_format == "base64":
+            import struct
+            for idx, vec in enumerate(embeddings_list):
+                packed = struct.pack(f"<{len(vec)}f", *[float(v) for v in vec])
+                data_items.append(
+                    {
+                        "object": "embedding",
+                        "index": idx,
+                        "embedding": base64.b64encode(packed).decode("ascii"),
+                    }
+                )
+        else:
+            for idx, vec in enumerate(embeddings_list):
+                data_items.append(
+                    {
+                        "object": "embedding",
+                        "index": idx,
+                        "embedding": vec,
+                    }
+                )
+
+        prompt_tokens = int(res.get("prompt_tokens", 0))
+        total_tokens = int(res.get("total_tokens", prompt_tokens))
+        resp_payload = {
+            "object": "list",
+            "data": data_items,
+            "model": model_name,
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "total_tokens": total_tokens,
+            },
+        }
+        self._owner.record_log(
+            method="POST",
+            path="/v1/embeddings",
+            model=model_name,
+            stream=False,
+            status=200,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            token_estimate=total_tokens,
+            headers=self.headers,
+        )
+        self._send_openai_json(resp_payload, status=200)
+
+    def _handle_chat_completions(self, started: float, body: Dict[str, Any]) -> None:
         model_name = str(body.get("model") or "").strip()
         messages = body.get("messages")
         if not model_name:
@@ -11602,23 +12822,88 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
 
         try:
+            ollama_messages, passthrough_messages = _prepare_openai_chat_messages(messages)
+        except ValueError as exc:
+            msg = str(exc)
+            err_code = "invalid_image_url" if "image_url" in msg.lower() else "invalid_messages"
+            self._owner.record_log(
+                method="POST",
+                path="/v1/chat/completions",
+                model=model_name,
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg[:240],
+                headers=self.headers,
+            )
+            self._send_openai_error(400, msg, param="messages", code=err_code)
+            return
+
+        try:
             temperature = float(body.get("temperature", 0.7))
         except (TypeError, ValueError):
             temperature = 0.7
         temperature = max(0.0, min(2.0, temperature))
 
-        max_tokens_raw = body.get("max_tokens")
+        max_tokens_raw = body.get("max_completion_tokens")
+        if max_tokens_raw is None:
+            max_tokens_raw = body.get("max_tokens")
+        max_tokens: Optional[int] = None
         num_ctx = 4096
         if max_tokens_raw is not None:
             try:
-                req_max = max(64, min(32768, int(max_tokens_raw)))
-                num_ctx = max(num_ctx, min(32768, req_max * 2))
+                if not isinstance(max_tokens_raw, bool):
+                    req_max = max(1, min(32768, int(max_tokens_raw)))
+                    max_tokens = req_max
+                    num_ctx = max(num_ctx, min(32768, req_max * 2))
             except (TypeError, ValueError):
-                pass
+                _log.debug("_handle_chat_completions: ignoring invalid max_tokens=%r", max_tokens_raw)
+
+        top_p: Optional[float] = None
+        if body.get("top_p") is not None:
+            try:
+                top_p = max(0.0, min(1.0, float(body.get("top_p"))))
+            except (TypeError, ValueError):
+                _log.debug("_handle_chat_completions: ignoring invalid top_p")
+
+        stop: Optional[List[str]] = None
+        raw_stop = body.get("stop")
+        if isinstance(raw_stop, str) and raw_stop:
+            stop = [raw_stop]
+        elif isinstance(raw_stop, list):
+            stop_list = [str(s) for s in raw_stop if isinstance(s, str) and s]
+            if stop_list:
+                stop = stop_list
+
+        seed: Optional[int] = None
+        if body.get("seed") is not None and not isinstance(body.get("seed"), bool):
+            try:
+                seed = int(body.get("seed"))
+            except (TypeError, ValueError):
+                _log.debug("_handle_chat_completions: ignoring invalid seed")
+
+        presence_penalty: Optional[float] = None
+        if body.get("presence_penalty") is not None:
+            try:
+                presence_penalty = max(-2.0, min(2.0, float(body.get("presence_penalty"))))
+            except (TypeError, ValueError):
+                _log.debug("_handle_chat_completions: ignoring invalid presence_penalty")
+
+        frequency_penalty: Optional[float] = None
+        if body.get("frequency_penalty") is not None:
+            try:
+                frequency_penalty = max(-2.0, min(2.0, float(body.get("frequency_penalty"))))
+            except (TypeError, ValueError):
+                _log.debug("_handle_chat_completions: ignoring invalid frequency_penalty")
+
+        tools = body.get("tools") if isinstance(body.get("tools"), list) else None
+        tool_choice = body.get("tool_choice")
+        response_format = body.get("response_format") if isinstance(body.get("response_format"), dict) else None
+        stream_options = body.get("stream_options") if isinstance(body.get("stream_options"), dict) else None
+        include_usage = bool(stream_options and stream_options.get("include_usage"))
 
         stream = bool(body.get("stream", False))
         prompt_text = _format_openai_messages_to_prompt(messages)
-        prompt_tokens = max(1, len(prompt_text) // 4)
+        est_prompt_tokens = max(1, len(prompt_text) // 4)
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         created_ts = int(time.time())
 
@@ -11629,21 +12914,65 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 created_ts=created_ts,
                 model_name=model_name,
                 prompt_text=prompt_text,
-                prompt_tokens=prompt_tokens,
+                prompt_tokens=est_prompt_tokens,
                 temperature=temperature,
                 num_ctx=num_ctx,
+                ollama_messages=ollama_messages,
+                passthrough_messages=passthrough_messages,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                stop=stop,
+                seed=seed,
+                presence_penalty=presence_penalty,
+                frequency_penalty=frequency_penalty,
+                tools=tools,
+                tool_choice=tool_choice,
+                response_format=response_format,
+                include_usage=include_usage,
             )
             return
 
-        ok, reply_text = _execute_local_ollama_query(
-            model_name=model_name,
-            prompt=prompt_text,
-            temperature=temperature,
-            num_ctx=num_ctx,
-        )
+        if _execute_local_ollama_query is not _ORIGINAL_EXECUTE_LOCAL_OLLAMA_QUERY:
+            ok, reply_text = _execute_local_ollama_query(
+                model_name=model_name,
+                prompt=prompt_text,
+                temperature=temperature,
+                num_ctx=num_ctx,
+            )
+            if not ok:
+                err_msg = str(reply_text or "Local inference backend returned an error.")
+                status_code = 404 if "not found" in err_msg.lower() or "not installed" in err_msg.lower() else 502
+                res_obj: Dict[str, Any] = {"error": err_msg, "status": status_code}
+            else:
+                res_obj = {
+                    "content": str(reply_text or ""),
+                    "tool_calls": [],
+                    "finish_reason": "stop",
+                    "usage": None,
+                }
+        else:
+            ok, res_obj = _execute_local_ollama_chat(
+                model_name=model_name,
+                ollama_messages=ollama_messages,
+                passthrough_messages=passthrough_messages,
+                temperature=temperature,
+                num_ctx=num_ctx,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                stop=stop,
+                seed=seed,
+                presence_penalty=presence_penalty,
+                frequency_penalty=frequency_penalty,
+                tools=tools,
+                tool_choice=tool_choice,
+                response_format=response_format,
+                stream=False,
+                include_usage=False,
+            )
+
         if not ok:
-            err_msg = str(reply_text or "Local inference backend returned an error.")
-            status_code = 404 if "not found" in err_msg.lower() or "not installed" in err_msg.lower() else 502
+            err_msg = str(res_obj.get("error") or "Local inference backend returned an error.")
+            status_code = int(res_obj.get("status") or (404 if "not found" in err_msg.lower() or "not installed" in err_msg.lower() else 502))
             self._owner.record_log(
                 method="POST",
                 path="/v1/chat/completions",
@@ -11651,7 +12980,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 stream=False,
                 status=status_code,
                 latency_ms=(time.perf_counter() - started) * 1000.0,
-                token_estimate=prompt_tokens,
+                token_estimate=est_prompt_tokens,
                 error=err_msg[:240],
                 headers=self.headers,
             )
@@ -11663,7 +12992,26 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             )
             return
 
-        completion_tokens = max(1, len(reply_text) // 4) if reply_text else 0
+        reply_text = str(res_obj.get("content") or "")
+        tool_calls = res_obj.get("tool_calls") or []
+        finish_reason = str(res_obj.get("finish_reason") or ("tool_calls" if tool_calls else "stop"))
+        backend_usage = res_obj.get("usage")
+        if isinstance(backend_usage, dict):
+            prompt_tokens = int(backend_usage.get("prompt_tokens", est_prompt_tokens))
+            completion_tokens = int(backend_usage.get("completion_tokens", 0))
+            total_tokens = int(backend_usage.get("total_tokens", prompt_tokens + completion_tokens))
+        else:
+            prompt_tokens = est_prompt_tokens
+            completion_tokens = max(1, len(reply_text) // 4) if reply_text else 0
+            total_tokens = prompt_tokens + completion_tokens
+
+        assistant_msg: Dict[str, Any] = {
+            "role": "assistant",
+            "content": reply_text if reply_text else (None if tool_calls else ""),
+        }
+        if tool_calls:
+            assistant_msg["tool_calls"] = tool_calls
+
         resp_payload = {
             "id": completion_id,
             "object": "chat.completion",
@@ -11672,17 +13020,14 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             "choices": [
                 {
                     "index": 0,
-                    "message": {
-                        "role": "assistant",
-                        "content": reply_text,
-                    },
-                    "finish_reason": "stop",
+                    "message": assistant_msg,
+                    "finish_reason": finish_reason,
                 }
             ],
             "usage": {
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
-                "total_tokens": prompt_tokens + completion_tokens,
+                "total_tokens": total_tokens,
             },
         }
         self._owner.record_log(
@@ -11692,7 +13037,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             stream=False,
             status=200,
             latency_ms=(time.perf_counter() - started) * 1000.0,
-            token_estimate=prompt_tokens + completion_tokens,
+            token_estimate=total_tokens,
             headers=self.headers,
         )
         self._send_openai_json(resp_payload, status=200)
@@ -11707,9 +13052,22 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         prompt_tokens: int,
         temperature: float,
         num_ctx: int,
+        ollama_messages: Optional[List[Dict[str, Any]]] = None,
+        passthrough_messages: Optional[List[Dict[str, Any]]] = None,
+        max_tokens: Optional[int] = None,
+        top_p: Optional[float] = None,
+        stop: Optional[List[str]] = None,
+        seed: Optional[int] = None,
+        presence_penalty: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_choice: Optional[Any] = None,
+        response_format: Optional[Dict[str, Any]] = None,
+        include_usage: bool = False,
     ) -> None:
         disconnected = [False]
         emitted_chars = [0]
+        emitted_tool_calls = [False]
 
         def _write_sse_chunk(chunk_obj: Dict[str, Any]) -> None:
             if disconnected[0]:
@@ -11770,21 +13128,84 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 }
             )
 
-        ok, full_text = _execute_local_ollama_query(
-            model_name=model_name,
-            prompt=prompt_text,
-            temperature=temperature,
-            num_ctx=num_ctx,
-            on_token=_on_token,
-            abort_fn=lambda: disconnected[0],
-        )
+        def _on_delta(delta_obj: Dict[str, Any]) -> None:
+            if disconnected[0] or not isinstance(delta_obj, dict):
+                return
+            tok = delta_obj.get("content")
+            if isinstance(tok, str) and tok:
+                _on_token(tok)
+            tc_deltas = delta_obj.get("tool_calls")
+            if isinstance(tc_deltas, list) and tc_deltas:
+                emitted_tool_calls[0] = True
+                _write_sse_chunk(
+                    {
+                        "id": completion_id,
+                        "object": "chat.completion.chunk",
+                        "created": created_ts,
+                        "model": model_name,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"tool_calls": tc_deltas},
+                                "finish_reason": None,
+                            }
+                        ],
+                    }
+                )
+
+        if _execute_local_ollama_query is not _ORIGINAL_EXECUTE_LOCAL_OLLAMA_QUERY:
+            ok, full_text = _execute_local_ollama_query(
+                model_name=model_name,
+                prompt=prompt_text,
+                temperature=temperature,
+                num_ctx=num_ctx,
+                on_token=_on_token,
+                abort_fn=lambda: disconnected[0],
+            )
+            res_obj: Dict[str, Any] = (
+                {
+                    "content": str(full_text or ""),
+                    "tool_calls": [],
+                    "finish_reason": "stop",
+                    "usage": None,
+                }
+                if ok
+                else {"error": str(full_text or "Local inference backend returned an error."), "status": 502}
+            )
+        else:
+            ok, res_obj = _execute_local_ollama_chat(
+                model_name=model_name,
+                ollama_messages=ollama_messages or [],
+                passthrough_messages=passthrough_messages or [],
+                temperature=temperature,
+                num_ctx=num_ctx,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                stop=stop,
+                seed=seed,
+                presence_penalty=presence_penalty,
+                frequency_penalty=frequency_penalty,
+                tools=tools,
+                tool_choice=tool_choice,
+                response_format=response_format,
+                stream=True,
+                include_usage=include_usage,
+                on_delta=_on_delta,
+                abort_fn=lambda: disconnected[0],
+            )
 
         err_msg = ""
-        if ok and emitted_chars[0] == 0 and full_text:
-            # Backend returned non-streamed text despite on_token callback
-            _on_token(full_text)
-        elif not ok:
-            err_msg = str(full_text or "Local inference backend returned an error.")
+        finish_reason = "stop"
+        if ok:
+            full_text = str(res_obj.get("content") or "")
+            tool_calls = res_obj.get("tool_calls") or []
+            if emitted_chars[0] == 0 and full_text:
+                _on_token(full_text)
+            if not emitted_tool_calls[0] and tool_calls:
+                _on_delta({"tool_calls": [{"index": i, **tc} for i, tc in enumerate(tool_calls)]})
+            finish_reason = str(res_obj.get("finish_reason") or ("tool_calls" if (emitted_tool_calls[0] or tool_calls) else "stop"))
+        else:
+            err_msg = str(res_obj.get("error") or "Local inference backend returned an error.")
             if not disconnected[0]:
                 _write_sse_chunk(
                     {
@@ -11797,15 +13218,24 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                     }
                 )
 
-        completion_tokens = max(1, emitted_chars[0] // 4) if emitted_chars[0] > 0 else 0
+        backend_usage = res_obj.get("usage") if ok else None
+        if isinstance(backend_usage, dict):
+            final_prompt_tokens = int(backend_usage.get("prompt_tokens", prompt_tokens))
+            final_completion_tokens = int(backend_usage.get("completion_tokens", 0))
+            final_total_tokens = int(backend_usage.get("total_tokens", final_prompt_tokens + final_completion_tokens))
+        else:
+            final_prompt_tokens = prompt_tokens
+            final_completion_tokens = max(1, emitted_chars[0] // 4) if emitted_chars[0] > 0 else 0
+            final_total_tokens = final_prompt_tokens + final_completion_tokens
+
         self._owner.record_log(
             method="POST",
             path="/v1/chat/completions",
             model=model_name,
             stream=True,
-            status=200 if ok else 502,
+            status=200 if ok else int(res_obj.get("status") or 502),
             latency_ms=(time.perf_counter() - started) * 1000.0,
-            token_estimate=prompt_tokens + completion_tokens,
+            token_estimate=final_total_tokens,
             error=err_msg[:240] if err_msg else "",
             headers=self.headers,
         )
@@ -11822,11 +13252,26 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                             {
                                 "index": 0,
                                 "delta": {},
-                                "finish_reason": "stop",
+                                "finish_reason": finish_reason,
                             }
                         ],
                     }
                 )
+                if include_usage:
+                    _write_sse_chunk(
+                        {
+                            "id": completion_id,
+                            "object": "chat.completion.chunk",
+                            "created": created_ts,
+                            "model": model_name,
+                            "choices": [],
+                            "usage": {
+                                "prompt_tokens": final_prompt_tokens,
+                                "completion_tokens": final_completion_tokens,
+                                "total_tokens": final_total_tokens,
+                            },
+                        }
+                    )
             try:
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
@@ -11851,9 +13296,10 @@ class OpenAILocalServer:
 
         self.host: str = HOST  # Strictly 127.0.0.1 (Threat T21)
         self.port: int = _OPENAI_DEFAULT_PORT
-        self.require_auth: bool = False
+        self.require_auth: bool = True
         self.api_key: str = _generate_local_openai_api_key()
         self.cors_enabled: bool = False
+        self.cors_allowed_origins: List[str] = []
         self.auto_start: bool = False
         self._load_config()
 
@@ -11865,11 +13311,18 @@ class OpenAILocalServer:
                     p = int(raw.get("port", _OPENAI_DEFAULT_PORT))
                     if 1024 <= p <= 65535:
                         self.port = p
-                    self.require_auth = bool(raw.get("require_auth", False))
+                    self.require_auth = bool(raw.get("require_auth", True))
                     key = str(raw.get("api_key") or "").strip()
                     if key:
                         self.api_key = key
                     self.cors_enabled = bool(raw.get("cors_enabled", False))
+                    raw_origins = raw.get("cors_allowed_origins")
+                    if isinstance(raw_origins, list):
+                        self.cors_allowed_origins = [
+                            str(o).strip()
+                            for o in raw_origins
+                            if isinstance(o, str) and _parse_http_origin(o) is not None
+                        ]
                     self.auto_start = bool(raw.get("auto_start", False))
         except Exception:
             _log.debug("OpenAILocalServer._load_config fallback to defaults", exc_info=True)
@@ -11882,6 +13335,7 @@ class OpenAILocalServer:
                 "require_auth": self.require_auth,
                 "api_key": self.api_key,
                 "cors_enabled": self.cors_enabled,
+                "cors_allowed_origins": list(self.cors_allowed_origins),
                 "auto_start": self.auto_start,
             }
             tmp_path = self._config_path.with_suffix(".json.tmp")
@@ -12152,6 +13606,12 @@ class OpenAILocalServer:
                 self.require_auth = bool(updates["require_auth"])
             if "cors_enabled" in updates:
                 self.cors_enabled = bool(updates["cors_enabled"])
+            if "cors_allowed_origins" in updates and isinstance(updates["cors_allowed_origins"], list):
+                self.cors_allowed_origins = [
+                    str(o).strip()
+                    for o in updates["cors_allowed_origins"]
+                    if isinstance(o, str) and _parse_http_origin(o) is not None
+                ]
             if "auto_start" in updates:
                 self.auto_start = bool(updates["auto_start"])
             if updates.get("rotate_key"):

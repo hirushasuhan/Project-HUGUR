@@ -479,25 +479,63 @@ class TestAssetManifestParity(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            fake_desktop_exe = tmp_path / "hugur-desktop.exe"
-            fake_desktop_exe.write_bytes(b"MZ-FAKE-DESKTOP")
+            fake_repo = tmp_path / "repo"
             out_dir = tmp_path / "dist"
+            version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
 
-            def _fake_find_binary(search_paths, name):
-                if "desktop" in name:
-                    return fake_desktop_exe
-                return None
+            # Version metadata aligned with repo VERSION
+            (fake_repo / "VERSION").parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / "VERSION", fake_repo / "VERSION")
+            (fake_repo / "desktop" / "src-tauri").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(
+                REPO_ROOT / "desktop" / "src-tauri" / "Cargo.toml",
+                fake_repo / "desktop" / "src-tauri" / "Cargo.toml",
+            )
+            shutil.copy2(
+                REPO_ROOT / "desktop" / "src-tauri" / "tauri.conf.json",
+                fake_repo / "desktop" / "src-tauri" / "tauri.conf.json",
+            )
+
+            # Fake Windows release binaries & Win32 helpers
+            (fake_repo / "desktop" / "src-tauri" / "target" / "release").mkdir(parents=True, exist_ok=True)
+            (fake_repo / "desktop" / "src-tauri" / "target" / "release" / "hugur-desktop.exe").write_bytes(
+                b"MZ-FAKE-DESKTOP"
+            )
+            (fake_repo / "core" / "target" / "release").mkdir(parents=True, exist_ok=True)
+            (fake_repo / "core" / "target" / "release" / "hugur-core.exe").write_bytes(b"MZ-FAKE-HUGUR-CORE")
+            (fake_repo / "core" / "target" / "release" / "pai-core.exe").write_bytes(b"MZ-FAKE-PAI-CORE")
+            (fake_repo / "desktop" / "bin").mkdir(parents=True, exist_ok=True)
+            (fake_repo / "desktop" / "bin" / "pai_folder_picker.exe").write_bytes(b"MZ-FAKE-PICKER")
+            (fake_repo / "desktop" / "bin" / "pai_ui_agent.exe").write_bytes(b"MZ-FAKE-UI-AGENT")
+
+            # Real canonical UI, desktop backend files, shared artifact manifest, constitution, and research data
+            shutil.copytree(REPO_ROOT / "desktop" / "ui", fake_repo / "desktop" / "ui")
+            for fname in DESKTOP_BACKEND_FILES:
+                shutil.copy2(REPO_ROOT / "desktop" / fname, fake_repo / "desktop" / fname)
+            (fake_repo / "packaging").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(
+                REPO_ROOT / "packaging" / "release_artifacts.json",
+                fake_repo / "packaging" / "release_artifacts.json",
+            )
+            (fake_repo / "docs").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / "docs" / "CONSTITUTION.md", fake_repo / "docs" / "CONSTITUTION.md")
+
+            (fake_repo / "research").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / "research" / "hugur.py", fake_repo / "research" / "hugur.py")
+            for fname in RESEARCH_DATA_FILES:
+                shutil.copy2(REPO_ROOT / "research" / fname, fake_repo / "research" / fname)
+            # Negative control artifact that must NOT be staged
+            (fake_repo / "research" / "sandbox_results.json").write_text('{"ephemeral": true}\n', encoding="utf-8")
 
             def _fake_build_launcher(out_exe: Path) -> Path:
                 out_exe.parent.mkdir(parents=True, exist_ok=True)
                 out_exe.write_bytes(b"MZ-FAKE-LAUNCHER")
                 return out_exe
 
-            with patch.object(pkg_mod, "find_binary", side_effect=_fake_find_binary), \
-                 patch("packaging.build_launcher.build_launcher", side_effect=_fake_build_launcher):
-                pkg_mod.package_release("1.5.4", "stable", out_dir)
+            with patch("packaging.build_launcher.build_launcher", side_effect=_fake_build_launcher):
+                pkg_mod.package_release(version, "stable", out_dir, repo_root=fake_repo)
 
-            staging_dir = out_dir / "pai-desktop-v1.5.4-win-x64"
+            staging_dir = out_dir / f"pai-desktop-v{version}-win-x64"
             self.assertTrue((staging_dir / "research" / "openui_spec.json").is_file())
             self.assertTrue((staging_dir / "asset_manifest.py").is_file())
             for fname in RESEARCH_DATA_FILES:
