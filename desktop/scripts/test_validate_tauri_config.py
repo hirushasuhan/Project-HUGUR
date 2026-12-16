@@ -29,7 +29,10 @@ def _make_valid_fixture(root: Path) -> tuple[Path, Path, Path]:
     (icons_dir / "icon.png").write_bytes(b"PNG")
 
     cargo_toml = src_tauri / "Cargo.toml"
-    cargo_toml.write_text('[package]\nname = "hugur-desktop"\nversion = "1.5.4-beta.1"\n', encoding="utf-8")
+    cargo_toml.write_text(
+        '[package]\nname = "hugur-desktop"\nversion = "1.5.4-beta.1"\n',
+        encoding="utf-8",
+    )
 
     tauri_conf = src_tauri / "tauri.conf.json"
     tauri_conf.write_text(
@@ -116,7 +119,9 @@ class TestValidateTauriConfig(unittest.TestCase):
     def test_negative_control_malformed_capabilities_entry_fails(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             conf, caps, cargo = _make_valid_fixture(Path(td))
-            caps.write_text(json.dumps({"broken": {"identifier": "broken"}}), encoding="utf-8")
+            caps.write_text(
+                json.dumps({"broken": {"identifier": "broken"}}), encoding="utf-8"
+            )
 
             errors, _ = validate_desktop_config(conf, caps, cargo)
             self.assertTrue(any("missing required key" in e for e in errors), errors)

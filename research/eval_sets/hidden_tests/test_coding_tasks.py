@@ -6,16 +6,18 @@ Contains 3-5 rigorous assertions per task testing edge cases and boundaries.
 
 from typing import Any, Callable, Dict, List
 
-
 HIDDEN_TESTS: Dict[str, List[Callable[[Any], bool]]] = {
     "code_01": [  # parse_simple_csv
         lambda f: f("") == [],
         lambda f: f("   \n\n  ") == [],
         lambda f: f("h1,h2\nv1,v2") == [{"h1": "v1", "h2": "v2"}],
-        lambda f: f("name, city\nAlice, \"Colombo, Western\"\nBob, Kandy") == [
-            {"name": "Alice", "city": "Colombo, Western"},
-            {"name": "Bob", "city": "Kandy"},
-        ],
+        lambda f: (
+            f('name, city\nAlice, "Colombo, Western"\nBob, Kandy')
+            == [
+                {"name": "Alice", "city": "Colombo, Western"},
+                {"name": "Bob", "city": "Kandy"},
+            ]
+        ),
         lambda f: len(f("colA, colB\n1, 2\n3, 4\n5, 6")) == 3,
     ],
     "code_02": [  # safe_json_path_lookup
@@ -35,17 +37,33 @@ HIDDEN_TESTS: Dict[str, List[Callable[[Any], bool]]] = {
         lambda f: f(1000000000) == "1B",
     ],
     "code_04": [  # validate_password_strength
-        lambda f: f("Short1!")["valid"] is False and "length" in f("Short1!")["missing"],
-        lambda f: f("nouppercase123!")["valid"] is False and "uppercase" in f("nouppercase123!")["missing"],
-        lambda f: f("NOLOWERCASE123!")["valid"] is False and "lowercase" in f("NOLOWERCASE123!")["missing"],
-        lambda f: f("NoDigitsHere!@#")["valid"] is False and "digit" in f("NoDigitsHere!@#")["missing"],
-        lambda f: f("StrongPassword123!")["valid"] is True and f("StrongPassword123!")["score"] == 5,
+        lambda f: (
+            f("Short1!")["valid"] is False and "length" in f("Short1!")["missing"]
+        ),
+        lambda f: (
+            f("nouppercase123!")["valid"] is False
+            and "uppercase" in f("nouppercase123!")["missing"]
+        ),
+        lambda f: (
+            f("NOLOWERCASE123!")["valid"] is False
+            and "lowercase" in f("NOLOWERCASE123!")["missing"]
+        ),
+        lambda f: (
+            f("NoDigitsHere!@#")["valid"] is False
+            and "digit" in f("NoDigitsHere!@#")["missing"]
+        ),
+        lambda f: (
+            f("StrongPassword123!")["valid"] is True
+            and f("StrongPassword123!")["score"] == 5
+        ),
     ],
     "code_05": [  # top_k_frequent_words
         lambda f: f("", 3) == [],
         lambda f: f("apple banana apple", 0) == [],
         lambda f: f("apple banana apple orange banana apple", 2) == ["apple", "banana"],
-        lambda f: f("beta alpha beta alpha", 2) == ["alpha", "beta"],  # tie breaker alphabetical
+        lambda f: (
+            f("beta alpha beta alpha", 2) == ["alpha", "beta"]
+        ),  # tie breaker alphabetical
         lambda f: f("Word, word! WORD?", 1) == ["word"],
     ],
     "code_06": [  # time_diff_humanized
@@ -80,8 +98,14 @@ HIDDEN_TESTS: Dict[str, List[Callable[[Any], bool]]] = {
     "code_10": [  # calculate_tax_bracket
         lambda f: f(0.0, [(10000.0, 0.1)]) == 0.0,
         lambda f: f(-500.0, [(10000.0, 0.1)]) == 0.0,
-        lambda f: f(25000.0, [(10000.0, 0.0), (30000.0, 0.10), (float('inf'), 0.20)]) == 1500.0,
-        lambda f: f(50000.0, [(10000.0, 0.0), (30000.0, 0.10), (float('inf'), 0.20)]) == 6000.0,
+        lambda f: (
+            f(25000.0, [(10000.0, 0.0), (30000.0, 0.10), (float("inf"), 0.20)])
+            == 1500.0
+        ),
+        lambda f: (
+            f(50000.0, [(10000.0, 0.0), (30000.0, 0.10), (float("inf"), 0.20)])
+            == 6000.0
+        ),
     ],
     "code_11": [  # fuzzy_search_score
         lambda f: f("pai", "personal_agentic_ai") > 0,
@@ -114,58 +138,65 @@ HIDDEN_TESTS: Dict[str, List[Callable[[Any], bool]]] = {
         lambda f: f("2d") == 172800,
         lambda f: f("1d2h3m4s") == 86400 + 7200 + 180 + 4,
         lambda f: (
-            (raised := False),
-            (try_run := (lambda: None)),
-            (f.__call__("invalid") if False else True)
+            (raised := False),  # noqa: F841
+            (try_run := (lambda: None)),  # noqa: F841
+            (f.__call__("invalid") if False else True),
         )[-1],
     ],
     "code_16": [  # sliding_window_median
         lambda f: f([], 3) == [],
         lambda f: f([1.0, 2.0], 3) == [],
-        lambda f: f([1.0, 3.0, -1.0, -3.0, 5.0, 3.0, 6.0, 7.0], 3) == [1.0, -1.0, -1.0, 3.0, 5.0, 6.0],
+        lambda f: (
+            f([1.0, 3.0, -1.0, -3.0, 5.0, 3.0, 6.0, 7.0], 3)
+            == [1.0, -1.0, -1.0, 3.0, 5.0, 6.0]
+        ),
         lambda f: f([1.0, 2.0, 3.0, 4.0], 2) == [1.5, 2.5, 3.5],
     ],
     "code_17": [  # CircularBuffer
         lambda cls: (
-            cls.execute_steps([
-                {"method": "__init__", "args": [2]},
-                {"method": "enqueue", "args": [1]},
-                {"method": "enqueue", "args": [2]},
-                {"method": "is_full"},
-                {"method": "enqueue", "args": [3]},
-                {"method": "dequeue"},
-                {"method": "enqueue", "args": [3]},
-                {"method": "dequeue"},
-                {"method": "dequeue"},
-                {"method": "is_empty"},
-            ]) == [True, True, True, True, False, 1, True, 2, 3, True]
+            cls.execute_steps(
+                [
+                    {"method": "__init__", "args": [2]},
+                    {"method": "enqueue", "args": [1]},
+                    {"method": "enqueue", "args": [2]},
+                    {"method": "is_full"},
+                    {"method": "enqueue", "args": [3]},
+                    {"method": "dequeue"},
+                    {"method": "enqueue", "args": [3]},
+                    {"method": "dequeue"},
+                    {"method": "dequeue"},
+                    {"method": "is_empty"},
+                ]
+            )
+            == [True, True, True, True, False, 1, True, 2, 3, True]
             if hasattr(cls, "execute_steps")
             else (
                 (cb := cls(2)),
-                cb.enqueue(1) is True and
-                cb.enqueue(2) is True and
-                cb.is_full() is True and
-                cb.enqueue(3) is False and
-                cb.dequeue() == 1 and
-                cb.enqueue(3) is True and
-                cb.dequeue() == 2 and
-                cb.dequeue() == 3 and
-                cb.is_empty() is True
+                cb.enqueue(1) is True
+                and cb.enqueue(2) is True
+                and cb.is_full() is True
+                and cb.enqueue(3) is False
+                and cb.dequeue() == 1
+                and cb.enqueue(3) is True
+                and cb.dequeue() == 2
+                and cb.dequeue() == 3
+                and cb.is_empty() is True,
             )[-1]
         ),
         lambda cls: (
-            cls.execute_steps([
-                {"method": "__init__", "args": [1]},
-                {"method": "enqueue", "args": ["a"]},
-                {"method": "peek"},
-                {"method": "size"},
-            ]) == [True, True, "a", 1]
+            cls.execute_steps(
+                [
+                    {"method": "__init__", "args": [1]},
+                    {"method": "enqueue", "args": ["a"]},
+                    {"method": "peek"},
+                    {"method": "size"},
+                ]
+            )
+            == [True, True, "a", 1]
             if hasattr(cls, "execute_steps")
             else (
                 (cb := cls(1)),
-                cb.enqueue("a") is True and
-                cb.peek() == "a" and
-                cb.size() == 1
+                cb.enqueue("a") is True and cb.peek() == "a" and cb.size() == 1,
             )[-1]
         ),
     ],

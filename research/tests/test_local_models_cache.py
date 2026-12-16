@@ -19,11 +19,15 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-import desktop.bridge_server as bs
+import desktop.bridge_server as bs  # noqa: E402
 
 
-def _write_manifest_and_blob(models_root: Path, model_name: str, tag: str, digest_suffix: str) -> None:
-    manifest_dir = models_root / "manifests" / "registry.ollama.ai" / "library" / model_name
+def _write_manifest_and_blob(
+    models_root: Path, model_name: str, tag: str, digest_suffix: str
+) -> None:
+    manifest_dir = (
+        models_root / "manifests" / "registry.ollama.ai" / "library" / model_name
+    )
     manifest_dir.mkdir(parents=True, exist_ok=True)
     blobs_dir = models_root / "blobs"
     blobs_dir.mkdir(parents=True, exist_ok=True)
@@ -105,19 +109,32 @@ class TestLocalModelsCache(unittest.TestCase):
             http_calls += 1
             return {
                 "models": [
-                    {"name": "zeta:latest", "size": 2 * 1024 ** 3, "modified_at": "2026-01-01T00:00:00Z"},
-                    {"name": "alpha:latest", "size": 1024 ** 3, "modified_at": "2026-01-02T00:00:00Z"},
+                    {
+                        "name": "zeta:latest",
+                        "size": 2 * 1024**3,
+                        "modified_at": "2026-01-01T00:00:00Z",
+                    },
+                    {
+                        "name": "alpha:latest",
+                        "size": 1024**3,
+                        "modified_at": "2026-01-02T00:00:00Z",
+                    },
                 ]
             }
 
-        with patch.object(bs, "get_pai_config_path", return_value=self.cfg_path), \
-             patch.object(bs, "_is_ephemeral_temp_path", return_value=False), \
-             patch.object(bs, "get_installed_image_models", return_value=[]), \
-             patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags), \
-             patch.object(Path, "read_text", counting_read_text):
+        with (
+            patch.object(bs, "get_pai_config_path", return_value=self.cfg_path),
+            patch.object(bs, "_is_ephemeral_temp_path", return_value=False),
+            patch.object(bs, "get_installed_image_models", return_value=[]),
+            patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags),
+            patch.object(Path, "read_text", counting_read_text),
+        ):
             first_models, first_online = bs.get_all_installed_local_models()
             self.assertTrue(first_online)
-            self.assertEqual([m["name"] for m in first_models], ["alpha:latest", "diskmodel:7b", "zeta:latest"])
+            self.assertEqual(
+                [m["name"] for m in first_models],
+                ["alpha:latest", "diskmodel:7b", "zeta:latest"],
+            )
             self.assertTrue(first_models[0]["is_active"])
             self.assertFalse(first_models[1]["is_active"])
 
@@ -132,7 +149,10 @@ class TestLocalModelsCache(unittest.TestCase):
                 models, online = bs.get_all_installed_local_models()
                 latencies_ms.append((time.perf_counter() - t0) * 1000.0)
                 self.assertTrue(online)
-                self.assertEqual([m["name"] for m in models], ["alpha:latest", "diskmodel:7b", "zeta:latest"])
+                self.assertEqual(
+                    [m["name"] for m in models],
+                    ["alpha:latest", "diskmodel:7b", "zeta:latest"],
+                )
                 self.assertTrue(models[0]["is_active"])
 
         self.assertEqual(http_calls, 1)
@@ -148,21 +168,31 @@ class TestLocalModelsCache(unittest.TestCase):
             http_calls += 1
             return {
                 "models": [
-                    {"name": "alpha:latest", "size": 1024 ** 3, "modified_at": ""},
-                    {"name": "beta:7b", "size": 2 * 1024 ** 3, "modified_at": ""},
+                    {"name": "alpha:latest", "size": 1024**3, "modified_at": ""},
+                    {"name": "beta:7b", "size": 2 * 1024**3, "modified_at": ""},
                 ]
             }
 
-        with patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
-             patch.object(bs, "get_known_storage_roots", return_value=[]), \
-             patch.object(bs, "get_installed_image_models", return_value=[]), \
-             patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags):
+        with (
+            patch.object(
+                bs, "get_model_storage_path", return_value=str(self.models_root)
+            ),
+            patch.object(bs, "get_known_storage_roots", return_value=[]),
+            patch.object(bs, "get_installed_image_models", return_value=[]),
+            patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags),
+        ):
             m1, _ = bs.get_all_installed_local_models()
-            self.assertEqual({m["name"]: m["is_active"] for m in m1}, {"alpha:latest": True, "beta:7b": False})
+            self.assertEqual(
+                {m["name"]: m["is_active"] for m in m1},
+                {"alpha:latest": True, "beta:7b": False},
+            )
 
             bs.set_current_model("beta:7b")
             m2, _ = bs.get_all_installed_local_models()
-            self.assertEqual({m["name"]: m["is_active"] for m in m2}, {"alpha:latest": False, "beta:7b": True})
+            self.assertEqual(
+                {m["name"]: m["is_active"] for m in m2},
+                {"alpha:latest": False, "beta:7b": True},
+            )
 
         self.assertEqual(http_calls, 1)
 
@@ -177,13 +207,19 @@ class TestLocalModelsCache(unittest.TestCase):
             http_calls += 1
             if http_calls == 1:
                 raise OSError("Connection refused")
-            return {"models": [{"name": "recovered:1b", "size": 1024 ** 3, "modified_at": ""}]}
+            return {
+                "models": [{"name": "recovered:1b", "size": 1024**3, "modified_at": ""}]
+            }
 
-        with patch.object(bs.time, "monotonic", side_effect=lambda: now[0]), \
-             patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
-             patch.object(bs, "get_known_storage_roots", return_value=[]), \
-             patch.object(bs, "get_installed_image_models", return_value=[]), \
-             patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags):
+        with (
+            patch.object(bs.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(
+                bs, "get_model_storage_path", return_value=str(self.models_root)
+            ),
+            patch.object(bs, "get_known_storage_roots", return_value=[]),
+            patch.object(bs, "get_installed_image_models", return_value=[]),
+            patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags),
+        ):
             models1, online1 = bs.get_all_installed_local_models()
             self.assertFalse(online1)
             self.assertEqual(models1, [])
@@ -215,7 +251,9 @@ class TestLocalModelsCache(unittest.TestCase):
                 http_calls += 1
             scan_started.set()
             release_scan.wait(timeout=5.0)
-            return {"models": [{"name": "shared:3b", "size": 1024 ** 3, "modified_at": ""}]}
+            return {
+                "models": [{"name": "shared:3b", "size": 1024**3, "modified_at": ""}]
+            }
 
         results = []
         errors = []
@@ -228,10 +266,14 @@ class TestLocalModelsCache(unittest.TestCase):
             except Exception as exc:
                 errors.append(exc)
 
-        with patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
-             patch.object(bs, "get_known_storage_roots", return_value=[]), \
-             patch.object(bs, "get_installed_image_models", return_value=[]), \
-             patch.object(bs, "fetch_ollama_tags", side_effect=slow_fetch_tags):
+        with (
+            patch.object(
+                bs, "get_model_storage_path", return_value=str(self.models_root)
+            ),
+            patch.object(bs, "get_known_storage_roots", return_value=[]),
+            patch.object(bs, "get_installed_image_models", return_value=[]),
+            patch.object(bs, "fetch_ollama_tags", side_effect=slow_fetch_tags),
+        ):
             threads = [threading.Thread(target=worker) for _ in range(8)]
             for t in threads:
                 t.start()
@@ -258,16 +300,26 @@ class TestLocalModelsCache(unittest.TestCase):
             if call_num[0] == 1:
                 scan_started.set()
                 release_scan.wait(timeout=5.0)
-                return {"models": [{"name": "stale:1b", "size": 1024 ** 3, "modified_at": ""}]}
-            return {"models": [{"name": "fresh:2b", "size": 1024 ** 3, "modified_at": ""}]}
+                return {
+                    "models": [{"name": "stale:1b", "size": 1024**3, "modified_at": ""}]
+                }
+            return {
+                "models": [{"name": "fresh:2b", "size": 1024**3, "modified_at": ""}]
+            }
 
         first_res = []
 
-        with patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
-             patch.object(bs, "get_known_storage_roots", return_value=[]), \
-             patch.object(bs, "get_installed_image_models", return_value=[]), \
-             patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags):
-            t = threading.Thread(target=lambda: first_res.append(bs.get_all_installed_local_models()))
+        with (
+            patch.object(
+                bs, "get_model_storage_path", return_value=str(self.models_root)
+            ),
+            patch.object(bs, "get_known_storage_roots", return_value=[]),
+            patch.object(bs, "get_installed_image_models", return_value=[]),
+            patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags),
+        ):
+            t = threading.Thread(
+                target=lambda: first_res.append(bs.get_all_installed_local_models())
+            )
             t.start()
             self.assertTrue(scan_started.wait(timeout=5.0))
             bs.invalidate_local_models_cache()
@@ -285,11 +337,15 @@ class TestLocalModelsCache(unittest.TestCase):
         _write_manifest_and_blob(self.models_root, "keeper", "2b", "bbbb")
         bs.set_current_model("deleteme:1b")
 
-        with patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
-             patch.object(bs, "get_known_storage_roots", return_value=[]), \
-             patch.object(bs, "get_installed_image_models", return_value=[]), \
-             patch.object(bs, "ensure_ollama_server", return_value=False), \
-             patch.object(bs, "fetch_ollama_tags", side_effect=OSError("offline")):
+        with (
+            patch.object(
+                bs, "get_model_storage_path", return_value=str(self.models_root)
+            ),
+            patch.object(bs, "get_known_storage_roots", return_value=[]),
+            patch.object(bs, "get_installed_image_models", return_value=[]),
+            patch.object(bs, "ensure_ollama_server", return_value=False),
+            patch.object(bs, "fetch_ollama_tags", side_effect=OSError("offline")),
+        ):
             # Populate cache while both models exist
             before, _ = bs.get_all_installed_local_models()
             self.assertEqual([m["name"] for m in before], ["deleteme:1b", "keeper:2b"])
@@ -304,10 +360,14 @@ class TestLocalModelsCache(unittest.TestCase):
 
     def test_set_installed_image_model_invalidates_cache(self):
         img_cfg = self.state_dir / "installed_image_models.json"
-        with patch.object(bs, "_get_installed_image_models_path", return_value=img_cfg), \
-             patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
-             patch.object(bs, "get_known_storage_roots", return_value=[]), \
-             patch.object(bs, "fetch_ollama_tags", side_effect=OSError("offline")):
+        with (
+            patch.object(bs, "_get_installed_image_models_path", return_value=img_cfg),
+            patch.object(
+                bs, "get_model_storage_path", return_value=str(self.models_root)
+            ),
+            patch.object(bs, "get_known_storage_roots", return_value=[]),
+            patch.object(bs, "fetch_ollama_tags", side_effect=OSError("offline")),
+        ):
             m1, _ = bs.get_all_installed_local_models()
             self.assertEqual(m1, [])
 
@@ -319,10 +379,12 @@ class TestLocalModelsCache(unittest.TestCase):
         other_root = self.temp_dir / "models_alt"
         _write_manifest_and_blob(other_root, "relocated", "3b", "cccc")
 
-        with patch.object(bs, "get_pai_config_path", return_value=self.cfg_path), \
-             patch.object(bs, "_is_ephemeral_temp_path", return_value=False), \
-             patch.object(bs, "get_installed_image_models", return_value=[]), \
-             patch.object(bs, "fetch_ollama_tags", side_effect=OSError("offline")):
+        with (
+            patch.object(bs, "get_pai_config_path", return_value=self.cfg_path),
+            patch.object(bs, "_is_ephemeral_temp_path", return_value=False),
+            patch.object(bs, "get_installed_image_models", return_value=[]),
+            patch.object(bs, "fetch_ollama_tags", side_effect=OSError("offline")),
+        ):
             m1, _ = bs.get_all_installed_local_models()
             self.assertEqual(m1, [])
 
@@ -339,13 +401,21 @@ class TestLocalModelsCache(unittest.TestCase):
         def fake_fetch_tags(*args, **kwargs):
             nonlocal http_calls
             http_calls += 1
-            return {"models": [{"name": "llama3.2:3b", "size": 2 * 1024 ** 3, "modified_at": ""}]}
+            return {
+                "models": [
+                    {"name": "llama3.2:3b", "size": 2 * 1024**3, "modified_at": ""}
+                ]
+            }
 
-        with patch.object(bs, "get_recommended_catalog_path", return_value=rec_cfg), \
-             patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
-             patch.object(bs, "get_known_storage_roots", return_value=[]), \
-             patch.object(bs, "get_installed_image_models", return_value=[]), \
-             patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags):
+        with (
+            patch.object(bs, "get_recommended_catalog_path", return_value=rec_cfg),
+            patch.object(
+                bs, "get_model_storage_path", return_value=str(self.models_root)
+            ),
+            patch.object(bs, "get_known_storage_roots", return_value=[]),
+            patch.object(bs, "get_installed_image_models", return_value=[]),
+            patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags),
+        ):
             bs.get_all_installed_local_models()
             self.assertEqual(http_calls, 1)
 
@@ -364,39 +434,59 @@ class TestLocalModelsCache(unittest.TestCase):
             return handler
 
         # 1. Free cloud preset path
-        with patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
-             patch.object(bs, "is_internet_enabled", return_value=True), \
-             patch.object(bs, "set_installed_image_model"), \
-             patch.object(bs, "create_physical_model_folder"), \
-             patch.object(bs, "get_provider_key", return_value=""), \
-             patch.object(bs, "invalidate_local_models_cache") as mock_inv:
+        with (
+            patch.object(
+                bs, "get_model_storage_path", return_value=str(self.models_root)
+            ),
+            patch.object(bs, "is_internet_enabled", return_value=True),
+            patch.object(bs, "set_installed_image_model"),
+            patch.object(bs, "create_physical_model_folder"),
+            patch.object(bs, "get_provider_key", return_value=""),
+            patch.object(bs, "invalidate_local_models_cache") as mock_inv,
+        ):
             _make_handler()._handle_pull_model({"model": "pollinations-flux"})
             mock_inv.assert_called_once()
 
         # 2. Sidecar provisioning path
-        with patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
-             patch.object(bs, "get_model_spec", return_value={"model_type": "text"}), \
-             patch.object(bs, "assess_install_and_run_readiness", return_value={"disk_ok": True}), \
-             patch.object(bs, "get_provider_key", return_value=""), \
-             patch.object(bs, "provision_runtime_and_model", return_value=(True, "Provisioned")), \
-             patch.object(bs, "create_physical_model_folder"), \
-             patch.object(bs, "invalidate_local_models_cache") as mock_inv:
+        with (
+            patch.object(
+                bs, "get_model_storage_path", return_value=str(self.models_root)
+            ),
+            patch.object(bs, "get_model_spec", return_value={"model_type": "text"}),
+            patch.object(
+                bs, "assess_install_and_run_readiness", return_value={"disk_ok": True}
+            ),
+            patch.object(bs, "get_provider_key", return_value=""),
+            patch.object(
+                bs, "provision_runtime_and_model", return_value=(True, "Provisioned")
+            ),
+            patch.object(bs, "create_physical_model_folder"),
+            patch.object(bs, "invalidate_local_models_cache") as mock_inv,
+        ):
             _make_handler()._handle_pull_model({"model": "ternary-bonsai-2.5-27b-q2_0"})
             mock_inv.assert_called_once()
 
         # 3. Standard Ollama pull path
         fake_stream = MagicMock()
-        fake_stream.__iter__.return_value = iter([b'{"status":"downloading"}\n', b'{"status":"success"}\n'])
+        fake_stream.__iter__.return_value = iter(
+            [b'{"status":"downloading"}\n', b'{"status":"success"}\n']
+        )
         fake_stream.__enter__.return_value = fake_stream
         fake_stream.__exit__.return_value = False
 
-        with patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
-             patch.object(bs, "get_model_spec", return_value=None), \
-             patch.object(bs, "ensure_ollama_server", return_value=True), \
-             patch.object(bs, "assess_install_and_run_readiness", return_value={"disk_ok": True}), \
-             patch.object(bs.urllib.request, "urlopen", return_value=fake_stream), \
-             patch.object(bs, "create_physical_model_folder"), \
-             patch.object(bs, "invalidate_local_models_cache") as mock_inv:
+        with (
+            patch.object(
+                bs, "get_model_storage_path", return_value=str(self.models_root)
+            ),
+            patch.object(bs, "get_model_spec", return_value=None),
+            patch.object(bs, "ensure_ollama_server", return_value=True),
+            patch.object(
+                bs, "assess_install_and_run_readiness", return_value={"disk_ok": True}
+            ),
+            patch.object(bs.urllib.request, "urlopen", return_value=fake_stream),
+            patch.object(bs, "create_physical_model_folder"),
+            patch.object(bs, "invalidate_local_models_cache") as mock_inv,
+        ):
             _make_handler()._handle_pull_model({"model": "llama3.2:3b"})
             mock_inv.assert_called_once()
 
@@ -406,12 +496,24 @@ class TestLocalModelsCache(unittest.TestCase):
         def fake_fetch_tags(*args, **kwargs):
             nonlocal http_calls
             http_calls += 1
-            return {"models": [{"name": f"m{http_calls}:latest", "size": 1024 ** 3, "modified_at": ""}]}
+            return {
+                "models": [
+                    {
+                        "name": f"m{http_calls}:latest",
+                        "size": 1024**3,
+                        "modified_at": "",
+                    }
+                ]
+            }
 
-        with patch.object(bs, "get_model_storage_path", return_value=str(self.models_root)), \
-             patch.object(bs, "get_known_storage_roots", return_value=[]), \
-             patch.object(bs, "get_installed_image_models", return_value=[]), \
-             patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags):
+        with (
+            patch.object(
+                bs, "get_model_storage_path", return_value=str(self.models_root)
+            ),
+            patch.object(bs, "get_known_storage_roots", return_value=[]),
+            patch.object(bs, "get_installed_image_models", return_value=[]),
+            patch.object(bs, "fetch_ollama_tags", side_effect=fake_fetch_tags),
+        ):
             m1, _ = bs.get_all_installed_local_models()
             m2, _ = bs.get_all_installed_local_models()
             m3, _ = bs.get_all_installed_local_models(force_refresh=True)

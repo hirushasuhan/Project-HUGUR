@@ -14,6 +14,7 @@ jobs:
   changes:
     name: Evaluate Desktop Path Filters
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       desktop: ${{ steps.filter.outputs.desktop }}
     steps:
@@ -100,6 +101,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -126,6 +128,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -158,6 +161,7 @@ jobs:
   desktop-ci-gate:
     name: Desktop CI Gate
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     if: always()
     needs:
       - changes
