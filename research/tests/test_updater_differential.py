@@ -22,8 +22,8 @@ from updater import (
     MANIFEST,
     MAX_SIGNATURE_BYTES,
     SIGNATURE,
-    UpdateRejected,
     Updater,
+    UpdateRejected,
     build_manifest,
 )
 
@@ -35,7 +35,14 @@ TEST_CONSTITUTION = b"1. Privacy first.\n"
 TEST_CONST_SHA = hashlib.sha256(TEST_CONSTITUTION).hexdigest()
 
 
-def make_test_release(base_dir, version="0.3.0", files=None, seed=TEST_SEED, const_sha=TEST_CONST_SHA, mutate=None):
+def make_test_release(
+    base_dir,
+    version="0.3.0",
+    files=None,
+    seed=TEST_SEED,
+    const_sha=TEST_CONST_SHA,
+    mutate=None,
+):
     d = tempfile.mkdtemp(dir=base_dir)
     payload_files = files or {
         "pai_core.bin": b"engine v" + version.encode("utf-8"),
@@ -66,11 +73,15 @@ class TestEd25519Differential(unittest.TestCase):
             bin_path = pai_core_bridge.find_core_binary()
             pai_core_bridge.check_handshake(bin_path)
         except Exception as exc:
-            raise unittest.SkipTest(f"pai-core binary not available or incompatible for platform: {exc}")
+            raise unittest.SkipTest(
+                f"pai-core binary not available or incompatible for platform: {exc}"
+            )
 
     def test_conformance_ed25519_vectors_parity(self):
         """Validates all 173 vectors in ed25519_vectors.json against both Python ref and Rust bridge."""
-        vec_path = os.path.join(os.path.dirname(__file__), "..", "conformance", "ed25519_vectors.json")
+        vec_path = os.path.join(
+            os.path.dirname(__file__), "..", "conformance", "ed25519_vectors.json"
+        )
         with open(vec_path, "r", encoding="utf-8") as f:
             data = json.load(f)
         for c in data["cases"]:
@@ -92,17 +103,23 @@ class TestEd25519Differential(unittest.TestCase):
     def test_differential_against_cryptography(self):
         """Cross-checks known-answer vectors independently against OpenSSL via cryptography package."""
         try:
-            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
             from cryptography.exceptions import InvalidSignature
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+                Ed25519PublicKey,
+            )
         except ImportError:
             raise unittest.SkipTest("cryptography package not installed")
 
-        vec_path = os.path.join(os.path.dirname(__file__), "..", "conformance", "ed25519_vectors.json")
+        vec_path = os.path.join(
+            os.path.dirname(__file__), "..", "conformance", "ed25519_vectors.json"
+        )
         with open(vec_path, "r", encoding="utf-8") as f:
             data = json.load(f)
 
         for c in data["cases"]:
-            if not (c["id"].startswith("known_answer") or c["id"].startswith("rfc8032")):
+            if not (
+                c["id"].startswith("known_answer") or c["id"].startswith("rfc8032")
+            ):
                 continue
             pk = bytes.fromhex(c["public_key_hex"])
             msg = bytes.fromhex(c["message_hex"])
@@ -121,12 +138,20 @@ class TestEd25519Differential(unittest.TestCase):
                 message_hex=c["message_hex"],
                 signature_hex=c["signature_hex"],
             )
-            self.assertEqual(crypto_ok, c["expected"], f"cryptography mismatch on {c['id']}")
-            self.assertEqual(rust_ok, crypto_ok, f"Rust vs cryptography mismatch on {c['id']}")
+            self.assertEqual(
+                crypto_ok, c["expected"], f"cryptography mismatch on {c['id']}"
+            )
+            self.assertEqual(
+                rust_ok, crypto_ok, f"Rust vs cryptography mismatch on {c['id']}"
+            )
 
     def test_rfc8032_test_vector_1(self):
-        pk = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
-        sig = bytes.fromhex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")
+        pk = bytes.fromhex(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+        )
+        sig = bytes.fromhex(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        )
         msg = b""
 
         py_ok = ed25519_ref.verify(pk, msg, sig)
@@ -142,18 +167,20 @@ class TestEd25519Differential(unittest.TestCase):
         # Tampered message
         tampered_msg = b"x"
         self.assertFalse(ed25519_ref.verify(pk, tampered_msg, sig))
-        self.assertFalse(pai_core_bridge.call_core_bridge(
-            "verify_ed25519",
-            public_key_hex=pk.hex(),
-            message_hex=tampered_msg.hex(),
-            signature_hex=sig.hex(),
-        ))
+        self.assertFalse(
+            pai_core_bridge.call_core_bridge(
+                "verify_ed25519",
+                public_key_hex=pk.hex(),
+                message_hex=tampered_msg.hex(),
+                signature_hex=sig.hex(),
+            )
+        )
 
     def test_malleated_signature_rejected_both(self):
         msg = b"test message"
         sig = ed25519_ref.sign(TEST_SEED, msg)
         s = int.from_bytes(sig[32:], "little") + ed25519_ref.q
-        malleated_sig = sig[:32] + (s % (2 ** 256)).to_bytes(32, "little")
+        malleated_sig = sig[:32] + (s % (2**256)).to_bytes(32, "little")
 
         py_ok = ed25519_ref.verify(TEST_PUB, msg, malleated_sig)
         rust_ok = pai_core_bridge.call_core_bridge(
@@ -168,21 +195,25 @@ class TestEd25519Differential(unittest.TestCase):
     def test_invalid_lengths_rejected_both(self):
         for bad_pk in (b"", b"short", b"\x00" * 31, b"\x00" * 33):
             self.assertFalse(ed25519_ref.verify(bad_pk, b"m", b"\x00" * 64))
-            self.assertFalse(pai_core_bridge.call_core_bridge(
-                "verify_ed25519",
-                public_key_hex=bad_pk.hex(),
-                message_hex=b"m".hex(),
-                signature_hex=(b"\x00" * 64).hex(),
-            ))
+            self.assertFalse(
+                pai_core_bridge.call_core_bridge(
+                    "verify_ed25519",
+                    public_key_hex=bad_pk.hex(),
+                    message_hex=b"m".hex(),
+                    signature_hex=(b"\x00" * 64).hex(),
+                )
+            )
 
         for bad_sig in (b"", b"short", b"\x00" * 63, b"\x00" * 65):
             self.assertFalse(ed25519_ref.verify(TEST_PUB, b"m", bad_sig))
-            self.assertFalse(pai_core_bridge.call_core_bridge(
-                "verify_ed25519",
-                public_key_hex=TEST_PUB.hex(),
-                message_hex=b"m".hex(),
-                signature_hex=bad_sig.hex(),
-            ))
+            self.assertFalse(
+                pai_core_bridge.call_core_bridge(
+                    "verify_ed25519",
+                    public_key_hex=TEST_PUB.hex(),
+                    message_hex=b"m".hex(),
+                    signature_hex=bad_sig.hex(),
+                )
+            )
 
     def test_differential_mutation_fuzzing(self):
         """Runs 300 randomized mutations verifying 100% agreement between Python and Rust."""
@@ -192,26 +223,28 @@ class TestEd25519Differential(unittest.TestCase):
             msg = bytes(rng.getrandbits(8) for _ in range(msg_len))
             sig = ed25519_ref.sign(TEST_SEED, msg)
 
-            mut_type = rng.choice(["none", "flip_sig", "flip_pk", "flip_msg", "malleate_s", "random_sig"])
+            mut_type = rng.choice(
+                ["none", "flip_sig", "flip_pk", "flip_msg", "malleate_s", "random_sig"]
+            )
             mut_pk = bytearray(TEST_PUB)
             mut_sig = bytearray(sig)
             mut_msg = bytearray(msg)
 
             if mut_type == "flip_sig":
                 idx = rng.randint(0, len(mut_sig) - 1)
-                mut_sig[idx] ^= (1 << rng.randint(0, 7))
+                mut_sig[idx] ^= 1 << rng.randint(0, 7)
             elif mut_type == "flip_pk":
                 idx = rng.randint(0, len(mut_pk) - 1)
-                mut_pk[idx] ^= (1 << rng.randint(0, 7))
+                mut_pk[idx] ^= 1 << rng.randint(0, 7)
             elif mut_type == "flip_msg":
                 if len(mut_msg) > 0:
                     idx = rng.randint(0, len(mut_msg) - 1)
-                    mut_msg[idx] ^= (1 << rng.randint(0, 7))
+                    mut_msg[idx] ^= 1 << rng.randint(0, 7)
                 else:
                     mut_msg = bytearray(b"x")
             elif mut_type == "malleate_s":
                 s_val = int.from_bytes(mut_sig[32:], "little") + ed25519_ref.q
-                mut_sig[32:] = (s_val % (2 ** 256)).to_bytes(32, "little")
+                mut_sig[32:] = (s_val % (2**256)).to_bytes(32, "little")
             elif mut_type == "random_sig":
                 mut_sig = bytearray(rng.getrandbits(8) for _ in range(64))
 
@@ -234,7 +267,9 @@ class TestUpdaterDifferential(unittest.TestCase):
             bin_path = pai_core_bridge.find_core_binary()
             pai_core_bridge.check_handshake(bin_path)
         except Exception as exc:
-            raise unittest.SkipTest(f"pai-core binary not available or incompatible for platform: {exc}")
+            raise unittest.SkipTest(
+                f"pai-core binary not available or incompatible for platform: {exc}"
+            )
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="pai_updater_diff_")
@@ -252,7 +287,9 @@ class TestUpdaterDifferential(unittest.TestCase):
             "keys": [{"id": "rel-1", "public_hex": TEST_PUB.hex(), "revoked": revoked}],
             "constitution_sha256": const_sha,
         }
-        with open(os.path.join(self.trust_dir, "trust.json"), "w", encoding="utf-8") as f:
+        with open(
+            os.path.join(self.trust_dir, "trust.json"), "w", encoding="utf-8"
+        ) as f:
             json.dump(self.trust_cfg, f)
 
     def test_valid_release_differential(self):
@@ -369,6 +406,7 @@ class TestUpdaterDifferential(unittest.TestCase):
 
     def test_path_traversal_rejected_both(self):
         for evil in ("../evil.bin", "/abs/evil.bin", "a\\..\\b", "a/../../b", "C:evil"):
+
             def mutate(m, evil=evil):
                 doc = json.loads(m)
                 doc["files"][evil] = {"sha256": "0" * 64, "size": 1}
@@ -393,14 +431,11 @@ class TestUpdaterDifferential(unittest.TestCase):
         """Verifies updater behavior in shadow mode with PAI_USE_RUST_CORE=1."""
         rel_dir = make_test_release(self.src_dir, version="0.3.0")
         pai_core_bridge.reset_shadow_discrepancies()
-        pai_core_bridge.PAI_USE_RUST_CORE = True
-        try:
+        with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
             u = Updater(self.trust_dir, self.install_dir)
             rel = u.verify_release(rel_dir)
             self.assertEqual(rel.version, "0.3.0")
             self.assertEqual(pai_core_bridge.get_shadow_discrepancy_count(), 0)
-        finally:
-            pai_core_bridge.PAI_USE_RUST_CORE = False
 
     def test_signature_internal_spaces_rejected_both(self):
         rel_dir = make_test_release(self.src_dir, version="0.3.0")
@@ -408,7 +443,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         with open(spath, "rb") as f:
             raw = f.read()
         hex_str = raw.hex()
-        spaced = " ".join(hex_str[i:i+2] for i in range(0, len(hex_str), 2))
+        spaced = " ".join(hex_str[i : i + 2] for i in range(0, len(hex_str), 2))
         with open(spath, "w", encoding="ascii") as f:
             f.write(spaced + "\n")
 
@@ -595,7 +630,9 @@ class TestUpdaterDifferential(unittest.TestCase):
             "keys": [{"id": "bad-1", "public_hex": "zz" * 32, "revoked": False}],
             "constitution_sha256": TEST_CONST_SHA,
         }
-        with open(os.path.join(self.trust_dir, "trust.json"), "w", encoding="utf-8") as f:
+        with open(
+            os.path.join(self.trust_dir, "trust.json"), "w", encoding="utf-8"
+        ) as f:
             json.dump(invalid_trust, f)
 
         # Python Updater constructor raises ValueError (hard error)
@@ -653,7 +690,9 @@ class TestUpdaterDifferential(unittest.TestCase):
 
     def test_streaming_hash_large_payload_parity(self):
         large_data = b"PAI_STREAM_CHUNK" * (128 * 1024)  # 2 MiB
-        rel_dir = make_test_release(self.src_dir, version="0.3.0", files={"large.bin": large_data})
+        rel_dir = make_test_release(
+            self.src_dir, version="0.3.0", files={"large.bin": large_data}
+        )
         u = Updater(self.trust_dir, self.install_dir)
         py_res = u.verify_release(rel_dir)
         rust_res = pai_core_bridge.call_core_bridge(
@@ -698,10 +737,22 @@ class TestUpdaterDifferential(unittest.TestCase):
         """Small-order trust keys (identity, order 2, order 4) must be rejected on both sides."""
         rel_dir = make_test_release(self.src_dir, version="0.3.0")
         small_order_keys = [
-            ("identity", "0100000000000000000000000000000000000000000000000000000000000000"),
-            ("order_2", "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"),
-            ("order_4_a", "0000000000000000000000000000000000000000000000000000000000000000"),
-            ("order_4_b", "0000000000000000000000000000000000000000000000000000000000000080"),
+            (
+                "identity",
+                "0100000000000000000000000000000000000000000000000000000000000000",
+            ),
+            (
+                "order_2",
+                "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            ),
+            (
+                "order_4_a",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+            ),
+            (
+                "order_4_b",
+                "0000000000000000000000000000000000000000000000000000000000000080",
+            ),
         ]
         for name, key_hex in small_order_keys:
             bad_cfg = {
@@ -733,9 +784,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         - Replay of 0.2.0 or intermediate 0.2.5 is rejected by both Python and Rust anti-rollback check
         - Subsequent install of 0.4.0 succeeds across both implementations
         """
-        orig_flag = pai_core_bridge.PAI_USE_RUST_CORE
-        pai_core_bridge.PAI_USE_RUST_CORE = True
-        try:
+        with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
             u = Updater(self.trust_dir, self.install_dir)
 
             # 1. Install 0.2.0
@@ -779,8 +828,6 @@ class TestUpdaterDifferential(unittest.TestCase):
             u.install(r4)
             self.assertEqual(u.current_version(), "0.4.0")
             self.assertEqual(u._state()["highest_seen"], "0.4.0")
-        finally:
-            pai_core_bridge.PAI_USE_RUST_CORE = orig_flag
 
     def test_real_binary_rust_authoritative_verify_release_and_ed25519(self):
         """
@@ -792,21 +839,26 @@ class TestUpdaterDifferential(unittest.TestCase):
         4. Real pai-core binary verifies valid ed25519 signatures and rejects tampered signatures.
         """
         from unittest import mock
-        orig_core = pai_core_bridge.PAI_USE_RUST_CORE
-        orig_shadow = pai_core_bridge.PAI_SHADOW_COMPARE
-        orig_fallback = pai_core_bridge.PAI_RUST_FALLBACK_PYTHON
-        pai_core_bridge.PAI_USE_RUST_CORE = True
-        pai_core_bridge.PAI_SHADOW_COMPARE = False
-        pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = False
-        try:
+
+        with pai_core_bridge.scoped_bridge_flags(
+            use_rust_core=True,
+            shadow_compare=False,
+            fallback_python=False,
+        ):
             u = Updater(self.trust_dir, self.install_dir)
             r_valid = make_test_release(self.src_dir, version="0.3.0")
 
             def _py_ref_called(*args, **kwargs):
-                raise AssertionError("Python reference must not be called when PAI_SHADOW_COMPARE=0")
+                raise AssertionError(
+                    "Python reference must not be called when PAI_SHADOW_COMPARE=0"
+                )
 
-            with mock.patch.object(Updater, "_verify_release_py", side_effect=_py_ref_called):
-                with mock.patch.object(ed25519_ref, "verify", side_effect=_py_ref_called):
+            with mock.patch.object(
+                Updater, "_verify_release_py", side_effect=_py_ref_called
+            ):
+                with mock.patch.object(
+                    ed25519_ref, "verify", side_effect=_py_ref_called
+                ):
                     # Valid release verified authoritatively by real Rust core binary
                     rel = u.verify_release(r_valid, check_rollback=True)
                     self.assertEqual(rel.version, "0.3.0")
@@ -826,11 +878,9 @@ class TestUpdaterDifferential(unittest.TestCase):
                     self.assertTrue(pai_core_bridge.verify_ed25519(TEST_PUB, msg, sig))
                     bad_sig = bytearray(sig)
                     bad_sig[0] ^= 0xFF
-                    self.assertFalse(pai_core_bridge.verify_ed25519(TEST_PUB, msg, bytes(bad_sig)))
-        finally:
-            pai_core_bridge.PAI_USE_RUST_CORE = orig_core
-            pai_core_bridge.PAI_SHADOW_COMPARE = orig_shadow
-            pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = orig_fallback
+                    self.assertFalse(
+                        pai_core_bridge.verify_ed25519(TEST_PUB, msg, bytes(bad_sig))
+                    )
 
     def test_python_fallback_flag_bypasses_rust(self):
         """
@@ -840,28 +890,31 @@ class TestUpdaterDifferential(unittest.TestCase):
         2. Operations safely fall back to Python reference implementations.
         """
         from unittest import mock
-        orig_core = pai_core_bridge.PAI_USE_RUST_CORE
-        orig_fallback = pai_core_bridge.PAI_RUST_FALLBACK_PYTHON
-        pai_core_bridge.PAI_USE_RUST_CORE = True
-        pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = True
-        try:
+
+        with pai_core_bridge.scoped_bridge_flags(
+            use_rust_core=True,
+            fallback_python=True,
+        ):
             u = Updater(self.trust_dir, self.install_dir)
             r_valid = make_test_release(self.src_dir, version="0.3.0")
 
             def _rust_called(*args, **kwargs):
-                raise AssertionError("Rust core binary must not be invoked when PAI_RUST_FALLBACK_PYTHON=1")
+                raise AssertionError(
+                    "Rust core binary must not be invoked when PAI_RUST_FALLBACK_PYTHON=1"
+                )
 
-            with mock.patch("pai_core_bridge.find_core_binary", side_effect=_rust_called):
-                with mock.patch("pai_core_bridge.call_core_bridge", side_effect=_rust_called):
+            with mock.patch(
+                "pai_core_bridge.find_core_binary", side_effect=_rust_called
+            ):
+                with mock.patch(
+                    "pai_core_bridge.call_core_bridge", side_effect=_rust_called
+                ):
                     rel = u.verify_release(r_valid, check_rollback=True)
                     self.assertEqual(rel.version, "0.3.0")
 
                     msg = b"fallback test"
                     sig = ed25519_ref.sign(TEST_SEED, msg)
                     self.assertTrue(pai_core_bridge.verify_ed25519(TEST_PUB, msg, sig))
-        finally:
-            pai_core_bridge.PAI_USE_RUST_CORE = orig_core
-            pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = orig_fallback
 
     def test_oversized_signature_rejected_both(self):
         """Negative control: manifest.sig exceeding MAX_SIGNATURE_BYTES is rejected by both Python and Rust."""
@@ -917,21 +970,167 @@ class TestUpdaterDifferential(unittest.TestCase):
             self.assertIn("symlink", str(cm_rust.exception).lower())
 
         # Also verify shadow compare mode handles symlinked manifest.json cleanly without discrepancies
-        orig_core = pai_core_bridge.PAI_USE_RUST_CORE
-        orig_shadow = pai_core_bridge.PAI_SHADOW_COMPARE
         pai_core_bridge.reset_shadow_discrepancies()
-        pai_core_bridge.PAI_USE_RUST_CORE = True
-        pai_core_bridge.PAI_SHADOW_COMPARE = True
         try:
-            with self.assertRaises(UpdateRejected):
-                u.verify_release(rel_manifest, check_rollback=False)
-            self.assertEqual(pai_core_bridge.get_shadow_discrepancy_count(), 0)
+            with pai_core_bridge.scoped_bridge_flags(
+                use_rust_core=True, shadow_compare=True
+            ):
+                with self.assertRaises(UpdateRejected):
+                    u.verify_release(rel_manifest, check_rollback=False)
+                self.assertEqual(pai_core_bridge.get_shadow_discrepancy_count(), 0)
         finally:
-            pai_core_bridge.PAI_USE_RUST_CORE = orig_core
-            pai_core_bridge.PAI_SHADOW_COMPARE = orig_shadow
             pai_core_bridge.reset_shadow_discrepancies()
+
+    def test_semver_prerelease_anti_rollback_differential(self):
+        """SemVer 2.0.0 prerelease highest_seen allows newer beta/stable and blocks replays/downgrades identically in Python and Rust."""
+        state_path = os.path.join(self.install_dir, "state.json")
+        with open(state_path, "w", encoding="utf-8") as f:
+            json.dump({"highest_seen": "1.5.4-beta.1"}, f)
+
+        u = Updater(self.trust_dir, self.install_dir)
+
+        for newer in ("1.5.4-beta.2", "1.5.4-beta.10", "1.5.4-rc.1", "1.5.4", "1.5.5"):
+            rel_dir = make_test_release(self.src_dir, version=newer)
+            py_res = u._verify_release_py(rel_dir, check_rollback=True)
+            rust_res = pai_core_bridge.call_core_bridge(
+                "verify_release",
+                release_dir=rel_dir,
+                trust_root_json=json.dumps(self.trust_cfg),
+                expected_product="pai-core",
+                check_rollback=True,
+                highest_seen_version="1.5.4-beta.1",
+            )
+            self.assertEqual(py_res.version, newer)
+            self.assertEqual(rust_res["version"], newer)
+
+        for blocked in ("1.5.4-beta.1", "1.5.4-alpha.9", "1.5.4-beta.0", "1.5.3"):
+            rel_dir = make_test_release(self.src_dir, version=blocked)
+            with self.assertRaises(UpdateRejected) as cm_py:
+                u._verify_release_py(rel_dir, check_rollback=True)
+            self.assertIn("anti-rollback", str(cm_py.exception))
+
+            with self.assertRaises(Exception) as cm_rust:
+                pai_core_bridge.call_core_bridge(
+                    "verify_release",
+                    release_dir=rel_dir,
+                    trust_root_json=json.dumps(self.trust_cfg),
+                    expected_product="pai-core",
+                    check_rollback=True,
+                    highest_seen_version="1.5.4-beta.1",
+                )
+            self.assertIn("anti-rollback", str(cm_rust.exception))
+
+    def test_semver_conformance_vectors_differential(self):
+        """Validates SemVer 2.0.0 ordering chains and invalid syntax rejections across Python, Rust, and desktop applicator."""
+        import sys
+        from pathlib import Path
+
+        repo_root = str(Path(__file__).resolve().parent.parent.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from updater import parse_version
+
+        from desktop import apply_pending_update as apu
+
+        ordered_chain = [
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.1",
+            "1.0.0",
+        ]
+        u = Updater(self.trust_dir, self.install_dir)
+        state_path = os.path.join(self.install_dir, "state.json")
+
+        for low, high in zip(ordered_chain, ordered_chain[1:]):
+            self.assertTrue(apu._is_valid_semver(low))
+            self.assertTrue(apu._is_valid_semver(high))
+            self.assertLess(parse_version(low), parse_version(high))
+            self.assertLess(apu._semver_sort_key(low), apu._semver_sort_key(high))
+
+            # high > low must pass both Python and Rust
+            with open(state_path, "w", encoding="utf-8") as f:
+                json.dump({"highest_seen": low}, f)
+            rel_high = make_test_release(self.src_dir, version=high)
+            self.assertEqual(
+                u._verify_release_py(rel_high, check_rollback=True).version, high
+            )
+            rust_high = pai_core_bridge.call_core_bridge(
+                "verify_release",
+                release_dir=rel_high,
+                trust_root_json=json.dumps(self.trust_cfg),
+                expected_product="pai-core",
+                check_rollback=True,
+                highest_seen_version=low,
+            )
+            self.assertEqual(rust_high["version"], high)
+
+            # low < high must be rejected by both Python and Rust
+            with open(state_path, "w", encoding="utf-8") as f:
+                json.dump({"highest_seen": high}, f)
+            rel_low = make_test_release(self.src_dir, version=low)
+            with self.assertRaises(UpdateRejected):
+                u._verify_release_py(rel_low, check_rollback=True)
+            with self.assertRaises(Exception):
+                pai_core_bridge.call_core_bridge(
+                    "verify_release",
+                    release_dir=rel_low,
+                    trust_root_json=json.dumps(self.trust_cfg),
+                    expected_product="pai-core",
+                    check_rollback=True,
+                    highest_seen_version=high,
+                )
+
+        # Invalid SemVer 2.0.0 strings rejected identically everywhere
+        invalid_versions = [
+            "1.0.0+build.1",
+            "1.0.0-alpha+001",
+            "01.2.3",
+            "1.02.3",
+            "1.2.03",
+            "1.0.0-",
+            "1.0.0-.alpha",
+            "1.0.0-alpha.",
+            "1.0.0-alpha..1",
+            "1.0.0-01",
+            "1.0.0-beta.01",
+            "1.0.0-a/b",
+            "1.0.0-a\\b",
+            "../1.0.0",
+            "4294967296.0.0",
+            "1.0.0-4294967296",
+        ]
+        for bad in invalid_versions:
+            self.assertFalse(
+                apu._is_valid_semver(bad), f"applicator must reject {bad!r}"
+            )
+            with self.assertRaises(
+                UpdateRejected, msg=f"parse_version must reject {bad!r}"
+            ):
+                parse_version(bad)
+
+            def _mutate_ver(m, bad_ver=bad):
+                doc = json.loads(m)
+                doc["version"] = bad_ver
+                return json.dumps(doc).encode("utf-8")
+
+            rel_bad = make_test_release(
+                self.src_dir, version="1.0.0", mutate=_mutate_ver
+            )
+            with self.assertRaises(UpdateRejected):
+                u._verify_release_py(rel_bad, check_rollback=False)
+            with self.assertRaises(Exception):
+                pai_core_bridge.call_core_bridge(
+                    "verify_release",
+                    release_dir=rel_bad,
+                    trust_root_json=json.dumps(self.trust_cfg),
+                    expected_product="pai-core",
+                    check_rollback=False,
+                )
 
 
 if __name__ == "__main__":
     unittest.main()
-

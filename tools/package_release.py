@@ -25,14 +25,71 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from check_release_version import normalize_version, verify_release_versions  # noqa: E402
+
+from desktop.asset_manifest import DESKTOP_BACKEND_FILES  # noqa: E402
+
+ARTIFACT_MANIFEST_REL = Path("packaging") / "release_artifacts.json"
+REQUIRED_ARCHIVE_MEMBERS = (
+    "hugur-desktop.exe",
+    "pai-desktop.exe",
+    "manifest.json",
+    "VERSION",
+)
+
+
+def load_artifact_manifest(repo_root: Path = REPO_ROOT) -> dict[str, object]:
+    manifest_path = repo_root / ARTIFACT_MANIFEST_REL
+    if not manifest_path.is_file():
+        raise FileNotFoundError(
+            f"Shared release artifact manifest not found: {manifest_path}"
+        )
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Invalid artifact manifest format in {manifest_path}")
+    research_files = data.get("research_data_files")
+    required_paths = data.get("required_paths")
+    forbidden_paths = data.get("forbidden_paths")
+    if not isinstance(research_files, list) or not research_files:
+        raise ValueError(
+            f"Artifact manifest missing non-empty 'research_data_files': {manifest_path}"
+        )
+    if not isinstance(required_paths, dict) or not required_paths:
+        raise ValueError(
+            f"Artifact manifest missing non-empty 'required_paths': {manifest_path}"
+        )
+    if not isinstance(forbidden_paths, list):
+        raise ValueError(
+            f"Artifact manifest missing 'forbidden_paths' list: {manifest_path}"
+        )
+    return data
+
+
+def flatten_required_paths(artifact_manifest: dict[str, object]) -> list[str]:
+    required_groups = artifact_manifest.get("required_paths", {})
+    if not isinstance(required_groups, dict):
+        return []
+    paths: list[str] = []
+    seen: set[str] = set()
+    for group_paths in required_groups.values():
+        if not isinstance(group_paths, list):
+            continue
+        for p in group_paths:
+            if isinstance(p, str) and p not in seen:
+                seen.add(p)
+                paths.append(p)
+    return paths
 
 
 def sha256_file(filepath: Path) -> str:
-    h = hashlib.sha256()
     with open(filepath, "rb") as f:
-        while chunk := f.read(65536):
-            h.update(chunk)
-    return h.hexdigest().lower()
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def find_binary(search_paths: list[Path], name: str) -> Path | None:
@@ -47,16 +104,183 @@ def make_zip(source_dir: Path, zip_dest: Path) -> None:
     print(f"  [Compressing] {source_dir.name} -> {zip_dest.name}...")
     with zipfile.ZipFile(zip_dest, "w", zipfile.ZIP_DEFLATED) as zf:
         for root, _, files in os.walk(source_dir):
-            for file in files:
+            for file in sorted(files):
                 abs_path = Path(root) / file
                 rel_path = abs_path.relative_to(source_dir)
-                zf.write(abs_path, arcname=str(rel_path))
+                zf.write(abs_path, arcname=rel_path.as_posix())
 
 
-def package_release(version: str, channel: str, output_dir: Path) -> None:
+def verify_release_trust_root(repo_root: Path = REPO_ROOT) -> None:
+    """Fail-closed trust-root integrity and Constitution SHA-256 parity check before packaging."""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from tools.check_trust_root import verify_trust_root
+
+    passed, report_lines = verify_trust_root(
+        trust_json_path=repo_root / "research" / "trust.json",
+        constitution_path=repo_root / "docs" / "CONSTITUTION.md",
+    )
+    print("\n".join(report_lines))
+    if not passed:
+        raise RuntimeError(
+            "Release packaging aborted: research/trust.json failed integrity or "
+            "docs/CONSTITUTION.md SHA-256 parity verification."
+        )
+
+
+def smoke_test_release(version: str, output_dir: Path) -> None:
+    """Validate packaged zip archives, required contents, manifest, and SHA256SUMS.txt."""
+    expected_zips = [
+        f"pai-payload-{version}-win-x64.zip",
+        f"pai-desktop-{version}-win-x64.zip",
+    ]
+    checksums_path = output_dir / "SHA256SUMS.txt"
+    manifest_path = output_dir / "manifest.json"
+
+    if not checksums_path.is_file():
+        raise FileNotFoundError(f"Missing checksum file: {checksums_path}")
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Missing release manifest: {manifest_path}")
+
+    recorded_sums: dict[str, str] = {}
+    for line_no, raw_line in enumerate(
+        checksums_path.read_text(encoding="utf-8").splitlines(), 1
+    ):
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) != 2 or len(parts[0]) != 64:
+            raise ValueError(
+                f"Malformed SHA256SUMS.txt entry on line {line_no}: {raw_line!r}"
+            )
+        digest, fname = parts[0].lower(), parts[1]
+        recorded_sums[fname] = digest
+
+    outer_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if outer_manifest.get("version") != version:
+        raise ValueError(
+            f"Outer manifest.json version mismatch: expected '{version}', found '{outer_manifest.get('version')}'"
+        )
+    outer_files = outer_manifest.get("files", {})
+
+    for zip_name in expected_zips:
+        zip_path = output_dir / zip_name
+        if not zip_path.is_file():
+            raise FileNotFoundError(f"Missing packaged archive: {zip_path}")
+
+        if zip_name not in recorded_sums:
+            raise ValueError(f"Archive '{zip_name}' missing from SHA256SUMS.txt")
+
+        actual_sha = sha256_file(zip_path)
+        if actual_sha != recorded_sums[zip_name]:
+            raise ValueError(
+                f"SHA-256 mismatch for {zip_name}: SHA256SUMS.txt has {recorded_sums[zip_name]}, "
+                f"computed {actual_sha}"
+            )
+
+        manifest_entry = outer_files.get(zip_name)
+        if not isinstance(manifest_entry, dict):
+            raise ValueError(f"Archive '{zip_name}' missing from outer manifest.json")
+        if manifest_entry.get("sha256") != actual_sha:
+            raise ValueError(
+                f"Outer manifest.json SHA-256 mismatch for {zip_name}: "
+                f"manifest has {manifest_entry.get('sha256')}, computed {actual_sha}"
+            )
+        if manifest_entry.get("size") != zip_path.stat().st_size:
+            raise ValueError(
+                f"Outer manifest.json size mismatch for {zip_name}: "
+                f"manifest has {manifest_entry.get('size')}, actual {zip_path.stat().st_size}"
+            )
+
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            bad_member = zf.testzip()
+            if bad_member is not None:
+                raise RuntimeError(
+                    f"Corrupted member '{bad_member}' detected in {zip_name}"
+                )
+
+            member_map = {
+                info.filename.replace("\\", "/"): info for info in zf.infolist()
+            }
+            for required in REQUIRED_ARCHIVE_MEMBERS:
+                if required not in member_map:
+                    raise ValueError(
+                        f"Required entry '{required}' missing from {zip_name}"
+                    )
+                if member_map[required].file_size <= 0:
+                    raise ValueError(
+                        f"Required entry '{required}' is empty in {zip_name}"
+                    )
+
+            inner_version = (
+                zf.read(member_map["VERSION"]).decode("utf-8").strip().lstrip("vV")
+            )
+            if inner_version != version:
+                raise ValueError(
+                    f"VERSION inside {zip_name} mismatch: expected '{version}', found '{inner_version}'"
+                )
+
+            inner_manifest = json.loads(
+                zf.read(member_map["manifest.json"]).decode("utf-8")
+            )
+            if inner_manifest.get("version") != version:
+                raise ValueError(
+                    f"Inner manifest.json version mismatch in {zip_name}: "
+                    f"expected '{version}', found '{inner_manifest.get('version')}'"
+                )
+            inner_files = inner_manifest.get("files")
+            if not isinstance(inner_files, dict) or not inner_files:
+                raise ValueError(
+                    f"Inner manifest.json in {zip_name} has no file entries"
+                )
+            for rel_path, meta in inner_files.items():
+                if rel_path not in member_map:
+                    raise ValueError(
+                        f"Inner manifest.json entry '{rel_path}' missing from {zip_name}"
+                    )
+                if (
+                    isinstance(meta, dict)
+                    and "size" in meta
+                    and member_map[rel_path].file_size != meta["size"]
+                ):
+                    raise ValueError(
+                        f"Size mismatch for '{rel_path}' in {zip_name}: "
+                        f"manifest={meta['size']}, zip={member_map[rel_path].file_size}"
+                    )
+
+    print(
+        "  [Smoke Test PASS] Checked both archives, required binaries, manifest.json, and SHA256SUMS.txt"
+    )
+
+
+def package_release(
+    version: str,
+    channel: str,
+    output_dir: Path,
+    repo_root: Path = REPO_ROOT,
+) -> None:
+    version = normalize_version(version)
     print("=" * 64)
     print(f"  [Packaging] HUGUR AI Release v{version} ({channel})")
     print("=" * 64)
+
+    # 0. Fail closed if repository version metadata (including desktop/ui/VERSION) does not match
+    versions_ok, _, _, version_errors = verify_release_versions(
+        expected_version=version,
+        repo_root=repo_root,
+        include_core_crate=False,
+    )
+    if not versions_ok:
+        raise ValueError(
+            "Release version mismatch detected before packaging:\n  - "
+            + "\n  - ".join(version_errors)
+        )
+
+    artifact_manifest = load_artifact_manifest(repo_root)
+    research_data_files = [str(f) for f in artifact_manifest["research_data_files"]]
+    required_paths = flatten_required_paths(artifact_manifest)
+    forbidden_paths = [str(p) for p in artifact_manifest.get("forbidden_paths", [])]
 
     output_dir.mkdir(parents=True, exist_ok=True)
     staging_dir = output_dir / f"pai-desktop-v{version}-win-x64"
@@ -66,50 +290,60 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
 
     # 1. Locate hugur-desktop.exe (prefer new binary, fallback to pai-desktop.exe)
     desktop_candidates = [
-        REPO_ROOT / "desktop" / "src-tauri" / "target" / "release" / "hugur-desktop.exe",
-        REPO_ROOT / "desktop" / "target" / "release" / "hugur-desktop.exe",
-        REPO_ROOT / "desktop" / "hugur-desktop.exe",
-        REPO_ROOT / "desktop" / "src-tauri" / "target" / "release" / "pai-desktop.exe",
-        REPO_ROOT / "desktop" / "target" / "release" / "pai-desktop.exe",
-        REPO_ROOT / "target" / "release" / "pai-desktop.exe",
-        REPO_ROOT / "desktop" / "pai-desktop.exe",
+        repo_root
+        / "desktop"
+        / "src-tauri"
+        / "target"
+        / "release"
+        / "hugur-desktop.exe",
+        repo_root / "desktop" / "target" / "release" / "hugur-desktop.exe",
+        repo_root / "desktop" / "hugur-desktop.exe",
+        repo_root / "desktop" / "src-tauri" / "target" / "release" / "pai-desktop.exe",
+        repo_root / "desktop" / "target" / "release" / "pai-desktop.exe",
+        repo_root / "target" / "release" / "pai-desktop.exe",
+        repo_root / "desktop" / "pai-desktop.exe",
     ]
     desktop_bin = find_binary(desktop_candidates, "hugur-desktop.exe / pai-desktop.exe")
     if not desktop_bin:
         raise FileNotFoundError(
-            f"Could not find hugur-desktop.exe or pai-desktop.exe in any expected path:\n"
+            "Could not find hugur-desktop.exe or pai-desktop.exe in any expected path:\n"
             + "\n".join(str(p) for p in desktop_candidates)
         )
     shutil.copy2(desktop_bin, staging_dir / "hugur-desktop.exe")
     shutil.copy2(desktop_bin, staging_dir / "pai-desktop.exe")
 
-    # 2. Locate hugur-core.exe & pai-core.exe (bundled if present)
+    # 2. Locate hugur-core.exe & pai-core.exe (required, fail closed)
     core_dir = staging_dir / "core"
-    hugur_core_bin = find_binary(
-        [
-            REPO_ROOT / "core" / "target" / "release" / "hugur-core.exe",
-            REPO_ROOT / "core" / "hugur-core.exe",
-            REPO_ROOT / "target" / "release" / "hugur-core.exe",
-        ],
-        "hugur-core.exe",
-    )
-    pai_core_bin = find_binary(
-        [
-            REPO_ROOT / "core" / "target" / "release" / "pai-core.exe",
-            REPO_ROOT / "core" / "pai-core.exe",
-            REPO_ROOT / "target" / "release" / "pai-core.exe",
-        ],
-        "pai-core.exe",
-    )
-    if hugur_core_bin or pai_core_bin:
-        core_dir.mkdir(parents=True, exist_ok=True)
-        if hugur_core_bin:
-            shutil.copy2(hugur_core_bin, core_dir / "hugur-core.exe")
-        if pai_core_bin:
-            shutil.copy2(pai_core_bin, core_dir / "pai-core.exe")
+    hugur_core_candidates = [
+        repo_root / "core" / "target" / "release" / "hugur-core.exe",
+        repo_root / "core" / "hugur-core.exe",
+        repo_root / "target" / "release" / "hugur-core.exe",
+    ]
+    hugur_core_bin = find_binary(hugur_core_candidates, "hugur-core.exe")
+    if not hugur_core_bin:
+        raise FileNotFoundError(
+            "Required core binary hugur-core.exe not found in any expected path:\n"
+            + "\n".join(str(p) for p in hugur_core_candidates)
+        )
+
+    pai_core_candidates = [
+        repo_root / "core" / "target" / "release" / "pai-core.exe",
+        repo_root / "core" / "pai-core.exe",
+        repo_root / "target" / "release" / "pai-core.exe",
+    ]
+    pai_core_bin = find_binary(pai_core_candidates, "pai-core.exe")
+    if not pai_core_bin:
+        raise FileNotFoundError(
+            "Required core binary pai-core.exe not found in any expected path:\n"
+            + "\n".join(str(p) for p in pai_core_candidates)
+        )
+
+    core_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(hugur_core_bin, core_dir / "hugur-core.exe")
+    shutil.copy2(pai_core_bin, core_dir / "pai-core.exe")
 
     # 3. Copy canonical UI directory
-    ui_src = REPO_ROOT / "desktop" / "ui"
+    ui_src = repo_root / "desktop" / "ui"
     if not ui_src.is_dir():
         raise FileNotFoundError(f"Canonical UI directory not found: {ui_src}")
     shutil.copytree(ui_src, staging_dir / "ui", dirs_exist_ok=True)
@@ -117,77 +351,99 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
     if ui_version.is_file():
         shutil.copy2(ui_version, staging_dir / "VERSION")
 
-    # 4. Copy Assets directory (prefer ui/assets, fallback to desktop/assets)
+    # 4. Copy Assets directory (prefer ui/assets, fallback to desktop/assets) and require OpenUI assets
     assets_src = ui_src / "assets"
     if not assets_src.is_dir():
-        assets_src = REPO_ROOT / "desktop" / "assets"
-    if assets_src.is_dir():
-        shutil.copytree(assets_src, staging_dir / "assets", dirs_exist_ok=True)
+        assets_src = repo_root / "desktop" / "assets"
+    if not assets_src.is_dir():
+        raise FileNotFoundError(f"UI assets directory not found: {ui_src / 'assets'}")
+    shutil.copytree(assets_src, staging_dir / "assets", dirs_exist_ok=True)
 
-    # 5. Copy bridge_server.py & root files
-    for fname in ["bridge_server.py", "apply_pending_update.py", "launch_desktop.bat", "desktop_launcher.py"]:
-        src_f = REPO_ROOT / "desktop" / fname
+    openui_required = artifact_manifest.get("required_paths", {}).get(
+        "openui_assets", []
+    )
+    for rel_asset in openui_required:
+        staged_asset = staging_dir / rel_asset
+        if not staged_asset.is_file() or staged_asset.stat().st_size == 0:
+            raise FileNotFoundError(
+                f"Required OpenUI asset missing or empty: {rel_asset} "
+                f"(run 'npm ci && npm run build' in desktop/openui_bundle)"
+            )
+
+    # 5. Copy bridge_server.py, asset_manifest.py & root files
+    for fname in DESKTOP_BACKEND_FILES:
+        src_f = repo_root / "desktop" / fname
         if src_f.is_file():
             shutil.copy2(src_f, staging_dir / fname)
 
-    for bin_name in ("pai_folder_picker.exe", "pai_ui_agent.exe"):
-        helper_exe = REPO_ROOT / "desktop" / "bin" / bin_name
-        if helper_exe.is_file():
-            (staging_dir / "bin").mkdir(parents=True, exist_ok=True)
-            shutil.copy2(helper_exe, staging_dir / "bin" / bin_name)
-
-    # 5a. Bundle native CLI launchers (bin/hugur.exe, bin/pai.exe), core binary (bin/pai-core.exe), and PATH helper
     bin_dir = staging_dir / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    if pai_core_bin:
-        shutil.copy2(pai_core_bin, bin_dir / "pai-core.exe")
-    if hugur_core_bin:
-        shutil.copy2(hugur_core_bin, bin_dir / "hugur-core.exe")
 
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
+    for bin_name in ("pai_folder_picker.exe", "pai_ui_agent.exe"):
+        helper_exe = repo_root / "desktop" / "bin" / bin_name
+        if not helper_exe.is_file() or helper_exe.stat().st_size == 0:
+            raise FileNotFoundError(
+                f"Required Win32 helper binary missing or empty: {helper_exe}"
+            )
+        shutil.copy2(helper_exe, bin_dir / bin_name)
+
+    # 5a. Bundle native CLI launchers (bin/hugur.exe, bin/pai.exe), core binaries, and PATH helper
+    shutil.copy2(pai_core_bin, bin_dir / "pai-core.exe")
+    shutil.copy2(hugur_core_bin, bin_dir / "hugur-core.exe")
+
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
     from packaging.build_launcher import build_launcher
 
     built_pai_exe = build_launcher(bin_dir / "pai.exe")
     shutil.copy2(built_pai_exe, bin_dir / "hugur.exe")
-    print(f"  [Built Native CLI Launchers]: bin/hugur.exe & bin/pai.exe ({built_pai_exe.stat().st_size:,} bytes)")
+    print(
+        f"  [Built Native CLI Launchers]: bin/hugur.exe & bin/pai.exe ({built_pai_exe.stat().st_size:,} bytes)"
+    )
 
-    update_path_ps1 = REPO_ROOT / "packaging" / "update_path.ps1"
+    update_path_ps1 = repo_root / "packaging" / "update_path.ps1"
     if update_path_ps1.is_file():
         (staging_dir / "tools").mkdir(parents=True, exist_ok=True)
         shutil.copy2(update_path_ps1, staging_dir / "tools" / "update_path.ps1")
 
-    # 5b. Copy Python engine modules (`research/`) and trust metadata (excluding tests/caches)
-    research_src = REPO_ROOT / "research"
-    if research_src.is_dir():
-        research_dst = staging_dir / "research"
-        research_dst.mkdir(parents=True, exist_ok=True)
-        for item in sorted(research_src.iterdir()):
-            if item.is_file() and (
-                item.suffix == ".py"
-                or item.name in {
-                    "trust.json",
-                    "model_profiles.json",
-                    "catalog.json",
-                    "agency_agents_catalog.json",
-                    "ecc_skills_catalog.json",
-                    "ecc_commands_catalog.json",
-                }
-            ):
-                shutil.copy2(item, research_dst / item.name)
-    const_src = REPO_ROOT / "docs" / "CONSTITUTION.md"
-    if const_src.is_file():
-        (staging_dir / "docs").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(const_src, staging_dir / "docs" / "CONSTITUTION.md")
+    # 5b. Verify trust root parity and copy Python engine modules (`research/`) and required JSON data files from shared manifest
+    verify_release_trust_root(repo_root)
+    research_src = repo_root / "research"
+    if not research_src.is_dir():
+        raise FileNotFoundError(f"Research directory not found: {research_src}")
+    research_dst = staging_dir / "research"
+    research_dst.mkdir(parents=True, exist_ok=True)
+    for item in sorted(research_src.iterdir()):
+        if item.is_file() and item.suffix == ".py":
+            shutil.copy2(item, research_dst / item.name)
+    for data_name in research_data_files:
+        src_data = research_src / data_name
+        if not src_data.is_file() or src_data.stat().st_size == 0:
+            raise FileNotFoundError(
+                f"Required research data file missing or empty: {src_data}"
+            )
+        shutil.copy2(src_data, research_dst / data_name)
+
+    const_src = repo_root / "docs" / "CONSTITUTION.md"
+    if not const_src.is_file() or const_src.stat().st_size == 0:
+        raise FileNotFoundError(
+            f"Required constitution file missing or empty: {const_src}"
+        )
+    (staging_dir / "docs").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(const_src, staging_dir / "docs" / "CONSTITUTION.md")
+
+    # Bundle the shared release artifact manifest for installed updaters
+    (staging_dir / "packaging").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(repo_root / ARTIFACT_MANIFEST_REL, staging_dir / ARTIFACT_MANIFEST_REL)
 
     # 5c. Generate per-file ADR-005 runtime manifest.json inside staging_dir for native launcher verification
     runtime_files: dict[str, dict[str, object]] = {}
     for root_dir, _, files in os.walk(staging_dir):
         for fname in sorted(files):
-            if fname == "manifest.json":
-                continue
             fpath = Path(root_dir) / fname
             rel_posix = fpath.relative_to(staging_dir).as_posix()
+            if rel_posix == "manifest.json":
+                continue
             runtime_files[rel_posix] = {
                 "size": fpath.stat().st_size,
                 "sha256": sha256_file(fpath),
@@ -207,6 +463,27 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
         ),
         encoding="utf-8",
     )
+
+    # 5d. Fail-closed pre-zip check against shared artifact manifest
+    missing_or_empty = [
+        rel_p
+        for rel_p in required_paths
+        if not (staging_dir / rel_p).is_file()
+        or (staging_dir / rel_p).stat().st_size == 0
+    ]
+    if missing_or_empty:
+        raise FileNotFoundError(
+            "Staged release is missing required artifacts from packaging/release_artifacts.json: "
+            + ", ".join(missing_or_empty)
+        )
+    present_forbidden = [
+        rel_p for rel_p in forbidden_paths if (staging_dir / rel_p).exists()
+    ]
+    if present_forbidden:
+        raise RuntimeError(
+            "Staged release contains forbidden fallback artifacts: "
+            + ", ".join(present_forbidden)
+        )
 
     # 6. Create Zip Archives
     payload_zip = output_dir / f"pai-payload-{version}-win-x64.zip"
@@ -249,27 +526,59 @@ def package_release(version: str, channel: str, output_dir: Path) -> None:
     )
     checksums_path.write_text(checksums_content, encoding="utf-8")
 
+    # 8. Post-packaging smoke test
+    smoke_test_release(version, output_dir)
+
     print(f"\n[OK] Release artifacts created successfully in {output_dir}")
-    print(f"  - {payload_zip.name} ({size_payload:,} bytes, sha256: {hash_payload[:16]}...)")
-    print(f"  - {desktop_zip.name} ({size_desktop:,} bytes, sha256: {hash_desktop[:16]}...)")
+    print(
+        f"  - {payload_zip.name} ({size_payload:,} bytes, sha256: {hash_payload[:16]}...)"
+    )
+    print(
+        f"  - {desktop_zip.name} ({size_desktop:,} bytes, sha256: {hash_desktop[:16]}...)"
+    )
     print(f"  - {manifest_path.name}")
     print(f"  - {checksums_path.name}")
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Package PAI Desktop release artifacts.")
-    parser.add_argument("--version", "-v", required=True, help="Release version (e.g. 1.3.0)")
-    parser.add_argument("--channel", "-c", default="stable", help="Release channel (stable|beta)")
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Package PAI Desktop release artifacts."
+    )
+    parser.add_argument(
+        "--version", "-v", required=True, help="Release version (e.g. 1.3.0)"
+    )
+    parser.add_argument(
+        "--channel", "-c", default="stable", help="Release channel (stable|beta)"
+    )
     parser.add_argument("--output-dir", "-o", default="dist", help="Output directory")
+    parser.add_argument(
+        "--repo-root",
+        default=str(REPO_ROOT),
+        help="Repository root path (default: auto-detected)",
+    )
+    parser.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="Run post-packaging smoke test on existing artifacts in --output-dir without rebuilding",
+    )
 
-    args = parser.parse_args()
-    version = args.version.lstrip("vV")
-    output_dir = Path(args.output_dir)
-    if not output_dir.is_absolute():
-        output_dir = REPO_ROOT / output_dir
+    args = parser.parse_args(argv)
+    try:
+        version = normalize_version(args.version)
+        repo_root = Path(args.repo_root).resolve()
+        output_dir = Path(args.output_dir)
+        if not output_dir.is_absolute():
+            output_dir = repo_root / output_dir
 
-    package_release(version, args.channel, output_dir)
+        if args.verify_only:
+            smoke_test_release(version, output_dir)
+        else:
+            package_release(version, args.channel, output_dir, repo_root=repo_root)
+    except Exception as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

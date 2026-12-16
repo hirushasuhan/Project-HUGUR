@@ -2,6 +2,8 @@
 //! Strictly enforces canonical URL parsing, port allowlist {80, 443},
 //! and Canonical Blocked CIDR table without external crate dependencies.
 
+#![forbid(unsafe_code)]
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

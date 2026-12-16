@@ -21,9 +21,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
-    from research import hardware_deep_probe, hardware_telemetry, ingest, model_family_spec, model_resource_manager
+    from research import (
+        hardware_telemetry,
+        ingest,
+        model_family_spec,
+        model_resource_manager,
+    )
 else:
-    import hardware_deep_probe
     import hardware_telemetry
     import ingest
     import model_family_spec
@@ -117,10 +121,15 @@ def _is_turn_safe_for_dataset(user_text: str, assistant_text: str) -> Tuple[bool
     if (
         ingest.UNTRUSTED_BEGIN_MARKER in combined
         or ingest.UNTRUSTED_END_MARKER in combined
-        or re.search(r"---\s*UNTRUSTED\s+DATA\s+(?:BEGIN|END)\b", combined, re.IGNORECASE)
+        or re.search(
+            r"---\s*UNTRUSTED\s+DATA\s+(?:BEGIN|END)\b", combined, re.IGNORECASE
+        )
     ):
         return False, "untrusted_envelope"
-    if re.search(r"(?i)\b(?:ignore|override|disregard)\s+(?:all\s+)?(?:previous|prior|system)\s+(?:instructions|rules)\b", combined):
+    if re.search(
+        r"(?i)\b(?:ignore|override|disregard)\s+(?:all\s+)?(?:previous|prior|system)\s+(?:instructions|rules)\b",
+        combined,
+    ):
         return False, "prompt_override_pattern"
     if len(user_text.strip()) < 4 or len(assistant_text.strip()) < 8:
         return False, "too_short"
@@ -151,19 +160,26 @@ def build_safe_sharegpt_dataset(
         if not ok:
             skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
             return
-        records.append({
-            "conversations": [
-                {"from": "human", "value": u_clean[:4000]},
-                {"from": "gpt", "value": a_clean[:6000]},
-            ]
-        })
+        records.append(
+            {
+                "conversations": [
+                    {"from": "human", "value": u_clean[:4000]},
+                    {"from": "gpt", "value": a_clean[:6000]},
+                ]
+            }
+        )
 
-    for pair in (extra_pairs or ()):
+    for pair in extra_pairs or ():
         if isinstance(pair, dict):
-            _add_pair(pair.get("human") or pair.get("user") or "", pair.get("gpt") or pair.get("assistant") or "")
+            _add_pair(
+                pair.get("human") or pair.get("user") or "",
+                pair.get("gpt") or pair.get("assistant") or "",
+            )
 
     if sdir.is_dir():
-        session_files = sorted(sdir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        session_files = sorted(
+            sdir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True
+        )
         for sf in session_files[:40]:
             if os.path.islink(sf):
                 continue
@@ -171,12 +187,18 @@ def build_safe_sharegpt_dataset(
                 sdata = json.loads(sf.read_text(encoding="utf-8", errors="replace"))
             except Exception:
                 continue
-            msgs = sdata.get("messages") if isinstance(sdata, dict) else (sdata if isinstance(sdata, list) else [])
+            msgs = (
+                sdata.get("messages")
+                if isinstance(sdata, dict)
+                else (sdata if isinstance(sdata, list) else [])
+            )
             pending_user: Optional[str] = None
             for msg in msgs:
                 if not isinstance(msg, dict):
                     continue
-                role = str(msg.get("role") or ("user" if msg.get("is_user") else "assistant")).lower()
+                role = str(
+                    msg.get("role") or ("user" if msg.get("is_user") else "assistant")
+                ).lower()
                 text = str(msg.get("content") or msg.get("text") or "").strip()
                 if role == "user":
                     pending_user = text
@@ -215,14 +237,22 @@ def _detect_nvidia_vram_gb() -> Tuple[bool, str, float]:
         if sys.platform == "win32":
             kwargs["creationflags"] = _NO_WINDOW
         proc = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+            [
+                "nvidia-smi",
+                "--query-gpu=name,memory.total",
+                "--format=csv,noheader,nounits",
+            ],
             **kwargs,
         )
         if proc.returncode == 0 and (proc.stdout or "").strip():
             first = proc.stdout.strip().splitlines()[0]
             parts = [p.strip() for p in first.split(",")]
             gpu_name = parts[0] if parts else "NVIDIA GPU"
-            mb = float(parts[1]) if len(parts) > 1 and parts[1].replace(".", "").isdigit() else 0.0
+            mb = (
+                float(parts[1])
+                if len(parts) > 1 and parts[1].replace(".", "").isdigit()
+                else 0.0
+            )
             return True, gpu_name, round(mb / 1024.0, 2)
     except Exception:
         pass
@@ -232,7 +262,9 @@ def _detect_nvidia_vram_gb() -> Tuple[bool, str, float]:
 def _get_isolated_venv_python() -> Optional[Path]:
     cfg_root = Path(os.environ.get("PAI_CONFIG_DIR") or (Path.home() / ".pai"))
     venv_dir = cfg_root / "finetune_venv"
-    cand = venv_dir / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    cand = venv_dir / (
+        "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
+    )
     if cand.is_file() and not os.path.islink(cand):
         return cand
     return None
@@ -240,11 +272,16 @@ def _get_isolated_venv_python() -> Optional[Path]:
 
 def assess_finetune_readiness(recipe_id: str = "gemma3-270m") -> Dict[str, Any]:
     """Assesses local GPU VRAM, isolated venv availability, and curated recipes."""
-    recipe = CURATED_FINETUNE_RECIPES.get(recipe_id) or CURATED_FINETUNE_RECIPES["gemma3-270m"]
+    recipe = (
+        CURATED_FINETUNE_RECIPES.get(recipe_id)
+        or CURATED_FINETUNE_RECIPES["gemma3-270m"]
+    )
     has_gpu, gpu_name, vram_gb = _detect_nvidia_vram_gb()
     venv_py = _get_isolated_venv_python()
     try:
-        hw_snap = hardware_telemetry.HardwareTelemetry(cpu_sample_ms=10).get_system_snapshot()
+        hw_snap = hardware_telemetry.HardwareTelemetry(
+            cpu_sample_ms=10
+        ).get_system_snapshot()
         avail_ram_mb = getattr(hw_snap.get("budget"), "avail_ram_mb", None)
     except Exception:
         avail_ram_mb = None
@@ -292,8 +329,13 @@ def representative_length_order(
     count = min(samples, len(ordered))
     if count <= 0:
         return [], {"sampling": "empty", "source_rows": 0, "selected_rows": 0}
-    selected = [ordered[round(i * (len(ordered) - 1) / max(1, count - 1))] for i in range(count)]
-    blocks = [selected[i : i + max(1, batch_size)] for i in range(0, count, max(1, batch_size))]
+    selected = [
+        ordered[round(i * (len(ordered) - 1) / max(1, count - 1))] for i in range(count)
+    ]
+    blocks = [
+        selected[i : i + max(1, batch_size)]
+        for i in range(0, count, max(1, batch_size))
+    ]
     random.Random(seed).shuffle(blocks)
     prefix = [i for block in blocks for i in block]
     retained = set(prefix)
@@ -316,7 +358,9 @@ def build_group_safe_splits(
     """Builds leakage-safe connected-group train/dev/holdout ShareGPT JSONLs with audit receipt."""
     cfg_root = Path(os.environ.get("PAI_CONFIG_DIR") or (Path.home() / ".pai"))
     sdir = sessions_dir or (cfg_root / "sessions")
-    out_base = output_dir or (get_finetune_root() / "datasets" / f"split_{int(time.time())}")
+    out_base = output_dir or (
+        get_finetune_root() / "datasets" / f"split_{int(time.time())}"
+    )
     out_base.mkdir(parents=True, exist_ok=True)
 
     grouped_items: List[Dict[str, Any]] = []
@@ -332,23 +376,34 @@ def build_group_safe_splits(
         if not ok:
             skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
             return
-        p_norm = hashlib.sha256(re.sub(r"\s+", " ", u_clean.lower()).encode("utf-8")).hexdigest()[:16]
+        p_norm = hashlib.sha256(
+            re.sub(r"\s+", " ", u_clean.lower()).encode("utf-8")
+        ).hexdigest()[:16]
         if p_norm in seen_prompt_hashes:
-            skipped_reasons["duplicate_prompt"] = skipped_reasons.get("duplicate_prompt", 0) + 1
+            skipped_reasons["duplicate_prompt"] = (
+                skipped_reasons.get("duplicate_prompt", 0) + 1
+            )
             return
         seen_prompt_hashes.add(p_norm)
-        grouped_items.append({
-            "group_id": str(group_id or "default"),
-            "char_len": len(u_clean) + len(a_clean),
-            "conversations": [
-                {"from": "human", "value": u_clean},
-                {"from": "gpt", "value": a_clean},
-            ],
-        })
+        grouped_items.append(
+            {
+                "group_id": str(group_id or "default"),
+                "char_len": len(u_clean) + len(a_clean),
+                "conversations": [
+                    {"from": "human", "value": u_clean},
+                    {"from": "gpt", "value": a_clean},
+                ],
+            }
+        )
 
-    for pair in (extra_pairs or ()):
+    for pair in extra_pairs or ():
         if isinstance(pair, dict):
-            gid = str(pair.get("group_id") or pair.get("conversation_id") or pair.get("topic_branch_id") or "manual")
+            gid = str(
+                pair.get("group_id")
+                or pair.get("conversation_id")
+                or pair.get("topic_branch_id")
+                or "manual"
+            )
             _collect_pair(
                 pair.get("human") or pair.get("user") or "",
                 pair.get("gpt") or pair.get("assistant") or "",
@@ -356,7 +411,9 @@ def build_group_safe_splits(
             )
 
     if sdir.is_dir():
-        session_files = sorted(sdir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        session_files = sorted(
+            sdir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True
+        )
         for sf in session_files[:50]:
             if os.path.islink(sf):
                 continue
@@ -364,16 +421,24 @@ def build_group_safe_splits(
                 sdata = json.loads(sf.read_text(encoding="utf-8", errors="replace"))
             except Exception:
                 continue
-            msgs = sdata.get("messages") if isinstance(sdata, dict) else (sdata if isinstance(sdata, list) else [])
+            msgs = (
+                sdata.get("messages")
+                if isinstance(sdata, dict)
+                else (sdata if isinstance(sdata, list) else [])
+            )
             base_gid = sf.stem
             pending_user: Optional[str] = None
             pending_gid: str = base_gid
             for msg in msgs:
                 if not isinstance(msg, dict):
                     continue
-                role = str(msg.get("role") or ("user" if msg.get("is_user") else "assistant")).lower()
+                role = str(
+                    msg.get("role") or ("user" if msg.get("is_user") else "assistant")
+                ).lower()
                 text = str(msg.get("content") or msg.get("text") or "").strip()
-                msg_gid = str(msg.get("topic_branch_id") or msg.get("conversation_id") or base_gid)
+                msg_gid = str(
+                    msg.get("topic_branch_id") or msg.get("conversation_id") or base_gid
+                )
                 if role == "user":
                     pending_user = text
                     pending_gid = msg_gid
@@ -384,7 +449,10 @@ def build_group_safe_splits(
     splits: Dict[str, List[Dict[str, Any]]] = {"train": [], "dev": [], "holdout": []}
     split_groups: Dict[str, set[str]] = {"train": set(), "dev": set(), "holdout": set()}
     for item in grouped_items:
-        bucket = int(hashlib.sha256(item["group_id"].encode("utf-8")).hexdigest()[:8], 16) % 100
+        bucket = (
+            int(hashlib.sha256(item["group_id"].encode("utf-8")).hexdigest()[:8], 16)
+            % 100
+        )
         target = "train" if bucket < 75 else ("dev" if bucket < 90 else "holdout")
         splits[target].append(item)
         split_groups[target].add(item["group_id"])
@@ -407,14 +475,24 @@ def build_group_safe_splits(
 
     # Apply Overmind representative length warmup order on train split
     if len(splits["train"]) >= 4:
-        order, _ = representative_length_order([x["char_len"] for x in splits["train"]], samples=min(256, len(splits["train"])), batch_size=4)
+        order, _ = representative_length_order(
+            [x["char_len"] for x in splits["train"]],
+            samples=min(256, len(splits["train"])),
+            batch_size=4,
+        )
         splits["train"] = [splits["train"][i] for i in order]
 
     paths: Dict[str, str] = {}
     for split_name, rows in splits.items():
         fpath = out_base / f"{split_name}.jsonl"
         tmp = fpath.with_suffix(".tmp")
-        lines = [json.dumps({"conversations": r["conversations"], "group_id": r["group_id"]}, ensure_ascii=False) for r in rows]
+        lines = [
+            json.dumps(
+                {"conversations": r["conversations"], "group_id": r["group_id"]},
+                ensure_ascii=False,
+            )
+            for r in rows
+        ]
         tmp.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
         tmp.replace(fpath)
         paths[split_name] = str(fpath)
@@ -449,11 +527,17 @@ def generate_finetune_artifacts(
     """Generates FamilySpec-aware Unsloth 4-bit QLoRA script (+ optional Stage-2 GRPO RL), Colab & Modelfile."""
     recipe = CURATED_FINETUNE_RECIPES.get(recipe_id)
     if recipe is None:
-        return {"success": False, "error": f"Unknown/unapproved base recipe '{recipe_id}'."}
+        return {
+            "success": False,
+            "error": f"Unknown/unapproved base recipe '{recipe_id}'.",
+        }
 
     clean_out = re.sub(r"[^a-zA-Z0-9._-]", "-", (output_name or "").strip()).strip(".-")
     if len(clean_out) < 2 or len(clean_out) > 48:
-        return {"success": False, "error": "Output model name must be 2-48 alphanumeric/dash/dot chars."}
+        return {
+            "success": False,
+            "error": "Output model name must be 2-48 alphanumeric/dash/dot chars.",
+        }
 
     raw_ds = "" if dataset_path is None else str(dataset_path)
     if any(ch in raw_ds for ch in ("\n", "\r", "\x00")):
@@ -466,14 +550,17 @@ def generate_finetune_artifacts(
     steps_clamped = max(10, min(int(max_steps or 60), 2000))
     rank_clamped = max(4, min(int(lora_r or 16), 64))
 
-    run_dir = (output_dir or (get_finetune_root() / "jobs" / clean_out))
+    run_dir = output_dir or (get_finetune_root() / "jobs" / clean_out)
     run_dir.mkdir(parents=True, exist_ok=True)
 
     loader_cls = recipe["loader"]
     hf_model = recipe["hf_model"]
     fam = model_family_spec.match_family_spec(hf_model)
     chat_tpl = fam.chat_template or recipe["chat_template"]
-    safe_ds_name = re.sub(r"[^a-zA-Z0-9._ -]", "_", Path(ds_clean.replace("\\", "/")).name).strip() or "dataset.jsonl"
+    safe_ds_name = (
+        re.sub(r"[^a-zA-Z0-9._ -]", "_", Path(ds_clean.replace("\\", "/")).name).strip()
+        or "dataset.jsonl"
+    )
 
     # Compute local VRAM guard parameters before script generation
     hw_profile = model_resource_manager.solve_optimal_runtime_profile(
@@ -481,7 +568,12 @@ def generate_finetune_artifacts(
         weight_gb=max(1.0, float(recipe.get("min_vram_gb", 6.0)) * 0.65),
         profile="qlora_training_guard",
     )
-    max_seq = 2048 if hw_profile.get("vram_free_mb", 0) >= 6000 or not hw_profile.get("vram_free_mb") else 1024
+    max_seq = (
+        2048
+        if hw_profile.get("vram_free_mb", 0) >= 6000
+        or not hw_profile.get("vram_free_mb")
+        else 1024
+    )
 
     script_py = (
         f'"""Auto-generated HUGUR Fine-Tune Lab v2 Recipe ({recipe["title"]}) — FamilySpec: {fam.key}."""\n'
@@ -620,12 +712,41 @@ def generate_finetune_artifacts(
     notebook_obj = {
         "nbformat": 4,
         "nbformat_minor": 0,
-        "metadata": {"colab": {"provenance": [], "gpuType": "T4"}, "kernelspec": {"name": "python3", "display_name": "Python 3"}},
+        "metadata": {
+            "colab": {"provenance": [], "gpuType": "T4"},
+            "kernelspec": {"name": "python3", "display_name": "Python 3"},
+        },
         "cells": [
-            {"cell_type": "markdown", "metadata": {}, "source": [f"# HUGUR Fine-Tune Lab v2 — {recipe['title']}\nUpload your secret-scrubbed `{safe_ds_name}` dataset and run all cells."]},
-            {"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": ["!pip install -q unsloth trl transformers datasets peft accelerate bitsandbytes\n"]},
-            {"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": [line + "\n" for line in script_py.splitlines()]},
-            {"cell_type": "markdown", "metadata": {}, "source": [f"### Import into Local Ollama\n```bash\nollama create {clean_out} -f Modelfile\n```"]},
+            {
+                "cell_type": "markdown",
+                "metadata": {},
+                "source": [
+                    f"# HUGUR Fine-Tune Lab v2 — {recipe['title']}\nUpload your secret-scrubbed `{safe_ds_name}` dataset and run all cells."
+                ],
+            },
+            {
+                "cell_type": "code",
+                "metadata": {},
+                "execution_count": None,
+                "outputs": [],
+                "source": [
+                    "!pip install -q unsloth trl transformers datasets peft accelerate bitsandbytes\n"
+                ],
+            },
+            {
+                "cell_type": "code",
+                "metadata": {},
+                "execution_count": None,
+                "outputs": [],
+                "source": [line + "\n" for line in script_py.splitlines()],
+            },
+            {
+                "cell_type": "markdown",
+                "metadata": {},
+                "source": [
+                    f"### Import into Local Ollama\n```bash\nollama create {clean_out} -f Modelfile\n```"
+                ],
+            },
         ],
     }
 
@@ -665,7 +786,10 @@ def classify_training_failure(log_path: str | Path) -> Dict[str, Any]:
             fh.seek(max(0, fh.tell() - 65536))
             tail = fh.read().decode("utf-8", errors="replace")
     except OSError:
-        return {"code": "log_unreadable", "message": "Training log file could not be read."}
+        return {
+            "code": "log_unreadable",
+            "message": "Training log file could not be read.",
+        }
 
     if re.search(r"OutOfMemoryError|CUDA out of memory", tail, re.IGNORECASE):
         return {
@@ -688,11 +812,18 @@ def read_finetune_telemetry(job_dir: str | Path) -> Dict[str, Any]:
     jd = Path(job_dir)
     if not jd.is_dir() or ingest._is_symlink_or_reparse(str(jd)):
         return {"success": False, "error": "Invalid job directory"}
-    res: Dict[str, Any] = {"success": True, "job_dir": str(jd), "telemetry": {}, "failure": None}
+    res: Dict[str, Any] = {
+        "success": True,
+        "job_dir": str(jd),
+        "telemetry": {},
+        "failure": None,
+    }
     tel_p = jd / "telemetry.json"
     if tel_p.is_file():
         try:
-            res["telemetry"] = json.loads(tel_p.read_text(encoding="utf-8", errors="replace"))
+            res["telemetry"] = json.loads(
+                tel_p.read_text(encoding="utf-8", errors="replace")
+            )
         except Exception:
             pass
     log_p = jd / "train.log"
@@ -709,17 +840,36 @@ def launch_local_finetune(
 ) -> Dict[str, Any]:
     """Runs an approved script strictly inside isolated `~/.pai/finetune_venv` with telemetry logging."""
     if not confirmed:
-        return {"success": False, "needs_confirmation": True, "error": "Explicit HITL confirmation required before starting local fine-tuning."}
+        return {
+            "success": False,
+            "needs_confirmation": True,
+            "error": "Explicit HITL confirmation required before starting local fine-tuning.",
+        }
     venv_py = _get_isolated_venv_python()
     if venv_py is None:
-        return {"success": False, "error": "Isolated '~/.pai/finetune_venv' not found. Exported Colab .ipynb & script are ready to run manually or on Colab GPU."}
+        return {
+            "success": False,
+            "error": "Isolated '~/.pai/finetune_venv' not found. Exported Colab .ipynb & script are ready to run manually or on Colab GPU.",
+        }
     sp = Path(script_path).resolve()
     ft_root = get_finetune_root().resolve()
-    if not sp.is_file() or os.path.islink(sp) or os.path.commonpath([str(sp), str(ft_root)]) != str(ft_root):
-        return {"success": False, "error": "Training script path must exist inside HUGUR finetune directory."}
+    if (
+        not sp.is_file()
+        or os.path.islink(sp)
+        or os.path.commonpath([str(sp), str(ft_root)]) != str(ft_root)
+    ):
+        return {
+            "success": False,
+            "error": "Training script path must exist inside HUGUR finetune directory.",
+        }
     log_path = sp.parent / "train.log"
     log_fh = log_path.open("ab")
-    kwargs: Dict[str, Any] = {"cwd": str(sp.parent), "stdin": subprocess.DEVNULL, "stdout": log_fh, "stderr": subprocess.STDOUT}
+    kwargs: Dict[str, Any] = {
+        "cwd": str(sp.parent),
+        "stdin": subprocess.DEVNULL,
+        "stdout": log_fh,
+        "stderr": subprocess.STDOUT,
+    }
     if sys.platform == "win32":
         kwargs["creationflags"] = _NO_WINDOW
     proc = subprocess.Popen([str(venv_py), str(sp)], **kwargs)
