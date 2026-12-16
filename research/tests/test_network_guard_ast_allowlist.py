@@ -39,6 +39,7 @@ APPROVED_REDIRECT_GUARDS: FrozenSet[str] = frozenset({
     "GuardedRedirect",
     "_GuardedRedirect",
     "GuardedRedirectHandler",
+    "_LoopbackOnlyRedirectHandler",
     "_SafeProvisionRedirectHandler",
     "_PinnedReleaseRedirectHandler",
 })

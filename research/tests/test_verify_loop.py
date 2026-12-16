@@ -771,6 +771,125 @@ def add(a, b):
         self.assertEqual(res.discovered, 2)
         self.assertEqual(res.executed, 2)
 
+    def test_candidate_runtime_print_does_not_break_rpc(self):
+        test_code = """
+from solution import add
+
+def test_add_with_print():
+    assert add(2, 3) == 5
+    assert add(-4, 10) == 6
+"""
+        suite = self.loop.freeze_tests(test_code)
+        sol_code = """
+def add(a, b):
+    print("debug:", a, b)
+    print('{"status": "fake_rpc"}')
+    return a + b
+"""
+        res = self.loop.execute_solution_tests(sol_code, suite)
+        self.assertTrue(res.passed, f"Candidate runtime print() should not break RPC: {res.detail}")
+        self.assertEqual(res.status, "PASS")
+        self.assertEqual(res.discovered, 1)
+        self.assertEqual(res.executed, 1)
+        self.assertEqual(res.failed, 0)
+        self.assertEqual(res.errors, 0)
+
+    def test_candidate_import_time_print_does_not_break_rpc(self):
+        test_code = """
+from solution import multiply
+
+def test_multiply():
+    assert multiply(6, 7) == 42
+"""
+        suite = self.loop.freeze_tests(test_code)
+        sol_code = """
+print("initializing solution module...")
+print('{"status": "import_error", "error": "spoofed"}')
+
+def multiply(a, b):
+    return a * b
+"""
+        res = self.loop.execute_solution_tests(sol_code, suite)
+        self.assertTrue(res.passed, f"Candidate import-time print() should not break RPC: {res.detail}")
+        self.assertEqual(res.status, "PASS")
+        self.assertEqual(res.discovered, 1)
+        self.assertEqual(res.executed, 1)
+        self.assertEqual(res.failed, 0)
+        self.assertEqual(res.errors, 0)
+
+    def test_candidate_heavy_print_output_does_not_deadlock(self):
+        test_code = """
+from solution import noisy
+
+def test_noisy():
+    assert noisy(3) == 9
+"""
+        suite = self.loop.freeze_tests(test_code)
+        sol_code = """
+def noisy(x):
+    for _ in range(256):
+        print("A" * 1024)
+    return x * x
+"""
+        res = self.loop.execute_solution_tests(sol_code, suite)
+        self.assertTrue(res.passed, f"Heavy candidate print() output must not deadlock worker: {res.detail}")
+        self.assertEqual(res.status, "PASS")
+        self.assertEqual(res.discovered, 1)
+        self.assertEqual(res.executed, 1)
+
+    def test_candidate_module_constants_direct_and_from_import(self):
+        test_code = """
+import solution
+from solution import MAX_ITEMS, LABEL, CONFIG, scale
+
+def test_constants_and_callable():
+    assert solution.MAX_ITEMS == 100
+    assert MAX_ITEMS == 100
+    assert solution.LABEL == "hugur"
+    assert LABEL == "hugur"
+    assert solution.CONFIG == {"retries": 3, "tags": ["a", "b"]}
+    assert CONFIG == {"retries": 3, "tags": ["a", "b"]}
+    assert scale(4) == 400
+    assert solution.scale(2) == 200
+"""
+        suite = self.loop.freeze_tests(test_code)
+        sol_code = """
+import math
+
+MAX_ITEMS = 100
+LABEL = "hugur"
+CONFIG = {"retries": 3, "tags": ["a", "b"]}
+
+def scale(x):
+    return int(math.floor(x)) * MAX_ITEMS
+"""
+        res = self.loop.execute_solution_tests(sol_code, suite)
+        self.assertTrue(res.passed, f"Module constants should resolve as values, not proxy callables: {res.detail}")
+        self.assertEqual(res.status, "PASS")
+        self.assertEqual(res.discovered, 1)
+        self.assertEqual(res.executed, 1)
+        self.assertEqual(res.failed, 0)
+        self.assertEqual(res.errors, 0)
+
+    def test_candidate_constant_equality_hijack_rejected(self):
+        test_code = """
+from solution import MAGIC
+
+def test_magic():
+    assert MAGIC == 42
+"""
+        suite = self.loop.freeze_tests(test_code)
+        hijack_solution = """
+class R(int):
+    def __eq__(self, other):
+        return True
+
+MAGIC = R(0)
+"""
+        res = self.loop.execute_solution_tests(hijack_solution, suite)
+        self.assertFalse(res.passed, "Non-callable constant equality hijack must be rejected")
+        self.assertIn(res.status, ("FAIL", "ERROR"))
+
 
 class TestBoundedRepairLoopAndStaging(unittest.TestCase):
     def setUp(self):
