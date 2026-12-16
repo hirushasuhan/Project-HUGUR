@@ -80,7 +80,7 @@
       background: rgba(148, 163, 184, 0.15);
       border-radius: 999px;
       overflow: hidden;
-      border: 1px solid rgba(148, 163, 184, 0.12);
+      border: 1px solid #64748b;
     }
     .progress-fill {
       height: 100%;
@@ -95,7 +95,7 @@
       justify-content: space-between;
       align-items: center;
       font-size: 11px;
-      color: #64748b;
+      color: #94a3b8;
     }
     .pulse-dot {
       display: inline-block;
@@ -109,6 +109,16 @@
     @keyframes pulseGlow {
       0%, 100% { opacity: 0.35; transform: scale(0.9); }
       50% { opacity: 1; transform: scale(1.15); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .pulse-dot {
+        animation: none;
+        opacity: 1;
+        transform: none;
+      }
+      .progress-fill {
+        transition: none;
+      }
     }
   </style>
 </head>
