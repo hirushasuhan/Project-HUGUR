@@ -839,6 +839,113 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
         self.assertIs(op_priv_1, op_priv_2)
         self.assertIsNot(op_pub_1, op_priv_1)
 
+    def test_validate_url_accepts_digit_domains_and_rejects_non_canonical_ipv4(self) -> None:
+        import net_guard
+
+        internet_service.set_internet_enabled(True)
+        with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]) as mock_dns:
+            for valid_url in (
+                "https://api.llm7.io/v1/chat/completions",
+                "https://cdn-lfs-us-1.hf.co/repos/example/model.gguf",
+                "https://s3.amazonaws.com/example-bucket/weights.bin",
+            ):
+                _parts, ips = net_guard.validate_url(valid_url)
+                self.assertEqual(ips, ["93.184.216.34"])
+            self.assertEqual(mock_dns.call_count, 3)
+
+        with patch("socket.getaddrinfo", side_effect=AssertionError("DNS must not run for non-canonical IPv4")) as mock_dns:
+            for bad_url in (
+                "http://2130706433/",
+                "http://0x7f.1/",
+                "http://0x7f.0.0.1/",
+                "http://0x7f000001/",
+                "http://127.1/",
+                "http://0177.0.0.1/",
+                "http://1.2.3.04/",
+            ):
+                with self.assertRaises(UrlRejected, msg=f"Expected rejection for {bad_url}"):
+                    net_guard.validate_url(bad_url)
+            mock_dns.assert_not_called()
+
+    def test_all_guarded_openers_disable_ambient_proxies(self) -> None:
+        import net_guard
+        import network_pipeline
+        import sidecar_installer
+        from outbound_policy import OutboundPolicy
+
+        def _assert_proxy_free(opener: urllib.request.OpenerDirector, first_handler: object, label: str) -> None:
+            self.assertIsInstance(first_handler, urllib.request.ProxyHandler, f"{label} first handler is not ProxyHandler")
+            self.assertEqual(first_handler.proxies, {}, f"{label} ProxyHandler has non-empty proxies: {first_handler.proxies}")
+            active_proxies = [
+                h for h in opener.handlers
+                if isinstance(h, urllib.request.ProxyHandler) and getattr(h, "proxies", {})
+            ]
+            self.assertEqual(active_proxies, [], f"{label} installed an active ProxyHandler: {active_proxies}")
+
+        internet_service.set_internet_enabled(True)
+        internet_service._GUARDED_OPENERS.clear()
+        orig_build_opener = urllib.request.build_opener
+        recorded_builds = []
+
+        def _spy_build_opener(*handlers):
+            op = orig_build_opener(*handlers)
+            recorded_builds.append((op, handlers[0] if handlers else None))
+            return op
+
+        with patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:9999", "HTTPS_PROXY": "http://127.0.0.1:9999"}), \
+             patch("urllib.request.build_opener", side_effect=_spy_build_opener):
+            net_guard.build_safe_opener()
+            internet_service._get_guarded_opener(allow_private=False)
+
+            orig_build_safe = net_guard.build_safe_opener
+            sidecar_ng = sidecar_installer.net_guard
+            orig_sidecar_build_safe = sidecar_ng.build_safe_opener
+
+            class _StopResp:
+                headers = {"Content-Type": "text/plain"}
+
+                def read(self, n=-1):
+                    return b"ok"
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            def _spy_build_safe(*args, **kwargs):
+                op = orig_build_safe(*args, **kwargs)
+                op.open = lambda *_a, **_kw: _StopResp()
+                return op
+
+            def _spy_sidecar_build_safe(*args, **kwargs):
+                op = orig_sidecar_build_safe(*args, **kwargs)
+                op.open = lambda *_a, **_kw: _StopResp()
+                return op
+
+            with patch.object(net_guard, "build_safe_opener", side_effect=_spy_build_safe), \
+                 patch.object(sidecar_ng, "build_safe_opener", side_effect=_spy_sidecar_build_safe), \
+                 patch.object(network_pipeline, "build_safe_opener", side_effect=_spy_build_safe), \
+                 patch.object(net_guard, "validate_url", return_value=(None, ["93.184.216.34"])), \
+                 patch.object(sidecar_ng, "validate_url", return_value=(None, ["93.184.216.34"])), \
+                 patch.object(network_pipeline, "validate_url", return_value=(None, ["93.184.216.34"])):
+                net_guard.guarded_urlopen("https://api.llm7.io/v1/chat/completions")
+                sidecar_installer._validated_open("https://cdn-lfs-us-1.hf.co/repos/example/model.gguf")
+                pol = OutboundPolicy(offline=False)
+                pipe = network_pipeline.NetworkPipeline(policy=pol)
+                pipe._http_get("https://en.wikipedia.org/api/rest_v1/page/summary/Rust", 1024, purpose="test")
+
+            labels = (
+                "net_guard.build_safe_opener",
+                "internet_service._get_guarded_opener",
+                "net_guard.guarded_urlopen",
+                "sidecar_installer._validated_open",
+                "network_pipeline._http_get",
+            )
+            self.assertEqual(len(recorded_builds), len(labels))
+            for (op, first_handler), label in zip(recorded_builds, labels):
+                _assert_proxy_free(op, first_handler, label)
+
 
 if __name__ == "__main__":
     unittest.main()

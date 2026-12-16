@@ -202,6 +202,134 @@ class TestOfflineAirGapDirect(unittest.TestCase):
 
             mock_dns.assert_not_called()
 
+    def test_guarded_urlopen_offline_loopback_bypasses_ambient_http_proxy(self):
+        from http.server import BaseHTTPRequestHandler
+
+        proxy_hits = []
+        target_hits = []
+
+        class _ProxyHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                proxy_hits.append(self.path)
+                self.send_response(500)
+                self.end_headers()
+                self.wfile.write(b"proxy-leaked")
+
+        class _TargetHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                target_hits.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"models":[]}')
+
+        proxy_srv = ThreadingHTTPServer(("127.0.0.1", 0), _ProxyHandler)
+        target_srv = ThreadingHTTPServer(("127.0.0.1", 0), _TargetHandler)
+        proxy_port = proxy_srv.server_address[1]
+        target_port = target_srv.server_address[1]
+        threading.Thread(target=proxy_srv.serve_forever, daemon=True).start()
+        threading.Thread(target=target_srv.serve_forever, daemon=True).start()
+        try:
+            with patch.dict(
+                os.environ,
+                {
+                    "HTTP_PROXY": f"http://127.0.0.1:{proxy_port}",
+                    "HTTPS_PROXY": f"http://127.0.0.1:{proxy_port}",
+                },
+            ):
+                with guarded_urlopen(
+                    f"http://127.0.0.1:{target_port}/api/tags",
+                    timeout=3.0,
+                    allow_loopback=True,
+                ) as resp:
+                    body = resp.read()
+                self.assertEqual(body, b'{"models":[]}')
+                self.assertEqual(target_hits, ["/api/tags"])
+                self.assertEqual(proxy_hits, [])
+        finally:
+            proxy_srv.shutdown()
+            proxy_srv.server_close()
+            target_srv.shutdown()
+            target_srv.server_close()
+
+    def test_cloud_ai_vetted_loopback_allowed_offline_and_non_vetted_rejected(self):
+        from research import cloud_ai
+
+        class _LocalChatResp:
+            headers = {"Content-Type": "application/json"}
+
+            def read(self, n=-1):
+                return b'{"choices":[{"message":{"content":"local-offline-ok"}}]}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with patch("socket.getaddrinfo", side_effect=AssertionError("DNS must not be called offline")) as mock_dns:
+            self.assertTrue(cloud_ai._is_vetted_loopback_url("http://127.0.0.1:11434/v1/chat/completions"))
+            self.assertTrue(cloud_ai._is_vetted_loopback_url("http://localhost:3001/v1/chat/completions"))
+            self.assertFalse(cloud_ai._is_vetted_loopback_url("http://127.0.0.1:8080/v1/chat/completions"))
+            self.assertFalse(cloud_ai._is_vetted_loopback_url("https://api.openai.com/v1/chat/completions"))
+
+            self.assertEqual(
+                cloud_ai._validate_cloud_endpoint_url("http://127.0.0.1:11434/v1/chat/completions"),
+                "http://127.0.0.1:11434/v1/chat/completions",
+            )
+            self.assertEqual(
+                cloud_ai._validate_cloud_endpoint_url("http://localhost:3001/v1/chat/completions"),
+                "http://localhost:3001/v1/chat/completions",
+            )
+
+            for blocked in (
+                "http://127.0.0.1:8080/v1/chat/completions",
+                "https://api.openai.com/v1/chat/completions",
+            ):
+                with self.assertRaises(OfflineModeRejected):
+                    cloud_ai._validate_cloud_endpoint_url(blocked)
+                with self.assertRaises(OfflineModeRejected):
+                    cloud_ai._validate_cloud_endpoint_url(blocked, allow_private=True)
+
+            with patch.object(cloud_ai, "_guarded_urlopen", return_value=_LocalChatResp()) as mock_open:
+                ok, content, status = cloud_ai._execute_single_cloud_request(
+                    candidate={
+                        "provider": "custom",
+                        "model": "llama3.2",
+                        "endpoint": "http://127.0.0.1:11434/v1/chat/completions",
+                    },
+                    prompt="hi",
+                    system_prompt="sys",
+                    max_tokens=32,
+                    temperature=0.0,
+                    timeout=5.0,
+                )
+                self.assertTrue(ok)
+                self.assertEqual(content, "local-offline-ok")
+                self.assertEqual(status, 200)
+                _, kwargs = mock_open.call_args
+                self.assertTrue(kwargs.get("allow_loopback"))
+                self.assertFalse(kwargs.get("redirect_allow_private"))
+
+            with patch.object(cloud_ai, "_guarded_urlopen", return_value=_LocalChatResp()) as mock_probe_open:
+                ok_probe, _msg, _elapsed = cloud_ai._probe_image_or_models_endpoint(
+                    endpoint="http://localhost:3001/v1/chat/completions",
+                    key="",
+                    disp="FreeLLMAPI",
+                )
+                self.assertTrue(ok_probe)
+                _, probe_kwargs = mock_probe_open.call_args
+                self.assertTrue(probe_kwargs.get("allow_loopback"))
+                self.assertFalse(probe_kwargs.get("redirect_allow_private"))
+
+            mock_dns.assert_not_called()
+
     def test_graphql_client_and_tools_fail_closed_offline_without_network(self):
         with patch("socket.getaddrinfo", side_effect=AssertionError("DNS must not be called offline")) as mock_dns, \
              patch("urllib.request.urlopen", side_effect=AssertionError("urlopen must not be called offline")) as mock_open:
