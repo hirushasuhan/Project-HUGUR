@@ -29,6 +29,7 @@ try:
         evict_ollama_model,
         fetch_ollama_ps,
     )
+    from research.subprocess_win32 import no_window_kwargs
 except ModuleNotFoundError:
     import local_sidecars
     import memory_probe
@@ -37,10 +38,13 @@ except ModuleNotFoundError:
         evict_ollama_model,
         fetch_ollama_ps,
     )
+    from subprocess_win32 import no_window_kwargs
 
 
 RUNTIME_STATES = ("IDLE", "LOADING", "RESIDENT", "EVICTING", "ERROR")
-VALID_EJECT_ENGINES = frozenset({"", "all", "ollama", "llama.cpp", "sd.cpp", "stable-diffusion.cpp"})
+VALID_EJECT_ENGINES = frozenset(
+    {"", "all", "ollama", "llama.cpp", "sd.cpp", "stable-diffusion.cpp"}
+)
 
 
 def _read_linux_ram_stats(
@@ -146,21 +150,31 @@ def list_loaded_ollama_models_detailed(timeout: float = 1.2) -> List[Dict[str, A
                 continue
             size_bytes = int(m.get("size") or 0)
             vram_bytes = int(m.get("size_vram") or 0)
-            size_mb = round(size_bytes / (1024.0 * 1024.0), 1) if size_bytes > 0 else 0.0
-            vram_mb = round(vram_bytes / (1024.0 * 1024.0), 1) if vram_bytes > 0 else 0.0
-            gpu_pct = round(min(100.0, (vram_bytes / float(size_bytes)) * 100.0), 0) if size_bytes > 0 else 0.0
+            size_mb = (
+                round(size_bytes / (1024.0 * 1024.0), 1) if size_bytes > 0 else 0.0
+            )
+            vram_mb = (
+                round(vram_bytes / (1024.0 * 1024.0), 1) if vram_bytes > 0 else 0.0
+            )
+            gpu_pct = (
+                round(min(100.0, (vram_bytes / float(size_bytes)) * 100.0), 0)
+                if size_bytes > 0
+                else 0.0
+            )
             details = m.get("details") if isinstance(m.get("details"), dict) else {}
-            out.append({
-                "id": f"ollama:{name}",
-                "name": name,
-                "engine": "ollama",
-                "status": "resident",
-                "vram_mb": vram_mb,
-                "size_mb": size_mb,
-                "gpu_offload_pct": int(gpu_pct),
-                "quantization": str(details.get("quantization_level") or ""),
-                "can_unload": True,
-            })
+            out.append(
+                {
+                    "id": f"ollama:{name}",
+                    "name": name,
+                    "engine": "ollama",
+                    "status": "resident",
+                    "vram_mb": vram_mb,
+                    "size_mb": size_mb,
+                    "gpu_offload_pct": int(gpu_pct),
+                    "quantization": str(details.get("quantization_level") or ""),
+                    "can_unload": True,
+                }
+            )
         return out
     except Exception:
         return []
@@ -292,11 +306,14 @@ def get_top_external_memory_consumers(limit: int = 5) -> List[Dict[str, Any]]:
     try:
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=3.5,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+            **no_window_kwargs(
+                {
+                    "stdin": subprocess.DEVNULL,
+                    "capture_output": True,
+                    "text": True,
+                    "timeout": 3.5,
+                }
+            ),
         )
         if proc.returncode == 0 and proc.stdout.strip():
             raw = json.loads(proc.stdout)
@@ -404,57 +421,67 @@ def _collect_engine_inventory(
         active_engines.append(f"Ollama ({', '.join(ollama_loaded)})")
 
     if llama_up:
-        llama_model = str(getattr(mgr, "_active_llama_model", "") or "llama.cpp sidecar")
+        llama_model = str(
+            getattr(mgr, "_active_llama_model", "") or "llama.cpp sidecar"
+        )
         active_engines.append("llama.cpp (Ternary Bonsai 2.5)")
-        engines.append({
-            "id": "llama.cpp",
-            "name": llama_model,
-            "engine": "llama.cpp",
-            "status": "resident",
-            "vram_mb": 0.0,
-            "size_mb": 0.0,
-            "gpu_offload_pct": 0,
-            "quantization": "",
-            "can_unload": True,
-        })
+        engines.append(
+            {
+                "id": "llama.cpp",
+                "name": llama_model,
+                "engine": "llama.cpp",
+                "status": "resident",
+                "vram_mb": 0.0,
+                "size_mb": 0.0,
+                "gpu_offload_pct": 0,
+                "quantization": "",
+                "can_unload": True,
+            }
+        )
     else:
-        engines.append({
-            "id": "llama.cpp",
-            "name": "llama.cpp sidecar",
-            "engine": "llama.cpp",
-            "status": "standby",
-            "vram_mb": 0.0,
-            "size_mb": 0.0,
-            "gpu_offload_pct": 0,
-            "quantization": "",
-            "can_unload": False,
-        })
+        engines.append(
+            {
+                "id": "llama.cpp",
+                "name": "llama.cpp sidecar",
+                "engine": "llama.cpp",
+                "status": "standby",
+                "vram_mb": 0.0,
+                "size_mb": 0.0,
+                "gpu_offload_pct": 0,
+                "quantization": "",
+                "can_unload": False,
+            }
+        )
 
     if sd_up:
         active_engines.append("sd.cpp (Stable Diffusion)")
-        engines.append({
-            "id": "sd.cpp",
-            "name": "sd.cpp sidecar",
-            "engine": "sd.cpp",
-            "status": "resident",
-            "vram_mb": 0.0,
-            "size_mb": 0.0,
-            "gpu_offload_pct": 0,
-            "quantization": "",
-            "can_unload": True,
-        })
+        engines.append(
+            {
+                "id": "sd.cpp",
+                "name": "sd.cpp sidecar",
+                "engine": "sd.cpp",
+                "status": "resident",
+                "vram_mb": 0.0,
+                "size_mb": 0.0,
+                "gpu_offload_pct": 0,
+                "quantization": "",
+                "can_unload": True,
+            }
+        )
     else:
-        engines.append({
-            "id": "sd.cpp",
-            "name": "sd.cpp sidecar",
-            "engine": "sd.cpp",
-            "status": "standby",
-            "vram_mb": 0.0,
-            "size_mb": 0.0,
-            "gpu_offload_pct": 0,
-            "quantization": "",
-            "can_unload": False,
-        })
+        engines.append(
+            {
+                "id": "sd.cpp",
+                "name": "sd.cpp sidecar",
+                "engine": "sd.cpp",
+                "status": "standby",
+                "vram_mb": 0.0,
+                "size_mb": 0.0,
+                "gpu_offload_pct": 0,
+                "quantization": "",
+                "can_unload": False,
+            }
+        )
 
     return {
         "llama_running": llama_up,
@@ -575,7 +602,11 @@ class RuntimeLifecycleManager:
         message: str = "",
     ) -> int:
         with self._lock:
-            label = model_name or (target_engine if target_engine and target_engine != "all" else "local engines")
+            label = model_name or (
+                target_engine
+                if target_engine and target_engine != "all"
+                else "local engines"
+            )
             msg = message or f"Evicting {label}..."
             return self._transition_locked(
                 "EVICTING",
@@ -601,7 +632,9 @@ class RuntimeLifecycleManager:
         with self._lock:
             return self._transition_locked(
                 "ERROR",
-                active_model=model_name if model_name is not None else self._active_model,
+                active_model=model_name
+                if model_name is not None
+                else self._active_model,
                 progress_pct=0,
                 status_message=error or "Runtime error",
                 error=error or "Runtime error",
@@ -665,9 +698,7 @@ class RuntimeLifecycleManager:
                     "engines": [],
                 },
             )
-            top_apps_raw = (
-                _safe_future_result(f_apps, []) if f_apps is not None else []
-            )
+            top_apps_raw = _safe_future_result(f_apps, []) if f_apps is not None else []
             top_apps = list(top_apps_raw) if isinstance(top_apps_raw, list) else []
 
         # Reconcile state with actual resident engines when not mid-transition
@@ -695,7 +726,9 @@ class RuntimeLifecycleManager:
                         self._active_engine = "sd.cpp"
                         self._progress_pct = 100
                         self._status_message = "Resident: sd.cpp sidecar"
-                elif self._state == "RESIDENT" and (time.time() - self._updated_at) > 5.0:
+                elif (
+                    self._state == "RESIDENT" and (time.time() - self._updated_at) > 5.0
+                ):
                     self._state = "IDLE"
                     self._active_model = ""
                     self._active_engine = ""
@@ -769,7 +802,10 @@ def evict_engine(
                 actions.append(f"Evicted Ollama model(s): {', '.join(ol_evicted)}")
 
         if engine_norm in ("all", "llama.cpp"):
-            if mgr.is_llama_server_running(timeout=0.35) or getattr(mgr, "_llama_proc", None) is not None:
+            if (
+                mgr.is_llama_server_running(timeout=0.35)
+                or getattr(mgr, "_llama_proc", None) is not None
+            ):
                 mgr.stop_llama_server()
                 evicted.append("llama.cpp")
                 actions.append("Stopped llama.cpp sidecar server")
@@ -797,7 +833,9 @@ def evict_engine(
             time.sleep(0.2)
 
         after_ram = get_host_ram_stats()
-        freed_mb = round(max(0.0, after_ram["avail_ram_mb"] - before_ram["avail_ram_mb"]), 1)
+        freed_mb = round(
+            max(0.0, after_ram["avail_ram_mb"] - before_ram["avail_ram_mb"]), 1
+        )
 
         inv = _collect_engine_inventory(sidecar_mgr=mgr)
         if inv["ollama_loaded_models"]:

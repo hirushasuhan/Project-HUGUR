@@ -1,4 +1,4 @@
-"""Unit, integration, and security negative-control tests for SSE Runtime Telemetry & VRAM Drawer (T57)."""
+"""Unit, integration, and security negative-control tests for SSE Runtime Telemetry & VRAM Drawer (T64)."""
 
 from __future__ import annotations
 
@@ -30,20 +30,24 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-from research import local_sidecars, memory_optimizer
-import desktop.bridge_server as bridge_server
-from desktop.bridge_server import PAIBridgeHandler, PAI_BRIDGE_TOKEN
+import desktop.bridge_server as bridge_server  # noqa: E402
+from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler  # noqa: E402
+from research import local_sidecars, memory_optimizer  # noqa: E402
 
 
 class TestNvidiaVramMetrics(unittest.TestCase):
     def test_detect_nvidia_vram_metrics_parses_largest_gpu(self):
-        fake_proc = MagicMock(returncode=0, stdout="4096, 1024, 3072\n8192, 4915, 3277\n")
-        with patch.object(Path, "is_file", return_value=True), patch.object(
-            local_sidecars.hardware_deep_probe,
-            "_resolve_trusted_linux_path",
-            return_value=Path("/usr/bin/nvidia-smi"),
-        ), patch.object(
-            local_sidecars.subprocess, "run", return_value=fake_proc
+        fake_proc = MagicMock(
+            returncode=0, stdout="4096, 1024, 3072\n8192, 4915, 3277\n"
+        )
+        with (
+            patch.object(Path, "is_file", return_value=True),
+            patch.object(
+                local_sidecars.hardware_deep_probe,
+                "_resolve_trusted_linux_path",
+                return_value=Path("/usr/bin/nvidia-smi"),
+            ),
+            patch.object(local_sidecars.subprocess, "run", return_value=fake_proc),
         ):
             m = local_sidecars.detect_nvidia_vram_metrics()
         self.assertEqual(m["vram_total_mb"], 8192)
@@ -52,10 +56,13 @@ class TestNvidiaVramMetrics(unittest.TestCase):
         self.assertAlmostEqual(m["vram_used_pct"], 60.0, places=1)
 
     def test_detect_nvidia_vram_metrics_missing_smi_returns_empty(self):
-        with patch.object(Path, "is_file", return_value=False), patch.object(
-            local_sidecars.hardware_deep_probe,
-            "_resolve_trusted_linux_path",
-            return_value=None,
+        with (
+            patch.object(Path, "is_file", return_value=False),
+            patch.object(
+                local_sidecars.hardware_deep_probe,
+                "_resolve_trusted_linux_path",
+                return_value=None,
+            ),
         ):
             m = local_sidecars.detect_nvidia_vram_metrics()
         self.assertIsNone(m["vram_total_mb"])
@@ -118,26 +125,38 @@ class TestRuntimeLifecycleManager(unittest.TestCase):
         fake_sidecar._llama_proc = None
         fake_sidecar._sd_proc = None
 
-        with patch.object(
-            memory_optimizer, "evict_ollama_loaded_models", return_value=["qwen2.5-coder:14b"]
-        ) as mock_evict_ol, patch.object(
-            memory_optimizer, "list_loaded_ollama_models_detailed", return_value=[]
-        ), patch.object(
-            memory_optimizer, "trim_own_and_sidecar_working_sets", return_value=0
-        ), patch.object(
-            memory_optimizer, "get_host_ram_stats", return_value={
-                "total_ram_mb": 16384.0,
-                "avail_ram_mb": 9600.0,
-                "memory_load_pct": 41.0,
-                "page_avail_mb": 12000.0,
-            }
-        ), patch.object(
-            memory_optimizer.local_sidecars, "detect_nvidia_vram_metrics", return_value={
-                "vram_total_mb": 8192,
-                "vram_used_mb": 512,
-                "vram_free_mb": 7680,
-                "vram_used_pct": 6.3,
-            }
+        with (
+            patch.object(
+                memory_optimizer,
+                "evict_ollama_loaded_models",
+                return_value=["qwen2.5-coder:14b"],
+            ) as mock_evict_ol,
+            patch.object(
+                memory_optimizer, "list_loaded_ollama_models_detailed", return_value=[]
+            ),
+            patch.object(
+                memory_optimizer, "trim_own_and_sidecar_working_sets", return_value=0
+            ),
+            patch.object(
+                memory_optimizer,
+                "get_host_ram_stats",
+                return_value={
+                    "total_ram_mb": 16384.0,
+                    "avail_ram_mb": 9600.0,
+                    "memory_load_pct": 41.0,
+                    "page_avail_mb": 12000.0,
+                },
+            ),
+            patch.object(
+                memory_optimizer.local_sidecars,
+                "detect_nvidia_vram_metrics",
+                return_value={
+                    "vram_total_mb": 8192,
+                    "vram_used_mb": 512,
+                    "vram_free_mb": 7680,
+                    "vram_used_pct": 6.3,
+                },
+            ),
         ):
             res = memory_optimizer.evict_engine(
                 target_engine="all",
@@ -172,12 +191,16 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
     def setUp(self):
         bridge_server._runtime_lifecycle_mgr.mark_idle("Standby")
 
-    def _request_json(self, method: str, path: str, body=None, token: str = PAI_BRIDGE_TOKEN):
+    def _request_json(
+        self, method: str, path: str, body=None, token: str = PAI_BRIDGE_TOKEN
+    ):
         data = json.dumps(body).encode("utf-8") if body is not None else None
         headers = {"Content-Type": "application/json"} if data is not None else {}
         if token is not None:
             headers["X-PAI-Token"] = token
-        req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
+        req = urllib.request.Request(
+            f"{self.base_url}{path}", data=data, headers=headers, method=method
+        )
         try:
             with urllib.request.urlopen(req, timeout=10.0) as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8"))
@@ -187,11 +210,15 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
     def test_unauthenticated_runtime_stream_and_eject_rejected_403(self):
         st_sse, _ = self._request_json("GET", "/api/system/runtime_stream", token=None)
         self.assertEqual(st_sse, 403)
-        st_eject, _ = self._request_json("POST", "/api/models/eject", body={"engine": "all"}, token=None)
+        st_eject, _ = self._request_json(
+            "POST", "/api/models/eject", body={"engine": "all"}, token=None
+        )
         self.assertEqual(st_eject, 403)
 
     def test_eject_invalid_engine_rejected_400(self):
-        status, payload = self._request_json("POST", "/api/models/eject", body={"engine": "invalid_engine"})
+        status, payload = self._request_json(
+            "POST", "/api/models/eject", body={"engine": "invalid_engine"}
+        )
         self.assertEqual(status, 400)
         self.assertFalse(payload.get("success", True))
 
@@ -199,7 +226,9 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
         prev_active = bridge_server._ACTIVE_RUNTIME_SSE_CLIENTS
         try:
             with bridge_server._RUNTIME_SSE_LOCK:
-                bridge_server._ACTIVE_RUNTIME_SSE_CLIENTS = bridge_server._MAX_RUNTIME_SSE_CLIENTS
+                bridge_server._ACTIVE_RUNTIME_SSE_CLIENTS = (
+                    bridge_server._MAX_RUNTIME_SSE_CLIENTS
+                )
             status, payload = self._request_json("GET", "/api/system/runtime_stream")
             self.assertEqual(status, 429)
             self.assertFalse(payload.get("success", True))
@@ -226,20 +255,21 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
         fake_sidecar.is_llama_server_running.return_value = False
         fake_sidecar._llama_proc = None
         fake_sidecar._sd_proc = None
-        with patch.object(mo, "get_host_ram_stats", return_value=fake_ram), patch.object(
-            ls, "detect_nvidia_vram_metrics", return_value=fake_vram
-        ), patch.object(
-            bridge_server, "_get_active_sidecar_manager", return_value=fake_sidecar
-        ), patch.object(
-            bridge_server, "_is_cloud_or_auto_model_name", return_value=False
-        ), patch.object(
-            mo, "list_loaded_ollama_models_detailed", return_value=[]
-        ), patch.object(
-            mo, "evict_ollama_loaded_models", return_value=["qwen2.5-coder:14b"]
-        ), patch.object(
-            mo, "trim_own_and_sidecar_working_sets", return_value=0
-        ), patch.object(
-            bridge_server, "set_current_model", return_value=None
+        with (
+            patch.object(mo, "get_host_ram_stats", return_value=fake_ram),
+            patch.object(ls, "detect_nvidia_vram_metrics", return_value=fake_vram),
+            patch.object(
+                bridge_server, "_get_active_sidecar_manager", return_value=fake_sidecar
+            ),
+            patch.object(
+                bridge_server, "_is_cloud_or_auto_model_name", return_value=False
+            ),
+            patch.object(mo, "list_loaded_ollama_models_detailed", return_value=[]),
+            patch.object(
+                mo, "evict_ollama_loaded_models", return_value=["qwen2.5-coder:14b"]
+            ),
+            patch.object(mo, "trim_own_and_sidecar_working_sets", return_value=0),
+            patch.object(bridge_server, "set_current_model", return_value=None),
         ):
             conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10.0)
             resp = None
@@ -247,7 +277,10 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
                 conn.request(
                     "GET",
                     "/api/system/runtime_stream",
-                    headers={"X-PAI-Token": PAI_BRIDGE_TOKEN, "Accept": "text/event-stream"},
+                    headers={
+                        "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                        "Accept": "text/event-stream",
+                    },
                 )
                 resp = conn.getresponse()
                 self.assertEqual(resp.status, 200)
