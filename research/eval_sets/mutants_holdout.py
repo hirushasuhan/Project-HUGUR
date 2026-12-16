@@ -13,7 +13,7 @@ MUTANTS_HOLDOUT: List[Dict[str, Any]] = [
         "id": "code_21_mutant_1",
         "task_id": "code_21",
         "description": "Fails to sort tie-sized anagram groups lexicographically",
-        "code": '''
+        "code": """
 def group_anagrams(words: list[str]) -> list[list[str]]:
     if not words:
         return []
@@ -25,13 +25,13 @@ def group_anagrams(words: list[str]) -> list[list[str]]:
     res = list(groups.values())
     res.sort(key=lambda g: len(g), reverse=True)
     return res
-''',
+""",
     },
     {
         "id": "code_21_mutant_2",
         "task_id": "code_21",
         "description": "Sorts words inside groups alphabetically instead of preserving first-appearance order",
-        "code": '''
+        "code": """
 def group_anagrams(words: list[str]) -> list[list[str]]:
     if not words:
         return []
@@ -43,14 +43,14 @@ def group_anagrams(words: list[str]) -> list[list[str]]:
     res = [sorted(g) for g in groups.values()]
     res.sort(key=lambda g: (-len(g), g[0] if g else ""))
     return res
-''',
+""",
     },
     # code_22: merge_intervals
     {
         "id": "code_22_mutant_1",
         "task_id": "code_22",
         "description": "Fails to merge touching intervals where start == end",
-        "code": '''
+        "code": """
 def merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
     if not intervals:
         return []
@@ -64,13 +64,13 @@ def merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
         else:
             merged.append((s, e))
     return merged
-''',
+""",
     },
     {
         "id": "code_22_mutant_2",
         "task_id": "code_22",
         "description": "Fails to sort input intervals by start before merging",
-        "code": '''
+        "code": """
 def merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
     if not intervals:
         return []
@@ -83,14 +83,14 @@ def merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
         else:
             merged.append((s, e))
     return merged
-''',
+""",
     },
     # code_23: parse_query_string
     {
         "id": "code_23_mutant_1",
         "task_id": "code_23",
         "description": "Fails to decode '+' as spaces in query values",
-        "code": '''
+        "code": """
 import urllib.parse
 
 def parse_query_string(query: str) -> dict[str, list[str]]:
@@ -111,13 +111,13 @@ def parse_query_string(query: str) -> dict[str, list[str]]:
         dec_v = urllib.parse.unquote(v)
         res.setdefault(dec_k, []).append(dec_v)
     return res
-''',
+""",
     },
     {
         "id": "code_23_mutant_2",
         "task_id": "code_23",
         "description": "Omits parameters that do not have an '=' sign",
-        "code": '''
+        "code": """
 import urllib.parse
 
 def parse_query_string(query: str) -> dict[str, list[str]]:
@@ -135,14 +135,14 @@ def parse_query_string(query: str) -> dict[str, list[str]]:
         dec_v = urllib.parse.unquote_plus(v)
         res.setdefault(dec_k, []).append(dec_v)
     return res
-''',
+""",
     },
     # code_24: flatten_nested_dict
     {
         "id": "code_24_mutant_1",
         "task_id": "code_24",
         "description": "Drops empty nested dictionaries instead of preserving them",
-        "code": '''
+        "code": """
 def flatten_nested_dict(d: dict, sep: str = ".") -> dict:
     res = {}
     def _flatten(obj, prefix=""):
@@ -155,13 +155,13 @@ def flatten_nested_dict(d: dict, sep: str = ".") -> dict:
             res[prefix] = obj
     _flatten(d)
     return res
-''',
+""",
     },
     {
         "id": "code_24_mutant_2",
         "task_id": "code_24",
         "description": "Flattens only 1 level deep, leaving deeper nested dictionaries unflattened",
-        "code": '''
+        "code": """
 def flatten_nested_dict(d: dict, sep: str = ".") -> dict:
     if not d:
         return {}
@@ -174,14 +174,14 @@ def flatten_nested_dict(d: dict, sep: str = ".") -> dict:
         else:
             res[k] = v
     return res
-''',
+""",
     },
     # code_25: tokenize_arithmetic
     {
         "id": "code_25_mutant_1",
         "task_id": "code_25",
         "description": "Always treats '-' as a standalone operator rather than negative sign",
-        "code": '''
+        "code": """
 def tokenize_arithmetic(expr: str) -> list[str]:
     tokens = []
     i = 0
@@ -200,13 +200,13 @@ def tokenize_arithmetic(expr: str) -> list[str]:
         else:
             i += 1
     return tokens
-''',
+""",
     },
     {
         "id": "code_25_mutant_2",
         "task_id": "code_25",
         "description": "Fails to recognize unary minus after '(' parenthesis",
-        "code": '''
+        "code": """
 def tokenize_arithmetic(expr: str) -> list[str]:
     tokens = []
     i = 0
@@ -234,14 +234,14 @@ def tokenize_arithmetic(expr: str) -> list[str]:
         else:
             i += 1
     return tokens
-''',
+""",
     },
     # code_26: validate_credit_card
     {
         "id": "code_26_mutant_1",
         "task_id": "code_26",
         "description": "Omits digit doubling in Luhn check (sums raw digits)",
-        "code": '''
+        "code": """
 def validate_credit_card(number: str) -> dict:
     cleaned = "".join(c for c in number if c not in " -")
     if not cleaned.isdigit() or not (13 <= len(cleaned) <= 19):
@@ -257,13 +257,13 @@ def validate_credit_card(number: str) -> dict:
     elif cleaned.startswith("34") or cleaned.startswith("37"):
         brand = "Amex"
     return {"valid": valid, "brand": brand}
-''',
+""",
     },
     {
         "id": "code_26_mutant_2",
         "task_id": "code_26",
         "description": "Fails to subtract 9 when doubled digit exceeds 9 in Luhn check",
-        "code": '''
+        "code": """
 def validate_credit_card(number: str) -> dict:
     cleaned = "".join(c for c in number if c not in " -")
     if not cleaned.isdigit() or not (13 <= len(cleaned) <= 19):
@@ -285,14 +285,14 @@ def validate_credit_card(number: str) -> dict:
     elif cleaned.startswith("34") or cleaned.startswith("37"):
         brand = "Amex"
     return {"valid": valid, "brand": brand}
-''',
+""",
     },
     # code_27: word_wrap_text
     {
         "id": "code_27_mutant_1",
         "task_id": "code_27",
         "description": "Hard-splits words longer than width instead of keeping them whole on a line",
-        "code": '''
+        "code": """
 def word_wrap_text(text: str, width: int) -> str:
     if not text:
         return ""
@@ -321,13 +321,13 @@ def word_wrap_text(text: str, width: int) -> str:
     if cur_line:
         lines.append(" ".join(cur_line))
     return "\\n".join(lines)
-''',
+""",
     },
     {
         "id": "code_27_mutant_2",
         "task_id": "code_27",
         "description": "Prematurely wraps lines due to strict < check",
-        "code": '''
+        "code": """
 def word_wrap_text(text: str, width: int) -> str:
     if not text:
         return ""
@@ -351,24 +351,24 @@ def word_wrap_text(text: str, width: int) -> str:
     if cur_line:
         lines.append(" ".join(cur_line))
     return "\\n".join(lines)
-''',
+""",
     },
     # code_28: levenshtein_distance
     {
         "id": "code_28_mutant_1",
         "task_id": "code_28",
         "description": "Calculates difference in string lengths instead of Levenshtein edit distance",
-        "code": '''
+        "code": """
 def levenshtein_distance(s1: str, s2: str) -> int:
     # Bug: naive length difference
     return abs(len(s1) - len(s2))
-''',
+""",
     },
     {
         "id": "code_28_mutant_2",
         "task_id": "code_28",
         "description": "Always adds substitution cost even when characters are equal",
-        "code": '''
+        "code": """
 def levenshtein_distance(s1: str, s2: str) -> int:
     m, n = len(s1), len(s2)
     dp = [[0] * (n + 1) for _ in range(m + 1)]
@@ -385,14 +385,14 @@ def levenshtein_distance(s1: str, s2: str) -> int:
                 dp[i - 1][j - 1] + 1,
             )
     return dp[m][n]
-''',
+""",
     },
     # code_29: longest_common_prefix
     {
         "id": "code_29_mutant_1",
         "task_id": "code_29",
         "description": "Unchecked index access causes IndexError on empty input list",
-        "code": '''
+        "code": """
 def longest_common_prefix(strs: list[str]) -> str:
     # Bug: does not check if strs is empty
     prefix = strs[0]
@@ -400,13 +400,13 @@ def longest_common_prefix(strs: list[str]) -> str:
         while not s.startswith(prefix):
             prefix = prefix[:-1]
     return prefix
-''',
+""",
     },
     {
         "id": "code_29_mutant_2",
         "task_id": "code_29",
         "description": "Only checks prefix between first two elements, ignoring subsequent elements",
-        "code": '''
+        "code": """
 def longest_common_prefix(strs: list[str]) -> str:
     if not strs:
         return ""
@@ -421,14 +421,14 @@ def longest_common_prefix(strs: list[str]) -> str:
         else:
             break
     return prefix
-''',
+""",
     },
     # code_30: compress_string_rle
     {
         "id": "code_30_mutant_1",
         "task_id": "code_30",
         "description": "Includes count '1' even when run length is 1 (e.g. 'a1b1' instead of 'ab')",
-        "code": '''
+        "code": """
 def compress_string_rle(s: str) -> str:
     if not s:
         return ""
@@ -443,13 +443,13 @@ def compress_string_rle(s: str) -> str:
         # Bug: always appends count
         res.append(f"{char}{count}")
     return "".join(res)
-''',
+""",
     },
     {
         "id": "code_30_mutant_2",
         "task_id": "code_30",
         "description": "Fails to append the last run if it has count 1",
-        "code": '''
+        "code": """
 def compress_string_rle(s: str) -> str:
     if not s:
         return ""
@@ -465,6 +465,6 @@ def compress_string_rle(s: str) -> str:
         if count > 1:
             res.append(f"{char}{count}")
     return "".join(res)
-''',
+""",
     },
 ]

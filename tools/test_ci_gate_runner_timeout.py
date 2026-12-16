@@ -16,7 +16,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-import ci_gate_runner
+import ci_gate_runner  # noqa: E402
 
 
 def _make_result(tests_run: int = 100) -> unittest.TestResult:
@@ -34,12 +34,22 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
     def test_sandbox_suite_uses_default_timeout_and_cancels(self) -> None:
         fake_res = _make_result(tests_run=10)
         with (
-            mock.patch.object(unittest.TestLoader, "loadTestsFromName", return_value=unittest.TestSuite()),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromName",
+                return_value=unittest.TestSuite(),
+            ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
-            mock.patch.object(ci_gate_runner.faulthandler, "dump_traceback_later") as mock_arm,
-            mock.patch.object(ci_gate_runner.faulthandler, "cancel_dump_traceback_later") as mock_cancel,
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "dump_traceback_later"
+            ) as mock_arm,
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "cancel_dump_traceback_later"
+            ) as mock_cancel,
         ):
-            rc = ci_gate_runner.main(["sandbox-suite", "--platform", "linux", "--verbosity", "0"])
+            rc = ci_gate_runner.main(
+                ["sandbox-suite", "--platform", "linux", "--verbosity", "0"]
+            )
 
         self.assertEqual(rc, 0)
         mock_arm.assert_called_once_with(600, exit=True)
@@ -48,12 +58,20 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
     def test_full_suite_uses_default_timeout_and_cancels(self) -> None:
         fake_res = _make_result(tests_run=950)
         with (
-            mock.patch.object(unittest.TestLoader, "discover", return_value=unittest.TestSuite()),
+            mock.patch.object(
+                unittest.TestLoader, "discover", return_value=unittest.TestSuite()
+            ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
-            mock.patch.object(ci_gate_runner.faulthandler, "dump_traceback_later") as mock_arm,
-            mock.patch.object(ci_gate_runner.faulthandler, "cancel_dump_traceback_later") as mock_cancel,
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "dump_traceback_later"
+            ) as mock_arm,
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "cancel_dump_traceback_later"
+            ) as mock_cancel,
         ):
-            rc = ci_gate_runner.main(["full-suite", "--platform", "linux", "--verbosity", "0"])
+            rc = ci_gate_runner.main(
+                ["full-suite", "--platform", "linux", "--verbosity", "0"]
+            )
 
         self.assertEqual(rc, 0)
         mock_arm.assert_called_once_with(1200, exit=True)
@@ -62,12 +80,22 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
     def test_differential_arms_and_cancels_each_pass_with_default_timeout(self) -> None:
         fake_res = _make_result(tests_run=80)
         with (
-            mock.patch.object(unittest.TestLoader, "loadTestsFromName", return_value=unittest.TestSuite()),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromName",
+                return_value=unittest.TestSuite(),
+            ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
-            mock.patch.object(ci_gate_runner.faulthandler, "dump_traceback_later") as mock_arm,
-            mock.patch.object(ci_gate_runner.faulthandler, "cancel_dump_traceback_later") as mock_cancel,
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "dump_traceback_later"
+            ) as mock_arm,
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "cancel_dump_traceback_later"
+            ) as mock_cancel,
         ):
-            rc = ci_gate_runner.main(["differential", "--platform", "linux", "--verbosity", "0"])
+            rc = ci_gate_runner.main(
+                ["differential", "--platform", "linux", "--verbosity", "0"]
+            )
 
         self.assertEqual(rc, 0)
         self.assertEqual(
@@ -79,13 +107,29 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
     def test_custom_timeout_override_is_passed_to_faulthandler(self) -> None:
         fake_res = _make_result(tests_run=10)
         with (
-            mock.patch.object(unittest.TestLoader, "loadTestsFromName", return_value=unittest.TestSuite()),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromName",
+                return_value=unittest.TestSuite(),
+            ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
-            mock.patch.object(ci_gate_runner.faulthandler, "dump_traceback_later") as mock_arm,
-            mock.patch.object(ci_gate_runner.faulthandler, "cancel_dump_traceback_later") as mock_cancel,
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "dump_traceback_later"
+            ) as mock_arm,
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "cancel_dump_traceback_later"
+            ) as mock_cancel,
         ):
             rc = ci_gate_runner.main(
-                ["sandbox-suite", "--platform", "linux", "--verbosity", "0", "--timeout-seconds", "45"]
+                [
+                    "sandbox-suite",
+                    "--platform",
+                    "linux",
+                    "--verbosity",
+                    "0",
+                    "--timeout-seconds",
+                    "45",
+                ]
             )
 
         self.assertEqual(rc, 0)
@@ -95,13 +139,27 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
     def test_timeout_zero_disables_faulthandler_guard(self) -> None:
         fake_res = _make_result(tests_run=950)
         with (
-            mock.patch.object(unittest.TestLoader, "discover", return_value=unittest.TestSuite()),
+            mock.patch.object(
+                unittest.TestLoader, "discover", return_value=unittest.TestSuite()
+            ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
-            mock.patch.object(ci_gate_runner.faulthandler, "dump_traceback_later") as mock_arm,
-            mock.patch.object(ci_gate_runner.faulthandler, "cancel_dump_traceback_later") as mock_cancel,
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "dump_traceback_later"
+            ) as mock_arm,
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "cancel_dump_traceback_later"
+            ) as mock_cancel,
         ):
             rc = ci_gate_runner.main(
-                ["full-suite", "--platform", "linux", "--verbosity", "0", "--timeout-seconds", "0"]
+                [
+                    "full-suite",
+                    "--platform",
+                    "linux",
+                    "--verbosity",
+                    "0",
+                    "--timeout-seconds",
+                    "0",
+                ]
             )
 
         self.assertEqual(rc, 0)
@@ -115,17 +173,25 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         self.assertNotEqual(ctx.exception.code, 0)
 
     def test_negative_timeout_rejected_by_runner_functions(self) -> None:
-        with mock.patch.object(ci_gate_runner.faulthandler, "dump_traceback_later") as mock_arm:
+        with mock.patch.object(
+            ci_gate_runner.faulthandler, "dump_traceback_later"
+        ) as mock_arm:
             self.assertEqual(
-                ci_gate_runner.run_sandbox_suite(platform_name="linux", timeout_seconds=-1),
+                ci_gate_runner.run_sandbox_suite(
+                    platform_name="linux", timeout_seconds=-1
+                ),
                 1,
             )
             self.assertEqual(
-                ci_gate_runner.run_full_suite(platform_name="linux", timeout_seconds=-10),
+                ci_gate_runner.run_full_suite(
+                    platform_name="linux", timeout_seconds=-10
+                ),
                 1,
             )
             self.assertEqual(
-                ci_gate_runner.run_differential(platform_name="linux", timeout_seconds=-3),
+                ci_gate_runner.run_differential(
+                    platform_name="linux", timeout_seconds=-3
+                ),
                 1,
             )
         mock_arm.assert_not_called()
@@ -136,13 +202,33 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
 
     def test_faulthandler_cancelled_in_finally_when_runner_raises(self) -> None:
         with (
-            mock.patch.object(unittest.TestLoader, "loadTestsFromName", return_value=unittest.TestSuite()),
-            mock.patch.object(unittest.TextTestRunner, "run", side_effect=RuntimeError("simulated crash")),
-            mock.patch.object(ci_gate_runner.faulthandler, "dump_traceback_later") as mock_arm,
-            mock.patch.object(ci_gate_runner.faulthandler, "cancel_dump_traceback_later") as mock_cancel,
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromName",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(
+                unittest.TextTestRunner,
+                "run",
+                side_effect=RuntimeError("simulated crash"),
+            ),
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "dump_traceback_later"
+            ) as mock_arm,
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "cancel_dump_traceback_later"
+            ) as mock_cancel,
         ):
             rc = ci_gate_runner.main(
-                ["sandbox-suite", "--platform", "linux", "--verbosity", "0", "--timeout-seconds", "30"]
+                [
+                    "sandbox-suite",
+                    "--platform",
+                    "linux",
+                    "--verbosity",
+                    "0",
+                    "--timeout-seconds",
+                    "30",
+                ]
             )
 
         self.assertEqual(rc, 1)

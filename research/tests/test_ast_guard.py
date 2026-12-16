@@ -13,20 +13,44 @@ class AstGuard(unittest.TestCase):
         self.assertTrue(check_source(src).ok)
 
     def test_blocked_imports(self):
-        for src in ("import os", "import subprocess", "from socket import socket", "import ctypes", "from . import x", "import os.path"):
+        for src in (
+            "import os",
+            "import subprocess",
+            "from socket import socket",
+            "import ctypes",
+            "from . import x",
+            "import os.path",
+        ):
             self.assertIn("import", self.rules(src), src)
 
     def test_blocked_calls(self):
-        for src in ("eval('1')", "exec('x=1')", "open('/etc/passwd')", "__import__('os')", "getattr(a, 'b')"):
+        for src in (
+            "eval('1')",
+            "exec('x=1')",
+            "open('/etc/passwd')",
+            "__import__('os')",
+            "getattr(a, 'b')",
+        ):
             self.assertTrue(self.rules(src), src)
 
     def test_dunder_escape_blocked(self):
-        self.assertIn("dunder", self.rules("x = ().__class__.__bases__[0].__subclasses__()"))
+        self.assertIn(
+            "dunder", self.rules("x = ().__class__.__bases__[0].__subclasses__()")
+        )
         self.assertIn("dunder", self.rules("__builtins__"))
 
     def test_init_and_name_allowed(self):
-        self.assertTrue(check_source("class A:\n    def __init__(self):\n        super().__init__()\nprint(__name__)\n").ok)
-        self.assertNotIn("dunder", self.rules("class A:\n    def __init__(self):\n        super().__init__()\n"))
+        self.assertTrue(
+            check_source(
+                "class A:\n    def __init__(self):\n        super().__init__()\nprint(__name__)\n"
+            ).ok
+        )
+        self.assertNotIn(
+            "dunder",
+            self.rules(
+                "class A:\n    def __init__(self):\n        super().__init__()\n"
+            ),
+        )
 
     def test_syntax_error_rejected(self):
         self.assertEqual(self.rules("def (:"), {"syntax"})

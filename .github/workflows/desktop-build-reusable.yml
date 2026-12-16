@@ -23,11 +23,14 @@ jobs:
   build-desktop:
     name: Build Desktop Studio (${{ inputs.build-profile }})
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - name: Validate build-profile input
         shell: pwsh
+        env:
+          BUILD_PROFILE: ${{ inputs.build-profile }}
         run: |
-          $profile = "${{ inputs.build-profile }}"
+          $profile = $env:BUILD_PROFILE
           if ($profile -ne "debug" -and $profile -ne "release") {
             Write-Error "Invalid build-profile '$profile'. Expected 'debug' or 'release'."
             exit 1
@@ -42,8 +45,10 @@ jobs:
       - name: Build Tauri 2.0 Desktop Application (${{ inputs.build-profile }})
         working-directory: desktop/src-tauri
         shell: pwsh
+        env:
+          BUILD_PROFILE: ${{ inputs.build-profile }}
         run: |
-          if ("${{ inputs.build-profile }}" -eq "release") {
+          if ($env:BUILD_PROFILE -eq "release") {
             cargo build --release
           } else {
             cargo build
