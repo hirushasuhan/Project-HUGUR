@@ -110,7 +110,9 @@ class TestDesktopDagReconciliationStatic(unittest.TestCase):
             "updateAssistantMessageImage",
         ):
             match = re.search(rf"function {fn_name}\([^)]*\)\s*\{{", self.app_js)
-            self.assertIsNotNone(match, f"Expected function {fn_name} in desktop/ui/app.js")
+            self.assertIsNotNone(
+                match, f"Expected function {fn_name} in desktop/ui/app.js"
+            )
 
         # Ensure batching helpers and DocumentFragment usage exist in applyDagTreeToUi and loadSessionMessages
         self.assertIn("document.createDocumentFragment()", self.app_js)
@@ -174,10 +176,12 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
                 page.add_init_script(
                     f"""
                     localStorage.setItem('pai_chat_sessions', {json.dumps(json.dumps(sessions_seed))});
-                    localStorage.setItem('pai_active_chat_session_id', {json.dumps(sessions_seed[0]['id'])});
+                    localStorage.setItem('pai_active_chat_session_id', {json.dumps(sessions_seed[0]["id"])});
                     """
                 )
-                page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="domcontentloaded")
+                page.goto(
+                    f"http://127.0.0.1:{port}/index.html", wait_until="domcontentloaded"
+                )
                 result = callback(page)
                 browser.close()
                 return result
@@ -212,7 +216,12 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
                     status=200,
                     content_type="application/json",
                     body=json.dumps(
-                        {"success": True, "active_topic_id": "t_main", "branches": [], "active_path": dag1}
+                        {
+                            "success": True,
+                            "active_topic_id": "t_main",
+                            "branches": [],
+                            "active_path": dag1,
+                        }
                     ),
                 )
             elif "/api/sessions/session_2/dag" in url:
@@ -220,7 +229,12 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
                     status=200,
                     content_type="application/json",
                     body=json.dumps(
-                        {"success": True, "active_topic_id": "t_main", "branches": [], "active_path": dag2}
+                        {
+                            "success": True,
+                            "active_topic_id": "t_main",
+                            "branches": [],
+                            "active_path": dag2,
+                        }
                     ),
                 )
             else:
@@ -419,7 +433,12 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
                     status=200,
                     content_type="application/json",
                     body=json.dumps(
-                        {"success": True, "active_topic_id": "t_main", "branches": [], "active_path": dag}
+                        {
+                            "success": True,
+                            "active_topic_id": "t_main",
+                            "branches": [],
+                            "active_path": dag,
+                        }
                     ),
                 )
             elif "/api/sessions/session_br/branches/switch" in url and method == "POST":
@@ -427,7 +446,12 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
                     status=200,
                     content_type="application/json",
                     body=json.dumps(
-                        {"success": True, "active_topic_id": "t_alt", "branches": [], "active_path": switched_path}
+                        {
+                            "success": True,
+                            "active_topic_id": "t_alt",
+                            "branches": [],
+                            "active_path": switched_path,
+                        }
                     ),
                 )
             elif "/api/sessions/session_br/turns/" in url and method == "PATCH":
@@ -435,7 +459,12 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
                     status=200,
                     content_type="application/json",
                     body=json.dumps(
-                        {"success": True, "active_topic_id": "t_alt", "branches": [], "active_path": edited_path}
+                        {
+                            "success": True,
+                            "active_topic_id": "t_alt",
+                            "branches": [],
+                            "active_path": edited_path,
+                        }
                     ),
                 )
             elif "/api/sessions/session_br/turns/" in url and method == "DELETE":
@@ -443,7 +472,12 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
                     status=200,
                     content_type="application/json",
                     body=json.dumps(
-                        {"success": True, "active_topic_id": "t_alt", "branches": [], "active_path": deleted_path}
+                        {
+                            "success": True,
+                            "active_topic_id": "t_alt",
+                            "branches": [],
+                            "active_path": deleted_path,
+                        }
                     ),
                 )
             elif "/api/sessions/session_br/branches/fork" in url and method == "POST":
@@ -608,7 +642,9 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
         sw = out["afterSwitch"]
         self.assertTrue(sw["prefixPreserved"])
         self.assertEqual(sw["unmountedCount"], 4)
-        self.assertEqual(sw["unmountedTurnIds"], ["br_u_1", "br_a_1", "br_u_2", "br_a_2"])
+        self.assertEqual(
+            sw["unmountedTurnIds"], ["br_u_1", "br_a_1", "br_u_2", "br_a_2"]
+        )
         self.assertLessEqual(sw["scrollReads"], 1)
         self.assertEqual(sw["msgCount"], 4)
         self.assertTrue(sw["hasSwitcher"])
