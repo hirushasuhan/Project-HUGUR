@@ -201,6 +201,70 @@ class TestLinuxPortalAndCapabilities(unittest.TestCase):
                     service_manager.get_official_ollama_path(), good_bin.resolve()
                 )
 
+            # 6. Binary-name traversal is rejected before candidate resolution
+            self.assertIsNone(
+                linux_portal._resolve_trusted_linux_binary(
+                    "../ollama",
+                    search_dirs=(str(bin_dir),),
+                    allowed_roots=(str(trusted_root),),
+                    require_root_owner=False,
+                )
+            )
+            self.assertIsNone(
+                linux_portal._resolve_trusted_linux_binary(
+                    "bin/ollama",
+                    search_dirs=(str(bin_dir),),
+                    allowed_roots=(str(trusted_root),),
+                    require_root_owner=False,
+                )
+            )
+
+            # 7. service_manager._get_linux_systemctl_path delegates to linux_portal and rejects non-root/escaping bins
+            with mock.patch.object(
+                linux_portal,
+                "resolve_trusted_linux_binary_candidates",
+                return_value=None,
+            ) as mock_systemctl_res:
+                self.assertIsNone(service_manager._get_linux_systemctl_path())
+                mock_systemctl_res.assert_called_once_with(
+                    ("/usr/bin/systemctl", "/bin/systemctl"),
+                    allowed_roots=service_manager._LINUX_TRUSTED_BIN_ROOTS,
+                )
+
+            # 8. service_manager.get_official_ollama_path rejects wrong-UID and escaping ~/.local/bin/ollama
+            fake_home = Path(td) / "home"
+            user_local_bin = fake_home / ".local" / "bin"
+            user_local_bin.mkdir(parents=True)
+            user_ollama = user_local_bin / "ollama"
+            user_ollama.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            user_ollama.chmod(0o755)
+            wrong_uid_stat = os.stat_result(
+                (stat.S_IFREG | 0o755, 1, 1, 1, 99999, 99999, 64, 0, 0, 0)
+            )
+            with (
+                mock.patch.object(service_manager.sys, "platform", "linux"),
+                mock.patch.object(service_manager, "_LINUX_OLLAMA_CANDIDATES", ()),
+                mock.patch.object(service_manager.Path, "home", return_value=fake_home),
+                mock.patch.object(linux_portal.os, "stat", return_value=wrong_uid_stat),
+            ):
+                self.assertEqual(
+                    service_manager.get_official_ollama_path(),
+                    Path("/usr/local/bin/ollama"),
+                )
+
+            # Escaping symlink in ~/.local/bin/ollama must also be rejected
+            user_ollama.unlink()
+            user_ollama.symlink_to(evil_bin)
+            with (
+                mock.patch.object(service_manager.sys, "platform", "linux"),
+                mock.patch.object(service_manager, "_LINUX_OLLAMA_CANDIDATES", ()),
+                mock.patch.object(service_manager.Path, "home", return_value=fake_home),
+            ):
+                self.assertEqual(
+                    service_manager.get_official_ollama_path(),
+                    Path("/usr/local/bin/ollama"),
+                )
+
     def test_portal_response_parser_ok_and_cancelled(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             uri = Path(td).as_uri()
