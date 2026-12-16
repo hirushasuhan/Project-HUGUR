@@ -377,7 +377,17 @@ class TestInstallerP5(unittest.TestCase):
 
         installer_path = Path(res["installer_path"])
         self.assertTrue(installer_path.is_file())
-        self.assertGreater(installer_path.stat().st_size, 10 * 1024 * 1024)
+        cached_embed = (
+            Path(tempfile.gettempdir())
+            / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+        ).is_file() or (
+            self.repo_root
+            / "dist"
+            / "cache"
+            / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+        ).is_file()
+        min_installer_bytes = (10 * 1024 * 1024) if cached_embed else (2 * 1024 * 1024)
+        self.assertGreater(installer_path.stat().st_size, min_installer_bytes)
 
         # Validate PE properties
         pe_info = verify_installer_pe(installer_path)

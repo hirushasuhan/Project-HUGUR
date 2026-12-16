@@ -239,8 +239,25 @@ class TestLauncherAndZipP2(unittest.TestCase):
                         if cand.is_file():
                             shutil.copy2(cand, embed_dir / dll_name)
                             break
+                lib_dir = base_prefix / "Lib"
+                dlls_dir = base_prefix / "DLLs"
+                if lib_dir.is_dir():
+                    shutil.copytree(
+                        str(lib_dir),
+                        str(embed_dir / "Lib"),
+                        dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns(
+                            "__pycache__", "site-packages", "test", "idlelib", "tkinter"
+                        ),
+                    )
+                if dlls_dir.is_dir():
+                    shutil.copytree(
+                        str(dlls_dir),
+                        str(embed_dir / "DLLs"),
+                        dirs_exist_ok=True,
+                    )
                 (embed_dir / f"python{ver_tag}._pth").write_text(
-                    ".\n..\\research\n", encoding="utf-8"
+                    ".\n.\\Lib\n.\\DLLs\n..\n..\\research\n", encoding="utf-8"
                 )
                 allow_unpinned = True
 
