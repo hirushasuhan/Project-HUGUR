@@ -52,6 +52,9 @@ from ingest import (
     IngestionReport,
     _has_lone_surrogates,
     _is_invalid_filename,
+    assemble_untrusted_context,  # noqa: F401
+    format_untrusted_context,  # noqa: F401
+    generate_envelope_nonce,  # noqa: F401
 )
 from ingest import (
     defang_envelope_markers as py_defang_envelope_markers,
