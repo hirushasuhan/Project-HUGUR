@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.5.4-beta.2] — 2026-12-16 — Workspace Boundary and CI Review
+
+- Enforce registered workspace paths at desktop bridge dispatch, with route coverage and rejection tests (PR #258).
+- Add an AST regression test for duplicate top-level network guard definitions (PR #238).
+- Add a two-gate CI ruleset specification and read-only ruleset drift audit (PR #245).
+- Add the Stitch workspace skill and an optional operational metadata sync tool. The tool sends file counts, sizes, and modification times when run; it does not read local log or session contents (T62).
+- Prepare an offline-signed beta release draft with a desktop-compatible inner manifest and a signature finalization gate (T63).
+
 ## [1.5.4-beta.1] — 2026-12-12 — OpenUI Safe External Links & v1.5.4 Beta Cycle Kickoff
 
 ### Enhancements Included in `v1.5.3` / `v1.5.4-beta.1` Track
