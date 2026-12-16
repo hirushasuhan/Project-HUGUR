@@ -265,6 +265,7 @@ def _skip_or_read_gguf_value(
     budget_remaining: List[int],
     keep: bool,
     depth: int = 0,
+    file_size: Optional[int] = None,
 ) -> Any:
     if vtype in _GGUF_TYPE_SIZES:
         sz = _GGUF_TYPE_SIZES[vtype]
@@ -293,6 +294,8 @@ def _skip_or_read_gguf_value(
             # Advance safely within budget without allocating large strings
             if length > budget_remaining[0]:
                 raise ValueError("GGUF header budget exceeded while skipping string")
+            if file_size is not None and stream.tell() + length > file_size:
+                raise ValueError("Unexpected EOF in GGUF header")
             stream.seek(length, os.SEEK_CUR)
             budget_remaining[0] -= length
             return None
@@ -312,6 +315,8 @@ def _skip_or_read_gguf_value(
             skip_bytes = int(arr_len) * _GGUF_TYPE_SIZES[elem_type]
             if skip_bytes > budget_remaining[0]:
                 raise ValueError("GGUF array exceeds header budget")
+            if file_size is not None and stream.tell() + skip_bytes > file_size:
+                raise ValueError("Unexpected EOF in GGUF header")
             stream.seek(skip_bytes, os.SEEK_CUR)
             budget_remaining[0] -= skip_bytes
             return None
@@ -323,6 +328,7 @@ def _skip_or_read_gguf_value(
                 budget_remaining,
                 keep=keep and arr_len <= 128,
                 depth=depth + 1,
+                file_size=file_size,
             )
             if keep and arr_len <= 128:
                 items.append(val)
@@ -413,7 +419,9 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
                 key = _read_gguf_string(f, budget)
                 vtype = struct.unpack("<I", _read_exact(f, 4, budget))[0]
                 keep = any(key == s or key.endswith(s) for s in wanted_suffixes)
-                val = _skip_or_read_gguf_value(f, vtype, budget, keep=keep)
+                val = _skip_or_read_gguf_value(
+                    f, vtype, budget, keep=keep, file_size=file_size
+                )
                 if keep and val is not None:
                     kv[key] = val
 
