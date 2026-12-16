@@ -104,6 +104,9 @@ except ImportError:
 
 USER_AGENT = "PersonalAgenticAI/1.2 (Universal Cloud LLM Pool; Windows x64)"
 _IPV4_THIS_HOST_NET = ipaddress.ip_network("0.0.0.0/8")
+_CLOUDFLARE_ACCOUNT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
+_ENDPOINT_PLACEHOLDER_RE = re.compile(r"\{([^{}]+)\}")
+_OFFLINE_MODE_ERROR = "Internet access is disabled in settings (Offline Mode active)."
 
 
 class _GuardedRedirect(GuardedRedirect):
@@ -242,6 +245,39 @@ def _validate_cloud_endpoint_url(url: str, allow_private: bool = False) -> str:
             raise UrlRejected("remote cloud endpoints must use https://")
 
     return clean
+
+
+def _resolve_provider_endpoint(
+    endpoint: str, provider: str = ""
+) -> Tuple[str, Optional[str]]:
+    """Format provider endpoint templates (e.g. Cloudflare {account_id}) and reject unresolved placeholders."""
+    clean = (endpoint or "").strip()
+    prov_label = (provider or "").strip().lower() or "custom"
+    if not clean:
+        return "", f"Missing endpoint for provider '{prov_label}'."
+
+    if "{account_id}" in clean:
+        cf_acct = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+        if not cf_acct:
+            return (
+                "",
+                "Cloudflare Workers AI requires CLOUDFLARE_ACCOUNT_ID to be set.",
+            )
+        if not _CLOUDFLARE_ACCOUNT_ID_RE.fullmatch(cf_acct):
+            return (
+                "",
+                "Invalid CLOUDFLARE_ACCOUNT_ID format (expected 8-64 alphanumeric, '_' or '-' characters).",
+            )
+        clean = clean.replace("{account_id}", cf_acct)
+
+    unresolved = _ENDPOINT_PLACEHOLDER_RE.search(clean)
+    if unresolved:
+        return (
+            "",
+            f"Endpoint for provider '{prov_label}' contains unresolved placeholder '{unresolved.group(0)}'.",
+        )
+
+    return clean, None
 
 
 CLOUD_PROVIDERS: Dict[str, Dict[str, Any]] = {
@@ -1560,11 +1596,14 @@ def generate_image_cloud(
 
     # 4. Cloudflare Workers AI Free Tier (@cf/black-forest-labs/flux-1-schnell)
     cf_key = get_provider_key("cloudflare")
-    cf_acct = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
-    if cf_key and cf_acct and re.fullmatch(r"[a-zA-Z0-9_-]{8,64}", cf_acct):
+    cf_img_ep, cf_img_err = _resolve_provider_endpoint(
+        "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-1-schnell",
+        provider="cloudflare",
+    )
+    if cf_key and not cf_img_err:
         try:
             cf_url = _validate_cloud_endpoint_url(
-                f"https://api.cloudflare.com/client/v4/accounts/{cf_acct}/ai/run/@cf/black-forest-labs/flux-1-schnell",
+                cf_img_ep,
                 allow_private=False,
             )
             cf_req = urllib.request.Request(
@@ -1852,16 +1891,21 @@ def _resolve_candidate_chain(
     # 1. Check configured custom models first
     for cm in cfg.get("configured_models", []):
         if cm.get("model_name") == req_m:
-            candidates.append(
-                {
-                    "provider": cm.get("provider", "custom"),
-                    "model": cm.get("model_name"),
-                    "endpoint": cm.get("provider_url"),
-                    "key": cm.get("api_key"),
-                    "rpm_cap": 60,
-                    "rpd_cap": 10000,
-                }
+            cm_prov = cm.get("provider", "custom")
+            cm_ep, cm_ep_err = _resolve_provider_endpoint(
+                cm.get("provider_url") or "", provider=cm_prov
             )
+            if not cm_ep_err:
+                candidates.append(
+                    {
+                        "provider": cm_prov,
+                        "model": cm.get("model_name"),
+                        "endpoint": cm_ep,
+                        "key": cm.get("api_key"),
+                        "rpm_cap": 60,
+                        "rpd_cap": 10000,
+                    }
+                )
             return candidates
 
     # 2. Virtual model routing
@@ -1913,13 +1957,18 @@ def _resolve_candidate_chain(
             meta = CLOUD_PROVIDERS.get(prov, {})
             keys = get_provider_keys(prov, cfg=cfg)
             if keys:
+                prov_ep, prov_ep_err = _resolve_provider_endpoint(
+                    meta.get("endpoint") or "", provider=prov
+                )
+                if prov_ep_err:
+                    continue
                 def_m = meta.get("default_model") or (meta.get("models", [""])[0])
                 for k in keys:
                     candidates.append(
                         {
                             "provider": prov,
                             "model": def_m,
-                            "endpoint": meta.get("endpoint"),
+                            "endpoint": prov_ep,
                             "key": k,
                             "rpm_cap": meta.get("rpm_cap", 30),
                             "rpd_cap": meta.get("rpd_cap", 10000),
@@ -1942,51 +1991,58 @@ def _resolve_candidate_chain(
 
     meta = CLOUD_PROVIDERS.get(target_prov, {})
     keys = get_provider_keys(target_prov, cfg=cfg)
-    endpoint = (
+    raw_endpoint = (
         meta.get("endpoint")
         or cfg.get("custom_endpoint")
         or os.environ.get("PAI_API_BASE", "")
     )
+    endpoint, ep_err = _resolve_provider_endpoint(raw_endpoint, provider=target_prov)
 
-    # Add primary candidates only if keys exist or provider supports zero-key access
-    is_free_prov = meta.get("is_free", False)
-    if keys:
-        for k in keys:
-            candidates.append(
-                {
-                    "provider": target_prov,
-                    "model": req_m,
-                    "endpoint": endpoint,
-                    "key": k,
-                    "rpm_cap": meta.get("rpm_cap", 30),
-                    "rpd_cap": meta.get("rpd_cap", 10000),
-                }
-            )
-        # If user selected a specific preview/heavy model, also add reliable default_model as secondary fallback on same key
-        def_m = meta.get("default_model")
-        if def_m and def_m != req_m:
+    # Add primary candidates only if endpoint resolved cleanly and keys exist or provider supports zero-key access
+    is_zero_key_prov = bool(meta.get("zero_key", False))
+    is_custom_loopback = (
+        target_prov == "custom"
+        and not ep_err
+        and _is_vetted_loopback_candidate(endpoint)
+    )
+    if not ep_err:
+        if keys:
             for k in keys:
                 candidates.append(
                     {
                         "provider": target_prov,
-                        "model": def_m,
+                        "model": req_m,
                         "endpoint": endpoint,
                         "key": k,
                         "rpm_cap": meta.get("rpm_cap", 30),
                         "rpd_cap": meta.get("rpd_cap", 10000),
                     }
                 )
-    elif is_free_prov:
-        candidates.append(
-            {
-                "provider": target_prov,
-                "model": req_m,
-                "endpoint": endpoint,
-                "key": "zero-key-open",
-                "rpm_cap": meta.get("rpm_cap", 30),
-                "rpd_cap": meta.get("rpd_cap", 10000),
-            }
-        )
+            # If user selected a specific preview/heavy model, also add reliable default_model as secondary fallback on same key
+            def_m = meta.get("default_model")
+            if def_m and def_m != req_m:
+                for k in keys:
+                    candidates.append(
+                        {
+                            "provider": target_prov,
+                            "model": def_m,
+                            "endpoint": endpoint,
+                            "key": k,
+                            "rpm_cap": meta.get("rpm_cap", 30),
+                            "rpd_cap": meta.get("rpd_cap", 10000),
+                        }
+                    )
+        elif is_zero_key_prov or is_custom_loopback:
+            candidates.append(
+                {
+                    "provider": target_prov,
+                    "model": req_m,
+                    "endpoint": endpoint,
+                    "key": "zero-key-open",
+                    "rpm_cap": meta.get("rpm_cap", 30),
+                    "rpd_cap": meta.get("rpd_cap", 10000),
+                }
+            )
 
     # Add fallback providers in chain (Groq, Cerebras, Gemini, OpenRouter, NVIDIA, Kilo)
     for alt_prov in (
@@ -2002,13 +2058,18 @@ def _resolve_candidate_chain(
             alt_meta = CLOUD_PROVIDERS.get(alt_prov, {})
             alt_keys = get_provider_keys(alt_prov, cfg=cfg)
             if alt_keys:
+                alt_ep, alt_ep_err = _resolve_provider_endpoint(
+                    alt_meta.get("endpoint") or "", provider=alt_prov
+                )
+                if alt_ep_err:
+                    continue
                 alt_m = alt_meta.get("default_model") or alt_meta.get("models", [""])[0]
                 for k in alt_keys:
                     candidates.append(
                         {
                             "provider": alt_prov,
                             "model": alt_m,
-                            "endpoint": alt_meta.get("endpoint"),
+                            "endpoint": alt_ep,
                             "key": k,
                             "rpm_cap": alt_meta.get("rpm_cap", 30),
                             "rpd_cap": alt_meta.get("rpd_cap", 10000),
@@ -2019,6 +2080,65 @@ def _resolve_candidate_chain(
                     )
 
     return candidates
+
+
+def _filter_candidates_for_offline(
+    candidates: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Filter candidate chain in Offline Mode to vetted loopback endpoints without DNS or quota mutations."""
+    filtered: List[Dict[str, Any]] = []
+    for cand in candidates:
+        raw_ep = cand.get("endpoint") or ""
+        prov = cand.get("provider") or "custom"
+        resolved_ep, ep_err = _resolve_provider_endpoint(raw_ep, provider=prov)
+        if ep_err:
+            continue
+        allow_private = bool(cand.get("allow_private", False))
+        try:
+            validated_ep = _validate_cloud_endpoint_url(
+                resolved_ep, allow_private=allow_private
+            )
+        except UrlRejected:
+            continue
+        if validated_ep != raw_ep:
+            cand = dict(cand)
+            cand["endpoint"] = validated_ep
+        filtered.append(cand)
+    return filtered
+
+
+def _check_explicit_provider_endpoint_error(
+    target_model: str, requested_prov: Optional[str] = None
+) -> Optional[str]:
+    """Return a configuration error if an explicitly targeted provider has an unresolvable endpoint template."""
+    req_m = (target_model or "").strip()
+    req_p = (requested_prov or "").strip().lower()
+    if req_m.lower() in ("auto", "auto:fast", "auto:smart", "fusion", "") and not req_p:
+        return None
+
+    cfg = load_cloud_config()
+    if not req_p:
+        for cm in cfg.get("configured_models", []):
+            if cm.get("model_name") == req_m:
+                _, cm_err = _resolve_provider_endpoint(
+                    cm.get("provider_url") or "",
+                    provider=cm.get("provider", "custom"),
+                )
+                return cm_err
+        for prov, meta in CLOUD_PROVIDERS.items():
+            if req_m.lower() in [m.lower() for m in meta.get("models", [])]:
+                req_p = prov
+                break
+
+    if not req_p:
+        return None
+
+    meta = CLOUD_PROVIDERS.get(req_p, {})
+    raw_ep = meta.get("endpoint") or ""
+    if not raw_ep:
+        return None
+    _, ep_err = _resolve_provider_endpoint(raw_ep, provider=req_p)
+    return ep_err
 
 
 def _execute_single_cloud_request(
@@ -2043,8 +2163,9 @@ def _execute_single_cloud_request(
     extra_headers = candidate.get("extra_headers") or meta.get("extra_headers") or {}
     min_max_tokens = candidate.get("min_max_tokens") or meta.get("min_max_tokens") or 1
 
-    if not endpoint:
-        return False, f"Missing endpoint for provider '{prov}'", 400
+    endpoint, ep_err = _resolve_provider_endpoint(endpoint, provider=prov)
+    if ep_err:
+        return False, ep_err, 400
 
     is_gemini = _is_gemini_endpoint(endpoint)
     if not endpoint.endswith("/chat/completions") and not is_gemini:
@@ -2052,6 +2173,8 @@ def _execute_single_cloud_request(
 
     try:
         target_url = _validate_cloud_endpoint_url(endpoint, allow_private=allow_private)
+    except OfflineModeRejected:
+        return False, _OFFLINE_MODE_ERROR, 403
     except UrlRejected as exc:
         return False, f"URL rejected by outbound policy: {exc}", 400
 
@@ -2307,16 +2430,24 @@ def query_cloud_ai(
     abort_fn: Optional[Any] = None,
 ) -> Tuple[bool, str]:
     """Execute a chat completion with 4D quota management, in-flight leases, and automatic failover."""
-    if not is_internet_enabled():
-        return False, "Internet access is disabled in settings (Offline Mode active)."
-
     target_model = model or get_active_cloud_model() or "auto"
 
     # Virtual 'fusion' model delegation
     if target_model.lower() == "fusion" and not images:
         return run_model_fusion(prompt, system_prompt, temperature, max_tokens, timeout)
 
+    explicit_ep_err = _check_explicit_provider_endpoint_error(
+        target_model, requested_prov=provider
+    )
+    if explicit_ep_err:
+        return False, explicit_ep_err
+
     candidates = _resolve_candidate_chain(target_model, requested_prov=provider)
+    if not is_internet_enabled():
+        candidates = _filter_candidates_for_offline(candidates)
+        if not candidates:
+            return False, _OFFLINE_MODE_ERROR
+
     if not candidates:
         return (
             False,
@@ -2492,33 +2623,35 @@ def test_provider_connection(
     allow_private: bool = False,
 ) -> Tuple[bool, str, float]:
     """Test ping a cloud provider or custom model endpoint to verify connectivity, auth key, and latency."""
-    if not is_internet_enabled():
-        return (
-            False,
-            "Internet access is disabled in settings (Offline Mode active).",
-            0.0,
-        )
-
     prov = (provider or "").strip().lower()
     raw_url = (provider_url or "").strip()
+    used_custom_endpoint = False
     if raw_url:
-        try:
-            ep = _validate_cloud_endpoint_url(raw_url, allow_private=allow_private)
-        except UrlRejected as exc:
-            return False, f"URL rejected by outbound policy: {exc}", 0.0
-        if not prov or prov == "custom":
-            inferred = _infer_provider_from_url(ep)
-            prov = inferred if inferred != "custom" else "custom"
+        raw_ep = raw_url
     else:
         meta_init = CLOUD_PROVIDERS.get(prov, {})
-        ep = meta_init.get("endpoint") or ""
-        if not ep and prov == "custom":
-            ep = load_cloud_config().get("custom_endpoint", "").strip()
-            if ep:
-                try:
-                    ep = _validate_cloud_endpoint_url(ep, allow_private=allow_private)
-                except UrlRejected as exc:
-                    return False, f"URL rejected by outbound policy: {exc}", 0.0
+        raw_ep = (meta_init.get("endpoint") or "").strip()
+        if not raw_ep and prov == "custom":
+            raw_ep = load_cloud_config().get("custom_endpoint", "").strip()
+            used_custom_endpoint = bool(raw_ep)
+
+    if not raw_ep:
+        return False, f"Unknown provider '{prov}'", 0.0
+
+    ep, ep_err = _resolve_provider_endpoint(raw_ep, provider=prov)
+    if ep_err:
+        return False, ep_err, 0.0
+
+    if raw_url or used_custom_endpoint or not is_internet_enabled():
+        try:
+            ep = _validate_cloud_endpoint_url(ep, allow_private=allow_private)
+        except OfflineModeRejected:
+            return False, _OFFLINE_MODE_ERROR, 0.0
+        except UrlRejected as exc:
+            return False, f"URL rejected by outbound policy: {exc}", 0.0
+        if raw_url and (not prov or prov == "custom"):
+            inferred = _infer_provider_from_url(ep)
+            prov = inferred if inferred != "custom" else "custom"
 
     meta = CLOUD_PROVIDERS.get(prov, {})
     disp = (
@@ -2526,15 +2659,8 @@ def test_provider_connection(
         or (urlsplit(ep).hostname if ep else "")
         or (prov.title() if prov else "Custom Endpoint")
     )
-    if not ep:
-        return False, f"Unknown provider '{prov}'", 0.0
 
-    parsed_ep = urlsplit(ep)
-    is_loopback_gateway = parsed_ep.hostname in (
-        "127.0.0.1",
-        "localhost",
-        "::1",
-    ) and parsed_ep.port in (11434, 3001)
+    is_loopback_gateway = _is_vetted_loopback_candidate(ep)
     k = (key or "").strip() or (
         get_provider_key(prov) if prov in CLOUD_PROVIDERS else None
     )
@@ -2549,6 +2675,14 @@ def test_provider_connection(
         )
     if not k and is_zero_key:
         k = "zero-key-open"
+
+    if not (raw_url or used_custom_endpoint or not is_internet_enabled()):
+        try:
+            ep = _validate_cloud_endpoint_url(ep, allow_private=allow_private)
+        except OfflineModeRejected:
+            return False, _OFFLINE_MODE_ERROR, 0.0
+        except UrlRejected as exc:
+            return False, f"URL rejected by outbound policy: {exc}", 0.0
 
     req_type = (model_type or meta.get("type") or "chat").strip().lower()
     if req_type == "image" or _is_openai_image_endpoint(ep):
