@@ -76,6 +76,24 @@ class TestCIGateRunnerValidation(unittest.TestCase):
         self.assertTrue(ok, msg)
         self.assertIn("SUCCESS", msg)
 
+    def test_allowed_linux_sandbox_unit_skip_passes_on_win32(self):
+        res = _make_result(
+            tests_run=950,
+            skipped=[
+                ("test_sandbox_linux", "Linux sandbox tests run only on Linux"),
+                ("test_sandbox_linux_unit", "Linux sandbox unit tests run only on Linux"),
+            ],
+        )
+        ok, msg = ci_gate_runner.validate_test_result(
+            res,
+            gate_label="Full test suite (win32)",
+            min_tests=900,
+            allowed_skips=ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS["win32"],
+            allow_any_skips=True,
+        )
+        self.assertTrue(ok, msg)
+        self.assertIn("SUCCESS", msg)
+
     def test_linux_sandbox_unit_skip_allowed_on_win32_rejected_on_linux(self):
         res = _make_result(
             tests_run=950,
