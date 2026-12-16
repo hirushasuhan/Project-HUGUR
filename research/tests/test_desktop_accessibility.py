@@ -35,6 +35,7 @@ class TestDesktopAccessibility(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+        cls.style_css = (UI_DIR / "style.css").read_text(encoding="utf-8")
         cls.app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
         cls.mcp_host_js = (UI_DIR / "mcp_app_host.js").read_text(encoding="utf-8")
         cls.parsed = _AccessibilityHTMLParser()
@@ -131,6 +132,75 @@ class TestDesktopAccessibility(unittest.TestCase):
         )
         self.assertNotIn("messages-list", container_ids)
         self.assertIn('"messages-list"', self.app_js)
+
+    def test_chat_history_sidebar_aria_visibility_and_focus_management(self) -> None:
+        self.assertIn("chat-history-sidebar", self.parsed.elements_by_id)
+        sidebar_tag, sidebar_attrs = self.parsed.elements_by_id["chat-history-sidebar"]
+        self.assertEqual(sidebar_tag, "aside")
+        self.assertTrue(
+            sidebar_attrs.get("aria-label", "").strip(),
+            "#chat-history-sidebar must declare a non-empty aria-label",
+        )
+
+        self.assertIn("btn-toggle-chat-history", self.parsed.elements_by_id)
+        toggle_tag, toggle_attrs = self.parsed.elements_by_id["btn-toggle-chat-history"]
+        self.assertEqual(toggle_tag, "button")
+        self.assertEqual(toggle_attrs.get("aria-expanded"), "true")
+        self.assertEqual(toggle_attrs.get("aria-controls"), "chat-history-sidebar")
+
+        collapsed_rule = re.search(
+            r"\.chat-history-sidebar\.collapsed\s*\{([^}]*)\}",
+            self.style_css,
+            re.S,
+        )
+        self.assertIsNotNone(
+            collapsed_rule,
+            ".chat-history-sidebar.collapsed rule must exist in desktop/ui/style.css",
+        )
+        self.assertIn("visibility: hidden", collapsed_rule.group(1))
+
+        for selector in (
+            r"\.btn-toggle-history:focus-visible",
+            r"\.btn-close-history-drawer:focus-visible",
+        ):
+            focus_rule = re.search(
+                rf"{selector}\s*\{{([^}}]*)\}}",
+                self.style_css,
+                re.S,
+            )
+            self.assertIsNotNone(
+                focus_rule,
+                f"{selector} rule must exist in desktop/ui/style.css",
+            )
+            self.assertIn("outline:", focus_rule.group(1))
+
+        self.assertIn("function setChatHistoryCollapsed(", self.app_js)
+        self.assertIn("chatHistorySidebar.inert = shouldCollapse;", self.app_js)
+        self.assertIn(
+            'chatHistorySidebar.setAttribute("aria-hidden", shouldCollapse ? "true" : "false");',
+            self.app_js,
+        )
+        self.assertIn(
+            'btnToggleChatHistory.setAttribute("aria-expanded", shouldCollapse ? "false" : "true");',
+            self.app_js,
+        )
+        self.assertIn("btnToggleChatHistory.focus();", self.app_js)
+
+        # Negative control: no direct .classList.add/toggle("collapsed") on chatHistorySidebar
+        # outside setChatHistoryCollapsed.
+        self.assertNotRegex(
+            self.app_js,
+            r'chatHistorySidebar\??\.classList\.add\("collapsed"\)',
+        )
+        toggle_matches = re.findall(
+            r'chatHistorySidebar\??\.classList\.toggle\("collapsed"',
+            self.app_js,
+        )
+        self.assertEqual(
+            len(toggle_matches),
+            1,
+            "All chatHistorySidebar collapse toggles must go through setChatHistoryCollapsed",
+        )
 
 
 if __name__ == "__main__":
