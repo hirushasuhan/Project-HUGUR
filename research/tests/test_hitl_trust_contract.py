@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -239,7 +240,14 @@ class TestUpdateVerificationModeContract(unittest.TestCase):
 
     def test_simulated_update_reports_simulated_verification_mode(self):
         mgr = PAIUpdateManager()
-        info = mgr.simulate_test_update()
+        with patch.dict(
+            os.environ,
+            {"PAI_ENV": "test", "PAI_ALLOW_UNSIGNED_DEV_UPDATE": "1"},
+            clear=False,
+        ):
+            os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
+            info = mgr.simulate_test_update()
+        self.assertTrue(info.get("success"))
         self.assertEqual(info.get("verification_mode"), "simulated")
         self.assertFalse(info.get("has_signature"))
 

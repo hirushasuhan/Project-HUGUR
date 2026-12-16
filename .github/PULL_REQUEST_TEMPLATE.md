@@ -20,6 +20,13 @@ Describe what this pull request changes and why. Reference any related issue (`C
 
 ## Verification Results
 
+### Enforced CI Merge Gate (`Windows CI` / `ci-gate`)
+
+- [ ] PR branch is up to date with `master` (strict ruleset requirement).
+- [ ] `ci-gate` passed on the latest head commit, confirming `success` across all four required jobs: `python-research`, `rust-core`, `linux-portability`, and `packaging-ci`.
+
+### Local Verification (Supplementary)
+
 Paste the commands executed after your final edit and their observed results:
 
 ```powershell

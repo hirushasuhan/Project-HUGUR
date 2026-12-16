@@ -24,6 +24,7 @@ from verify_loop import (
     generate_stub_code,
     sanitize_untrusted_diagnostics,
     stage_artifacts,
+    stage_unverified_artifact,
 )
 
 
@@ -1349,6 +1350,131 @@ def compact_number_formatter(n):
                 )
         finally:
             shutil.rmtree(out_dir, ignore_errors=True)
+
+    def test_stage_unverified_artifact_overwrite_replaces_atomically(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            first_path = stage_unverified_artifact(
+                out_dir=tmp_dir,
+                solution_code="def add(a, b):\n    return a - b\n",
+                rejection_reason="INITIAL_FAILURE",
+                overwrite=False,
+            )
+            second_path = stage_unverified_artifact(
+                out_dir=tmp_dir,
+                solution_code="def add(a, b):\n    return a * b\n",
+                rejection_reason="RETRY_FAILURE",
+                overwrite=True,
+            )
+            self.assertEqual(first_path, second_path)
+            self.assertFalse(os.path.exists(os.path.join(tmp_dir, "solution.py")))
+            with open(second_path, "r", encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn("# [UNVERIFIED] Rejected by HUGUR verification gate: RETRY_FAILURE", content)
+            self.assertIn("return a * b", content)
+            self.assertNotIn("return a - b", content)
+            # Ensure no temporary files remain in out_dir
+            leftovers = [name for name in os.listdir(tmp_dir) if ".tmp." in name]
+            self.assertEqual(leftovers, [])
+
+    def test_stage_unverified_artifact_rejects_directory_destination(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dir_named_unv = os.path.join(tmp_dir, "solution.unverified.py")
+            os.mkdir(dir_named_unv)
+            with self.assertRaises(IsADirectoryError):
+                stage_unverified_artifact(
+                    tmp_dir,
+                    "def solve(): return 42",
+                    "REPAIR_EXHAUSTED",
+                    overwrite=False,
+                )
+            with self.assertRaises(IsADirectoryError):
+                stage_unverified_artifact(
+                    tmp_dir,
+                    "def solve(): return 42",
+                    "REPAIR_EXHAUSTED",
+                    overwrite=True,
+                )
+
+    def test_stage_unverified_artifact_rejects_symlink_out_dir(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            real_dir = os.path.join(tmp_dir, "real_out")
+            os.mkdir(real_dir)
+            symlink_dir = os.path.join(tmp_dir, "link_out")
+            try:
+                os.symlink(real_dir, symlink_dir, target_is_directory=True)
+            except OSError:
+                # Windows unprivileged environment without symlink permissions
+                with mock.patch("os.path.islink", side_effect=lambda p: os.path.normpath(p) == os.path.normpath(symlink_dir)):
+                    with self.assertRaises(ValueError):
+                        stage_unverified_artifact(
+                            symlink_dir,
+                            "def solve(): return 42",
+                            "REPAIR_EXHAUSTED",
+                        )
+                return
+
+            with self.assertRaises(ValueError):
+                stage_unverified_artifact(
+                    symlink_dir,
+                    "def solve(): return 42",
+                    "REPAIR_EXHAUSTED",
+                )
+
+    def test_stage_unverified_artifact_rejects_symlink_destination_without_overwrite(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            unv_link = os.path.join(tmp_dir, "solution.unverified.py")
+            target_f = os.path.join(tmp_dir, "target.py")
+            with open(target_f, "w", encoding="utf-8") as f:
+                f.write("# dummy")
+
+            try:
+                os.symlink(target_f, unv_link)
+            except OSError:
+                with mock.patch("os.path.islink", side_effect=lambda p: os.path.normpath(p) == os.path.normpath(unv_link)):
+                    with self.assertRaises(ValueError):
+                        stage_unverified_artifact(
+                            tmp_dir,
+                            "def solve(): return 42",
+                            "REPAIR_EXHAUSTED",
+                            overwrite=False,
+                        )
+                return
+
+            with self.assertRaises(ValueError):
+                stage_unverified_artifact(
+                    tmp_dir,
+                    "def solve(): return 42",
+                    "REPAIR_EXHAUSTED",
+                    overwrite=False,
+                )
+
+    def test_stage_unverified_artifact_rejects_symlink_destination_with_overwrite(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            unv_link = os.path.join(tmp_dir, "solution.unverified.py")
+            target_f = os.path.join(tmp_dir, "target.py")
+            with open(target_f, "w", encoding="utf-8") as f:
+                f.write("# dummy")
+
+            try:
+                os.symlink(target_f, unv_link)
+            except OSError:
+                with mock.patch("os.path.islink", side_effect=lambda p: os.path.normpath(p) == os.path.normpath(unv_link)):
+                    with self.assertRaises(ValueError):
+                        stage_unverified_artifact(
+                            tmp_dir,
+                            "def solve(): return 42",
+                            "REPAIR_EXHAUSTED",
+                            overwrite=True,
+                        )
+                return
+
+            with self.assertRaises(ValueError):
+                stage_unverified_artifact(
+                    tmp_dir,
+                    "def solve(): return 42",
+                    "REPAIR_EXHAUSTED",
+                    overwrite=True,
+                )
 
     def test_decode_envelope_json_strict_policy_and_canonical_set_order(self):
         import json

@@ -49,6 +49,11 @@ from config import (
 from hardware_telemetry import HardwareTelemetry
 from router import ModelRouter
 
+if __package__:
+    from .code_extraction import extract_python_code
+else:
+    from code_extraction import extract_python_code
+
 
 # -----------------------------------------------------------------------------
 # Cross-Platform Hardware Diagnostics
@@ -1351,22 +1356,6 @@ def _generate_or_exit(
     return output, None
 
 
-def extract_python_code(raw: str) -> str:
-    """Extracts python code block from model response or returns raw text."""
-    text = raw.strip()
-    if "```python" in text:
-        parts = text.split("```python", 1)[1]
-        if "```" in parts:
-            return parts.split("```", 1)[0].strip()
-        return parts.strip()
-    if "```" in text:
-        parts = text.split("```", 1)[1]
-        if "```" in parts:
-            return parts.split("```", 1)[0].strip()
-        return parts.strip()
-    return text
-
-
 def enforce_sandbox_boundary(json_mode: bool = False) -> None:
     """
     Enforces that the host sandbox boundary passes the behavioural capability probe.
@@ -2305,14 +2294,6 @@ def is_formula_like_cell(raw_cell: Any) -> bool:
         return True
 
     return False
-
-
-def escape_formula_cell(raw_cell: Any) -> str:
-    """Safely escapes formula-like cell with leading single quote for CSV export."""
-    s = str(raw_cell) if raw_cell is not None else ""
-    if is_formula_like_cell(s):
-        return "'" + s
-    return s
 
 
 def compute_csv_column_profiles(rows: List[List[Any]]) -> List[Dict[str, Any]]:
