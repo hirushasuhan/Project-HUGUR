@@ -13324,7 +13324,17 @@ async function simulateSoftwareUpdateFlow() {
   showToast("Simulating update discovery...", "info");
   try {
     const res = await fetch(`${API_BASE}/api/update/simulate_test`, { method: "POST" });
-    const data = await res.json();
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (_parseErr) {
+      data = null;
+    }
+    if (!res.ok || !data || data.success === false) {
+      const msg = (data && data.error) || `Simulated updates are disabled (HTTP ${res.status})`;
+      showToast(msg, "error");
+      return;
+    }
     currentCachedUpdate = data;
 
     const callout = document.getElementById("update-available-callout");

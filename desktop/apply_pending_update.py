@@ -405,8 +405,10 @@ def _activate_release_slot(
     clean_v: str,
     pending_file: Path,
     staged_path: Optional[str],
+    *,
+    update_highest_seen: bool = True,
 ) -> None:
-    """Atomically switch releases/current.json, advance highest_seen, and clean up staging artifacts."""
+    """Atomically switch releases/current.json, optionally advance highest_seen, and clean up staging artifacts."""
     releases_dir = pai_dir / "releases"
     releases_dir.mkdir(parents=True, exist_ok=True)
 
@@ -425,7 +427,8 @@ def _activate_release_slot(
             "updated_at": time.time(),
         },
     )
-    _update_highest_seen(pai_dir, clean_v)
+    if update_highest_seen:
+        _update_highest_seen(pai_dir, clean_v)
 
     try:
         if pending_file.exists():
@@ -679,6 +682,16 @@ def check_and_apply_pending() -> bool:
     require_signed = not allow_unsigned_dev
     trust_root = _find_trust_root(pai_dir)
 
+    if is_simulated and not allow_unsigned_dev:
+        _log_update(
+            f"[REJECTED] Simulated update to v{clean_v} blocked outside explicit dev/test mode."
+        )
+        try:
+            pending_file.unlink()
+        except Exception:
+            pass
+        return False
+
     # Reject missing staged zips unless this is explicitly a simulated developer flow
     is_zip = bool(staged_path and os.path.isfile(staged_path) and str(staged_path).lower().endswith(".zip"))
     is_dir = bool(staged_path and os.path.isdir(staged_path))
@@ -695,7 +708,13 @@ def check_and_apply_pending() -> bool:
         sim_dir = releases_dir / clean_v
         sim_dir.mkdir(parents=True, exist_ok=True)
         (sim_dir / "VERSION").write_text(clean_v, encoding="utf-8")
-        _activate_release_slot(pai_dir, clean_v, pending_file, staged_path)
+        _activate_release_slot(
+            pai_dir,
+            clean_v,
+            pending_file,
+            staged_path,
+            update_highest_seen=False,
+        )
         _log_update(f"[SUCCESS] Simulated update applied cleanly for v{clean_v}.")
         return True
 
@@ -808,7 +827,13 @@ def check_and_apply_pending() -> bool:
         # Preserve pending_update.json and leave releases/current.json unchanged on mid-extraction failure
         return False
 
-    _activate_release_slot(pai_dir, clean_v, pending_file, staged_path)
+    _activate_release_slot(
+        pai_dir,
+        clean_v,
+        pending_file,
+        staged_path,
+        update_highest_seen=not is_simulated,
+    )
     _log_update(f"[SUCCESS] HUGUR Studio release slot v{clean_v} activated atomically!")
     return True
 

@@ -959,17 +959,171 @@ class TestUpdaterSecurity(unittest.TestCase):
             hugur_dir = Path(td) / "Programs" / "HUGUR"
             (hugur_dir / "ui").mkdir(parents=True, exist_ok=True)
             (hugur_dir / "VERSION").write_text("1.5.1", encoding="utf-8")
+            (hugur_dir / "state.json").write_text(
+                json.dumps({"highest_seen": "1.5.1"}),
+                encoding="utf-8",
+            )
             (hugur_dir / "pending_update.json").write_text(json.dumps({
                 "target_version": "1.5.4",
                 "staged_path": str(hugur_dir / "releases" / "v1.5.4"),
                 "is_simulated": True,
             }), encoding="utf-8")
-            with patch.dict(os.environ, {"LOCALAPPDATA": td}):
+            with patch.dict(
+                os.environ,
+                {
+                    "LOCALAPPDATA": td,
+                    "PAI_ENV": "test",
+                    "PAI_ALLOW_UNSIGNED_DEV_UPDATE": "1",
+                },
+            ):
                 os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
                 self.assertTrue(check_and_apply_pending())
             curr_doc = json.loads((hugur_dir / "releases" / "current.json").read_text(encoding="utf-8"))
             self.assertEqual(curr_doc["version"], "1.5.4")
             self.assertEqual((hugur_dir / "releases" / "1.5.4" / "VERSION").read_text(encoding="utf-8").strip(), "1.5.4")
+            state_doc = json.loads((hugur_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                state_doc["highest_seen"],
+                "1.5.1",
+                "Simulated dev apply must not advance state.json highest_seen",
+            )
+
+    def test_simulated_update_rejected_in_production_and_preserves_highest_seen(self):
+        import desktop.apply_pending_update as apu
+
+        env_cases = [
+            {"PAI_REQUIRE_SIGNED_UPDATE": "1"},
+            {},
+            {
+                "PAI_ENV": "test",
+                "PAI_ALLOW_UNSIGNED_DEV_UPDATE": "1",
+                "PAI_REQUIRE_SIGNED_UPDATE": "1",
+            },
+            {
+                "PAI_ENV": "production",
+                "PAI_ALLOW_UNSIGNED_DEV_UPDATE": "1",
+            },
+        ]
+        for extra_env in env_cases:
+            with tempfile.TemporaryDirectory() as td:
+                hugur_dir = Path(td) / "HUGUR"
+                releases_dir = hugur_dir / "releases"
+                (releases_dir / "1.5.1").mkdir(parents=True, exist_ok=True)
+                (releases_dir / "1.5.1" / "VERSION").write_text("1.5.1", encoding="utf-8")
+                (releases_dir / "current.json").write_text(
+                    json.dumps({"version": "1.5.1", "previous": None}),
+                    encoding="utf-8",
+                )
+                (hugur_dir / "state.json").write_text(
+                    json.dumps({"highest_seen": "1.5.1"}),
+                    encoding="utf-8",
+                )
+                (hugur_dir / "pending_update.json").write_text(
+                    json.dumps({
+                        "target_version": "99.0.0",
+                        "staged_path": str(releases_dir / "v99.0.0"),
+                        "is_simulated": True,
+                    }),
+                    encoding="utf-8",
+                )
+
+                logged = []
+                with patch.dict(os.environ, {"HUGUR_INSTALL_DIR": str(hugur_dir)}, clear=False), \
+                     patch.object(apu, "_log_update", side_effect=logged.append):
+                    for key in ("PAI_ENV", "PAI_ALLOW_UNSIGNED_DEV_UPDATE", "PAI_REQUIRE_SIGNED_UPDATE"):
+                        os.environ.pop(key, None)
+                    os.environ.update(extra_env)
+                    self.assertFalse(
+                        apu.check_and_apply_pending(),
+                        f"Expected simulated update rejection for env={extra_env!r}",
+                    )
+
+                self.assertFalse((hugur_dir / "pending_update.json").exists())
+                self.assertFalse((releases_dir / "99.0.0").exists())
+                self.assertTrue(any("[REJECTED]" in line for line in logged), f"Expected [REJECTED] log: {logged}")
+                cur_doc = json.loads((releases_dir / "current.json").read_text(encoding="utf-8"))
+                self.assertEqual(cur_doc["version"], "1.5.1")
+                state_doc = json.loads((hugur_dir / "state.json").read_text(encoding="utf-8"))
+                self.assertEqual(state_doc["highest_seen"], "1.5.1")
+
+    def test_bridge_simulated_update_endpoints_return_403_in_production(self):
+        mgr = bridge_server.PAIUpdateManager(current_version="1.5.1")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def _post(path: str, payload: dict):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}{path}",
+                data=json.dumps(payload).encode("utf-8"),
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as err:
+                return err.code, json.loads(err.read().decode("utf-8"))
+
+        try:
+            with patch.object(bridge_server, "_update_manager", mgr), \
+                 patch.object(bridge_server, "is_internet_enabled", return_value=True):
+                with patch.dict(os.environ, {"PAI_REQUIRE_SIGNED_UPDATE": "1"}, clear=False):
+                    os.environ.pop("PAI_ENV", None)
+                    os.environ.pop("PAI_ALLOW_UNSIGNED_DEV_UPDATE", None)
+
+                    status, body = _post("/api/update/simulate_test", {})
+                    self.assertEqual(status, 403)
+                    self.assertFalse(body.get("success"))
+
+                    status, body = _post(
+                        "/api/update/download",
+                        {"target_version": "99.0.0", "is_simulated": True},
+                    )
+                    self.assertEqual(status, 403)
+                    self.assertFalse(body.get("success"))
+                    self.assertEqual(mgr.download_state["status"], "idle")
+
+                    status, body = _post(
+                        "/api/update/download",
+                        {"target_version": "99.0.0", "is_simulated": False, "download_url": None},
+                    )
+                    self.assertEqual(status, 403)
+                    self.assertFalse(body.get("success"))
+                    self.assertEqual(mgr.download_state["status"], "idle")
+
+                    mgr.download_state.update({
+                        "status": "ready",
+                        "target_version": "99.0.0",
+                        "is_simulated": True,
+                        "verification_mode": "simulated",
+                    })
+                    status, body = _post("/api/update/apply", {})
+                    self.assertEqual(status, 403)
+                    self.assertFalse(body.get("success"))
+
+                # Even in explicit dev/test mode, is_simulated=False with download_url=None must not fall back to simulation
+                mgr.download_state.update({"status": "idle", "is_simulated": False})
+                with patch.dict(
+                    os.environ,
+                    {"PAI_ENV": "test", "PAI_ALLOW_UNSIGNED_DEV_UPDATE": "1"},
+                    clear=False,
+                ):
+                    os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
+                    status, body = _post(
+                        "/api/update/download",
+                        {"target_version": "1.6.0", "is_simulated": False, "download_url": None},
+                    )
+                    self.assertEqual(status, 400)
+                    self.assertFalse(body.get("success"))
+                    self.assertEqual(mgr.download_state["status"], "idle")
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def test_update_manager_verify_staged_rejects_spoofed_zip_bomb(self):
         spoofed_zip_bytes = _build_spoofed_zip([

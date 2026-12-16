@@ -4398,6 +4398,12 @@ class PAIUpdateManager:
 
     def simulate_test_update(self) -> Dict[str, Any]:
         """Provides a test update simulation for developer demonstration without requiring an upstream GitHub release."""
+        if not _is_simulated_update_allowed():
+            return {
+                "success": False,
+                "error": "Simulated updates are disabled outside explicit dev/test mode.",
+                "code": "simulated_disabled",
+            }
         curr = get_pai_version()
         self.current_version = curr
         maj, min_v, pat, pre = _parse_semver_tuple(curr)
@@ -4495,9 +4501,7 @@ class PAIUpdateManager:
         is_simulated: bool = False,
     ) -> Dict[str, Any]:
         with self.lock:
-            if not is_simulated and not is_internet_enabled():
-                return {"success": False, "error": "Internet access is disabled in settings (Offline Mode active).", "status": "error"}
-
+            is_simulated = bool(is_simulated)
             if self.download_state["status"] == "downloading":
                 return {"success": False, "error": "Download already in progress."}
 
@@ -4512,6 +4516,25 @@ class PAIUpdateManager:
                 signature_url = self.cached_update_info.get("signature_url")
                 if self.cached_update_info.get("is_simulated"):
                     is_simulated = True
+
+            if is_simulated and not _is_simulated_update_allowed():
+                return {
+                    "success": False,
+                    "error": "Simulated updates are disabled outside explicit dev/test mode.",
+                    "status": "error",
+                    "code": "simulated_disabled",
+                }
+
+            if not is_simulated and not is_internet_enabled():
+                return {"success": False, "error": "Internet access is disabled in settings (Offline Mode active).", "status": "error"}
+
+            if not is_simulated and not (download_url and str(download_url).strip()):
+                return {
+                    "success": False,
+                    "error": "Update download_url is required for non-simulated updates.",
+                    "status": "error",
+                    "code": "missing_download_url",
+                }
 
             if target_version is None:
                 target_version = "1.3.0"
@@ -4541,7 +4564,9 @@ class PAIUpdateManager:
         def _worker():
             try:
                 self._active_pkg_path = None
-                if is_simulated or not download_url:
+                if is_simulated:
+                    if not _is_simulated_update_allowed():
+                        raise PermissionError("Simulated updates are disabled outside explicit dev/test mode.")
                     # Explicit developer Test Flow simulation (no real archive)
                     steps = 35
                     step_delay = 0.09
@@ -4753,6 +4778,13 @@ class PAIUpdateManager:
             is_sim = bool(self.download_state.get("is_simulated", False))
             verif_mode = self.download_state.get("verification_mode") or ("simulated" if is_sim else "unverified")
 
+        if is_sim and not _is_simulated_update_allowed():
+            return {
+                "success": False,
+                "error": "Simulated updates are disabled outside explicit dev/test mode.",
+                "code": "simulated_disabled",
+            }
+
         try:
             target_v = _validate_strict_semver(target_v)
         except ValueError as ver_err:
@@ -4828,6 +4860,15 @@ class PAIUpdateManager:
             "message": f"Update v{target_v} is being applied. HUGUR Studio will restart automatically.",
             "target_version": target_v,
         }
+
+
+def _is_simulated_update_allowed() -> bool:
+    """Return True only when explicit non-production dev/test flags allow simulated updates."""
+    return (
+        os.environ.get("PAI_REQUIRE_SIGNED_UPDATE", "").strip() != "1"
+        and os.environ.get("PAI_ALLOW_UNSIGNED_DEV_UPDATE", "").strip() == "1"
+        and os.environ.get("PAI_ENV", "").strip().lower() in ("dev", "development", "test")
+    )
 
 
 _update_manager = PAIUpdateManager()
@@ -7050,7 +7091,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             dl_url = body.get("download_url") if body else None
             manifest_url = body.get("manifest_url") if body else None
             sig_url = body.get("signature_url") if body else None
-            is_sim = body.get("is_simulated", False) if body else False
+            is_sim = bool(body.get("is_simulated", False)) if body else False
             res = _update_manager.start_download(
                 target_version=target_v,
                 download_url=dl_url,
@@ -7058,13 +7099,29 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 signature_url=sig_url,
                 is_simulated=is_sim,
             )
-            self._send_json(res)
+            http_status = 200
+            if isinstance(res, dict) and not res.get("success"):
+                if res.get("code") == "simulated_disabled":
+                    http_status = 403
+                elif res.get("code") == "missing_download_url":
+                    http_status = 403 if not _is_simulated_update_allowed() else 400
+            self._send_json(res, status=http_status)
         elif path == "/api/update/apply":
             res = _update_manager.apply_update()
-            self._send_json(res)
+            http_status = (
+                403
+                if isinstance(res, dict) and not res.get("success") and res.get("code") == "simulated_disabled"
+                else 200
+            )
+            self._send_json(res, status=http_status)
         elif path == "/api/update/simulate_test":
             res = _update_manager.simulate_test_update()
-            self._send_json(res)
+            http_status = (
+                403
+                if isinstance(res, dict) and not res.get("success") and res.get("code") == "simulated_disabled"
+                else 200
+            )
+            self._send_json(res, status=http_status)
         elif path == "/api/update/pause":
             res = _update_manager.pause_download()
             self._send_json(res)
