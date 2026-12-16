@@ -257,9 +257,12 @@ def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> Dict[str, An
     if not (parsed.startswith("http://127.0.0.1:") or parsed.startswith("http://localhost:")):
         return {"ok": False, "error": "Web preview inspection is restricted strictly to loopback dev servers."}
     try:
-        net_guard.validate_url(clean_url, allow_private=True)
+        net_guard.validate_url(clean_url, allow_loopback=True)
         req = urllib.request.Request(clean_url, headers={"User-Agent": "HUGUR-WebPreview/1.0"})
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            net_guard.NoRedirect(),
+        )
         with opener.open(req, timeout=timeout) as resp:
             status = int(getattr(resp, "status", 200) or 200)
             raw_html = resp.read(32768).decode("utf-8", errors="replace")
@@ -268,7 +271,7 @@ def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> Dict[str, An
         has_canvas = bool(re.search(r"<canvas\b", raw_html, re.IGNORECASE))
         has_script = bool(re.search(r"<script\b", raw_html, re.IGNORECASE))
         return {
-            "ok": 200 <= status < 400,
+            "ok": 200 <= status < 300,
             "url": clean_url,
             "status_code": status,
             "title": title[:120],

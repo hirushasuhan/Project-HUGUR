@@ -22,7 +22,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -66,6 +66,8 @@ from net_guard import (
 )
 from outbound_policy import OutboundPolicy
 import main as research_main
+import pai_setup
+import terminal_executor
 import desktop.bridge_server as bridge_server
 from desktop.bridge_server import (
     PAIBridgeHandler,
@@ -449,6 +451,179 @@ class TestBridgeServerOfflineAirGap(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(reply, "")
         mock_fallback.assert_not_called()
+
+
+class TestLoopbackPreviewAndSetupGuards(unittest.TestCase):
+    """Negative-control tests for inspect_loopback_web_preview, pull_model_stream, and delete_ollama_model."""
+
+    def setUp(self):
+        self._orig_env = os.environ.get("PAI_INTERNET_ENABLED")
+
+    def tearDown(self):
+        if self._orig_env is not None:
+            os.environ["PAI_INTERNET_ENABLED"] = self._orig_env
+        else:
+            set_internet_enabled(True)
+
+    @staticmethod
+    def _start_two_servers(status_code: int = 302):
+        server_b_hits = []
+
+        class _ServerBHandler(BaseHTTPRequestHandler):
+            def _handle(self):
+                server_b_hits.append((self.command, self.path))
+                body = b"<html><head><title>Local Dev App</title></head><body>ok</body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = _handle
+            do_POST = _handle
+            do_DELETE = _handle
+
+            def log_message(self, format, *args):
+                return
+
+        server_b = ThreadingHTTPServer(("127.0.0.1", 0), _ServerBHandler)
+        port_b = server_b.server_address[1]
+
+        class _ServerAHandler(BaseHTTPRequestHandler):
+            def _redirect(self):
+                self.send_response(status_code)
+                self.send_header("Location", f"http://127.0.0.1:{port_b}/redirect-target")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_GET = _redirect
+            do_POST = _redirect
+            do_DELETE = _redirect
+
+            def log_message(self, format, *args):
+                return
+
+        server_a = ThreadingHTTPServer(("127.0.0.1", 0), _ServerAHandler)
+        port_a = server_a.server_address[1]
+
+        t_b = threading.Thread(target=server_b.serve_forever, daemon=True)
+        t_a = threading.Thread(target=server_a.serve_forever, daemon=True)
+        t_b.start()
+        t_a.start()
+        return server_a, port_a, server_b, port_b, server_b_hits
+
+    def test_inspect_loopback_web_preview_blocks_http_302_redirect_without_hitting_server_b(self):
+        server_a, port_a, server_b, port_b, server_b_hits = self._start_two_servers(302)
+        try:
+            for online in (True, False):
+                set_internet_enabled(online)
+                res = terminal_executor.inspect_loopback_web_preview(f"http://127.0.0.1:{port_a}/")
+                self.assertFalse(res.get("ok"), f"302 redirect must fail closed (online={online}): {res}")
+                self.assertEqual(server_b_hits, [], f"Server B must record zero hits (online={online})")
+
+            # Positive control: valid non-redirecting loopback dev server still works offline
+            set_internet_enabled(False)
+            ok_res = terminal_executor.inspect_loopback_web_preview(f"http://127.0.0.1:{port_b}/")
+            self.assertTrue(ok_res.get("ok"), ok_res)
+            self.assertEqual(ok_res.get("status_code"), 200)
+            self.assertEqual(ok_res.get("title"), "Local Dev App")
+            self.assertEqual(len(server_b_hits), 1)
+        finally:
+            server_a.shutdown()
+            server_a.server_close()
+            server_b.shutdown()
+            server_b.server_close()
+
+    def test_pull_model_stream_fails_closed_offline_with_zero_hits_on_api_pull(self):
+        pull_hits = []
+
+        class _PullHandler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                pull_hits.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"status": "success"}\n')
+
+            def log_message(self, format, *args):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _PullHandler)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            set_internet_enabled(False)
+            emitter = pai_setup.ProgressEmitter(enabled=True)
+            events = []
+            with patch("socket.create_connection", side_effect=AssertionError("Must not open socket offline")) as mock_sock, \
+                 patch.object(emitter, "emit", side_effect=lambda evt, **kw: events.append((evt, kw))):
+                with self.assertRaises(pai_setup.ModelPullError) as ctx:
+                    pai_setup.pull_model_stream(
+                        model_id="llama3.2:3b",
+                        endpoint=f"http://127.0.0.1:{port}",
+                        emitter=emitter,
+                        show_console_bar=False,
+                    )
+            self.assertEqual(ctx.exception.code, "OFFLINE_MODE")
+            self.assertEqual(pull_hits, [])
+            mock_sock.assert_not_called()
+            self.assertTrue(
+                any(evt == "error" and kw.get("code") == "OFFLINE_MODE" for evt, kw in events),
+                events,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_pull_model_stream_rejects_non_loopback_and_http_302_redirect(self):
+        set_internet_enabled(True)
+        with patch("socket.getaddrinfo", side_effect=AssertionError("DNS must not be called for non-loopback endpoint")) as mock_dns:
+            with self.assertRaises(pai_setup.ModelPullError) as ctx:
+                pai_setup.pull_model_stream(
+                    model_id="llama3.2:3b",
+                    endpoint="https://example.com",
+                    show_console_bar=False,
+                )
+            self.assertEqual(ctx.exception.code, "INVALID_ENDPOINT")
+            mock_dns.assert_not_called()
+
+        server_a, port_a, server_b, _, server_b_hits = self._start_two_servers(302)
+        try:
+            with self.assertRaises(pai_setup.ModelPullError) as ctx:
+                pai_setup.pull_model_stream(
+                    model_id="llama3.2:3b",
+                    endpoint=f"http://127.0.0.1:{port_a}",
+                    max_retries=1,
+                    initial_backoff_sec=0.01,
+                    show_console_bar=False,
+                )
+            self.assertEqual(ctx.exception.code, "REDIRECT_BLOCKED")
+            self.assertEqual(server_b_hits, [])
+        finally:
+            server_a.shutdown()
+            server_a.server_close()
+            server_b.shutdown()
+            server_b.server_close()
+
+    def test_delete_ollama_model_rejects_non_loopback_and_http_302_redirect(self):
+        for online in (True, False):
+            set_internet_enabled(online)
+            with patch("socket.getaddrinfo", side_effect=AssertionError("DNS must not be called")) as mock_dns:
+                self.assertFalse(pai_setup.delete_ollama_model("https://example.com", "temp:model"))
+                self.assertFalse(pai_setup.delete_ollama_model("http://169.254.169.254:11434", "temp:model"))
+                mock_dns.assert_not_called()
+
+        set_internet_enabled(True)
+        server_a, port_a, server_b, _, server_b_hits = self._start_two_servers(302)
+        try:
+            ok = pai_setup.delete_ollama_model(f"http://127.0.0.1:{port_a}", "temp:model")
+            self.assertFalse(ok)
+            self.assertEqual(server_b_hits, [])
+        finally:
+            server_a.shutdown()
+            server_a.server_close()
+            server_b.shutdown()
+            server_b.server_close()
 
 
 if __name__ == "__main__":
