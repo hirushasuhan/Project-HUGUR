@@ -22,7 +22,10 @@ SECRET_PATTERNS = [
     (re.compile(r"gsk_[A-Za-z0-9]{40,}"), "Groq API Key"),
     (re.compile(r"ghp_[A-Za-z0-9]{36}"), "GitHub Personal Access Token"),
     (re.compile(r"github_pat_[A-Za-z0-9_]{50,}"), "GitHub Fine-Grained Token"),
-    (re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"), "Cryptographic Private Key"),
+    (
+        re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+        "Cryptographic Private Key",
+    ),
 ]
 
 # Sensitive file names that must never be tracked in git
@@ -65,7 +68,9 @@ def get_tracked_files(repo_root: Path) -> List[Path]:
         # Fallback: scan all non-ignored files
         files = []
         for root, dirs, filenames in os.walk(repo_root):
-            if any(p in root for p in [".git", "target", "dist", ".venv", "__pycache__"]):
+            if any(
+                p in root for p in [".git", "target", "dist", ".venv", "__pycache__"]
+            ):
                 continue
             for fn in filenames:
                 files.append(Path(root) / fn)
@@ -89,7 +94,16 @@ def audit_repository_secrets(repo_root: Path) -> Tuple[bool, List[str]]:
         # Skip binary files, images, zip files, and exempt paths
         if is_exempt(rel):
             continue
-        if fpath.suffix.lower() in [".png", ".jpg", ".ico", ".exe", ".zip", ".bin", ".tar", ".gz"]:
+        if fpath.suffix.lower() in [
+            ".png",
+            ".jpg",
+            ".ico",
+            ".exe",
+            ".zip",
+            ".bin",
+            ".tar",
+            ".gz",
+        ]:
             continue
 
         try:
@@ -102,9 +116,15 @@ def audit_repository_secrets(repo_root: Path) -> Tuple[bool, List[str]]:
             matches = pattern.findall(content)
             for match in matches:
                 # Discard obviously mocked strings (e.g., test-fake-key)
-                if "fake" in match.lower() or "mock" in match.lower() or "placeholder" in match.lower():
+                if (
+                    "fake" in match.lower()
+                    or "mock" in match.lower()
+                    or "placeholder" in match.lower()
+                ):
                     continue
-                snippet = match[:8] + "..." + match[-4:] if len(match) > 12 else "[SECRET]"
+                snippet = (
+                    match[:8] + "..." + match[-4:] if len(match) > 12 else "[SECRET]"
+                )
                 violations.append(f"[LEAK DETECTED] {label} ({snippet}) in {rel}")
 
     passed = len(violations) == 0
@@ -121,16 +141,22 @@ def main() -> int:
     passed, violations = audit_repository_secrets(repo_root)
 
     if not passed:
-        print("\n❌ CRITICAL: Secrets or forbidden credential files detected in git tree:")
+        print(
+            "\n❌ CRITICAL: Secrets or forbidden credential files detected in git tree:"
+        )
         for v in violations:
             print(f"  • {v}")
         print("\nAction Required:")
         print("  1. Remove sensitive files from git tracking: git rm --cached <file>")
-        print("  2. Ensure credentials live in ~/.pai/cloud_ai.json or environment variables.")
+        print(
+            "  2. Ensure credentials live in ~/.pai/cloud_ai.json or environment variables."
+        )
         print("  3. Check .gitignore to confirm secret files are ignored.")
         return 1
 
-    print("\n✅ PASS: No API keys, credentials, or private keys detected in repository.")
+    print(
+        "\n✅ PASS: No API keys, credentials, or private keys detected in repository."
+    )
     print("   Security boundary verified: cloud_ai.json remains strictly untracked.\n")
     return 0
 

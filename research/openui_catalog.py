@@ -12,7 +12,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 try:
     from research import ingest
@@ -144,7 +144,9 @@ def select_openui_profile(
     if mode_norm == "markdown":
         return OpenUIPromptDecision("off", "", 0, False, "user selected Text Only mode")
     if is_team_mode or is_council or is_station_identity or is_casual_greeting:
-        return OpenUIPromptDecision("off", "", 0, False, "bypassed for team/council/identity/greeting")
+        return OpenUIPromptDecision(
+            "off", "", 0, False, "bypassed for team/council/identity/greeting"
+        )
 
     intent_matched = bool(_INTERACTIVE_INTENT_RE.search(user_prompt or ""))
     tier_up = (context_tier or "BALANCED").upper()
@@ -175,7 +177,9 @@ def select_openui_profile(
             chosen = "micro"
 
     if chosen == "off":
-        return OpenUIPromptDecision("off", "", 0, intent_matched, "compressed tier without visual intent")
+        return OpenUIPromptDecision(
+            "off", "", 0, intent_matched, "compressed tier without visual intent"
+        )
 
     spec = load_openui_spec()
     if chosen == "full" and spec.get("full_prompt"):
@@ -192,7 +196,7 @@ def select_openui_profile(
         force_hint = (
             "\n\n[Interactive UI Preference Active]: Prefer presenting structured results, "
             "comparisons, data, or multi-step inputs inside a ```openui-lang block (`root = Card([...])`). "
-            "Always follow positional signatures (`LineChart(labels, [series], \"linear\")`, `Table([Col(...)])`) "
+            'Always follow positional signatures (`LineChart(labels, [series], "linear")`, `Table([Col(...)])`) '
             "and plot exact live numbers from `<grounded_web_context>` when provided."
         )
     else:
@@ -210,9 +214,15 @@ def select_openui_profile(
                 "Only call tools listed here."
             )
 
-    block = f"<openui_generative_ui_spec profile=\"{chosen}\">\n{raw_prompt}{force_hint}{tools_hint}\n</openui_generative_ui_spec>"
+    block = f'<openui_generative_ui_spec profile="{chosen}">\n{raw_prompt}{force_hint}{tools_hint}\n</openui_generative_ui_spec>'
     est_tok = max(1, (len(block) + 3) // 4)
-    return OpenUIPromptDecision(chosen, block, est_tok, intent_matched, f"selected {chosen} for {tier_up}/{ctx_int}")
+    return OpenUIPromptDecision(
+        chosen,
+        block,
+        est_tok,
+        intent_matched,
+        f"selected {chosen} for {tier_up}/{ctx_int}",
+    )
 
 
 def sanitize_openui_response(text: str) -> str:
@@ -234,25 +244,9 @@ def strip_openui_blocks_for_prose(text: str) -> str:
     if m:
         before = stripped[: m.start()]
         after_lines = [
-            ln for ln in stripped[m.start() :].splitlines() if not _DSL_ASSIGN_RE.match(ln)
+            ln
+            for ln in stripped[m.start() :].splitlines()
+            if not _DSL_ASSIGN_RE.match(ln)
         ]
         stripped = (before + "\n" + "\n".join(after_lines)).strip()
     return stripped.strip()
-
-
-def extract_openui_blocks(text: str) -> List[str]:
-    """Return all openui-lang DSL blocks present in a response."""
-    if not text:
-        return []
-    blocks: List[str] = []
-    for m in re.finditer(r"```(?:openui-lang|openui)\s*\r?\n([\s\S]*?)```", text, re.IGNORECASE):
-        body = sanitize_openui_response(m.group(1)).strip()
-        if body:
-            blocks.append(body)
-    if not blocks:
-        m_bare = _BARE_ROOT_RE.search(text)
-        if m_bare:
-            body = sanitize_openui_response(text[m_bare.start() :]).strip()
-            if body:
-                blocks.append(body)
-    return blocks

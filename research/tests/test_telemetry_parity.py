@@ -19,7 +19,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from hardware_telemetry import HardwareTelemetry
 
 
-
 def _is_rust_core_required() -> bool:
     for var in ("HUGUR_REQUIRE_RUST_CORE", "PAI_REQUIRE_RUST_CORE"):
         val = os.environ.get(var)
@@ -32,7 +31,9 @@ class TestTelemetryParity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # Locate hugur-core.exe or pai-core.exe executable
-        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        repo_root = os.path.dirname(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        )
         candidates = [
             os.path.join(repo_root, "core", "target", "debug", "hugur-core.exe"),
             os.path.join(repo_root, "core", "target", "debug", "pai-core.exe"),
@@ -122,7 +123,10 @@ class TestTelemetryParity(unittest.TestCase):
         py_batt = py_snap.get("battery")
         rust_batt = rust_snap.get("battery")
         if py_batt is not None and rust_batt is not None:
-            if py_batt.get("percent") is not None and rust_batt.get("percent") is not None:
+            if (
+                py_batt.get("percent") is not None
+                and rust_batt.get("percent") is not None
+            ):
                 self.assertLessEqual(
                     abs(py_batt["percent"] - rust_batt["percent"]),
                     1.0,
@@ -152,9 +156,16 @@ class TestTelemetryParityStrictGuard(unittest.TestCase):
             with self.subTest(strict_var=strict_var):
                 case = TestTelemetryParity("test_telemetry_parity_live")
                 case.exe_path = "/nonexistent/path/to/pai-core.exe"
-                env = {k: v for k, v in os.environ.items() if k not in ("PAI_REQUIRE_RUST_CORE", "HUGUR_REQUIRE_RUST_CORE")}
+                env = {
+                    k: v
+                    for k, v in os.environ.items()
+                    if k not in ("PAI_REQUIRE_RUST_CORE", "HUGUR_REQUIRE_RUST_CORE")
+                }
                 env[strict_var] = "1"
-                with mock.patch.object(sys, "platform", "win32"), mock.patch.dict(os.environ, env, clear=True):
+                with (
+                    mock.patch.object(sys, "platform", "win32"),
+                    mock.patch.dict(os.environ, env, clear=True),
+                ):
                     with self.assertRaises(AssertionError):
                         case.test_telemetry_parity_live()
 
@@ -163,8 +174,15 @@ class TestTelemetryParityStrictGuard(unittest.TestCase):
 
         case = TestTelemetryParity("test_telemetry_parity_live")
         case.exe_path = "/nonexistent/path/to/pai-core.exe"
-        env = {k: v for k, v in os.environ.items() if k not in ("PAI_REQUIRE_RUST_CORE", "HUGUR_REQUIRE_RUST_CORE")}
-        with mock.patch.object(sys, "platform", "win32"), mock.patch.dict(os.environ, env, clear=True):
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("PAI_REQUIRE_RUST_CORE", "HUGUR_REQUIRE_RUST_CORE")
+        }
+        with (
+            mock.patch.object(sys, "platform", "win32"),
+            mock.patch.dict(os.environ, env, clear=True),
+        ):
             with self.assertRaises(unittest.SkipTest):
                 case.test_telemetry_parity_live()
 
