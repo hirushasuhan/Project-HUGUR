@@ -25,6 +25,7 @@ import os
 import platform
 import re
 import secrets
+import select
 import shutil
 import socket
 import subprocess
@@ -45,7 +46,7 @@ from http.server import (
     ThreadingHTTPServer,
 )
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 _log = logging.getLogger(__name__)
 
@@ -363,6 +364,8 @@ def _create_thread_pool(max_workers: int, thread_name_prefix: str) -> Any:
 
 
 workspace_guard = _LazyModuleProxy("workspace_guard", loader=_import_desktop_module)
+_subprocess_win32_mod = _LazyModuleProxy("subprocess_win32")
+no_window_kwargs = _LazySymbolProxy(_subprocess_win32_mod, "no_window_kwargs")
 _cloud_ai_mod = _LazyModuleProxy("cloud_ai")
 _service_manager_mod = _LazyModuleProxy("service_manager")
 OLLAMA_LOOPBACK_ENDPOINT = _LazySymbolProxy(
@@ -1322,6 +1325,59 @@ def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
 
 
 _MAX_STATUS_SSE_CLIENTS = 16
+_SSE_WAIT_SLICE_SEC = 0.5
+_SSE_FG_KEEPALIVE_SEC = 15.0
+_SSE_BG_KEEPALIVE_SEC = 25.0
+_SSE_PERIODIC_REFRESH_SEC = 20.0
+
+
+def _is_socket_closed(sock: Any) -> bool:
+    """Non-blocking EOF/error probe for a client socket without consuming buffered bytes."""
+    if sock is None:
+        return True
+    if not hasattr(sock, "fileno") or not hasattr(sock, "recv"):
+        return False
+    try:
+        if sock.fileno() < 0:
+            return True
+        readable, _, errored = select.select([sock], [], [sock], 0.0)
+    except (OSError, ValueError, TypeError):
+        return True
+    if errored:
+        return True
+    if not readable:
+        return False
+    prev_timeout = None
+    timeout_changed = False
+    try:
+        if hasattr(sock, "gettimeout") and hasattr(sock, "settimeout"):
+            prev_timeout = sock.gettimeout()
+            if prev_timeout != 0.0:
+                sock.settimeout(0.0)
+                timeout_changed = True
+        flags = socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0)
+        data = sock.recv(1, flags)
+        return data == b""
+    except (BlockingIOError, InterruptedError):
+        return False
+    except OSError as exc:
+        err_no = getattr(exc, "errno", None) or getattr(exc, "winerror", None)
+        if err_no in (
+            errno.EAGAIN,
+            errno.EWOULDBLOCK,
+            errno.EINTR,
+            10035,  # WSAEWOULDBLOCK on Windows
+        ):
+            return False
+        return True
+    except Exception:
+        return True
+    finally:
+        if timeout_changed:
+            try:
+                sock.settimeout(prev_timeout)
+            except OSError:
+                pass
 
 
 class BridgeEventBus:
@@ -1500,6 +1556,7 @@ class ChatJobManager:
                 "events": [],
                 "result": None,
                 "error": None,
+                "terminal_published": False,
                 "user_record": user_record
                 or {
                     "role": "user",
@@ -1520,23 +1577,27 @@ class ChatJobManager:
         terminal_payload: Optional[Dict[str, Any]] = None
         with self.lock:
             if task_id in self.jobs:
-                self.jobs[task_id].update(kwargs)
-                self.jobs[task_id]["updated_at"] = time.time()
-                st = self.jobs[task_id].get("status")
+                job = self.jobs[task_id]
+                job.update(kwargs)
+                job["updated_at"] = time.time()
+                st = job.get("status")
                 if "phase" in kwargs and st == "running":
-                    self.jobs[task_id]["events"].append(
+                    job["events"].append(
                         {
                             "type": "phase",
                             "data": {"phase": str(kwargs["phase"])},
                         }
                     )
-                if st in ("completed", "error", "aborted"):
+                if st in ("completed", "error", "aborted") and not job.get(
+                    "terminal_published"
+                ):
+                    job["terminal_published"] = True
                     terminal_payload = {
                         "task_id": task_id,
-                        "session_id": self.jobs[task_id].get("session_id", ""),
+                        "session_id": job.get("session_id", ""),
                         "status": st,
-                        "prompt": self.jobs[task_id].get("prompt", ""),
-                        "error": self.jobs[task_id].get("error"),
+                        "prompt": job.get("prompt", ""),
+                        "error": job.get("error"),
                     }
                 self.cond.notify_all()
         if terminal_payload is not None:
@@ -1545,7 +1606,6 @@ class ChatJobManager:
             )
 
     def emit_event(self, task_id: str, ev_type: str, data: Dict[str, Any]) -> None:
-        terminal_payload: Optional[Dict[str, Any]] = None
         with self.lock:
             job = self.jobs.get(task_id)
             if not job:
@@ -1563,19 +1623,7 @@ class ChatJobManager:
                 )
             job.setdefault("events", []).append({"type": ev_type, "data": data})
             job["updated_at"] = time.time()
-            if ev_type in ("done", "error", "aborted"):
-                terminal_payload = {
-                    "task_id": task_id,
-                    "session_id": job.get("session_id", ""),
-                    "status": "completed" if ev_type == "done" else ev_type,
-                    "prompt": job.get("prompt", ""),
-                    "error": data.get("error") if isinstance(data, dict) else None,
-                }
             self.cond.notify_all()
-        if terminal_payload is not None:
-            _bridge_event_bus.publish(
-                "chat_job", terminal_payload, background_eligible=True
-            )
 
     def get_job(self, task_id: str) -> Optional[Dict[str, Any]]:
         with self.lock:
@@ -1584,36 +1632,41 @@ class ChatJobManager:
                 return None
             out = dict(job)
             out.pop("events", None)
+            out.pop("terminal_published", None)
             return out
 
     def cancel_job(self, task_id: str) -> bool:
         cancelled_payload: Optional[Dict[str, Any]] = None
+        found = False
         with self.lock:
             if task_id in self.jobs:
-                self.jobs[task_id]["status"] = "aborted"
-                self.jobs[task_id]["phase"] = "Stopped by user"
-                self.jobs[task_id]["error"] = "Task stopped by user"
-                self.jobs[task_id]["updated_at"] = time.time()
-                self.jobs[task_id].setdefault("events", []).append(
+                found = True
+                job = self.jobs[task_id]
+                job["status"] = "aborted"
+                job["phase"] = "Stopped by user"
+                job["error"] = "Task stopped by user"
+                job["updated_at"] = time.time()
+                job.setdefault("events", []).append(
                     {
                         "type": "aborted",
                         "data": {"error": "Task stopped by user"},
                     }
                 )
-                cancelled_payload = {
-                    "task_id": task_id,
-                    "session_id": self.jobs[task_id].get("session_id", ""),
-                    "status": "aborted",
-                    "prompt": self.jobs[task_id].get("prompt", ""),
-                    "error": "Task stopped by user",
-                }
+                if not job.get("terminal_published"):
+                    job["terminal_published"] = True
+                    cancelled_payload = {
+                        "task_id": task_id,
+                        "session_id": job.get("session_id", ""),
+                        "status": "aborted",
+                        "prompt": job.get("prompt", ""),
+                        "error": "Task stopped by user",
+                    }
                 self.cond.notify_all()
         if cancelled_payload is not None:
             _bridge_event_bus.publish(
                 "chat_job", cancelled_payload, background_eligible=True
             )
-            return True
-        return False
+        return found
 
     def list_jobs(self) -> List[Dict[str, Any]]:
         with self.lock:
@@ -1623,6 +1676,7 @@ class ChatJobManager:
             ):
                 d = dict(j)
                 d.pop("events", None)
+                d.pop("terminal_published", None)
                 out.append(d)
             return out
 
@@ -2085,6 +2139,301 @@ def _resolve_registered_workspace(
         connected_folders_mgr=_connected_folders_mgr,
         require_existing_dir=require_existing_dir,
     )
+
+
+class WorkspaceRoutePolicy(NamedTuple):
+    """Declarative workspace boundary policy for a bridge HTTP API route."""
+
+    mode: str  # "workspace" | "registration" | "workspace_free"
+    param_names: Tuple[str, ...] = ()
+    require_existing_dir: bool = True
+    nested_param_paths: Tuple[Tuple[str, ...], ...] = ()
+    error_extra: Tuple[Tuple[str, Any], ...] = ()
+
+
+_DEFAULT_WORKSPACE_PARAM_NAMES: Tuple[str, ...] = (
+    "project_dir",
+    "workspace_dir",
+    "folder",
+    "project_path",
+    "path",
+)
+_WORKSPACE_FREE_POLICY = WorkspaceRoutePolicy(mode="workspace_free")
+
+
+BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
+    # --- GET routes: workspace-validated ---
+    ("GET", "/api/projects/files"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("path",), error_extra=(("files", ()),)
+    ),
+    ("GET", "/api/projects/file/content"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("path",)
+    ),
+    ("GET", "/api/team/office_control"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("GET", "/api/graph/overview"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/skills"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/skills/read"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/mcp/prompts"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/skills/learned"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/github/status"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/github/ci"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/github/prs"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    # --- GET routes: workspace-free ---
+    ("GET", "/api/health"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/events/stream"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/models"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/installed-models"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/models/recommended"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cloud/config"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/projects"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/team/roster"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/team/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp_apps/list"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp_apps/resource"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/weather"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/search"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp/list"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp/registry"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp/tools"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp/resources"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp/firewall"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/context/budget"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/finetune/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/desktop/capabilities"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/desktop/dev_server_status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/tools/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/plugins/list"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/agents/catalog"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/diagnostics"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/desktop/dev_servers"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/github/config"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/runbooks"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/doctor"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/hardware"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/capabilities"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/hardware/deep_status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/hardware/model_fit_matrix"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/traces/recent"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/traces/detail"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/finetune/telemetry"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/sidecars"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/memory_status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/models/storage"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/models/preflight_fit"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/preflight"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/utils/select_folder"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/tasks"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/tasks/graph"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/folders"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/memory"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/voice"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/chat/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/chat/stream"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/chat/jobs"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/update/check"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/update/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/sessions"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/local-server/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/local-server/logs"): _WORKSPACE_FREE_POLICY,
+    # --- POST routes: workspace-validated ---
+    ("POST", "/api/chat"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/chat/submit"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/projects/validate_path"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("path",), require_existing_dir=False
+    ),
+    ("POST", "/api/projects/set_active"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("path",)
+    ),
+    ("POST", "/api/projects/file/save"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("path",)
+    ),
+    ("POST", "/api/team/run"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/team/explore"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/team/plan"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/team/debug"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/team/routine"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/graph/query"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/graph/affected"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/graph/reflect"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/antigravity/run"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/desktop/open_preview"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/mcp_apps/call"): WorkspaceRoutePolicy(
+        mode="workspace", nested_param_paths=(("arguments", "project_path"),)
+    ),
+    ("POST", "/api/skills/optimize"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/plugins/delete"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/skills/preview_distill"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/skills/save_distilled"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/skills/update"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/skills/learn_from_chat"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/cowork/tasks/create"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("workspace_dir", "folder")
+    ),
+    # --- POST routes: explicit workspace registration ---
+    ("POST", "/api/projects/save"): WorkspaceRoutePolicy(
+        mode="registration", param_names=("path",), require_existing_dir=False
+    ),
+    ("POST", "/api/cowork/folders/connect"): WorkspaceRoutePolicy(
+        mode="registration", param_names=("path",), require_existing_dir=True
+    ),
+    # --- POST routes: workspace-free ---
+    ("POST", "/api/chat/abort"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/chat/stop"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/chat/parse_file"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/pull"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/recommended/refresh"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/storage"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/switch"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cloud/save_model"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cloud/delete_model"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cloud/add_key"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cloud/remove_key"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cloud/test_connection"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/image/generate"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/image/save_as"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/projects/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/assign"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/cancel"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/ticket"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/hire"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/budget"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/para_memory"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/skills/toggle"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/settings/toggle"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/factcheck"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/utils/select_folder"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/control_toggle"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/state"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/confirm_action"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/stop_dev_server"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/open_url"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/abort"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/verify_webapp"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/openui/tool_call"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/save"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/toggle"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/connect"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/call_tool"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/resource_read"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/elicitation_check"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/finetune/dataset"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/finetune/build_splits"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/finetune/generate"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/finetune/run"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/hardware/tune_profile"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/eval/replay_compare"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/plugins/save"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/agents/activate"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/system/optimize_memory"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/run_auto"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/progress"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/complete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/pause"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/resume"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/cancel"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/folders/disconnect"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/memory/save"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/memory/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/github/token"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/voice/analyze"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/voice/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/council"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/handoff"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/check"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/download"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/apply"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/simulate_test"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/pause"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/resume"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/cancel"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/tools/detect"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/tools/humanize"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/tools/grammar"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/tools/plagiarism"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/tools/extract_file"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/local-server/start"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/local-server/stop"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/local-server/config"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/local-server/logs/clear"): _WORKSPACE_FREE_POLICY,
+}
+
+BRIDGE_API_WORKSPACE_PREFIX_POLICIES: Tuple[
+    Tuple[str, str, WorkspaceRoutePolicy], ...
+] = (
+    ("GET", "/api/sessions/", _WORKSPACE_FREE_POLICY),
+    ("POST", "/api/sessions/", _WORKSPACE_FREE_POLICY),
+)
+
+
+def get_bridge_route_workspace_policy(
+    method: str, path: str
+) -> Optional[WorkspaceRoutePolicy]:
+    """Return the declared WorkspaceRoutePolicy for (method, path), or None if unmapped."""
+    method_upper = method.upper()
+    direct = BRIDGE_API_WORKSPACE_POLICIES.get((method_upper, path))
+    if direct is not None:
+        return direct
+    for p_method, prefix, policy in BRIDGE_API_WORKSPACE_PREFIX_POLICIES:
+        if p_method == method_upper and path.startswith(prefix):
+            return policy
+    return None
 
 
 def _get_workspace_graph_bridge(project_path: str) -> Optional[WorkspaceGraphBridge]:
@@ -4440,13 +4789,15 @@ def detect_system_hardware() -> Dict[str, Any]:
             } | ConvertTo-Json
             """
             enc = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
-            flags = 0x08000000  # CREATE_NO_WINDOW
             raw = subprocess.check_output(
                 ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
-                creationflags=flags,
-                stdin=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=12.0,
+                **no_window_kwargs(
+                    {
+                        "stdin": subprocess.DEVNULL,
+                        "stderr": subprocess.DEVNULL,
+                        "timeout": 12.0,
+                    }
+                ),
             ).decode("utf-8", errors="replace")
             idx = raw.find("{")
             if idx != -1:
@@ -6108,29 +6459,82 @@ GITHUB_REPO_OWNER = "hirushasuhan"
 GITHUB_REPO_NAME = "Project-HUGUR"
 
 
-def _parse_semver_tuple(v: str) -> Tuple[int, int, int, str]:
-    cleaned = v.strip().lstrip("vV")
-    m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?", cleaned)
-    if not m:
-        return (0, 0, 0, "")
-    maj, minr, pat, pre = m.groups()
-    return (int(maj), int(minr), int(pat), pre or "")
+try:
+    from desktop.apply_pending_update import (
+        _MAX_UNCOMPRESSED_ZIP_BYTES as _MAX_UPDATE_ZIP_BYTES,
+    )
+    from desktop.apply_pending_update import (
+        _STRICT_SEMVER_RE as _STRICT_SEMVER_RE,
+    )
+    from desktop.apply_pending_update import (
+        _extract_zip_bounded as _extract_update_zip_bounded,
+    )
+    from desktop.apply_pending_update import (
+        _find_trust_root as _apu_find_trust_root,
+    )
+    from desktop.apply_pending_update import (
+        _is_valid_semver as _apu_is_valid_semver,
+    )
+    from desktop.apply_pending_update import (
+        _parse_semver as _parse_semver_tuple,
+    )
+    from desktop.apply_pending_update import (
+        _read_legacy_version as _apu_read_legacy_version,
+    )
+    from desktop.apply_pending_update import (
+        _semver_sort_key,
+    )
+    from desktop.apply_pending_update import (
+        _validate_zip_safety as _apu_validate_zip_safety,
+    )
+    from desktop.apply_pending_update import (
+        get_pai_install_dir as _apu_get_pai_install_dir,
+    )
+    from desktop.apply_pending_update import (
+        resolve_active_release_dir as _apu_resolve_active_release_dir,
+    )
+except ImportError:
+    from apply_pending_update import (
+        _MAX_UNCOMPRESSED_ZIP_BYTES as _MAX_UPDATE_ZIP_BYTES,
+    )
+    from apply_pending_update import (
+        _STRICT_SEMVER_RE as _STRICT_SEMVER_RE,
+    )
+    from apply_pending_update import (
+        _extract_zip_bounded as _extract_update_zip_bounded,
+    )
+    from apply_pending_update import (
+        _find_trust_root as _apu_find_trust_root,
+    )
+    from apply_pending_update import (
+        _is_valid_semver as _apu_is_valid_semver,
+    )
+    from apply_pending_update import (
+        _parse_semver as _parse_semver_tuple,
+    )
+    from apply_pending_update import (
+        _read_legacy_version as _apu_read_legacy_version,
+    )
+    from apply_pending_update import (
+        _semver_sort_key,
+    )
+    from apply_pending_update import (
+        _validate_zip_safety as _apu_validate_zip_safety,
+    )
+    from apply_pending_update import (
+        get_pai_install_dir as _apu_get_pai_install_dir,
+    )
+    from apply_pending_update import (
+        resolve_active_release_dir as _apu_resolve_active_release_dir,
+    )
 
 
-def _semver_sort_key(v: str) -> Tuple[int, int, int, int, Tuple[Tuple[int, Any], ...]]:
-    """SemVer 2.0.0 comparison key handling numeric prerelease parts (beta.10 > beta.3)."""
-    maj, minr, pat, pre = _parse_semver_tuple(v)
-    is_stable = 1 if not pre else 0
-    pre_parts: List[Tuple[int, Any]] = []
-    if pre:
-        for tok in re.split(r"[.-]", pre):
-            if not tok:
-                continue
-            if tok.isdigit():
-                pre_parts.append((0, int(tok)))
-            else:
-                pre_parts.append((1, tok.lower()))
-    return (maj, minr, pat, is_stable, tuple(pre_parts))
+def _strip_v_prefix(tag: str) -> str:
+    """Strip a single optional leading 'v' or 'V' prefix from a GitHub release tag."""
+    cleaned = str(tag or "").strip()
+    if len(cleaned) >= 2 and cleaned[0] in ("v", "V"):
+        return cleaned[1:]
+    return cleaned
 
 
 def _is_version_newer(remote_v: str, current_v: str) -> bool:
@@ -6148,32 +6552,7 @@ def _defang_release_text(text: str) -> str:
 
 
 def _resolve_install_root_for_releases() -> Optional[Path]:
-    for env_key in ("HUGUR_INSTALL_DIR", "PAI_INSTALL_DIR"):
-        env_val = os.environ.get(env_key, "").strip()
-        if env_val:
-            return Path(env_val)
-    local_app = os.environ.get("LOCALAPPDATA", "").strip()
-    if local_app:
-        for prog_name in ("HUGUR", "PAI"):
-            cand = Path(local_app) / "Programs" / prog_name
-            if cand.is_dir():
-                return cand
-    if sys.platform == "darwin":
-        app_support = Path.home() / "Library" / "Application Support"
-        for prog_name in ("HUGUR", "PAI"):
-            cand = app_support / prog_name
-            if cand.is_dir():
-                return cand
-    elif sys.platform != "win32":
-        xdg_data = Path(
-            os.environ.get("XDG_DATA_HOME", "").strip()
-            or (Path.home() / ".local" / "share")
-        )
-        for prog_name in ("HUGUR", "PAI"):
-            cand = xdg_data / prog_name
-            if cand.is_dir():
-                return cand
-    return None
+    return _apu_get_pai_install_dir(fallback_to_repo_root=False)
 
 
 def _resolve_active_release_dir_from_pointer() -> Optional[Path]:
@@ -6185,68 +6564,28 @@ def _resolve_active_release_dir_from_pointer() -> Optional[Path]:
     install_root = _resolve_install_root_for_releases()
     if install_root is None:
         return None
-    curr_json = install_root / "releases" / "current.json"
-    if not curr_json.is_file():
-        return None
-    try:
-        doc = json.loads(curr_json.read_text(encoding="utf-8"))
-        ver = str(doc.get("version") or "").strip() if isinstance(doc, dict) else ""
-        if ver and ".." not in ver and "/" not in ver and "\\" not in ver:
-            rel_dir = install_root / "releases" / ver
-            if rel_dir.is_dir() and not rel_dir.is_symlink():
-                return rel_dir
-    except Exception:
-        _log.debug(
-            "_resolve_active_release_dir_from_pointer suppressed exception",
-            exc_info=True,
-        )
-    return None
+    return _apu_resolve_active_release_dir(install_root)
 
 
 def get_pai_version() -> str:
     install_root = _resolve_install_root_for_releases()
     if install_root is not None:
-        curr_json = install_root / "releases" / "current.json"
-        if curr_json.is_file():
-            try:
-                doc = json.loads(curr_json.read_text(encoding="utf-8"))
-                ver = (
-                    str(doc.get("version") or "").strip()
-                    if isinstance(doc, dict)
-                    else ""
-                )
-                if ver and ".." not in ver and "/" not in ver and "\\" not in ver:
-                    rel_dir = install_root / "releases" / ver
-                    if rel_dir.is_dir():
-                        return ver
-            except Exception:
-                _log.debug(
-                    "get_pai_version current.json suppressed exception", exc_info=True
-                )
+        rel_dir = _apu_resolve_active_release_dir(install_root)
+        if rel_dir is not None:
+            return rel_dir.name
 
-    curr_dir = Path(__file__).resolve().parent
-    candidates = [curr_dir / "ui" / "VERSION", curr_dir / "VERSION"]
+    search_roots = [Path(__file__).resolve().parent]
     local_app = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app:
         for prog_name in ("HUGUR", "PAI"):
-            installed_root = Path(local_app) / "Programs" / prog_name
-            candidates.extend(
-                [installed_root / "ui" / "VERSION", installed_root / "VERSION"]
-            )
-    for base_v in candidates:
-        if base_v.is_file():
-            try:
-                v = base_v.read_text(encoding="utf-8").strip()
-                if v:
-                    return v
-            except Exception:
-                _log.debug(
-                    "get_pai_version (line 3362) suppressed exception", exc_info=True
-                )
+            search_roots.append(Path(local_app) / "Programs" / prog_name)
+    for root in search_roots:
+        v = _apu_read_legacy_version(root)
+        if v:
+            return v
     return PAI_CURRENT_VERSION
 
 
-_STRICT_SEMVER_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z")
 _TRUSTED_UPDATE_RELEASE_HOSTS = frozenset(
     {
         "github.com",
@@ -6254,15 +6593,14 @@ _TRUSTED_UPDATE_RELEASE_HOSTS = frozenset(
         "release-assets.githubusercontent.com",
     }
 )
-_MAX_UPDATE_ZIP_BYTES = 250 * 1024 * 1024
 
 
 def _validate_strict_semver(version: Any) -> str:
     """Validate that a release version string strictly matches SemVer without path/injection characters."""
     if (
         not isinstance(version, str)
-        or ".." in version
-        or not _STRICT_SEMVER_RE.fullmatch(version)
+        or len(version) > 128
+        or not _apu_is_valid_semver(version)
     ):
         raise ValueError(f"Invalid target_version: {version!r}")
     return version
@@ -6407,37 +6745,10 @@ class PAIUpdateManager:
         return Path(__file__).resolve().parent.parent
 
     def _find_trust_root(self, pai_dir: Path) -> Optional[Path]:
-        candidates = [
-            pai_dir / "research",
-            pai_dir,
-            Path(__file__).resolve().parent.parent / "research",
-            Path(__file__).resolve().parent.parent,
-        ]
-        for cand in candidates:
-            if (cand / "trust.json").is_file():
-                return cand
-        return None
+        return _apu_find_trust_root(pai_dir)
 
     def _validate_zip_safety(self, zf) -> None:
-        import stat as _stat
-
-        total_size = 0
-        for member in zf.namelist():
-            norm = member.replace("\\", "/")
-            if (
-                ".." in norm.split("/")
-                or norm.startswith("/")
-                or re.match(r"^[A-Za-z]:", norm)
-            ):
-                raise ValueError(f"Illegal traversal entry in update archive: {member}")
-            info = zf.getinfo(member)
-            if (info.external_attr >> 16) & _stat.S_IFLNK == _stat.S_IFLNK:
-                raise ValueError(f"Symlink rejected in update archive: {member}")
-            total_size += max(0, int(info.file_size))
-            if total_size > _MAX_UPDATE_ZIP_BYTES:
-                raise ValueError(
-                    f"Update archive exceeds uncompressed size cap ({total_size} > {_MAX_UPDATE_ZIP_BYTES})"
-                )
+        _apu_validate_zip_safety(zf)
 
     def _verify_staged_release_signature(
         self,
@@ -6472,15 +6783,6 @@ class PAIUpdateManager:
             from research.updater import Updater as _Updater
         except ImportError:
             from updater import Updater as _Updater
-
-        try:
-            from desktop.apply_pending_update import (
-                _extract_zip_bounded as _extract_update_zip_bounded,
-            )
-        except ImportError:
-            from apply_pending_update import (
-                _extract_zip_bounded as _extract_update_zip_bounded,
-            )
 
         updater = _Updater(str(trust_root), str(pai_dir), product="pai-desktop")
         with tempfile.TemporaryDirectory(prefix="pai_verify_") as verify_tmp:
@@ -6543,7 +6845,7 @@ class PAIUpdateManager:
             if not raw_tag or not re.fullmatch(r"[A-Za-z0-9vV._-]+", raw_tag):
                 continue
 
-            ver_tag = raw_tag.lstrip("vV")
+            ver_tag = _strip_v_prefix(raw_tag)
             is_pre = bool(
                 re.search(r"-(?:beta|alpha|rc|dev|preview)\b", ver_tag, re.IGNORECASE)
             )
@@ -6576,7 +6878,10 @@ class PAIUpdateManager:
             )
 
         results.sort(
-            key=lambda rel: _semver_sort_key(str(rel.get("tag_name", ""))), reverse=True
+            key=lambda rel: _semver_sort_key(
+                _strip_v_prefix(str(rel.get("tag_name", "")))
+            ),
+            reverse=True,
         )
         # Fetch expanded_assets HTML only for the top matching release
         if results:
@@ -6782,11 +7087,12 @@ class PAIUpdateManager:
             return info
 
         candidate_releases.sort(
-            key=lambda r: _semver_sort_key(str(r.get("tag_name", ""))), reverse=True
+            key=lambda r: _semver_sort_key(_strip_v_prefix(str(r.get("tag_name", "")))),
+            reverse=True,
         )
         target_release = candidate_releases[0]
-        raw_tag = target_release.get("tag_name", "").strip()
-        ver_tag = raw_tag.lstrip("vV")
+        raw_tag = str(target_release.get("tag_name", "")).strip()
+        ver_tag = _strip_v_prefix(raw_tag)
 
         is_newer = _is_version_newer(ver_tag, self.current_version)
 
@@ -7473,17 +7779,15 @@ class PAIUpdateManager:
             popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
             if sys.platform == "win32":
                 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
-                CREATE_NO_WINDOW = 0x08000000
                 CREATE_NEW_PROCESS_GROUP = 0x00000200
                 popen_kwargs["creationflags"] = (
-                    CREATE_BREAKAWAY_FROM_JOB
-                    | CREATE_NO_WINDOW
-                    | CREATE_NEW_PROCESS_GROUP
+                    CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP
                 )
             else:
                 popen_kwargs["start_new_session"] = True
             subprocess.Popen(
-                [str(py_bin), str(applicator), "--restart"], **popen_kwargs
+                [str(py_bin), str(applicator), "--restart"],
+                **no_window_kwargs(popen_kwargs),
             )
             append_log(f"[Updater] Launched background applicator for v{target_v}.")
         except Exception as exc:
@@ -7860,6 +8164,111 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return None
         return parsed
 
+    def _validate_workspace_value_for_policy(
+        self, raw_val: Any, policy: WorkspaceRoutePolicy
+    ) -> Tuple[Optional[str], bool]:
+        """Validate a single parameter value against policy; returns (canonical_or_none, ok)."""
+        if raw_val is None:
+            return None, True
+        if not isinstance(raw_val, str):
+            self._send_json(
+                {"success": False, "error": "Workspace path must be a string."},
+                status=400,
+            )
+            return None, False
+        stripped = raw_val.strip()
+        if not stripped:
+            return None, True
+        if policy.mode == "registration":
+            resolved, ws_status, ws_err = (
+                workspace_guard.validate_registration_workspace_path(
+                    stripped, require_existing_dir=policy.require_existing_dir
+                )
+            )
+        else:
+            resolved, ws_status, ws_err = _resolve_registered_workspace(
+                stripped, require_existing_dir=policy.require_existing_dir
+            )
+        if resolved is None:
+            err_payload: Dict[str, Any] = {
+                "success": False,
+                "error": ws_err
+                or "Access denied: path is outside registered project workspaces and connected folders.",
+            }
+            for extra_k, extra_v in policy.error_extra:
+                err_payload[extra_k] = (
+                    list(extra_v) if isinstance(extra_v, tuple) else extra_v
+                )
+            self._send_json(err_payload, status=ws_status)
+            return None, False
+        return str(resolved), True
+
+    def _enforce_workspace_boundary(
+        self,
+        method: str,
+        path: str,
+        *,
+        query_params: Optional[Dict[str, List[str]]] = None,
+        body: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """Centralized fail-closed workspace boundary gate invoked before route dispatch."""
+        policy = get_bridge_route_workspace_policy(method, path)
+        if policy is None:
+            policy = WorkspaceRoutePolicy(
+                mode="workspace", param_names=_DEFAULT_WORKSPACE_PARAM_NAMES
+            )
+        if policy.mode == "workspace_free":
+            return True
+
+        if query_params is not None:
+            for param_name in policy.param_names:
+                values = query_params.get(param_name)
+                if not values:
+                    continue
+                normalized_vals: List[str] = []
+                for item in values:
+                    canonical, ok = self._validate_workspace_value_for_policy(
+                        item, policy
+                    )
+                    if not ok:
+                        return False
+                    normalized_vals.append(canonical if canonical is not None else item)
+                query_params[param_name] = normalized_vals
+
+        if body is not None:
+            for param_name in policy.param_names:
+                if param_name not in body:
+                    continue
+                canonical, ok = self._validate_workspace_value_for_policy(
+                    body.get(param_name), policy
+                )
+                if not ok:
+                    return False
+                if canonical is not None:
+                    body[param_name] = canonical
+
+            for nested_path in policy.nested_param_paths:
+                if not nested_path:
+                    continue
+                cur: Any = body
+                for key in nested_path[:-1]:
+                    if isinstance(cur, dict) and key in cur:
+                        cur = cur[key]
+                    else:
+                        cur = None
+                        break
+                leaf_key = nested_path[-1]
+                if isinstance(cur, dict) and leaf_key in cur:
+                    canonical, ok = self._validate_workspace_value_for_policy(
+                        cur.get(leaf_key), policy
+                    )
+                    if not ok:
+                        return False
+                    if canonical is not None:
+                        cur[leaf_key] = canonical
+
+        return True
+
     def do_GET(self) -> None:
         if not self._validate_request():
             return
@@ -7869,6 +8278,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # FINDING-01: Require token on API routes
         if path.startswith("/api/") or path.startswith("/generated_images/"):
             if not self._validate_api_token():
+                return
+        if path.startswith("/api/"):
+            if not self._enforce_workspace_boundary(
+                "GET", path, query_params=query_params
+            ):
                 return
 
         # Static assets
@@ -8851,6 +9265,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         body = self._read_json_body()
         if body is None:
             return
+        if path.startswith("/api/"):
+            if not self._enforce_workspace_boundary("POST", path, body=body):
+                return
 
         # 1. Chat Completion & Grounding
         if path == "/api/chat":
@@ -10501,7 +10918,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 t_obj = _cowork_orchestrator._tasks.get(task_id)
                 if t_obj is not None:
                     task_summary = asdict(t_obj)
-                    proj_p = proj_p or t_obj.workspace_dir or ""
+                    if not proj_p and t_obj.workspace_dir:
+                        resolved_ws, ws_status, ws_err = _resolve_registered_workspace(
+                            str(t_obj.workspace_dir), require_existing_dir=True
+                        )
+                        if resolved_ws is None:
+                            self._send_json(
+                                {
+                                    "success": False,
+                                    "error": ws_err
+                                    or "Access denied: path is outside registered project workspaces and connected folders.",
+                                },
+                                status=ws_status,
+                            )
+                            return
+                        proj_p = str(resolved_ws)
             if not hist and sess_id and not task_summary:
                 hist = _chat_job_manager.load_session_history(sess_id, max_messages=12)
 
@@ -11526,14 +11957,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.wfile.write(b": background-ready\n\n")
                 self.wfile.flush()
 
-            wait_timeout = 25.0 if is_background else 15.0
+            keepalive_interval = (
+                _SSE_BG_KEEPALIVE_SEC if is_background else _SSE_FG_KEEPALIVE_SEC
+            )
+            last_write_at = time.monotonic()
             while True:
+                if _is_socket_closed(self.connection):
+                    return
+
                 batch, cursor, closed = _bridge_event_bus.wait_for_events(
                     after_seq=cursor,
-                    timeout=wait_timeout,
+                    timeout=_SSE_WAIT_SLICE_SEC,
                     background_only=is_background,
                 )
                 if closed:
+                    return
+                if _is_socket_closed(self.connection):
                     return
 
                 wrote_any = False
@@ -11545,7 +11984,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     wrote_any = True
 
                 now = time.monotonic()
-                if not is_background and (now - last_periodic_refresh) >= 20.0:
+                if (
+                    not is_background
+                    and (now - last_periodic_refresh) >= _SSE_PERIODIC_REFRESH_SEC
+                ):
                     last_periodic_refresh = now
                     health_payload = self._build_status_payload()
                     h_json = json.dumps(
@@ -11578,9 +12020,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         self.wfile.flush()
                         wrote_any = True
 
-                if not wrote_any:
+                if wrote_any:
+                    last_write_at = time.monotonic()
+                elif (now - last_write_at) >= keepalive_interval:
                     self.wfile.write(b": keepalive\n\n")
                     self.wfile.flush()
+                    last_write_at = time.monotonic()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             _log.debug("_handle_events_stream client disconnected", exc_info=True)
             return
@@ -11782,21 +12227,57 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         )
 
     def _handle_project_set_active(self, body: Dict[str, Any]) -> None:
-        target = (body.get("path") or body.get("name") or "").strip()
+        target = str(body.get("path") or body.get("name") or "").strip()
         data = load_projects_data()
         matched_path = ""
         if target:
             target_norm = os.path.normcase(os.path.normpath(target))
+            try:
+                target_resolved = Path(os.path.expanduser(target)).resolve()
+            except (OSError, ValueError):
+                target_resolved = None
             for p in data.get("projects", []):
-                p_norm = os.path.normcase(os.path.normpath(p.get("path", "")))
+                if not isinstance(p, dict):
+                    continue
+                proj_path = str(p.get("path") or "").strip()
+                p_norm = (
+                    os.path.normcase(os.path.normpath(proj_path)) if proj_path else ""
+                )
+                try:
+                    p_resolved = (
+                        Path(os.path.expanduser(proj_path)).resolve()
+                        if proj_path
+                        else None
+                    )
+                except (OSError, ValueError):
+                    p_resolved = None
                 if (
-                    p_norm == target_norm
-                    or p.get("name", "").strip().lower() == target.lower()
+                    (p_norm and p_norm == target_norm)
+                    or str(p.get("name") or "").strip().lower() == target.lower()
+                    or (
+                        target_resolved is not None
+                        and p_resolved is not None
+                        and p_resolved == target_resolved
+                    )
                 ):
-                    matched_path = p.get("path", "")
+                    matched_path = proj_path
                     break
-            if not matched_path and Path(target).is_dir():
-                matched_path = str(Path(target).resolve())
+
+            candidate_to_verify = matched_path or target
+            resolved, ws_status, ws_err = _resolve_registered_workspace(
+                candidate_to_verify, require_existing_dir=True
+            )
+            if resolved is None:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": ws_err
+                        or "Access denied: path is outside registered project workspaces and connected folders.",
+                    },
+                    status=ws_status,
+                )
+                return
+            matched_path = str(resolved)
         data["active_project"] = matched_path
         save_projects_data(data)
         self._send_json({"success": True, "active_project": matched_path})
@@ -18183,6 +18664,111 @@ class OpenAILocalServer:
                 "log_count": len(self._logs),
             }
 
+    @staticmethod
+    def _stop_listener(
+        httpd: Optional[_LoopbackOpenAIHTTPServer],
+        thread: Optional[threading.Thread],
+    ) -> None:
+        if httpd is not None:
+            try:
+                httpd.shutdown()
+            except Exception:
+                _log.debug(
+                    "OpenAILocalServer._stop_listener: httpd.shutdown failed",
+                    exc_info=True,
+                )
+            try:
+                httpd.server_close()
+            except Exception:
+                _log.debug(
+                    "OpenAILocalServer._stop_listener: httpd.server_close failed",
+                    exc_info=True,
+                )
+        if (
+            thread is not None
+            and thread.is_alive()
+            and thread is not threading.current_thread()
+        ):
+            thread.join(timeout=2.0)
+
+    def _apply_staged_config(self, staged_config: Dict[str, Any]) -> None:
+        if "require_auth" in staged_config:
+            self.require_auth = bool(staged_config["require_auth"])
+        if "cors_enabled" in staged_config:
+            self.cors_enabled = bool(staged_config["cors_enabled"])
+        if "cors_allowed_origins" in staged_config:
+            self.cors_allowed_origins = list(staged_config["cors_allowed_origins"])
+        if "auto_start" in staged_config:
+            self.auto_start = bool(staged_config["auto_start"])
+        if "api_key" in staged_config:
+            self.api_key = str(staged_config["api_key"])
+
+    def _unlocked_start(
+        self,
+        target_port: int,
+        staged_config: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Bind target_port before stopping any active listener (caller holds self._lock)."""
+        if self.is_running and self._bound_port == target_port:
+            if staged_config is not None:
+                self._apply_staged_config(staged_config)
+                self._save_config()
+            self._last_error = ""
+            self._suggested_port = None
+            return self._unlocked_status()
+
+        try:
+            new_httpd = _LoopbackOpenAIHTTPServer(
+                (self.host, target_port), OpenAILocalHandler, self
+            )
+        except OSError as exc:
+            is_conflict = (
+                exc.errno in (errno.EADDRINUSE, 10048, 10013)
+                or getattr(exc, "winerror", None) in (10048, 10013)
+                or "address already in use" in str(exc).lower()
+            )
+            alt_port = _find_free_loopback_port(target_port) if is_conflict else None
+            err_msg = (
+                f"Port {target_port} is already in use on {self.host}. Switch to port {alt_port}?"
+                if is_conflict and alt_port
+                else f"Failed to bind {self.host}:{target_port}: {exc}"
+            )
+            self._last_error = err_msg
+            self._suggested_port = alt_port
+            status = self._unlocked_status()
+            status.update(
+                {
+                    "success": False,
+                    "port_conflict": is_conflict,
+                    "suggested_port": alt_port,
+                    "error": err_msg,
+                }
+            )
+            return status
+
+        old_httpd = self._httpd
+        old_thread = self._thread
+
+        if staged_config is not None:
+            self._apply_staged_config(staged_config)
+        self.port = target_port
+        self._bound_port = int(new_httpd.server_address[1])
+        self._httpd = new_httpd
+        self._last_error = ""
+        self._suggested_port = None
+        new_thread = threading.Thread(
+            target=new_httpd.serve_forever,
+            name=f"hugur-openai-loopback-{self._bound_port}",
+            daemon=True,
+        )
+        self._thread = new_thread
+        new_thread.start()
+        self._save_config()
+
+        # Close the superseded listener cleanly after swapping references
+        self._stop_listener(old_httpd, old_thread)
+        return self._unlocked_status()
+
     def start(self, port: Optional[Any] = None) -> Dict[str, Any]:
         with self._lock:
             target_port = self.port
@@ -18203,55 +18789,7 @@ class OpenAILocalServer:
                         "error": "Port must be a valid integer.",
                     }
 
-            if self.is_running:
-                if self._bound_port == target_port:
-                    self._last_error = ""
-                    self._suggested_port = None
-                    return self._unlocked_status()
-                self._unlocked_stop()
-
-            try:
-                httpd = _LoopbackOpenAIHTTPServer(
-                    (self.host, target_port), OpenAILocalHandler, self
-                )
-            except OSError as exc:
-                is_conflict = (
-                    exc.errno in (errno.EADDRINUSE, 10048, 10013)
-                    or getattr(exc, "winerror", None) in (10048, 10013)
-                    or "address already in use" in str(exc).lower()
-                )
-                alt_port = (
-                    _find_free_loopback_port(target_port) if is_conflict else None
-                )
-                err_msg = (
-                    f"Port {target_port} is already in use on {self.host}. Switch to port {alt_port}?"
-                    if is_conflict and alt_port
-                    else f"Failed to bind {self.host}:{target_port}: {exc}"
-                )
-                self._last_error = err_msg
-                self._suggested_port = alt_port
-                return {
-                    "success": False,
-                    "running": False,
-                    "port_conflict": is_conflict,
-                    "port": target_port,
-                    "suggested_port": alt_port,
-                    "error": err_msg,
-                }
-
-            self.port = target_port
-            self._bound_port = int(httpd.server_address[1])
-            self._httpd = httpd
-            self._last_error = ""
-            self._suggested_port = None
-            self._thread = threading.Thread(
-                target=httpd.serve_forever,
-                name=f"hugur-openai-loopback-{self._bound_port}",
-                daemon=True,
-            )
-            self._thread.start()
-            self._save_config()
-            return self._unlocked_status()
+            return self._unlocked_start(target_port)
 
     def _unlocked_stop(self) -> None:
         httpd = self._httpd
@@ -18259,27 +18797,7 @@ class OpenAILocalServer:
         self._httpd = None
         self._thread = None
         self._bound_port = None
-        if httpd is not None:
-            try:
-                httpd.shutdown()
-            except Exception:
-                _log.debug(
-                    "OpenAILocalServer._unlocked_stop: httpd.shutdown failed",
-                    exc_info=True,
-                )
-            try:
-                httpd.server_close()
-            except Exception:
-                _log.debug(
-                    "OpenAILocalServer._unlocked_stop: httpd.server_close failed",
-                    exc_info=True,
-                )
-        if (
-            thread is not None
-            and thread.is_alive()
-            and thread is not threading.current_thread()
-        ):
-            thread.join(timeout=2.0)
+        self._stop_listener(httpd, thread)
 
     def _unlocked_status(self) -> Dict[str, Any]:
         running = self.is_running
@@ -18309,11 +18827,10 @@ class OpenAILocalServer:
             return self._unlocked_status()
 
     def update_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
-        port_changed = False
-        new_port = self.port
-        was_running = False
         with self._lock:
             was_running = self.is_running
+            new_port = self.port
+            port_changed = False
             if (
                 "port" in updates
                 and updates["port"] is not None
@@ -18337,37 +18854,35 @@ class OpenAILocalServer:
                         "error": "Port must be a valid integer.",
                     }
 
+            staged_config: Dict[str, Any] = {}
             if "require_auth" in updates:
-                self.require_auth = bool(updates["require_auth"])
+                staged_config["require_auth"] = bool(updates["require_auth"])
             if "cors_enabled" in updates:
-                self.cors_enabled = bool(updates["cors_enabled"])
+                staged_config["cors_enabled"] = bool(updates["cors_enabled"])
             if "cors_allowed_origins" in updates and isinstance(
                 updates["cors_allowed_origins"], list
             ):
-                self.cors_allowed_origins = [
+                staged_config["cors_allowed_origins"] = [
                     str(o).strip()
                     for o in updates["cors_allowed_origins"]
                     if isinstance(o, str) and _parse_http_origin(o) is not None
                 ]
             if "auto_start" in updates:
-                self.auto_start = bool(updates["auto_start"])
+                staged_config["auto_start"] = bool(updates["auto_start"])
             if updates.get("rotate_key"):
-                self.api_key = _generate_local_openai_api_key()
+                staged_config["api_key"] = _generate_local_openai_api_key()
 
-            if not port_changed:
-                self._save_config()
-                return self._unlocked_status()
+            if was_running and port_changed:
+                # Bind-before-swap under the same lock; commit staged fields only on bind success
+                return self._unlocked_start(new_port, staged_config=staged_config)
 
-            if not was_running:
+            self._apply_staged_config(staged_config)
+            if port_changed:
                 self.port = new_port
                 self._last_error = ""
                 self._suggested_port = None
-                self._save_config()
-                return self._unlocked_status()
-
-        # Running and port changed: restart on new port
-        res = self.start(port=new_port)
-        return res
+            self._save_config()
+            return self._unlocked_status()
 
 
 _openai_local_server = _LazySingletonProxy(lambda: OpenAILocalServer())

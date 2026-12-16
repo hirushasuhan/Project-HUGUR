@@ -197,7 +197,16 @@ class TestBridgeTokenAuthAndNetworkSecurity(unittest.TestCase):
                 f"{self.base_url}/api/skills?{qs}",
                 headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
             )
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            fake_projects = {
+                "active_project": str(ws),
+                "projects": [{"name": "SkillTestWS", "path": str(ws)}],
+            }
+            with (
+                patch.object(
+                    bridge_server, "load_projects_data", return_value=fake_projects
+                ),
+                urllib.request.urlopen(req, timeout=5) as resp,
+            ):
                 self.assertEqual(resp.status, 200)
                 data = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(data.get("success"))

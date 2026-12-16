@@ -20,6 +20,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Tuple
 
+
+def no_window_kwargs(kwargs: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Lazily delegate to ``research.subprocess_win32.no_window_kwargs``.
+
+    Deferred import keeps cold startup of ``desktop.bridge_server`` free of
+    eager ``research.*`` imports.
+    """
+    try:
+        from research.subprocess_win32 import no_window_kwargs as _no_window_kwargs
+    except ImportError:
+        from subprocess_win32 import no_window_kwargs as _no_window_kwargs  # type: ignore[no-redef]
+
+    return _no_window_kwargs(kwargs)
+
+
 _log = logging.getLogger("hugur.platform_ops")
 
 _LINUX_DIALOG_DIRS: Tuple[str, ...] = ("/usr/bin", "/usr/local/bin", "/bin")
@@ -122,12 +137,10 @@ def _run_tkinter_folder_dialog(
             "    sys.exit(3)\n"
         )
         bin_to_run = sys.executable
-        flags = 0
         if is_windows:
             python_dir = os.path.dirname(sys.executable)
             pythonw_bin = os.path.join(python_dir, "pythonw.exe")
             bin_to_run = pythonw_bin if os.path.exists(pythonw_bin) else sys.executable
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
         cmd = [bin_to_run, "-c", py_code, title, tmp_path]
         if initial_path and os.path.isdir(initial_path):
@@ -138,7 +151,7 @@ def _run_tkinter_folder_dialog(
             "timeout": 180.0,
         }
         if is_windows:
-            run_kwargs["creationflags"] = flags
+            run_kwargs = no_window_kwargs(run_kwargs)
 
         proc = subprocess.run(cmd, **run_kwargs)
 
@@ -190,12 +203,14 @@ def _open_windows_folder_dialog(
             cmd = [picker_exe, title, out_txt]
             if initial_path and os.path.isdir(initial_path):
                 cmd.append(initial_path)
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
             proc = subprocess.run(
                 cmd,
-                capture_output=True,
-                creationflags=flags,
-                timeout=300.0,
+                **no_window_kwargs(
+                    {
+                        "capture_output": True,
+                        "timeout": 300.0,
+                    }
+                ),
             )
             if proc.returncode == 0:
                 if os.path.isfile(out_txt):
@@ -264,12 +279,14 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
         if initial_path and os.path.isdir(initial_path):
             cmd.append(initial_path)
 
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         ps_proc = subprocess.run(
             cmd,
-            capture_output=True,
-            creationflags=flags,
-            timeout=180.0,
+            **no_window_kwargs(
+                {
+                    "capture_output": True,
+                    "timeout": 180.0,
+                }
+            ),
         )
         try:
             os.remove(ps1_file)
@@ -460,12 +477,14 @@ def stop_ollama_for_storage_switch(
                 _log.debug("Managed Ollama stop_service failed on win32", exc_info=True)
         if is_ollama_port_open(host=host, port=port):
             try:
-                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
                 subprocess.run(
                     ["taskkill", "/F", "/IM", "ollama.exe"],
-                    capture_output=True,
-                    creationflags=flags,
-                    timeout=3.0,
+                    **no_window_kwargs(
+                        {
+                            "capture_output": True,
+                            "timeout": 3.0,
+                        }
+                    ),
                 )
             except Exception:
                 _log.debug("taskkill ollama.exe failed on win32", exc_info=True)

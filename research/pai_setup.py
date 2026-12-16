@@ -67,8 +67,10 @@ except ImportError:
 
 if __package__ == "research":
     from research import net_guard
+    from research.subprocess_win32 import no_window_kwargs
 else:
     import net_guard
+    from subprocess_win32 import no_window_kwargs
 
 
 # -----------------------------------------------------------------------------
@@ -165,24 +167,19 @@ def survey_disk_free(target_path: Optional[str | Path] = None) -> Tuple[int, int
         return 50 * 1024 * 1024 * 1024, 250 * 1024 * 1024 * 1024, "C:"
 
 
-def _win_no_window_flags() -> int:
-    return (
-        getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-        if sys.platform == "win32"
-        else 0
-    )
-
-
 def probe_nvidia_smi_vram() -> float:
     """Attempts nvidia-smi query to get true dedicated VRAM in MiB."""
     try:
         proc = subprocess.run(
             ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=5,
-            creationflags=_win_no_window_flags(),
+            **no_window_kwargs(
+                {
+                    "stdin": subprocess.DEVNULL,
+                    "capture_output": True,
+                    "text": True,
+                    "timeout": 5,
+                }
+            ),
         )
         if proc.returncode == 0 and proc.stdout.strip():
             return float(proc.stdout.strip().splitlines()[0].strip())
@@ -212,11 +209,14 @@ def survey_gpu_windows() -> Tuple[
     try:
         proc = subprocess.run(
             cmd,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            creationflags=_win_no_window_flags(),
+            **no_window_kwargs(
+                {
+                    "stdin": subprocess.DEVNULL,
+                    "capture_output": True,
+                    "text": True,
+                    "timeout": 10,
+                }
+            ),
         )
         if proc.returncode == 0 and proc.stdout.strip():
             raw = json.loads(proc.stdout)
@@ -291,11 +291,14 @@ def survey_cpu_windows() -> Tuple[int, int, str]:
     try:
         proc = subprocess.run(
             cmd,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            creationflags=_win_no_window_flags(),
+            **no_window_kwargs(
+                {
+                    "stdin": subprocess.DEVNULL,
+                    "capture_output": True,
+                    "text": True,
+                    "timeout": 10,
+                }
+            ),
         )
         if proc.returncode == 0 and proc.stdout.strip():
             raw = json.loads(proc.stdout)
@@ -331,11 +334,14 @@ def survey_npu_windows() -> Tuple[bool, Optional[str]]:
     try:
         proc = subprocess.run(
             cmd,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            creationflags=_win_no_window_flags(),
+            **no_window_kwargs(
+                {
+                    "stdin": subprocess.DEVNULL,
+                    "capture_output": True,
+                    "text": True,
+                    "timeout": 10,
+                }
+            ),
         )
         if proc.returncode == 0 and proc.stdout.strip():
             raw = json.loads(proc.stdout)
@@ -1033,12 +1039,15 @@ def verify_authenticode_publisher(
     try:
         proc = subprocess.run(
             cmd,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=15,
-            creationflags=_win_no_window_flags(),
+            **no_window_kwargs(
+                {
+                    "env": env,
+                    "stdin": subprocess.DEVNULL,
+                    "capture_output": True,
+                    "text": True,
+                    "timeout": 15,
+                }
+            ),
         )
         if proc.returncode == 0:
             return True
