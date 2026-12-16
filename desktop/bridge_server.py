@@ -5511,7 +5511,12 @@ class PAIUpdateManager:
 
             popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
             if sys.platform == "win32":
-                popen_kwargs["creationflags"] = 0x08000000 | 0x00000200
+                CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+                CREATE_NO_WINDOW = 0x08000000
+                CREATE_NEW_PROCESS_GROUP = 0x00000200
+                popen_kwargs["creationflags"] = (
+                    CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+                )
             else:
                 popen_kwargs["start_new_session"] = True
             subprocess.Popen([str(py_bin), str(applicator), "--restart"], **popen_kwargs)
