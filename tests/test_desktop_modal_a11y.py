@@ -9,7 +9,7 @@ Verifies:
    aria-hidden="true" on their decorative <svg> icons.
 4. Behavioral keyboard navigation & focus management in headless Chromium:
    - Escape closes all 12 modals via their existing close handlers (preserving
-     side effects for #offline-confirm-modal, #pai-dialog-modal, #model-install-modal,
+     side effects for #online-consent-modal, #pai-dialog-modal, #model-install-modal,
      and #update-modal).
    - Tab and Shift+Tab trap focus within open modals and restore trigger focus on close,
      with safe fallbacks when triggers detach or dialogs have no focusable children.
@@ -328,17 +328,18 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         self.assertEqual(restored_id, "btn-send")
 
     def test_escape_closes_all_12_modals_and_preserves_custom_side_effects(self):
-        # 1. #offline-confirm-modal resets toggle-internet.checked = true
+        # 1. #online-consent-modal resets toggle-internet.checked = false when dismissed
         self.page.evaluate(
             """() => {
                 const tog = document.getElementById('toggle-internet');
-                tog.checked = false;
-                document.getElementById('offline-confirm-modal').classList.remove('hidden');
+                tog.checked = true;
+                tog.dispatchEvent(new Event('change', { bubbles: true }));
             }"""
         )
+        self.assertFalse(self._is_hidden("online-consent-modal"))
         self.page.keyboard.press("Escape")
-        self.assertTrue(self._is_hidden("offline-confirm-modal"))
-        self.assertTrue(
+        self.assertTrue(self._is_hidden("online-consent-modal"))
+        self.assertFalse(
             self.page.evaluate("() => document.getElementById('toggle-internet').checked")
         )
 
