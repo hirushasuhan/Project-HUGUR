@@ -139,6 +139,29 @@ class Transports(unittest.TestCase):
         self.assertFalse(r.is_valid)
         self.assertIn("Network error", r.rejection_reason)
 
+    def test_cross_origin_redirect_strips_sensitive_headers(self):
+        import urllib.request
+        from network_pipeline import _GuardedRedirect
+        handler = _GuardedRedirect(allow_private=True, policy=None)
+        req = urllib.request.Request(
+            "http://127.0.0.1:8000/start",
+            headers={
+                "Authorization": "Bearer secret-tok",
+                "Proxy-Authorization": "Basic secret",
+                "Cookie": "session=abc",
+                "Mcp-Session-Id": "mcp-123",
+                "X-Goog-Api-Key": "AIza-fake",
+                "X-Api-Key": "sk-fake",
+                "Accept": "application/json",
+            },
+        )
+        new_req = handler.redirect_request(req, None, 302, "Found", {}, "http://127.0.0.1:9000/next")
+        self.assertIsNotNone(new_req)
+        hdrs = {k.lower(): v for k, v in new_req.header_items()}
+        for sensitive in ("authorization", "proxy-authorization", "cookie", "mcp-session-id", "x-goog-api-key", "x-api-key"):
+            self.assertNotIn(sensitive, hdrs)
+        self.assertEqual(hdrs.get("accept"), "application/json")
+
 
 if __name__ == "__main__":
     unittest.main()
