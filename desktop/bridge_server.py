@@ -2200,22 +2200,102 @@ def get_all_installed_local_models(force_refresh: bool = False) -> Tuple[List[Di
     return _materialize_local_models(model_list), ollama_online
 
 
-def delete_local_model(model_name: str) -> Tuple[bool, str]:
-    """Uninstall and delete a local model via Ollama API and thoroughly purge disk manifests and layer blobs."""
-    if not model_name or not model_name.strip():
-        return False, "Model name cannot be empty."
+def _is_safe_relative_entry(entry: str) -> bool:
+    """Return True if a manifest-derived relative path entry is safe to join under a root."""
+    if not isinstance(entry, str) or not entry or not entry.strip():
+        return False
+    if any(ord(c) < 32 or ord(c) == 127 for c in entry):
+        return False
+    if "\\" in entry or entry.startswith("/") or entry.endswith("/"):
+        return False
+    if len(entry) >= 2 and entry[0].isascii() and entry[0].isalpha() and entry[1] == ":":
+        return False
+    if Path(entry).is_absolute():
+        return False
+    parts = entry.split("/")
+    if any(pt in ("", ".", "..") for pt in parts):
+        return False
+    return True
+
+
+def _is_safe_delete_target(candidate: Path, root: Path) -> bool:
+    """Return True if candidate is a non-symlink strict descendant inside resolved root."""
+    try:
+        root_res = root.resolve()
+        if not root_res.is_dir():
+            return False
+        if candidate.is_symlink() or ingest._is_symlink_or_reparse(str(candidate)):
+            return False
+        if workspace_guard.has_symlink_component(candidate, root=root_res) or workspace_guard.has_symlink_component(candidate, root=root):
+            return False
+        cand_res = candidate.resolve()
+        if not cand_res.is_relative_to(root_res):
+            return False
+        if cand_res == root_res or os.path.normcase(str(cand_res)) == os.path.normcase(str(root_res)):
+            return False
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _validate_delete_model_name(model_name: Any) -> Tuple[Optional[str], Optional[str]]:
+    """Validate a user-supplied model name for deletion; return (clean_name, error_message)."""
+    if not isinstance(model_name, str) or not model_name.strip():
+        return None, "Model name cannot be empty."
+    if any(ord(c) < 32 or ord(c) == 127 for c in model_name):
+        return None, "Invalid model name: control characters are not allowed."
 
     m_name = model_name.strip()
+    if "\\" in m_name:
+        return None, "Invalid model name: backslashes are not allowed."
+    if m_name.startswith("/") or m_name.endswith("/") or "//" in m_name:
+        return None, "Invalid model name: leading, trailing, or empty path segments are not allowed."
+
+    slash_parts = m_name.split("/")
+    if any(pt in ("", ".", "..") for pt in slash_parts):
+        return None, "Invalid model name: path traversal segments are not allowed."
+
+    last_seg = slash_parts[-1]
+    if ":" in last_seg:
+        base_name, tag_name = m_name.rsplit(":", 1)
+        base_name = base_name.strip()
+        tag_name = tag_name.strip()
+    else:
+        base_name = m_name
+        tag_name = "latest"
+
+    if not base_name or base_name.startswith("/") or base_name.endswith("/"):
+        return None, "Invalid model name: base model name cannot be empty."
+    base_parts = base_name.split("/")
+    if any(pt in ("", ".", "..") for pt in base_parts):
+        return None, "Invalid model name: path traversal segments are not allowed."
+
+    if not tag_name or "/" in tag_name or "\\" in tag_name or tag_name in (".", ".."):
+        return None, "Invalid model name: invalid model tag."
+
+    pure_model = base_parts[-1].lower()
+    if pure_model in ("", ".", ".."):
+        return None, "Invalid model name: path traversal segments are not allowed."
+
+    return m_name, None
+
+
+def delete_local_model(model_name: str) -> Tuple[bool, str]:
+    """Uninstall and delete a local model via Ollama API and thoroughly purge disk manifests and layer blobs."""
+    m_name, validation_err = _validate_delete_model_name(model_name)
+    if validation_err or not m_name:
+        return False, validation_err or "Model name cannot be empty."
+
     clean_target = m_name.lower()
     freed_bytes = 0
     deleted_manifests = 0
     deleted_blobs = 0
 
     # 1. Parse model base name and tag
-    if ":" in m_name:
-        parts = m_name.split(":", 1)
-        base_name = parts[0].strip()
-        tag_name = parts[1].strip()
+    if ":" in m_name.rsplit("/", 1)[-1]:
+        base_name, tag_name = m_name.rsplit(":", 1)
+        base_name = base_name.strip()
+        tag_name = tag_name.strip()
     else:
         base_name = m_name
         tag_name = "latest"
@@ -2282,6 +2362,8 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
             # B. Gather layer digests from matching manifests before deletion
             digests_to_check: Set[str] = set()
             for mf in matching_manifest_files:
+                if not _is_safe_delete_target(mf, manifests_dir):
+                    continue
                 try:
                     data = json.loads(mf.read_text(encoding="utf-8"))
                     cfg = data.get("config", {})
@@ -2294,7 +2376,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                     deleted_manifests += 1
                     # Clean up empty parent directories up to manifests_dir
                     parent = mf.parent
-                    while parent != manifests_dir:
+                    while parent != manifests_dir and _is_safe_delete_target(parent, manifests_dir):
                         try:
                             parent.rmdir()
                             parent = parent.parent
@@ -2307,7 +2389,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
             if digests_to_check and blobs_dir.is_dir():
                 active_digests: Set[str] = set()
                 for remaining_f in manifests_dir.rglob("*"):
-                    if remaining_f.is_file():
+                    if remaining_f.is_file() and _is_safe_delete_target(remaining_f, manifests_dir):
                         try:
                             rem_data = json.loads(remaining_f.read_text(encoding="utf-8"))
                             rem_cfg = rem_data.get("config", {})
@@ -2321,9 +2403,13 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
 
                 for d in digests_to_check:
                     if d not in active_digests:
+                        if not isinstance(d, str):
+                            continue
                         clean_digest = d.replace(":", "-")
+                        if "/" in clean_digest or not _is_safe_relative_entry(clean_digest):
+                            continue
                         blob_file = blobs_dir / clean_digest
-                        if blob_file.is_file():
+                        if _is_safe_delete_target(blob_file, blobs_dir) and blob_file.is_file():
                             try:
                                 b_size = blob_file.stat().st_size
                                 blob_file.unlink(missing_ok=True)
@@ -2343,7 +2429,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
             active_storage / pure_model,
         ]
         for fc in folder_candidates:
-            if fc.is_dir() and fc != active_storage:
+            if _is_safe_delete_target(fc, active_storage) and fc.is_dir():
                 shutil.rmtree(fc, ignore_errors=True)
     except Exception:
         _log.debug('delete_local_model (line 1874) suppressed exception', exc_info=True)
@@ -2356,25 +2442,30 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
             if not base_d.is_dir():
                 continue
             man_f = base_d / f"{clean_target}.manifest.json"
-            if man_f.is_file():
+            if _is_safe_delete_target(man_f, base_d) and man_f.is_file():
                 try:
                     m_data = json.loads(man_f.read_text(encoding="utf-8"))
                     for fn in (m_data.get("files") or []):
-                        wf = base_d / str(fn)
-                        if wf.is_file():
+                        fn_str = str(fn)
+                        if not _is_safe_relative_entry(fn_str):
+                            continue
+                        wf = base_d / fn_str
+                        if _is_safe_delete_target(wf, base_d) and wf.is_file():
                             freed_bytes += wf.stat().st_size
                             wf.unlink(missing_ok=True)
                     man_f.unlink(missing_ok=True)
                 except Exception:
                     _log.debug('delete_local_model (line 1894) suppressed exception', exc_info=True)
             elif spec and spec.get("filename"):
-                wf = base_d / str(spec["filename"])
-                if wf.is_file():
-                    try:
-                        freed_bytes += wf.stat().st_size
-                        wf.unlink(missing_ok=True)
-                    except Exception:
-                        _log.debug('delete_local_model (line 1902) suppressed exception', exc_info=True)
+                spec_fn = str(spec["filename"])
+                if _is_safe_relative_entry(spec_fn):
+                    wf = base_d / spec_fn
+                    if _is_safe_delete_target(wf, base_d) and wf.is_file():
+                        try:
+                            freed_bytes += wf.stat().st_size
+                            wf.unlink(missing_ok=True)
+                        except Exception:
+                            _log.debug('delete_local_model (line 1902) suppressed exception', exc_info=True)
     if clean_target in ("sd-turbo", "stable-diffusion-v1-5", "sdxl-turbo", "flux-1-schnell-q4", "pollinations-flux", "cloudflare-flux-schnell", "hf-flux-schnell"):
         set_installed_image_model(clean_target, is_installed=False)
 
@@ -6587,18 +6678,23 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_pull_model(body)
         # 2b. Local Model Uninstall (Delete)
         elif path == "/api/models/delete":
-            m_name = body.get("name", "").strip() or body.get("model", "").strip()
-            if not m_name:
+            raw_name = body.get("name")
+            if raw_name is None or raw_name == "":
+                raw_name = body.get("model", "")
+            if not isinstance(raw_name, str) or not raw_name.strip():
                 self._send_json({"success": False, "error": "Model name is required for uninstallation."}, status=400)
             else:
-                ok_del, msg_del = delete_local_model(m_name)
+                ok_del, msg_del = delete_local_model(raw_name)
                 st = get_disk_free_for_path(get_model_storage_path())
-                self._send_json({
-                    "success": ok_del,
-                    "message": msg_del,
-                    "error": None if ok_del else msg_del,
-                    "storage": st,
-                })
+                self._send_json(
+                    {
+                        "success": ok_del,
+                        "message": msg_del,
+                        "error": None if ok_del else msg_del,
+                        "storage": st,
+                    },
+                    status=200 if ok_del else 400,
+                )
         # 2c. Refresh Recommended Models Catalog
         elif path == "/api/models/recommended/refresh":
             recs = refresh_recommended_catalog()
