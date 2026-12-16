@@ -37,6 +37,7 @@ MAX_GGUF_TENSORS = 32768
 MAX_GGUF_KV_COUNT = 16384
 MAX_GGUF_STRING_BYTES = 65536
 MAX_GGUF_SKIP_ARRAY_LEN = 262144
+MAX_GGUF_ARRAY_DEPTH = 8
 
 KV_DTYPE_BYTES: Dict[str, float] = {
     "f16": 2.0,
@@ -153,7 +154,13 @@ def _read_gguf_string(stream: Any, budget_remaining: List[int]) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
-def _skip_or_read_gguf_value(stream: Any, vtype: int, budget_remaining: List[int], keep: bool) -> Any:
+def _skip_or_read_gguf_value(
+    stream: Any,
+    vtype: int,
+    budget_remaining: List[int],
+    keep: bool,
+    depth: int = 0,
+) -> Any:
     if vtype in _GGUF_TYPE_SIZES:
         sz = _GGUF_TYPE_SIZES[vtype]
         raw = _read_exact(stream, sz, budget_remaining)
@@ -178,6 +185,8 @@ def _skip_or_read_gguf_value(stream: Any, vtype: int, budget_remaining: List[int
         raw = _read_exact(stream, length, budget_remaining)
         return raw.decode("utf-8", errors="replace") if keep else None
     if vtype == 9:  # ARRAY
+        if depth >= MAX_GGUF_ARRAY_DEPTH:
+            raise ValueError(f"GGUF array nesting depth exceeds safety cap ({MAX_GGUF_ARRAY_DEPTH})")
         elem_type, arr_len = struct.unpack("<IQ", _read_exact(stream, 12, budget_remaining))
         if arr_len > MAX_GGUF_SKIP_ARRAY_LEN:
             raise ValueError(f"GGUF array length exceeds safety cap ({arr_len})")
@@ -190,7 +199,13 @@ def _skip_or_read_gguf_value(stream: Any, vtype: int, budget_remaining: List[int
             return None
         items = []
         for _ in range(arr_len):
-            val = _skip_or_read_gguf_value(stream, elem_type, budget_remaining, keep=keep and arr_len <= 128)
+            val = _skip_or_read_gguf_value(
+                stream,
+                elem_type,
+                budget_remaining,
+                keep=keep and arr_len <= 128,
+                depth=depth + 1,
+            )
             if keep and arr_len <= 128:
                 items.append(val)
         return items if keep and arr_len <= 128 else None
@@ -294,7 +309,7 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
                 full_layers = max(1, layers // full_interval)
         elif kv_positive_layers is not None and kv_positive_layers > 0:
             full_layers = kv_positive_layers
-    except (ValueError, TypeError, OverflowError) as exc:
+    except (ValueError, TypeError, OverflowError, RecursionError) as exc:
         return {"valid": False, "error": str(exc)}
     except OSError as exc:
         return {"valid": False, "error": f"IO error reading GGUF: {exc}"}
@@ -401,13 +416,23 @@ def solve_optimal_runtime_profile(
 
     raw_phys_avail = mem.get("avail_phys_mb")
     phys_avail_mb = max(0.0, float(raw_phys_avail)) if raw_phys_avail is not None else 0.0
+    mem_source = str(mem.get("source") or "")
+    if mem_source == "linux-procfs":
+        raw_commit_enforced = mem.get("commit_enforced")
+        commit_enforced = (
+            bool(raw_commit_enforced)
+            if raw_commit_enforced is not None
+            else (mem.get("overcommit_mode") == 2)
+        )
+    else:
+        commit_enforced = True
     commit_total_mb = mem.get("commit_total_mb")
     commit_limit_mb = mem.get("commit_limit_mb")
-    if commit_limit_mb is not None and commit_total_mb is not None:
+    if commit_enforced and commit_limit_mb is not None and commit_total_mb is not None:
         commit_free_mb = max(0.0, float(commit_limit_mb) - float(commit_total_mb))
+        effective_ram_mb = max(0.0, min(phys_avail_mb, commit_free_mb))
     else:
-        commit_free_mb = phys_avail_mb * 1.25
-    effective_ram_mb = max(0.0, min(phys_avail_mb, commit_free_mb))
+        effective_ram_mb = max(0.0, phys_avail_mb)
 
     vram_free_mb = 0.0
     vram_source = "none"
