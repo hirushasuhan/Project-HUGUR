@@ -1,4 +1,5 @@
 """Update the Desktop-installed PAI Studio installation with latest code and UI."""
+import json
 import logging
 import os
 import shutil
@@ -6,6 +7,51 @@ import sys
 from pathlib import Path
 
 _log = logging.getLogger(__name__)
+
+_FALLBACK_RESEARCH_DATA_FILES: tuple[str, ...] = (
+    "trust.json",
+    "model_profiles.json",
+    "catalog.json",
+    "openui_spec.json",
+    "agency_agents_catalog.json",
+    "ecc_skills_catalog.json",
+    "ecc_commands_catalog.json",
+)
+
+
+def _load_research_data_files(repo_root: Path) -> tuple[str, ...]:
+    """Loads required research JSON filenames from packaging/release_artifacts.json with standalone fallback."""
+    manifest_path = repo_root / "packaging" / "release_artifacts.json"
+    if manifest_path.is_file():
+        try:
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                raw_list = data.get("research_data_files")
+                if not isinstance(raw_list, list) or not raw_list:
+                    req = data.get("required_paths", {})
+                    if isinstance(req, dict) and isinstance(req.get("research_data"), list):
+                        raw_list = [
+                            str(p).split("/", 1)[1]
+                            for p in req["research_data"]
+                            if isinstance(p, str) and p.startswith("research/")
+                        ]
+                if isinstance(raw_list, list) and raw_list:
+                    validated = []
+                    for item in raw_list:
+                        if (
+                            isinstance(item, str)
+                            and item.endswith(".json")
+                            and "/" not in item
+                            and "\\" not in item
+                            and ".." not in item
+                            and item not in validated
+                        ):
+                            validated.append(item)
+                    if validated:
+                        return tuple(validated)
+        except Exception as exc:
+            _log.warning("Could not parse %s (%s); using built-in research data file list", manifest_path, exc)
+    return _FALLBACK_RESEARCH_DATA_FILES
 
 
 def update_pai_installation():
@@ -137,21 +183,15 @@ def update_pai_installation():
         if py_file.name not in {"desktop_launcher.py", "apply_pending_update.py"}:
             backend_files.append((f"research/{py_file.name}", target_pai / py_file.name))
         backend_files.append((f"research/{py_file.name}", target_pai / "research" / py_file.name))
-    for data_name in (
-        "model_profiles.json",
-        "catalog.json",
-        "trust.json",
-        "openui_spec.json",
-        "agency_agents_catalog.json",
-        "ecc_skills_catalog.json",
-        "ecc_commands_catalog.json",
-    ):
+    for data_name in _load_research_data_files(repo_root):
         if (repo_root / "research" / data_name).is_file():
             backend_files.append((f"research/{data_name}", target_pai / "research" / data_name))
             backend_files.append((f"research/{data_name}", target_pai / data_name))
-            backend_files.append((f"research/{data_name}", target_pai / data_name))
-            if (target_pai / "router.py").is_file():
-                backend_files.append((f"research/{data_name}", target_pai / data_name))
+
+    if (repo_root / "packaging" / "release_artifacts.json").is_file():
+        backend_files.append(
+            ("packaging/release_artifacts.json", target_pai / "packaging" / "release_artifacts.json")
+        )
 
     for src_rel, dest_path in backend_files:
         src_path = repo_root / src_rel

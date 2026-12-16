@@ -514,12 +514,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     ]
 
     # Core bridge shadow discrepancy diagnostic
+    bridge_mode = "unknown"
     try:
         from pai_core_bridge import (
             PAI_USE_RUST_CORE,
             is_python_fallback_forced,
             is_rust_core_enabled,
             is_shadow_compare_enabled,
+            get_bridge_mode,
             get_shadow_stats,
             get_shadow_telemetry_summary,
             get_shadow_discrepancies,
@@ -1162,10 +1164,10 @@ def call_model_generate(
         options["temperature"] = float(temperature)
     if seed is not None:
         options["seed"] = int(seed)
-    if len(prompt) > 2000 or "code" in prompt.lower() or "file" in prompt.lower():
-        options["num_ctx"] = int(os.environ.get("PAI_NUM_CTX", "8192"))
-    elif len(prompt) > 6000:
+    if len(prompt) > 6000:
         options["num_ctx"] = int(os.environ.get("PAI_NUM_CTX", "16384"))
+    elif len(prompt) > 2000 or "code" in prompt.lower() or "file" in prompt.lower():
+        options["num_ctx"] = int(os.environ.get("PAI_NUM_CTX", "8192"))
     if options:
         req_payload["options"] = options
 
