@@ -21,18 +21,25 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from run_m2a_matrix import get_platform_metadata
+from run_m2a_matrix import get_platform_metadata  # noqa: E402
 
 
 class TestSandboxEvidenceSchema(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.evidence_path = os.path.join(os.path.dirname(ROOT_DIR), "docs", "evidence", "m2a_sandbox_results.json")
-        cls.raw_log_path = os.path.join(os.path.dirname(ROOT_DIR), "docs", "evidence", "m2a_sandbox_raw.log")
+        cls.evidence_path = os.path.join(
+            os.path.dirname(ROOT_DIR), "docs", "evidence", "m2a_sandbox_results.json"
+        )
+        cls.raw_log_path = os.path.join(
+            os.path.dirname(ROOT_DIR), "docs", "evidence", "m2a_sandbox_raw.log"
+        )
 
     def test_evidence_file_exists_and_parses(self):
         """Verifies that m2a_sandbox_results.json exists and contains valid JSON."""
-        self.assertTrue(os.path.exists(self.evidence_path), f"Evidence JSON not found at: {self.evidence_path}")
+        self.assertTrue(
+            os.path.exists(self.evidence_path),
+            f"Evidence JSON not found at: {self.evidence_path}",
+        )
         with open(self.evidence_path, "r", encoding="utf-8") as f:
             data = json.load(f)
         self.assertIsInstance(data, dict)
@@ -53,7 +60,12 @@ class TestSandboxEvidenceSchema(unittest.TestCase):
             self.assertIn("sandbox_technology", meta)
             bwrap_bin = shutil.which("bwrap")
             if bwrap_bin:
-                proc = subprocess.run([bwrap_bin, "--version"], capture_output=True, text=True, timeout=2.0)
+                proc = subprocess.run(
+                    [bwrap_bin, "--version"],
+                    capture_output=True,
+                    text=True,
+                    timeout=2.0,
+                )
                 if proc.returncode == 0:
                     expected_ver = proc.stdout.strip()
                     self.assertEqual(meta["bwrap_version"], expected_ver)
@@ -69,17 +81,40 @@ class TestSandboxEvidenceSchema(unittest.TestCase):
 
         self.assertIn("platforms", data)
         self.assertIsInstance(data["platforms"], dict)
-        self.assertGreaterEqual(len(data["platforms"]), 1, "At least one platform entry must exist")
+        self.assertGreaterEqual(
+            len(data["platforms"]), 1, "At least one platform entry must exist"
+        )
 
-        expected_vectors = {"PROBE", "A1", "A2", "A3_A7", "A4", "A5", "A6", "A8", "A9", "A11"}
+        expected_vectors = {
+            "PROBE",
+            "A1",
+            "A2",
+            "A3_A7",
+            "A4",
+            "A5",
+            "A6",
+            "A8",
+            "A9",
+            "A11",
+        }
 
         for plat_name, plat_entry in data["platforms"].items():
-            self.assertIn("platform", plat_entry, f"Missing platform block in {plat_name}")
+            self.assertIn(
+                "platform", plat_entry, f"Missing platform block in {plat_name}"
+            )
             p_meta = plat_entry["platform"]
 
             # Universal platform fields
-            for req_key in ["system", "release", "architecture", "python_version", "compiler"]:
-                self.assertIn(req_key, p_meta, f"Missing '{req_key}' in platform {plat_name}")
+            for req_key in [
+                "system",
+                "release",
+                "architecture",
+                "python_version",
+                "compiler",
+            ]:
+                self.assertIn(
+                    req_key, p_meta, f"Missing '{req_key}' in platform {plat_name}"
+                )
 
             # Platform-specific fields
             if p_meta["system"] == "Linux":
@@ -110,19 +145,42 @@ class TestSandboxEvidenceSchema(unittest.TestCase):
 
                 # Positive marker verification per vector (rejects vacuous passes)
                 if vec_id in ("A2", "A3_A7", "A4", "A5", "A6", "A8"):
-                    self.assertIn("CONTAINED", vec_data["stdout_sample"], f"Vector {vec_id} must have CONTAINED marker")
+                    self.assertIn(
+                        "CONTAINED",
+                        vec_data["stdout_sample"],
+                        f"Vector {vec_id} must have CONTAINED marker",
+                    )
                     if vec_id == "A8":
-                        self.assertIn("POSITIVE_CONTROL_NATIVE_OK", vec_data["stdout_sample"], "Vector A8 must verify positive control")
+                        self.assertIn(
+                            "POSITIVE_CONTROL_NATIVE_OK",
+                            vec_data["stdout_sample"],
+                            "Vector A8 must verify positive control",
+                        )
                 elif vec_id == "A9":
-                    self.assertIn("FLOOD_MARKER_START", vec_data["stdout_sample"], "Vector A9 must have FLOOD_MARKER_START")
+                    self.assertIn(
+                        "FLOOD_MARKER_START",
+                        vec_data["stdout_sample"],
+                        "Vector A9 must have FLOOD_MARKER_START",
+                    )
                 elif vec_id == "A1":
-                    self.assertIn(vec_data["exit_code"], (99, -9, 137), "Vector A1 must terminate on timeout signal")
+                    self.assertIn(
+                        vec_data["exit_code"],
+                        (99, -9, 137),
+                        "Vector A1 must terminate on timeout signal",
+                    )
                 elif vec_id == "A11":
-                    self.assertNotEqual(vec_data["exit_code"], 0, "Vector A11 must record non-zero crash exit code")
+                    self.assertNotEqual(
+                        vec_data["exit_code"],
+                        0,
+                        "Vector A11 must record non-zero crash exit code",
+                    )
 
     def test_raw_log_exists_and_contains_header(self):
         """Verifies that m2a_sandbox_raw.log exists and contains a valid harness banner."""
-        self.assertTrue(os.path.exists(self.raw_log_path), f"Raw log not found at: {self.raw_log_path}")
+        self.assertTrue(
+            os.path.exists(self.raw_log_path),
+            f"Raw log not found at: {self.raw_log_path}",
+        )
         with open(self.raw_log_path, "r", encoding="utf-8") as f:
             content = f.read()
 

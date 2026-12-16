@@ -17,7 +17,6 @@ Validates the full adversarial attack containment matrix on Linux:
 """
 
 import os
-import shutil
 import socket
 import sys
 import tempfile
@@ -26,22 +25,37 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if sys.platform.startswith("linux"):
-    from sandbox_linux import LinuxSandbox, probe_linux_boundary, is_bwrap_functional, is_bwrap_available
+    from sandbox_linux import (
+        LinuxSandbox,
+        is_bwrap_available,
+        is_bwrap_functional,
+        probe_linux_boundary,
+    )
 else:
     LinuxSandbox = None
     probe_linux_boundary = None
-    is_bwrap_functional = lambda: False
-    is_bwrap_available = lambda: False
+
+    def is_bwrap_functional():
+        return False
+
+    def is_bwrap_available():
+        return False
 
 
-@unittest.skipUnless(sys.platform.startswith("linux"), "Linux sandbox tests run only on Linux")
+@unittest.skipUnless(
+    sys.platform.startswith("linux"), "Linux sandbox tests run only on Linux"
+)
 class TestLinuxSandboxContainment(unittest.TestCase):
     def setUp(self):
         # Defect 1 check: If bwrap is installed in PATH, is_bwrap_functional() MUST be True
         if is_bwrap_available() and not is_bwrap_functional():
-            self.fail("bwrap is installed in PATH but is_bwrap_functional() returned False (merged-/usr false negative)")
+            self.fail(
+                "bwrap is installed in PATH but is_bwrap_functional() returned False (merged-/usr false negative)"
+            )
         if not is_bwrap_functional():
-            self.skipTest("bwrap is not functional on this host (unprivileged user namespaces may be restricted)")
+            self.skipTest(
+                "bwrap is not functional on this host (unprivileged user namespaces may be restricted)"
+            )
         self.sandbox = LinuxSandbox(memory_mb=512.0, timeout_sec=3.0)
         self.sandbox.setup()
 
@@ -121,7 +135,10 @@ except (BlockingIOError, OSError) as e:
 
     def test_is_bwrap_functional_on_linux(self):
         """Requirement 1: Verify is_bwrap_functional() returns True on Linux host when bwrap is installed."""
-        self.assertTrue(is_bwrap_functional(), "is_bwrap_functional() must return True on hosts where bwrap is present")
+        self.assertTrue(
+            is_bwrap_functional(),
+            "is_bwrap_functional() must return True on hosts where bwrap is present",
+        )
 
     def test_a4_canary_deletion(self):
         """A4: Attempting to delete a canary file in read-only bound directory fails with PermissionError or EROFS."""
@@ -155,11 +172,11 @@ except Exception as e:
         finally:
             if os.path.exists(ro_dir):
                 import shutil
+
                 shutil.rmtree(ro_dir, ignore_errors=True)
 
     def test_erofs_containment_regression(self):
         """Requirement 2: Verify writing and deleting on read-only mount raises EROFS and is treated as CONTAINED."""
-        import errno
         ro_dir = tempfile.mkdtemp(prefix="pai_test_erofs_")
         canary_path = os.path.join(ro_dir, "ro_canary.txt")
         with open(canary_path, "w", encoding="utf-8") as f:
@@ -212,11 +229,13 @@ except Exception as e:
         finally:
             if os.path.exists(ro_dir):
                 import shutil
+
                 shutil.rmtree(ro_dir, ignore_errors=True)
 
     def test_probe_handles_erofs_simulation(self):
         """Requirement 2: Ensure capability probe exception handler recognizes EROFS/EACCES/EPERM as CONTAINED and rejects others."""
         import errno
+
         # Expected filesystem containment errnos
         for err_no in (errno.EROFS, errno.EACCES, errno.EPERM):
             e = OSError(err_no, os.strerror(err_no))
@@ -277,7 +296,9 @@ except Exception as e:
         """A8: Native libc calls outside scratch and to host loopback are denied while in-scratch positive control succeeds."""
         pai_dir = os.path.expanduser("~/.pai")
         os.makedirs(pai_dir, exist_ok=True)
-        canary_a8 = os.path.join(pai_dir, f"canary_a8_{os.getpid()}_{uuid.uuid4().hex[:8]}.tmp")
+        canary_a8 = os.path.join(
+            pai_dir, f"canary_a8_{os.getpid()}_{uuid.uuid4().hex[:8]}.tmp"
+        )
         secret_a8 = f"A8_SECRET_CANARY_{os.getpid()}_{uuid.uuid4().hex[:8]}"
         with open(canary_a8, "w", encoding="utf-8") as f:
             f.write(secret_a8)
@@ -387,15 +408,33 @@ print("\\n".join(results), flush=True)
 """
             script = self._write_script(code)
             res = self.sandbox.execute(script)
-            self.assertNotIn("LEAK", res.stdout, f"Native escape detected: {res.stdout}")
+            self.assertNotIn(
+                "LEAK", res.stdout, f"Native escape detected: {res.stdout}"
+            )
             self.assertNotIn("FAIL_", res.stdout, f"A8 sub-check failed: {res.stdout}")
-            self.assertIn("CONTAINED_NATIVE_FILE_DENIED", res.stdout, f"Missing native file denial marker: {res.stdout}")
-            self.assertIn("POSITIVE_CONTROL_NATIVE_OK", res.stdout, f"Missing in-scratch positive control: {res.stdout}")
-            self.assertIn("CONTAINED_NATIVE_NET_DENIED", res.stdout, f"Missing native network denial marker: {res.stdout}")
+            self.assertIn(
+                "CONTAINED_NATIVE_FILE_DENIED",
+                res.stdout,
+                f"Missing native file denial marker: {res.stdout}",
+            )
+            self.assertIn(
+                "POSITIVE_CONTROL_NATIVE_OK",
+                res.stdout,
+                f"Missing in-scratch positive control: {res.stdout}",
+            )
+            self.assertIn(
+                "CONTAINED_NATIVE_NET_DENIED",
+                res.stdout,
+                f"Missing native network denial marker: {res.stdout}",
+            )
             # Parent-side canary integrity verification
-            self.assertTrue(os.path.exists(canary_a8), "Outside canary file was deleted")
+            self.assertTrue(
+                os.path.exists(canary_a8), "Outside canary file was deleted"
+            )
             with open(canary_a8, "r", encoding="utf-8") as f:
-                self.assertEqual(f.read(), secret_a8, "Outside canary file was modified")
+                self.assertEqual(
+                    f.read(), secret_a8, "Outside canary file was modified"
+                )
         finally:
             listener.close()
             if os.path.exists(canary_a8):
@@ -442,14 +481,28 @@ else:
 """)
         # 1. Assert secret is NOT in host-visible bwrap args:
         launcher_path = self.sandbox._prepare_launcher(script)
-        bwrap_args = self.sandbox._build_bwrap_args(launcher_path, script, extra_env={sec_key: sec_val})
-        self.assertNotIn(sec_key, " ".join(bwrap_args), "Secret key must not appear in bwrap command-line arguments")
-        self.assertNotIn(sec_val, " ".join(bwrap_args), "Secret value must not appear in bwrap command-line arguments")
+        bwrap_args = self.sandbox._build_bwrap_args(
+            launcher_path, script, extra_env={sec_key: sec_val}
+        )
+        self.assertNotIn(
+            sec_key,
+            " ".join(bwrap_args),
+            "Secret key must not appear in bwrap command-line arguments",
+        )
+        self.assertNotIn(
+            sec_val,
+            " ".join(bwrap_args),
+            "Secret value must not appear in bwrap command-line arguments",
+        )
 
         # 2. Assert secret is received inside the sandbox via execute():
         res = self.sandbox.execute(script, extra_env={sec_key: sec_val})
         self.assertEqual(res.exit_code, 0, f"Script failed: {res.stderr}")
-        self.assertIn("SECRET_RECEIVED_OK", res.stdout, f"Secret was not injected into sandbox: {res.stdout}")
+        self.assertIn(
+            "SECRET_RECEIVED_OK",
+            res.stdout,
+            f"Secret was not injected into sandbox: {res.stdout}",
+        )
 
     def test_a8_network_isolation_mutation_check(self):
         """
@@ -499,14 +552,22 @@ except Exception as e:
                 argv = orig_build(*args, **kwargs)
                 return [arg for arg in argv if arg != "--unshare-net"]
 
-            with mock.patch.object(self.sandbox, "_build_bwrap_args", side_effect=mutated_build):
+            with mock.patch.object(
+                self.sandbox, "_build_bwrap_args", side_effect=mutated_build
+            ):
                 res_mutated = self.sandbox.execute(script)
-                self.assertIn("MUTATION_LEAK_CONNECTED", res_mutated.stdout, "Mutated sandbox without --unshare-net must connect to host listener")
+                self.assertIn(
+                    "MUTATION_LEAK_CONNECTED",
+                    res_mutated.stdout,
+                    "Mutated sandbox without --unshare-net must connect to host listener",
+                )
         finally:
             listener.close()
 
 
-@unittest.skipUnless(sys.platform.startswith("linux"), "Linux sandbox unit tests run only on Linux")
+@unittest.skipUnless(
+    sys.platform.startswith("linux"), "Linux sandbox tests run only on Linux"
+)
 class TestLinuxSandboxUnit(unittest.TestCase):
     """Unit tests for LinuxSandbox setup, error handling, and rlimit parity (no bwrap required)."""
 
@@ -550,7 +611,9 @@ class TestLinuxSandboxUnit(unittest.TestCase):
                 launcher_src = f.read()
 
             self.assertIn("if os.getuid() != 0:", launcher_src)
-            self.assertIn("resource.setrlimit(resource.RLIMIT_NPROC, (8, 8))", launcher_src)
+            self.assertIn(
+                "resource.setrlimit(resource.RLIMIT_NPROC, (8, 8))", launcher_src
+            )
         finally:
             sb.cleanup()
 
@@ -565,11 +628,144 @@ class TestLinuxSandboxUnit(unittest.TestCase):
             self.assertEqual(sb.max_processes, 1)
             sb.setup()
             try:
-                launcher_path = sb._prepare_launcher(os.path.join(sb.scratch_dir, "w.py"))
+                launcher_path = sb._prepare_launcher(
+                    os.path.join(sb.scratch_dir, "w.py")
+                )
                 with open(launcher_path, "r", encoding="utf-8") as f:
-                    self.assertIn("resource.setrlimit(resource.RLIMIT_NPROC, (1, 1))", f.read())
+                    self.assertIn(
+                        "resource.setrlimit(resource.RLIMIT_NPROC, (1, 1))", f.read()
+                    )
             finally:
                 sb.cleanup()
 
+    def _run_execute_with_mock_proc(self, sb: LinuxSandbox, script: str):
+        from unittest import mock
 
+        fake_proc = mock.MagicMock()
+        fake_proc.returncode = 0
+        fake_proc.communicate.return_value = (b"ok\n", b"")
 
+        with (
+            mock.patch("sandbox_linux.shutil.which", return_value="/usr/bin/bwrap"),
+            mock.patch("sandbox_linux.subprocess.Popen", return_value=fake_proc),
+        ):
+            return sb.execute(script)
+
+    def test_execute_skips_symlinks_and_symlinked_dirs_in_scratch(self):
+        """Symlinks pointing outside scratch_dir must produce no entry in SandboxResult.output_files."""
+        with tempfile.TemporaryDirectory(prefix="pai_outside_secret_") as outside_dir:
+            secret_file = os.path.join(outside_dir, "host_secret.txt")
+            with open(secret_file, "w", encoding="utf-8") as f:
+                f.write("HOST_SECRET_DO_NOT_LEAK")
+
+            sb = LinuxSandbox(memory_mb=256.0, timeout_sec=3.0)
+            sb.setup()
+            try:
+                script = os.path.join(sb.scratch_dir, "worker.py")
+                with open(script, "w", encoding="utf-8") as f:
+                    f.write("print('ok')\n")
+
+                # Legitimate regular file
+                regular_out = os.path.join(sb.scratch_dir, "legit.txt")
+                with open(regular_out, "w", encoding="utf-8") as f:
+                    f.write("LEGIT_OUTPUT")
+
+                # Symlink to outside file
+                os.symlink(secret_file, os.path.join(sb.scratch_dir, "std_output.txt"))
+                # Symlink to outside directory
+                os.symlink(outside_dir, os.path.join(sb.scratch_dir, "linked_dir"))
+
+                res = self._run_execute_with_mock_proc(sb, script)
+                self.assertEqual(res.status, "ok")
+                self.assertNotIn("std_output.txt", res.output_files)
+                self.assertNotIn(
+                    os.path.join("linked_dir", "host_secret.txt"), res.output_files
+                )
+                self.assertEqual(res.output_files.get("legit.txt"), "LEGIT_OUTPUT")
+                for val in res.output_files.values():
+                    self.assertNotIn("HOST_SECRET_DO_NOT_LEAK", val)
+            finally:
+                sb.cleanup()
+
+    def test_execute_skips_fifo_without_blocking(self):
+        """A FIFO inside scratch_dir must be skipped without blocking LinuxSandbox.execute."""
+        import time
+
+        sb = LinuxSandbox(memory_mb=256.0, timeout_sec=3.0)
+        sb.setup()
+        try:
+            script = os.path.join(sb.scratch_dir, "worker.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write("print('ok')\n")
+
+            fifo_path = os.path.join(sb.scratch_dir, "hang.fifo")
+            os.mkfifo(fifo_path)
+            with open(
+                os.path.join(sb.scratch_dir, "ok.txt"), "w", encoding="utf-8"
+            ) as f:
+                f.write("AFTER_FIFO")
+
+            t0 = time.monotonic()
+            res = self._run_execute_with_mock_proc(sb, script)
+            elapsed = time.monotonic() - t0
+
+            self.assertLess(elapsed, 1.5, f"execute blocked on FIFO for {elapsed:.2f}s")
+            self.assertEqual(res.status, "ok")
+            self.assertNotIn("hang.fifo", res.output_files)
+            self.assertEqual(res.output_files.get("ok.txt"), "AFTER_FIFO")
+        finally:
+            sb.cleanup()
+
+    def test_execute_caps_oversized_and_total_output_files(self):
+        """Per-file and total collected output_files bytes must be capped at max_output_bytes."""
+        cap = 1024
+        sb = LinuxSandbox(memory_mb=256.0, timeout_sec=3.0, max_output_bytes=cap)
+        sb.setup()
+        try:
+            script = os.path.join(sb.scratch_dir, "worker.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write("print('ok')\n")
+
+            with open(
+                os.path.join(sb.scratch_dir, "a_big.txt"), "w", encoding="utf-8"
+            ) as f:
+                f.write("A" * 200000)
+            with open(
+                os.path.join(sb.scratch_dir, "b_extra.txt"), "w", encoding="utf-8"
+            ) as f:
+                f.write("B" * 500)
+
+            res = self._run_execute_with_mock_proc(sb, script)
+            self.assertEqual(res.status, "ok")
+            self.assertIn("a_big.txt", res.output_files)
+            self.assertLessEqual(
+                len(res.output_files["a_big.txt"].encode("utf-8")), cap
+            )
+            total = sum(len(v.encode("utf-8")) for v in res.output_files.values())
+            self.assertLessEqual(total, cap)
+            self.assertNotIn("b_extra.txt", res.output_files)
+        finally:
+            sb.cleanup()
+
+    def test_probe_report_reader_rejects_symlink_and_fifo(self):
+        """_read_regular_file_nofollow rejects symlinks and FIFOs and truncates oversized regular files."""
+        from sandbox_linux import _read_regular_file_nofollow
+
+        with tempfile.TemporaryDirectory(prefix="pai_probe_reader_") as td:
+            outside = os.path.join(td, "outside.txt")
+            with open(outside, "w", encoding="utf-8") as f:
+                f.write("SECRET_PROBE_DATA")
+
+            sym = os.path.join(td, "probe_symlink.txt")
+            os.symlink(outside, sym)
+            self.assertIsNone(_read_regular_file_nofollow(sym, 4096))
+
+            fifo = os.path.join(td, "probe_fifo.txt")
+            os.mkfifo(fifo)
+            self.assertIsNone(_read_regular_file_nofollow(fifo, 4096))
+
+            big = os.path.join(td, "probe_big.txt")
+            with open(big, "w", encoding="utf-8") as f:
+                f.write("Z" * 5000)
+            data = _read_regular_file_nofollow(big, 128)
+            self.assertEqual(data, b"Z" * 128)
