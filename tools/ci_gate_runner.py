@@ -20,11 +20,13 @@ structured pass (0) and fail (1) exit codes across four gate modes:
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import os
 import sys
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
@@ -51,6 +53,7 @@ DEFAULT_MIN_TESTS: Dict[str, Dict[str, int]] = {
 FULL_SUITE_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
     "win32": (
         "Linux sandbox tests run only on Linux",
+        "Linux sandbox unit tests run only on Linux",
         "symlinks need privileges on Windows",
         "symlink creation needs privileges on Windows",
         "Symlinks require privilege on Windows",
@@ -60,6 +63,8 @@ FULL_SUITE_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
         "needs a non-root POSIX user",
         "mklink /J not permitted in current environment",
         "mklink /J failed",
+        "POSIX live process teardown test",
+        "POSIX parent-PID watchdog test",
     ),
     "linux": (
         "Win32 sandbox tests run only on Windows",
@@ -87,11 +92,81 @@ DIFFERENTIAL_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
     ),
 }
 
+# Default suite timeout budgets (seconds) per gate mode.
+# Set --timeout-seconds 0 locally to disable the timeout guard.
+DEFAULT_TIMEOUT_SECONDS: Dict[str, int] = {
+    "sandbox-suite": 600,
+    "full-suite": 1200,
+    "differential": 600,
+}
+
 DIFFERENTIAL_MODULES: Tuple[str, ...] = (
     "test_bridge_differential",
     "test_ingest_differential",
     "test_updater_differential",
 )
+
+BRIDGE_ENV_KEYS: Tuple[str, ...] = (
+    "PAI_USE_RUST_CORE",
+    "HUGUR_USE_RUST_CORE",
+    "PAI_RUST_FALLBACK_PYTHON",
+    "HUGUR_RUST_FALLBACK_PYTHON",
+    "PAI_SHADOW_COMPARE",
+    "HUGUR_SHADOW_COMPARE",
+    "PAI_REQUIRE_RUST_CORE",
+    "HUGUR_REQUIRE_RUST_CORE",
+)
+
+BRIDGE_ATTR_KEYS: Tuple[str, ...] = (
+    "PAI_USE_RUST_CORE",
+    "HUGUR_USE_RUST_CORE",
+    "PAI_RUST_FALLBACK_PYTHON",
+    "HUGUR_RUST_FALLBACK_PYTHON",
+    "PAI_SHADOW_COMPARE",
+    "HUGUR_SHADOW_COMPARE",
+)
+
+
+def _get_bridge_module():
+    """Returns the pai_core_bridge module, importing it if available."""
+    mod = sys.modules.get("pai_core_bridge")
+    if mod is not None:
+        return mod
+    try:
+        ensure_research_paths()
+        import pai_core_bridge as mod  # type: ignore[import-not-found]
+        return mod
+    except Exception:
+        return None
+
+
+def snapshot_bridge_state() -> Dict[str, object]:
+    """Captures bridge environment variables, module attributes, and effective mode."""
+    state: Dict[str, object] = {}
+    for key in BRIDGE_ENV_KEYS:
+        state[f"env.{key}"] = os.environ.get(key)
+    mod = _get_bridge_module()
+    if mod is not None:
+        for attr in BRIDGE_ATTR_KEYS:
+            if hasattr(mod, attr):
+                state[f"attr.{attr}"] = getattr(mod, attr)
+        if hasattr(mod, "is_rust_core_enabled"):
+            state["effective.is_rust_core_enabled"] = mod.is_rust_core_enabled()
+        if hasattr(mod, "get_bridge_mode"):
+            state["effective.get_bridge_mode"] = mod.get_bridge_mode()
+    return state
+
+
+def diff_bridge_state(
+    before: Dict[str, object],
+    after: Dict[str, object],
+) -> List[str]:
+    """Returns human-readable descriptions of any bridge flag drift between snapshots."""
+    diffs: List[str] = []
+    for key in sorted(set(before.keys()) | set(after.keys())):
+        if before.get(key) != after.get(key):
+            diffs.append(f"{key}: {before.get(key)!r} -> {after.get(key)!r}")
+    return diffs
 
 
 def normalize_platform(platform_name: Optional[str] = None) -> str:
@@ -231,6 +306,43 @@ def run_sandbox_probe(platform_name: Optional[str] = None) -> int:
     return 1
 
 
+def _non_negative_int(value: str) -> int:
+    """argparse type validator accepting non-negative integers (0 disables timeout)."""
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid int value: {value!r}") from exc
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("timeout must be >= 0 (0 disables timeout)")
+    return parsed
+
+
+@contextmanager
+def _suite_timeout_guard(timeout_seconds: int) -> Iterator[None]:
+    """
+    Arms a cross-platform faulthandler watchdog around in-process unittest execution.
+    When timeout_seconds == 0, the guard is disabled.
+    """
+    if timeout_seconds < 0:
+        raise ValueError(f"timeout_seconds must be >= 0, got {timeout_seconds}")
+    armed = False
+    if timeout_seconds > 0:
+        try:
+            sys.stderr.fileno()
+        except Exception:
+            if sys.__stderr__ is not None:
+                faulthandler.dump_traceback_later(timeout_seconds, exit=True, file=sys.__stderr__)
+                armed = True
+        else:
+            faulthandler.dump_traceback_later(timeout_seconds, exit=True)
+            armed = True
+    try:
+        yield
+    finally:
+        if armed:
+            faulthandler.cancel_dump_traceback_later()
+
+
 def _run_suite_in_research_dir(
     suite: unittest.TestSuite,
     verbosity: int = 2,
@@ -250,6 +362,7 @@ def run_sandbox_suite(
     *,
     min_tests: Optional[int] = None,
     verbosity: int = 2,
+    timeout_seconds: Optional[int] = None,
 ) -> int:
     """Runs the platform sandbox adversarial suite enforcing zero skips and non-zero test count."""
     plat = normalize_platform(platform_name)
@@ -265,6 +378,18 @@ def run_sandbox_suite(
         print(f"FATAL: sandbox-suite is not supported on platform '{plat}'", file=sys.stderr)
         return 1
 
+    effective_timeout = (
+        DEFAULT_TIMEOUT_SECONDS["sandbox-suite"]
+        if timeout_seconds is None
+        else timeout_seconds
+    )
+    if effective_timeout < 0:
+        print(
+            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
+            file=sys.stderr,
+        )
+        return 1
+
     floor = min_tests if min_tests is not None else DEFAULT_MIN_TESTS["sandbox-suite"][plat]
     orig_cwd = os.getcwd()
     try:
@@ -272,7 +397,8 @@ def run_sandbox_suite(
         loader = unittest.TestLoader()
         suite = loader.loadTestsFromName(module_name)
         runner = unittest.TextTestRunner(verbosity=verbosity)
-        result = runner.run(suite)
+        with _suite_timeout_guard(effective_timeout):
+            result = runner.run(suite)
     except Exception as exc:
         print(f"FATAL: Failed to load or execute {module_name}: {exc}", file=sys.stderr)
         return 1
@@ -295,11 +421,24 @@ def run_full_suite(
     min_tests: Optional[int] = None,
     extra_allowed_skips: Optional[Sequence[str]] = None,
     verbosity: int = 2,
+    timeout_seconds: Optional[int] = None,
 ) -> int:
     """Runs full research/tests unittest discovery with minimum test floor and skip allowlist."""
     plat = normalize_platform(platform_name)
     if plat not in FULL_SUITE_ALLOWED_SKIPS:
         print(f"FATAL: full-suite has no configured policy for platform '{plat}'", file=sys.stderr)
+        return 1
+
+    effective_timeout = (
+        DEFAULT_TIMEOUT_SECONDS["full-suite"]
+        if timeout_seconds is None
+        else timeout_seconds
+    )
+    if effective_timeout < 0:
+        print(
+            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
+            file=sys.stderr,
+        )
         return 1
 
     ensure_research_paths()
@@ -309,26 +448,39 @@ def run_full_suite(
         allowlist.extend(extra_allowed_skips)
 
     orig_cwd = os.getcwd()
+    before_bridge_state: Dict[str, object] = {}
+    after_bridge_state: Dict[str, object] = {}
     try:
         os.chdir(str(RESEARCH_DIR))
         loader = unittest.TestLoader()
         suite = loader.discover("tests")
+        before_bridge_state = snapshot_bridge_state()
         runner = unittest.TextTestRunner(verbosity=verbosity)
-        result = runner.run(suite)
+        with _suite_timeout_guard(effective_timeout):
+            result = runner.run(suite)
+        after_bridge_state = snapshot_bridge_state()
     except Exception as exc:
         print(f"FATAL: Failed to discover or execute full test suite: {exc}", file=sys.stderr)
         return 1
     finally:
         os.chdir(orig_cwd)
 
+    gate_label = f"Full test suite ({plat})"
     passed, msg = validate_test_result(
         result,
-        gate_label=f"Full test suite ({plat})",
+        gate_label=gate_label,
         min_tests=floor,
         allowed_skips=allowlist,
         allow_any_skips=True,
     )
     print(msg, file=sys.stdout if passed else sys.stderr)
+    drift = diff_bridge_state(before_bridge_state, after_bridge_state)
+    if drift:
+        print(
+            f"FATAL: {gate_label} detected bridge flag state drift: " + "; ".join(drift),
+            file=sys.stderr,
+        )
+        return 1
     return 0 if passed else 1
 
 
@@ -338,11 +490,24 @@ def run_differential(
     min_tests: Optional[int] = None,
     extra_allowed_skips: Optional[Sequence[str]] = None,
     verbosity: int = 2,
+    timeout_seconds: Optional[int] = None,
 ) -> int:
     """Runs differential Rust-vs-Python suites for PAI_USE_RUST_CORE=0 and PAI_USE_RUST_CORE=1."""
     plat = normalize_platform(platform_name)
     if plat not in DIFFERENTIAL_ALLOWED_SKIPS:
         print(f"FATAL: differential has no configured policy for platform '{plat}'", file=sys.stderr)
+        return 1
+
+    effective_timeout = (
+        DEFAULT_TIMEOUT_SECONDS["differential"]
+        if timeout_seconds is None
+        else timeout_seconds
+    )
+    if effective_timeout < 0:
+        print(
+            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
+            file=sys.stderr,
+        )
         return 1
 
     ensure_research_paths()
@@ -352,24 +517,32 @@ def run_differential(
         allowlist.extend(extra_allowed_skips)
 
     orig_cwd = os.getcwd()
-    orig_use = os.environ.get("PAI_USE_RUST_CORE")
-    orig_req = os.environ.get("PAI_REQUIRE_RUST_CORE")
-    orig_hugur_req = os.environ.get("HUGUR_REQUIRE_RUST_CORE")
+    orig_env = {k: os.environ.get(k) for k in BRIDGE_ENV_KEYS}
+    bridge_mod = _get_bridge_module()
+    orig_attrs = (
+        {attr: getattr(bridge_mod, attr) for attr in BRIDGE_ATTR_KEYS if hasattr(bridge_mod, attr)}
+        if bridge_mod is not None
+        else {}
+    )
     try:
         os.chdir(str(RESEARCH_DIR))
         for flag_val in ("0", "1"):
             os.environ["PAI_USE_RUST_CORE"] = flag_val
+            os.environ.pop("HUGUR_USE_RUST_CORE", None)
             if flag_val == "0":
                 os.environ.pop("PAI_REQUIRE_RUST_CORE", None)
                 os.environ.pop("HUGUR_REQUIRE_RUST_CORE", None)
             else:
-                if orig_req is not None:
-                    os.environ["PAI_REQUIRE_RUST_CORE"] = orig_req
-                if orig_hugur_req is not None:
-                    os.environ["HUGUR_REQUIRE_RUST_CORE"] = orig_hugur_req
+                if orig_env["PAI_REQUIRE_RUST_CORE"] is not None:
+                    os.environ["PAI_REQUIRE_RUST_CORE"] = orig_env["PAI_REQUIRE_RUST_CORE"]
+                if orig_env["HUGUR_REQUIRE_RUST_CORE"] is not None:
+                    os.environ["HUGUR_REQUIRE_RUST_CORE"] = orig_env["HUGUR_REQUIRE_RUST_CORE"]
 
-            if "pai_core_bridge" in sys.modules:
-                sys.modules["pai_core_bridge"].PAI_USE_RUST_CORE = (flag_val == "1")
+            bridge_mod = _get_bridge_module()
+            if bridge_mod is not None:
+                bridge_mod.PAI_USE_RUST_CORE = (flag_val == "1")
+                if hasattr(bridge_mod, "HUGUR_USE_RUST_CORE"):
+                    bridge_mod.HUGUR_USE_RUST_CORE = (flag_val == "1")
 
             print(
                 f"=== RUNNING DIFFERENTIAL SUITES ({plat}) WITH PAI_USE_RUST_CORE={flag_val} ==="
@@ -377,17 +550,28 @@ def run_differential(
             loader = unittest.TestLoader()
             suites = [loader.loadTestsFromName(mod) for mod in DIFFERENTIAL_MODULES]
             all_suite = unittest.TestSuite(suites)
+            before_bridge_state = snapshot_bridge_state()
             runner = unittest.TextTestRunner(verbosity=verbosity)
-            result = runner.run(all_suite)
+            with _suite_timeout_guard(effective_timeout):
+                result = runner.run(all_suite)
+            after_bridge_state = snapshot_bridge_state()
 
+            gate_label = f"Differential suite ({plat}, PAI_USE_RUST_CORE={flag_val})"
             passed, msg = validate_test_result(
                 result,
-                gate_label=f"Differential suite ({plat}, PAI_USE_RUST_CORE={flag_val})",
+                gate_label=gate_label,
                 min_tests=floor,
                 allowed_skips=allowlist,
                 allow_any_skips=True,
             )
             print(msg, file=sys.stdout if passed else sys.stderr)
+            drift = diff_bridge_state(before_bridge_state, after_bridge_state)
+            if drift:
+                print(
+                    f"FATAL: {gate_label} detected bridge flag state drift: " + "; ".join(drift),
+                    file=sys.stderr,
+                )
+                return 1
             if not passed:
                 return 1
         return 0
@@ -396,18 +580,15 @@ def run_differential(
         return 1
     finally:
         os.chdir(orig_cwd)
-        if orig_use is not None:
-            os.environ["PAI_USE_RUST_CORE"] = orig_use
-        else:
-            os.environ.pop("PAI_USE_RUST_CORE", None)
-        if orig_req is not None:
-            os.environ["PAI_REQUIRE_RUST_CORE"] = orig_req
-        else:
-            os.environ.pop("PAI_REQUIRE_RUST_CORE", None)
-        if orig_hugur_req is not None:
-            os.environ["HUGUR_REQUIRE_RUST_CORE"] = orig_hugur_req
-        else:
-            os.environ.pop("HUGUR_REQUIRE_RUST_CORE", None)
+        for key, val in orig_env.items():
+            if val is not None:
+                os.environ[key] = val
+            else:
+                os.environ.pop(key, None)
+        bridge_mod = sys.modules.get("pai_core_bridge")
+        if bridge_mod is not None:
+            for attr, val in orig_attrs.items():
+                setattr(bridge_mod, attr, val)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -443,6 +624,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=2,
         help="unittest runner verbosity (default: 2).",
     )
+    parser.add_argument(
+        "--timeout-seconds",
+        type=_non_negative_int,
+        default=None,
+        help=(
+            "Optional suite timeout in seconds (0 disables the timeout guard; "
+            "defaults: sandbox-suite=600, full-suite=1200, differential=600)."
+        ),
+    )
     return parser
 
 
@@ -457,6 +647,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             platform_name=args.platform,
             min_tests=args.min_tests,
             verbosity=args.verbosity,
+            timeout_seconds=args.timeout_seconds,
         )
     if args.mode == "full-suite":
         return run_full_suite(
@@ -464,6 +655,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             min_tests=args.min_tests,
             extra_allowed_skips=args.allow_skip,
             verbosity=args.verbosity,
+            timeout_seconds=args.timeout_seconds,
         )
     if args.mode == "differential":
         return run_differential(
@@ -471,6 +663,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             min_tests=args.min_tests,
             extra_allowed_skips=args.allow_skip,
             verbosity=args.verbosity,
+            timeout_seconds=args.timeout_seconds,
         )
 
     print(f"FATAL: Unknown gate mode: {args.mode}", file=sys.stderr)

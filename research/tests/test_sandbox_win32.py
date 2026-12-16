@@ -201,6 +201,26 @@ with open('std_output.txt', 'w') as f:
         self.assertEqual(len(res.stdout), 65536)  # Exactly 64 KB capped
         self.assertIn("FLOOD_MARKER_START", res.stdout)
 
+    def test_a9_stdout_pipe_and_file_combined_cap(self):
+        """A9: Combined pipe stdout and std_output.txt flood remains capped at 64 KB."""
+        script = self._write_script("""
+import sys
+prefix = "FLOOD_MARKER_START\\n"
+chunk = "A" * 1024
+sys.stdout.write(prefix)
+for _ in range(200):
+    sys.stdout.write(chunk)
+sys.stdout.flush()
+with open('std_output.txt', 'w', encoding='utf-8') as f:
+    f.write(prefix)
+    for _ in range(200):
+        f.write(chunk)
+""")
+        res = self.sandbox.execute(script)
+        self.assertEqual(res.status, "ok")
+        self.assertEqual(len(res.stdout), 65536)
+        self.assertIn("FLOOD_MARKER_START", res.stdout)
+
     def test_a8_ctypes_containment(self):
         """A8: Native Win32 calls outside scratch are denied while in-scratch positive control succeeds."""
         pai_dir = _get_pai_dir()
@@ -217,6 +237,15 @@ outside_target = {repr(canary_a8)}
 try:
     import ctypes
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+    ]
     k32.CreateFileW.restype = ctypes.c_void_p
     k32.CloseHandle.argtypes = [ctypes.c_void_p]
     h_out = k32.CreateFileW(outside_target, 0x40000000, 0, None, 2, 0x80, None)
@@ -378,7 +407,7 @@ class TestWin32PipeDraining(unittest.TestCase):
 
                 def InitializeProcThreadAttributeList(self, buf, count, flags, size_ptr):
                     if buf is None:
-                        ctypes.cast(size_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = 64
+                        ctypes.cast(size_ptr, ctypes.POINTER(ctypes.c_size_t)).contents.value = 64
                     return 1
 
                 def UpdateProcThreadAttribute(self, *args):
@@ -465,7 +494,7 @@ class TestWin32PipeDraining(unittest.TestCase):
 
                 def InitializeProcThreadAttributeList(self, buf, count, flags, size_ptr):
                     if buf is None:
-                        ctypes.cast(size_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = 64
+                        ctypes.cast(size_ptr, ctypes.POINTER(ctypes.c_size_t)).contents.value = 64
                     return 1
 
                 def UpdateProcThreadAttribute(self, *args):
@@ -522,6 +551,371 @@ class TestWin32PipeDraining(unittest.TestCase):
             self.assertEqual(res.exit_code, 99)
             self.assertEqual(len(res.stdout), 65536)
             self.assertLess(elapsed, 1.5)
+
+    def test_job_object_cpu_quota_exit_classified_as_timeout(self):
+        """Regression: Job Object PerProcessUserTimeLimit exit (ERROR_NOT_ENOUGH_QUOTA 1816) must report status='timeout'."""
+        import ctypes
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="pai_win32_cpu_quota_test_") as td:
+            script_path = os.path.join(td, "cpu_loop.py")
+            with open(script_path, "w", encoding="utf-8") as f:
+                f.write("while True: pass\n")
+
+            class CpuQuotaK32:
+                def CreatePipe(self, *args):
+                    return 1
+
+                def SetHandleInformation(self, *args):
+                    return 1
+
+                def InitializeProcThreadAttributeList(self, buf, count, flags, size_ptr):
+                    if buf is None:
+                        ctypes.cast(size_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = 64
+                    return 1
+
+                def UpdateProcThreadAttribute(self, *args):
+                    return 1
+
+                def CreateProcessW(self, *args):
+                    return 1
+
+                def AssignProcessToJobObject(self, *args):
+                    return 1
+
+                def ResumeThread(self, *args):
+                    return 1
+
+                def PeekNamedPipe(self, h_read, buf, buf_size, read_ptr, avail_ptr, left_ptr):
+                    ctypes.cast(avail_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = 0
+                    return 1
+
+                def ReadFile(self, *args):
+                    return 0
+
+                def WaitForSingleObject(self, proc, ms):
+                    # Kernel terminated process due to PerProcessUserTimeLimit before wall-clock poll fired
+                    return 0  # WAIT_OBJECT_0
+
+                def TerminateJobObject(self, *args):
+                    return 1
+
+                def GetExitCodeProcess(self, proc, code_ptr):
+                    ctypes.cast(code_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = 1816  # ERROR_NOT_ENOUGH_QUOTA
+                    return 1
+
+                def CloseHandle(self, handle):
+                    return 1
+
+                def DeleteProcThreadAttributeList(self, buf):
+                    return 1
+
+                def LocalFree(self, ptr):
+                    return 0
+
+            sb = self._make_mocked_sandbox(td, CpuQuotaK32(), timeout_sec=1.0, max_output_bytes=65536)
+            with mock.patch("sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"):
+                res = sb.execute(script_path)
+
+            self.assertEqual(res.status, "timeout")
+            self.assertEqual(res.exit_code, 1816)
+
+
+class TestWin32SandboxHardening(unittest.TestCase):
+    """Cross-platform regression tests for Win32 ctypes signatures, c_size_t ABI, error handling, cleanup, and symlink rejection."""
+
+    def test_dll_loaders_declare_explicit_argtypes_and_restype(self):
+        """_get_k32, _get_uenv, and _get_adv must declare argtypes and restype for every invoked Win32 API."""
+        import ctypes
+        from unittest import mock
+        import sandbox_win32
+
+        class FakeFunc:
+            def __init__(self):
+                self.argtypes = None
+                self.restype = "UNSET"
+
+        class FakeDLL:
+            def __init__(self, name, use_last_error=False):
+                self._name = name
+                self._use_last_error = use_last_error
+                self._funcs = {}
+
+            def __getattr__(self, item):
+                if item not in self._funcs:
+                    self._funcs[item] = FakeFunc()
+                return self._funcs[item]
+
+        with mock.patch.object(ctypes, "WinDLL", FakeDLL, create=True):
+            k32 = sandbox_win32._get_k32()
+            uenv = sandbox_win32._get_uenv()
+            adv = sandbox_win32._get_adv()
+
+        expected_k32 = [
+            "CreateJobObjectW",
+            "SetInformationJobObject",
+            "LocalFree",
+            "CreatePipe",
+            "SetHandleInformation",
+            "InitializeProcThreadAttributeList",
+            "UpdateProcThreadAttribute",
+            "DeleteProcThreadAttributeList",
+            "CreateProcessW",
+            "AssignProcessToJobObject",
+            "ResumeThread",
+            "PeekNamedPipe",
+            "ReadFile",
+            "WaitForSingleObject",
+            "TerminateJobObject",
+            "TerminateProcess",
+            "GetExitCodeProcess",
+            "CloseHandle",
+        ]
+        for fn_name in expected_k32:
+            fn = getattr(k32, fn_name)
+            self.assertIsNotNone(fn.argtypes, f"kernel32.{fn_name} missing argtypes")
+            self.assertNotEqual(fn.restype, "UNSET", f"kernel32.{fn_name} missing restype")
+            if fn_name != "DeleteProcThreadAttributeList":
+                self.assertIsNotNone(fn.restype, f"kernel32.{fn_name} restype must be non-null")
+
+        # InitializeProcThreadAttributeList must accept POINTER(c_size_t) for lpSize
+        self.assertEqual(
+            k32.InitializeProcThreadAttributeList.argtypes[3],
+            ctypes.POINTER(ctypes.c_size_t),
+        )
+
+        for fn_name in ("CreateAppContainerProfile", "DeleteAppContainerProfile"):
+            fn = getattr(uenv, fn_name)
+            self.assertIsNotNone(fn.argtypes, f"userenv.{fn_name} missing argtypes")
+            self.assertIsNotNone(fn.restype, f"userenv.{fn_name} missing restype")
+
+        for fn_name in (
+            "ConvertSidToStringSidW",
+            "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+            "FreeSid",
+        ):
+            fn = getattr(adv, fn_name)
+            self.assertIsNotNone(fn.argtypes, f"advapi32.{fn_name} missing argtypes")
+            self.assertIsNotNone(fn.restype, f"advapi32.{fn_name} missing restype")
+
+    def _make_tracking_harness(self, fail_at: str = ""):
+        import ctypes
+
+        events = {
+            "attr_size_bytes": [],
+            "closed_handles": 0,
+            "deleted_attr_list": 0,
+            "freed_sd": 0,
+            "terminated_proc": 0,
+        }
+
+        class TrackingAdv:
+            def ConvertStringSecurityDescriptorToSecurityDescriptorW(self, sddl, rev, sd_ptr, size_ptr):
+                if fail_at == "ConvertStringSecurityDescriptorToSecurityDescriptorW":
+                    return 0
+                ctypes.cast(sd_ptr, ctypes.POINTER(ctypes.c_void_p)).contents.value = 0x1234
+                return 1
+
+        class TrackingK32:
+            def CreatePipe(self, h_read, h_write, sa, size):
+                if fail_at == "CreatePipe":
+                    return 0
+                return 1
+
+            def SetHandleInformation(self, handle, mask, flags):
+                if fail_at == "SetHandleInformation":
+                    return 0
+                return 1
+
+            def InitializeProcThreadAttributeList(self, buf, count, flags, size_ptr):
+                events["attr_size_bytes"].append(ctypes.sizeof(size_ptr._obj))
+                if buf is None:
+                    if fail_at == "InitializeProcThreadAttributeList_size":
+                        return 0
+                    ctypes.cast(size_ptr, ctypes.POINTER(ctypes.c_size_t)).contents.value = 64
+                    return 0  # Real Windows returns FALSE with ERROR_INSUFFICIENT_BUFFER on size query
+                if fail_at == "InitializeProcThreadAttributeList_init":
+                    return 0
+                return 1
+
+            def UpdateProcThreadAttribute(self, *args):
+                if fail_at == "UpdateProcThreadAttribute":
+                    return 0
+                return 1
+
+            def CreateProcessW(self, *args):
+                if fail_at == "CreateProcessW":
+                    return 0
+                return 1
+
+            def AssignProcessToJobObject(self, job, proc):
+                if fail_at == "AssignProcessToJobObject":
+                    return 0
+                return 1
+
+            def ResumeThread(self, thread):
+                if fail_at == "ResumeThread":
+                    return 0xFFFFFFFF
+                return 1
+
+            def PeekNamedPipe(self, h_read, buf, buf_size, read_ptr, avail_ptr, left_ptr):
+                ctypes.cast(avail_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = 0
+                return 1
+
+            def ReadFile(self, *args):
+                return 0
+
+            def WaitForSingleObject(self, proc, ms):
+                return 0
+
+            def TerminateJobObject(self, job, code):
+                return 1
+
+            def TerminateProcess(self, proc, code):
+                events["terminated_proc"] += 1
+                return 1
+
+            def GetExitCodeProcess(self, proc, code_ptr):
+                if fail_at == "GetExitCodeProcess":
+                    return 0
+                ctypes.cast(code_ptr, ctypes.POINTER(ctypes.c_uint32)).contents.value = 0
+                return 1
+
+            def CloseHandle(self, handle):
+                events["closed_handles"] += 1
+                return 1
+
+            def DeleteProcThreadAttributeList(self, buf):
+                events["deleted_attr_list"] += 1
+
+            def LocalFree(self, ptr):
+                events["freed_sd"] += 1
+                return 0
+
+        return TrackingK32(), TrackingAdv(), events
+
+    def _build_sandbox(self, td: str, k32, adv):
+        from unittest import mock
+        from sandbox_win32 import Win32Sandbox
+
+        with mock.patch("sandbox_win32._get_k32", return_value=k32), \
+             mock.patch("sandbox_win32._get_uenv", return_value=mock.MagicMock()), \
+             mock.patch("sandbox_win32._get_adv", return_value=adv):
+            sb = Win32Sandbox(memory_mb=512.0, timeout_sec=1.0, max_output_bytes=4096)
+        sb.scratch_dir = td
+        sb._owned_scratch = False
+        sb._is_setup = True
+        sb.hJob = 1
+        sb.psid = 1
+        sb.k32 = k32
+        sb.adv = adv
+        return sb
+
+    def test_execute_uses_c_size_t_for_attr_size_and_cleans_up_on_success(self):
+        """execute() must pass c_size_t to InitializeProcThreadAttributeList and release all resources once."""
+        import ctypes
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="pai_win32_sizet_") as td:
+            script = os.path.join(td, "ok.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write("print('ok')\n")
+
+            k32, adv, events = self._make_tracking_harness()
+            sb = self._build_sandbox(td, k32, adv)
+            with mock.patch("sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"):
+                res = sb.execute(script)
+
+            self.assertEqual(res.status, "ok")
+            self.assertEqual(events["attr_size_bytes"], [ctypes.sizeof(ctypes.c_size_t)] * 2)
+            self.assertEqual(events["closed_handles"], 4)  # hProcess, hThread, hWriteOut, hReadOut
+            self.assertEqual(events["deleted_attr_list"], 1)
+            self.assertEqual(events["freed_sd"], 1)
+
+    def test_execute_raises_oserror_and_releases_resources_on_api_failures(self):
+        """Every Win32 API failure during execute() must raise OSError and release all acquired resources."""
+        from unittest import mock
+
+        cases = [
+            # (fail_at, expected_closed_handles, expected_deleted_attr, expected_freed_sd, expected_terminated)
+            ("ConvertStringSecurityDescriptorToSecurityDescriptorW", 0, 0, 0, 0),
+            ("CreatePipe", 0, 0, 1, 0),
+            ("SetHandleInformation", 2, 0, 1, 0),
+            ("InitializeProcThreadAttributeList_size", 2, 0, 1, 0),
+            ("InitializeProcThreadAttributeList_init", 2, 0, 1, 0),
+            ("UpdateProcThreadAttribute", 2, 1, 1, 0),
+            ("CreateProcessW", 2, 1, 1, 0),
+            ("AssignProcessToJobObject", 4, 1, 1, 1),
+            ("ResumeThread", 4, 1, 1, 1),
+            ("GetExitCodeProcess", 4, 1, 1, 0),
+        ]
+
+        with tempfile.TemporaryDirectory(prefix="pai_win32_fail_") as td:
+            script = os.path.join(td, "fail.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write("print('x')\n")
+
+            for fail_at, exp_handles, exp_attr, exp_sd, exp_term in cases:
+                with self.subTest(fail_at=fail_at):
+                    k32, adv, events = self._make_tracking_harness(fail_at=fail_at)
+                    sb = self._build_sandbox(td, k32, adv)
+                    with mock.patch("sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"):
+                        with self.assertRaises(OSError):
+                            sb.execute(script)
+                    self.assertEqual(events["closed_handles"], exp_handles)
+                    self.assertEqual(events["deleted_attr_list"], exp_attr)
+                    self.assertEqual(events["freed_sd"], exp_sd)
+                    self.assertEqual(events["terminated_proc"], exp_term)
+
+    def test_execute_skips_symlinked_std_output_and_std_error(self):
+        """Symlinked std_output.txt and std_error.txt must not be read into SandboxResult."""
+        import stat
+        from types import SimpleNamespace
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="pai_win32_sym_out_") as outside_dir, \
+             tempfile.TemporaryDirectory(prefix="pai_win32_sym_scratch_") as scratch_dir:
+            secret_path = os.path.join(outside_dir, "secret.txt")
+            with open(secret_path, "w", encoding="utf-8") as f:
+                f.write("WIN32_HOST_SECRET")
+
+            script = os.path.join(scratch_dir, "worker.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write("print('ok')\n")
+
+            out_path = os.path.join(scratch_dir, "std_output.txt")
+            err_path = os.path.join(scratch_dir, "std_error.txt")
+            real_lstat = os.lstat
+            mocked_reparse = False
+            try:
+                os.symlink(secret_path, out_path)
+                os.symlink(secret_path, err_path)
+            except OSError:
+                # Fallback for unprivileged Windows environments where os.symlink is denied:
+                # write sentinel files and simulate symlink/reparse metadata via os.lstat.
+                mocked_reparse = True
+                for p in (out_path, err_path):
+                    with open(p, "w", encoding="utf-8") as f:
+                        f.write("WIN32_HOST_SECRET")
+
+            def _fake_lstat(path, *args, **kwargs):
+                if os.path.abspath(path) in (os.path.abspath(out_path), os.path.abspath(err_path)):
+                    return SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_reparse_tag=0xA000000C)
+                return real_lstat(path, *args, **kwargs)
+
+            k32, adv, _ = self._make_tracking_harness()
+            sb = self._build_sandbox(scratch_dir, k32, adv)
+            lstat_ctx = (
+                mock.patch("sandbox_win32.os.lstat", side_effect=_fake_lstat)
+                if mocked_reparse
+                else mock.patch("sandbox_win32.os.lstat", wraps=real_lstat)
+            )
+            with mock.patch("sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"), lstat_ctx:
+                res = sb.execute(script)
+
+            self.assertEqual(res.status, "ok")
+            self.assertNotIn("WIN32_HOST_SECRET", res.stdout)
+            self.assertNotIn("WIN32_HOST_SECRET", res.stderr)
 
 
 if __name__ == "__main__":
