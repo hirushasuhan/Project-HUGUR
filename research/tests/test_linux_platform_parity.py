@@ -30,7 +30,7 @@ import threading
 import unittest
 import urllib.request
 from http.server import ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest import mock
 
 _TESTS_DIR = Path(__file__).resolve().parent
@@ -80,7 +80,9 @@ class TestLinuxFolderDialogsAndStorageRoot(unittest.TestCase):
                             linux_portal,
                             "_resolve_trusted_linux_binary",
                             side_effect=lambda name, **kwargs: (
-                                Path("/usr/bin/zenity") if name == "zenity" else None
+                                PurePosixPath("/usr/bin/zenity")
+                                if name == "zenity"
+                                else None
                             ),
                         ),
                     ):
@@ -128,7 +130,9 @@ class TestLinuxFolderDialogsAndStorageRoot(unittest.TestCase):
                             linux_portal,
                             "_resolve_trusted_linux_binary",
                             side_effect=lambda name, **kwargs: (
-                                Path("/usr/bin/kdialog") if name == "kdialog" else None
+                                PurePosixPath("/usr/bin/kdialog")
+                                if name == "kdialog"
+                                else None
                             ),
                         ):
                             ok_proc = mock.MagicMock(
@@ -187,7 +191,7 @@ class TestLinuxFolderDialogsAndStorageRoot(unittest.TestCase):
                 tempfile.TemporaryDirectory() as td,
                 mock.patch.object(platform_ops.sys, "platform", "linux"),
                 mock.patch.dict(
-                    os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=True
+                    os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=False
                 ),
             ):
                 # 1. /api/utils/select_folder routes live Linux requests to open_portal_folder_dialog
