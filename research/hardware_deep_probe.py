@@ -25,13 +25,14 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:
     from research import hardware_telemetry, ingest, memory_probe
+    from research.subprocess_win32 import no_window_kwargs
 except ModuleNotFoundError:
     import hardware_telemetry
     import ingest
     import memory_probe
+    from subprocess_win32 import no_window_kwargs
 
 
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 _LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
 MiB = 1024 * 1024
 
@@ -169,7 +170,9 @@ class _NvmlProcessInfoV2(ctypes.Structure):
     ]
 
 
-def _resolve_pinned_system_dll(filename: str, extra_dirs: Tuple[Path, ...] = ()) -> Optional[Path]:
+def _resolve_pinned_system_dll(
+    filename: str, extra_dirs: Tuple[Path, ...] = ()
+) -> Optional[Path]:
     """Resolves a native DLL strictly from trusted Windows system/vendor locations (rejecting CWD/PATH)."""
     if sys.platform != "win32":
         return None
@@ -273,12 +276,18 @@ def _load_nvml_dll() -> Tuple[Optional[Any], str]:
         if sys.platform.startswith("linux"):
             last_err = ""
             for p in _LINUX_NVML_CANDIDATES:
-                resolved = _resolve_trusted_linux_path(p, trusted_roots=_LINUX_TRUSTED_LIB_ROOTS)
+                resolved = _resolve_trusted_linux_path(
+                    p, trusted_roots=_LINUX_TRUSTED_LIB_ROOTS
+                )
                 if resolved is None:
                     continue
                 try:
                     lib = ctypes.CDLL(str(resolved))
-                    rc = lib.nvmlInit_v2() if hasattr(lib, "nvmlInit_v2") else lib.nvmlInit()
+                    rc = (
+                        lib.nvmlInit_v2()
+                        if hasattr(lib, "nvmlInit_v2")
+                        else lib.nvmlInit()
+                    )
                     if rc == 0:
                         _NVML_DLL = lib
                         _NVML_INITIALIZED = True
@@ -290,7 +299,11 @@ def _load_nvml_dll() -> Tuple[Optional[Any], str]:
             _NVML_LOAD_ERROR = last_err or "nvml_not_present"
             return None, _NVML_LOAD_ERROR
 
-        prog_files = Path(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or r"C:\Program Files")
+        prog_files = Path(
+            os.environ.get("ProgramW6432")
+            or os.environ.get("ProgramFiles")
+            or r"C:\Program Files"
+        )
         extra = (prog_files / "NVIDIA Corporation" / "NVSMI" / "nvml.dll",)
         dll_path = _resolve_pinned_system_dll("nvml.dll", extra_dirs=extra)
         if dll_path is None:
@@ -318,17 +331,33 @@ def _sanitize_proc_name(raw_name: str) -> str:
 
 def _query_cpu_isa_flags() -> Dict[str, bool]:
     """Queries CPU SIMD instruction set availability (AVX2 / AVX512F / SSE3)."""
-    flags: Dict[str, bool] = {"sse2": False, "sse3": False, "avx": False, "avx2": False, "avx512f": False}
+    flags: Dict[str, bool] = {
+        "sse2": False,
+        "sse3": False,
+        "avx": False,
+        "avx2": False,
+        "avx512f": False,
+    }
     if sys.platform == "win32":
         try:
             k32 = ctypes.WinDLL("kernel32", winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32)
             k32.IsProcessorFeaturePresent.argtypes = [ctypes.c_uint32]
             k32.IsProcessorFeaturePresent.restype = ctypes.c_int
-            flags["sse2"] = bool(k32.IsProcessorFeaturePresent(_PF_XMMI64_INSTRUCTIONS_AVAILABLE))
-            flags["sse3"] = bool(k32.IsProcessorFeaturePresent(_PF_SSE3_INSTRUCTIONS_AVAILABLE))
-            flags["avx"] = bool(k32.IsProcessorFeaturePresent(_PF_AVX_INSTRUCTIONS_AVAILABLE))
-            flags["avx2"] = bool(k32.IsProcessorFeaturePresent(_PF_AVX2_INSTRUCTIONS_AVAILABLE))
-            flags["avx512f"] = bool(k32.IsProcessorFeaturePresent(_PF_AVX512F_INSTRUCTIONS_AVAILABLE))
+            flags["sse2"] = bool(
+                k32.IsProcessorFeaturePresent(_PF_XMMI64_INSTRUCTIONS_AVAILABLE)
+            )
+            flags["sse3"] = bool(
+                k32.IsProcessorFeaturePresent(_PF_SSE3_INSTRUCTIONS_AVAILABLE)
+            )
+            flags["avx"] = bool(
+                k32.IsProcessorFeaturePresent(_PF_AVX_INSTRUCTIONS_AVAILABLE)
+            )
+            flags["avx2"] = bool(
+                k32.IsProcessorFeaturePresent(_PF_AVX2_INSTRUCTIONS_AVAILABLE)
+            )
+            flags["avx512f"] = bool(
+                k32.IsProcessorFeaturePresent(_PF_AVX512F_INSTRUCTIONS_AVAILABLE)
+            )
         except Exception:
             pass
         return flags
@@ -336,7 +365,11 @@ def _query_cpu_isa_flags() -> Dict[str, bool]:
     if sys.platform.startswith("linux"):
         try:
             tokens: set[str] = set()
-            for line in Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace").splitlines():
+            for line in (
+                Path("/proc/cpuinfo")
+                .read_text(encoding="utf-8", errors="replace")
+                .splitlines()
+            ):
                 key, sep, rest = line.partition(":")
                 if sep and key.strip().lower() == "flags":
                     tokens.update(rest.lower().split())
@@ -350,14 +383,20 @@ def _query_cpu_isa_flags() -> Dict[str, bool]:
     return flags
 
 
-def _discover_linux_drm_topology(drm_root: Path = Path("/sys/class/drm")) -> List[Dict[str, Any]]:
+def _discover_linux_drm_topology(
+    drm_root: Path = Path("/sys/class/drm"),
+) -> List[Dict[str, Any]]:
     """Discovers static Linux DRM GPU topology from /sys/class/drm/card*/device (cached)."""
     adapters: List[Dict[str, Any]] = []
     if not drm_root.is_dir():
         return adapters
     try:
         cards = sorted(
-            [p for p in drm_root.iterdir() if p.name.startswith("card") and p.name[4:].isdigit()],
+            [
+                p
+                for p in drm_root.iterdir()
+                if p.name.startswith("card") and p.name[4:].isdigit()
+            ],
             key=lambda p: int(p.name[4:]),
         )
     except OSError:
@@ -373,11 +412,21 @@ def _discover_linux_drm_topology(drm_root: Path = Path("/sys/class/drm")) -> Lis
         if not dev_dir.is_dir():
             continue
         try:
-            v_hex = (dev_dir / "vendor").read_text(encoding="ascii", errors="ignore").strip().lower()
+            v_hex = (
+                (dev_dir / "vendor")
+                .read_text(encoding="ascii", errors="ignore")
+                .strip()
+                .lower()
+            )
         except OSError:
             continue
         try:
-            d_hex = (dev_dir / "device").read_text(encoding="ascii", errors="ignore").strip().lower()
+            d_hex = (
+                (dev_dir / "device")
+                .read_text(encoding="ascii", errors="ignore")
+                .strip()
+                .lower()
+            )
         except OSError:
             d_hex = ""
         driver = ""
@@ -389,33 +438,40 @@ def _discover_linux_drm_topology(drm_root: Path = Path("/sys/class/drm")) -> Lis
                     break
         except OSError:
             pass
-        vendor, default_label = vendor_map.get(v_hex, ("other", "Linux DRM Display Adapter"))
+        vendor, default_label = vendor_map.get(
+            v_hex, ("other", "Linux DRM Display Adapter")
+        )
         name = f"{default_label} [{d_hex}]" if d_hex else default_label
-        adapters.append({
-            "card": card.name,
-            "device_dir": str(dev_dir),
-            "name": ingest.defang_envelope_markers(name),
-            "vendor": vendor,
-            "pci_vendor_id": v_hex,
-            "pci_device_id": d_hex,
-            "driver": driver,
-            "reported_adapter_ram_mb": None,
-            "driver_version": driver,
-        })
+        adapters.append(
+            {
+                "card": card.name,
+                "device_dir": str(dev_dir),
+                "name": ingest.defang_envelope_markers(name),
+                "vendor": vendor,
+                "pci_vendor_id": v_hex,
+                "pci_device_id": d_hex,
+                "driver": driver,
+                "reported_adapter_ram_mb": None,
+                "driver_version": driver,
+            }
+        )
     return adapters
 
 
 def _detect_linux_vulkan_present() -> bool:
     """Checks for Linux Vulkan loader library or ICD JSON manifests."""
-    if _resolve_first_trusted_linux_path(
-        (
-            "/usr/lib/x86_64-linux-gnu/libvulkan.so.1",
-            "/usr/lib/aarch64-linux-gnu/libvulkan.so.1",
-            "/usr/lib64/libvulkan.so.1",
-            "/usr/lib/libvulkan.so.1",
-        ),
-        trusted_roots=_LINUX_TRUSTED_LIB_ROOTS,
-    ) is not None:
+    if (
+        _resolve_first_trusted_linux_path(
+            (
+                "/usr/lib/x86_64-linux-gnu/libvulkan.so.1",
+                "/usr/lib/aarch64-linux-gnu/libvulkan.so.1",
+                "/usr/lib64/libvulkan.so.1",
+                "/usr/lib/libvulkan.so.1",
+            ),
+            trusted_roots=_LINUX_TRUSTED_LIB_ROOTS,
+        )
+        is not None
+    ):
         return True
     for icd_dir in (Path("/usr/share/vulkan/icd.d"), Path("/etc/vulkan/icd.d")):
         try:
@@ -438,7 +494,9 @@ def _query_static_host_metadata() -> Dict[str, Any]:
     meta: Dict[str, Any] = {
         "os": platform.platform(),
         "cpu_name": platform.processor() or "Multi-Core Processor",
-        "physical_cores": max(1, logical_cores // 2) if logical_cores >= 4 else logical_cores,
+        "physical_cores": max(1, logical_cores // 2)
+        if logical_cores >= 4
+        else logical_cores,
         "logical_cores": logical_cores,
         "cpu_max_mhz": None,
         "l2_cache_kb": None,
@@ -463,11 +521,14 @@ def _query_static_host_metadata() -> Dict[str, Any]:
         try:
             proc = subprocess.run(
                 ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=6.0,
-                creationflags=_NO_WINDOW,
+                **no_window_kwargs(
+                    {
+                        "stdin": subprocess.DEVNULL,
+                        "capture_output": True,
+                        "text": True,
+                        "timeout": 6.0,
+                    }
+                ),
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 raw = proc.stdout.strip()
@@ -476,14 +537,20 @@ def _query_static_host_metadata() -> Dict[str, Any]:
                     parsed = json.loads(raw[idx:])
                     os_obj = parsed.get("os") or {}
                     if os_obj.get("Caption"):
-                        meta["os"] = f"{ingest.defang_envelope_markers(os_obj['Caption'])} (Build {os_obj.get('BuildNumber', '')})".strip()
+                        meta["os"] = (
+                            f"{ingest.defang_envelope_markers(os_obj['Caption'])} (Build {os_obj.get('BuildNumber', '')})".strip()
+                        )
                     cpu_obj = parsed.get("cpu") or {}
                     if cpu_obj.get("Name"):
-                        meta["cpu_name"] = ingest.defang_envelope_markers(str(cpu_obj["Name"]).strip())
+                        meta["cpu_name"] = ingest.defang_envelope_markers(
+                            str(cpu_obj["Name"]).strip()
+                        )
                     if cpu_obj.get("NumberOfCores"):
                         meta["physical_cores"] = max(1, int(cpu_obj["NumberOfCores"]))
                     if cpu_obj.get("NumberOfLogicalProcessors"):
-                        meta["logical_cores"] = max(1, int(cpu_obj["NumberOfLogicalProcessors"]))
+                        meta["logical_cores"] = max(
+                            1, int(cpu_obj["NumberOfLogicalProcessors"])
+                        )
                     if cpu_obj.get("MaxClockSpeed"):
                         meta["cpu_max_mhz"] = int(cpu_obj["MaxClockSpeed"])
                     if cpu_obj.get("L2CacheSize"):
@@ -498,22 +565,40 @@ def _query_static_host_metadata() -> Dict[str, Any]:
                     for g in raw_gpus:
                         if not isinstance(g, dict):
                             continue
-                        name = ingest.defang_envelope_markers(str(g.get("Name") or "Display Adapter").strip())
+                        name = ingest.defang_envelope_markers(
+                            str(g.get("Name") or "Display Adapter").strip()
+                        )
                         vram_bytes = g.get("AdapterRAM")
                         # Note: Win32_VideoController.AdapterRAM is uint32 capped at ~4GB on older APIs
-                        vram_mb = round(int(vram_bytes) / MiB, 1) if isinstance(vram_bytes, (int, float)) and vram_bytes > 0 else None
+                        vram_mb = (
+                            round(int(vram_bytes) / MiB, 1)
+                            if isinstance(vram_bytes, (int, float)) and vram_bytes > 0
+                            else None
+                        )
                         pnp = str(g.get("PNPDeviceID") or "").upper()
-                        vendor = "nvidia" if "VEN_10DE" in pnp or "NVIDIA" in name.upper() else (
-                            "amd" if "VEN_1002" in pnp or "AMD" in name.upper() or "RADEON" in name.upper() else (
-                                "intel" if "VEN_8086" in pnp or "INTEL" in name.upper() else "other"
+                        vendor = (
+                            "nvidia"
+                            if "VEN_10DE" in pnp or "NVIDIA" in name.upper()
+                            else (
+                                "amd"
+                                if "VEN_1002" in pnp
+                                or "AMD" in name.upper()
+                                or "RADEON" in name.upper()
+                                else (
+                                    "intel"
+                                    if "VEN_8086" in pnp or "INTEL" in name.upper()
+                                    else "other"
+                                )
                             )
                         )
-                        adapters.append({
-                            "name": name,
-                            "vendor": vendor,
-                            "reported_adapter_ram_mb": vram_mb,
-                            "driver_version": str(g.get("DriverVersion") or ""),
-                        })
+                        adapters.append(
+                            {
+                                "name": name,
+                                "vendor": vendor,
+                                "reported_adapter_ram_mb": vram_mb,
+                                "driver_version": str(g.get("DriverVersion") or ""),
+                            }
+                        )
                     meta["dxgi_adapters"] = adapters
         except Exception:
             pass
@@ -521,7 +606,9 @@ def _query_static_host_metadata() -> Dict[str, Any]:
         try:
             os_rel = Path("/etc/os-release")
             if os_rel.is_file():
-                for line in os_rel.read_text(encoding="utf-8", errors="replace").splitlines():
+                for line in os_rel.read_text(
+                    encoding="utf-8", errors="replace"
+                ).splitlines():
                     if line.startswith("PRETTY_NAME="):
                         pretty = line.split("=", 1)[1].strip().strip('"').strip("'")
                         if pretty:
@@ -531,7 +618,9 @@ def _query_static_host_metadata() -> Dict[str, Any]:
             pass
         # Read Linux CPU model, physical core count, and frequency from /proc/cpuinfo
         try:
-            cpuinfo_text = Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace")
+            cpuinfo_text = Path("/proc/cpuinfo").read_text(
+                encoding="utf-8", errors="replace"
+            )
             model_name = ""
             cpu_mhz_max: Optional[float] = None
             core_pairs = set()
@@ -551,7 +640,12 @@ def _query_static_host_metadata() -> Dict[str, Any]:
                     continue
                 key = k.strip().lower()
                 val = v.strip()
-                if not model_name and key in ("model name", "hardware", "processor") and val and not val.isdigit():
+                if (
+                    not model_name
+                    and key in ("model name", "hardware", "processor")
+                    and val
+                    and not val.isdigit()
+                ):
                     model_name = val
                 elif key == "physical id":
                     cur_phys = val
@@ -583,7 +677,9 @@ def _query_static_host_metadata() -> Dict[str, Any]:
         try:
             max_freq_p = Path("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
             if max_freq_p.is_file():
-                khz_txt = max_freq_p.read_text(encoding="ascii", errors="ignore").strip()
+                khz_txt = max_freq_p.read_text(
+                    encoding="ascii", errors="ignore"
+                ).strip()
                 if khz_txt.isdigit():
                     meta["cpu_max_mhz"] = max(1, int(khz_txt) // 1000)
         except Exception:
@@ -598,7 +694,11 @@ def _query_static_host_metadata() -> Dict[str, Any]:
                     if not (lvl_p.is_file() and sz_p.is_file()):
                         continue
                     lvl_txt = lvl_p.read_text(encoding="ascii", errors="ignore").strip()
-                    sz_txt = sz_p.read_text(encoding="ascii", errors="ignore").strip().upper()
+                    sz_txt = (
+                        sz_p.read_text(encoding="ascii", errors="ignore")
+                        .strip()
+                        .upper()
+                    )
                     kb_val: Optional[int] = None
                     if sz_txt.endswith("K") and sz_txt[:-1].isdigit():
                         kb_val = int(sz_txt[:-1])
@@ -608,9 +708,13 @@ def _query_static_host_metadata() -> Dict[str, Any]:
                         kb_val = int(sz_txt) // 1024
                     if kb_val is None:
                         continue
-                    if lvl_txt == "2" and (meta["l2_cache_kb"] is None or kb_val > meta["l2_cache_kb"]):
+                    if lvl_txt == "2" and (
+                        meta["l2_cache_kb"] is None or kb_val > meta["l2_cache_kb"]
+                    ):
                         meta["l2_cache_kb"] = kb_val
-                    elif lvl_txt == "3" and (meta["l3_cache_kb"] is None or kb_val > meta["l3_cache_kb"]):
+                    elif lvl_txt == "3" and (
+                        meta["l3_cache_kb"] is None or kb_val > meta["l3_cache_kb"]
+                    ):
                         meta["l3_cache_kb"] = kb_val
         except Exception:
             pass
@@ -642,25 +746,49 @@ def _query_static_host_metadata() -> Dict[str, Any]:
                     vendor_p = card_dir / "device" / "vendor"
                     if not vendor_p.is_file():
                         continue
-                    vendor_hex = vendor_p.read_text(encoding="ascii", errors="ignore").strip().lower()
+                    vendor_hex = (
+                        vendor_p.read_text(encoding="ascii", errors="ignore")
+                        .strip()
+                        .lower()
+                    )
                     dev_p = card_dir / "device" / "device"
-                    dev_hex = dev_p.read_text(encoding="ascii", errors="ignore").strip().lower() if dev_p.is_file() else ""
+                    dev_hex = (
+                        dev_p.read_text(encoding="ascii", errors="ignore")
+                        .strip()
+                        .lower()
+                        if dev_p.is_file()
+                        else ""
+                    )
                     driver_name = ""
                     uevent_p = card_dir / "device" / "uevent"
                     if uevent_p.is_file():
-                        for uline in uevent_p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                        for uline in uevent_p.read_text(
+                            encoding="utf-8", errors="ignore"
+                        ).splitlines():
                             if uline.startswith("DRIVER="):
                                 driver_name = uline.partition("=")[2].strip()
                                 break
-                    vendor_key, base_label = vendor_map.get(vendor_hex, ("other", "DRM Display Adapter"))
-                    pci_suffix = f" ({vendor_hex.removeprefix('0x')}:{dev_hex.removeprefix('0x')})" if dev_hex else ""
-                    adapter_name = ingest.defang_envelope_markers(f"{base_label}{pci_suffix}")
-                    adapters_linux.append({
-                        "name": adapter_name,
-                        "vendor": vendor_key,
-                        "reported_adapter_ram_mb": None,
-                        "driver_version": ingest.defang_envelope_markers(driver_name),
-                    })
+                    vendor_key, base_label = vendor_map.get(
+                        vendor_hex, ("other", "DRM Display Adapter")
+                    )
+                    pci_suffix = (
+                        f" ({vendor_hex.removeprefix('0x')}:{dev_hex.removeprefix('0x')})"
+                        if dev_hex
+                        else ""
+                    )
+                    adapter_name = ingest.defang_envelope_markers(
+                        f"{base_label}{pci_suffix}"
+                    )
+                    adapters_linux.append(
+                        {
+                            "name": adapter_name,
+                            "vendor": vendor_key,
+                            "reported_adapter_ram_mb": None,
+                            "driver_version": ingest.defang_envelope_markers(
+                                driver_name
+                            ),
+                        }
+                    )
                 meta["dxgi_adapters"] = adapters_linux
         except Exception:
             pass
@@ -675,7 +803,9 @@ def _query_static_host_metadata() -> Dict[str, Any]:
 
 def read_memory_commit_info() -> Dict[str, Any]:
     """Reads OS physical RAM, Windows CommitTotal/CommitLimit, pagefile, and kernel pool usage."""
-    ram_stats = memory_probe.get_windows_ram_stats() if sys.platform == "win32" else None
+    ram_stats = (
+        memory_probe.get_windows_ram_stats() if sys.platform == "win32" else None
+    )
     out: Dict[str, Any] = {
         "available": False,
         "source": "unavailable",
@@ -695,39 +825,52 @@ def read_memory_commit_info() -> Dict[str, Any]:
         "thread_count": None,
     }
     if isinstance(ram_stats, dict):
-        out.update({
-            "available": True,
-            "source": "win32-kernel32",
-            "total_phys_mb": ram_stats.get("total_ram_mb"),
-            "avail_phys_mb": ram_stats.get("avail_ram_mb"),
-            "memory_load_pct": ram_stats.get("memory_load_pct"),
-            "page_avail_mb": ram_stats.get("page_avail_mb"),
-        })
+        out.update(
+            {
+                "available": True,
+                "source": "win32-kernel32",
+                "total_phys_mb": ram_stats.get("total_ram_mb"),
+                "avail_phys_mb": ram_stats.get("avail_ram_mb"),
+                "memory_load_pct": ram_stats.get("memory_load_pct"),
+                "page_avail_mb": ram_stats.get("page_avail_mb"),
+            }
+        )
 
     if sys.platform == "win32":
         try:
             psapi = ctypes.WinDLL("psapi", winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32)
             pi = PERFORMANCE_INFORMATION()
             pi.cb = ctypes.sizeof(PERFORMANCE_INFORMATION)
-            psapi.GetPerformanceInfo.argtypes = [ctypes.POINTER(PERFORMANCE_INFORMATION), ctypes.c_uint32]
+            psapi.GetPerformanceInfo.argtypes = [
+                ctypes.POINTER(PERFORMANCE_INFORMATION),
+                ctypes.c_uint32,
+            ]
             psapi.GetPerformanceInfo.restype = ctypes.c_int
             if psapi.GetPerformanceInfo(ctypes.byref(pi), pi.cb):
                 page = int(pi.PageSize or 4096)
                 commit_tot = round((pi.CommitTotal * page) / MiB, 1)
                 commit_lim = round((pi.CommitLimit * page) / MiB, 1)
-                commit_pct = round((commit_tot / commit_lim) * 100.0, 1) if commit_lim > 0 else None
-                out.update({
-                    "available": True,
-                    "source": "win32-kernel32+psapi",
-                    "commit_total_mb": commit_tot,
-                    "commit_limit_mb": commit_lim,
-                    "commit_pct": commit_pct,
-                    "system_cache_mb": round((pi.SystemCache * page) / MiB, 1),
-                    "kernel_paged_mb": round((pi.KernelPaged * page) / MiB, 1),
-                    "kernel_nonpaged_mb": round((pi.KernelNonpaged * page) / MiB, 1),
-                    "process_count": int(pi.ProcessCount),
-                    "thread_count": int(pi.ThreadCount),
-                })
+                commit_pct = (
+                    round((commit_tot / commit_lim) * 100.0, 1)
+                    if commit_lim > 0
+                    else None
+                )
+                out.update(
+                    {
+                        "available": True,
+                        "source": "win32-kernel32+psapi",
+                        "commit_total_mb": commit_tot,
+                        "commit_limit_mb": commit_lim,
+                        "commit_pct": commit_pct,
+                        "system_cache_mb": round((pi.SystemCache * page) / MiB, 1),
+                        "kernel_paged_mb": round((pi.KernelPaged * page) / MiB, 1),
+                        "kernel_nonpaged_mb": round(
+                            (pi.KernelNonpaged * page) / MiB, 1
+                        ),
+                        "process_count": int(pi.ProcessCount),
+                        "thread_count": int(pi.ThreadCount),
+                    }
+                )
                 if out["total_phys_mb"] is None:
                     out["total_phys_mb"] = round((pi.PhysicalTotal * page) / MiB, 1)
                 if out["avail_phys_mb"] is None:
@@ -737,7 +880,11 @@ def read_memory_commit_info() -> Dict[str, Any]:
     elif sys.platform.startswith("linux"):
         try:
             info: Dict[str, int] = {}
-            for line in Path("/proc/meminfo").read_text(encoding="ascii", errors="ignore").splitlines():
+            for line in (
+                Path("/proc/meminfo")
+                .read_text(encoding="ascii", errors="ignore")
+                .splitlines()
+            ):
                 k, _, rest = line.partition(":")
                 parts = rest.split()
                 if parts and parts[0].isdigit():
@@ -746,30 +893,43 @@ def read_memory_commit_info() -> Dict[str, Any]:
             av_mb = round(info.get("MemAvailable", info.get("MemFree", 0)) / 1024.0, 1)
             swap_tot = info.get("SwapTotal", 0)
             swap_free = info.get("SwapFree", 0)
-            commit_lim = round((info.get("CommitLimit", info.get("MemTotal", 0) + swap_tot)) / 1024.0, 1)
+            commit_lim = round(
+                (info.get("CommitLimit", info.get("MemTotal", 0) + swap_tot)) / 1024.0,
+                1,
+            )
             commit_as = round(info.get("Committed_AS", 0) / 1024.0, 1)
             overcommit_mode = 0
             try:
-                raw_oc = Path("/proc/sys/vm/overcommit_memory").read_text(encoding="ascii", errors="ignore").strip()
+                raw_oc = (
+                    Path("/proc/sys/vm/overcommit_memory")
+                    .read_text(encoding="ascii", errors="ignore")
+                    .strip()
+                )
                 parsed_oc = int(raw_oc)
                 if parsed_oc in (0, 1, 2):
                     overcommit_mode = parsed_oc
             except Exception:
                 overcommit_mode = 0
-            out.update({
-                "available": tot_mb > 0,
-                "source": "linux-procfs",
-                "total_phys_mb": tot_mb,
-                "avail_phys_mb": av_mb,
-                "memory_load_pct": round(((tot_mb - av_mb) / tot_mb) * 100.0, 1) if tot_mb > 0 else None,
-                "page_avail_mb": round(swap_free / 1024.0, 1),
-                "commit_total_mb": commit_as,
-                "commit_limit_mb": commit_lim,
-                "commit_pct": round((commit_as / commit_lim) * 100.0, 1) if commit_lim > 0 else None,
-                "overcommit_mode": overcommit_mode,
-                "commit_enforced": overcommit_mode == 2,
-                "system_cache_mb": round(info.get("Cached", 0) / 1024.0, 1),
-            })
+            out.update(
+                {
+                    "available": tot_mb > 0,
+                    "source": "linux-procfs",
+                    "total_phys_mb": tot_mb,
+                    "avail_phys_mb": av_mb,
+                    "memory_load_pct": round(((tot_mb - av_mb) / tot_mb) * 100.0, 1)
+                    if tot_mb > 0
+                    else None,
+                    "page_avail_mb": round(swap_free / 1024.0, 1),
+                    "commit_total_mb": commit_as,
+                    "commit_limit_mb": commit_lim,
+                    "commit_pct": round((commit_as / commit_lim) * 100.0, 1)
+                    if commit_lim > 0
+                    else None,
+                    "overcommit_mode": overcommit_mode,
+                    "commit_enforced": overcommit_mode == 2,
+                    "system_cache_mb": round(info.get("Cached", 0) / 1024.0, 1),
+                }
+            )
         except Exception:
             pass
     return out
@@ -782,7 +942,12 @@ def _query_gpus_via_nvml() -> Optional[Dict[str, Any]]:
     count = ctypes.c_uint(0)
     try:
         if lib.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0 or count.value == 0:
-            return {"available": False, "source": "nvml", "gpus": [], "error": "no_nvidia_devices"}
+            return {
+                "available": False,
+                "source": "nvml",
+                "gpus": [],
+                "error": "no_nvidia_devices",
+            }
     except Exception:
         return None
 
@@ -806,42 +971,66 @@ def _query_gpus_via_nvml() -> Optional[Dict[str, Any]]:
 
         util = _NvmlUtilization()
         gpu_pct = mem_ctrl_pct = None
-        if hasattr(lib, "nvmlDeviceGetUtilizationRates") and lib.nvmlDeviceGetUtilizationRates(handle, ctypes.byref(util)) == 0:
+        if (
+            hasattr(lib, "nvmlDeviceGetUtilizationRates")
+            and lib.nvmlDeviceGetUtilizationRates(handle, ctypes.byref(util)) == 0
+        ):
             gpu_pct = int(util.gpu)
             mem_ctrl_pct = int(util.memory)
 
         temp_c = None
         t_val = ctypes.c_uint(0)
-        if hasattr(lib, "nvmlDeviceGetTemperature") and lib.nvmlDeviceGetTemperature(handle, 0, ctypes.byref(t_val)) == 0:
+        if (
+            hasattr(lib, "nvmlDeviceGetTemperature")
+            and lib.nvmlDeviceGetTemperature(handle, 0, ctypes.byref(t_val)) == 0
+        ):
             temp_c = int(t_val.value)
 
         power_w = power_lim_w = None
         p_mw = ctypes.c_uint(0)
-        if hasattr(lib, "nvmlDeviceGetPowerUsage") and lib.nvmlDeviceGetPowerUsage(handle, ctypes.byref(p_mw)) == 0:
+        if (
+            hasattr(lib, "nvmlDeviceGetPowerUsage")
+            and lib.nvmlDeviceGetPowerUsage(handle, ctypes.byref(p_mw)) == 0
+        ):
             power_w = round(p_mw.value / 1000.0, 1)
-        if hasattr(lib, "nvmlDeviceGetEnforcedPowerLimit") and lib.nvmlDeviceGetEnforcedPowerLimit(handle, ctypes.byref(p_mw)) == 0:
+        if (
+            hasattr(lib, "nvmlDeviceGetEnforcedPowerLimit")
+            and lib.nvmlDeviceGetEnforcedPowerLimit(handle, ctypes.byref(p_mw)) == 0
+        ):
             power_lim_w = round(p_mw.value / 1000.0, 1)
 
         sm_mhz = mem_mhz = None
         c_val = ctypes.c_uint(0)
         if hasattr(lib, "nvmlDeviceGetClockInfo"):
-            if lib.nvmlDeviceGetClockInfo(handle, 1, ctypes.byref(c_val)) == 0:  # NVML_CLOCK_SM=1
+            if (
+                lib.nvmlDeviceGetClockInfo(handle, 1, ctypes.byref(c_val)) == 0
+            ):  # NVML_CLOCK_SM=1
                 sm_mhz = int(c_val.value)
-            if lib.nvmlDeviceGetClockInfo(handle, 2, ctypes.byref(c_val)) == 0:  # NVML_CLOCK_MEM=2
+            if (
+                lib.nvmlDeviceGetClockInfo(handle, 2, ctypes.byref(c_val)) == 0
+            ):  # NVML_CLOCK_MEM=2
                 mem_mhz = int(c_val.value)
 
         cuda_cc = None
         cc_maj, cc_min = ctypes.c_int(0), ctypes.c_int(0)
-        if hasattr(lib, "nvmlDeviceGetCudaComputeCapability") and lib.nvmlDeviceGetCudaComputeCapability(
-            handle, ctypes.byref(cc_maj), ctypes.byref(cc_min)
-        ) == 0:
+        if (
+            hasattr(lib, "nvmlDeviceGetCudaComputeCapability")
+            and lib.nvmlDeviceGetCudaComputeCapability(
+                handle, ctypes.byref(cc_maj), ctypes.byref(cc_min)
+            )
+            == 0
+        ):
             cuda_cc = f"{cc_maj.value}.{cc_min.value}"
 
         throttles: List[str] = []
         th_bits = ctypes.c_ulonglong(0)
-        if hasattr(lib, "nvmlDeviceGetCurrentClocksThrottleReasons") and lib.nvmlDeviceGetCurrentClocksThrottleReasons(
-            handle, ctypes.byref(th_bits)
-        ) == 0:
+        if (
+            hasattr(lib, "nvmlDeviceGetCurrentClocksThrottleReasons")
+            and lib.nvmlDeviceGetCurrentClocksThrottleReasons(
+                handle, ctypes.byref(th_bits)
+            )
+            == 0
+        ):
             for mask, label in _NVML_THROTTLE_REASONS:
                 if th_bits.value & mask:
                     throttles.append(label)
@@ -865,31 +1054,35 @@ def _query_gpus_via_nvml() -> Optional[Dict[str, Any]]:
                     raw_vram = int(p_arr[p_i].usedGpuMemory)
                     v_mb = round(raw_vram / MiB, 1) if raw_vram < (1 << 60) else None
                     pname = _lookup_process_basename(raw_pid, lib)
-                    gpu_procs.append({
-                        "pid": raw_pid,
-                        "name": pname,
-                        "vram_mb": v_mb,
-                    })
+                    gpu_procs.append(
+                        {
+                            "pid": raw_pid,
+                            "name": pname,
+                            "vram_mb": v_mb,
+                        }
+                    )
 
-        devices.append({
-            "index": idx,
-            "name": name,
-            "vendor": "nvidia",
-            "backend": "cuda",
-            "cuda_cc": cuda_cc,
-            "vram_total_mb": vram_tot,
-            "vram_used_mb": vram_used,
-            "vram_free_mb": vram_free,
-            "gpu_util_pct": gpu_pct,
-            "mem_ctrl_util_pct": mem_ctrl_pct,
-            "temp_c": temp_c,
-            "power_w": power_w,
-            "power_limit_w": power_lim_w,
-            "sm_clock_mhz": sm_mhz,
-            "mem_clock_mhz": mem_mhz,
-            "throttle_reasons": throttles,
-            "compute_processes": gpu_procs,
-        })
+        devices.append(
+            {
+                "index": idx,
+                "name": name,
+                "vendor": "nvidia",
+                "backend": "cuda",
+                "cuda_cc": cuda_cc,
+                "vram_total_mb": vram_tot,
+                "vram_used_mb": vram_used,
+                "vram_free_mb": vram_free,
+                "gpu_util_pct": gpu_pct,
+                "mem_ctrl_util_pct": mem_ctrl_pct,
+                "temp_c": temp_c,
+                "power_w": power_w,
+                "power_limit_w": power_lim_w,
+                "sm_clock_mhz": sm_mhz,
+                "mem_clock_mhz": mem_mhz,
+                "throttle_reasons": throttles,
+                "compute_processes": gpu_procs,
+            }
+        )
 
     source = "win32-nvml" if sys.platform == "win32" else "linux-nvml"
     return {"available": bool(devices), "source": source, "gpus": devices}
@@ -912,9 +1105,15 @@ def _query_gpus_via_nvidia_smi() -> Optional[Dict[str, Any]]:
 
     smi_path: Optional[Path] = None
     if sys.platform == "win32":
-        prog = Path(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or r"C:\Program Files")
+        prog = Path(
+            os.environ.get("ProgramW6432")
+            or os.environ.get("ProgramFiles")
+            or r"C:\Program Files"
+        )
         for cand in (
-            Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
+            Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            / "System32"
+            / "nvidia-smi.exe",
             prog / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe",
         ):
             if cand.is_file() and not ingest._is_symlink_or_reparse(str(cand)):
@@ -941,12 +1140,16 @@ def _query_gpus_via_nvidia_smi() -> Optional[Dict[str, Any]]:
                 "--query-gpu=index,name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu,power.draw,power.limit,clocks.sm,clocks.mem",
                 "--format=csv,noheader,nounits",
             ],
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=2.5,
-            creationflags=_NO_WINDOW if sys.platform == "win32" else 0,
+            **no_window_kwargs(
+                {
+                    "shell": False,
+                    "stdin": subprocess.DEVNULL,
+                    "capture_output": True,
+                    "text": True,
+                    "timeout": 2.5,
+                    "creationflags": 0,
+                }
+            ),
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return None
@@ -966,25 +1169,27 @@ def _query_gpus_via_nvidia_smi() -> Optional[Dict[str, Any]]:
             if len(cols) < 5:
                 continue
             idx = int(_num(cols[0]) or len(gpus))
-            gpus.append({
-                "index": idx,
-                "name": _sanitize_proc_name(cols[1]),
-                "vendor": "nvidia",
-                "backend": "cuda",
-                "cuda_cc": None,
-                "vram_total_mb": _num(cols[2]),
-                "vram_used_mb": _num(cols[3]),
-                "vram_free_mb": _num(cols[4]),
-                "gpu_util_pct": _num(cols[5]) if len(cols) > 5 else None,
-                "mem_ctrl_util_pct": None,
-                "temp_c": _num(cols[6]) if len(cols) > 6 else None,
-                "power_w": _num(cols[7]) if len(cols) > 7 else None,
-                "power_limit_w": _num(cols[8]) if len(cols) > 8 else None,
-                "sm_clock_mhz": _num(cols[9]) if len(cols) > 9 else None,
-                "mem_clock_mhz": _num(cols[10]) if len(cols) > 10 else None,
-                "throttle_reasons": [],
-                "compute_processes": [],
-            })
+            gpus.append(
+                {
+                    "index": idx,
+                    "name": _sanitize_proc_name(cols[1]),
+                    "vendor": "nvidia",
+                    "backend": "cuda",
+                    "cuda_cc": None,
+                    "vram_total_mb": _num(cols[2]),
+                    "vram_used_mb": _num(cols[3]),
+                    "vram_free_mb": _num(cols[4]),
+                    "gpu_util_pct": _num(cols[5]) if len(cols) > 5 else None,
+                    "mem_ctrl_util_pct": None,
+                    "temp_c": _num(cols[6]) if len(cols) > 6 else None,
+                    "power_w": _num(cols[7]) if len(cols) > 7 else None,
+                    "power_limit_w": _num(cols[8]) if len(cols) > 8 else None,
+                    "sm_clock_mhz": _num(cols[9]) if len(cols) > 9 else None,
+                    "mem_clock_mhz": _num(cols[10]) if len(cols) > 10 else None,
+                    "throttle_reasons": [],
+                    "compute_processes": [],
+                }
+            )
         res = {"available": bool(gpus), "source": "nvidia-smi", "gpus": gpus}
         with _SMI_CACHE_LOCK:
             _SMI_CACHE = dict(res)
@@ -1002,7 +1207,9 @@ def _read_int_file(path: Path) -> Optional[int]:
         return None
 
 
-def _query_amd_gpus_via_sysfs(drm_adapters: Sequence[Dict[str, Any]], vulkan_present: bool = False) -> List[Dict[str, Any]]:
+def _query_amd_gpus_via_sysfs(
+    drm_adapters: Sequence[Dict[str, Any]], vulkan_present: bool = False
+) -> List[Dict[str, Any]]:
     """Reads live AMD GPU VRAM, utilization, temperature, and power from amdgpu sysfs."""
     rocm_present = Path("/dev/kfd").exists() or Path("/opt/rocm").is_dir()
     backend = "rocm" if rocm_present else ("vulkan" if vulkan_present else "drm")
@@ -1018,8 +1225,14 @@ def _query_amd_gpus_via_sysfs(drm_adapters: Sequence[Dict[str, Any]], vulkan_pre
         tot_b = _read_int_file(dev_dir / "mem_info_vram_total")
         used_b = _read_int_file(dev_dir / "mem_info_vram_used")
         vram_tot = round(tot_b / MiB, 1) if tot_b is not None and tot_b > 0 else None
-        vram_used = round(used_b / MiB, 1) if used_b is not None and used_b >= 0 else None
-        vram_free = round(max(0.0, vram_tot - vram_used), 1) if (vram_tot is not None and vram_used is not None) else None
+        vram_used = (
+            round(used_b / MiB, 1) if used_b is not None and used_b >= 0 else None
+        )
+        vram_free = (
+            round(max(0.0, vram_tot - vram_used), 1)
+            if (vram_tot is not None and vram_used is not None)
+            else None
+        )
 
         busy_pct = _read_int_file(dev_dir / "gpu_busy_percent")
         temp_c: Optional[int] = None
@@ -1033,31 +1246,35 @@ def _query_amd_gpus_via_sysfs(drm_adapters: Sequence[Dict[str, Any]], vulkan_pre
                         if t_milli is not None:
                             temp_c = int(round(t_milli / 1000.0))
                     if power_w is None:
-                        p_micro = _read_int_file(hm / "power1_average") or _read_int_file(hm / "power1_input")
+                        p_micro = _read_int_file(
+                            hm / "power1_average"
+                        ) or _read_int_file(hm / "power1_input")
                         if p_micro is not None:
                             power_w = round(p_micro / 1_000_000.0, 1)
             except OSError:
                 pass
 
-        gpus.append({
-            "index": idx,
-            "name": adapter.get("name") or f"AMD Radeon GPU {idx}",
-            "vendor": "amd",
-            "backend": backend,
-            "cuda_cc": None,
-            "vram_total_mb": vram_tot,
-            "vram_used_mb": vram_used,
-            "vram_free_mb": vram_free,
-            "gpu_util_pct": busy_pct,
-            "mem_ctrl_util_pct": None,
-            "temp_c": temp_c,
-            "power_w": power_w,
-            "power_limit_w": None,
-            "sm_clock_mhz": None,
-            "mem_clock_mhz": None,
-            "throttle_reasons": [],
-            "compute_processes": [],
-        })
+        gpus.append(
+            {
+                "index": idx,
+                "name": adapter.get("name") or f"AMD Radeon GPU {idx}",
+                "vendor": "amd",
+                "backend": backend,
+                "cuda_cc": None,
+                "vram_total_mb": vram_tot,
+                "vram_used_mb": vram_used,
+                "vram_free_mb": vram_free,
+                "gpu_util_pct": busy_pct,
+                "mem_ctrl_util_pct": None,
+                "temp_c": temp_c,
+                "power_w": power_w,
+                "power_limit_w": None,
+                "sm_clock_mhz": None,
+                "mem_clock_mhz": None,
+                "throttle_reasons": [],
+                "compute_processes": [],
+            }
+        )
     return gpus
 
 
@@ -1066,7 +1283,10 @@ def _query_amd_gpus_via_rocm_smi() -> Optional[Dict[str, Any]]:
     global _ROCM_SMI_CACHE, _ROCM_SMI_CACHE_TS
     now = time.time()
     with _ROCM_SMI_CACHE_LOCK:
-        if _ROCM_SMI_CACHE is not None and (now - _ROCM_SMI_CACHE_TS) < _ROCM_SMI_CACHE_TTL_SEC:
+        if (
+            _ROCM_SMI_CACHE is not None
+            and (now - _ROCM_SMI_CACHE_TS) < _ROCM_SMI_CACHE_TTL_SEC
+        ):
             return dict(_ROCM_SMI_CACHE)
 
     rocm_smi = _resolve_first_trusted_linux_path(
@@ -1079,7 +1299,15 @@ def _query_amd_gpus_via_rocm_smi() -> Optional[Dict[str, Any]]:
 
     try:
         proc = subprocess.run(
-            [str(rocm_smi), "--showmeminfo", "vram", "--showuse", "--showtemp", "--showproductname", "--json"],
+            [
+                str(rocm_smi),
+                "--showmeminfo",
+                "vram",
+                "--showuse",
+                "--showtemp",
+                "--showproductname",
+                "--json",
+            ],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -1104,30 +1332,47 @@ def _query_amd_gpus_via_rocm_smi() -> Optional[Dict[str, Any]]:
             tot_b = _fnum(info.get("VRAM Total Memory (B)"))
             used_b = _fnum(info.get("VRAM Total Used Memory (B)"))
             vram_tot = round(tot_b / MiB, 1) if tot_b and tot_b > 0 else None
-            vram_used = round(used_b / MiB, 1) if used_b is not None and used_b >= 0 else None
-            vram_free = round(max(0.0, vram_tot - vram_used), 1) if (vram_tot is not None and vram_used is not None) else None
-            name = _sanitize_proc_name(str(info.get("Card series") or info.get("Card model") or f"AMD ROCm {card_key}"))
-            temp_v = _fnum(info.get("Temperature (Sensor edge) (C)") or info.get("Temperature (Sensor junction) (C)"))
+            vram_used = (
+                round(used_b / MiB, 1) if used_b is not None and used_b >= 0 else None
+            )
+            vram_free = (
+                round(max(0.0, vram_tot - vram_used), 1)
+                if (vram_tot is not None and vram_used is not None)
+                else None
+            )
+            name = _sanitize_proc_name(
+                str(
+                    info.get("Card series")
+                    or info.get("Card model")
+                    or f"AMD ROCm {card_key}"
+                )
+            )
+            temp_v = _fnum(
+                info.get("Temperature (Sensor edge) (C)")
+                or info.get("Temperature (Sensor junction) (C)")
+            )
             use_v = _fnum(info.get("GPU use (%)"))
-            gpus.append({
-                "index": idx,
-                "name": name,
-                "vendor": "amd",
-                "backend": "rocm",
-                "cuda_cc": None,
-                "vram_total_mb": vram_tot,
-                "vram_used_mb": vram_used,
-                "vram_free_mb": vram_free,
-                "gpu_util_pct": int(use_v) if use_v is not None else None,
-                "mem_ctrl_util_pct": None,
-                "temp_c": int(round(temp_v)) if temp_v is not None else None,
-                "power_w": None,
-                "power_limit_w": None,
-                "sm_clock_mhz": None,
-                "mem_clock_mhz": None,
-                "throttle_reasons": [],
-                "compute_processes": [],
-            })
+            gpus.append(
+                {
+                    "index": idx,
+                    "name": name,
+                    "vendor": "amd",
+                    "backend": "rocm",
+                    "cuda_cc": None,
+                    "vram_total_mb": vram_tot,
+                    "vram_used_mb": vram_used,
+                    "vram_free_mb": vram_free,
+                    "gpu_util_pct": int(use_v) if use_v is not None else None,
+                    "mem_ctrl_util_pct": None,
+                    "temp_c": int(round(temp_v)) if temp_v is not None else None,
+                    "power_w": None,
+                    "power_limit_w": None,
+                    "sm_clock_mhz": None,
+                    "mem_clock_mhz": None,
+                    "throttle_reasons": [],
+                    "compute_processes": [],
+                }
+            )
 
         res = {"available": bool(gpus), "source": "linux-rocm-smi", "gpus": gpus}
         with _ROCM_SMI_CACHE_LOCK:
@@ -1138,7 +1383,9 @@ def _query_amd_gpus_via_rocm_smi() -> Optional[Dict[str, Any]]:
         return None
 
 
-def _query_intel_gpus_via_sysfs(drm_adapters: Sequence[Dict[str, Any]], vulkan_present: bool = False) -> List[Dict[str, Any]]:
+def _query_intel_gpus_via_sysfs(
+    drm_adapters: Sequence[Dict[str, Any]], vulkan_present: bool = False
+) -> List[Dict[str, Any]]:
     """Reads Intel DRM/Vulkan GPU metadata (discrete Arc VRAM when exposed, or shared Vulkan)."""
     backend = "vulkan" if vulkan_present else "drm"
     gpus: List[Dict[str, Any]] = []
@@ -1150,33 +1397,39 @@ def _query_intel_gpus_via_sysfs(drm_adapters: Sequence[Dict[str, Any]], vulkan_p
         vram_used: Optional[float] = None
         vram_free: Optional[float] = None
         if dev_dir.is_dir():
-            tot_b = _read_int_file(dev_dir / "mem_info_vram_total") or _read_int_file(dev_dir / "lmem_total_bytes")
-            used_b = _read_int_file(dev_dir / "mem_info_vram_used") or _read_int_file(dev_dir / "lmem_used_bytes")
+            tot_b = _read_int_file(dev_dir / "mem_info_vram_total")
+            if tot_b is None or tot_b <= 0:
+                tot_b = _read_int_file(dev_dir / "lmem_total_bytes")
+            used_b = _read_int_file(dev_dir / "mem_info_vram_used")
+            if used_b is None:
+                used_b = _read_int_file(dev_dir / "lmem_used_bytes")
             if tot_b is not None and tot_b > 0:
                 vram_tot = round(tot_b / MiB, 1)
                 if used_b is not None and used_b >= 0:
                     vram_used = round(used_b / MiB, 1)
                     vram_free = round(max(0.0, vram_tot - vram_used), 1)
 
-        gpus.append({
-            "index": idx,
-            "name": adapter.get("name") or f"Intel Graphics {idx}",
-            "vendor": "intel",
-            "backend": backend,
-            "cuda_cc": None,
-            "vram_total_mb": vram_tot,
-            "vram_used_mb": vram_used,
-            "vram_free_mb": vram_free,
-            "gpu_util_pct": None,
-            "mem_ctrl_util_pct": None,
-            "temp_c": None,
-            "power_w": None,
-            "power_limit_w": None,
-            "sm_clock_mhz": None,
-            "mem_clock_mhz": None,
-            "throttle_reasons": [],
-            "compute_processes": [],
-        })
+        gpus.append(
+            {
+                "index": idx,
+                "name": adapter.get("name") or f"Intel Graphics {idx}",
+                "vendor": "intel",
+                "backend": backend,
+                "cuda_cc": None,
+                "vram_total_mb": vram_tot,
+                "vram_used_mb": vram_used,
+                "vram_free_mb": vram_free,
+                "gpu_util_pct": None,
+                "mem_ctrl_util_pct": None,
+                "temp_c": None,
+                "power_w": None,
+                "power_limit_w": None,
+                "sm_clock_mhz": None,
+                "mem_clock_mhz": None,
+                "throttle_reasons": [],
+                "compute_processes": [],
+            }
+        )
     return gpus
 
 
@@ -1215,18 +1468,27 @@ def _probe_gpus_linux() -> Dict[str, Any]:
             sources.append("linux-amdgpu-sysfs")
 
     # 3. Intel via DRM / Vulkan metadata
-    intel_gpus = _query_intel_gpus_via_sysfs(drm_adapters, vulkan_present=vulkan_present)
+    intel_gpus = _query_intel_gpus_via_sysfs(
+        drm_adapters, vulkan_present=vulkan_present
+    )
     if intel_gpus:
         all_gpus.extend(intel_gpus)
         sources.append("linux-drm-vulkan" if vulkan_present else "linux-drm-intel")
 
     # Re-index cleanly with discrete VRAM-reporting GPUs ordered first
-    all_gpus.sort(key=lambda g: (0 if (g.get("vram_total_mb") or 0) > 0 else 1, -(g.get("vram_total_mb") or 0)))
+    all_gpus.sort(
+        key=lambda g: (
+            0 if (g.get("vram_total_mb") or 0) > 0 else 1,
+            -(g.get("vram_total_mb") or 0),
+        )
+    )
     for i, g in enumerate(all_gpus):
         g["index"] = i
 
     if all_gpus:
-        primary_backend = all_gpus[0].get("backend") or ("vulkan" if vulkan_present else "cpu")
+        primary_backend = all_gpus[0].get("backend") or (
+            "vulkan" if vulkan_present else "cpu"
+        )
         return {
             "available": True,
             "source": "+".join(dict.fromkeys(sources)),
@@ -1296,17 +1558,21 @@ def _read_storage_stats(target_path: Optional[str] = None) -> Dict[str, Any]:
         tot, used, free = shutil.disk_usage(root)
         return {
             "drive": root,
-            "total_gb": round(tot / (1024 ** 3), 2),
-            "used_gb": round(used / (1024 ** 3), 2),
-            "free_gb": round(free / (1024 ** 3), 2),
+            "total_gb": round(tot / (1024**3), 2),
+            "used_gb": round(used / (1024**3), 2),
+            "free_gb": round(free / (1024**3), 2),
         }
     except Exception:
         return {"drive": root, "total_gb": None, "used_gb": None, "free_gb": None}
 
 
-def get_deep_hardware_snapshot(cpu_sample_ms: int = 20, storage_path: Optional[str] = None) -> Dict[str, Any]:
+def get_deep_hardware_snapshot(
+    cpu_sample_ms: int = 20, storage_path: Optional[str] = None
+) -> Dict[str, Any]:
     """Returns full deep hardware snapshot combining Kernel32/PSAPI, CPU ISA, NVML/DXGI GPUs, and Tier Budget."""
-    base_snap = hardware_telemetry.HardwareTelemetry(cpu_sample_ms=cpu_sample_ms).get_system_snapshot()
+    base_snap = hardware_telemetry.HardwareTelemetry(
+        cpu_sample_ms=cpu_sample_ms
+    ).get_system_snapshot()
     static_meta = _query_static_host_metadata()
     mem_commit = read_memory_commit_info()
     gpu_info = probe_gpus()
@@ -1363,7 +1629,11 @@ def get_deep_hardware_snapshot(cpu_sample_ms: int = 20, storage_path: Optional[s
                 "Dedicated GPU free VRAM < 1 GB: local LLM weights risk host-RAM spillover (3x-10x slower decode). "
                 "Evict idle models or cap --ctx-size."
             )
-    os_backend = "win32" if is_win else ("linux" if sys.platform.startswith("linux") else sys.platform)
+    os_backend = (
+        "win32"
+        if is_win
+        else ("linux" if sys.platform.startswith("linux") else sys.platform)
+    )
 
     return {
         "schema_version": 3,

@@ -75,25 +75,53 @@ class TestChatRecoveryAndVersioning(unittest.TestCase):
 
     def test_poll_chat_job_is_bounded_without_set_interval(self):
         fn_src = _extract_js_function(self.app_src, "pollChatJobUntilComplete")
-        self.assertNotIn("setInterval(", fn_src, "pollChatJobUntilComplete must not use unbounded setInterval")
-        self.assertIn("res.status === 404", fn_src, "Polling must stop immediately on HTTP 404")
-        self.assertIn("180000", fn_src, "Polling must enforce 180s idle timeout default")
+        self.assertNotIn(
+            "setInterval(",
+            fn_src,
+            "pollChatJobUntilComplete must not use unbounded setInterval",
+        )
+        self.assertIn(
+            "res.status === 404", fn_src, "Polling must stop immediately on HTTP 404"
+        )
+        self.assertIn(
+            "180000", fn_src, "Polling must enforce 180s idle timeout default"
+        )
         self.assertIn("consecutiveFailures >= maxConsecutiveFailures", fn_src)
         self.assertIn("finalizeFailedChatJob(", fn_src)
 
     def test_regenerate_prompt_targets_message_in_place(self):
         fn_src = _extract_js_function(self.app_src, "regeneratePrompt")
-        self.assertNotIn("chatInput.value", fn_src, "regeneratePrompt must not overwrite chatInput.value")
-        self.assertNotIn('dispatchEvent(new Event("submit"))', fn_src, "regeneratePrompt must not dispatch synthetic submit")
+        self.assertNotIn(
+            "chatInput.value",
+            fn_src,
+            "regeneratePrompt must not overwrite chatInput.value",
+        )
+        self.assertNotIn(
+            'dispatchEvent(new Event("submit"))',
+            fn_src,
+            "regeneratePrompt must not dispatch synthetic submit",
+        )
         self.assertIn("isRegenerate: true", fn_src)
         self.assertIn("buildCleanHistoryFromMessages", fn_src)
         self.assertIn("resetAssistantBubbleToLoading", fn_src)
 
     def test_error_paths_persist_structured_records_not_plain_error_text(self):
-        for fn_name in ("dispatchChatRequest", "streamChatJobUntilComplete", "pollChatJobUntilComplete", "finalizeFailedChatJob"):
+        for fn_name in (
+            "applyChatJobLifecycleEvent",
+            "dispatchChatRequest",
+            "streamChatJobUntilComplete",
+            "pollChatJobUntilComplete",
+            "finalizeFailedChatJob",
+        ):
             fn_src = _extract_js_function(self.app_src, fn_name)
-            self.assertNotIn("text: `Error:", fn_src, f"{fn_name} must not persist plain Error: text")
-            self.assertNotIn("text: `Server connection error:", fn_src, f"{fn_name} must not persist plain Server connection error: text")
+            self.assertNotIn(
+                "text: `Error:", fn_src, f"{fn_name} must not persist plain Error: text"
+            )
+            self.assertNotIn(
+                "text: `Server connection error:",
+                fn_src,
+                f"{fn_name} must not persist plain Server connection error: text",
+            )
 
         err_fn = _extract_js_function(self.app_src, "createErrorAssistantRecord")
         self.assertIn('status: "error"', err_fn)
@@ -112,8 +140,18 @@ class TestChatRecoveryAndVersioning(unittest.TestCase):
         self.assertIn("btn-version-next", ver_ui)
         self.assertIn("version-counter", ver_ui)
 
-        for selector in (".msg-version-switcher", ".btn-version-nav", ".message.assistant.msg-error-card", ".btn-error-retry", ".btn-error-dismiss"):
-            self.assertIn(selector, self.css_src, f"Missing CSS selector {selector} in desktop/ui/style.css")
+        for selector in (
+            ".msg-version-switcher",
+            ".btn-version-nav",
+            ".message.assistant.msg-error-card",
+            ".btn-error-retry",
+            ".btn-error-dismiss",
+        ):
+            self.assertIn(
+                selector,
+                self.css_src,
+                f"Missing CSS selector {selector} in desktop/ui/style.css",
+            )
 
     def test_js_helpers_runtime_behavior_with_node(self):
         node_bin = shutil.which("node")
@@ -121,7 +159,9 @@ class TestChatRecoveryAndVersioning(unittest.TestCase):
             self.skipTest("node runtime not available in PATH")
 
         # Syntax check full app.js
-        chk = subprocess.run([node_bin, "--check", str(APP_JS)], capture_output=True, text=True)
+        chk = subprocess.run(
+            [node_bin, "--check", str(APP_JS)], capture_output=True, text=True
+        )
         self.assertEqual(chk.returncode, 0, f"node --check failed:\n{chk.stderr}")
 
         # Run unit assertions on extracted pure helpers
@@ -136,8 +176,12 @@ class TestChatRecoveryAndVersioning(unittest.TestCase):
             "buildCleanHistoryFromMessages",
             "createErrorAssistantRecord",
         ]
-        helpers_code = "\n\n".join(_extract_js_function(self.app_src, name) for name in helper_names)
-        driver = helpers_code + """
+        helpers_code = "\n\n".join(
+            _extract_js_function(self.app_src, name) for name in helper_names
+        )
+        driver = (
+            helpers_code
+            + """
 const assert = require("assert");
 
 // 1. Structured and legacy error detection
@@ -195,8 +239,13 @@ assert.deepStrictEqual(histBeforeQ2, [
 
 console.log(JSON.stringify({ ok: true }));
 """
+        )
         proc = subprocess.run([node_bin, "-e", driver], capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0, f"Node helper test failed:\n{proc.stderr}\n{proc.stdout}")
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node helper test failed:\n{proc.stderr}\n{proc.stdout}",
+        )
         data = json.loads(proc.stdout.strip().splitlines()[-1])
         self.assertTrue(data.get("ok"))
 

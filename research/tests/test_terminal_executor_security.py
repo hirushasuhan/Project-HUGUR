@@ -36,7 +36,7 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import terminal_executor
+import terminal_executor  # noqa: E402
 
 
 class TestTerminalCommandTokenizerAndClassifier(unittest.TestCase):
@@ -51,8 +51,14 @@ class TestTerminalCommandTokenizerAndClassifier(unittest.TestCase):
     def test_legitimate_readonly_commands_still_allowed(self) -> None:
         readonly_cases = [
             ("powershell", "Get-Process | Select-Object -First 3"),
-            ("powershell", "Get-Process | Sort-Object CPU -Descending | Select-Object -First 5 | Format-Table -AutoSize"),
-            ("powershell", "Get-Service | Where-Object Status -eq Running | Format-List"),
+            (
+                "powershell",
+                "Get-Process | Sort-Object CPU -Descending | Select-Object -First 5 | Format-Table -AutoSize",
+            ),
+            (
+                "powershell",
+                "Get-Service | Where-Object Status -eq Running | Format-List",
+            ),
             ("powershell", "Get-Process"),
             ("powershell", "git status"),
             ("cmd", "git status"),
@@ -107,7 +113,9 @@ class TestTerminalCommandTokenizerAndClassifier(unittest.TestCase):
                     f"Bypass payload must not classify as readonly or session_allowed: {shell_kind!r} {cmd!r}",
                 )
 
-    def test_catastrophic_commands_remain_blocked_even_with_metacharacters(self) -> None:
+    def test_catastrophic_commands_remain_blocked_even_with_metacharacters(
+        self,
+    ) -> None:
         blocked_cases = [
             "format c: /fs:ntfs",
             "Format-Volume -DriveLetter C",
@@ -132,7 +140,9 @@ class TestPermissionPrefixAndDevServerPolicy(unittest.TestCase):
     def tearDown(self) -> None:
         terminal_executor.clear_session_allowlist()
 
-    def test_extract_permission_prefix_rejects_metacharacters_and_bare_interpreters(self) -> None:
+    def test_extract_permission_prefix_rejects_metacharacters_and_bare_interpreters(
+        self,
+    ) -> None:
         rejected = [
             "npm run dev & echo chained",
             "npm run dev\necho newline",
@@ -179,7 +189,9 @@ class TestPermissionPrefixAndDevServerPolicy(unittest.TestCase):
         ]
         for cmd, expected in allowed:
             with self.subTest(cmd=cmd):
-                self.assertEqual(terminal_executor.extract_permission_prefix(cmd), expected)
+                self.assertEqual(
+                    terminal_executor.extract_permission_prefix(cmd), expected
+                )
 
     def test_zero_bare_interpreters_can_register_in_session_allowlist(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -195,14 +207,24 @@ class TestPermissionPrefixAndDevServerPolicy(unittest.TestCase):
                 "bash -c echo hi",
             ):
                 with self.subTest(cmd=cmd):
-                    self.assertIsNone(terminal_executor.allow_prefix_for_session(td, cmd))
-                    self.assertFalse(terminal_executor.is_session_allowed("powershell", cmd, cwd=td))
+                    self.assertIsNone(
+                        terminal_executor.allow_prefix_for_session(td, cmd)
+                    )
+                    self.assertFalse(
+                        terminal_executor.is_session_allowed("powershell", cmd, cwd=td)
+                    )
             self.assertEqual(terminal_executor._SESSION_ALLOWED_PREFIXES, {})
 
     def test_is_dev_server_command_rejects_chaining_and_pipes(self) -> None:
-        self.assertTrue(terminal_executor.is_dev_server_command("npm run dev -- --port 3000"))
-        self.assertTrue(terminal_executor.is_dev_server_command("python -m http.server 8000"))
-        self.assertTrue(terminal_executor.is_dev_server_command("uvicorn app:app --reload"))
+        self.assertTrue(
+            terminal_executor.is_dev_server_command("npm run dev -- --port 3000")
+        )
+        self.assertTrue(
+            terminal_executor.is_dev_server_command("python -m http.server 8000")
+        )
+        self.assertTrue(
+            terminal_executor.is_dev_server_command("uvicorn app:app --reload")
+        )
         for bad in (
             "npm run dev & echo pwn",
             "npm run dev && echo pwn",
@@ -223,7 +245,9 @@ class TestConfirmActionCustomCommandBinding(unittest.TestCase):
         import desktop.bridge_server as bridge_server
 
         cls.bridge_server = bridge_server
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+        cls.server = ThreadingHTTPServer(
+            ("127.0.0.1", 0), bridge_server.PAIBridgeHandler
+        )
         cls.port = cls.server.server_address[1]
         cls.base_url = f"http://127.0.0.1:{cls.port}"
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
@@ -246,7 +270,9 @@ class TestConfirmActionCustomCommandBinding(unittest.TestCase):
             for action_id in self._staged_ids:
                 self.bridge_server._pending_hitl_actions.pop(action_id, None)
 
-    def _stage_pending_terminal(self, action_id: str, command: str, cwd: str, shell: str = "powershell") -> None:
+    def _stage_pending_terminal(
+        self, action_id: str, command: str, cwd: str, shell: str = "powershell"
+    ) -> None:
         self._staged_ids.append(action_id)
         with self.bridge_server._pending_hitl_lock:
             self.bridge_server._pending_hitl_actions[action_id] = {
@@ -274,15 +300,23 @@ class TestConfirmActionCustomCommandBinding(unittest.TestCase):
     def test_blocked_custom_command_rejected_with_403(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             self._stage_pending_terminal("act_blocked_1", "npm run dev", td)
-            with patch.object(self.bridge_server.terminal_executor, "run_terminal_task") as mock_run, \
-                 patch.object(self.bridge_server.terminal_executor, "allow_prefix_for_session") as mock_allow:
-                status, body = self._post_confirm({
-                    "action_id": "act_blocked_1",
-                    "approved": True,
-                    "confirm": True,
-                    "custom_command": "format c: /fs:ntfs",
-                    "session_allow": True,
-                })
+            with (
+                patch.object(
+                    self.bridge_server.terminal_executor, "run_terminal_task"
+                ) as mock_run,
+                patch.object(
+                    self.bridge_server.terminal_executor, "allow_prefix_for_session"
+                ) as mock_allow,
+            ):
+                status, body = self._post_confirm(
+                    {
+                        "action_id": "act_blocked_1",
+                        "approved": True,
+                        "confirm": True,
+                        "custom_command": "format c: /fs:ntfs",
+                        "session_allow": True,
+                    }
+                )
             self.assertEqual(status, 403)
             self.assertFalse(body.get("success"))
             self.assertTrue(body.get("blocked"))
@@ -299,15 +333,25 @@ class TestConfirmActionCustomCommandBinding(unittest.TestCase):
                 "summary": "ok",
                 "markdown": "ok",
             }
-            with patch.object(self.bridge_server.terminal_executor, "run_terminal_task", return_value=fake_result) as mock_run, \
-                 patch.object(self.bridge_server.terminal_executor, "allow_prefix_for_session") as mock_allow:
-                status, body = self._post_confirm({
-                    "action_id": "act_custom_1",
-                    "approved": True,
-                    "confirm": True,
-                    "custom_command": "npm run dev -- --port 4000",
-                    "session_allow": True,
-                })
+            with (
+                patch.object(
+                    self.bridge_server.terminal_executor,
+                    "run_terminal_task",
+                    return_value=fake_result,
+                ) as mock_run,
+                patch.object(
+                    self.bridge_server.terminal_executor, "allow_prefix_for_session"
+                ) as mock_allow,
+            ):
+                status, body = self._post_confirm(
+                    {
+                        "action_id": "act_custom_1",
+                        "approved": True,
+                        "confirm": True,
+                        "custom_command": "npm run dev -- --port 4000",
+                        "session_allow": True,
+                    }
+                )
             self.assertEqual(status, 200)
             self.assertTrue(body.get("success"))
             self.assertEqual(body.get("status"), "restaged")
@@ -315,9 +359,13 @@ class TestConfirmActionCustomCommandBinding(unittest.TestCase):
             mock_run.assert_not_called()
             mock_allow.assert_not_called()
 
-    def test_unmodified_staged_command_with_session_allow_registers_prefix(self) -> None:
+    def test_unmodified_staged_command_with_session_allow_registers_prefix(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
-            self._stage_pending_terminal("act_staged_1", "npm run dev -- --port 3000", td)
+            self._stage_pending_terminal(
+                "act_staged_1", "npm run dev -- --port 3000", td
+            )
             fake_result = {
                 "success": True,
                 "kind": "terminal",
@@ -325,22 +373,32 @@ class TestConfirmActionCustomCommandBinding(unittest.TestCase):
                 "summary": "ok",
                 "markdown": "ok",
             }
-            with patch.object(self.bridge_server.terminal_executor, "run_terminal_task", return_value=fake_result) as mock_run:
-                status, body = self._post_confirm({
-                    "action_id": "act_staged_1",
-                    "approved": True,
-                    "confirm": True,
-                    "session_allow": True,
-                })
+            with patch.object(
+                self.bridge_server.terminal_executor,
+                "run_terminal_task",
+                return_value=fake_result,
+            ) as mock_run:
+                status, body = self._post_confirm(
+                    {
+                        "action_id": "act_staged_1",
+                        "approved": True,
+                        "confirm": True,
+                        "session_allow": True,
+                    }
+                )
             self.assertEqual(status, 200)
             self.assertTrue(body.get("success"))
             self.assertEqual(body.get("session_allowed_prefix"), "npm run dev")
             mock_run.assert_called_once()
             self.assertTrue(
-                self.bridge_server.terminal_executor.is_session_allowed("powershell", "npm run dev", cwd=td)
+                self.bridge_server.terminal_executor.is_session_allowed(
+                    "powershell", "npm run dev", cwd=td
+                )
             )
 
-    def test_bare_interpreter_staged_command_with_session_allow_registers_no_prefix(self) -> None:
+    def test_bare_interpreter_staged_command_with_session_allow_registers_no_prefix(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             self._stage_pending_terminal("act_bare_interp_1", "python script.py", td)
             fake_result = {
@@ -350,18 +408,26 @@ class TestConfirmActionCustomCommandBinding(unittest.TestCase):
                 "summary": "ok",
                 "markdown": "ok",
             }
-            with patch.object(self.bridge_server.terminal_executor, "run_terminal_task", return_value=fake_result) as mock_run:
-                status, body = self._post_confirm({
-                    "action_id": "act_bare_interp_1",
-                    "approved": True,
-                    "confirm": True,
-                    "session_allow": True,
-                })
+            with patch.object(
+                self.bridge_server.terminal_executor,
+                "run_terminal_task",
+                return_value=fake_result,
+            ) as mock_run:
+                status, body = self._post_confirm(
+                    {
+                        "action_id": "act_bare_interp_1",
+                        "approved": True,
+                        "confirm": True,
+                        "session_allow": True,
+                    }
+                )
             self.assertEqual(status, 200)
             self.assertTrue(body.get("success"))
             self.assertEqual(body.get("session_allowed_prefix"), "")
             mock_run.assert_called_once()
-            self.assertEqual(self.bridge_server.terminal_executor._SESSION_ALLOWED_PREFIXES, {})
+            self.assertEqual(
+                self.bridge_server.terminal_executor._SESSION_ALLOWED_PREFIXES, {}
+            )
 
 
 if __name__ == "__main__":

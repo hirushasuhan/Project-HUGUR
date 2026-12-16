@@ -16,9 +16,8 @@ import hashlib
 import io
 import json
 import re
-from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
-
+from dataclasses import asdict, dataclass
+from typing import Any, Dict, Optional, Tuple
 
 _CREDENTIAL_WINDOW_RE = re.compile(
     r"(?:1password|bitwarden|keepass|lastpass|dashlane|keeper\s*vault|"
@@ -69,8 +68,13 @@ def screenshot_to_screen_coords(
     """Maps normalized screenshot pixels deterministically into Windows virtual screen coords."""
     cap_w = max(1, int(shot_meta.get("width") or 1280))
     cap_h = max(1, int(shot_meta.get("height") or 720))
-    orig_w = max(1, int(shot_meta.get("orig_width") or (screen_meta or {}).get("width") or cap_w))
-    orig_h = max(1, int(shot_meta.get("orig_height") or (screen_meta or {}).get("height") or cap_h))
+    orig_w = max(
+        1, int(shot_meta.get("orig_width") or (screen_meta or {}).get("width") or cap_w)
+    )
+    orig_h = max(
+        1,
+        int(shot_meta.get("orig_height") or (screen_meta or {}).get("height") or cap_h),
+    )
     left = int((screen_meta or {}).get("left", shot_meta.get("left", 0)) or 0)
     top = int((screen_meta or {}).get("top", shot_meta.get("top", 0)) or 0)
 
@@ -89,7 +93,12 @@ def compute_uia_fingerprint(state: Dict[str, Any]) -> str:
         "title": str(fg.get("title") or "")[:120],
         "proc": str(fg.get("process") or "")[:64],
         "elems": [
-            (str(e.get("type") or ""), str(e.get("name") or "")[:40], int(e.get("cx") or 0), int(e.get("cy") or 0))
+            (
+                str(e.get("type") or ""),
+                str(e.get("name") or "")[:40],
+                int(e.get("cx") or 0),
+                int(e.get("cy") or 0),
+            )
             for e in elems[:60]
         ],
     }
@@ -212,7 +221,12 @@ class ActionDeltaVerifier:
         focus_changed = str(pre_fg) != str(post_fg)
         uia_changed = pre_u != post_u
         vis_bits = dhash_hamming_distance(pre_dhash, post_dhash)
-        confirmed = bool(uia_changed or focus_changed or vis_bits >= 4 or action_kind in ("wait", "zoom", "done"))
+        confirmed = bool(
+            uia_changed
+            or focus_changed
+            or vis_bits >= 4
+            or action_kind in ("wait", "zoom", "done")
+        )
         return ActionVerificationResult(
             action_kind=action_kind,
             pre_uia_hash=pre_u,
@@ -246,10 +260,17 @@ class StuckPivotController:
             return self.PIVOT_SEQUENCE[self.current_strategy_idx], False
 
         self.stall_count += 1
-        self.same_target_stalls[target_key] = self.same_target_stalls.get(target_key, 0) + 1
-        if self.stall_count >= self.max_stalls or self.same_target_stalls[target_key] >= self.max_stalls:
+        self.same_target_stalls[target_key] = (
+            self.same_target_stalls.get(target_key, 0) + 1
+        )
+        if (
+            self.stall_count >= self.max_stalls
+            or self.same_target_stalls[target_key] >= self.max_stalls
+        ):
             return "abort_stall", True
 
         # Advance grounding/execution strategy cleanly on stall
-        self.current_strategy_idx = min(len(self.PIVOT_SEQUENCE) - 1, self.current_strategy_idx + 1)
+        self.current_strategy_idx = min(
+            len(self.PIVOT_SEQUENCE) - 1, self.current_strategy_idx + 1
+        )
         return self.PIVOT_SEQUENCE[self.current_strategy_idx], False

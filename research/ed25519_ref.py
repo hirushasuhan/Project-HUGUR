@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import hashlib
 
-p = 2 ** 255 - 19
-q = 2 ** 252 + 27742317777372353535851937790883648493
+p = 2**255 - 19
+q = 2**252 + 27742317777372353535851937790883648493
 
 
 def _sha512(s: bytes) -> bytes:
@@ -150,4 +150,3 @@ def validate_trust_public_key(public: bytes) -> bool:
     if A is None:
         return False
     return not is_small_order_point(A)
-
