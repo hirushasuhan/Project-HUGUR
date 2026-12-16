@@ -76,11 +76,8 @@ def flatten_required_paths(artifact_manifest: dict[str, object]) -> list[str]:
 
 
 def sha256_file(filepath: Path) -> str:
-    h = hashlib.sha256()
     with open(filepath, "rb") as f:
-        while chunk := f.read(65536):
-            h.update(chunk)
-    return h.hexdigest().lower()
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def find_binary(search_paths: list[Path], name: str) -> Path | None:

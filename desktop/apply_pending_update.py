@@ -360,11 +360,8 @@ def prune_old_releases(pai_dir: Optional[Path] = None) -> List[str]:
 
 
 def _sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
     with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest().lower()
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def _validate_zip_safety(zf: zipfile.ZipFile) -> None:
