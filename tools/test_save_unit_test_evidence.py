@@ -23,7 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "tools"))
 
-import save_unit_test_evidence
+import save_unit_test_evidence  # noqa: E402
 
 
 class TestSaveUnitTestEvidence(unittest.TestCase):
@@ -46,7 +46,9 @@ class TestSaveUnitTestEvidence(unittest.TestCase):
         )
         self.assertEqual(obj_type, "tree")
 
-    def test_get_working_tree_research_id_uses_clean_temp_dir_and_cleans_up(self) -> None:
+    def test_get_working_tree_research_id_uses_clean_temp_dir_and_cleans_up(
+        self,
+    ) -> None:
         """GIT_INDEX_FILE does not pre-exist before git add and temp dir is removed on exit."""
         captured: dict[str, object] = {}
         real_check_call = subprocess.check_call
@@ -60,7 +62,9 @@ class TestSaveUnitTestEvidence(unittest.TestCase):
             captured["tmp_dir_exists_during_call"] = index_path.parent.is_dir()
             return real_check_call(*args, **kwargs)
 
-        with patch.object(save_unit_test_evidence.subprocess, "check_call", side_effect=spy_check_call):
+        with patch.object(
+            save_unit_test_evidence.subprocess, "check_call", side_effect=spy_check_call
+        ):
             tree_id = save_unit_test_evidence.get_working_tree_research_id()
 
         self.assertTrue(re.fullmatch(r"[0-9a-f]{40}", tree_id))
@@ -81,10 +85,16 @@ class TestSaveUnitTestEvidence(unittest.TestCase):
             self.assertTrue(tmp_dir.is_dir())
             # Simulate a leftover lock file created by an interrupted git command
             (tmp_dir / "index.lock").write_bytes(b"")
-            raise subprocess.CalledProcessError(returncode=1, cmd=["git", "add", "-A", "research"])
+            raise subprocess.CalledProcessError(
+                returncode=1, cmd=["git", "add", "-A", "research"]
+            )
 
         with (
-            patch.object(save_unit_test_evidence.subprocess, "check_call", side_effect=failing_check_call),
+            patch.object(
+                save_unit_test_evidence.subprocess,
+                "check_call",
+                side_effect=failing_check_call,
+            ),
             self.assertRaises(subprocess.CalledProcessError),
         ):
             save_unit_test_evidence.get_working_tree_research_id()

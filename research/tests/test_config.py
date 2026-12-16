@@ -6,12 +6,11 @@ Validates:
 3. Clean save/load roundtrips for config.json and machine_profile.json.
 """
 
-from datetime import datetime, timedelta, timezone
-import json
 import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import (
@@ -26,7 +25,9 @@ from config import (
 
 def _recent_calibrated_on(days_ago: int = 1) -> str:
     """Returns a recent UTC timestamp to prevent test fixtures from expiring after 30 days."""
-    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
 
 
 class TestConfigSecurity(unittest.TestCase):
@@ -125,9 +126,7 @@ class TestConfigSecurity(unittest.TestCase):
                 "calibrated_on": _recent_calibrated_on(1),
                 "total_ram_gb": 16.0,
                 "cpu_cores": 12,
-                "calibrated_profiles": {
-                    "qwen2.5-coder:7b": {"host_delta_mb": 1300.0}
-                },
+                "calibrated_profiles": {"qwen2.5-coder:7b": {"host_delta_mb": 1300.0}},
             }
             save_machine_profile(prof_data, prof_path)
             loaded_prof = load_machine_profile(prof_path, live_total_ram_gb=16.0)
@@ -136,10 +135,22 @@ class TestConfigSecurity(unittest.TestCase):
     def test_t22_secret_patterns_in_values_rejected(self):
         """Threat T22: Rejects forbidden secret patterns inside configuration values."""
         malicious_value_configs = [
-            {"schema_version": 1, "allowed_models": ["sk-" + "1234567890abcdef1234567890"]},
-            {"schema_version": 1, "allowed_models": ["ghp_" + "1234567890abcdef1234567890abcdef1234"]},
-            {"schema_version": 1, "preferred_models": {"code": "Bearer " + "my_super_secret_token"}},
-            {"schema_version": 1, "allowed_models": ["custom_model?" + "api_key=secret123"]},
+            {
+                "schema_version": 1,
+                "allowed_models": ["sk-" + "1234567890abcdef1234567890"],
+            },
+            {
+                "schema_version": 1,
+                "allowed_models": ["ghp_" + "1234567890abcdef1234567890abcdef1234"],
+            },
+            {
+                "schema_version": 1,
+                "preferred_models": {"code": "Bearer " + "my_super_secret_token"},
+            },
+            {
+                "schema_version": 1,
+                "allowed_models": ["custom_model?" + "api_key=secret123"],
+            },
         ]
         for cfg in malicious_value_configs:
             valid, err = validate_user_config(cfg)
