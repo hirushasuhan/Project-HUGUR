@@ -1495,6 +1495,36 @@ function makeSseFetch(chunks) {
   assert.equal(sandbox._rafs.size, 0, "error must cancel pending rAF");
   assert.deepEqual(sandbox.errorCalls, ["boom"]);
 
+  // Case 5: already-finalized job (deleted from activeChatJobs mid-stream) cancels pending timers/rAF without double-finalizing
+  sandbox._timers.clear();
+  sandbox._rafs.clear();
+  sandbox.finalizeCompletedChatJobCalls = [];
+  const jobDup = { targetSessionId: "s1", botMsgId: "bot-1", promptToSend: "hi", streamText: "", streamThink: "" };
+  sandbox.activeChatJobs.set("t-dup", jobDup);
+  let dupIdx = 0;
+  const dupChunks = [
+    'event: token\ndata: {"delta":"partial"}\n\n',
+    'event: done\ndata: {"result":{"response":"final"}}\n\n',
+  ];
+  sandbox.fetch = async () => ({
+    ok: true,
+    body: {
+      getReader() {
+        return {
+          async read() {
+            if (dupIdx === 1) sandbox.activeChatJobs.delete("t-dup");
+            if (dupIdx >= dupChunks.length) return { done: true, value: undefined };
+            return { done: false, value: Buffer.from(dupChunks[dupIdx++], "utf8") };
+          },
+        };
+      },
+    },
+  });
+  await sandbox.streamChatJobUntilComplete("t-dup");
+  assert.equal(sandbox._timers.size, 0, "already-finalized done must still cancel pending timers");
+  assert.equal(sandbox._rafs.size, 0, "already-finalized done must still cancel pending rAF");
+  assert.equal(sandbox.finalizeCompletedChatJobCalls.length, 0, "must not double-finalize inactive job");
+
   console.log("ALL_FRONTEND_STREAMING_CHECKS_PASSED");
 })().catch((err) => {
   console.error(err);
