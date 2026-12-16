@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "pai_core_ext"]
+default-members = [".", "pai_core_ext"]
+
 [package]
 name = "pai-core"
 version = "0.1.0"
