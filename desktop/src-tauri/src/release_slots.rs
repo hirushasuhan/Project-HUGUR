@@ -23,7 +23,11 @@ pub fn is_safe_release_version(version: &str) -> bool {
         None => (s, None),
     };
     let parts: Vec<&str> = core.split('.').collect();
-    if parts.len() != 3 || parts.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+    if parts.len() != 3
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
         return false;
     }
     if let Some(p) = pre {
@@ -34,7 +38,10 @@ pub fn is_safe_release_version(version: &str) -> bool {
         if !first.is_ascii_alphanumeric() {
             return false;
         }
-        if !p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+        if !p
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        {
             return false;
         }
     }
@@ -113,13 +120,19 @@ pub fn resolve_active_release_dir(pai_dir: &Path) -> Option<PathBuf> {
 /// Returns `(script_path, from_release_slot)`.
 pub fn resolve_bridge_script_from_root(pai_dir: &Path) -> Option<(PathBuf, bool)> {
     if let Some(slot_dir) = resolve_active_release_dir(pai_dir) {
-        for cand in [slot_dir.join("bridge_server.py"), slot_dir.join("desktop/bridge_server.py")] {
+        for cand in [
+            slot_dir.join("bridge_server.py"),
+            slot_dir.join("desktop/bridge_server.py"),
+        ] {
             if cand.is_file() {
                 return Some((cand, true));
             }
         }
     }
-    for cand in [pai_dir.join("bridge_server.py"), pai_dir.join("desktop/bridge_server.py")] {
+    for cand in [
+        pai_dir.join("bridge_server.py"),
+        pai_dir.join("desktop/bridge_server.py"),
+    ] {
         if cand.is_file() {
             return Some((cand, false));
         }
@@ -152,7 +165,10 @@ fn atomic_write_file(target: &Path, content: &str) -> std::io::Result<()> {
         .unwrap_or(0);
     let tmp_name = format!(
         ".{}.{}.{}.tmp",
-        target.file_name().and_then(|s| s.to_str()).unwrap_or("current.json"),
+        target
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("current.json"),
         std::process::id(),
         nanos
     );
@@ -242,7 +258,12 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("hugur_rel_test_{}_{}_{}", label, std::process::id(), nanos));
+        let dir = std::env::temp_dir().join(format!(
+            "hugur_rel_test_{}_{}_{}",
+            label,
+            std::process::id(),
+            nanos
+        ));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
