@@ -621,7 +621,9 @@ console.log("OK");
             check=False,
             timeout=30,
         )
-        self.assertEqual(proc.returncode, 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+        self.assertEqual(
+            proc.returncode, 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
         self.assertIn("OK", proc.stdout)
 
 
