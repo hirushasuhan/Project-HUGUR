@@ -283,10 +283,16 @@ def _query_cpu_isa_flags() -> Dict[str, bool]:
 
     if sys.platform.startswith("linux"):
         try:
-            txt = Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace").lower()
-            for k in flags:
-                if f" {k}" in txt or f"\t{k}" in txt:
-                    flags[k] = True
+            tokens: set[str] = set()
+            for line in Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace").splitlines():
+                key, sep, rest = line.partition(":")
+                if sep and key.strip().lower() == "flags":
+                    tokens.update(rest.lower().split())
+            flags["sse2"] = "sse2" in tokens
+            flags["sse3"] = bool(tokens & {"pni", "sse3"})
+            flags["avx"] = "avx" in tokens
+            flags["avx2"] = "avx2" in tokens
+            flags["avx512f"] = "avx512f" in tokens
         except Exception:
             pass
     return flags
@@ -404,6 +410,8 @@ def read_memory_commit_info() -> Dict[str, Any]:
         "commit_total_mb": None,
         "commit_limit_mb": None,
         "commit_pct": None,
+        "overcommit_mode": None,
+        "commit_enforced": sys.platform == "win32",
         "system_cache_mb": None,
         "kernel_paged_mb": None,
         "kernel_nonpaged_mb": None,
@@ -464,6 +472,14 @@ def read_memory_commit_info() -> Dict[str, Any]:
             swap_free = info.get("SwapFree", 0)
             commit_lim = round((info.get("CommitLimit", info.get("MemTotal", 0) + swap_tot)) / 1024.0, 1)
             commit_as = round(info.get("Committed_AS", 0) / 1024.0, 1)
+            overcommit_mode = 0
+            try:
+                raw_oc = Path("/proc/sys/vm/overcommit_memory").read_text(encoding="ascii", errors="ignore").strip()
+                parsed_oc = int(raw_oc)
+                if parsed_oc in (0, 1, 2):
+                    overcommit_mode = parsed_oc
+            except Exception:
+                overcommit_mode = 0
             out.update({
                 "available": tot_mb > 0,
                 "source": "linux-procfs",
@@ -474,6 +490,8 @@ def read_memory_commit_info() -> Dict[str, Any]:
                 "commit_total_mb": commit_as,
                 "commit_limit_mb": commit_lim,
                 "commit_pct": round((commit_as / commit_lim) * 100.0, 1) if commit_lim > 0 else None,
+                "overcommit_mode": overcommit_mode,
+                "commit_enforced": overcommit_mode == 2,
                 "system_cache_mb": round(info.get("Cached", 0) / 1024.0, 1),
             })
         except Exception:
@@ -770,8 +788,31 @@ def get_deep_hardware_snapshot(cpu_sample_ms: int = 20, storage_path: Optional[s
             wddm_sysmem_risk = True
 
     advisories: List[str] = []
+    mem_source = str(mem_commit.get("source") or "")
     commit_pct = mem_commit.get("commit_pct")
-    if commit_pct is not None and commit_pct >= 88.0:
+    if mem_source == "linux-procfs":
+        raw_commit_enforced = mem_commit.get("commit_enforced")
+        linux_commit_enforced = (
+            bool(raw_commit_enforced)
+            if raw_commit_enforced is not None
+            else (mem_commit.get("overcommit_mode") == 2)
+        )
+        mem_load_pct = mem_commit.get("memory_load_pct")
+        page_avail_mb = mem_commit.get("page_avail_mb")
+        if linux_commit_enforced and commit_pct is not None and commit_pct >= 88.0:
+            advisories.append(
+                f"Linux Commit Limit high ({commit_pct:.1f}%, overcommit_memory=2): allocating large GGUF mmaps or PyTorch tensors risks ENOMEM."
+            )
+        elif (
+            mem_load_pct is not None
+            and mem_load_pct >= 90.0
+            and page_avail_mb is not None
+            and page_avail_mb < 1024.0
+        ):
+            advisories.append(
+                f"Linux memory pressure high ({mem_load_pct:.1f}% RAM used, {page_avail_mb:.0f} MB swap free): allocating large GGUF models risks OOM kill."
+            )
+    elif commit_pct is not None and commit_pct >= 88.0:
         advisories.append(
             f"Windows Commit Charge high ({commit_pct:.1f}%): allocating large GGUF mmaps or PyTorch tensors risks commit failure."
         )
