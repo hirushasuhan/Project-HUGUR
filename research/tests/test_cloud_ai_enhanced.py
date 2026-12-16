@@ -1089,5 +1089,185 @@ class TestCloudStatusJsonRedaction(unittest.TestCase):
         self.assertTrue(cfg_out["configured_models"][0]["has_key"])
 
 
+class TestCloudEndpointAuthAndOfflineGating(unittest.TestCase):
+    """Tests for centralized endpoint resolution, strict zero_key gating, and Cloudflare config errors."""
+
+    def test_cloudflare_valid_account_id_formats_across_chat_and_ping(self):
+        import urllib.parse
+
+        acct_id = "cf_acct_1234567890"
+        cf_key = "".join(["cf-tok-", "valid12345"])
+        expected_url = (
+            f"https://api.cloudflare.com/client/v4/accounts/{acct_id}"
+            "/ai/v1/chat/completions"
+        )
+        captured_urls = []
+
+        class _OkResp:
+            headers = {"Content-Type": "application/json"}
+
+            def read(self, n=-1):
+                return b'{"choices":[{"message":{"content":"PONG"}}]}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def _fake_urlopen(req, **kwargs):
+            captured_urls.append(req.full_url)
+            return _OkResp()
+
+        with (
+            patch.object(
+                cloud_ai,
+                "load_cloud_config",
+                return_value={"keys": {}, "configured_models": []},
+            ),
+            patch.dict(
+                os.environ,
+                {
+                    "PAI_INTERNET_ENABLED": "1",
+                    "CLOUDFLARE_API_KEY": cf_key,
+                    "CLOUDFLARE_ACCOUNT_ID": acct_id,
+                },
+                clear=True,
+            ),
+            patch.object(
+                cloud_ai,
+                "validate_url",
+                return_value=(
+                    urllib.parse.urlsplit(expected_url),
+                    ["104.19.192.29"],
+                ),
+            ),
+            patch.object(cloud_ai, "_guarded_urlopen", side_effect=_fake_urlopen),
+        ):
+            candidates = cloud_ai._resolve_candidate_chain(
+                "@cf/meta/llama-3.3-70b-instruct", requested_prov="cloudflare"
+            )
+            cf_cands = [c for c in candidates if c["provider"] == "cloudflare"]
+            self.assertTrue(cf_cands)
+            for cand in cf_cands:
+                self.assertEqual(cand["endpoint"], expected_url)
+                self.assertNotIn("{account_id}", cand["endpoint"])
+
+            ok_ping, msg_ping, _ = cloud_ai.test_provider_connection(
+                "cloudflare", key=cf_key
+            )
+            self.assertTrue(ok_ping, msg_ping)
+            self.assertEqual(captured_urls[-1], expected_url)
+            self.assertNotIn("{account_id}", captured_urls[-1])
+
+    def test_cloudflare_missing_or_invalid_account_id_fails_cleanly_without_network(
+        self,
+    ):
+        cf_key = "".join(["cf-tok-", "missingacct"])
+        for bad_acct in ("", "short", "bad/acct!id", "a" * 65):
+            env = {"PAI_INTERNET_ENABLED": "1", "CLOUDFLARE_API_KEY": cf_key}
+            if bad_acct:
+                env["CLOUDFLARE_ACCOUNT_ID"] = bad_acct
+            with (
+                patch.object(
+                    cloud_ai,
+                    "load_cloud_config",
+                    return_value={"keys": {}, "configured_models": []},
+                ),
+                patch.dict(os.environ, env, clear=True),
+                patch.object(
+                    cloud_ai,
+                    "_guarded_urlopen",
+                    side_effect=AssertionError("Network must not be called"),
+                ) as mock_open,
+            ):
+                candidates = cloud_ai._resolve_candidate_chain(
+                    "@cf/meta/llama-3.3-70b-instruct", requested_prov="cloudflare"
+                )
+                self.assertFalse(
+                    any("{account_id}" in (c.get("endpoint") or "") for c in candidates)
+                )
+                self.assertFalse(any(c["provider"] == "cloudflare" for c in candidates))
+
+                ok_q, msg_q = cloud_ai.query_cloud_ai(
+                    "hello",
+                    model="@cf/meta/llama-3.3-70b-instruct",
+                    provider="cloudflare",
+                )
+                self.assertFalse(ok_q)
+                self.assertIn("CLOUDFLARE_ACCOUNT_ID", msg_q)
+
+                ok_exec, msg_exec, code_exec = cloud_ai._execute_single_cloud_request(
+                    candidate={
+                        "provider": "cloudflare",
+                        "model": "@cf/meta/llama-3.3-70b-instruct",
+                        "endpoint": cloud_ai.CLOUD_PROVIDERS["cloudflare"]["endpoint"],
+                        "key": cf_key,
+                    },
+                    prompt="hi",
+                    system_prompt="sys",
+                )
+                self.assertFalse(ok_exec)
+                self.assertEqual(code_exec, 400)
+                self.assertIn("CLOUDFLARE_ACCOUNT_ID", msg_exec)
+
+                ok_p, msg_p, lat_p = cloud_ai.test_provider_connection(
+                    "cloudflare", key=cf_key
+                )
+                self.assertFalse(ok_p)
+                self.assertEqual(lat_p, 0.0)
+                self.assertIn("CLOUDFLARE_ACCOUNT_ID", msg_p)
+                mock_open.assert_not_called()
+
+    def test_unresolved_generic_placeholder_rejected(self):
+        ep, err = cloud_ai._resolve_provider_endpoint(
+            "https://api.example.com/v1/{tenant_id}/chat/completions",
+            provider="custom",
+        )
+        self.assertEqual(ep, "")
+        self.assertIsNotNone(err)
+        self.assertIn("{tenant_id}", err)
+
+    def test_keyed_is_free_providers_never_emit_zero_key_open(self):
+        keyed_free_providers = [
+            prov
+            for prov, meta in cloud_ai.CLOUD_PROVIDERS.items()
+            if meta.get("is_free", False) and not meta.get("zero_key", False)
+        ]
+        self.assertEqual(len(keyed_free_providers), 12)
+
+        with (
+            patch.object(
+                cloud_ai,
+                "load_cloud_config",
+                return_value={"keys": {}, "configured_models": []},
+            ),
+            patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}, clear=True),
+        ):
+            for prov in keyed_free_providers:
+                meta = cloud_ai.CLOUD_PROVIDERS[prov]
+                model = meta.get("default_model") or meta["models"][0]
+                candidates = cloud_ai._resolve_candidate_chain(
+                    model, requested_prov=prov
+                )
+                matching = [c for c in candidates if c["provider"] == prov]
+                self.assertEqual(
+                    matching,
+                    [],
+                    f"Keyed free-tier provider '{prov}' unexpectedly emitted candidate without API key: {matching}",
+                )
+
+            # Positive control: true zero_key provider still emits zero-key-open
+            pol_cands = cloud_ai._resolve_candidate_chain(
+                "openai", requested_prov="pollinations"
+            )
+            self.assertTrue(
+                any(
+                    c["provider"] == "pollinations" and c["key"] == "zero-key-open"
+                    for c in pol_cands
+                )
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

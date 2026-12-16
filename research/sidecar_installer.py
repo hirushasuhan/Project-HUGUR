@@ -94,12 +94,13 @@ class _SafeProvisionRedirectHandler(net_guard.GuardedRedirectHandler):
     def __init__(self) -> None:
         super().__init__(allow_private=False, max_redirections=5)
 
-    def _validate_target(self, url: str) -> None:
-        super()._validate_target(url)
+    def _validate_target(self, url: str) -> Optional[List[str]]:
+        validated_ips = super()._validate_target(url)
         if not _is_allowed_provision_host(url):
             raise net_guard.UrlRejected(
                 f"Disallowed redirect host during model provision: {url}"
             )
+        return validated_ips
 
     def _should_strip_headers(
         self,
@@ -117,13 +118,16 @@ class _SafeProvisionRedirectHandler(net_guard.GuardedRedirectHandler):
 def _validated_open(
     url: str, headers: Optional[Dict[str, str]] = None, timeout: float = 30.0
 ):
-    net_guard.validate_url(url, allow_private=False)
+    validation_result = net_guard.validate_url(url, allow_private=False)
     if not _is_allowed_provision_host(url):
         raise ValueError(
             f"Host not in trusted runtime/model provision allowlist: {url}"
         )
     req = urllib.request.Request(
         url, headers=headers or {"User-Agent": "PAI-Provisioner/1.0"}
+    )
+    net_guard._attach_pinned_ips(
+        req, net_guard._extract_validated_ips(validation_result)
     )
     opener = net_guard.build_safe_opener(
         redirect_handler=_SafeProvisionRedirectHandler()
