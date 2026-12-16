@@ -874,7 +874,10 @@ def _is_valid_origin(origin: str, bound_port: int) -> bool:
         return True  # Same-origin requests omit Origin
     if origin in _ALLOWED_ORIGINS:
         return True
-    return origin in (f"http://127.0.0.1:{bound_port}", f"http://localhost:{bound_port}")
+    return origin in (
+        f"http://127.0.0.1:{bound_port}",
+        f"http://localhost:{bound_port}",
+    )
 
 
 def _is_valid_host(host_header: str, bound_port: int) -> bool:

@@ -100,7 +100,12 @@ class TestCIGateRunnerValidation(unittest.TestCase):
     def test_linux_sandbox_unit_skip_allowed_on_win32_rejected_on_linux(self):
         res = _make_result(
             tests_run=950,
-            skipped=[("test_sandbox_linux.TestLinuxSandboxUnit", "Linux sandbox unit tests run only on Linux")],
+            skipped=[
+                (
+                    "test_sandbox_linux.TestLinuxSandboxUnit",
+                    "Linux sandbox unit tests run only on Linux",
+                )
+            ],
         )
         ok_win, msg_win = ci_gate_runner.validate_test_result(
             res,
