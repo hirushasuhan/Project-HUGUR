@@ -15,19 +15,36 @@ Key Dimensions:
 from __future__ import annotations
 
 import json
-import math
 import re
 import statistics
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List, Optional
 
 # AI cliché words to track and avoid
 AI_CLICHE_WORDS = {
-    "delve", "leverage", "robust", "seamless", "streamline", "pivotal",
-    "crucial", "crucially", "notably", "furthermore", "moreover",
-    "additionally", "comprehensive", "holistic", "landscape", "ecosystem",
-    "utilize", "foster", "empower", "elevate", "testament", "tapestry",
+    "delve",
+    "leverage",
+    "robust",
+    "seamless",
+    "streamline",
+    "pivotal",
+    "crucial",
+    "crucially",
+    "notably",
+    "furthermore",
+    "moreover",
+    "additionally",
+    "comprehensive",
+    "holistic",
+    "landscape",
+    "ecosystem",
+    "utilize",
+    "foster",
+    "empower",
+    "elevate",
+    "testament",
+    "tapestry",
 }
 
 # Common contractions
@@ -37,8 +54,13 @@ CONTRACTION_REGEX = re.compile(
 )
 
 # Common greetings and sign-offs
-GREETING_REGEX = re.compile(r"^(hi|hey|hello|dear|good (morning|afternoon)|yo|howdy)\b", re.IGNORECASE)
-SIGN_OFF_REGEX = re.compile(r"^(thanks|thank you|best|cheers|regards|talk soon|warmly|sincerely|ty|thx)\b", re.IGNORECASE)
+GREETING_REGEX = re.compile(
+    r"^(hi|hey|hello|dear|good (morning|afternoon)|yo|howdy)\b", re.IGNORECASE
+)
+SIGN_OFF_REGEX = re.compile(
+    r"^(thanks|thank you|best|cheers|regards|talk soon|warmly|sincerely|ty|thx)\b",
+    re.IGNORECASE,
+)
 
 # PII Scrubber patterns
 PII_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b")
@@ -63,7 +85,9 @@ def strip_quoted_tails_and_signatures(text: str) -> str:
     # Strip reply tails
     text = re.split(r"\n+On\s+.{5,80}wrote:\s*\n", text, flags=re.IGNORECASE)[0]
     # Strip signature lines
-    text = re.split(r"\n--\s*\n|\nSent from my\b|\nGet Outlook for\b", text, flags=re.IGNORECASE)[0]
+    text = re.split(
+        r"\n--\s*\n|\nSent from my\b|\nGet Outlook for\b", text, flags=re.IGNORECASE
+    )[0]
     return text.strip()
 
 
@@ -172,7 +196,9 @@ class StylometryAnalyzer:
             contraction_count += len(CONTRACTION_REGEX.findall(sample))
 
             # Bullet points
-            bullet_count += len(re.findall(r"^\s*[-*•]|\s*\d+[.)]", sample, re.MULTILINE))
+            bullet_count += len(
+                re.findall(r"^\s*[-*•]|\s*\d+[.)]", sample, re.MULTILINE)
+            )
 
             # AI Clichés
             for w in words:
@@ -194,7 +220,9 @@ class StylometryAnalyzer:
         total_words = len(all_words)
         total_sents = len(sentence_lengths)
         mean_sent_len = statistics.mean(sentence_lengths) if sentence_lengths else 14.0
-        stdev_sent_len = statistics.stdev(sentence_lengths) if len(sentence_lengths) > 1 else 3.0
+        stdev_sent_len = (
+            statistics.stdev(sentence_lengths) if len(sentence_lengths) > 1 else 3.0
+        )
         ttr = len(set(all_words)) / max(total_words, 1)
 
         contraction_rate = (contraction_count / max(total_words, 1)) * 100.0
@@ -208,8 +236,12 @@ class StylometryAnalyzer:
         guidelines = [
             f"Author tone orientation: {tone_str}.",
             f"Target sentence length: ~{round(mean_sent_len)} words per sentence (variance: ±{round(stdev_sent_len)}).",
-            "Prefer standard contractions (e.g. 'I'm', 'don't', 'we'll') to maintain natural flow." if contraction_rate >= 1.5 else "Avoid heavy contractions; use clear, standard phrasing.",
-            "Write predominantly in clean prose paragraphs. Minimize or avoid bullet lists." if bullet_rate < 5.0 else "Use clean, scannable lists when outlining multi-part concepts.",
+            "Prefer standard contractions (e.g. 'I'm', 'don't', 'we'll') to maintain natural flow."
+            if contraction_rate >= 1.5
+            else "Avoid heavy contractions; use clear, standard phrasing.",
+            "Write predominantly in clean prose paragraphs. Minimize or avoid bullet lists."
+            if bullet_rate < 5.0
+            else "Use clean, scannable lists when outlining multi-part concepts.",
             "Strictly avoid generic corporate AI jargon ('delve', 'leverage', 'robust', 'seamless', 'ecosystem', 'tapestry').",
         ]
         if pref_greeting:
@@ -232,6 +264,7 @@ class StylometryAnalyzer:
         )
 
         import datetime
+
         return WritingVoiceProfile(
             user_id=user_id,
             sample_count=len(cleaned_samples),
@@ -241,7 +274,9 @@ class StylometryAnalyzer:
             created_at=datetime.datetime.now().isoformat(),
         )
 
-    def save_profile(self, profile: WritingVoiceProfile, dest_path: Optional[Path] = None) -> Path:
+    def save_profile(
+        self, profile: WritingVoiceProfile, dest_path: Optional[Path] = None
+    ) -> Path:
         """Saves writing voice profile to ~/.pai/memory/voice_profile.json."""
         if dest_path is None:
             dest_dir = Path.home() / ".pai" / "memory"
@@ -258,7 +293,9 @@ class StylometryAnalyzer:
             "forbidden_words": profile.forbidden_words,
             "created_at": profile.created_at,
         }
-        dest_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        dest_path.write_text(
+            json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
         return dest_path
 
     def delete_profile(self, dest_path: Optional[Path] = None) -> bool:
@@ -273,7 +310,9 @@ class StylometryAnalyzer:
                 return False
         return False
 
-    def load_profile(self, source_path: Optional[Path] = None) -> Optional[WritingVoiceProfile]:
+    def load_profile(
+        self, source_path: Optional[Path] = None
+    ) -> Optional[WritingVoiceProfile]:
         """Loads writing voice profile from disk."""
         if source_path is None:
             source_path = Path.home() / ".pai" / "memory" / "voice_profile.json"

@@ -30,14 +30,14 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import desktop.bridge_server as bridge_server
-from desktop.bridge_server import (
-    PAIBridgeHandler,
-    PAI_BRIDGE_TOKEN,
+import desktop.bridge_server as bridge_server  # noqa: E402
+from desktop.bridge_server import (  # noqa: E402
     _BRIDGE_LOG_STORE,
     _LOG_FILE_BACKUP_COUNT,
     _LOG_FILE_MAX_BYTES,
     _LOG_RING_MAX_ENTRIES,
+    PAI_BRIDGE_TOKEN,
+    PAIBridgeHandler,
     _redact_diagnostics_obj,
     append_log,
 )
@@ -68,13 +68,17 @@ class TestBridgeLogStoreAndRotation(unittest.TestCase):
     def test_persists_append_log_and_stdlib_log_with_none_stdio(self):
         with patch.object(sys, "stdout", None), patch.object(sys, "stderr", None):
             append_log("[Sidecar] llama-server worker #1 initialized")
-            bridge_server._log.warning("MCP stdio transport timeout for filesystem-local")
+            bridge_server._log.warning(
+                "MCP stdio transport timeout for filesystem-local"
+            )
 
         logs, latest_seq, total = _BRIDGE_LOG_STORE.query(limit=50)
         self.assertGreaterEqual(total, 2)
         self.assertGreater(latest_seq, 0)
         messages = [entry["message"] for entry in logs]
-        self.assertTrue(any("llama-server worker #1 initialized" in m for m in messages))
+        self.assertTrue(
+            any("llama-server worker #1 initialized" in m for m in messages)
+        )
         self.assertTrue(any("MCP stdio transport timeout" in m for m in messages))
 
         self.assertTrue(self._test_log_path.is_file())
@@ -85,7 +89,9 @@ class TestBridgeLogStoreAndRotation(unittest.TestCase):
     def test_ring_buffer_caps_at_2000_entries_thread_safely(self):
         def _worker(tid: int) -> None:
             for i in range(600):
-                _BRIDGE_LOG_STORE.record(f"worker-{tid}-msg-{i}", level="INFO", source="bridge")
+                _BRIDGE_LOG_STORE.record(
+                    f"worker-{tid}-msg-{i}", level="INFO", source="bridge"
+                )
 
         threads = [threading.Thread(target=_worker, args=(t,)) for t in range(4)]
         for t in threads:
@@ -144,7 +150,9 @@ class TestLogsAndDiagnosticsEndpoints(unittest.TestCase):
     def test_diagnostics_export_rejects_missing_and_invalid_token(self):
         for bad_token in (None, "invalid_token_xyz"):
             headers = {} if bad_token is None else {"X-PAI-Token": bad_token}
-            req = urllib.request.Request(f"{self.base_url}/api/diagnostics/export", headers=headers)
+            req = urllib.request.Request(
+                f"{self.base_url}/api/diagnostics/export", headers=headers
+            )
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(req, timeout=5)
             self.assertEqual(ctx.exception.code, 403)
@@ -178,7 +186,9 @@ class TestLogsAndDiagnosticsEndpoints(unittest.TestCase):
         self.assertEqual(len(seq_data["logs"]), 2)
         self.assertTrue(all(item["seq"] > first_seq for item in seq_data["logs"]))
 
-    def test_diagnostics_export_combines_sections_and_redacts_secrets_and_home_paths(self):
+    def test_diagnostics_export_combines_sections_and_redacts_secrets_and_home_paths(
+        self,
+    ):
         # Construct test secret strings dynamically so tools/check_secrets.py stays clean at rest.
         fake_openai_key = "".join(["sk-", "proj-", "AbCdEfGh1234567890XyZ"])
         fake_bearer = "".join(["eyJ", "hbGciOiJIUzI1NiJ9.", "fakePayload12345"])
@@ -188,15 +198,23 @@ class TestLogsAndDiagnosticsEndpoints(unittest.TestCase):
 
         append_log(f"[Bridge] Request failed with Bearer {fake_bearer}", level="ERROR")
         append_log(f"[Cloud] Provider error for key {fake_openai_key}", level="ERROR")
-        append_log(f"[Bridge] Bridge token leak check: {PAI_BRIDGE_TOKEN}", level="WARN")
-        append_log(f"[Bridge] Reading config from {home_path}/config.json, {fake_win_home}, and {fake_win_home_fwd}", level="INFO")
+        append_log(
+            f"[Bridge] Bridge token leak check: {PAI_BRIDGE_TOKEN}", level="WARN"
+        )
+        append_log(
+            f"[Bridge] Reading config from {home_path}/config.json, {fake_win_home}, and {fake_win_home_fwd}",
+            level="INFO",
+        )
 
         # Also test direct redaction of sensitive keys & chat history
         raw_obj = {
             "api_key": fake_openai_key,
             "chat_history": [{"role": "user", "text": "private user chat"}],
             "messages": ["secret conversation"],
-            "nested": {"path": f"{home_path}/notes.txt", "auth": f"Bearer {fake_bearer}"},
+            "nested": {
+                "path": f"{home_path}/notes.txt",
+                "auth": f"Bearer {fake_bearer}",
+            },
         }
         redacted_obj = _redact_diagnostics_obj(raw_obj)
         self.assertNotIn("api_key", redacted_obj)
