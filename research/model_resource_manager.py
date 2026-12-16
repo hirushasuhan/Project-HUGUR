@@ -6,7 +6,8 @@ Synthesizes Overmind (`modal_shared/serving/capacity.py`, `gpu_selector.py`,
 
 Security invariants (T52, T54):
 - Pure-Python GGUF binary header parser fails closed on symlinks, bad magic, `version > 3`,
-  `tensor_count > 32768`, `kv_count > 16384`, strings > 64 KiB, or > 8 MiB header scan.
+  `tensor_count > 32768`, `kv_count > 16384`, strings > 64 KiB, array nesting >= 8, or > 8 MiB header scan.
+- Runtime admission and architecture resolution fail closed on invalid GGUF files by default.
 - Canonical prefix sorting operates only within an active TopicBranch after secret screening.
 """
 
@@ -37,6 +38,7 @@ MAX_GGUF_TENSORS = 32768
 MAX_GGUF_KV_COUNT = 16384
 MAX_GGUF_STRING_BYTES = 65536
 MAX_GGUF_SKIP_ARRAY_LEN = 262144
+MAX_GGUF_ARRAY_DEPTH = 8
 
 KV_DTYPE_BYTES: Dict[str, float] = {
     "f16": 2.0,
@@ -153,7 +155,13 @@ def _read_gguf_string(stream: Any, budget_remaining: List[int]) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
-def _skip_or_read_gguf_value(stream: Any, vtype: int, budget_remaining: List[int], keep: bool) -> Any:
+def _skip_or_read_gguf_value(
+    stream: Any,
+    vtype: int,
+    budget_remaining: List[int],
+    keep: bool,
+    depth: int = 0,
+) -> Any:
     if vtype in _GGUF_TYPE_SIZES:
         sz = _GGUF_TYPE_SIZES[vtype]
         raw = _read_exact(stream, sz, budget_remaining)
@@ -178,6 +186,8 @@ def _skip_or_read_gguf_value(stream: Any, vtype: int, budget_remaining: List[int
         raw = _read_exact(stream, length, budget_remaining)
         return raw.decode("utf-8", errors="replace") if keep else None
     if vtype == 9:  # ARRAY
+        if depth >= MAX_GGUF_ARRAY_DEPTH:
+            raise ValueError(f"GGUF array nesting depth exceeds safety cap ({MAX_GGUF_ARRAY_DEPTH})")
         elem_type, arr_len = struct.unpack("<IQ", _read_exact(stream, 12, budget_remaining))
         if arr_len > MAX_GGUF_SKIP_ARRAY_LEN:
             raise ValueError(f"GGUF array length exceeds safety cap ({arr_len})")
@@ -190,7 +200,13 @@ def _skip_or_read_gguf_value(stream: Any, vtype: int, budget_remaining: List[int
             return None
         items = []
         for _ in range(arr_len):
-            val = _skip_or_read_gguf_value(stream, elem_type, budget_remaining, keep=keep and arr_len <= 128)
+            val = _skip_or_read_gguf_value(
+                stream,
+                elem_type,
+                budget_remaining,
+                keep=keep and arr_len <= 128,
+                depth=depth + 1,
+            )
             if keep and arr_len <= 128:
                 items.append(val)
         return items if keep and arr_len <= 128 else None
@@ -294,7 +310,7 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
                 full_layers = max(1, layers // full_interval)
         elif kv_positive_layers is not None and kv_positive_layers > 0:
             full_layers = kv_positive_layers
-    except (ValueError, TypeError, OverflowError) as exc:
+    except (ValueError, TypeError, OverflowError, RecursionError) as exc:
         return {"valid": False, "error": str(exc)}
     except OSError as exc:
         return {"valid": False, "error": f"IO error reading GGUF: {exc}"}
@@ -317,7 +333,12 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
     }
 
 
-def resolve_model_arch(model_name: str, gguf_path: Optional[Path] = None, weight_gb: float = 0.0) -> ModelArchSpec:
+def resolve_model_arch(
+    model_name: str,
+    gguf_path: Optional[Path] = None,
+    weight_gb: float = 0.0,
+    strict_gguf: bool = True,
+) -> ModelArchSpec:
     """Resolves exact architecture from GGUF binary header first, then curated table, then size heuristic."""
     if gguf_path is not None:
         meta = inspect_gguf_metadata(gguf_path)
@@ -334,6 +355,9 @@ def resolve_model_arch(model_name: str, gguf_path: Optional[Path] = None, weight
                 params_b=est_b,
                 source="gguf-header",
             )
+        if strict_gguf:
+            err = meta.get("error") or "Invalid GGUF header"
+            raise ValueError(f"GGUF validation failed (T52): {err}")
 
     low = (model_name or "").lower().replace(":", "-").replace("_", "-")
     for tokens, cfg in CURATED_MODEL_ARCHS:
@@ -392,33 +416,6 @@ def solve_optimal_runtime_profile(
     n_parallel: int = 1,
 ) -> Dict[str, Any]:
     """Solves Pareto-optimal runtime configuration (`ngl`, `n_ctx`, `kv_dtype`, `cache_ram_mb`, `fit_mode`)."""
-    snap = hw_snapshot or hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=10)
-    arch = resolve_model_arch(model_name, gguf_path=gguf_path, weight_gb=weight_gb)
-    mem = snap.get("memory") or {}
-    cpu = snap.get("cpu") or {}
-    gpus = (snap.get("gpu") or {}).get("gpus") or []
-    primary_gpu = gpus[0] if gpus else None
-
-    raw_phys_avail = mem.get("avail_phys_mb")
-    phys_avail_mb = max(0.0, float(raw_phys_avail)) if raw_phys_avail is not None else 0.0
-    commit_total_mb = mem.get("commit_total_mb")
-    commit_limit_mb = mem.get("commit_limit_mb")
-    if commit_limit_mb is not None and commit_total_mb is not None:
-        commit_free_mb = max(0.0, float(commit_limit_mb) - float(commit_total_mb))
-    else:
-        commit_free_mb = phys_avail_mb * 1.25
-    effective_ram_mb = max(0.0, min(phys_avail_mb, commit_free_mb))
-
-    vram_free_mb = 0.0
-    vram_source = "none"
-    if primary_gpu:
-        if primary_gpu.get("vram_free_mb") is not None:
-            vram_free_mb = float(primary_gpu["vram_free_mb"])
-            vram_source = "live-free"
-        elif primary_gpu.get("vram_total_mb") is not None:
-            vram_free_mb = float(primary_gpu["vram_total_mb"]) * 0.85
-            vram_source = "reported-total"
-
     prof = (profile or "auto_balanced").strip().lower()
     if prof == "max_context":
         kv_dtype = "q4_0"
@@ -434,12 +431,100 @@ def solve_optimal_runtime_profile(
         kv_dtype = "q8_0"
         candidate_ctxs = [16384, 8192, 4096, 2048]
 
+    dwm_reserve_mb = 640.0 if sys_is_windows() else 256.0
+    try:
+        arch = resolve_model_arch(model_name, gguf_path=gguf_path, weight_gb=weight_gb, strict_gguf=True)
+    except ValueError as exc:
+        snap_err = hw_snapshot or {}
+        mem_err = snap_err.get("memory") or {}
+        cpu_err = snap_err.get("cpu") or {}
+        gpus_err = (snap_err.get("gpu") or {}).get("gpus") or []
+        primary_gpu_err = gpus_err[0] if gpus_err else None
+        raw_phys_err = mem_err.get("avail_phys_mb")
+        phys_err = max(0.0, float(raw_phys_err)) if raw_phys_err is not None else 0.0
+        commit_tot_err = mem_err.get("commit_total_mb")
+        commit_lim_err = mem_err.get("commit_limit_mb")
+        if commit_lim_err is not None and commit_tot_err is not None:
+            commit_free_err = max(0.0, float(commit_lim_err) - float(commit_tot_err))
+        else:
+            commit_free_err = phys_err * 1.25
+        effective_ram_err = max(0.0, min(phys_err, commit_free_err))
+        vram_free_err = 0.0
+        vram_source_err = "none"
+        if primary_gpu_err:
+            if primary_gpu_err.get("vram_free_mb") is not None:
+                vram_free_err = float(primary_gpu_err["vram_free_mb"])
+                vram_source_err = "live-free"
+            elif primary_gpu_err.get("vram_total_mb") is not None:
+                vram_free_err = float(primary_gpu_err["vram_total_mb"]) * 0.85
+                vram_source_err = "reported-total"
+        phys_cores_err = int(cpu_err.get("physical_cores") or max(2, (os.cpu_count() or 4) // 2))
+        n_threads_err = max(2, min(12, phys_cores_err))
+        return {
+            "model": model_name,
+            "profile": prof,
+            "arch": None,
+            "fit_mode": "INVALID_GGUF",
+            "allowed": False,
+            "n_gpu_layers": 0,
+            "offload_layers_actual": 0,
+            "recommended_ctx_size": 0,
+            "kv_dtype": kv_dtype,
+            "kv_cache_gb": 0.0,
+            "kv_on_gpu": False,
+            "gpu_weights_gb": 0.0,
+            "ram_weights_gb": 0.0,
+            "cache_ram_mb": 0,
+            "fit_target_mb": int(dwm_reserve_mb + 256),
+            "n_threads": n_threads_err,
+            "vram_free_mb": round(vram_free_err, 1),
+            "vram_source": vram_source_err,
+            "effective_ram_mb": round(effective_ram_err, 1),
+            "wddm_spillover_risk": False,
+            "advisory": f"INVALID_GGUF: {exc}",
+        }
+
+    snap = hw_snapshot or hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=10)
+    mem = snap.get("memory") or {}
+    cpu = snap.get("cpu") or {}
+    gpus = (snap.get("gpu") or {}).get("gpus") or []
+    primary_gpu = gpus[0] if gpus else None
+
+    raw_phys_avail = mem.get("avail_phys_mb")
+    phys_avail_mb = max(0.0, float(raw_phys_avail)) if raw_phys_avail is not None else 0.0
+    mem_source = str(mem.get("source") or "")
+    if mem_source == "linux-procfs":
+        raw_commit_enforced = mem.get("commit_enforced")
+        commit_enforced = (
+            bool(raw_commit_enforced)
+            if raw_commit_enforced is not None
+            else (mem.get("overcommit_mode") == 2)
+        )
+    else:
+        commit_enforced = True
+    commit_total_mb = mem.get("commit_total_mb")
+    commit_limit_mb = mem.get("commit_limit_mb")
+    if commit_enforced and commit_limit_mb is not None and commit_total_mb is not None:
+        commit_free_mb = max(0.0, float(commit_limit_mb) - float(commit_total_mb))
+        effective_ram_mb = max(0.0, min(phys_avail_mb, commit_free_mb))
+    else:
+        effective_ram_mb = max(0.0, phys_avail_mb)
+
+    vram_free_mb = 0.0
+    vram_source = "none"
+    if primary_gpu:
+        if primary_gpu.get("vram_free_mb") is not None:
+            vram_free_mb = float(primary_gpu["vram_free_mb"])
+            vram_source = "live-free"
+        elif primary_gpu.get("vram_total_mb") is not None:
+            vram_free_mb = float(primary_gpu["vram_total_mb"]) * 0.85
+            vram_source = "reported-total"
+
     if requested_ctx and requested_ctx >= 1024:
         candidate_ctxs = [min(arch.native_ctx, int(requested_ctx)), *[c for c in candidate_ctxs if c < int(requested_ctx)]]
     else:
         candidate_ctxs = [min(arch.native_ctx, c) for c in candidate_ctxs]
 
-    dwm_reserve_mb = 640.0 if sys_is_windows() else 256.0
     compute_scratch_mb = max(320.0, min(1024.0, weight_gb * 96.0))
     usable_vram_mb = max(0.0, vram_free_mb - dwm_reserve_mb - compute_scratch_mb)
     weight_mb = max(256.0, float(weight_gb) * 1024.0)
@@ -497,7 +582,7 @@ def solve_optimal_runtime_profile(
             cache_ram_mb = int(max(0, min(6144, (effective_ram_mb - cpu_weight_mb - os_ram_reserve_mb) * 0.25))) if ram_fits else 0
             phys_cores = int(cpu.get("physical_cores") or max(2, (os.cpu_count() or 4) // 2))
             n_threads = max(2, min(12, phys_cores))
-            wddm_spill_risk = bool(vram_free_mb > 0 and (gpu_weight_mb + (kv_mb if kv_on_gpu else 0.0) + dwm_reserve_mb) > vram_free_mb)
+            vram_spill_risk = bool(vram_free_mb > 0 and (gpu_weight_mb + (kv_mb if kv_on_gpu else 0.0) + dwm_reserve_mb) > vram_free_mb)
 
             best = {
                 "model": model_name,
@@ -519,8 +604,9 @@ def solve_optimal_runtime_profile(
                 "vram_free_mb": round(vram_free_mb, 1),
                 "vram_source": vram_source,
                 "effective_ram_mb": round(effective_ram_mb, 1),
-                "wddm_spillover_risk": wddm_spill_risk,
-                "advisory": _format_fit_advisory(fit_mode, arch, ngl, n_ctx, kv_mb, vram_free_mb, effective_ram_mb, wddm_spill_risk),
+                "vram_spillover_risk": vram_spill_risk,
+                "wddm_spillover_risk": vram_spill_risk,  # Deprecated schema v2 alias
+                "advisory": _format_fit_advisory(fit_mode, arch, ngl, n_ctx, kv_mb, vram_free_mb, effective_ram_mb, vram_spill_risk),
             }
             break
 
@@ -539,14 +625,17 @@ def _format_fit_advisory(
     kv_mb: float,
     vram_free_mb: float,
     ram_mb: float,
-    wddm_risk: bool,
+    spillover_risk: bool,
 ) -> str:
     base = (
         f"{fit_mode}: ctx={n_ctx}, KV={kv_mb:.0f} MB, layers={min(arch.num_layers, ngl)}/{arch.num_layers} on GPU "
         f"(VRAM free={vram_free_mb:.0f} MB, Commit/RAM free={ram_mb:.0f} MB)."
     )
-    if wddm_risk:
-        base += " Warning: WDDM shared-RAM spillover risk."
+    if spillover_risk:
+        if sys_is_windows():
+            base += " Warning: WDDM shared-RAM spillover risk."
+        else:
+            base += " Warning: VRAM host-RAM spillover risk."
     return base
 
 
