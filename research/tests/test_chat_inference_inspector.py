@@ -35,8 +35,8 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import desktop.bridge_server as bridge_server
-from research import cloud_ai, local_sidecars, thinking_engine
+import desktop.bridge_server as bridge_server  # noqa: E402
+from research import cloud_ai, local_sidecars, thinking_engine  # noqa: E402
 
 
 class _FakeHTTPResponse:
@@ -84,7 +84,9 @@ class TestCognitiveSystemPromptCustomBlock(unittest.TestCase):
         # <user_system_prompt> must appear after </operational_parameters> and before </pai_cognitive_core>
         self.assertNotIn("<user_system_prompt>", base_prompt)
         self.assertIn("<user_system_prompt>", custom_prompt)
-        self.assertIn("You are a concise Rust and TypeScript code reviewer.", custom_prompt)
+        self.assertIn(
+            "You are a concise Rust and TypeScript code reviewer.", custom_prompt
+        )
         self.assertGreater(
             custom_prompt.index("<user_system_prompt>"),
             custom_prompt.index(marker),
@@ -107,13 +109,15 @@ class TestCognitiveSystemPromptCustomBlock(unittest.TestCase):
 
 class TestInferenceParamValidation(unittest.TestCase):
     def test_valid_params_preserved(self):
-        parsed = bridge_server._parse_inference_params({
-            "temperature": 0.15,
-            "top_p": 0.85,
-            "max_tokens": 2048,
-            "num_ctx": 16384,
-            "custom_system_prompt": "  Reply in JSON.  ",
-        })
+        parsed = bridge_server._parse_inference_params(
+            {
+                "temperature": 0.15,
+                "top_p": 0.85,
+                "max_tokens": 2048,
+                "num_ctx": 16384,
+                "custom_system_prompt": "  Reply in JSON.  ",
+            }
+        )
         self.assertEqual(parsed["temperature"], 0.15)
         self.assertEqual(parsed["top_p"], 0.85)
         self.assertEqual(parsed["max_tokens"], 2048)
@@ -122,25 +126,29 @@ class TestInferenceParamValidation(unittest.TestCase):
 
     def test_negative_controls_bounds_and_invalid_types(self):
         # Negative / oversized / non-numeric / bool inputs
-        parsed = bridge_server._parse_inference_params({
-            "temperature": 9.5,
-            "top_p": 0.0,
-            "max_tokens": -100,
-            "num_ctx": 0,
-            "custom_system_prompt": 12345,
-        })
+        parsed = bridge_server._parse_inference_params(
+            {
+                "temperature": 9.5,
+                "top_p": 0.0,
+                "max_tokens": -100,
+                "num_ctx": 0,
+                "custom_system_prompt": 12345,
+            }
+        )
         self.assertEqual(parsed["temperature"], 2.0)
         self.assertEqual(parsed["top_p"], 0.9)  # 0.0 rejected; falls back to valid 0.9
         self.assertIsNone(parsed["max_tokens"])
         self.assertIsNone(parsed["num_ctx"])
         self.assertEqual(parsed["custom_system_prompt"], "")
 
-        parsed_low = bridge_server._parse_inference_params({
-            "temperature": -0.5,
-            "top_p": 1.8,
-            "max_tokens": True,
-            "num_ctx": "not-an-int",
-        })
+        parsed_low = bridge_server._parse_inference_params(
+            {
+                "temperature": -0.5,
+                "top_p": 1.8,
+                "max_tokens": True,
+                "num_ctx": "not-an-int",
+            }
+        )
         self.assertEqual(parsed_low["temperature"], 0.0)
         self.assertEqual(parsed_low["top_p"], 1.0)
         self.assertIsNone(parsed_low["max_tokens"])
@@ -159,11 +167,17 @@ class TestLocalInferenceForwardingAndAdmissionClamp(unittest.TestCase):
         fake_sidecar.list_installed_gguf_models.return_value = []
 
         with (
-            patch.object(bridge_server, "_get_active_sidecar_manager", return_value=fake_sidecar),
+            patch.object(
+                bridge_server, "_get_active_sidecar_manager", return_value=fake_sidecar
+            ),
             patch.object(
                 bridge_server,
                 "check_runtime_admission",
-                return_value={"allowed": True, "recommended_ctx_size": 4096, "reason": ""},
+                return_value={
+                    "allowed": True,
+                    "recommended_ctx_size": 4096,
+                    "reason": "",
+                },
             ),
             patch.object(bridge_server, "ensure_ollama_server", return_value=True),
             patch.object(bridge_server.memory_optimizer, "prepare_memory_for_engine"),
@@ -190,15 +204,23 @@ class TestLocalInferenceForwardingAndAdmissionClamp(unittest.TestCase):
 
     def test_llama_cpp_sidecar_forwards_top_p_max_tokens_and_enforces_admission(self):
         fake_sidecar = MagicMock()
-        fake_sidecar.list_installed_gguf_models.return_value = [{"name": "ternary-bonsai-2.5-27b-q2_0"}]
+        fake_sidecar.list_installed_gguf_models.return_value = [
+            {"name": "ternary-bonsai-2.5-27b-q2_0"}
+        ]
         fake_sidecar.query_llama_cpp.return_value = (True, "llama reply")
 
         with (
-            patch.object(bridge_server, "_get_active_sidecar_manager", return_value=fake_sidecar),
+            patch.object(
+                bridge_server, "_get_active_sidecar_manager", return_value=fake_sidecar
+            ),
             patch.object(
                 bridge_server,
                 "check_runtime_admission",
-                return_value={"allowed": True, "recommended_ctx_size": 2048, "reason": ""},
+                return_value={
+                    "allowed": True,
+                    "recommended_ctx_size": 2048,
+                    "reason": "",
+                },
             ),
         ):
             ok, text = bridge_server._execute_local_ollama_query(
@@ -220,11 +242,17 @@ class TestLocalInferenceForwardingAndAdmissionClamp(unittest.TestCase):
         # Negative control: admission denied blocks llama.cpp sidecar before query_llama_cpp
         fake_sidecar.query_llama_cpp.reset_mock()
         with (
-            patch.object(bridge_server, "_get_active_sidecar_manager", return_value=fake_sidecar),
+            patch.object(
+                bridge_server, "_get_active_sidecar_manager", return_value=fake_sidecar
+            ),
             patch.object(
                 bridge_server,
                 "check_runtime_admission",
-                return_value={"allowed": False, "recommended_ctx_size": 2048, "reason": "Admission blocked: low RAM"},
+                return_value={
+                    "allowed": False,
+                    "recommended_ctx_size": 2048,
+                    "reason": "Admission blocked: low RAM",
+                },
             ),
         ):
             ok_denied, reason = bridge_server._execute_local_ollama_query(
@@ -277,7 +305,9 @@ class TestLocalInferenceForwardingAndAdmissionClamp(unittest.TestCase):
                 return False, "insufficient memory"
             return True, "fallback ok"
 
-        with patch.object(bridge_server, "_execute_local_ollama_query", side_effect=_fake_local):
+        with patch.object(
+            bridge_server, "_execute_local_ollama_query", side_effect=_fake_local
+        ):
             ok, text, used = bridge_server._execute_local_with_failover(
                 "heavy:32b",
                 ["heavy:32b", "llama3.2:3b"],
@@ -306,7 +336,9 @@ class TestCloudAIParameterForwarding(unittest.TestCase):
 
         def _fake_urlopen(req, timeout=None):
             captured.append(json.loads(req.data.decode("utf-8")))
-            return _FakeHTTPResponse({"choices": [{"message": {"content": "cloud ok"}}]})
+            return _FakeHTTPResponse(
+                {"choices": [{"message": {"content": "cloud ok"}}]}
+            )
 
         candidate = {
             "provider": "openai",
@@ -317,7 +349,11 @@ class TestCloudAIParameterForwarding(unittest.TestCase):
         }
 
         with (
-            patch.object(cloud_ai, "_validate_cloud_endpoint_url", side_effect=lambda u, allow_private=False: u),
+            patch.object(
+                cloud_ai,
+                "_validate_cloud_endpoint_url",
+                side_effect=lambda u, allow_private=False: u,
+            ),
             patch("urllib.request.urlopen", side_effect=_fake_urlopen),
         ):
             ok, text, status = cloud_ai._execute_single_cloud_request(
@@ -348,8 +384,14 @@ class TestCloudAIParameterForwarding(unittest.TestCase):
 
         with (
             patch.object(cloud_ai, "is_internet_enabled", return_value=True),
-            patch.object(cloud_ai, "_resolve_candidate_chain", return_value=[candidate]),
-            patch.object(cloud_ai, "_execute_single_cloud_request", return_value=(True, "cloud reply", 200)) as mock_exec,
+            patch.object(
+                cloud_ai, "_resolve_candidate_chain", return_value=[candidate]
+            ),
+            patch.object(
+                cloud_ai,
+                "_execute_single_cloud_request",
+                return_value=(True, "cloud reply", 200),
+            ) as mock_exec,
         ):
             ok, text = cloud_ai.query_cloud_ai(
                 prompt="Test",
@@ -381,10 +423,14 @@ class TestFrontendInspectorContract(unittest.TestCase):
             'id="chat-param-max-tokens"',
             'id="chat-param-num-ctx"',
         ):
-            self.assertIn(dom_id, html, f"Missing expected DOM element {dom_id} in index.html")
+            self.assertIn(
+                dom_id, html, f"Missing expected DOM element {dom_id} in index.html"
+            )
 
         # Inspector starts collapsed by default
-        self.assertIn('id="chat-params-inspector" class="chat-params-inspector collapsed"', html)
+        self.assertIn(
+            'id="chat-params-inspector" class="chat-params-inspector collapsed"', html
+        )
 
         # Payload in dispatchChatRequest transmits all five inference parameters
         for field in (

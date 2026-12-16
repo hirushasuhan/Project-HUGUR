@@ -51,6 +51,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 _log = logging.getLogger(__name__)
 
+
 def _safe_asdict(val: Any) -> Any:
     if val is None:
         return None
@@ -60,6 +61,8 @@ def _safe_asdict(val: Any) -> Any:
     except Exception:
         _log.debug("_safe_asdict: dataclass conversion failed", exc_info=True)
     return None
+
+
 # Add app directory, research directory and repository root to sys.path
 CURR_DIR = Path(__file__).resolve().parent
 RESEARCH_DIR = (
@@ -5372,7 +5375,11 @@ def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
 
     max_tokens: Optional[int] = None
     raw_max_tok = src.get("max_tokens")
-    if raw_max_tok is not None and raw_max_tok != "" and not isinstance(raw_max_tok, bool):
+    if (
+        raw_max_tok is not None
+        and raw_max_tok != ""
+        and not isinstance(raw_max_tok, bool)
+    ):
         try:
             m_val = int(raw_max_tok)
             if m_val > 0:
@@ -5382,7 +5389,11 @@ def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
 
     num_ctx: Optional[int] = None
     raw_num_ctx = src.get("num_ctx")
-    if raw_num_ctx is not None and raw_num_ctx != "" and not isinstance(raw_num_ctx, bool):
+    if (
+        raw_num_ctx is not None
+        and raw_num_ctx != ""
+        and not isinstance(raw_num_ctx, bool)
+    ):
         try:
             c_val = int(raw_num_ctx)
             if c_val > 0:
@@ -6488,7 +6499,13 @@ def run_local_model_fusion(
     2. smart_model (e.g. deepseek-r1:7b) critically analyzes, verifies, and synthesizes the definitive answer.
     """
     ok_fast, fast_text = _execute_local_ollama_query(
-        fast_model, prompt, temperature=temperature, num_ctx=num_ctx, timeout=90.0, top_p=top_p, max_tokens=max_tokens
+        fast_model,
+        prompt,
+        temperature=temperature,
+        num_ctx=num_ctx,
+        timeout=90.0,
+        top_p=top_p,
+        max_tokens=max_tokens,
     )
     if not ok_fast or not fast_text:
         return _execute_local_ollama_query(
@@ -6510,7 +6527,13 @@ def run_local_model_fusion(
         f"and output a comprehensive, highly accurate, well-structured final response directly to the user."
     )
     ok_smart, smart_text = _execute_local_ollama_query(
-        smart_model, synthesis_prompt, temperature=0.2, num_ctx=num_ctx, timeout=180.0, top_p=top_p, max_tokens=max_tokens
+        smart_model,
+        synthesis_prompt,
+        temperature=0.2,
+        num_ctx=num_ctx,
+        timeout=180.0,
+        top_p=top_p,
+        max_tokens=max_tokens,
     )
     if ok_smart and smart_text:
         return True, smart_text
@@ -15652,8 +15675,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             deep_mode=is_deep_think,
             has_project=bool(project_path),
         )
-        ctx_size = num_ctx_override if num_ctx_override is not None else ctx_budget.num_ctx
-        cloud_max_tokens = max_tokens_override if max_tokens_override is not None else ctx_budget.max_tokens
+        ctx_size = (
+            num_ctx_override if num_ctx_override is not None else ctx_budget.num_ctx
+        )
+        cloud_max_tokens = (
+            max_tokens_override
+            if max_tokens_override is not None
+            else ctx_budget.max_tokens
+        )
         deep_graph_mermaid = ""
 
         ui_mode_req = str(body.get("ui_mode") or "auto").strip().lower()

@@ -2447,7 +2447,9 @@ def query_cloud_ai(
 
     # Virtual 'fusion' model delegation
     if target_model.lower() == "fusion" and not images:
-        return run_model_fusion(prompt, system_prompt, temperature, max_tokens, timeout, top_p=top_p)
+        return run_model_fusion(
+            prompt, system_prompt, temperature, max_tokens, timeout, top_p=top_p
+        )
 
     explicit_ep_err = _check_explicit_provider_endpoint_error(
         target_model, requested_prov=provider
