@@ -3,7 +3,7 @@
 Unit & Negative-Control Tests for Shared Release Artifact Manifest,
 Fail-Closed Release Packaging (tools/package_release.py),
 Archive Verification Gate (tools/verify_release_archive.py),
-and Updater Manifest Consumption (desktop/apply_pending_update.py, tools/update_installed_desktop_pai.py).
+and Updater Manifest Consumption (tools/update_installed_desktop_pai.py).
 """
 
 from __future__ import annotations
@@ -22,7 +22,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from desktop import apply_pending_update  # noqa: E402
 from packaging.build_launcher import CompilerNotFoundError  # noqa: E402
 from tools import package_release as pkg_mod  # noqa: E402
 from tools import update_installed_desktop_pai as upd_mod  # noqa: E402
@@ -178,10 +177,7 @@ class TestSharedArtifactManifest(unittest.TestCase):
         self.assertIn("bin/hugur.cmd", data["forbidden_paths"])
         self.assertIn("bin/pai.cmd", data["forbidden_paths"])
 
-        # Built-in fallbacks in both updaters must remain synchronized with the manifest
-        self.assertEqual(
-            set(apply_pending_update._FALLBACK_RESEARCH_DATA_FILES), set(research_files)
-        )
+        # Built-in fallback in updater must remain synchronized with the manifest
         self.assertEqual(
             set(upd_mod._FALLBACK_RESEARCH_DATA_FILES), set(research_files)
         )
@@ -476,45 +472,6 @@ class TestVerifyReleaseArchiveNegativeControls(unittest.TestCase):
 
 
 class TestUpdaterManifestLoading(unittest.TestCase):
-    def test_apply_pending_update_reads_custom_manifest_and_falls_back_standalone(self):
-        with tempfile.TemporaryDirectory() as td:
-            pai_dir = Path(td) / "installed_hugur"
-            pai_dir.mkdir(parents=True, exist_ok=True)
-            manifest_path = pai_dir / "packaging" / "release_artifacts.json"
-            manifest_path.parent.mkdir(parents=True, exist_ok=True)
-            manifest_path.write_text(
-                json.dumps(
-                    {
-                        "format": 1,
-                        "research_data_files": [
-                            "trust.json",
-                            "openui_spec.json",
-                            "custom_future_catalog.json",
-                            "../evil.json",
-                            "sub/nested.json",
-                        ],
-                    }
-                ),
-                encoding="utf-8",
-            )
-            loaded = apply_pending_update._load_research_data_files(pai_dir)
-            self.assertEqual(
-                loaded, ("trust.json", "openui_spec.json", "custom_future_catalog.json")
-            )
-
-            # Standalone fallback when neither install dir nor repo has release_artifacts.json
-            empty_dir = Path(td) / "legacy_install"
-            empty_dir.mkdir(parents=True, exist_ok=True)
-            with patch.object(
-                apply_pending_update,
-                "__file__",
-                str(empty_dir / "desktop" / "apply_pending_update.py"),
-            ):
-                fallback = apply_pending_update._load_research_data_files(empty_dir)
-            self.assertEqual(
-                fallback, apply_pending_update._FALLBACK_RESEARCH_DATA_FILES
-            )
-
     def test_update_installed_desktop_reads_manifest_and_falls_back(self):
         with tempfile.TemporaryDirectory() as td:
             repo_dir = Path(td) / "repo"
