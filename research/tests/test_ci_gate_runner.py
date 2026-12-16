@@ -102,8 +102,14 @@ class TestCIGateRunnerValidation(unittest.TestCase):
             res = _make_result(
                 tests_run=950,
                 skipped=[
-                    ("test_desktop_command_palette", "playwright is not installed in this environment"),
-                    ("test_desktop_command_palette", "Chromium unavailable for Playwright: missing binary"),
+                    (
+                        "test_desktop_command_palette",
+                        "playwright is not installed in this environment",
+                    ),
+                    (
+                        "test_desktop_command_palette",
+                        "Chromium unavailable for Playwright: missing binary",
+                    ),
                 ],
             )
             ok, msg = ci_gate_runner.validate_test_result(

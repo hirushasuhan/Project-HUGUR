@@ -13,6 +13,7 @@ from pathlib import Path
 
 try:
     from playwright.sync_api import sync_playwright
+
     PLAYWRIGHT_AVAILABLE = True
 except Exception:
     PLAYWRIGHT_AVAILABLE = False
@@ -41,19 +42,42 @@ class _MockStudioHandler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
         if path == "/api/status":
-            self._send_json({"ok": True, "ready": True, "version": "1.5.4-beta.1", "offline": False})
+            self._send_json(
+                {"ok": True, "ready": True, "version": "1.5.4-beta.1", "offline": False}
+            )
             return
         if path == "/api/preflight":
-            self._send_json({"success": True, "ready": True, "ollama": {"running": True}, "models": []})
+            self._send_json(
+                {
+                    "success": True,
+                    "ready": True,
+                    "ollama": {"running": True},
+                    "models": [],
+                }
+            )
             return
         if path == "/api/models":
-            self._send_json({"success": True, "models": [{"name": "llama3.2:3b", "size": 2_000_000_000}]})
+            self._send_json(
+                {
+                    "success": True,
+                    "models": [{"name": "llama3.2:3b", "size": 2_000_000_000}],
+                }
+            )
             return
         if path == "/api/cloud/models":
             self._send_json({"success": True, "providers": []})
             return
         if path.startswith("/api/"):
-            self._send_json({"success": True, "items": [], "projects": [], "skills": [], "servers": [], "roles": []})
+            self._send_json(
+                {
+                    "success": True,
+                    "items": [],
+                    "projects": [],
+                    "skills": [],
+                    "servers": [],
+                    "roles": [],
+                }
+            )
             return
         super().do_GET()
 
@@ -118,7 +142,9 @@ class TestDesktopCommandPaletteStatic(unittest.TestCase):
             self.assertIn(symbol, js)
 
 
-@unittest.skipUnless(PLAYWRIGHT_AVAILABLE, "playwright is not installed in this environment")
+@unittest.skipUnless(
+    PLAYWRIGHT_AVAILABLE, "playwright is not installed in this environment"
+)
 class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -126,7 +152,9 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
         handler = functools.partial(_MockStudioHandler, directory=str(UI_DIR))
         cls.httpd = _ReusableTCPServer(("127.0.0.1", 0), handler)
         cls.port = cls.httpd.server_address[1]
-        cls.server_thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.server_thread = threading.Thread(
+            target=cls.httpd.serve_forever, daemon=True
+        )
         cls.server_thread.start()
 
         cls.pw = sync_playwright().start()
@@ -154,7 +182,9 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
         self.page = self.context.new_page()
         self.page_errors: list[str] = []
         self.page.on("pageerror", lambda err: self.page_errors.append(str(err)))
-        url = f"http://127.0.0.1:{self.port}/index.html#token=testtoken&port={self.port}"
+        url = (
+            f"http://127.0.0.1:{self.port}/index.html#token=testtoken&port={self.port}"
+        )
         self.page.goto(url, wait_until="domcontentloaded")
         self.page.wait_for_function(
             "() => { const o = document.getElementById('startup-resource-overlay'); return !o || o.style.display === 'none'; }",
@@ -211,7 +241,9 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
         # Switch away from Chat tab first (Ctrl+7 -> Settings)
         page.locator("body").click(position={"x": 10, "y": 10})
         page.keyboard.press("Control+7")
-        self.assertIn("active", page.locator("#view-settings").get_attribute("class") or "")
+        self.assertIn(
+            "active", page.locator("#view-settings").get_attribute("class") or ""
+        )
 
         before_count = page.evaluate("() => chatSessions.length")
         page.keyboard.press("Control+n")
@@ -234,10 +266,22 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
         page.fill("#chat-input", "")
         page.keyboard.press("Control+/")
         self.assertFalse("hidden" in (shortcuts_modal.get_attribute("class") or ""))
-        modal_keys = [k.strip() for k in page.locator("#shortcuts-help-list kbd").all_inner_texts()]
+        modal_keys = [
+            k.strip()
+            for k in page.locator("#shortcuts-help-list kbd").all_inner_texts()
+        ]
         expected_keys = [
-            "Ctrl+K", "Ctrl+N", "Ctrl+/", "Ctrl+B", "Ctrl+Shift+L",
-            "Ctrl+1..7", "Enter", "Shift+Enter", "ArrowUp", "Escape", "Ctrl+S",
+            "Ctrl+K",
+            "Ctrl+N",
+            "Ctrl+/",
+            "Ctrl+B",
+            "Ctrl+Shift+L",
+            "Ctrl+1..7",
+            "Enter",
+            "Shift+Enter",
+            "ArrowUp",
+            "Escape",
+            "Ctrl+S",
         ]
         for key in expected_keys:
             self.assertIn(key, modal_keys)
@@ -284,28 +328,53 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
 
         # Open Command Palette while generating -> Escape must close palette ONLY, NOT abort
         page.keyboard.press("Control+k")
-        self.assertFalse("hidden" in (page.locator("#command-palette-modal").get_attribute("class") or ""))
+        self.assertFalse(
+            "hidden"
+            in (page.locator("#command-palette-modal").get_attribute("class") or "")
+        )
         page.keyboard.press("Escape")
-        self.assertIn("hidden", page.locator("#command-palette-modal").get_attribute("class") or "")
-        still_generating = page.evaluate("() => isGeneratingResponse && activeChatJobs.has('task_sim_1')")
+        self.assertIn(
+            "hidden",
+            page.locator("#command-palette-modal").get_attribute("class") or "",
+        )
+        still_generating = page.evaluate(
+            "() => isGeneratingResponse && activeChatJobs.has('task_sim_1')"
+        )
         self.assertTrue(still_generating)
         self.assertEqual(_MockStudioHandler.stop_requests, [])
 
         # Open slash popup while generating -> Escape must close popup ONLY, NOT abort
         page.locator("#chat-input").click()
         page.fill("#chat-input", "/he")
-        self.assertFalse("hidden" in (page.locator("#slash-commands-popup").get_attribute("class") or ""))
+        self.assertFalse(
+            "hidden"
+            in (page.locator("#slash-commands-popup").get_attribute("class") or "")
+        )
         page.keyboard.press("Escape")
-        self.assertIn("hidden", page.locator("#slash-commands-popup").get_attribute("class") or "")
-        still_generating = page.evaluate("() => isGeneratingResponse && activeChatJobs.has('task_sim_1')")
+        self.assertIn(
+            "hidden", page.locator("#slash-commands-popup").get_attribute("class") or ""
+        )
+        still_generating = page.evaluate(
+            "() => isGeneratingResponse && activeChatJobs.has('task_sim_1')"
+        )
         self.assertTrue(still_generating)
         self.assertEqual(_MockStudioHandler.stop_requests, [])
 
         # Now with no modal/popup open, Escape MUST abort active generation
         page.keyboard.press("Escape")
-        page.wait_for_function("() => !isGeneratingResponse && !activeChatJobs.has('task_sim_1')", timeout=5000)
-        self.assertNotIn("btn-stop-mode", page.locator("#btn-send").get_attribute("class") or "")
-        self.assertTrue(any(p in ("/api/chat/stop", "/api/chat/abort") for p in _MockStudioHandler.stop_requests))
+        page.wait_for_function(
+            "() => !isGeneratingResponse && !activeChatJobs.has('task_sim_1')",
+            timeout=5000,
+        )
+        self.assertNotIn(
+            "btn-stop-mode", page.locator("#btn-send").get_attribute("class") or ""
+        )
+        self.assertTrue(
+            any(
+                p in ("/api/chat/stop", "/api/chat/abort")
+                for p in _MockStudioHandler.stop_requests
+            )
+        )
         self.assertEqual(self.page_errors, [])
 
     def test_per_session_drafts_isolation_and_cleanup(self) -> None:
@@ -314,7 +383,9 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
 
         # Type draft in Session A
         page.fill("#chat-input", "Draft for session A\nSecond line")
-        drafts_a = page.evaluate("() => JSON.parse(localStorage.getItem('pai_chat_drafts') || '{}')")
+        drafts_a = page.evaluate(
+            "() => JSON.parse(localStorage.getItem('pai_chat_drafts') || '{}')"
+        )
         self.assertEqual(drafts_a.get(session_a), "Draft for session A\nSecond line")
 
         # Create Session B via Ctrl+N -> composer clears, Session A draft preserved
@@ -334,7 +405,9 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
 
         # Switch back to Session A -> restores A's draft
         page.evaluate("(id) => switchChatSession(id)", session_a)
-        self.assertEqual(page.input_value("#chat-input"), "Draft for session A\nSecond line")
+        self.assertEqual(
+            page.input_value("#chat-input"), "Draft for session A\nSecond line"
+        )
 
         # Switch to Session B -> restores B's draft
         page.evaluate("(id) => switchChatSession(id)", session_b)
@@ -343,13 +416,19 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
         # Sending /help clears Session B's draft
         page.fill("#chat-input", "/help")
         page.locator("#chat-input").press("Enter")
-        drafts_after_send = page.evaluate("() => JSON.parse(localStorage.getItem('pai_chat_drafts') || '{}')")
+        drafts_after_send = page.evaluate(
+            "() => JSON.parse(localStorage.getItem('pai_chat_drafts') || '{}')"
+        )
         self.assertNotIn(session_b, drafts_after_send)
-        self.assertEqual(drafts_after_send.get(session_a), "Draft for session A\nSecond line")
+        self.assertEqual(
+            drafts_after_send.get(session_a), "Draft for session A\nSecond line"
+        )
 
         # Deleting Session A removes its draft from localStorage
         page.evaluate("(id) => deleteChatSession(id)", session_a)
-        drafts_after_del = page.evaluate("() => JSON.parse(localStorage.getItem('pai_chat_drafts') || '{}')")
+        drafts_after_del = page.evaluate(
+            "() => JSON.parse(localStorage.getItem('pai_chat_drafts') || '{}')"
+        )
         self.assertNotIn(session_a, drafts_after_del)
 
         # QuotaExceededError on localStorage.setItem must not break typing
@@ -358,8 +437,12 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
             Storage.prototype.setItem = function() { throw new DOMException('QuotaExceededError'); };
         }""")
         page.fill("#chat-input", "Still works despite quota error")
-        self.assertEqual(page.input_value("#chat-input"), "Still works despite quota error")
-        page.evaluate("() => { if (Storage.prototype._origSetItem) Storage.prototype.setItem = Storage.prototype._origSetItem; }")
+        self.assertEqual(
+            page.input_value("#chat-input"), "Still works despite quota error"
+        )
+        page.evaluate(
+            "() => { if (Storage.prototype._origSetItem) Storage.prototype.setItem = Storage.prototype._origSetItem; }"
+        )
         self.assertEqual(self.page_errors, [])
 
     def test_existing_shortcuts_preserved(self) -> None:
@@ -371,9 +454,13 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
         self.assertNotEqual("collapsed" in sidebar_before, "collapsed" in sidebar_after)
 
         # Ctrl+Shift+L toggles light/dark theme
-        is_light_before = "light-theme" in (page.locator("body").get_attribute("class") or "")
+        is_light_before = "light-theme" in (
+            page.locator("body").get_attribute("class") or ""
+        )
         page.keyboard.press("Control+Shift+L")
-        is_light_after = "light-theme" in (page.locator("body").get_attribute("class") or "")
+        is_light_after = "light-theme" in (
+            page.locator("body").get_attribute("class") or ""
+        )
         self.assertNotEqual(is_light_before, is_light_after)
         self.assertEqual(self.page_errors, [])
 
