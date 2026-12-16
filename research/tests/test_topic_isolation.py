@@ -330,6 +330,206 @@ class TestConversationDAGAndTopicIsolation(unittest.TestCase):
         self.assertFalse(dec_generic.attach_workspace)
         self.assertFalse(dec_generic.attach_project_skills)
 
+    def test_route_explicit_resolves_branch_coreference_and_workspace_gate(self) -> None:
+        dag = conversation_dag.ConversationDAG(session_id="explicit_route_test")
+        b_code = dag.spawn_branch(
+            "FastAPI Auth",
+            domain="software_dev",
+            uses_workspace=True,
+            centroid_terms=["FastAPI", "verify_jwt"],
+        )
+        u1 = dag.append_turn(b_code.topic_id, "user", "Debug verify_jwt in src/auth.py", uses_workspace=True)
+        a1 = dag.append_turn(b_code.topic_id, "assistant", "Check leeway in verify_jwt.", uses_workspace=True)
+
+        b_general = dag.spawn_branch("Astronomy", domain="math_science", uses_workspace=False)
+        dag.append_turn(b_general.topic_id, "user", "Explain neutron stars")
+        dag.append_turn(b_general.topic_id, "assistant", "Neutron stars are dense remnants of supernovae.")
+
+        router = topic_router.SemanticTopicRouter()
+        hist = dag.get_history_for_parent(a1.turn_id, include_parent=True)
+        dec = router.route_explicit(
+            "Add unit tests for it in src/auth.py",
+            dag=dag,
+            parent_turn_id=a1.turn_id,
+            history=hist,
+            has_project=True,
+            graph_symbols=["verify_jwt"],
+        )
+        self.assertEqual(dec.decision, "same_topic")
+        self.assertEqual(dec.target_topic_id, b_code.topic_id)
+        self.assertEqual(dec.target_topic_label, "FastAPI Auth")
+        self.assertIsNone(dec.best_dormant_id)
+        self.assertEqual(dec.similarity_dormant, 0.0)
+        self.assertTrue(dec.attach_workspace)
+        self.assertTrue(dec.attach_project_skills)
+        self.assertEqual(dec.aligned_search_query, dec.coref.resolved_search_query or "Add unit tests for it in src/auth.py")
+
+        # Non-coding branch continuation suppresses unrelated workspace attachment
+        dec_gen = router.route_explicit(
+            "Tell me more about it",
+            dag=dag,
+            topic_id=b_general.topic_id,
+            history=dag.get_branch_history(b_general.topic_id),
+            has_project=True,
+            graph_symbols=["verify_jwt"],
+        )
+        self.assertEqual(dec_gen.target_topic_id, b_general.topic_id)
+        self.assertFalse(dec_gen.attach_workspace)
+        self.assertFalse(dec_gen.attach_project_skills)
+
+    def test_secret_bearing_prompts_route_with_static_fallback_and_block_disk_persistence(self) -> None:
+        secret = _fake_github_token()
+        router = topic_router.SemanticTopicRouter()
+
+        # 1. Fresh chat with secret token near start
+        dec_fresh, dag_fresh = router.route(
+            f"Check {secret} permissions",
+            dag=conversation_dag.ConversationDAG(session_id="sec_fresh"),
+            has_project=False,
+        )
+        self.assertEqual(dec_fresh.decision, "same_topic")
+        self.assertEqual(dec_fresh.target_topic_label, "New Chat")
+        self.assertNotIn(secret, dec_fresh.target_topic_label)
+        self.assertEqual(dag_fresh.branches[dec_fresh.target_topic_id].centroid_terms, [])
+
+        # 2. Mid-chat unrelated side branch with secret token
+        dag_side = conversation_dag.ConversationDAG(session_id="sec_side")
+        b_main = dag_side.spawn_branch("Python Asyncio", domain="software_dev")
+        dag_side.append_turn(b_main.topic_id, "user", "Explain Python asyncio event loop")
+        dag_side.append_turn(b_main.topic_id, "assistant", "Asyncio schedules coroutines on an event loop.")
+        dec_side, dag_side = router.route(
+            f"Explain why {secret} failed login",
+            dag=dag_side,
+            has_project=False,
+        )
+        self.assertEqual(dec_side.decision, "isolated_side_branch")
+        self.assertEqual(dec_side.target_topic_label, "Side Question")
+        self.assertNotIn(secret, dec_side.target_topic_label)
+        self.assertEqual(dag_side.branches[dec_side.target_topic_id].centroid_terms, [])
+
+        # 3. Secret token appearing past the 54-char label prefix must still be scrubbed from metadata
+        dag_long_in = conversation_dag.ConversationDAG(session_id="sec_long")
+        b_long_main = dag_long_in.spawn_branch("Python Asyncio", domain="software_dev")
+        dag_long_in.append_turn(b_long_main.topic_id, "user", "Debug Python asyncio event loop")
+        dag_long_in.append_turn(b_long_main.topic_id, "assistant", "Asyncio schedules coroutines on an event loop.")
+        long_secret_q = (
+            "Explain photosynthesis in very simple terms for a beginner biology student using token "
+            + secret
+        )
+        dec_long, dag_long = router.route(long_secret_q, dag=dag_long_in, has_project=False)
+        self.assertEqual(dec_long.decision, "isolated_side_branch")
+        self.assertEqual(dec_long.target_topic_label, "Side Question")
+        self.assertEqual(dag_long.branches[dec_long.target_topic_id].centroid_terms, [])
+
+        # 4. Legacy history migration with secrets on first turn and side shift
+        legacy_dag = topic_router.build_dag_from_legacy_history(
+            [
+                {"role": "user", "content": f"Token {secret} failed"},
+                {"role": "assistant", "content": "Revoke that credential immediately."},
+                {"role": "user", "content": f"Explain photosynthesis with {secret}"},
+            ],
+            session_id="sec_legacy",
+        )
+        self.assertGreaterEqual(len(legacy_dag.branches), 2)
+        for br in legacy_dag.branches.values():
+            self.assertIn(br.label, ("Topic", "Side Topic"))
+            self.assertNotIn(secret, br.label)
+            self.assertNotIn(secret, " ".join(br.centroid_terms))
+        # The secret-only side branch has no non-secret turns and therefore empty centroid_terms
+        side_legacy_branches = [br for br in legacy_dag.branches.values() if br.label == "Side Topic"]
+        self.assertEqual(len(side_legacy_branches), 1)
+        self.assertEqual(side_legacy_branches[0].centroid_terms, [])
+
+        # 5. Direct ConversationDAG.spawn_branch remains strictly fail-closed on secrets
+        with self.assertRaises(ValueError):
+            dag_fresh.spawn_branch(label=f"Secret {secret}")
+
+        # 6. save_turn_to_session_disk still refuses to write a secret-bearing _dag.json
+        with tempfile.TemporaryDirectory() as td:
+            mgr = ChatJobManager()
+            mgr.sessions_dir = Path(td)
+            mgr.save_turn_to_session_disk(
+                "sec_persist_guard",
+                {"role": "user", "text": f"Check {secret} permissions"},
+                {"role": "assistant", "text": "Please rotate that token."},
+            )
+            self.assertFalse((Path(td) / "sec_persist_guard_dag.json").exists())
+
+    def test_bridge_chat_pipeline_explicit_routing_and_warning_fallback(self) -> None:
+        import logging
+        import logging.handlers
+        from unittest import mock
+        import desktop.bridge_server as bridge_server
+
+        class _StopAfterRouting(RuntimeError):
+            pass
+
+        with tempfile.TemporaryDirectory() as td:
+            orig_dir = bridge_server._chat_job_manager.sessions_dir
+            bridge_server._chat_job_manager.sessions_dir = Path(td)
+            try:
+                sid = "bridge_explicit_sess"
+                dag = conversation_dag.ConversationDAG(session_id=sid)
+                branch = dag.spawn_branch("Bitcoin Halving")
+                u1 = dag.append_turn(branch.topic_id, "user", "How does Bitcoin halving affect supply?")
+                a1 = dag.append_turn(branch.topic_id, "assistant", "Bitcoin halving cuts block rewards by 50%.")
+                dag.save(Path(td))
+
+                handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
+                captured_queries = []
+
+                def _capture_temporal(q: str):
+                    captured_queries.append(q)
+                    raise _StopAfterRouting("stop")
+
+                # Exercise parent_turn_id, topic_id, and regenerate=True through the real bridge routing block
+                for payload in (
+                    {"session_id": sid, "prompt": "Tell me more about it", "parent_turn_id": a1.turn_id},
+                    {"session_id": sid, "prompt": "Tell me more about it", "topic_id": branch.topic_id},
+                    {"session_id": sid, "prompt": "How does Bitcoin halving affect supply?", "parent_turn_id": u1.turn_id, "regenerate": True},
+                ):
+                    with mock.patch.object(bridge_server, "assess_temporal_stability", side_effect=_capture_temporal):
+                        with self.assertRaises(_StopAfterRouting):
+                            handler._execute_chat_pipeline_sync(payload)
+
+                self.assertEqual(len(captured_queries), 3)
+                self.assertIn("Bitcoin", captured_queries[0])
+                self.assertIn("Bitcoin", captured_queries[1])
+
+                # Verify explicit and automatic routing failures log via _log.warning(..., exc_info=True)
+                mem_handler = logging.handlers.MemoryHandler(capacity=50)
+                bridge_logger = bridge_server._log
+                bridge_logger.addHandler(mem_handler)
+                try:
+                    with mock.patch.object(
+                        bridge_server.SemanticTopicRouter,
+                        "route_explicit",
+                        side_effect=RuntimeError("explicit boom"),
+                    ), mock.patch.object(bridge_server, "assess_temporal_stability", side_effect=_capture_temporal):
+                        with self.assertRaises(_StopAfterRouting):
+                            handler._execute_chat_pipeline_sync(
+                                {"session_id": sid, "prompt": "Tell me more", "topic_id": branch.topic_id}
+                            )
+
+                    with mock.patch.object(
+                        bridge_server.SemanticTopicRouter,
+                        "route",
+                        side_effect=RuntimeError("auto boom"),
+                    ), mock.patch.object(bridge_server, "assess_temporal_stability", side_effect=_capture_temporal):
+                        with self.assertRaises(_StopAfterRouting):
+                            handler._execute_chat_pipeline_sync(
+                                {"session_id": sid, "prompt": "Tell me more"}
+                            )
+
+                    warnings = [r for r in mem_handler.buffer if r.levelno == logging.WARNING]
+                    self.assertGreaterEqual(len(warnings), 2)
+                    self.assertTrue(any("explicit topic routing failed" in r.getMessage() and r.exc_info for r in warnings))
+                    self.assertTrue(any("automatic topic routing failed" in r.getMessage() and r.exc_info for r in warnings))
+                finally:
+                    bridge_logger.removeHandler(mem_handler)
+            finally:
+                bridge_server._chat_job_manager.sessions_dir = orig_dir
+
 
 if __name__ == "__main__":
     unittest.main()

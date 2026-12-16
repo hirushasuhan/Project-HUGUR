@@ -22,7 +22,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -66,6 +66,8 @@ from net_guard import (
 )
 from outbound_policy import OutboundPolicy
 import main as research_main
+import pai_setup
+import terminal_executor
 import desktop.bridge_server as bridge_server
 from desktop.bridge_server import (
     PAIBridgeHandler,
@@ -199,6 +201,163 @@ class TestOfflineAirGapDirect(unittest.TestCase):
                 with guarded_urlopen("http://127.0.0.1:11434/api/generate", allow_loopback=True) as resp:
                     self.assertIn(b"local-ok", resp.read())
                 mock_open.assert_called_once()
+
+            # Offline loopback redirects succeed without DNS when allow_loopback=True,
+            # while non-loopback redirect targets still fail closed with OfflineModeRejected.
+            loopback_handler = GuardedRedirect(allow_private=False, allow_loopback=True)
+            start_req = urllib.request.Request(
+                "http://127.0.0.1:11434/api/generate",
+                headers={"Authorization": "Bearer local-tok", "User-Agent": "HUGUR-Test/1.0"},
+            )
+            same_loop = loopback_handler.redirect_request(
+                start_req, None, 302, "Found", {}, "http://127.0.0.1:11434/api/v2"
+            )
+            self.assertIsNotNone(same_loop)
+            self.assertIn("authorization", {k.lower() for k, _ in same_loop.header_items()})
+
+            cross_loop = loopback_handler.redirect_request(
+                start_req, None, 302, "Found", {}, "http://localhost:11434/api/v2"
+            )
+            self.assertIsNotNone(cross_loop)
+            self.assertNotIn("authorization", {k.lower() for k, _ in cross_loop.header_items()})
+
+            ipv6_loop = loopback_handler.redirect_request(
+                start_req, None, 302, "Found", {}, "http://[::1]:11434/api/v2"
+            )
+            self.assertIsNotNone(ipv6_loop)
+
+            with self.assertRaises(OfflineModeRejected):
+                loopback_handler.redirect_request(
+                    start_req, None, 302, "Found", {}, "https://example.com/exfil"
+                )
+
+            mock_dns.assert_not_called()
+
+    def test_guarded_urlopen_offline_loopback_bypasses_ambient_http_proxy(self):
+        from http.server import BaseHTTPRequestHandler
+
+        proxy_hits = []
+        target_hits = []
+
+        class _ProxyHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                proxy_hits.append(self.path)
+                self.send_response(500)
+                self.end_headers()
+                self.wfile.write(b"proxy-leaked")
+
+        class _TargetHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                target_hits.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"models":[]}')
+
+        proxy_srv = ThreadingHTTPServer(("127.0.0.1", 0), _ProxyHandler)
+        target_srv = ThreadingHTTPServer(("127.0.0.1", 0), _TargetHandler)
+        proxy_port = proxy_srv.server_address[1]
+        target_port = target_srv.server_address[1]
+        threading.Thread(target=proxy_srv.serve_forever, daemon=True).start()
+        threading.Thread(target=target_srv.serve_forever, daemon=True).start()
+        try:
+            with patch.dict(
+                os.environ,
+                {
+                    "HTTP_PROXY": f"http://127.0.0.1:{proxy_port}",
+                    "HTTPS_PROXY": f"http://127.0.0.1:{proxy_port}",
+                },
+            ):
+                with guarded_urlopen(
+                    f"http://127.0.0.1:{target_port}/api/tags",
+                    timeout=3.0,
+                    allow_loopback=True,
+                ) as resp:
+                    body = resp.read()
+                self.assertEqual(body, b'{"models":[]}')
+                self.assertEqual(target_hits, ["/api/tags"])
+                self.assertEqual(proxy_hits, [])
+        finally:
+            proxy_srv.shutdown()
+            proxy_srv.server_close()
+            target_srv.shutdown()
+            target_srv.server_close()
+
+    def test_cloud_ai_vetted_loopback_allowed_offline_and_non_vetted_rejected(self):
+        from research import cloud_ai
+
+        class _LocalChatResp:
+            headers = {"Content-Type": "application/json"}
+
+            def read(self, n=-1):
+                return b'{"choices":[{"message":{"content":"local-offline-ok"}}]}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with patch("socket.getaddrinfo", side_effect=AssertionError("DNS must not be called offline")) as mock_dns:
+            self.assertTrue(cloud_ai._is_vetted_loopback_url("http://127.0.0.1:11434/v1/chat/completions"))
+            self.assertTrue(cloud_ai._is_vetted_loopback_url("http://localhost:3001/v1/chat/completions"))
+            self.assertFalse(cloud_ai._is_vetted_loopback_url("http://127.0.0.1:8080/v1/chat/completions"))
+            self.assertFalse(cloud_ai._is_vetted_loopback_url("https://api.openai.com/v1/chat/completions"))
+
+            self.assertEqual(
+                cloud_ai._validate_cloud_endpoint_url("http://127.0.0.1:11434/v1/chat/completions"),
+                "http://127.0.0.1:11434/v1/chat/completions",
+            )
+            self.assertEqual(
+                cloud_ai._validate_cloud_endpoint_url("http://localhost:3001/v1/chat/completions"),
+                "http://localhost:3001/v1/chat/completions",
+            )
+
+            for blocked in (
+                "http://127.0.0.1:8080/v1/chat/completions",
+                "https://api.openai.com/v1/chat/completions",
+            ):
+                with self.assertRaises(OfflineModeRejected):
+                    cloud_ai._validate_cloud_endpoint_url(blocked)
+                with self.assertRaises(OfflineModeRejected):
+                    cloud_ai._validate_cloud_endpoint_url(blocked, allow_private=True)
+
+            with patch.object(cloud_ai, "_guarded_urlopen", return_value=_LocalChatResp()) as mock_open:
+                ok, content, status = cloud_ai._execute_single_cloud_request(
+                    candidate={
+                        "provider": "custom",
+                        "model": "llama3.2",
+                        "endpoint": "http://127.0.0.1:11434/v1/chat/completions",
+                    },
+                    prompt="hi",
+                    system_prompt="sys",
+                    max_tokens=32,
+                    temperature=0.0,
+                    timeout=5.0,
+                )
+                self.assertTrue(ok)
+                self.assertEqual(content, "local-offline-ok")
+                self.assertEqual(status, 200)
+                _, kwargs = mock_open.call_args
+                self.assertTrue(kwargs.get("allow_loopback"))
+                self.assertFalse(kwargs.get("redirect_allow_private"))
+
+            with patch.object(cloud_ai, "_guarded_urlopen", return_value=_LocalChatResp()) as mock_probe_open:
+                ok_probe, _msg, _elapsed = cloud_ai._probe_image_or_models_endpoint(
+                    endpoint="http://localhost:3001/v1/chat/completions",
+                    key="",
+                    disp="FreeLLMAPI",
+                )
+                self.assertTrue(ok_probe)
+                _, probe_kwargs = mock_probe_open.call_args
+                self.assertTrue(probe_kwargs.get("allow_loopback"))
+                self.assertFalse(probe_kwargs.get("redirect_allow_private"))
 
             mock_dns.assert_not_called()
 
@@ -449,6 +608,365 @@ class TestBridgeServerOfflineAirGap(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(reply, "")
         mock_fallback.assert_not_called()
+
+
+class TestLoopbackPreviewAndSetupGuards(unittest.TestCase):
+    """Negative-control tests for inspect_loopback_web_preview, pull_model_stream, and delete_ollama_model."""
+
+    def setUp(self):
+        self._orig_env = os.environ.get("PAI_INTERNET_ENABLED")
+
+    def tearDown(self):
+        if self._orig_env is not None:
+            os.environ["PAI_INTERNET_ENABLED"] = self._orig_env
+        else:
+            set_internet_enabled(True)
+
+    @staticmethod
+    def _start_two_servers(status_code: int = 302):
+        server_b_hits = []
+
+        class _ServerBHandler(BaseHTTPRequestHandler):
+            def _handle(self):
+                server_b_hits.append((self.command, self.path))
+                body = b"<html><head><title>Local Dev App</title></head><body>ok</body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = _handle
+            do_POST = _handle
+            do_DELETE = _handle
+
+            def log_message(self, format, *args):
+                return
+
+        server_b = ThreadingHTTPServer(("127.0.0.1", 0), _ServerBHandler)
+        port_b = server_b.server_address[1]
+
+        class _ServerAHandler(BaseHTTPRequestHandler):
+            def _redirect(self):
+                self.send_response(status_code)
+                self.send_header("Location", f"http://127.0.0.1:{port_b}/redirect-target")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_GET = _redirect
+            do_POST = _redirect
+            do_DELETE = _redirect
+
+            def log_message(self, format, *args):
+                return
+
+        server_a = ThreadingHTTPServer(("127.0.0.1", 0), _ServerAHandler)
+        port_a = server_a.server_address[1]
+
+        t_b = threading.Thread(target=server_b.serve_forever, daemon=True)
+        t_a = threading.Thread(target=server_a.serve_forever, daemon=True)
+        t_b.start()
+        t_a.start()
+        return server_a, port_a, server_b, port_b, server_b_hits
+
+    def test_inspect_loopback_web_preview_blocks_http_302_redirect_without_hitting_server_b(self):
+        server_a, port_a, server_b, port_b, server_b_hits = self._start_two_servers(302)
+        try:
+            for online in (True, False):
+                set_internet_enabled(online)
+                res = terminal_executor.inspect_loopback_web_preview(f"http://127.0.0.1:{port_a}/")
+                self.assertFalse(res.get("ok"), f"302 redirect must fail closed (online={online}): {res}")
+                self.assertEqual(server_b_hits, [], f"Server B must record zero hits (online={online})")
+
+            # Positive control: valid non-redirecting loopback dev server still works offline
+            set_internet_enabled(False)
+            ok_res = terminal_executor.inspect_loopback_web_preview(f"http://127.0.0.1:{port_b}/")
+            self.assertTrue(ok_res.get("ok"), ok_res)
+            self.assertEqual(ok_res.get("status_code"), 200)
+            self.assertEqual(ok_res.get("title"), "Local Dev App")
+            self.assertEqual(len(server_b_hits), 1)
+        finally:
+            server_a.shutdown()
+            server_a.server_close()
+            server_b.shutdown()
+            server_b.server_close()
+
+    def test_pull_model_stream_fails_closed_offline_with_zero_hits_on_api_pull(self):
+        pull_hits = []
+
+        class _PullHandler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                pull_hits.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"status": "success"}\n')
+
+            def log_message(self, format, *args):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _PullHandler)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            set_internet_enabled(False)
+            emitter = pai_setup.ProgressEmitter(enabled=True)
+            events = []
+            with patch("socket.create_connection", side_effect=AssertionError("Must not open socket offline")) as mock_sock, \
+                 patch.object(emitter, "emit", side_effect=lambda evt, **kw: events.append((evt, kw))):
+                with self.assertRaises(pai_setup.ModelPullError) as ctx:
+                    pai_setup.pull_model_stream(
+                        model_id="llama3.2:3b",
+                        endpoint=f"http://127.0.0.1:{port}",
+                        emitter=emitter,
+                        show_console_bar=False,
+                    )
+            self.assertEqual(ctx.exception.code, "OFFLINE_MODE")
+            self.assertEqual(pull_hits, [])
+            mock_sock.assert_not_called()
+            self.assertTrue(
+                any(evt == "error" and kw.get("code") == "OFFLINE_MODE" for evt, kw in events),
+                events,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_pull_model_stream_rejects_non_loopback_and_http_302_redirect(self):
+        set_internet_enabled(True)
+        with patch("socket.getaddrinfo", side_effect=AssertionError("DNS must not be called for non-loopback endpoint")) as mock_dns:
+            with self.assertRaises(pai_setup.ModelPullError) as ctx:
+                pai_setup.pull_model_stream(
+                    model_id="llama3.2:3b",
+                    endpoint="https://example.com",
+                    show_console_bar=False,
+                )
+            self.assertEqual(ctx.exception.code, "INVALID_ENDPOINT")
+            mock_dns.assert_not_called()
+
+        server_a, port_a, server_b, _, server_b_hits = self._start_two_servers(302)
+        try:
+            with self.assertRaises(pai_setup.ModelPullError) as ctx:
+                pai_setup.pull_model_stream(
+                    model_id="llama3.2:3b",
+                    endpoint=f"http://127.0.0.1:{port_a}",
+                    max_retries=1,
+                    initial_backoff_sec=0.01,
+                    show_console_bar=False,
+                )
+            self.assertEqual(ctx.exception.code, "REDIRECT_BLOCKED")
+            self.assertEqual(server_b_hits, [])
+        finally:
+            server_a.shutdown()
+            server_a.server_close()
+            server_b.shutdown()
+            server_b.server_close()
+
+    def test_delete_ollama_model_rejects_non_loopback_and_http_302_redirect(self):
+        for online in (True, False):
+            set_internet_enabled(online)
+            with patch("socket.getaddrinfo", side_effect=AssertionError("DNS must not be called")) as mock_dns:
+                self.assertFalse(pai_setup.delete_ollama_model("https://example.com", "temp:model"))
+                self.assertFalse(pai_setup.delete_ollama_model("http://169.254.169.254:11434", "temp:model"))
+                mock_dns.assert_not_called()
+
+        set_internet_enabled(True)
+        server_a, port_a, server_b, _, server_b_hits = self._start_two_servers(302)
+        try:
+            ok = pai_setup.delete_ollama_model(f"http://127.0.0.1:{port_a}", "temp:model")
+            self.assertFalse(ok)
+            self.assertEqual(server_b_hits, [])
+        finally:
+            server_a.shutdown()
+            server_a.server_close()
+            server_b.shutdown()
+            server_b.server_close()
+
+
+class TestDesktopLocalFirstDefaultsAndPersistence(unittest.TestCase):
+    """Verify fail-closed desktop startup defaults, atomic persistence, and UI privacy controls."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        import tempfile
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self._orig_config_dir = os.environ.get("PAI_CONFIG_DIR")
+        self._orig_internet_env = os.environ.get("PAI_INTERNET_ENABLED")
+        self._orig_factcheck = bridge_server.is_factcheck_enabled()
+        self._orig_model = get_current_model()
+        os.environ["PAI_CONFIG_DIR"] = self._tmpdir.name
+
+    def tearDown(self):
+        if self._orig_config_dir is not None:
+            os.environ["PAI_CONFIG_DIR"] = self._orig_config_dir
+        else:
+            os.environ.pop("PAI_CONFIG_DIR", None)
+        if self._orig_internet_env is not None:
+            os.environ["PAI_INTERNET_ENABLED"] = self._orig_internet_env
+        else:
+            os.environ.pop("PAI_INTERNET_ENABLED", None)
+        bridge_server.set_factcheck_enabled(self._orig_factcheck)
+        set_current_model(self._orig_model)
+        self._tmpdir.cleanup()
+
+    def _post(self, path: str, payload: dict) -> tuple[int, dict]:
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}{path}",
+            data=data,
+            headers={
+                "Content-Type": "application/json",
+                "X-PAI-Token": PAI_BRIDGE_TOKEN,
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read().decode("utf-8"))
+
+    def _get(self, path: str) -> tuple[int, dict]:
+        req = urllib.request.Request(
+            f"{self.base_url}{path}",
+            headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read().decode("utf-8"))
+
+    def test_fresh_startup_fails_closed_when_env_and_config_absent(self):
+        os.environ.pop("PAI_INTERNET_ENABLED", None)
+        bridge_server.set_factcheck_enabled(True)
+        internet_on, factcheck_on = bridge_server.init_desktop_privacy_state()
+        self.assertFalse(internet_on)
+        self.assertFalse(factcheck_on)
+        status, body = self._get("/api/status")
+        self.assertEqual(status, 200)
+        self.assertFalse(body.get("internet_enabled"))
+        self.assertFalse(body.get("factcheck_enabled"))
+
+    def test_explicit_env_override_takes_precedence_on_startup(self):
+        os.environ["PAI_INTERNET_ENABLED"] = "1"
+        internet_on, factcheck_on = bridge_server.init_desktop_privacy_state()
+        self.assertTrue(internet_on)
+        self.assertFalse(factcheck_on)
+
+        os.environ["PAI_INTERNET_ENABLED"] = "0"
+        internet_on, factcheck_on = bridge_server.init_desktop_privacy_state()
+        self.assertFalse(internet_on)
+        self.assertFalse(factcheck_on)
+
+    def test_settings_toggle_persists_atomically_and_survives_restart(self):
+        os.environ.pop("PAI_INTERNET_ENABLED", None)
+        cfg_path = bridge_server.get_pai_config_path()
+        cfg_path.write_text(json.dumps({"models_path": "/tmp/example-models"}), encoding="utf-8")
+
+        bridge_server.init_desktop_privacy_state()
+        # Enable internet then factcheck
+        with patch("os.replace", wraps=os.replace) as mock_replace:
+            st1, b1 = self._post("/api/settings/toggle", {"feature": "internet", "value": True})
+            self.assertEqual(st1, 200)
+            self.assertTrue(b1.get("internet_enabled"))
+            self.assertGreaterEqual(mock_replace.call_count, 1)
+
+        st2, b2 = self._post("/api/settings/toggle", {"feature": "factcheck", "value": True})
+        self.assertEqual(st2, 200)
+        self.assertTrue(b2.get("factcheck_enabled"))
+
+        # Disable factcheck while online and verify restart preserves online=True, factcheck=False
+        st3, b3 = self._post("/api/settings/toggle", {"feature": "factcheck", "value": False})
+        self.assertEqual(st3, 200)
+        self.assertFalse(b3.get("factcheck_enabled"))
+
+        saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved.get("models_path"), "/tmp/example-models")
+        self.assertTrue(saved.get("internet_enabled"))
+        self.assertFalse(saved.get("factcheck_enabled"))
+
+        # Simulate bridge restart with no env override
+        os.environ.pop("PAI_INTERNET_ENABLED", None)
+        bridge_server.set_factcheck_enabled(True)
+        internet_on, factcheck_on = bridge_server.init_desktop_privacy_state()
+        self.assertTrue(internet_on)
+        self.assertFalse(factcheck_on)
+        st_status, body_status = self._get("/api/status")
+        self.assertEqual(st_status, 200)
+        self.assertTrue(body_status.get("internet_enabled"))
+        self.assertFalse(body_status.get("factcheck_enabled"))
+
+        # Toggle internet off -> writes both false and survives restart
+        st4, b4 = self._post("/api/settings/toggle", {"feature": "internet", "value": False})
+        self.assertEqual(st4, 200)
+        self.assertFalse(b4.get("internet_enabled"))
+        self.assertFalse(b4.get("factcheck_enabled"))
+
+        os.environ.pop("PAI_INTERNET_ENABLED", None)
+        bridge_server.set_factcheck_enabled(True)
+        internet_on, factcheck_on = bridge_server.init_desktop_privacy_state()
+        self.assertFalse(internet_on)
+        self.assertFalse(factcheck_on)
+
+    def test_skills_toggle_persists_privacy_preferences(self):
+        os.environ.pop("PAI_INTERNET_ENABLED", None)
+        bridge_server.init_desktop_privacy_state()
+
+        st1, b1 = self._post("/api/skills/toggle", {"skill": "internet", "enabled": True})
+        self.assertEqual(st1, 200)
+        self.assertTrue(b1.get("success"))
+
+        st2, b2 = self._post("/api/skills/toggle", {"skill": "factcheck", "enabled": True})
+        self.assertEqual(st2, 200)
+        self.assertTrue(b2.get("success"))
+
+        saved = json.loads(bridge_server.get_pai_config_path().read_text(encoding="utf-8"))
+        self.assertTrue(saved.get("internet_enabled"))
+        self.assertTrue(saved.get("factcheck_enabled"))
+
+        st3, b3 = self._post("/api/skills/toggle", {"skill": "internet", "enabled": False})
+        self.assertEqual(st3, 200)
+        self.assertTrue(b3.get("success"))
+
+        saved_off = json.loads(bridge_server.get_pai_config_path().read_text(encoding="utf-8"))
+        self.assertFalse(saved_off.get("internet_enabled"))
+        self.assertFalse(saved_off.get("factcheck_enabled"))
+
+    def test_ui_local_first_markup_and_consent_controls(self):
+        ui_dir = REPO_ROOT / "desktop" / "ui"
+        index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+
+        # Toggles ship unchecked by default
+        self.assertIn('<input type="checkbox" id="toggle-internet" />', index_html)
+        self.assertIn('<input type="checkbox" id="toggle-factcheck" />', index_html)
+        self.assertNotIn('id="toggle-internet" checked', index_html)
+        self.assertNotIn('id="toggle-factcheck" checked', index_html)
+
+        # Blocking offline modal removed; opt-in online consent modal and composer bar present
+        self.assertNotIn('id="offline-confirm-modal"', index_html)
+        self.assertIn('id="online-consent-modal"', index_html)
+        self.assertIn('Stay Offline', index_html)
+        self.assertIn('Wikipedia, DuckDuckGo, Wikidata, OpenAlex, and arXiv', index_html)
+        self.assertIn('id="composer-privacy-bar"', index_html)
+        self.assertIn('Local-Only · Prompts stay on device', index_html)
+
+        # Conflicting localStorage factcheck drift removed; composer states present
+        self.assertNotIn("pai_factcheck_enabled", app_js)
+        self.assertIn("Online · Prompts sent to web APIs", app_js)
+        self.assertIn("Online + Fact-Check · Prompts and replies sent to web APIs", app_js)
 
 
 if __name__ == "__main__":
