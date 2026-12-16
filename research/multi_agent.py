@@ -1643,7 +1643,7 @@ class MultiAgentTeam:
         )
 
         try:
-            from research.shell import execute_subcommand
+            from research.shell import CaptureStream, execute_subcommand  # noqa: F401
         except ModuleNotFoundError:
             from shell import execute_subcommand
 

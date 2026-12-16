@@ -3575,6 +3575,7 @@ def cmd_docs(args) -> int:
 
     # 6. Prompt assembly with cryptographic nonce envelope
     nonce = generate_envelope_nonce()
+    sanitize_header(target_file)
     clean_base_name = sanitize_header(os.path.basename(target_file))
     wrapped_doc = wrap_untrusted_envelope(
         doc_content_text,
@@ -4308,6 +4309,7 @@ def cmd_chat(args) -> int:
             evaluate_clarification_vs_assumption,
             format_cognitive_system_prompt,
             parse_thinking_response,
+            quarantine_untrusted_input,  # noqa: F401
         )
     except ImportError:
         from research.auto_memory import AutoMemoryManager, detect_memory_intent

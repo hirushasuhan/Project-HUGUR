@@ -838,6 +838,7 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
     def test_citation_relevance_station_identity_colored_bars_and_github_mcp(
         self,
     ) -> None:
+
         import internet_service
         import mcp_hub
         import pc_diagnostics

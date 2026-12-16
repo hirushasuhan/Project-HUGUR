@@ -40,6 +40,7 @@ try:
         hardware_telemetry,
         ingest,
         model_resource_manager,
+        net_guard,  # noqa: F401
     )
 except ModuleNotFoundError:
     import hardware_deep_probe

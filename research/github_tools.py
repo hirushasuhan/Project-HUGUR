@@ -257,9 +257,7 @@ def get_git_status_report(project_path: str = "") -> Dict[str, Any]:
     branch = branch_out.strip() or "HEAD"
 
     ok_st, st_out, _ = _run_git(["status", "--porcelain"], repo_root)
-    dirty_lines = (
-        [line for line in st_out.splitlines() if line.strip()] if ok_st else []
-    )
+    dirty_lines = [l for l in st_out.splitlines() if l.strip()] if ok_st else []  # noqa: E741
 
     ok_br, br_out, _ = _run_git(["branch", "--format=%(refname:short)"], repo_root)
     branches = (
@@ -284,9 +282,9 @@ def get_git_status_report(project_path: str = "") -> Dict[str, Any]:
     ok_log, log_out, _ = _run_git(["log", "-n", "5", "--oneline"], repo_root)
     commits = (
         [
-            ingest.defang_envelope_markers(line.strip())
-            for line in log_out.splitlines()
-            if line.strip()
+            ingest.defang_envelope_markers(l.strip())
+            for l in log_out.splitlines()  # noqa: E741
+            if l.strip()
         ]
         if ok_log
         else []

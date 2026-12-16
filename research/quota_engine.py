@@ -164,8 +164,8 @@ class QuotaLedger:
             # 2. In-flight lease cleanup & count
             expired_leases = [
                 lid
-                for lid, lease in self._leases.items()
-                if now - lease.get("created_at", 0) > MAX_LEASE_AGE_SECONDS
+                for lid, l in self._leases.items()  # noqa: E741
+                if now - l.get("created_at", 0) > MAX_LEASE_AGE_SECONDS
             ]
             for lid in expired_leases:
                 self._leases.pop(lid, None)
@@ -174,9 +174,9 @@ class QuotaLedger:
                 1 for lease in self._leases.values() if lease.get("bucket") == bucket
             )
             active_lease_tokens = sum(
-                lease.get("estimated_tokens", 500)
-                for lease in self._leases.values()
-                if lease.get("bucket") == bucket
+                l.get("estimated_tokens", 500)
+                for l in self._leases.values()  # noqa: E741
+                if l.get("bucket") == bucket
             )
 
             # 3. Usage Accounting
@@ -257,6 +257,7 @@ class QuotaLedger:
             if not lease:
                 return
             bucket = lease["bucket"]
+            lease["provider"]
 
             b_usage = self._usage.setdefault(
                 bucket,

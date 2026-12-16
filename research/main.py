@@ -15,15 +15,6 @@ import logging
 import sys
 from dataclasses import asdict
 
-from agent_core import StatelessAgentCore
-from ast_guard import check_source
-from benchmark import OfflineNetwork, run_purge_benchmark
-from hardware_telemetry import HardwareTelemetry, format_snapshot
-from local_knowledge import CompositeKnowledge, LocalKnowledge
-from network_pipeline import NetworkPipeline
-from outbound_policy import DEFAULT_ALLOWED_DOMAINS, OutboundPolicy
-from reasoner import LocalLLMReasoner, NeuroSymbolicReasoner, TemplateReasoner
-
 _log = logging.getLogger(__name__)
 
 # Ensure UTF-8 console output if supported (Windows consoles, Sinhala text)
@@ -32,6 +23,15 @@ if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
+
+from agent_core import StatelessAgentCore  # noqa: E402
+from ast_guard import check_source  # noqa: E402
+from benchmark import OfflineNetwork, run_purge_benchmark  # noqa: E402
+from hardware_telemetry import HardwareTelemetry, format_snapshot  # noqa: E402
+from local_knowledge import CompositeKnowledge, LocalKnowledge  # noqa: E402
+from network_pipeline import NetworkPipeline  # noqa: E402
+from outbound_policy import DEFAULT_ALLOWED_DOMAINS, OutboundPolicy  # noqa: E402
+from reasoner import LocalLLMReasoner, NeuroSymbolicReasoner, TemplateReasoner  # noqa: E402
 
 BANNER = """
 ========================================================================

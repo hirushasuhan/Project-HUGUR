@@ -17,7 +17,6 @@ Tests:
 
 from __future__ import annotations
 
-import datetime
 import json
 import os
 import shutil
@@ -26,9 +25,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
-
-from cryptography.hazmat.primitives.asymmetric import ed25519
 
 # Ensure repo root is on sys.path
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -65,10 +61,14 @@ from packaging.build_payload import (  # noqa: E402
 
 # Import research modules read-only for ADR-005 updater compatibility verification
 sys.path.insert(0, str(REPO_ROOT / "research"))
+import datetime  # noqa: E402
+from unittest.mock import patch  # noqa: E402
+
 import ed25519_ref  # noqa: E402
 import pai_core_bridge  # noqa: E402
 import pai_setup  # noqa: E402
 import updater  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ed25519  # noqa: E402
 
 # ==============================================================================
 # Finding FZ Note: Catalog Bundling & Test Isolation Rules

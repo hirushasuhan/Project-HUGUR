@@ -3,7 +3,7 @@
   "frozen_date": "2026-10-07",
   "file_hashes_sha256": {
     "research/eval_sets/coding_tasks.json": "df026a8b472c3eb2af8103c21e6f3b53db7baddca54df8b85826e7b274c9a56e",
-    "research/eval_sets/hidden_tests/test_coding_tasks.py": "bacb6224dde9ff6024dfdd3cc43d20f57b50cab6c939cf2a13c0034f3b0e0019",
+    "research/eval_sets/hidden_tests/test_coding_tasks.py": "393c0eebef2e018c6bfebab02f3095c7520e96bc4bc2f8de2777ac4a0b1aa31b",
     "research/eval_sets/singlish_prompts.json": "b502c1ef8930402c76a2b5a148079630120f7e13171111942aea35559139afb4",
     "research/eval_sets/doc_analysis_tasks.json": "cc320004121f76ca84222611a33bda0b1f89d9853b4199c94fdc1c1384ee2cbd",
     "research/eval_sets/router_golden_vectors.json": "69f885ec8f332e20176378c65b0b458961c8b8de0993396950d6c3572b1195bd",

@@ -246,7 +246,6 @@ class TestPaiAnalyzeE2E(unittest.TestCase):
             symlink_path = os.path.join(repo_dir, "shadow_link.txt")
             try:
                 os.symlink(outside_target, symlink_path)
-                pass
             except OSError:
                 pass
 

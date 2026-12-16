@@ -3062,9 +3062,9 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                             # Grounding check: verify that model weight blobs actually exist on disk!
                             has_real_blobs = False
                             size_bytes = 0
-                            for layer in layers:
-                                l_digest = layer.get("digest", "")
-                                l_size = layer.get("size", 0)
+                            for l in layers:  # noqa: E741
+                                l_digest = l.get("digest", "")
+                                l_size = l.get("size", 0)
                                 size_bytes += l_size
                                 if l_size > 50 * 1024 * 1024 and l_digest:
                                     clean_digest = l_digest.replace(":", "-")
@@ -8558,6 +8558,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # 15. Software Updates
         elif path == "/api/update/check":
             channel = query_params.get("channel", ["stable"])[0]
+            query_params.get("force", ["false"])[0].lower() == "true"
             res = _update_manager.check_for_updates(channel=channel)
             self._send_json(res)
         elif path == "/api/update/status":

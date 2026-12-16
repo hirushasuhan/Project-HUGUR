@@ -816,6 +816,7 @@ class TestUpdaterSecurity(unittest.TestCase):
             real_write = apu._write_with_lock_retry
             deployed_targets = []
             lock_triggered = {"count": 0}
+            (pai_dir / "ui" / "app.js").resolve()
 
             def failing_write(src_stream, dst_path: Path, *args, **kwargs):
                 dst_resolved = dst_path.resolve()

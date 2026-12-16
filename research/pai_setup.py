@@ -1131,7 +1131,7 @@ class PullProgressTracker:
     def total_completed(self) -> int:
         if not self.layers:
             return 0
-        return sum(layer["completed"] for layer in self.layers.values())
+        return sum(l["completed"] for l in self.layers.values())  # noqa: E741
 
     @property
     def total_expected(self) -> int:

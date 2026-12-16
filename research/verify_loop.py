@@ -2151,6 +2151,7 @@ else:
             session_nonce = verdict_data.get("session_nonce")
             discovered = verdict_data.get("discovered", 0)
             executed = verdict_data.get("executed", 0)
+            verdict_data.get("passed", 0)
             failed_c = verdict_data.get("failed", 0)
             errors_c = verdict_data.get("errors", 0)
             failures_l = verdict_data.get("failures", [])

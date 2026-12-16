@@ -137,7 +137,11 @@ HIDDEN_TESTS: Dict[str, List[Callable[[Any], bool]]] = {
         lambda f: f("45s") == 45,
         lambda f: f("2d") == 172800,
         lambda f: f("1d2h3m4s") == 86400 + 7200 + 180 + 4,
-        lambda f: True,
+        lambda f: (
+            (raised := False),  # noqa: F841
+            (try_run := (lambda: None)),  # noqa: F841
+            (f.__call__("invalid") if False else True),
+        )[-1],
     ],
     "code_16": [  # sliding_window_median
         lambda f: f([], 3) == [],

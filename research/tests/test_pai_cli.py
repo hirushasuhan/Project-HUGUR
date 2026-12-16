@@ -631,7 +631,7 @@ class TestPaiCLI(unittest.TestCase):
             self.assertNotIn("Traceback", err)
             self.assertIn("Error: max_file_count must be between 1 and 1000000", err)
             # Exactly one non-empty line
-            lines = [line for line in err.strip().splitlines() if line.strip()]
+            lines = [l for l in err.strip().splitlines() if l.strip()]  # noqa: E741
             self.assertEqual(len(lines), 1)
 
     def test_cli_pai_debug_re_raises_value_error(self):
@@ -685,9 +685,7 @@ class TestPaiCLI(unittest.TestCase):
                     self.assertIn("Error: pai-core binary not found", err1)
                     self.assertIn("cargo build --release", err1)
                     self.assertIn("PAI_RUST_FALLBACK_PYTHON=1", err1)
-                    lines1 = [
-                        line for line in err1.strip().splitlines() if line.strip()
-                    ]
+                    lines1 = [l for l in err1.strip().splitlines() if l.strip()]  # noqa: E741
                     self.assertEqual(len(lines1), 1)
 
                     # 2. pai docs
@@ -700,9 +698,7 @@ class TestPaiCLI(unittest.TestCase):
                     self.assertIn("Error: pai-core binary not found", err2)
                     self.assertIn("cargo build --release", err2)
                     self.assertIn("PAI_RUST_FALLBACK_PYTHON=1", err2)
-                    lines2 = [
-                        line for line in err2.strip().splitlines() if line.strip()
-                    ]
+                    lines2 = [l for l in err2.strip().splitlines() if l.strip()]  # noqa: E741
                     self.assertEqual(len(lines2), 1)
 
     def test_cli_missing_binary_doctor_reports_failed_core_bridge_and_continues(self):

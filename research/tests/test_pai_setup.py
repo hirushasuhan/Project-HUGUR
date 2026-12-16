@@ -1672,12 +1672,12 @@ class TestPaiSetupP3(unittest.TestCase):
         """
         import difflib
 
+        pai_py = RESEARCH_DIR / "pai.py"
         golden_dir = Path(__file__).resolve().parent / "golden"
         self.assertTrue(
             golden_dir.is_dir(), f"Golden directory not found: {golden_dir}"
         )
 
-        pai_py = RESEARCH_DIR / "pai.py"
         env = os.environ.copy()
         env["PYTHONPATH"] = str(RESEARCH_DIR)
 
@@ -1784,11 +1784,9 @@ class TestPaiSetupP3(unittest.TestCase):
                 tofile="current_pai",
             )
         )
-        added_lines = [
-            line for line in diff if line.startswith("+") and not line.startswith("+++")
-        ]
-        for line in added_lines:
-            self.assertIn("setup", line, f"Unexpected added line in help diff: {line}")
+        added_lines = [l for l in diff if l.startswith("+") and not l.startswith("+++")]  # noqa: E741
+        for l in added_lines:  # noqa: E741
+            self.assertIn("setup", l, f"Unexpected added line in help diff: {l}")
 
         # Test D: Shadow isolation - pai setup must NOT write shadow comparisons
         shadow_test_log = Path(self.tmp_dir) / "test_shadow_isolation.jsonl"
@@ -1916,6 +1914,7 @@ class TestPaiSetupP3(unittest.TestCase):
         )
 
         # Case E: CLI --survey-only emits null RAM and ram_source 'unavailable'
+        RESEARCH_DIR / "pai.py"
         env = os.environ.copy()
         env["PYTHONPATH"] = str(RESEARCH_DIR)
         with patch(

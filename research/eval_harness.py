@@ -1293,6 +1293,17 @@ def _compute_group_metrics(
         if per_repeat_stats
         else 0.0
     )
+    (
+        sum(s["infra_failures_rate"] for s in per_repeat_stats) / len(per_repeat_stats)
+        if per_repeat_stats
+        else 0.0
+    )
+    (
+        sum(s["pre_solution_rejections_rate"] for s in per_repeat_stats)
+        / len(per_repeat_stats)
+        if per_repeat_stats
+        else 0.0
+    )
 
     return {
         "arm": arm,
@@ -1461,6 +1472,7 @@ def run_eval_suite(
     Verifies frozen dataset hashes at startup.
     Supports gated production pipeline or gate-off baseline arm.
     """
+    find_project_root()
     # 1. Startup hash verification
     verify_eval_set_hashes()
 

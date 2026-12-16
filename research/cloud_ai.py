@@ -51,12 +51,18 @@ try:
         write_secret_file,
     )
     from net_guard import (
+        SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
+    )
+    from net_guard import (
         GuardedRedirect,
         OfflineModeRejected,
         UrlRejected,
         guarded_urlopen,
         is_loopback_url,
         validate_url,
+    )
+    from net_guard import (
+        NoRedirect as _NoRedirect,  # noqa: F401
     )
     from net_guard import (
         read_bounded as _read_bounded,

@@ -1505,16 +1505,12 @@ class PyODStylometricScorer:
         else:
             burstiness_cv = 0.40
 
-        short_sentence_ratio = sum(1 for sent_len in sent_lens if sent_len <= 10) / len(
-            sent_lens
-        )
-        long_sentence_ratio = sum(1 for sent_len in sent_lens if sent_len >= 20) / len(
-            sent_lens
-        )
+        short_sentence_ratio = sum(1 for l in sent_lens if l <= 10) / len(sent_lens)  # noqa: E741
+        long_sentence_ratio = sum(1 for l in sent_lens if l >= 20) / len(sent_lens)  # noqa: E741
 
         bins: Dict[int, int] = {}
-        for sent_len in sent_lens:
-            b = min(8, sent_len // 6)
+        for l in sent_lens:  # noqa: E741
+            b = min(8, l // 6)
             bins[b] = bins.get(b, 0) + 1
         sent_entropy = 0.0
         for cnt in bins.values():

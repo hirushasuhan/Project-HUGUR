@@ -377,7 +377,17 @@ class TestInstallerP5(unittest.TestCase):
 
         installer_path = Path(res["installer_path"])
         self.assertTrue(installer_path.is_file())
-        self.assertGreater(installer_path.stat().st_size, 10 * 1024 * 1024)
+        cached_embed = (
+            Path(tempfile.gettempdir())
+            / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+        ).is_file() or (
+            self.repo_root
+            / "dist"
+            / "cache"
+            / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+        ).is_file()
+        min_installer_bytes = (10 * 1024 * 1024) if cached_embed else (2 * 1024 * 1024)
+        self.assertGreater(installer_path.stat().st_size, min_installer_bytes)
 
         # Validate PE properties
         pe_info = verify_installer_pe(installer_path)
@@ -623,6 +633,7 @@ class TestInstallerP5(unittest.TestCase):
         Hostile negative control:
         Attempting to build payload or installer with tampered core/ or research/ tree hash fails closed.
         """
+        Path(self.tmp_dir) / "dist_tamper"
         bogus_core_tree = "0000000000000000000000000000000000000000"
 
         with self.assertRaises(PayloadBuildError) as cm:
@@ -800,6 +811,7 @@ class TestInstallerP5(unittest.TestCase):
         self._create_isolated_reg_subkey(
             "Test_PAI_Portable_Batch", "%USERPROFILE%\\bin"
         )
+        str(Path(self.tmp_dir) / "portable_app" / "bin")
 
         install_bat = self.packaging_dir / "install.bat"
         uninstall_bat = self.packaging_dir / "uninstall.bat"

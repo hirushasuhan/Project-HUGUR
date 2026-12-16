@@ -15,7 +15,11 @@ from typing import Any, Dict, Optional, Tuple
 
 try:
     from net_guard import (
+        SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
+    )
+    from net_guard import (
         GuardedRedirect,
+        OfflineModeRejected,  # noqa: F401
         UrlRejected,
         guarded_urlopen,
         validate_url,

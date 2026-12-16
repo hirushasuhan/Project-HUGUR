@@ -460,6 +460,7 @@ class TestMakeCatalogInput(unittest.TestCase):
     def test_14_digest_header_mismatch_fails(self) -> None:
         """Requirement: Docker-Content-Digest header mismatch raises ValueError / RuntimeError."""
         raw_bytes = make_fake_manifest([1000])
+        f"sha256:{hashlib.sha256(raw_bytes).hexdigest()}"
         mismatched_sha = (
             "sha256:0000000000000000000000000000000000000000000000000000000000000000"
         )

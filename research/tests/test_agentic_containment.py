@@ -25,7 +25,13 @@ except ImportError:
     import tests._bootstrap  # noqa: F401
 
 try:
-    from research import antigravity_driver, capabilities, mcp_client, multi_agent
+    from research import (
+        antigravity_driver,
+        capabilities,
+        ingest,  # noqa: F401
+        mcp_client,
+        multi_agent,
+    )
 except ModuleNotFoundError:
     import antigravity_driver
     import capabilities

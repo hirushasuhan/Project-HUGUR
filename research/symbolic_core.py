@@ -567,9 +567,9 @@ class SymbolicCore:
             if not context:
                 return []
             lines = [
-                line.strip()
-                for line in context.split("\n")
-                if line.strip() and not line.startswith("<<")
+                l.strip()
+                for l in context.split("\n")  # noqa: E741
+                if l.strip() and not l.startswith("<<")
             ]
             return lines[:6]
 
