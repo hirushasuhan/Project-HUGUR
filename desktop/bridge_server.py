@@ -2080,7 +2080,9 @@ _agent_executor = _LazySingletonProxy(
 )
 _GRAPH_BRIDGE_CACHE: Dict[str, WorkspaceGraphBridge] = {}
 _GRAPH_BRIDGE_LOCK = threading.RLock()
-_runtime_lifecycle_mgr = memory_optimizer.get_runtime_lifecycle_manager()
+_runtime_lifecycle_mgr = _LazySingletonProxy(
+    lambda: memory_optimizer.get_runtime_lifecycle_manager()
+)
 _RUNTIME_SSE_LOCK = threading.Lock()
 _ACTIVE_RUNTIME_SSE_CLIENTS = 0
 _MAX_RUNTIME_SSE_CLIENTS = 8
