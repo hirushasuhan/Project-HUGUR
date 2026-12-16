@@ -29,8 +29,35 @@ impl ComputeTier {
     }
 }
 
+fn deserialize_opt_f64_or_special<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::Number(n) => n
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid f64 number: {}", n))),
+        serde_json::Value::String(s) => match s.as_str() {
+            "nan" => Ok(Some(f64::NAN)),
+            "inf" => Ok(Some(f64::INFINITY)),
+            "-inf" => Ok(Some(f64::NEG_INFINITY)),
+            other => Err(serde::de::Error::custom(format!(
+                "unsupported float literal string: {}",
+                other
+            ))),
+        },
+        other => Err(serde::de::Error::custom(format!(
+            "expected null, number, or special float string, got {}",
+            other
+        ))),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BatteryInfo {
+    #[serde(default, deserialize_with = "deserialize_opt_f64_or_special")]
     pub percent: Option<f64>,
     pub on_ac: Option<bool>,
 }
@@ -46,8 +73,11 @@ pub struct HardwareBudget {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TierInput {
+    #[serde(default, deserialize_with = "deserialize_opt_f64_or_special")]
     pub avail_ram_mb: Option<f64>,
+    #[serde(default, deserialize_with = "deserialize_opt_f64_or_special")]
     pub memory_load_pct: Option<f64>,
+    #[serde(default, deserialize_with = "deserialize_opt_f64_or_special")]
     pub cpu_load_pct: Option<f64>,
     pub battery: Option<BatteryInfo>,
     pub cpu_cores: usize,
@@ -238,5 +268,28 @@ mod tests {
         assert_eq!(hot_high.thread_pool_limit, 1);
         assert_eq!(hot_high.reasons, vec!["cpu-saturated"]);
         assert!(!hot_high.allow_speculation);
+    }
+
+    #[test]
+    fn test_tier_input_deserializes_special_float_strings() {
+        let raw = r#"{
+            "avail_ram_mb": "nan",
+            "memory_load_pct": "inf",
+            "cpu_load_pct": "-inf",
+            "battery": {"percent": "nan", "on_ac": false},
+            "cpu_cores": 0
+        }"#;
+        let input: TierInput = serde_json::from_str(raw).expect("valid special float strings");
+        assert!(input.avail_ram_mb.is_some_and(|v| v.is_nan()));
+        assert_eq!(input.memory_load_pct, Some(f64::INFINITY));
+        assert_eq!(input.cpu_load_pct, Some(f64::NEG_INFINITY));
+        assert!(input
+            .battery
+            .as_ref()
+            .and_then(|b| b.percent)
+            .is_some_and(|v| v.is_nan()));
+
+        let invalid = r#"{"avail_ram_mb": "not-a-float", "memory_load_pct": 10.0, "cpu_load_pct": null, "battery": null, "cpu_cores": 4}"#;
+        assert!(serde_json::from_str::<TierInput>(invalid).is_err());
     }
 }
