@@ -146,8 +146,8 @@
             <!-- Model Selector (with Cascading Cloud Provider Flyout Submenus) -->
             <div class="nav-control-item" id="nav-model-picker-wrapper">
               <svg class="box-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
-              <span class="nav-control-label">Model:</span>
-              <select id="header-model-select" class="nav-control-select hidden-accessible">
+              <label id="header-model-select-label" for="header-model-select" class="nav-control-label">Model:</label>
+              <select id="header-model-select" class="nav-control-select hidden-accessible" aria-labelledby="header-model-select-label">
                 <option value="">Loading installed models...</option>
               </select>
               <div class="custom-model-dropdown" id="custom-model-dropdown">
@@ -164,8 +164,8 @@
             <!-- Project Selector Dropdown & Browse Action -->
             <div class="nav-control-item">
               <svg class="box-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-              <span class="nav-control-label">Project:</span>
-              <select id="header-project-select" class="nav-control-select">
+              <label id="header-project-select-label" for="header-project-select" class="nav-control-label">Project:</label>
+              <select id="header-project-select" class="nav-control-select" aria-labelledby="header-project-select-label">
                 <option value="">No Active Project (Global)</option>
               </select>
               <button type="button" class="btn-nav-browse" id="btn-header-browse-folder" title="Browse / Add project workspace folder">
@@ -188,19 +188,20 @@
               </span>
             </label>
 
-            <!-- Internet Toggle -->
-            <label class="toggle-pill" title="Toggle live web search & real-time weather">
-              <input type="checkbox" id="toggle-internet" checked />
+            <!-- Internet Toggle (Fail-closed Local-Only default) -->
+            <label class="toggle-pill" title="Toggle live web search & real-time grounding (Off = Local-Only Air-Gap)">
+              <input type="checkbox" id="toggle-internet" />
               <span class="toggle-slider"></span>
               <span class="toggle-text">
-                <svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
+                <svg class="pill-icon icon-internet-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+                <svg class="pill-icon icon-internet-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
                 <span>Internet</span>
               </span>
             </label>
 
-            <!-- Fact-Check Toggle -->
+            <!-- Fact-Check Toggle (Fail-closed Local-Only default) -->
             <label class="toggle-pill" title="Toggle automatic fact-checking against web sources">
-              <input type="checkbox" id="toggle-factcheck" checked />
+              <input type="checkbox" id="toggle-factcheck" />
               <span class="toggle-slider"></span>
               <span class="toggle-text">
                 <svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
@@ -275,7 +276,7 @@
                 <div class="chat-session-indicator">
                   <span id="current-chat-title" class="current-chat-title">New Conversation</span>
                 </div>
-                <button type="button" id="btn-toggle-branches-drawer" class="btn-toggle-branches" aria-pressed="false" title="Toggle ConversationDAG Branches Drawer">
+                <button type="button" id="btn-toggle-branches-drawer" class="btn-toggle-branches" aria-expanded="false" aria-controls="branches-drawer" title="Toggle ConversationDAG Branches Drawer">
                   <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
                   <span>Branches (<span id="branches-count-badge">0</span>)</span>
                 </button>
@@ -394,18 +395,21 @@
                   <span class="slash-popup-title">Available Slash Commands</span>
                   <span class="slash-popup-hint">Tab / Enter to select &bull; Esc to dismiss</span>
                 </div>
-                <div id="slash-commands-list" class="slash-popup-list"></div>
+                <div id="slash-commands-list" class="slash-popup-list" role="listbox" aria-label="Available slash commands"></div>
               </div>
 
               <!-- Floating @Agent Mentions Popup -->
               <div id="mention-agents-popup" class="slash-commands-popup mention-agents-popup hidden">
                 <div class="slash-popup-header">
                   <span class="slash-popup-title" id="mention-popup-title">Specialist Agency Agents (@mention)</span>
-                  <span class="slash-popup-hint">Tab / Enter to insert &bull; Esc to dismiss</span>
+                  <span class="slash-popup-hint">Up/Down navigate &bull; Tab filter &bull; Enter insert &bull; Esc close</span>
                 </div>
-                <div id="mention-division-pills" class="mention-division-pills"></div>
-                <div id="mention-agents-list" class="slash-popup-list"></div>
+                <div id="mention-division-pills" class="mention-division-pills" role="group" aria-label="Filter agents by division"></div>
+                <div id="mention-agents-list" class="slash-popup-list" role="listbox" aria-label="Specialist agency agents"></div>
               </div>
+
+              <!-- Screen-reader live region for autocomplete match counts and empty notices -->
+              <div id="chat-autocomplete-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
               <!-- Interactive Question & Terminal Permission Dock (Anchored above Chat Bar) -->
               <div id="chat-interactive-dock" class="chat-interactive-dock hidden" role="dialog" aria-label="Interactive Action Prompt">
@@ -435,6 +439,23 @@
                 <button type="button" id="btn-switch-chat-model" class="btn-switch-chat-model">Switch to Chat Model</button>
               </div>
 
+              <!-- Composer Outbound Privacy Status Strip -->
+              <div id="composer-privacy-bar" class="composer-privacy-bar is-local-only" role="status" aria-live="polite">
+                <div class="composer-privacy-status">
+                  <svg id="composer-privacy-icon-local" class="composer-privacy-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                    <path d="M9 12l2 2 4-4"></path>
+                  </svg>
+                  <svg id="composer-privacy-icon-online" class="composer-privacy-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <line x1="2" y1="12" x2="22" y2="12"></line>
+                    <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+                  </svg>
+                  <span id="composer-privacy-text" class="composer-privacy-text">Local-Only · Prompts stay on device</span>
+                </div>
+                <button type="button" id="btn-composer-privacy-action" class="composer-privacy-action-btn">Enable Online...</button>
+              </div>
+
               <form id="chat-form" class="chat-form">
                 <button type="button" id="btn-attach-file" class="btn-attach-file" title="Attach documents, spreadsheets, PDFs, or code files (.doc, .docx, .txt, .pdf, .xls, .xlsx, .csv, .md)">
                   <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>
@@ -443,6 +464,10 @@
                 <textarea
                   id="chat-input"
                   class="chat-textarea"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-haspopup="listbox"
+                  aria-expanded="false"
                   placeholder="Ask anything, type @ for 280+ specialist agents, or / for commands (/mail, /team, /image, /help)..."
                   rows="1"
                 ></textarea>
@@ -456,7 +481,7 @@
             </div>
           </div>
           <!-- Right-side ConversationDAG Branches Drawer -->
-          <aside class="branches-drawer collapsed" id="branches-drawer" aria-label="Conversation Branches">
+          <aside class="branches-drawer collapsed" id="branches-drawer" aria-label="Conversation Branches" aria-hidden="true" inert>
             <div class="branches-drawer-header">
               <div class="branches-drawer-title-group">
                 <h2 class="branches-drawer-title">Branches</h2>
@@ -466,7 +491,7 @@
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
               </button>
             </div>
-            <div class="branches-drawer-list" id="branches-drawer-list">
+            <div class="branches-drawer-list" id="branches-drawer-list" tabindex="0" role="region" aria-label="Conversation branches list">
               <div class="branches-drawer-empty">No conversation branches yet. Send a message or fork any turn to create a branch.</div>
             </div>
           </aside>
@@ -642,11 +667,11 @@
               <div id="mcp-guided-panel" class="mcp-mode-panel">
                 <div class="form-row-grid">
                   <div class="form-group">
-                    <label class="form-label">Server Name</label>
+                    <label for="mcp-name-input" class="form-label">Server Name</label>
                     <input type="text" id="mcp-name-input" class="form-input" placeholder="e.g. github-mcp, firecrawl-web" required />
                   </div>
                   <div class="form-group">
-                    <label class="form-label">Transport</label>
+                    <label for="mcp-transport-select" class="form-label">Transport</label>
                     <select id="mcp-transport-select" class="form-input">
                       <option value="stdio">STDIO (Local Subprocess)</option>
                       <option value="sse">Streamable HTTP / SSE (Remote)</option>
@@ -654,26 +679,26 @@
                   </div>
                 </div>
                 <div class="form-group mb-2">
-                  <label class="form-label">Execution Command / Endpoint URL</label>
+                  <label for="mcp-cmd-input" class="form-label">Execution Command / Endpoint URL</label>
                   <input type="text" id="mcp-cmd-input" class="form-input font-mono-target" placeholder="e.g. npx -y firecrawl-mcp or https://api.githubcopilot.com/mcp/" required />
                 </div>
                 <div class="form-row-grid mb-2">
                   <div class="form-group">
-                    <label class="form-label">Secret Env Var (Optional, for STDIO token injection)</label>
+                    <label for="mcp-secret-env-input" class="form-label">Secret Env Var (Optional, for STDIO token injection)</label>
                     <input type="text" id="mcp-secret-env-input" class="form-input font-mono-target" placeholder="e.g. FIRECRAWL_API_KEY, GITHUB_PERSONAL_ACCESS_TOKEN" />
                   </div>
                   <div class="form-group">
-                    <label class="form-label">DPAPI Vault Token (Optional, encrypted at rest)</label>
+                    <label for="mcp-secret-input" class="form-label">DPAPI Vault Token (Optional, encrypted at rest)</label>
                     <input type="password" id="mcp-secret-input" class="form-input" placeholder="Token/PAT stored encrypted (never in mcp_servers.json)" />
                   </div>
                 </div>
                 <div class="form-row-grid mb-2">
                   <div class="form-group">
-                    <label class="form-label">Toolsets (Optional, comma-separated)</label>
+                    <label for="mcp-toolsets-input" class="form-label">Toolsets (Optional, comma-separated)</label>
                     <input type="text" id="mcp-toolsets-input" class="form-input font-mono-target" placeholder="e.g. repos,issues,pull_requests" />
                   </div>
                   <div class="form-group">
-                    <label class="form-label">Description (Optional)</label>
+                    <label for="mcp-desc-input" class="form-label">Description (Optional)</label>
                     <input type="text" id="mcp-desc-input" class="form-input" placeholder="e.g. Local workspace sandboxed file inspection" />
                   </div>
                 </div>
@@ -681,7 +706,7 @@
                 <!-- Dynamic Non-Secret Environment Variables -->
                 <div class="mcp-env-editor mb-2">
                   <div class="mcp-env-header">
-                    <label class="form-label mb-0">Environment Variables <span class="text-muted">(non-secret pairs; secret-like keys are automatically vaulted)</span></label>
+                    <span class="form-label mb-0">Environment Variables <span class="text-muted">(non-secret pairs; secret-like keys are automatically vaulted)</span></span>
                     <button type="button" id="btn-add-mcp-env" class="btn btn-secondary btn-xs">+ Add Env Var</button>
                   </div>
                   <div id="mcp-env-rows" class="mcp-env-rows"></div>
@@ -863,7 +888,7 @@
 
             <div class="agency-browser-controls mb-3">
               <input type="text" id="agency-search-input" class="form-input" placeholder="Search curated Agency & ECC roles (e.g. tdd-guide, security-reviewer, frontend, devops, python)..." />
-              <select id="agency-division-filter" class="select-field" style="max-width: 240px;">
+              <select id="agency-division-filter" class="select-field" style="max-width: 240px;" aria-label="Filter by division">
                 <option value="all">All Divisions</option>
               </select>
             </div>
@@ -1022,7 +1047,7 @@
 
             <div class="form-row-grid mb-3">
               <div class="form-group mb-0">
-                <label class="form-label">Base Model Recipe</label>
+                <label for="ft-recipe-select" class="form-label">Base Model Recipe</label>
                 <select id="ft-recipe-select" class="form-input">
                   <option value="gemma3-270m">Gemma 3 270M Instruct (Ultra-Light QLoRA, >=4GB VRAM)</option>
                   <option value="gemma3-1b">Gemma 3 1B Instruct (Edge QLoRA, >=6GB VRAM)</option>
@@ -1555,6 +1580,28 @@
               </div>
             </div>
 
+            <div class="form-group mb-4">
+              <label class="form-label">Motion Preference</label>
+              <div class="radio-pill-group">
+                <label class="radio-pill flex-center-gap">
+                  <input type="radio" name="setting-motion-mode" value="auto" checked />
+                  <svg class="pill-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+                  <span>Follow System OS</span>
+                </label>
+                <label class="radio-pill flex-center-gap">
+                  <input type="radio" name="setting-motion-mode" value="reduce" />
+                  <svg class="pill-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
+                  <span>Reduce Motion (Pause Animations)</span>
+                </label>
+                <label class="radio-pill flex-center-gap">
+                  <input type="radio" name="setting-motion-mode" value="full" />
+                  <svg class="pill-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                  <span>Full Motion</span>
+                </label>
+              </div>
+              <span class="field-hint">Pause continuous status pulses, spinners, and office animations, or follow your OS reduced-motion setting.</span>
+            </div>
+
             <div class="form-actions flex-between">
               <button type="button" class="btn btn-secondary btn-reset-defaults" id="btn-reset-settings" title="Reset developer font and appearance to defaults">
                 <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></svg>
@@ -1575,36 +1622,39 @@
                 <line x1="8" y1="21" x2="16" y2="21"></line>
                 <line x1="12" y1="17" x2="12" y2="21"></line>
               </svg>
-              <span>Application Lifecycle & Background Task Tray</span>
+              <span id="lifecycle-card-title">Application Lifecycle &amp; System Tray</span>
             </h3>
-            <p class="field-hint mb-3" style="font-size: 12px; color: var(--text-dim);">
-              Configure whether closing the window keeps HUGUR Studio running in the background (Windows Task Tray) or terminates the app completely.
+            <p class="field-hint mb-3" id="lifecycle-card-desc" style="font-size: 12px; color: var(--text-dim);">
+              Configure whether closing the window keeps HUGUR Studio running in the background (System Tray) or terminates the app completely.
             </p>
 
             <div class="form-group mb-3">
               <label class="form-label" style="font-weight: 600;">Window Close Action</label>
               <div class="radio-pill-group" id="group-close-behavior">
-                <label class="radio-pill flex-center-gap">
+                <label class="radio-pill flex-center-gap" id="pill-close-tray">
                   <input type="radio" name="setting-close-behavior" value="tray" checked />
-                  <span><strong>Run in Background (Minimize to System Tray)</strong> <em>(Recommended)</em></span>
+                  <span id="lifecycle-tray-label"><strong>Run in Background (Minimize to System Tray)</strong> <em>(Recommended)</em></span>
                 </label>
                 <label class="radio-pill flex-center-gap">
                   <input type="radio" name="setting-close-behavior" value="exit" />
-                  <span><strong>Quit Completely</strong> <em>(Terminate HUGUR Studio & Engine)</em></span>
+                  <span><strong>Quit Completely</strong> <em>(Terminate HUGUR Studio &amp; Engine)</em></span>
                 </label>
               </div>
-              <span class="field-hint" style="margin-top: 6px; display: block; font-size: 11.5px; color: var(--text-muted);">
-                When set to <strong>Run in Background</strong>, clicking [X] minimizes HUGUR Studio to the Windows Taskbar Notification Area (System Tray). Cowork multi-agent teams, thinking, and background chat tasks continue running uninterrupted without consuming high CPU.
+              <span class="field-hint" id="lifecycle-tray-hint" style="margin-top: 6px; display: block; font-size: 11.5px; color: var(--text-muted);">
+                When set to <strong>Run in Background</strong>, clicking [X] minimizes HUGUR Studio to the system notification area (System Tray). Cowork multi-agent teams, thinking, and background chat tasks continue running uninterrupted without consuming high CPU.
               </span>
+              <span class="field-hint hidden" id="lifecycle-tray-disabled-reason" style="margin-top: 6px; display: block; font-size: 11.5px; color: var(--warning, #f59e0b);"></span>
             </div>
 
             <div class="form-group mb-3">
               <label class="form-label" style="font-weight: 600;">Desktop Notifications</label>
               <label class="checkbox-container" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
                 <input type="checkbox" id="setting-notify-complete" checked />
-                <span style="font-size: 13px;">Show Windows Desktop Notification when a background task or Cowork sprint completes</span>
+                <span id="lifecycle-notify-label" style="font-size: 13px;">Show Desktop Notification when a background task or Cowork sprint completes</span>
               </label>
+              <span class="field-hint hidden" id="lifecycle-notify-disabled-reason" style="margin-top: 4px; display: block; font-size: 11.5px; color: var(--text-muted);"></span>
             </div>
+            <div class="field-hint hidden" id="lifecycle-desktop-env-meta" style="font-size: 11.5px; color: var(--text-muted);"></div>
           </div>
 
           <!-- Software Updates & Release Channel Settings Card -->
@@ -1651,7 +1701,7 @@
                 <div class="status-left flex-center-gap">
                   <span class="status-indicator-dot online" id="dot-update-status"></span>
                   <div>
-                    <strong id="update-status-title">HUGUR Studio is Up to Date (v1.5.4-beta.1)</strong>
+                    <strong id="update-status-title">HUGUR Studio is Up to Date (v1.5.4-beta.2)</strong>
                     <div class="text-xs text-muted" id="update-last-checked-time">Last checked: Not checked yet</div>
                   </div>
                 </div>
@@ -1791,7 +1841,7 @@
                 <span class="telemetry-val" id="doc-ram">Detecting...</span>
               </div>
               <div class="telemetry-item">
-                <span class="telemetry-label">GPU VRAM &amp; WDDM Headroom:</span>
+                <span class="telemetry-label" id="doc-vram-label">GPU VRAM Headroom:</span>
                 <span class="telemetry-val" id="doc-vram">Detecting...</span>
               </div>
               <div class="telemetry-item">
@@ -1812,7 +1862,7 @@
             <div class="hw-inline-controls" id="hw-resource-inline-panel">
               <div class="hw-inline-toolbar">
                 <div class="flex-center-gap" style="flex-wrap: wrap;">
-                  <span class="telemetry-label" style="margin-right: 4px;">KV &amp; Context Profile:</span>
+                  <label for="setting-hw-profile" class="telemetry-label" style="margin-right: 4px;">KV &amp; Context Profile:</label>
                   <select id="setting-hw-profile" class="select-field" style="min-width: 190px; padding: 5px 10px; font-size: 12px;">
                     <option value="auto_balanced">Auto Balanced (Default)</option>
                     <option value="max_context">Max Context Window (q8_0 KV)</option>
@@ -1885,7 +1935,7 @@
                   <div class="dev-field-group">
                     <div class="dev-switch-row">
                       <span class="dev-field-label">Require Bearer API Key</span>
-                      <button type="button" id="dev-auth-toggle" class="dev-switch-btn" role="switch" aria-checked="false" aria-label="Require Bearer API Key">
+                      <button type="button" id="dev-auth-toggle" class="dev-switch-btn" role="switch" aria-checked="true" aria-label="Require Bearer API Key">
                         <span class="dev-switch-thumb"></span>
                       </button>
                     </div>
@@ -1917,12 +1967,12 @@
                   <div class="dev-card-header dev-card-header-compact">
                     <h3>Quick Connect</h3>
                     <div class="dev-seg-group" role="tablist" aria-label="Quick connect client snippets">
-                      <button type="button" class="dev-seg-btn active" data-dev-snippet="cursor" role="tab" aria-selected="true">Cursor</button>
-                      <button type="button" class="dev-seg-btn" data-dev-snippet="continue" role="tab" aria-selected="false">Continue</button>
-                      <button type="button" class="dev-seg-btn" data-dev-snippet="curl" role="tab" aria-selected="false">cURL</button>
+                      <button type="button" id="dev-tab-cursor" class="dev-seg-btn active" data-dev-snippet="cursor" role="tab" aria-selected="true" aria-controls="dev-quick-connect-code" tabindex="0">Cursor</button>
+                      <button type="button" id="dev-tab-continue" class="dev-seg-btn" data-dev-snippet="continue" role="tab" aria-selected="false" aria-controls="dev-quick-connect-code" tabindex="-1">Continue</button>
+                      <button type="button" id="dev-tab-curl" class="dev-seg-btn" data-dev-snippet="curl" role="tab" aria-selected="false" aria-controls="dev-quick-connect-code" tabindex="-1">cURL</button>
                     </div>
                   </div>
-                  <pre class="dev-code-block" id="dev-quick-connect-code"></pre>
+                  <pre class="dev-code-block" id="dev-quick-connect-code" role="tabpanel" aria-labelledby="dev-tab-cursor" tabindex="0"></pre>
                   <div class="dev-card-footer-right">
                     <button type="button" id="dev-copy-snippet-btn" class="dev-secondary-btn">Copy Snippet</button>
                   </div>
@@ -1934,7 +1984,7 @@
                 <div class="dev-card dev-logs-card">
                   <div class="dev-logs-header">
                     <div class="dev-logs-title-wrap">
-                      <h3>Live Server Logs</h3>
+                      <h3 id="dev-logs-heading">Live Server Logs</h3>
                       <span class="dev-count-badge" id="dev-logs-count">0 events</span>
                     </div>
                     <div class="dev-logs-actions">
@@ -1947,16 +1997,17 @@
                       <button type="button" id="dev-logs-clear-btn" class="dev-secondary-btn">Clear</button>
                     </div>
                   </div>
-                  <div class="dev-logs-table-wrap">
+                  <div class="dev-logs-table-wrap" tabindex="0" role="region" aria-labelledby="dev-logs-heading">
                     <table class="dev-logs-table">
+                      <caption class="sr-only">Live Local OpenAI Server request logs</caption>
                       <thead>
                         <tr>
-                          <th>Time</th>
-                          <th>Method</th>
-                          <th>Endpoint</th>
-                          <th>Model</th>
-                          <th>Status</th>
-                          <th class="dev-col-right">Latency</th>
+                          <th scope="col">Time</th>
+                          <th scope="col">Method</th>
+                          <th scope="col">Endpoint</th>
+                          <th scope="col">Model</th>
+                          <th scope="col">Status</th>
+                          <th scope="col" class="dev-col-right">Latency</th>
                         </tr>
                       </thead>
                       <tbody id="dev-logs-tbody">
@@ -2869,7 +2920,7 @@
           <label for="key-modal-input" class="form-label" style="font-size: 12px; font-weight: 600;">API Key</label>
           <div style="position: relative; display: flex; align-items: center;">
             <input type="password" id="key-modal-input" class="form-input" placeholder="Paste your API key here..." required autocomplete="off" spellcheck="false" style="font-family: var(--font-mono); font-size: 13px; width: 100%; padding-right: 38px;" />
-            <button type="button" id="btn-toggle-key-visibility" title="Show/Hide Key" style="position: absolute; right: 8px; background: transparent; border: none; color: var(--text-muted); cursor: pointer; padding: 4px; display: flex; align-items: center;">
+            <button type="button" id="btn-toggle-modal-key-visibility" title="Show/Hide Key" style="position: absolute; right: 8px; background: transparent; border: none; color: var(--text-muted); cursor: pointer; padding: 4px; display: flex; align-items: center;">
               <svg id="icon-eye-key" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
             </button>
           </div>
@@ -2912,58 +2963,52 @@
     </div>
   </div>
 
-  <!-- Offline Air-Gap Mode Confirmation Modal -->
-  <div id="offline-confirm-modal" class="modal-backdrop hidden">
-    <div class="modal-card" style="max-width: 520px;">
+  <!-- Online Outbound Privacy Consent Modal -->
+  <div id="online-consent-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="online-consent-title">
+    <div class="modal-card" style="max-width: 540px;">
       <div class="modal-header flex-between">
-        <h3 class="modal-title flex-center-gap text-warning">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+        <h3 class="modal-title flex-center-gap">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="12" cy="12" r="10"></circle>
             <line x1="2" y1="12" x2="22" y2="12"></line>
             <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
-            <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" stroke="#ef4444" stroke-width="2.5"></line>
           </svg>
-          <span>Enable Complete Offline Air-Gap?</span>
+          <span id="online-consent-title">Enable Online Web Grounding?</span>
         </h3>
-        <button type="button" class="btn-close-modal" id="btn-close-offline-modal" title="Close">
+        <button type="button" class="btn-close-modal" id="btn-close-online-consent-modal" title="Close" aria-label="Close">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <div class="modal-body">
-        <p class="text-sm mb-3">
-          Turning off internet access will completely isolate HUGUR Studio from all external networks and enforce strict local air-gap security.
+        <p id="online-consent-lead" class="text-sm mb-3">
+          Enabling Online mode allows HUGUR Studio to send chat prompts (and model replies when Fact-Check is enabled) to external web APIs for live grounding and verification.
         </p>
-        <div class="offline-service-list mb-3">
-          <div class="offline-service-list-title">The following network services will be disabled:</div>
-          <ul class="offline-service-items">
-            <li class="offline-service-item">
-              <span style="color: #ef4444;">🚫</span>
-              <span><strong>3rd-Party Cloud AI APIs:</strong> OpenAI, Anthropic, Gemini, Groq, Cerebras, DeepSeek, OpenRouter &amp; Model Fusion.</span>
+        <div class="online-consent-list mb-3">
+          <div class="online-consent-list-title">External endpoints that may receive queries:</div>
+          <ul class="online-consent-items">
+            <li class="online-consent-item">
+              <span class="online-consent-bullet" aria-hidden="true">&bull;</span>
+              <span><strong>Live Web Grounding &amp; Claim Verification:</strong> Wikipedia, DuckDuckGo, Wikidata, OpenAlex, and arXiv.</span>
             </li>
-            <li class="offline-service-item">
-              <span style="color: #ef4444;">🚫</span>
-              <span><strong>Real-Time Web Knowledge:</strong> Wikipedia queries, live web search &amp; DuckDuckGo news intelligence.</span>
+            <li class="online-consent-item">
+              <span class="online-consent-bullet" aria-hidden="true">&bull;</span>
+              <span><strong>Automatic Fact-Checking (if enabled):</strong> Extracts up to 3 factual sentences from each model reply and queries the web endpoints above.</span>
             </li>
-            <li class="offline-service-item">
-              <span style="color: #ef4444;">🚫</span>
-              <span><strong>Live Fact-Checking Engine:</strong> Web citation and factual claim cross-referencing.</span>
-            </li>
-            <li class="offline-service-item">
-              <span style="color: #ef4444;">🚫</span>
-              <span><strong>External Network Services:</strong> Live weather forecasts, external GraphQL &amp; automated update checks.</span>
+            <li class="online-consent-item">
+              <span class="online-consent-bullet" aria-hidden="true">&bull;</span>
+              <span><strong>Optional Cloud AI Models:</strong> Only used if you explicitly select a configured cloud model (OpenAI, Anthropic, Gemini, Groq, etc.).</span>
             </li>
           </ul>
         </div>
-        <div class="offline-notice-box">
-          <span class="notice-icon">💡</span>
+        <div class="online-consent-notice">
           <div>
-            <strong>Automatic Local Fallback:</strong> If an active cloud model is currently selected, HUGUR Studio will automatically switch to your local installed Ollama model for private offline execution.
+            <strong>Instant Air-Gap Return:</strong> You can switch back to Local-Only mode anytime in one click with no confirmation prompt. Your preference is saved across restarts.
           </div>
         </div>
       </div>
       <div class="modal-footer flex-between">
-        <button type="button" class="btn btn-secondary" id="btn-cancel-offline-modal">Keep Online</button>
-        <button type="button" class="btn btn-danger" id="btn-confirm-offline-modal">Confirm &amp; Go Offline</button>
+        <button type="button" class="btn btn-secondary" id="btn-cancel-online-consent-modal">Stay Offline</button>
+        <button type="button" class="btn btn-primary" id="btn-confirm-online-consent-modal">Enable Online Mode</button>
       </div>
     </div>
   </div>

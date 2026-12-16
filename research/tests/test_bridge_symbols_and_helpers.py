@@ -51,8 +51,8 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import desktop.bridge_server as bridge_server
-from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler
+import desktop.bridge_server as bridge_server  # noqa: E402
+from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler  # noqa: E402
 
 BRIDGE_SERVER_PATH = REPO_ROOT / "desktop" / "bridge_server.py"
 
@@ -70,7 +70,9 @@ _BUILTIN_NAMES: Set[str] = set(dir(builtins)) | {
 }
 
 
-def find_undefined_globals(source: str, filename: str = "<string>") -> List[Tuple[str, str]]:
+def find_undefined_globals(
+    source: str, filename: str = "<string>"
+) -> List[Tuple[str, str]]:
     """Return ``(scope_name, symbol_name)`` pairs for undefined global references (F821)."""
     root_table = symtable.symtable(source, filename, "exec")
     module_defined: Set[str] = set(_BUILTIN_NAMES)
@@ -108,11 +110,15 @@ def _collect_local_access_lines(
     first_bind: Dict[str, int] = {}
 
     def _record_load(name: str, lineno: int) -> None:
-        if name in target_locals and (name not in first_load or lineno < first_load[name]):
+        if name in target_locals and (
+            name not in first_load or lineno < first_load[name]
+        ):
             first_load[name] = lineno
 
     def _record_bind(name: str, lineno: int) -> None:
-        if name in target_locals and (name not in first_bind or lineno < first_bind[name]):
+        if name in target_locals and (
+            name not in first_bind or lineno < first_bind[name]
+        ):
             first_bind[name] = lineno
 
     def _visit(node: ast.AST) -> None:
@@ -174,7 +180,9 @@ def _collect_local_access_lines(
     return first_load, first_bind
 
 
-def find_shadowed_unbound_locals(source: str, filename: str = "<string>") -> List[Tuple[str, str, int, int]]:
+def find_shadowed_unbound_locals(
+    source: str, filename: str = "<string>"
+) -> List[Tuple[str, str, int, int]]:
     """Return ``(func_name, var_name, load_line, bind_line)`` for shadowed locals read before binding (F823)."""
     tree = ast.parse(source, filename=filename)
     root_table = symtable.symtable(source, filename, "exec")
@@ -214,7 +222,11 @@ def find_shadowed_unbound_locals(source: str, filename: str = "<string>") -> Lis
             continue
         first_load, first_bind = _collect_local_access_lines(node, shadowed_locals)
         for name in sorted(shadowed_locals):
-            if name in first_load and name in first_bind and first_load[name] < first_bind[name]:
+            if (
+                name in first_load
+                and name in first_bind
+                and first_load[name] < first_bind[name]
+            ):
                 findings.append((node.name, name, first_load[name], first_bind[name]))
 
     return findings
@@ -306,17 +318,24 @@ class TestRestoredBridgeHelpers(unittest.TestCase):
         mock_cm.__enter__.return_value = mock_resp
         mock_cm.__exit__.return_value = False
 
-        with patch.object(bridge_server.urllib.request, "urlopen", return_value=mock_cm) as mock_open, \
-             patch.object(bridge_server, "_spawn_ollama_daemon") as mock_spawn:
+        with (
+            patch.object(
+                bridge_server.urllib.request, "urlopen", return_value=mock_cm
+            ) as mock_open,
+            patch.object(bridge_server, "_spawn_ollama_daemon") as mock_spawn,
+        ):
             self.assertTrue(bridge_server.is_ollama_running())
             mock_open.assert_called_once()
             mock_spawn.assert_not_called()
 
-        with patch.object(
-            bridge_server.urllib.request,
-            "urlopen",
-            side_effect=urllib.error.URLError("connection refused"),
-        ), patch.object(bridge_server, "_spawn_ollama_daemon") as mock_spawn:
+        with (
+            patch.object(
+                bridge_server.urllib.request,
+                "urlopen",
+                side_effect=urllib.error.URLError("connection refused"),
+            ),
+            patch.object(bridge_server, "_spawn_ollama_daemon") as mock_spawn,
+        ):
             self.assertFalse(bridge_server.is_ollama_running())
             mock_spawn.assert_not_called()
 
@@ -356,31 +375,47 @@ class TestRestoredBridgeHelpers(unittest.TestCase):
 
     def test_call_cloud_chat_with_fallback_policy_guards_and_delegation(self):
         # Negative control 1: internet disabled
-        with patch.object(bridge_server, "is_internet_enabled", return_value=False), \
-             patch.object(bridge_server, "has_usable_cloud_keys", return_value=True), \
-             patch.object(bridge_server, "query_cloud_ai") as mock_q:
-            ok, reply, used_m, err = bridge_server._call_cloud_chat_with_fallback("gpt-4o", "hello")
+        with (
+            patch.object(bridge_server, "is_internet_enabled", return_value=False),
+            patch.object(bridge_server, "has_usable_cloud_keys", return_value=True),
+            patch.object(bridge_server, "query_cloud_ai") as mock_q,
+        ):
+            ok, reply, used_m, err = bridge_server._call_cloud_chat_with_fallback(
+                "gpt-4o", "hello"
+            )
             self.assertFalse(ok)
             self.assertEqual(reply, "")
             self.assertIn("Internet", err)
             mock_q.assert_not_called()
 
         # Negative control 2: no usable cloud keys
-        with patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-             patch.object(bridge_server, "has_usable_cloud_keys", return_value=False), \
-             patch.object(bridge_server, "query_cloud_ai") as mock_q:
-            ok, reply, used_m, err = bridge_server._call_cloud_chat_with_fallback("gpt-4o", "hello")
+        with (
+            patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            patch.object(bridge_server, "has_usable_cloud_keys", return_value=False),
+            patch.object(bridge_server, "query_cloud_ai") as mock_q,
+        ):
+            ok, reply, used_m, err = bridge_server._call_cloud_chat_with_fallback(
+                "gpt-4o", "hello"
+            )
             self.assertFalse(ok)
             self.assertEqual(reply, "")
             self.assertIn("keys", err.lower())
             mock_q.assert_not_called()
 
         # Positive path: local model falls back to active cloud model
-        with patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-             patch.object(bridge_server, "has_usable_cloud_keys", return_value=True), \
-             patch.object(bridge_server, "is_cloud_model", return_value=False), \
-             patch.object(bridge_server, "get_active_cloud_model", return_value="openai/gpt-4o-mini"), \
-             patch.object(bridge_server, "query_cloud_ai", return_value=(True, "cloud answer")) as mock_q:
+        with (
+            patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            patch.object(bridge_server, "has_usable_cloud_keys", return_value=True),
+            patch.object(bridge_server, "is_cloud_model", return_value=False),
+            patch.object(
+                bridge_server,
+                "get_active_cloud_model",
+                return_value="openai/gpt-4o-mini",
+            ),
+            patch.object(
+                bridge_server, "query_cloud_ai", return_value=(True, "cloud answer")
+            ) as mock_q,
+        ):
             ok, reply, used_m, err = bridge_server._call_cloud_chat_with_fallback(
                 "llama3.2:3b",
                 "Explain X",
@@ -452,10 +487,16 @@ class TestRepairedDesktopWorkflows(unittest.TestCase):
     def test_model_council_returns_is_council_true_without_unbound_local(self):
         handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
         dummy_council = _DummyCouncilResult()
-        with patch.object(bridge_server, "is_internet_enabled", return_value=False), \
-             patch.object(bridge_server, "is_factcheck_enabled", return_value=False), \
-             patch.object(bridge_server, "get_current_model", return_value="llama3.2:3b"), \
-             patch.object(bridge_server._council_runner, "run", return_value=dummy_council):
+        with (
+            patch.object(bridge_server, "is_internet_enabled", return_value=False),
+            patch.object(bridge_server, "is_factcheck_enabled", return_value=False),
+            patch.object(
+                bridge_server, "get_current_model", return_value="llama3.2:3b"
+            ),
+            patch.object(
+                bridge_server._council_runner, "run", return_value=dummy_council
+            ),
+        ):
             res = handler._execute_chat_pipeline_sync(
                 {
                     "prompt": "/council Compare architecture options",
@@ -473,15 +514,18 @@ class TestRepairedDesktopWorkflows(unittest.TestCase):
         mock_gb.affected.return_value = _DummyAffected()
         mock_gb.reflector.record_outcome.return_value = _DummyOutcomeRecord()
 
-        with patch.object(
-            bridge_server,
-            "load_projects_data",
-            return_value={"active_project": "/tmp/mock_ws", "projects": []},
-        ), patch.object(
-            bridge_server,
-            "_get_workspace_graph_bridge",
-            return_value=mock_gb,
-        ) as mock_get_gb:
+        with (
+            patch.object(
+                bridge_server,
+                "load_projects_data",
+                return_value={"active_project": "/tmp/mock_ws", "projects": []},
+            ),
+            patch.object(
+                bridge_server,
+                "_get_workspace_graph_bridge",
+                return_value=mock_gb,
+            ) as mock_get_gb,
+        ):
             status1, body1 = self._post_json(
                 "/api/mcp_apps/call",
                 {"name": "graph_affected", "arguments": {"files": ["app.py"]}},
@@ -496,7 +540,11 @@ class TestRepairedDesktopWorkflows(unittest.TestCase):
                 {
                     "name": "graph_reflect_annotate",
                     "confirm": True,
-                    "arguments": {"outcome": "useful", "note": "verified", "code_node_ids": ["n1"]},
+                    "arguments": {
+                        "outcome": "useful",
+                        "note": "verified",
+                        "code_node_ids": ["n1"],
+                    },
                 },
             )
             self.assertEqual(status2, 200)
@@ -504,15 +552,31 @@ class TestRepairedDesktopWorkflows(unittest.TestCase):
             self.assertEqual(body2["structuredContent"]["outcome"], "useful")
 
     def test_skills_preview_distill_uses_is_ollama_running(self):
-        with patch.object(bridge_server, "get_current_model", return_value="llama3.2:3b"), \
-             patch.object(bridge_server, "get_all_installed_local_models", return_value=([{"name": "llama3.2:3b"}], None)), \
-             patch.object(bridge_server, "_can_route_model_via_cloud", return_value=False), \
-             patch.object(bridge_server, "is_ollama_running", return_value=False) as mock_probe, \
-             patch.object(
-                 bridge_server._skill_learner,
-                 "distill_workflow_draft",
-                 return_value={"success": True, "name": "Demo Skill", "skill_md": "# Demo"},
-             ):
+        with (
+            patch.object(
+                bridge_server, "get_current_model", return_value="llama3.2:3b"
+            ),
+            patch.object(
+                bridge_server,
+                "get_all_installed_local_models",
+                return_value=([{"name": "llama3.2:3b"}], None),
+            ),
+            patch.object(
+                bridge_server, "_can_route_model_via_cloud", return_value=False
+            ),
+            patch.object(
+                bridge_server, "is_ollama_running", return_value=False
+            ) as mock_probe,
+            patch.object(
+                bridge_server._skill_learner,
+                "distill_workflow_draft",
+                return_value={
+                    "success": True,
+                    "name": "Demo Skill",
+                    "skill_md": "# Demo",
+                },
+            ),
+        ):
             status, body = self._post_json(
                 "/api/skills/preview_distill",
                 {"prompt": "Summarize logs", "response": "Done", "use_llm": True},
@@ -532,12 +596,32 @@ class TestRepairedDesktopWorkflows(unittest.TestCase):
             "ram_total_gb": 32.0,
             "ram_avail_gb": 20.0,
         }
-        with patch.object(bridge_server, "detect_system_hardware", return_value=sample_hw), \
-             patch.object(bridge_server, "get_all_installed_local_models", return_value=([{"name": "m1"}], None)), \
-             patch.object(bridge_server, "is_ollama_running", return_value=True), \
-             patch.object(bridge_server.pc_diagnostics, "get_battery_power_report", return_value={"markdown": "Battery OK"}), \
-             patch.object(bridge_server.pc_diagnostics, "get_disk_storage_report", return_value={"markdown": "Disk OK"}), \
-             patch.object(bridge_server.pc_diagnostics, "get_wifi_full_report", return_value={"markdown": "WiFi OK"}):
+        with (
+            patch.object(
+                bridge_server, "detect_system_hardware", return_value=sample_hw
+            ),
+            patch.object(
+                bridge_server,
+                "get_all_installed_local_models",
+                return_value=([{"name": "m1"}], None),
+            ),
+            patch.object(bridge_server, "is_ollama_running", return_value=True),
+            patch.object(
+                bridge_server.pc_diagnostics,
+                "get_battery_power_report",
+                return_value={"markdown": "Battery OK"},
+            ),
+            patch.object(
+                bridge_server.pc_diagnostics,
+                "get_disk_storage_report",
+                return_value={"markdown": "Disk OK"},
+            ),
+            patch.object(
+                bridge_server.pc_diagnostics,
+                "get_wifi_full_report",
+                return_value={"markdown": "WiFi OK"},
+            ),
+        ):
             res = handler._run_pc_diagnostic_action({"kind": "doctor"})
         self.assertTrue(res.get("success"))
         self.assertEqual(res.get("kind"), "doctor")
@@ -547,14 +631,32 @@ class TestRepairedDesktopWorkflows(unittest.TestCase):
         self.assertIn("Online (127.0.0.1:11434)", md)
 
     def test_cowork_step_llm_cloud_fallback_succeeds(self):
-        with patch.object(bridge_server, "get_current_model", return_value="llama3.2:3b"), \
-             patch.object(bridge_server, "_can_route_model_via_cloud", return_value=False), \
-             patch.object(bridge_server, "is_cloud_model", return_value=False), \
-             patch.object(bridge_server, "_execute_local_ollama_query", return_value=(False, "offline")), \
-             patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-             patch.object(bridge_server, "has_usable_cloud_keys", return_value=True), \
-             patch.object(bridge_server, "get_active_cloud_model", return_value="openai/gpt-4o-mini"), \
-             patch.object(bridge_server, "query_cloud_ai", return_value=(True, "Cowork cloud fallback reply")) as mock_q:
+        with (
+            patch.object(
+                bridge_server, "get_current_model", return_value="llama3.2:3b"
+            ),
+            patch.object(
+                bridge_server, "_can_route_model_via_cloud", return_value=False
+            ),
+            patch.object(bridge_server, "is_cloud_model", return_value=False),
+            patch.object(
+                bridge_server,
+                "_execute_local_ollama_query",
+                return_value=(False, "offline"),
+            ),
+            patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            patch.object(bridge_server, "has_usable_cloud_keys", return_value=True),
+            patch.object(
+                bridge_server,
+                "get_active_cloud_model",
+                return_value="openai/gpt-4o-mini",
+            ),
+            patch.object(
+                bridge_server,
+                "query_cloud_ai",
+                return_value=(True, "Cowork cloud fallback reply"),
+            ) as mock_q,
+        ):
             ok, reply = bridge_server._run_cowork_step_llm(
                 "System instructions",
                 "Execute step 1",
@@ -567,14 +669,30 @@ class TestRepairedDesktopWorkflows(unittest.TestCase):
 
     def test_humanizer_llm_cloud_fallback_succeeds(self):
         handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
-        with patch.object(bridge_server, "get_current_model", return_value="llama3.2:3b"), \
-             patch.object(bridge_server, "_can_route_model_via_cloud", return_value=False), \
-             patch.object(bridge_server, "is_cloud_model", return_value=False), \
-             patch.object(handler, "_pick_humanizer_local_model", return_value=(None, False)), \
-             patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-             patch.object(bridge_server, "has_usable_cloud_keys", return_value=True), \
-             patch.object(bridge_server, "get_active_cloud_model", return_value="openai/gpt-4o-mini"), \
-             patch.object(bridge_server, "query_cloud_ai", return_value=(True, "Humanized cloud reply")) as mock_q:
+        with (
+            patch.object(
+                bridge_server, "get_current_model", return_value="llama3.2:3b"
+            ),
+            patch.object(
+                bridge_server, "_can_route_model_via_cloud", return_value=False
+            ),
+            patch.object(bridge_server, "is_cloud_model", return_value=False),
+            patch.object(
+                handler, "_pick_humanizer_local_model", return_value=(None, False)
+            ),
+            patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            patch.object(bridge_server, "has_usable_cloud_keys", return_value=True),
+            patch.object(
+                bridge_server,
+                "get_active_cloud_model",
+                return_value="openai/gpt-4o-mini",
+            ),
+            patch.object(
+                bridge_server,
+                "query_cloud_ai",
+                return_value=(True, "Humanized cloud reply"),
+            ) as mock_q,
+        ):
             ok, reply = handler._run_humanizer_llm("Humanize system", "Draft text")
         self.assertTrue(ok)
         self.assertEqual(reply, "Humanized cloud reply")
