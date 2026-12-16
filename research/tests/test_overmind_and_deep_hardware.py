@@ -11,6 +11,7 @@ Covers:
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import struct
@@ -97,7 +98,10 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
         for _ in range(3):
             snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=10)
             gc.collect()
-        self.assertEqual(snap["schema_version"], 2)
+        self.assertEqual(snap["schema_version"], 3)
+        self.assertIn("vram_spillover_risk", snap)
+        self.assertIn("wddm_spillover_risk", snap)
+        self.assertEqual(snap["vram_spillover_risk"], snap["wddm_spillover_risk"])
         self.assertIn("cpu", snap)
         self.assertIn("memory", snap)
         self.assertIn("gpu", snap)
@@ -267,6 +271,10 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
             self.assertEqual(ctx_b.tier, "COMPRESSED")
 
     def test_gguf_header_parser_and_t52_negative_controls(self):
+        def _wstr(s: str) -> bytes:
+            b = s.encode("utf-8")
+            return struct.pack("<Q", len(b)) + b
+
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "test_qwen3.gguf"
             _build_minimal_gguf(p, arch="qwen3", layers=36, kv_heads=8, key_len=128, ctx=40960)
@@ -274,20 +282,157 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
             self.assertTrue(meta["valid"])
             self.assertEqual(meta["arch"], "qwen3")
             self.assertEqual(meta["num_layers"], 36)
+            self.assertEqual(meta["num_full_attn_layers"], 36)
             self.assertEqual(meta["num_kv_heads"], 8)
             self.assertEqual(meta["head_dim"], 128)
             self.assertEqual(meta["native_ctx"], 40960)
 
-            # T52 negative controls: bad magic & inflated kv_count bomb
+            # Hybrid attention interval parsing (full_attention_interval=4 -> 32 // 4 = 8)
+            hybrid_p = Path(td) / "test_hybrid.gguf"
+            hybrid_kvs = [
+                ("general.architecture", 8, _wstr("qwen35")),
+                ("qwen35.block_count", 4, struct.pack("<I", 32)),
+                ("qwen35.attention.head_count_kv", 4, struct.pack("<I", 4)),
+                ("qwen35.attention.key_length", 4, struct.pack("<I", 128)),
+                ("qwen35.context_length", 4, struct.pack("<I", 131072)),
+                ("qwen35.full_attention_interval", 4, struct.pack("<I", 4)),
+            ]
+            hbuf = bytearray(b"GGUF" + struct.pack("<IQQ", 3, 0, len(hybrid_kvs)))
+            for k, vt, vbytes in hybrid_kvs:
+                hbuf += _wstr(k) + struct.pack("<I", vt) + vbytes
+            hybrid_p.write_bytes(bytes(hbuf))
+            hmeta = model_resource_manager.inspect_gguf_metadata(hybrid_p)
+            self.assertTrue(hmeta["valid"])
+            self.assertEqual(hmeta["num_layers"], 32)
+            self.assertEqual(hmeta["num_full_attn_layers"], 8)
+
+            # T52 Guard 1: symlink / non-file rejection
+            missing_res = model_resource_manager.inspect_gguf_metadata(Path(td) / "does_not_exist.gguf")
+            self.assertFalse(missing_res["valid"])
+            sym_p = Path(td) / "symlink.gguf"
+            try:
+                os.symlink(p, sym_p)
+                sym_res = model_resource_manager.inspect_gguf_metadata(sym_p)
+                self.assertFalse(sym_res["valid"])
+                self.assertIn("symlink", sym_res["error"].lower())
+            except OSError:
+                with mock.patch.object(model_resource_manager.ingest, "_is_symlink_or_reparse", return_value=True):
+                    sym_res = model_resource_manager.inspect_gguf_metadata(p)
+                    self.assertFalse(sym_res["valid"])
+                    self.assertIn("symlink", sym_res["error"].lower())
+
+            # T52 Guard 2: bad magic
             bad_magic = Path(td) / "bad.gguf"
             bad_magic.write_bytes(b"NOPE" + b"\x00" * 32)
-            self.assertFalse(model_resource_manager.inspect_gguf_metadata(bad_magic)["valid"])
+            bad_magic_res = model_resource_manager.inspect_gguf_metadata(bad_magic)
+            self.assertFalse(bad_magic_res["valid"])
+            self.assertIn("magic", bad_magic_res["error"].lower())
 
+            # T52 Guard 3: unsupported versions (0 and > MAX_GGUF_VERSION)
+            for bad_ver in (0, model_resource_manager.MAX_GGUF_VERSION + 1):
+                ver_p = Path(td) / f"ver_{bad_ver}.gguf"
+                ver_p.write_bytes(b"GGUF" + struct.pack("<IQQ", bad_ver, 0, 0))
+                ver_res = model_resource_manager.inspect_gguf_metadata(ver_p)
+                self.assertFalse(ver_res["valid"])
+                self.assertIn("version", ver_res["error"].lower())
+
+            # T52 Guard 4: tensor_count > MAX_GGUF_TENSORS
+            tensor_bomb = Path(td) / "tensor_bomb.gguf"
+            tensor_bomb.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, model_resource_manager.MAX_GGUF_TENSORS + 1, 0))
+            tensor_res = model_resource_manager.inspect_gguf_metadata(tensor_bomb)
+            self.assertFalse(tensor_res["valid"])
+            self.assertIn("limit exceeded", tensor_res["error"])
+
+            # T52 Guard 5: kv_count > MAX_GGUF_KV_COUNT
             bomb = Path(td) / "bomb.gguf"
             bomb.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 0xFFFFFFFF))
             bomb_res = model_resource_manager.inspect_gguf_metadata(bomb)
             self.assertFalse(bomb_res["valid"])
             self.assertIn("limit exceeded", bomb_res["error"])
+
+            # T52 Guard 6: oversized string key and oversized kept string value
+            big_key = Path(td) / "big_key.gguf"
+            big_key.write_bytes(
+                b"GGUF"
+                + struct.pack("<IQQ", 3, 0, 1)
+                + struct.pack("<Q", model_resource_manager.MAX_GGUF_STRING_BYTES + 1)
+            )
+            big_key_res = model_resource_manager.inspect_gguf_metadata(big_key)
+            self.assertFalse(big_key_res["valid"])
+            self.assertIn("string", big_key_res["error"].lower())
+
+            big_val = Path(td) / "big_val.gguf"
+            big_val.write_bytes(
+                b"GGUF"
+                + struct.pack("<IQQ", 3, 0, 1)
+                + _wstr("general.name")
+                + struct.pack("<IQ", 8, model_resource_manager.MAX_GGUF_STRING_BYTES + 1)
+            )
+            big_val_res = model_resource_manager.inspect_gguf_metadata(big_val)
+            self.assertFalse(big_val_res["valid"])
+            self.assertIn("string", big_val_res["error"].lower())
+
+            # T52 Guard 7: oversized array (> MAX_GGUF_SKIP_ARRAY_LEN)
+            big_arr = Path(td) / "big_arr.gguf"
+            big_arr.write_bytes(
+                b"GGUF"
+                + struct.pack("<IQQ", 3, 0, 1)
+                + _wstr("tokenizer.ggml.tokens")
+                + struct.pack("<IIQ", 9, 4, model_resource_manager.MAX_GGUF_SKIP_ARRAY_LEN + 1)
+            )
+            big_arr_res = model_resource_manager.inspect_gguf_metadata(big_arr)
+            self.assertFalse(big_arr_res["valid"])
+            self.assertIn("array", big_arr_res["error"].lower())
+
+            # T52 Guard 8: header scan budget cap (> MAX_HEADER_SCAN_BYTES)
+            skip_str_budget = Path(td) / "skip_str_budget.gguf"
+            skip_str_budget.write_bytes(
+                b"GGUF"
+                + struct.pack("<IQQ", 3, 0, 1)
+                + _wstr("ignored.large_blob")
+                + struct.pack("<IQ", 8, model_resource_manager.MAX_HEADER_SCAN_BYTES + 1)
+            )
+            skip_str_res = model_resource_manager.inspect_gguf_metadata(skip_str_budget)
+            self.assertFalse(skip_str_res["valid"])
+            self.assertIn("budget", skip_str_res["error"].lower())
+
+            # Skipped UINT64 array exceeding header scan budget
+            arr_budget = Path(td) / "arr_budget.gguf"
+            arr_budget.write_bytes(
+                b"GGUF"
+                + struct.pack("<IQQ", 3, 0, 1)
+                + _wstr("ignored.arr_0")
+                + struct.pack("<IIQ", 9, 10, 64)
+            )
+            with mock.patch.object(model_resource_manager, "MAX_HEADER_SCAN_BYTES", 256):
+                arr_budget_res = model_resource_manager.inspect_gguf_metadata(arr_budget)
+            self.assertFalse(arr_budget_res["valid"])
+            self.assertIn("budget", arr_budget_res["error"].lower())
+
+            # T52 Guard 9: unknown metadata value type
+            unknown_type = Path(td) / "unknown_type.gguf"
+            unknown_type.write_bytes(
+                b"GGUF"
+                + struct.pack("<IQQ", 3, 0, 1)
+                + _wstr("ignored.bad_type")
+                + struct.pack("<I", 99)
+            )
+            unknown_res = model_resource_manager.inspect_gguf_metadata(unknown_type)
+            self.assertFalse(unknown_res["valid"])
+            self.assertIn("Unknown GGUF metadata type", unknown_res["error"])
+
+            # T52 Guard 10: truncated header / unexpected EOF
+            eof_hdr = Path(td) / "eof_hdr.gguf"
+            eof_hdr.write_bytes(b"GGUF\x03\x00")
+            eof_hdr_res = model_resource_manager.inspect_gguf_metadata(eof_hdr)
+            self.assertFalse(eof_hdr_res["valid"])
+            self.assertIn("EOF", eof_hdr_res["error"])
+
+            eof_kv = Path(td) / "eof_kv.gguf"
+            eof_kv.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + b"\x04\x00\x00\x00")
+            eof_kv_res = model_resource_manager.inspect_gguf_metadata(eof_kv)
+            self.assertFalse(eof_kv_res["valid"])
+            self.assertIn("EOF", eof_kv_res["error"])
 
     def test_kv_cache_math_and_solver(self):
         arch = model_resource_manager.ModelArchSpec(
@@ -297,8 +442,23 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
         f16_gb = model_resource_manager.kv_cache_gb(arch, 8192, kv_dtype="f16")
         q8_gb = model_resource_manager.kv_cache_gb(arch, 8192, kv_dtype="q8_0")
         q4_gb = model_resource_manager.kv_cache_gb(arch, 8192, kv_dtype="q4_0")
-        self.assertGreater(f16_gb, q8_gb)
-        self.assertGreater(q8_gb, q4_gb)
+        # Exact KV cache physics: 2 * 36 * 8 * 128 * bpe * 8192 / 2^30
+        self.assertEqual(f16_gb, 1.125)
+        self.assertEqual(q8_gb, 0.598)
+        self.assertEqual(q4_gb, 0.316)
+        self.assertEqual(model_resource_manager.kv_cache_gb(arch, 8192, kv_dtype="f16", n_parallel=2), 2.25)
+
+        # Hybrid attention layers (num_full_attn_layers < num_layers) scale KV proportionally
+        hybrid_arch = model_resource_manager.ModelArchSpec(
+            model_id="qwen3.5-4b", arch="qwen35", num_layers=32, num_full_attn_layers=8,
+            num_kv_heads=4, head_dim=128, native_ctx=262144, params_b=4.0,
+        )
+        full_32_arch = model_resource_manager.ModelArchSpec(
+            model_id="full-32", arch="qwen3", num_layers=32, num_full_attn_layers=32,
+            num_kv_heads=4, head_dim=128, native_ctx=262144, params_b=4.0,
+        )
+        self.assertEqual(model_resource_manager.kv_cache_gb(hybrid_arch, 8192, kv_dtype="f16"), 0.125)
+        self.assertEqual(model_resource_manager.kv_cache_gb(full_32_arch, 8192, kv_dtype="f16"), 0.5)
 
         fake_hw = {
             "cpu": {"physical_cores": 8, "logical_cores": 16},
@@ -311,6 +471,29 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
         self.assertEqual(solved["n_gpu_layers"], 999)
         self.assertGreater(solved["cache_ram_mb"], 0)
 
+        # Hybrid GPU + RAM offload boundary
+        hybrid_hw = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16000.0, "commit_total_mb": 8000.0, "commit_limit_mb": 28000.0},
+            "gpu": {"gpus": [{"name": "Test GPU 4GB", "vram_free_mb": 3500.0, "vram_total_mb": 4096.0}]},
+        }
+        hybrid_solved = model_resource_manager.solve_optimal_runtime_profile("qwen3-8b", weight_gb=4.8, hw_snapshot=hybrid_hw)
+        self.assertTrue(hybrid_solved["allowed"])
+        self.assertEqual(hybrid_solved["fit_mode"], "HYBRID_GPU_RAM_OFFLOAD")
+        self.assertGreater(hybrid_solved["n_gpu_layers"], 0)
+        self.assertLess(hybrid_solved["n_gpu_layers"], 36)
+
+        # CPU RAM-only boundary (no GPU)
+        cpu_only_hw = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16000.0, "commit_total_mb": 8000.0, "commit_limit_mb": 28000.0},
+            "gpu": {"gpus": []},
+        }
+        cpu_solved = model_resource_manager.solve_optimal_runtime_profile("qwen3-8b", weight_gb=4.8, hw_snapshot=cpu_only_hw)
+        self.assertTrue(cpu_solved["allowed"])
+        self.assertEqual(cpu_solved["fit_mode"], "CPU_RAM_ONLY")
+        self.assertEqual(cpu_solved["n_gpu_layers"], 0)
+
         # Overflowing tight RAM/Commit MUST fail-closed (`allowed: False`, `LOW_HEADROOM_WARN`)
         tight_hw = {
             "cpu": {"physical_cores": 6, "logical_cores": 12},
@@ -320,6 +503,258 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
         over = model_resource_manager.solve_optimal_runtime_profile("ternary-bonsai-2.5-27b-q2_0", weight_gb=7.67, hw_snapshot=tight_hw)
         self.assertEqual(over["fit_mode"], "LOW_HEADROOM_WARN")
         self.assertFalse(over["allowed"])
+
+        # Zero, None/missing, negative RAM, and zero/negative commit headroom MUST fail closed (never inflate to 4096 MB)
+        for mem_case in (
+            {"avail_phys_mb": 0.0},
+            {"avail_phys_mb": None},
+            {},
+            {"avail_phys_mb": -512.0},
+            {"avail_phys_mb": 12000.0, "commit_total_mb": 0.0, "commit_limit_mb": 0.0},
+            {"avail_phys_mb": 12000.0, "commit_total_mb": 12000.0, "commit_limit_mb": 10000.0},
+        ):
+            zero_hw = {
+                "cpu": {"physical_cores": 8, "logical_cores": 16},
+                "memory": mem_case,
+                "gpu": {"gpus": [{"name": "Test GPU 12GB", "vram_free_mb": 10500.0, "vram_total_mb": 12288.0}]},
+            }
+            res = model_resource_manager.solve_optimal_runtime_profile("qwen3-8b", weight_gb=4.8, hw_snapshot=zero_hw)
+            self.assertEqual(res["effective_ram_mb"], 0.0, f"Failed for memory={mem_case}")
+            self.assertEqual(res["fit_mode"], "LOW_HEADROOM_WARN", f"Failed for memory={mem_case}")
+            self.assertFalse(res["allowed"], f"Failed for memory={mem_case}")
+
+    def test_gguf_hybrid_array_metadata_and_malformed_types(self):
+        def _wstr(s: str) -> bytes:
+            b = s.encode("utf-8")
+            return struct.pack("<Q", len(b)) + b
+
+        def _u32_array(vals: list[int]) -> bytes:
+            return struct.pack("<IQ", 4, len(vals)) + b"".join(struct.pack("<I", v) for v in vals)
+
+        def _str_array(vals: list[str]) -> bytes:
+            return struct.pack("<IQ", 8, len(vals)) + b"".join(_wstr(v) for v in vals)
+
+        def _write_gguf(path: Path, kvs: list[tuple[str, int, bytes]]) -> None:
+            buf = bytearray(b"GGUF")
+            buf += struct.pack("<IQQ", 3, 0, len(kvs))
+            for k, vt, vbytes in kvs:
+                buf += _wstr(k) + struct.pack("<I", vt) + vbytes
+            path.write_bytes(bytes(buf))
+
+        with tempfile.TemporaryDirectory() as td:
+            # Hybrid GGUF v3 with per-layer arrays (e.g. Jamba / Qwen hybrid)
+            hybrid_path = Path(td) / "hybrid_jamba.gguf"
+            _write_gguf(hybrid_path, [
+                ("general.architecture", 8, _wstr("jamba")),
+                ("jamba.block_count", 4, struct.pack("<I", 6)),
+                ("jamba.attention.head_count", 9, _u32_array([0, 0, 32, 0, 0, 32])),
+                ("jamba.attention.head_count_kv", 9, _u32_array([0, 0, 8, 0, 0, 8])),
+                ("jamba.attention.key_length", 9, _u32_array([0, 0, 128, 0, 0, 128])),
+                ("jamba.context_length", 4, struct.pack("<I", 32768)),
+            ])
+            meta = model_resource_manager.inspect_gguf_metadata(hybrid_path)
+            self.assertTrue(meta["valid"])
+            self.assertEqual(meta["arch"], "jamba")
+            self.assertEqual(meta["num_layers"], 6)
+            self.assertEqual(meta["num_full_attn_layers"], 2)
+            self.assertEqual(meta["num_heads"], 32)
+            self.assertEqual(meta["num_kv_heads"], 8)
+            self.assertEqual(meta["head_dim"], 128)
+            self.assertEqual(meta["native_ctx"], 32768)
+
+            spec = model_resource_manager.resolve_model_arch("jamba-hybrid", gguf_path=hybrid_path)
+            self.assertEqual(spec.source, "gguf-header")
+            self.assertEqual(spec.arch, "jamba")
+            self.assertEqual(spec.num_layers, 6)
+            self.assertEqual(spec.num_full_attn_layers, 2)
+            self.assertEqual(spec.num_kv_heads, 8)
+            self.assertEqual(spec.head_dim, 128)
+
+            # Negative control: non-numeric string in numeric field must fail closed without raising
+            bad_scalar = Path(td) / "bad_scalar.gguf"
+            _write_gguf(bad_scalar, [
+                ("general.architecture", 8, _wstr("qwen3")),
+                ("qwen3.block_count", 8, _wstr("not-a-number")),
+            ])
+            res_scalar = model_resource_manager.inspect_gguf_metadata(bad_scalar)
+            self.assertFalse(res_scalar["valid"])
+            self.assertIn("error", res_scalar)
+            # resolve_model_arch fails closed by default on invalid GGUF
+            with self.assertRaises(ValueError):
+                model_resource_manager.resolve_model_arch("qwen3-8b", gguf_path=bad_scalar)
+            # Explicit strict_gguf=False allows heuristic/curated fallback
+            fallback_spec = model_resource_manager.resolve_model_arch(
+                "qwen3-8b", gguf_path=bad_scalar, strict_gguf=False
+            )
+            self.assertEqual(fallback_spec.source, "curated-arch")
+
+            # Negative control: non-numeric elements inside per-layer array fail closed
+            bad_arr = Path(td) / "bad_arr.gguf"
+            _write_gguf(bad_arr, [
+                ("general.architecture", 8, _wstr("jamba")),
+                ("jamba.block_count", 4, struct.pack("<I", 4)),
+                ("jamba.attention.head_count_kv", 9, _str_array(["bad", "vals"])),
+            ])
+            res_arr = model_resource_manager.inspect_gguf_metadata(bad_arr)
+            self.assertFalse(res_arr["valid"])
+            self.assertIn("error", res_arr)
+
+    def test_gguf_nested_array_depth_limit_and_fail_closed_admission(self):
+        def _wstr(s: str) -> bytes:
+            b = s.encode("utf-8")
+            return struct.pack("<Q", len(b)) + b
+
+        def _write_nested_array_gguf(path: Path, nesting_depth: int) -> None:
+            buf = bytearray(b"GGUF")
+            buf += struct.pack("<IQQ", 3, 0, 1)
+            buf += _wstr("ignored.nested")
+            buf += struct.pack("<I", 9)  # outer vtype = ARRAY
+            for _ in range(nesting_depth - 1):
+                buf += struct.pack("<IQ", 9, 1)  # elem_type = ARRAY, len = 1
+            buf += struct.pack("<IQ", 4, 1)  # innermost elem_type = UINT32, len = 1
+            buf += struct.pack("<I", 42)
+            path.write_bytes(bytes(buf))
+
+        ample_hw = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16000.0, "commit_total_mb": 4000.0, "commit_limit_mb": 32000.0},
+            "gpu": {"gpus": [{"name": "Test GPU 12GB", "vram_free_mb": 10500.0, "vram_total_mb": 12288.0}]},
+        }
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Depth-limit boundary: MAX_GGUF_ARRAY_DEPTH succeeds, MAX_GGUF_ARRAY_DEPTH + 1 fails closed
+            max_depth = model_resource_manager.MAX_GGUF_ARRAY_DEPTH
+            at_limit = Path(td) / "nested_at_limit.gguf"
+            _write_nested_array_gguf(at_limit, max_depth)
+            at_limit_res = model_resource_manager.inspect_gguf_metadata(at_limit)
+            self.assertTrue(at_limit_res["valid"], f"Expected depth={max_depth} to pass: {at_limit_res}")
+
+            over_limit = Path(td) / "nested_over_limit.gguf"
+            _write_nested_array_gguf(over_limit, max_depth + 1)
+            over_limit_res = model_resource_manager.inspect_gguf_metadata(over_limit)
+            self.assertFalse(over_limit_res["valid"])
+            self.assertIn("depth", over_limit_res["error"].lower())
+
+            # 2. Adversarial 1,200-level nested array returns valid: False without RecursionError
+            deep_bomb = Path(td) / "nested_1200.gguf"
+            _write_nested_array_gguf(deep_bomb, 1200)
+            deep_res = model_resource_manager.inspect_gguf_metadata(deep_bomb)
+            self.assertFalse(deep_res["valid"])
+            self.assertIn("depth", deep_res["error"].lower())
+
+            # 3. Unexpected RecursionError in parser is caught and returned as valid: False
+            valid_gguf = Path(td) / "valid_qwen3.gguf"
+            _build_minimal_gguf(valid_gguf, arch="qwen3", layers=36, kv_heads=8, key_len=128, ctx=40960)
+            with mock.patch.object(
+                model_resource_manager, "_skip_or_read_gguf_value", side_effect=RecursionError("simulated recursion")
+            ):
+                rec_res = model_resource_manager.inspect_gguf_metadata(valid_gguf)
+            self.assertFalse(rec_res["valid"])
+            self.assertIn("simulated recursion", rec_res["error"])
+
+            # 4. T52-rejected GGUF files fail closed in resolve_model_arch & solve_optimal_runtime_profile
+            kv_bomb = Path(td) / "kv_bomb.gguf"
+            kv_bomb.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 0xFFFFFFFF))
+            bad_magic = Path(td) / "bad_magic.gguf"
+            bad_magic.write_bytes(b"NOPE" + b"\x00" * 64)
+
+            for bad_path in (kv_bomb, bad_magic, deep_bomb, over_limit):
+                with self.assertRaises(ValueError):
+                    model_resource_manager.resolve_model_arch("qwen3-8b", gguf_path=bad_path)
+                with self.assertRaises(ValueError):
+                    model_resource_manager.resolve_model_arch("unknown-7b-model", gguf_path=bad_path)
+
+                solved = model_resource_manager.solve_optimal_runtime_profile(
+                    "qwen3-8b", weight_gb=4.8, hw_snapshot=ample_hw, gguf_path=bad_path
+                )
+                self.assertFalse(solved["allowed"], f"Expected denied profile for {bad_path.name}")
+                self.assertEqual(solved["fit_mode"], "INVALID_GGUF")
+                self.assertEqual(solved["n_gpu_layers"], 0)
+                self.assertIn("T52", solved["advisory"])
+
+            # 5. build_model_fit_matrix stays resilient across mixed valid, invalid, and name-only models
+            matrix = model_resource_manager.build_model_fit_matrix(
+                [
+                    {"name": "qwen3-valid", "size_gb": 4.8, "path": str(valid_gguf)},
+                    {"name": "qwen3-corrupt", "size_gb": 4.8, "path": str(kv_bomb)},
+                    {"name": "qwen3-8b", "size_gb": 4.8},
+                ],
+                hw_snapshot=ample_hw,
+            )
+            self.assertEqual(len(matrix), 3)
+            self.assertTrue(matrix[0]["allowed"])
+            self.assertEqual(matrix[0]["arch"]["source"], "gguf-header")
+            self.assertFalse(matrix[1]["allowed"])
+            self.assertEqual(matrix[1]["fit_mode"], "INVALID_GGUF")
+            self.assertEqual(matrix[1]["n_gpu_layers"], 0)
+            self.assertTrue(matrix[2]["allowed"])
+            self.assertEqual(matrix[2]["arch"]["source"], "curated-arch")
+
+    def test_solver_zero_ram_fails_closed_and_tight_vram_avoids_full_gpu_overcommit(self):
+        # 1. Zero free physical RAM must stay 0.0 MB and fail closed (not substitute 4096 MB)
+        zero_ram_cpu_hw = {
+            "cpu": {"physical_cores": 4, "logical_cores": 8},
+            "memory": {"avail_phys_mb": 0.0},
+            "gpu": {"gpus": []},
+        }
+        zero_cpu = model_resource_manager.solve_optimal_runtime_profile(
+            "qwen3-8b", weight_gb=4.8, hw_snapshot=zero_ram_cpu_hw
+        )
+        self.assertEqual(zero_cpu["fit_mode"], "LOW_HEADROOM_WARN")
+        self.assertFalse(zero_cpu["allowed"])
+        self.assertEqual(zero_cpu["effective_ram_mb"], 0.0)
+
+        zero_ram_gpu_hw = {
+            "cpu": {"physical_cores": 4, "logical_cores": 8},
+            "memory": {"avail_phys_mb": 0.0},
+            "gpu": {"gpus": [{"name": "Big GPU 24GB", "vram_free_mb": 20000.0, "vram_total_mb": 24576.0}]},
+        }
+        zero_gpu = model_resource_manager.solve_optimal_runtime_profile(
+            "qwen3-8b", weight_gb=4.8, hw_snapshot=zero_ram_gpu_hw
+        )
+        self.assertEqual(zero_gpu["fit_mode"], "LOW_HEADROOM_WARN")
+        self.assertFalse(zero_gpu["allowed"])
+        self.assertEqual(zero_gpu["effective_ram_mb"], 0.0)
+
+        # 2. Tight VRAM where vram_for_weights is in [num_layers * per_layer_mb, weight_mb)
+        #    must NOT select GPU_FULL (n_gpu_layers=999) and must leave remaining weights on CPU RAM.
+        arch = model_resource_manager.resolve_model_arch("qwen3-8b")
+        weight_gb = 4.8
+        weight_mb = weight_gb * 1024.0  # 4915.2 MB
+        dwm_reserve_mb = 640.0 if model_resource_manager.sys_is_windows() else 256.0
+        compute_scratch_mb = max(320.0, min(1024.0, weight_gb * 96.0))
+        kv_4096_mb = model_resource_manager.kv_cache_gb(arch, 4096, kv_dtype="q8_0") * 1024.0
+        # Target vram_for_weights = 4750 MB (< 4915.2 MB weight_mb, but > 36 * (4915.2 / 38) = 4656.5 MB)
+        target_vram_free_mb = 4750.0 + kv_4096_mb + dwm_reserve_mb + compute_scratch_mb
+        tight_vram_hw = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16000.0, "commit_total_mb": 8000.0, "commit_limit_mb": 32000.0},
+            "gpu": {"gpus": [{"name": "Tight GPU", "vram_free_mb": target_vram_free_mb, "vram_total_mb": 8192.0}]},
+        }
+        hybrid = model_resource_manager.solve_optimal_runtime_profile(
+            "qwen3-8b", weight_gb=weight_gb, hw_snapshot=tight_vram_hw, requested_ctx=4096
+        )
+        self.assertTrue(hybrid["allowed"])
+        self.assertNotEqual(hybrid["fit_mode"], "GPU_FULL")
+        self.assertNotEqual(hybrid["n_gpu_layers"], 999)
+        self.assertEqual(hybrid["fit_mode"], "HYBRID_GPU_RAM_OFFLOAD")
+        self.assertLess(hybrid["n_gpu_layers"], arch.num_layers)
+        self.assertGreater(hybrid["ram_weights_gb"], 0.0)
+
+        # 3. When vram_for_weights >= weight_mb, GPU_FULL accounts full weight_mb on GPU and 0.0 on RAM
+        exact_vram_free_mb = weight_mb + kv_4096_mb + dwm_reserve_mb + compute_scratch_mb + 64.0
+        exact_vram_hw = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16000.0, "commit_total_mb": 8000.0, "commit_limit_mb": 32000.0},
+            "gpu": {"gpus": [{"name": "Exact GPU", "vram_free_mb": exact_vram_free_mb, "vram_total_mb": 8192.0}]},
+        }
+        full = model_resource_manager.solve_optimal_runtime_profile(
+            "qwen3-8b", weight_gb=weight_gb, hw_snapshot=exact_vram_hw, requested_ctx=4096
+        )
+        self.assertEqual(full["fit_mode"], "GPU_FULL")
+        self.assertEqual(full["n_gpu_layers"], 999)
+        self.assertEqual(full["gpu_weights_gb"], round(weight_mb / 1024.0, 2))
+        self.assertEqual(full["ram_weights_gb"], 0.0)
 
     def test_reserve_output_cascade_and_t54_canonical_prefix(self):
         sec_str = f"API key is {_dynamic_fake_secret()}"
@@ -343,6 +778,265 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
         )
         self.assertEqual(cascade["sections"]["user_query"], "Keep my question intact")
         self.assertTrue(any(s.startswith("stage") for s in cascade["stages_applied"]))
+
+    def test_linux_memory_commit_overcommit_modes_and_advisories(self):
+        fake_meminfo = (
+            "MemTotal:       32768000 kB\n"
+            "MemFree:         4096000 kB\n"
+            "MemAvailable:   20971520 kB\n"
+            "Cached:          4194304 kB\n"
+            "SwapTotal:       4194304 kB\n"
+            "SwapFree:        4194304 kB\n"
+            "CommitLimit:    16777216 kB\n"
+            "Committed_AS:   18432000 kB\n"
+        )
+
+        def _make_fake_path(overcommit_content: str | Exception):
+            class _FakePath:
+                def __init__(self, raw: str | Path):
+                    self._raw = str(raw).replace("\\", "/")
+
+                def read_text(self, *args, **kwargs) -> str:
+                    if self._raw == "/proc/meminfo":
+                        return fake_meminfo
+                    if self._raw == "/proc/sys/vm/overcommit_memory":
+                        if isinstance(overcommit_content, Exception):
+                            raise overcommit_content
+                        return overcommit_content
+                    raise FileNotFoundError(self._raw)
+
+            return _FakePath
+
+        with mock.patch.object(hardware_deep_probe.sys, "platform", "linux"):
+            for raw_val, expected_mode, expected_enforced in (
+                ("0\n", 0, False),
+                ("1\n", 1, False),
+                ("2\n", 2, True),
+                (OSError("permission denied"), 0, False),
+            ):
+                with mock.patch.object(hardware_deep_probe, "Path", _make_fake_path(raw_val)):
+                    mem = hardware_deep_probe.read_memory_commit_info()
+                self.assertTrue(mem["available"])
+                self.assertEqual(mem["source"], "linux-procfs")
+                self.assertEqual(mem["overcommit_mode"], expected_mode)
+                self.assertEqual(mem["commit_enforced"], expected_enforced)
+                self.assertEqual(mem["avail_phys_mb"], 20480.0)
+                self.assertEqual(mem["commit_limit_mb"], 16384.0)
+                self.assertEqual(mem["commit_total_mb"], 18000.0)
+                self.assertGreater(mem["commit_pct"], 100.0)
+                self.assertEqual(mem["page_avail_mb"], 4096.0)
+
+        fake_budget = hardware_telemetry.HardwareBudget(
+            compute_tier="HIGH",
+            max_context_bytes=8 * 1024 * 1024,
+            allow_speculation=True,
+            thread_pool_limit=4,
+            throttle_warning=None,
+            reasons=[],
+            avail_ram_mb=20480.0,
+        )
+        fake_base = {"platform": "Linux", "cpu_load_pct": 10.0, "battery": None, "budget": fake_budget}
+        fake_static = {
+            "os": "Linux-test",
+            "cpu_name": "Test CPU",
+            "physical_cores": 8,
+            "logical_cores": 16,
+            "cpu_max_mhz": 3600,
+            "l2_cache_kb": None,
+            "l3_cache_kb": None,
+            "isa": {"sse2": True, "sse3": True, "avx": True, "avx2": True, "avx512f": False},
+            "dxgi_adapters": [],
+            "vulkan_present": False,
+        }
+        fake_gpu = {"available": True, "source": "linux-nvml", "gpus": [{"name": "Test GPU", "vram_free_mb": 11000.0}]}
+
+        with mock.patch.object(hardware_deep_probe.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=fake_base), \
+             mock.patch.object(hardware_deep_probe, "_query_static_host_metadata", return_value=fake_static), \
+             mock.patch.object(hardware_deep_probe, "probe_gpus", return_value=fake_gpu), \
+             mock.patch.object(hardware_deep_probe, "_read_storage_stats", return_value={"drive": "/", "total_gb": 500.0, "used_gb": 100.0, "free_gb": 400.0}):
+            # Linux overcommit_mode=0 with commit_pct >= 88% emits NO Windows Commit Charge advisory
+            linux_oc0 = {
+                "available": True,
+                "source": "linux-procfs",
+                "avail_phys_mb": 20480.0,
+                "memory_load_pct": 36.0,
+                "page_avail_mb": 4096.0,
+                "commit_total_mb": 18000.0,
+                "commit_limit_mb": 16384.0,
+                "commit_pct": 109.9,
+                "overcommit_mode": 0,
+                "commit_enforced": False,
+            }
+            with mock.patch.object(hardware_deep_probe, "read_memory_commit_info", return_value=linux_oc0):
+                snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=1)
+            self.assertEqual(snap["advisories"], [])
+
+            # Linux overcommit_mode=2 with commit_pct >= 88% emits Linux commit-limit advisory (not Windows)
+            linux_oc2 = dict(linux_oc0, overcommit_mode=2, commit_enforced=True, commit_pct=94.5)
+            with mock.patch.object(hardware_deep_probe, "read_memory_commit_info", return_value=linux_oc2):
+                snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=1)
+            self.assertTrue(any("Linux Commit Limit high" in a for a in snap["advisories"]))
+            self.assertFalse(any("Windows Commit Charge" in a for a in snap["advisories"]))
+
+            # Linux overcommit_mode=0 with high memory_load_pct and low swap emits Linux memory-pressure advisory
+            linux_pressure = dict(linux_oc0, memory_load_pct=93.5, page_avail_mb=256.0)
+            with mock.patch.object(hardware_deep_probe, "read_memory_commit_info", return_value=linux_pressure):
+                snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=1)
+            self.assertTrue(any("Linux memory pressure high" in a for a in snap["advisories"]))
+            self.assertFalse(any("Windows Commit Charge" in a for a in snap["advisories"]))
+
+            # Windows snapshot and legacy snapshot without source emit Windows Commit Charge advisory
+            for win_mem in (
+                {"source": "win32-kernel32+psapi", "commit_pct": 92.0, "commit_enforced": True},
+                {"commit_pct": 92.0},
+            ):
+                with mock.patch.object(hardware_deep_probe, "read_memory_commit_info", return_value=win_mem):
+                    snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=1)
+                self.assertTrue(any("Windows Commit Charge high" in a for a in snap["advisories"]))
+
+    def test_solver_os_aware_linux_overcommit_and_windows_commit_clamping(self):
+        # Linux linux-procfs with overcommit_mode=0 admits model using MemAvailable (not Collapsed Committed_AS)
+        linux_oc0_hw = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {
+                "source": "linux-procfs",
+                "avail_phys_mb": 20480.0,
+                "page_avail_mb": 8192.0,
+                "commit_total_mb": 18000.0,
+                "commit_limit_mb": 16384.0,
+                "overcommit_mode": 0,
+            },
+            "gpu": {"gpus": [{"name": "RTX 3060 12GB", "vram_free_mb": 11000.0, "vram_total_mb": 12288.0}]},
+        }
+        solved_oc0 = model_resource_manager.solve_optimal_runtime_profile(
+            "qwen3.5:4b", weight_gb=2.8, hw_snapshot=linux_oc0_hw
+        )
+        self.assertEqual(solved_oc0["fit_mode"], "GPU_FULL")
+        self.assertTrue(solved_oc0["allowed"])
+        self.assertEqual(solved_oc0["effective_ram_mb"], 20480.0)
+
+        # Linux linux-procfs with overcommit_mode=2 (commit_enforced=True) clamps to 0.0 and blocks
+        linux_oc2_hw = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {
+                "source": "linux-procfs",
+                "avail_phys_mb": 20480.0,
+                "page_avail_mb": 8192.0,
+                "commit_total_mb": 18000.0,
+                "commit_limit_mb": 16384.0,
+                "overcommit_mode": 2,
+                "commit_enforced": True,
+            },
+            "gpu": {"gpus": [{"name": "RTX 3060 12GB", "vram_free_mb": 11000.0, "vram_total_mb": 12288.0}]},
+        }
+        solved_oc2 = model_resource_manager.solve_optimal_runtime_profile(
+            "qwen3.5:4b", weight_gb=2.8, hw_snapshot=linux_oc2_hw
+        )
+        self.assertEqual(solved_oc2["effective_ram_mb"], 0.0)
+        self.assertEqual(solved_oc2["fit_mode"], "LOW_HEADROOM_WARN")
+        self.assertFalse(solved_oc2["allowed"])
+
+        # Windows snapshot and legacy snapshot without source continue clamping by commit_limit - commit_total
+        for mem_payload in (
+            {
+                "source": "win32-kernel32+psapi",
+                "avail_phys_mb": 20480.0,
+                "commit_total_mb": 18000.0,
+                "commit_limit_mb": 16384.0,
+                "commit_enforced": True,
+            },
+            {
+                "avail_phys_mb": 20480.0,
+                "commit_total_mb": 18000.0,
+                "commit_limit_mb": 16384.0,
+            },
+        ):
+            hw = {
+                "cpu": {"physical_cores": 8, "logical_cores": 16},
+                "memory": mem_payload,
+                "gpu": {"gpus": [{"name": "RTX 3060 12GB", "vram_free_mb": 11000.0, "vram_total_mb": 12288.0}]},
+            }
+            res = model_resource_manager.solve_optimal_runtime_profile("qwen3.5:4b", weight_gb=2.8, hw_snapshot=hw)
+            self.assertEqual(res["effective_ram_mb"], 0.0)
+            self.assertEqual(res["fit_mode"], "LOW_HEADROOM_WARN")
+            self.assertFalse(res["allowed"])
+
+    def test_gguf_nested_array_depth_cap_and_recursion_error_guard(self):
+        def _wstr(s: str) -> bytes:
+            b = s.encode("utf-8")
+            return struct.pack("<Q", len(b)) + b
+
+        with tempfile.TemporaryDirectory() as td:
+            # Negative control: 1,200 nested ARRAY headers must fail closed without RecursionError
+            nested_path = Path(td) / "nested_arrays_bomb.gguf"
+            buf = bytearray(b"GGUF")
+            buf += struct.pack("<IQQ", 3, 0, 1)
+            buf += _wstr("evil.nested") + struct.pack("<I", 9)
+            for _ in range(1200):
+                buf += struct.pack("<IQ", 9, 1)
+            buf += struct.pack("<IQ", 4, 1) + struct.pack("<I", 42)
+            nested_path.write_bytes(bytes(buf))
+
+            res = model_resource_manager.inspect_gguf_metadata(nested_path)
+            self.assertFalse(res["valid"])
+            self.assertIn("depth", res["error"].lower())
+
+            # resolve_model_arch fails closed by default on malformed GGUF; explicit strict_gguf=False allows fallback
+            with self.assertRaises(ValueError):
+                model_resource_manager.resolve_model_arch("qwen3.5:4b", gguf_path=nested_path)
+            spec = model_resource_manager.resolve_model_arch(
+                "qwen3.5:4b", gguf_path=nested_path, strict_gguf=False
+            )
+            self.assertEqual(spec.source, "curated-arch")
+
+            # Defense-in-depth negative control: unexpected RecursionError returns valid=False
+            valid_path = Path(td) / "valid.gguf"
+            _build_minimal_gguf(valid_path, arch="qwen3", layers=32, kv_heads=8, key_len=128, ctx=32768)
+            with mock.patch.object(
+                model_resource_manager,
+                "_skip_or_read_gguf_value",
+                side_effect=RecursionError("simulated recursion"),
+            ):
+                rec_res = model_resource_manager.inspect_gguf_metadata(valid_path)
+            self.assertFalse(rec_res["valid"])
+            self.assertIn("simulated recursion", rec_res["error"])
+
+    def test_linux_cpu_isa_flags_token_parsing(self):
+        def _run_with_cpuinfo(cpuinfo_text: str) -> dict[str, bool]:
+            class _FakeCpuInfoPath:
+                def __init__(self, _raw: str | Path):
+                    pass
+
+                def read_text(self, *args, **kwargs) -> str:
+                    return cpuinfo_text
+
+            with mock.patch.object(hardware_deep_probe.sys, "platform", "linux"), \
+                 mock.patch.object(hardware_deep_probe, "Path", _FakeCpuInfoPath):
+                return hardware_deep_probe._query_cpu_isa_flags()
+
+        # pni maps to sse3; avx2 does NOT trigger avx substring false positive
+        res_pni_avx2 = _run_with_cpuinfo(
+            "processor\t: 0\n"
+            "model name\t: Intel(R) Core(TM) avx avx512f\n"
+            "flags\t\t: fpu vme de pse tsc sse sse2 pni ssse3 avx2\n"
+        )
+        self.assertTrue(res_pni_avx2["sse2"])
+        self.assertTrue(res_pni_avx2["sse3"])
+        self.assertFalse(res_pni_avx2["avx"])
+        self.assertTrue(res_pni_avx2["avx2"])
+        self.assertFalse(res_pni_avx2["avx512f"])
+
+        # Non-flags lines such as model name must be ignored
+        res_non_flags = _run_with_cpuinfo(
+            "processor\t: 0\n"
+            "model name\t: Fake CPU sse2 sse3 pni avx avx2 avx512f\n"
+            "bugs\t\t: sse2 pni avx2\n"
+            "flags\t\t: fpu sse\n"
+        )
+        self.assertEqual(
+            res_non_flags,
+            {"sse2": False, "sse3": False, "avx": False, "avx2": False, "avx512f": False},
+        )
 
 
 class TestOvermindTraceChassisReplayAndEvals(unittest.TestCase):
@@ -464,6 +1158,71 @@ class TestLeakageSafeFineTuneAndMcpApps(unittest.TestCase):
             fail = finetune_studio.classify_training_failure(log_p)
             self.assertEqual(fail["code"], "gpu_memory_exhausted")
 
+    def test_generate_finetune_artifacts_rejects_control_chars_and_encodes_literals(self):
+        def _extract_top_level_assigns(src: str) -> dict[str, list[ast.Assign]]:
+            tree = ast.parse(src)
+            found: dict[str, list[ast.Assign]] = {}
+            for node in tree.body:
+                if isinstance(node, ast.Assign):
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name):
+                            found.setdefault(tgt.id, []).append(node)
+            return found
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Control characters (\n, \r, \x00) must fail closed before writing artifacts
+            bad_inputs = [
+                'dataset.jsonl"\nHUGUR_INJECTION_MARKER = "inert_marker"\n_tail = "',
+                "dataset.jsonl\n",
+                "dataset.jsonl\rtrain.jsonl",
+                "dataset.jsonl\x00.jsonl",
+            ]
+            for idx, bad_ds in enumerate(bad_inputs):
+                job_dir = Path(td) / f"bad_job_{idx}"
+                res = finetune_studio.generate_finetune_artifacts(
+                    "gemma3-270m",
+                    bad_ds,
+                    output_name=f"bad-case-{idx}",
+                    output_dir=job_dir,
+                    enable_grpo_stage=True,
+                )
+                self.assertFalse(res["success"])
+                self.assertFalse(job_dir.exists())
+
+            # 2. Valid edge-case paths (empty default, Windows backslashes/spaces/single quotes, POSIX double quotes)
+            cases = [
+                ("   ", "dataset.jsonl"),
+                (r"  C:\datasets\my 'quoted' dir\train.jsonl  ", r"C:\datasets\my 'quoted' dir\train.jsonl"),
+                ('/tmp/datasets/my "quoted" `md` train.jsonl', '/tmp/datasets/my "quoted" `md` train.jsonl'),
+            ]
+            for idx, (raw_ds, expected_ds) in enumerate(cases):
+                job_dir = Path(td) / f"ok_job_{idx}"
+                art = finetune_studio.generate_finetune_artifacts(
+                    "gemma3-270m",
+                    raw_ds,
+                    output_name=f"ok-case-{idx}",
+                    output_dir=job_dir,
+                    enable_grpo_stage=True,
+                )
+                self.assertTrue(art["success"], msg=f"Unexpected failure for {raw_ds!r}: {art}")
+
+                script_src = Path(art["script_path"]).read_text(encoding="utf-8")
+                grpo_src = Path(art["grpo_script_path"]).read_text(encoding="utf-8")
+                nb = json.loads(Path(art["notebook_path"]).read_text(encoding="utf-8"))
+                nb_code_src = "".join(nb["cells"][2]["source"])
+                nb_md_src = "".join(nb["cells"][0]["source"])
+
+                for src in (script_src, grpo_src, nb_code_src):
+                    assigns = _extract_top_level_assigns(src)
+                    self.assertEqual(len(assigns.get("DATASET_PATH", [])), 1)
+                    val_node = assigns["DATASET_PATH"][0].value
+                    self.assertIsInstance(val_node, ast.Constant)
+                    self.assertEqual(val_node.value, expected_ds)
+                    self.assertNotIn("HUGUR_INJECTION_MARKER", assigns)
+
+                # Markdown header cell must not contain raw backticks inside the inline code span
+                self.assertEqual(nb_md_src.count("`"), 2)
+
     def test_mcp_apps_host_includes_hardware_and_eval_panes(self):
         mgr = mcp_apps_host.McpAppsHostManager()
         uris = {r["uri"] for r in mgr.list_resources()}
@@ -519,7 +1278,7 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
         code_doc, doc = self._req("/api/doctor")
         self.assertEqual(code_doc, 200)
         self.assertLessEqual(doc["ram"]["available_gb"], doc["ram"]["total_gb"])
-        self.assertEqual(doc["deep_hardware"]["schema_version"], 2)
+        self.assertEqual(doc["deep_hardware"]["schema_version"], 3)
 
         code_hw, hw = self._req("/api/hardware/deep_status")
         self.assertEqual(code_hw, 200)
@@ -589,6 +1348,57 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
         c_call_mut, call_mut = self._req("/api/mcp_apps/call", method="POST", payload={"name": "reclaim_idle_memory", "confirm": False})
         self.assertEqual(c_call_mut, 403)
         self.assertTrue(call_mut["needs_confirmation"])
+
+    def test_finetune_generate_rejects_dataset_path_injection_and_encodes_quotes(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"PAI_CONFIG_DIR": td}):
+            dataset_input = 'dataset.jsonl"\nHUGUR_INJECTION_MARKER = "inert_marker"\n_tail = "'
+            code_inj, res_inj = self._req("/api/finetune/generate", method="POST", payload={
+                "recipe_id": "gemma3-270m",
+                "dataset_path": dataset_input,
+                "output_name": "inj-test-lora",
+                "enable_grpo_stage": True,
+            })
+            self.assertEqual(code_inj, 400)
+            self.assertFalse(res_inj["success"])
+
+            code_trail, res_trail = self._req("/api/finetune/generate", method="POST", payload={
+                "recipe_id": "gemma3-270m",
+                "dataset_path": "dataset.jsonl\n",
+                "output_name": "trail-nl-lora",
+                "enable_grpo_stage": True,
+            })
+            self.assertEqual(code_trail, 400)
+            self.assertFalse(res_trail["success"])
+
+            quoted_input = 'dataset.jsonl"; HUGUR_INJECTION_MARKER = "inert_marker"; _tail = "'
+            code_q, res_q = self._req("/api/finetune/generate", method="POST", payload={
+                "recipe_id": "gemma3-270m",
+                "dataset_path": quoted_input,
+                "output_name": "quoted-ds-lora",
+                "enable_grpo_stage": True,
+            })
+            self.assertEqual(code_q, 200)
+            self.assertTrue(res_q["success"])
+
+            nb = json.loads(Path(res_q["notebook_path"]).read_text(encoding="utf-8"))
+            sources = [
+                Path(res_q["script_path"]).read_text(encoding="utf-8"),
+                Path(res_q["grpo_script_path"]).read_text(encoding="utf-8"),
+                "".join(nb["cells"][2]["source"]),
+            ]
+            for src in sources:
+                tree = ast.parse(src)
+                assigns = [
+                    (tgt.id, node.value)
+                    for node in tree.body
+                    if isinstance(node, ast.Assign)
+                    for tgt in node.targets
+                    if isinstance(tgt, ast.Name)
+                ]
+                names = [n for n, _ in assigns]
+                self.assertNotIn("HUGUR_INJECTION_MARKER", names)
+                ds_vals = [v.value for n, v in assigns if n == "DATASET_PATH" and isinstance(v, ast.Constant)]
+                self.assertEqual(ds_vals, [quoted_input])
 
 
 if __name__ == "__main__":

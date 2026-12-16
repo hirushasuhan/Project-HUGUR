@@ -31,7 +31,19 @@ try:
         sanitize_text_content,
         wrap_untrusted_envelope,
     )
-    from net_guard import UrlRejected, validate_url
+    from net_guard import (
+        GuardedRedirect,
+        OfflineModeRejected,
+        PinnedHTTPHandler,
+        PinnedHTTPSHandler,
+        SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,
+        UrlRejected,
+        build_safe_opener,
+        guarded_urlopen,
+        is_internet_enabled,
+        read_bounded as _read_bounded,
+        validate_url,
+    )
 except ModuleNotFoundError:
     from research.data_verifier import DataVerifier
     from research.ingest import (
@@ -40,10 +52,21 @@ except ModuleNotFoundError:
         sanitize_text_content,
         wrap_untrusted_envelope,
     )
-    from research.net_guard import UrlRejected, validate_url
+    from research.net_guard import (
+        GuardedRedirect,
+        OfflineModeRejected,
+        PinnedHTTPHandler,
+        PinnedHTTPSHandler,
+        SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,
+        UrlRejected,
+        build_safe_opener,
+        guarded_urlopen,
+        is_internet_enabled,
+        read_bounded as _read_bounded,
+        validate_url,
+    )
 
 USER_AGENT = "PAIAssistantApp/1.1 (Interactive AI Assistant; Windows x64; contact: pai-dev@localdomain.org)"
-_SENSITIVE_REDIRECT_HEADERS = {"authorization", "cookie", "x-goog-api-key", "x-api-key"}
 _SPAM_REJECTION_PREFIXES = (
     "Excessive non-textual symbols",
     "Low entropy",
@@ -53,39 +76,11 @@ _SPAM_REJECTION_PREFIXES = (
 )
 
 
-class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
+class _GuardedRedirect(GuardedRedirect):
     """Validates redirect targets with net_guard and strips auth headers cross-origin."""
 
-    max_redirections = 3
-
-    def __init__(self, allow_private: bool = False) -> None:
-        self.allow_private = bool(allow_private)
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        validate_url(newurl, allow_private=self.allow_private)
-        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is not None:
-            orig_origin = (urlsplit(req.full_url).scheme.lower(), urlsplit(req.full_url).netloc.lower())
-            next_origin = (urlsplit(newurl).scheme.lower(), urlsplit(newurl).netloc.lower())
-            if orig_origin != next_origin:
-                for hdr_name, _ in list(new_req.header_items()):
-                    if hdr_name.lower() in _SENSITIVE_REDIRECT_HEADERS:
-                        new_req.remove_header(hdr_name)
-        return new_req
-
-
-def _read_bounded(resp: Any, max_bytes: int) -> Tuple[bytes, bool]:
-    """Read up to max_bytes from resp while remaining compatible with zero-arg mocks."""
-    try:
-        raw = resp.read(max_bytes + 1)
-    except TypeError:
-        raw = resp.read()
-    if isinstance(raw, str):
-        raw = raw.encode("utf-8", errors="replace")
-    elif not isinstance(raw, (bytes, bytearray)):
-        raw = bytes(raw)
-    truncated = len(raw) > max_bytes
-    return bytes(raw[:max_bytes]), truncated
+    def _resolve_validator(self) -> Callable[..., Any]:
+        return validate_url
 
 
 def _read_json_bounded(resp: Any, max_bytes: int = 512 * 1024) -> Any:
@@ -108,19 +103,31 @@ def _get_guarded_opener(allow_private: bool = False) -> urllib.request.OpenerDir
         with _GUARDED_OPENERS_LOCK:
             opener = _GUARDED_OPENERS.get(key)
             if opener is None:
-                opener = urllib.request.build_opener(_GuardedRedirect(allow_private=key))
+                opener = urllib.request.build_opener(
+                    urllib.request.ProxyHandler({}),
+                    PinnedHTTPHandler(allow_private=key, validator=lambda url, **kw: validate_url(url, **kw)),
+                    PinnedHTTPSHandler(allow_private=key, validator=lambda url, **kw: validate_url(url, **kw)),
+                    _GuardedRedirect(allow_private=key),
+                )
                 _GUARDED_OPENERS[key] = opener
     return opener
 
 
-def _guarded_urlopen(req_or_url: Any, timeout: float = 8.0, allow_private: bool = False) -> Any:
-    """Enforce net_guard validation before opening, preserving mocked urllib.request.urlopen."""
-    target_url = req_or_url.full_url if isinstance(req_or_url, urllib.request.Request) else str(req_or_url)
-    validate_url(target_url, allow_private=allow_private)
-    if getattr(urllib.request.urlopen, "__module__", None) != "urllib.request":
-        return urllib.request.urlopen(req_or_url, timeout=timeout)
-    opener = _get_guarded_opener(allow_private=allow_private)
-    return opener.open(req_or_url, timeout=timeout)
+def _guarded_urlopen(
+    req_or_url: Any,
+    timeout: float = 8.0,
+    allow_private: bool = False,
+    allow_loopback: bool = False,
+) -> Any:
+    """Enforce net_guard validation and offline air-gap policy before opening."""
+    return guarded_urlopen(
+        req_or_url,
+        timeout=timeout,
+        allow_private=allow_private,
+        allow_loopback=allow_loopback,
+        validator=validate_url,
+        opener=None if allow_loopback else _get_guarded_opener(allow_private=allow_private),
+    )
 
 
 def _is_safe_grounding_text(verifier: DataVerifier, text: str, source: str = "") -> Tuple[bool, str]:
@@ -165,12 +172,6 @@ _WEATHER_CODE_MAP: Dict[int, Tuple[str, str, str]] = {
     96: ("Thunderstorm with slight hail", "ගිගුරුම් සහ අයිස් කැට වැසි", "⛈"),
     99: ("Thunderstorm with heavy hail", "දරුණු ගිගුරුම් සහ අයිස් කැට වැසි", "⛈"),
 }
-
-
-def is_internet_enabled() -> bool:
-    """Check if internet access is permitted by user/environment."""
-    flag = os.environ.get("PAI_INTERNET_ENABLED", "1").strip().lower()
-    return flag not in ("0", "false", "no", "off")
 
 
 def set_internet_enabled(enabled: bool) -> None:
@@ -406,6 +407,8 @@ def filter_relevant_citations(
 
 def search_duckduckgo_lite(query: str, max_results: int = 5, timeout: float = 6.0) -> List[Dict[str, str]]:
     """Performs live web search using DuckDuckGo Lite to retrieve real, current web snippets."""
+    if not is_internet_enabled():
+        return []
     url = "https://lite.duckduckgo.com/lite/"
     data = urllib.parse.urlencode({"q": query}).encode("utf-8")
     req = urllib.request.Request(
@@ -455,6 +458,8 @@ def search_duckduckgo_lite(query: str, max_results: int = 5, timeout: float = 6.
 
 def search_wikidata_entities(query: str, max_results: int = 3, timeout: float = 4.0) -> List[Dict[str, str]]:
     """Query Wikidata Knowledge Graph for structured, authoritative entity definitions and relations."""
+    if not is_internet_enabled():
+        return []
     q = (query or "").strip()
     if not q:
         return []
@@ -482,6 +487,8 @@ def search_wikidata_entities(query: str, max_results: int = 3, timeout: float = 
 
 def search_openalex_works(query: str, max_results: int = 3, timeout: float = 4.0) -> List[Dict[str, str]]:
     """Query OpenAlex global scholarly graph for verified peer-reviewed publications and research."""
+    if not is_internet_enabled():
+        return []
     q = (query or "").strip()
     if not q:
         return []

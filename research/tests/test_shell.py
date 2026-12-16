@@ -927,25 +927,28 @@ class TestInteractiveShellADR014(unittest.TestCase):
     # -------------------------------------------------------------------------
     def test_subcommand_noise_suppression_when_shell_active(self) -> None:
         """
-        Asserts that 'Sandbox execution boundary verified fail-closed.' is printed
-        once at shell startup, but suppressed during subcommand turns within the shell.
+        Asserts that the sandbox boundary probe banner is printed on direct CLI
+        code execution, but suppressed during subcommand turns within the shell
+        (where shell startup already enforces and prints the boundary notice).
         """
         # Direct CLI call: message is printed
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("PAI_SHELL_ACTIVE", None)
-            with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
+            with patch("sys.stdout", new_callable=io.StringIO) as mock_out, \
+                 patch("sys.stderr", new_callable=io.StringIO):
                 with patch("pai.enforce_sandbox_boundary"):
-                    from pai import cmd_chat
-                    cmd_chat(MagicMock(prompt="", json=False))
-                    self.assertIn("Sandbox execution boundary verified fail-closed.", mock_out.getvalue())
+                    from pai import cmd_code
+                    cmd_code(MagicMock(task=None, tests=None, json=False, allow_unverified=False))
+                    self.assertIn("Sandbox execution boundary probe passed fail-closed.", mock_out.getvalue())
 
         # Inside shell: message is suppressed
         with patch.dict(os.environ, {"PAI_SHELL_ACTIVE": "1"}):
-            with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
+            with patch("sys.stdout", new_callable=io.StringIO) as mock_out, \
+                 patch("sys.stderr", new_callable=io.StringIO):
                 with patch("pai.enforce_sandbox_boundary"):
-                    from pai import cmd_chat
-                    cmd_chat(MagicMock(prompt="", json=False))
-                    self.assertNotIn("Sandbox execution boundary verified fail-closed.", mock_out.getvalue())
+                    from pai import cmd_code
+                    cmd_code(MagicMock(task=None, tests=None, json=False, allow_unverified=False))
+                    self.assertNotIn("Sandbox execution boundary probe passed fail-closed.", mock_out.getvalue())
 
     # -------------------------------------------------------------------------
     # 15. Milestone B: Pinned DECSTBM Header Layout & Cleanup (ADR-014)
@@ -3403,6 +3406,93 @@ console.log('Playable Verified');
         self.assertIn("FACT-CHECK & WEB GROUNDING ENGINE", report)
         self.assertIn("VERIFIED", report)
         self.assertIn("Grounding Fidelity: 100%", report)
+
+    def test_tokenize_windows_line_with_spans_and_parse_shell_line_slicing(self) -> None:
+        """Regression: span-based slicing preserves exact trailing arguments without stray quotes or command-name collisions."""
+        from shell import tokenize_windows_line_with_spans
+
+        # 1. Direct span tokenizer checks
+        line = '/project "my app" build a game'
+        spans = tokenize_windows_line_with_spans(line)
+        self.assertEqual(spans[0], ("/project", 0, 8))
+        self.assertEqual(spans[1], ("my app", 9, 17))
+        self.assertEqual(line[spans[1][1]:spans[1][2]], '"my app"')
+        self.assertEqual(line[spans[1][2]:].strip(), "build a game")
+        self.assertEqual(tokenize_windows_line(line), ["/project", "my app", "build", "a", "game"])
+
+        # Empty quotes are skipped consistently with tokenize_windows_line
+        self.assertEqual(
+            tokenize_windows_line_with_spans('/learn "" Focus'),
+            [("/learn", 0, 6), ("Focus", 10, 15)],
+        )
+        with self.assertRaises(ValueError):
+            tokenize_windows_line_with_spans('/learn "unclosed')
+
+        # 2. /learn and /skill learn with short skill names that appear inside the command text
+        self.assertEqual(
+            parse_shell_line("/learn ar Focus on async"),
+            ("skill_learn", ["ar", "Focus on async"]),
+        )
+        self.assertEqual(
+            parse_shell_line('/learn "ar" Focus on async'),
+            ("skill_learn", ["ar", "Focus on async"]),
+        )
+        self.assertEqual(
+            parse_shell_line('/learn "ar"'),
+            ("error", ["Error: Please provide guidance instructions for skill 'ar'."]),
+        )
+        self.assertEqual(
+            parse_shell_line("/skill learn rn Always use TypeScript"),
+            ("skill_learn", ["rn", "Always use TypeScript"]),
+        )
+        self.assertEqual(
+            parse_shell_line('/skill learn "rn" Always use TypeScript'),
+            ("skill_learn", ["rn", "Always use TypeScript"]),
+        )
+        self.assertEqual(
+            parse_shell_line('/learn "ar Focus'),
+            ("error", ["Error: No closing quotation"]),
+        )
+
+        # 3. /project and /fix with quoted paths containing spaces
+        self.assertEqual(
+            parse_shell_line('/project "my app" build a dashboard'),
+            ("project", ["my app", "build a dashboard"]),
+        )
+        self.assertEqual(
+            parse_shell_line('/project "my app"'),
+            ("project", ["my app", ""]),
+        )
+        self.assertEqual(
+            parse_shell_line('/fix "C:\\my app\\main.py" fix startup crash'),
+            ("fix", ["C:\\my app\\main.py", "fix startup crash"]),
+        )
+        self.assertEqual(
+            parse_shell_line('/fix "C:\\my app\\main.py"'),
+            ("fix", ["C:\\my app\\main.py", ""]),
+        )
+        self.assertEqual(
+            parse_shell_line('fix "C:\\my app\\main.py" fix startup crash'),
+            ("fix", ["C:\\my app\\main.py", "fix startup crash"]),
+        )
+        self.assertEqual(
+            parse_shell_line('bugfix bug fix startup crash'),
+            ("fix", ["bug", "fix startup crash"]),
+        )
+
+        # 4. /factcheck, /api, and /agent with quoted subcommands
+        self.assertEqual(
+            parse_shell_line('/factcheck "check" Earth is round'),
+            ("factcheck", ["check", "Earth is round"]),
+        )
+        self.assertEqual(
+            parse_shell_line('/api "set" gemini default-model'),
+            ("cloud_api", ["set", "gemini default-model"]),
+        )
+        self.assertEqual(
+            parse_shell_line('/agent "set" planner qwen'),
+            ("team_config", ["set", "planner qwen"]),
+        )
 
 
 if __name__ == "__main__":

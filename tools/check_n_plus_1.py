@@ -41,14 +41,8 @@ PINNED_BINARY_SHA256 = "6f13d49463c757f2f3e43506f9743c37f602196544ce8fa85d5c5ce9
 
 def sha256_file(path: Path) -> str:
     """Computes hexadecimal SHA-256 digest of a file."""
-    h = hashlib.sha256()
     with open(path, "rb") as f:
-        while True:
-            chunk = f.read(65536)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest().lower()
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def get_default_installed_dir() -> Path:
