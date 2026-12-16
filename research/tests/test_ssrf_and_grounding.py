@@ -651,6 +651,65 @@ class TestSharedGuardedHttpOpener(unittest.TestCase):
             self.assertIn("non-public", err.lower())
             mock_build.assert_called_once_with(allow_private=False)
 
+    def test_guarded_redirect_handler_canonical_port_normalization_and_alias(self) -> None:
+        import net_guard
+
+        self.assertIs(net_guard.GuardedRedirect, net_guard.GuardedRedirectHandler)
+        self.assertFalse(hasattr(net_guard, "_SENSITIVE_REDIRECT_HEADERS"))
+
+        handler = net_guard.GuardedRedirectHandler(
+            allow_private=False,
+            allow_cross_origin=False,
+            strip_auth_on_cross_origin=True,
+        )
+        all_sensitive = {
+            "Authorization": "Bearer secret-token",
+            "Proxy-Authorization": "Basic secret-proxy",
+            "Cookie": "session=abc",
+            "Mcp-Session-Id": "mcp-123",
+            "X-Goog-Api-Key": "AIza-fake-key",
+            "X-Api-Key": "sk-fake-key",
+            "User-Agent": "HUGUR-Test/1.0",
+        }
+
+        with patch.object(net_guard, "validate_url", return_value=(None, ["93.184.216.34"])):
+            # https://example.com:443 -> https://example.com is same-origin (default port 443)
+            https_req = urllib.request.Request("https://example.com:443/v1", headers=all_sensitive)
+            same_https = handler.redirect_request(
+                https_req, None, 302, "Found", {}, "https://example.com/v2"
+            )
+            self.assertIsNotNone(same_https)
+            same_https_hdrs = {k.lower() for k, _ in same_https.header_items()}
+            for hdr in net_guard.SENSITIVE_REDIRECT_HEADERS:
+                self.assertIn(hdr, same_https_hdrs)
+
+            # http://example.com:80 -> http://example.com is same-origin (default port 80)
+            http_req = urllib.request.Request("http://example.com:80/v1", headers=all_sensitive)
+            same_http = handler.redirect_request(
+                http_req, None, 302, "Found", {}, "http://example.com/v2"
+            )
+            self.assertIsNotNone(same_http)
+            same_http_hdrs = {k.lower() for k, _ in same_http.header_items()}
+            for hdr in net_guard.SENSITIVE_REDIRECT_HEADERS:
+                self.assertIn(hdr, same_http_hdrs)
+
+            # Cross-origin redirect is blocked when allow_cross_origin=False
+            with self.assertRaises(UrlRejected):
+                handler.redirect_request(
+                    https_req, None, 302, "Found", {}, "https://other.example/v2"
+                )
+
+            # Cross-origin redirect strips all six sensitive headers when allow_cross_origin=True
+            cross_handler = net_guard.GuardedRedirectHandler(allow_private=False, allow_cross_origin=True)
+            cross_req = cross_handler.redirect_request(
+                https_req, None, 302, "Found", {}, "https://other.example/v2"
+            )
+            self.assertIsNotNone(cross_req)
+            cross_hdrs = {k.lower() for k, _ in cross_req.header_items()}
+            for hdr in net_guard.SENSITIVE_REDIRECT_HEADERS:
+                self.assertNotIn(hdr, cross_hdrs)
+            self.assertIn("user-agent", cross_hdrs)
+
 
 class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvMixin):
     def setUp(self) -> None:

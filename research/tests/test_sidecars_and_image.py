@@ -372,6 +372,51 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         with self.assertRaises(Exception):
             handler.redirect_request(orig_req, None, 302, "Found", {}, "http://127.0.0.1:8080/internal")
 
+        # 1b. Verify inheritance, max_redirections=5, all six sensitive headers stripped on CDN hop,
+        #     credentials preserved on HTTPS huggingface.co hops, stripped on HTTP downgrade, and offline block.
+        self.assertIsInstance(handler, sidecar_installer.net_guard.GuardedRedirectHandler)
+        self.assertEqual(handler.max_redirections, 5)
+        full_headers = {
+            "Authorization": "Bearer hf_secret_tok",
+            "Proxy-Authorization": "Basic proxy_secret",
+            "Cookie": "hf_session=secret",
+            "Mcp-Session-Id": "mcp-sess-999",
+            "X-Goog-Api-Key": "AIza-fake-key",
+            "X-Api-Key": "sk-fake-key",
+            "User-Agent": "PAI-Provisioner/1.0",
+        }
+        hf_req = urllib.request.Request(
+            "https://huggingface.co/org/model/resolve/main/weights.gguf",
+            headers=full_headers,
+        )
+        with patch.object(sidecar_installer.net_guard, "validate_url", return_value=(None, ["93.184.216.34"])):
+            cdn_req = handler.redirect_request(hf_req, None, 302, "Found", {}, cdn_url)
+            self.assertIsNotNone(cdn_req)
+            cdn_hdrs = {k.lower() for k, _ in cdn_req.header_items()}
+            for hdr in sidecar_installer.net_guard.SENSITIVE_REDIRECT_HEADERS:
+                self.assertNotIn(hdr, cdn_hdrs)
+            self.assertIn("user-agent", cdn_hdrs)
+
+            hf_sub_req = handler.redirect_request(
+                hf_req, None, 302, "Found", {}, "https://cdn-lfs.huggingface.co/repos/blob123"
+            )
+            self.assertIsNotNone(hf_sub_req)
+            hf_sub_hdrs = {k.lower() for k, _ in hf_sub_req.header_items()}
+            self.assertIn("authorization", hf_sub_hdrs)
+            self.assertIn("cookie", hf_sub_hdrs)
+
+            hf_downgrade_req = handler.redirect_request(
+                hf_req, None, 302, "Found", {}, "http://huggingface.co/org/model/resolve/main/weights.gguf"
+            )
+            self.assertIsNotNone(hf_downgrade_req)
+            hf_downgrade_hdrs = {k.lower() for k, _ in hf_downgrade_req.header_items()}
+            for hdr in sidecar_installer.net_guard.SENSITIVE_REDIRECT_HEADERS:
+                self.assertNotIn(hdr, hf_downgrade_hdrs)
+
+        with patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "0"}):
+            with self.assertRaises(sidecar_installer.net_guard.OfflineModeRejected):
+                handler.redirect_request(hf_req, None, 302, "Found", {}, cdn_url)
+
         # 2. Transient IncompleteRead mid-stream automatically resumes using Range: bytes=...
         full_blob = b"GGUF" + (b"X" * 4096)
         class _DroppingResp:
