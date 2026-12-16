@@ -689,7 +689,9 @@ class TestChatHistoryIndexedDB(unittest.TestCase):
         self.assertLess(b50["new_3x_turn_main_thread_ms"], 2.0)
         self.assertLess(b100["new_3x_turn_main_thread_ms"], 2.0)
         self.assertGreater(b50["legacy_3x_turn_ms"], b50["new_3x_turn_main_thread_ms"])
-        self.assertGreater(b100["legacy_3x_turn_ms"], b100["new_3x_turn_main_thread_ms"])
+        self.assertGreater(
+            b100["legacy_3x_turn_ms"], b100["new_3x_turn_main_thread_ms"]
+        )
 
 
 if __name__ == "__main__":
