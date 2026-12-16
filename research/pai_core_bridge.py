@@ -189,6 +189,9 @@ def is_python_fallback_forced() -> bool:
     """Returns True if the 1-release fallback to Python is active via kill switch."""
     if PAI_RUST_FALLBACK_PYTHON or HUGUR_RUST_FALLBACK_PYTHON:
         return True
+    env = os.environ
+    if "HUGUR_RUST_FALLBACK_PYTHON" not in env and "PAI_RUST_FALLBACK_PYTHON" not in env:
+        return False
     return (_env_first("HUGUR_RUST_FALLBACK_PYTHON", "PAI_RUST_FALLBACK_PYTHON", "0") or "0").lower() in ("1", "true", "yes")
 
 
@@ -278,12 +281,22 @@ def is_rust_core_enabled() -> bool:
 
 def is_shadow_compare_enabled() -> bool:
     """Returns True if shadow comparison against the Python reference is enabled."""
-    env_val = _env_first("HUGUR_SHADOW_COMPARE", "PAI_SHADOW_COMPARE")
-    if env_val is not None:
-        return env_val.lower() in ("1", "true", "yes")
+    env = os.environ
+    if "HUGUR_SHADOW_COMPARE" in env or "PAI_SHADOW_COMPARE" in env:
+        env_val = _env_first("HUGUR_SHADOW_COMPARE", "PAI_SHADOW_COMPARE")
+        if env_val is not None:
+            return env_val.lower() in ("1", "true", "yes")
     return bool(PAI_SHADOW_COMPARE)
 
 MAX_REQUEST_BYTES = 16 * 1024 * 1024  # 16 MiB
+
+try:
+    from research import pai_core_ext as _pai_core_ext
+except ImportError:
+    try:
+        import pai_core_ext as _pai_core_ext
+    except ImportError:
+        _pai_core_ext = None
 
 _CORE_BIN_CACHE: Optional[str] = None
 _CORE_BIN_HASH_CACHE: Optional[Tuple[str, int, int, str]] = None
@@ -315,12 +328,14 @@ def _get_or_compute_binary_hash(bin_path: str) -> str:
 
 
 def reset_core_binary_cache() -> None:
-    """Resets the core binary location cache, hash cache, negative lookup cache, and persistent worker."""
+    """Resets the core binary location cache, hash cache, native extension cache, negative lookup cache, and persistent worker."""
     global _CORE_BIN_CACHE, _CORE_BIN_HASH_CACHE, _CORE_BIN_NOT_FOUND
     _CORE_BIN_CACHE = None
     _CORE_BIN_HASH_CACHE = None
     _CORE_BIN_NOT_FOUND = False
     _shutdown_bridge_worker()
+    if _pai_core_ext is not None:
+        _pai_core_ext.reset_native_ext_cache()
 
 
 def get_core_binary_hash() -> Optional[str]:
@@ -384,6 +399,7 @@ def is_telemetry_driver() -> bool:
 
 
 def _get_discrepancy_log_path() -> Path:
+    global _DISCREPANCY_LOG_PATH_CACHE
     override = os.environ.get("PAI_SHADOW_LOG")
     pai_dir_env = os.environ.get("PAI_DIR")
     home_dir = Path.home()
@@ -1080,7 +1096,8 @@ def check_handshake(binary_path: str) -> Dict[str, Any]:
 
 
 def _verify_pinned_binary_hash(bin_path: str) -> None:
-    """Verifies binary SHA-256 matches HUGUR_CORE_SHA256 or PAI_CORE_SHA256 env var if set."""
+    """Verifies binary SHA-256 matches HUGUR_CORE_SHA256 or PAI_CORE_SHA256 env var if set (cached by path/mtime/pin)."""
+    global _PINNED_BIN_VERIFIED_CACHE
     pinned = _env_first("HUGUR_CORE_SHA256", "PAI_CORE_SHA256")
     if pinned:
         pinned = pinned.strip().lower()
@@ -1111,8 +1128,9 @@ def find_core_binary() -> str:
     if _CORE_BIN_NOT_FOUND:
         raise CoreBridgeUnavailableError("hugur-core / pai-core binary not found (cached lookup failure)")
 
-    if _CORE_BIN_CACHE and os.path.isfile(_CORE_BIN_CACHE) and os.access(_CORE_BIN_CACHE, os.X_OK):
-        _verify_pinned_binary_hash(_CORE_BIN_CACHE)
+    if _CORE_BIN_CACHE is not None:
+        if "HUGUR_CORE_SHA256" in os.environ or "PAI_CORE_SHA256" in os.environ:
+            _verify_pinned_binary_hash(_CORE_BIN_CACHE)
         return _CORE_BIN_CACHE
 
     root_dir = Path(__file__).resolve().parent.parent
@@ -1435,12 +1453,153 @@ def get_bridge_worker_pid() -> Optional[int]:
 atexit.register(_shutdown_bridge_worker)
 
 
+def _parse_bridge_response(resp: Any) -> Any:
+    """Validates a decoded bridge JSON response object and raises typed errors on failure."""
+    if not isinstance(resp, dict):
+        raise TypeError(f"pai-core bridge response must be a JSON object, got {type(resp).__name__}")
+
+    status = resp.get("status")
+    if status == "error":
+        err_text = resp.get("error", "Unknown error from Rust core")
+        err_type = resp.get("error_type", "")
+        if err_type == "CodecError":
+            raise CodecError(err_text)
+        if err_type == "UpdateRejected":
+            from updater import UpdateRejected
+            raise UpdateRejected(err_text)
+        if err_type == "JsonParseError":
+            raise BridgeProtocolError(f"Rust core bridge JSON error: {err_text}")
+        raise ValueError(f"Rust core bridge error ({err_type}): {err_text}")
+
+    if status != "ok":
+        raise BridgeProtocolError(f"Unexpected bridge status '{status}'")
+
+    return resp.get("result")
+
+
+def _get_native_ext(binary_path: Optional[str] = None) -> Any:
+    """Returns the verified in-process NativeCoreExt instance if available, else None."""
+    if _pai_core_ext is None:
+        return None
+    try:
+        return _pai_core_ext.load_native_ext(
+            sibling_binary_path=binary_path,
+            vectors_hash_fn=compute_repo_vectors_hash,
+        )
+    except _pai_core_ext.NativeExtensionError as exc:
+        raise CoreBridgeUnavailableError(str(exc)) from exc
+
+
+def _try_native_fast_path(ext: Any, op: str, kwargs: Dict[str, Any]) -> Tuple[bool, Any]:
+    """
+    Dispatches lightweight policy primitives directly through zero-JSON C-ABI entrypoints
+    when `kwargs` exactly match the strict schema. Any unknown/invalid kwargs fall through
+    to `ext.bridge_call_json(...)` so serde's `deny_unknown_fields` and type errors remain exact.
+    """
+    n = len(kwargs)
+    if op == "is_secret_file" and n == 1:
+        p = kwargs.get("path")
+        if type(p) is str:
+            return True, ext.is_secret_file(p)
+    elif op == "is_junk_dir" and n == 1:
+        d = kwargs.get("dirname")
+        if type(d) is str:
+            return True, ext.is_junk_dir(d)
+    elif op == "sanitize_header" and n == 1:
+        h = kwargs.get("header")
+        if type(h) is str:
+            return True, ext.sanitize_header(h)
+    elif op == "sanitize_terminal_output" and n == 1:
+        t = kwargs.get("text")
+        if type(t) is str:
+            return True, ext.sanitize_terminal_output(t)
+    elif op == "scan_secret_content" and n in (1, 2):
+        t = kwargs.get("text")
+        if type(t) is str:
+            if n == 1:
+                return True, ext.scan_secret_content(t, None)
+            if "file_path" in kwargs:
+                fp = kwargs["file_path"]
+                if fp is None or type(fp) is str:
+                    return True, ext.scan_secret_content(t, fp)
+    elif op == "sanitize_text_content" and n in (1, 2):
+        t = kwargs.get("text")
+        if type(t) is str:
+            if n == 1:
+                return True, ext.sanitize_text_content(t, 4096)
+            if "max_line_length" in kwargs:
+                ml = kwargs["max_line_length"]
+                if type(ml) is int and 1 <= ml <= 1_000_000:
+                    return True, ext.sanitize_text_content(t, ml)
+    elif op == "defang_envelope_markers" and n in (1, 2):
+        t = kwargs.get("text")
+        if type(t) is str:
+            if n == 1:
+                return True, ext.defang_envelope_markers(t, None)
+            if "nonce" in kwargs:
+                nc = kwargs["nonce"]
+                if nc is None or type(nc) is str:
+                    return True, ext.defang_envelope_markers(t, nc)
+    elif op == "wrap_untrusted_envelope" and n in (2, 3):
+        c = kwargs.get("content")
+        nc = kwargs.get("nonce")
+        if type(c) is str and type(nc) is str:
+            if n == 2:
+                return True, ext.wrap_untrusted_envelope(c, None, nc)
+            if "header" in kwargs:
+                hd = kwargs["header"]
+                if hd is None or type(hd) is str:
+                    return True, ext.wrap_untrusted_envelope(c, hd, nc)
+    elif op == "verify_ed25519" and n == 3:
+        pk = kwargs.get("public_key_hex")
+        msg = kwargs.get("message_hex")
+        sig = kwargs.get("signature_hex")
+        if type(pk) is str and type(msg) is str and type(sig) is str:
+            return True, ext.verify_ed25519_hex(pk, msg, sig)
+    return False, None
+
+
 def call_core_bridge(op: str, **kwargs: Any) -> Any:
     """
-    Executes a single IPC request against the persistent `hugur-core --bridge-stream` worker.
+    Executes a single Rust policy request.
+    Prefers the verified in-process native extension (`pai_core_ext`) when available,
+    falling back to the persistent `hugur-core --bridge-stream` worker.
     Enforces 16 MiB payload size cap, strict shape validation, and fail-closed error propagation.
     """
     binary = find_core_binary()
+
+    # Use in-process native extension when available and find_core_binary returned a real cached binary
+    # (preserves subprocess fallback when tests mock find_core_binary to a dummy path).
+    if binary == _CORE_BIN_CACHE:
+        ext = _get_native_ext(binary_path=binary)
+        if ext is not None:
+            handled, fast_res = _try_native_fast_path(ext, op, kwargs)
+            if handled:
+                return fast_res
+            payload = {"op": op, **kwargs}
+            try:
+                req_json = json.dumps(payload, ensure_ascii=False)
+                req_bytes = req_json.encode("utf-8")
+            except Exception as exc:
+                raise BridgeProtocolError(f"Failed to serialize bridge payload: {exc}") from exc
+            if len(req_bytes) > MAX_REQUEST_BYTES:
+                raise ValueError(
+                    f"Request payload size ({len(req_bytes)} bytes) exceeds maximum limit of 16 MiB"
+                )
+            try:
+                raw_out = ext.bridge_call_json(req_bytes)
+            except Exception as exc:
+                raise BridgeProtocolError(f"Native extension bridge call failed: {exc}") from exc
+            if not raw_out:
+                raise BridgeProtocolError(f"pai-core native extension returned empty output for op '{op}'")
+            try:
+                resp = json.loads(raw_out.decode("utf-8", errors="replace"))
+            except Exception as exc:
+                raise BridgeProtocolError(
+                    f"pai-core native extension returned invalid JSON: {raw_out[:200]!r}"
+                ) from exc
+            return _parse_bridge_response(resp)
+
     payload = {"op": op, **kwargs}
     try:
         req_json = json.dumps(payload, ensure_ascii=False)
@@ -1462,26 +1621,7 @@ def call_core_bridge(op: str, **kwargs: Any) -> Any:
         _shutdown_bridge_worker()
         raise BridgeProtocolError(f"pai-core bridge returned invalid JSON: {stdout_str[:200]}") from exc
 
-    if not isinstance(resp, dict):
-        raise TypeError(f"pai-core bridge response must be a JSON object, got {type(resp).__name__}")
-
-    status = resp.get("status")
-    if status == "error":
-        err_text = resp.get("error", "Unknown error from Rust core")
-        err_type = resp.get("error_type", "")
-        if err_type == "CodecError":
-            raise CodecError(err_text)
-        if err_type == "UpdateRejected":
-            from updater import UpdateRejected
-            raise UpdateRejected(err_text)
-        if err_type == "JsonParseError":
-            raise BridgeProtocolError(f"Rust core bridge JSON error: {err_text}")
-        raise ValueError(f"Rust core bridge error ({err_type}): {err_text}")
-
-    if status != "ok":
-        raise BridgeProtocolError(f"Unexpected bridge status '{status}'")
-
-    return resp.get("result")
+    return _parse_bridge_response(resp)
 
 
 # ============================================================================

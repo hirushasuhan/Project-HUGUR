@@ -1254,78 +1254,85 @@ class TestBridgeDifferential(unittest.TestCase):
 
     def test_persistent_worker_reuses_single_pid(self):
         """Verifies multiple bridged calls reuse a single persistent --bridge-stream worker PID."""
-        pai_core_bridge.reset_core_binary_cache()
-        self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
+        from unittest import mock
 
-        res1 = call_core_bridge("is_secret_file", path=".env")
-        pid1 = pai_core_bridge.get_bridge_worker_pid()
-        self.assertTrue(res1)
-        self.assertIsNotNone(pid1)
+        with mock.patch.dict(os.environ, {"PAI_DISABLE_NATIVE_EXT": "1"}):
+            pai_core_bridge.reset_core_binary_cache()
+            self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
 
-        for path in ("README.md", "src/main.py", "secrets.env", "docs/guide.md"):
-            call_core_bridge("is_secret_file", path=path)
+            res1 = call_core_bridge("is_secret_file", path=".env")
+            pid1 = pai_core_bridge.get_bridge_worker_pid()
+            self.assertTrue(res1)
+            self.assertIsNotNone(pid1)
+
+            for path in ("README.md", "src/main.py", "secrets.env", "docs/guide.md"):
+                call_core_bridge("is_secret_file", path=path)
+                self.assertEqual(pai_core_bridge.get_bridge_worker_pid(), pid1)
+
+            res_hdr = call_core_bridge("sanitize_header", header="docs/guide.md")
+            self.assertEqual(res_hdr, "docs/guide.md")
             self.assertEqual(pai_core_bridge.get_bridge_worker_pid(), pid1)
-
-        res_hdr = call_core_bridge("sanitize_header", header="docs/guide.md")
-        self.assertEqual(res_hdr, "docs/guide.md")
-        self.assertEqual(pai_core_bridge.get_bridge_worker_pid(), pid1)
 
     def test_reset_core_binary_cache_terminates_worker(self):
         """Verifies reset_core_binary_cache() terminates and reaps the persistent worker."""
-        pai_core_bridge.reset_core_binary_cache()
-        self.assertTrue(call_core_bridge("is_secret_file", path=".env"))
-        pid1 = pai_core_bridge.get_bridge_worker_pid()
-        self.assertIsNotNone(pid1)
-        proc1 = pai_core_bridge._BRIDGE_WORKER._proc
-        self.assertIsNotNone(proc1)
+        from unittest import mock
 
-        pai_core_bridge.reset_core_binary_cache()
-        self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
-        self.assertIsNotNone(proc1.poll(), "Worker process must be terminated and reaped on cache reset")
+        with mock.patch.dict(os.environ, {"PAI_DISABLE_NATIVE_EXT": "1"}):
+            pai_core_bridge.reset_core_binary_cache()
+            self.assertTrue(call_core_bridge("is_secret_file", path=".env"))
+            pid1 = pai_core_bridge.get_bridge_worker_pid()
+            self.assertIsNotNone(pid1)
+            proc1 = pai_core_bridge._BRIDGE_WORKER._proc
+            self.assertIsNotNone(proc1)
 
-        # Subsequent call spawns a fresh worker
-        self.assertFalse(call_core_bridge("is_secret_file", path="README.md"))
-        pid2 = pai_core_bridge.get_bridge_worker_pid()
-        self.assertIsNotNone(pid2)
+            pai_core_bridge.reset_core_binary_cache()
+            self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
+            self.assertIsNotNone(proc1.poll(), "Worker process must be terminated and reaped on cache reset")
+
+            # Subsequent call spawns a fresh worker
+            self.assertFalse(call_core_bridge("is_secret_file", path="README.md"))
+            pid2 = pai_core_bridge.get_bridge_worker_pid()
+            self.assertIsNotNone(pid2)
 
     def test_worker_crash_and_timeout_fail_closed_and_recover(self):
         """Verifies simulated worker crash and timeout fail closed and recover cleanly on next call."""
         from unittest import mock
 
-        pai_core_bridge.reset_core_binary_cache()
-        self.assertTrue(call_core_bridge("is_secret_file", path=".env"))
-        proc1 = pai_core_bridge._BRIDGE_WORKER._proc
-        self.assertIsNotNone(proc1)
+        with mock.patch.dict(os.environ, {"PAI_DISABLE_NATIVE_EXT": "1"}):
+            pai_core_bridge.reset_core_binary_cache()
+            self.assertTrue(call_core_bridge("is_secret_file", path=".env"))
+            proc1 = pai_core_bridge._BRIDGE_WORKER._proc
+            self.assertIsNotNone(proc1)
 
-        # 1. Simulated worker crash: kill child externally -> next call fails closed with BridgeProtocolError
-        proc1.kill()
-        proc1.wait(timeout=5)
-        with self.assertRaises(pai_core_bridge.BridgeProtocolError):
-            call_core_bridge("is_secret_file", path=".env")
-        self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
-
-        # Subsequent call recovers cleanly with a fresh worker
-        self.assertTrue(call_core_bridge("is_secret_file", path=".env"))
-        proc2 = pai_core_bridge._BRIDGE_WORKER._proc
-        self.assertIsNotNone(proc2)
-
-        # 2. Simulated timeout: force queue.Empty -> fails closed with TimeoutError and terminates worker
-        import queue as _queue
-
-        with mock.patch.object(
-            pai_core_bridge._BRIDGE_WORKER._resp_queue,
-            "get",
-            side_effect=_queue.Empty,
-        ):
-            with self.assertRaises(TimeoutError):
+            # 1. Simulated worker crash: kill child externally -> next call fails closed with BridgeProtocolError
+            proc1.kill()
+            proc1.wait(timeout=5)
+            with self.assertRaises(pai_core_bridge.BridgeProtocolError):
                 call_core_bridge("is_secret_file", path=".env")
+            self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
 
-        self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
-        self.assertIsNotNone(proc2.poll(), "Timed-out worker process must be terminated and reaped")
+            # Subsequent call recovers cleanly with a fresh worker
+            self.assertTrue(call_core_bridge("is_secret_file", path=".env"))
+            proc2 = pai_core_bridge._BRIDGE_WORKER._proc
+            self.assertIsNotNone(proc2)
 
-        # Subsequent call recovers cleanly
-        self.assertFalse(call_core_bridge("is_secret_file", path="README.md"))
-        self.assertIsNotNone(pai_core_bridge.get_bridge_worker_pid())
+            # 2. Simulated timeout: force queue.Empty -> fails closed with TimeoutError and terminates worker
+            import queue as _queue
+
+            with mock.patch.object(
+                pai_core_bridge._BRIDGE_WORKER._resp_queue,
+                "get",
+                side_effect=_queue.Empty,
+            ):
+                with self.assertRaises(TimeoutError):
+                    call_core_bridge("is_secret_file", path=".env")
+
+            self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
+            self.assertIsNotNone(proc2.poll(), "Timed-out worker process must be terminated and reaped")
+
+            # Subsequent call recovers cleanly
+            self.assertFalse(call_core_bridge("is_secret_file", path="README.md"))
+            self.assertIsNotNone(pai_core_bridge.get_bridge_worker_pid())
 
     def test_pinned_binary_hash_cache_and_on_disk_change_fails_closed(self):
         """Verifies pinned HUGUR_CORE_SHA256 caches stat-validated hash and fails closed if binary changes on disk."""
