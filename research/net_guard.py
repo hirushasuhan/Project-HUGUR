@@ -92,6 +92,16 @@ def _is_loopback_ip(ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> 
     return bool(ip.is_loopback)
 
 
+def _is_ipv4_numeric_label(label: str) -> bool:
+    """Return True if a hostname label is a decimal or 0x-hexadecimal IPv4 numeric part."""
+    if not label or not label.isascii():
+        return False
+    if label.isdigit():
+        return True
+    low = label.lower()
+    return low.startswith("0x") and len(low) > 2 and all(c in "0123456789abcdef" for c in low[2:])
+
+
 def _parse_literal_ip(
     host_str: str, is_ipv6: bool
 ) -> Union[ipaddress.IPv4Address, ipaddress.IPv6Address, None]:
@@ -102,14 +112,17 @@ def _parse_literal_ip(
         except ValueError as e:
             raise UrlRejected(f"invalid IPv6 literal: {e}")
     octets = host_str.split(".")
-    if len(octets) == 4 and all(o.isdigit() for o in octets):
+    if len(octets) == 4 and all(o and o.isascii() and o.isdigit() for o in octets):
         if any(len(o) > 1 and o.startswith("0") for o in octets):
             raise UrlRejected("non-canonical IPv4: octal leading zero not permitted")
         if any(int(o) > 255 for o in octets):
             raise UrlRejected("IPv4 octet exceeds 255")
         return ipaddress.IPv4Address(host_str)
-    if any(c.isdigit() for c in host_str) and (
-        "." in host_str or host_str.isdigit() or host_str.lower().startswith("0x")
+    trimmed = host_str[:-1] if host_str.endswith(".") else host_str
+    labels = trimmed.split(".") if trimmed else []
+    if labels and (
+        _is_ipv4_numeric_label(labels[-1])
+        or all(_is_ipv4_numeric_label(lbl) for lbl in labels)
     ):
         raise UrlRejected(f"non-canonical IPv4 format '{host_str}' not allowed")
     return None
@@ -342,15 +355,25 @@ def build_safe_opener(
     max_redirections: int = 3,
     strip_auth_on_cross_origin: bool = True,
     allow_cross_origin: bool = True,
+    *,
+    redirect_handler: Optional[urllib.request.BaseHandler] = None,
+    extra_handlers: Tuple[urllib.request.BaseHandler, ...] = (),
 ) -> urllib.request.OpenerDirector:
-    """Build a urllib OpenerDirector with GuardedRedirectHandler enforcing net_guard on every hop."""
-    return urllib.request.build_opener(
-        GuardedRedirectHandler(
+    """Build a proxy-free urllib OpenerDirector enforcing net_guard on every redirect hop."""
+    handler = (
+        redirect_handler
+        if redirect_handler is not None
+        else GuardedRedirectHandler(
             allow_private=allow_private,
             max_redirections=max_redirections,
             strip_auth_on_cross_origin=strip_auth_on_cross_origin,
             allow_cross_origin=allow_cross_origin,
         )
+    )
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        handler,
+        *extra_handlers,
     )
 
 
@@ -470,5 +493,5 @@ def guarded_urlopen(
             if allow_redirects
             else NoRedirect()
         )
-        opener = urllib.request.build_opener(handler)
+        opener = build_safe_opener(redirect_handler=handler)
     return opener.open(req_or_url, timeout=timeout)

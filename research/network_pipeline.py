@@ -23,7 +23,7 @@ import urllib.request
 from typing import Optional, Tuple
 
 from data_verifier import DataVerifier, VerifiedPayload
-from net_guard import GuardedRedirect, UrlRejected, validate_url
+from net_guard import GuardedRedirect, UrlRejected, build_safe_opener, validate_url
 from outbound_policy import OutboundPolicy
 from raw_http import RawHttpClient, RawHttpError
 
@@ -143,7 +143,7 @@ class NetworkPipeline:
             headers = dict(self.default_headers)
             if accept:
                 headers["Accept"] = accept
-            opener = urllib.request.build_opener(_GuardedRedirect(self.allow_private, self.policy))
+            opener = build_safe_opener(redirect_handler=_GuardedRedirect(self.allow_private, self.policy))
             with opener.open(urllib.request.Request(url, headers=headers), timeout=self.timeout_sec) as resp:
                 body = resp.read(max_bytes + 1)  # +1 detects truncation
                 return resp.headers.get("Content-Type", ""), body[:max_bytes], len(body) > max_bytes

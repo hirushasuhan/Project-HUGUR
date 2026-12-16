@@ -55,6 +55,7 @@ try:
         SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,
         UrlRejected,
         guarded_urlopen,
+        is_loopback_url,
         read_bounded as _read_bounded,
         validate_url,
     )
@@ -75,6 +76,7 @@ except ImportError:
         SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,
         UrlRejected,
         guarded_urlopen,
+        is_loopback_url,
         read_bounded as _read_bounded,
         validate_url,
     )
@@ -146,10 +148,29 @@ def _is_unconditionally_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Add
     return False
 
 
+def _is_vetted_loopback_candidate(url: str) -> bool:
+    """Return True if URL syntactically targets loopback on vetted ports (11434 Ollama, 3001 FreeLLMAPI)."""
+    clean = (url or "").strip()
+    if not clean or not is_loopback_url(clean):
+        return False
+    try:
+        parts = urlsplit(clean)
+        port = parts.port if parts.port is not None else (443 if parts.scheme.lower() == "https" else 80)
+    except ValueError:
+        return False
+    return port in (11434, 3001)
+
+
 def _is_vetted_loopback_url(url: str) -> bool:
     """Return True only if URL resolves strictly to loopback on vetted ports (11434 Ollama, 3001 FreeLLMAPI)."""
+    clean = (url or "").strip()
+    allow_loopback = _is_vetted_loopback_candidate(clean)
     try:
-        parts, raw_ips = validate_url((url or "").strip(), allow_private=True)
+        parts, raw_ips = (
+            validate_url(clean, allow_private=True, allow_loopback=True)
+            if allow_loopback
+            else validate_url(clean, allow_private=True)
+        )
         resolved_ips = [ipaddress.ip_address(ip_str) for ip_str in raw_ips]
         port = parts.port if parts.port is not None else (443 if parts.scheme.lower() == "https" else 80)
         return bool(resolved_ips) and all(ip.is_loopback for ip in resolved_ips) and port in (11434, 3001)
@@ -163,7 +184,12 @@ def _validate_cloud_endpoint_url(url: str, allow_private: bool = False) -> str:
     if not clean:
         raise UrlRejected("empty URL")
 
-    parts, raw_ips = validate_url(clean, allow_private=True)
+    allow_loopback = _is_vetted_loopback_candidate(clean)
+    parts, raw_ips = (
+        validate_url(clean, allow_private=True, allow_loopback=True)
+        if allow_loopback
+        else validate_url(clean, allow_private=True)
+    )
     resolved_ips = [ipaddress.ip_address(ip_str) for ip_str in raw_ips]
     for ip in resolved_ips:
         if _is_unconditionally_blocked_ip(ip):
@@ -171,6 +197,11 @@ def _validate_cloud_endpoint_url(url: str, allow_private: bool = False) -> str:
 
     port = parts.port if parts.port is not None else (443 if parts.scheme.lower() == "https" else 80)
     is_vetted_loopback = all(ip.is_loopback for ip in resolved_ips) and port in (11434, 3001)
+
+    if not is_vetted_loopback and not is_internet_enabled():
+        raise OfflineModeRejected(
+            "Internet access is disabled (offline mode): outbound request blocked"
+        )
 
     if not is_vetted_loopback and not allow_private:
         validate_url(clean, allow_private=False)
@@ -1702,12 +1733,14 @@ def _execute_single_cloud_request(
         method="POST",
     )
 
+    is_vetted_loopback = _is_vetted_loopback_url(target_url)
     try:
         with _guarded_urlopen(
             req,
             timeout=timeout,
-            allow_private=allow_private or _is_vetted_loopback_url(target_url),
+            allow_private=allow_private or is_vetted_loopback,
             redirect_allow_private=False,
+            allow_loopback=is_vetted_loopback,
         ) as resp:
             ctype = str(getattr(resp, "headers", {}).get("Content-Type") or "").lower()
             if use_stream and "event-stream" in ctype and hasattr(resp, "readline"):
@@ -1996,13 +2029,15 @@ def _probe_image_or_models_endpoint(
             req_headers["Authorization"] = f"Bearer {key}"
 
     req = urllib.request.Request(target_url, headers=req_headers, method="GET")
+    is_vetted_loopback = _is_vetted_loopback_url(target_url)
     t0 = time.time()
     try:
         with _guarded_urlopen(
             req,
             timeout=12.0,
-            allow_private=allow_private or _is_vetted_loopback_url(target_url),
+            allow_private=allow_private or is_vetted_loopback,
             redirect_allow_private=False,
+            allow_loopback=is_vetted_loopback,
         ) as resp:
             _read_bounded(resp, 128 * 1024)
             elapsed = round(time.time() - t0, 3)

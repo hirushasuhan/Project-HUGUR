@@ -36,6 +36,7 @@ try:
         OfflineModeRejected,
         SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,
         UrlRejected,
+        build_safe_opener,
         guarded_urlopen,
         is_internet_enabled,
         read_bounded as _read_bounded,
@@ -54,6 +55,7 @@ except ModuleNotFoundError:
         OfflineModeRejected,
         SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,
         UrlRejected,
+        build_safe_opener,
         guarded_urlopen,
         is_internet_enabled,
         read_bounded as _read_bounded,
@@ -97,7 +99,7 @@ def _get_guarded_opener(allow_private: bool = False) -> urllib.request.OpenerDir
         with _GUARDED_OPENERS_LOCK:
             opener = _GUARDED_OPENERS.get(key)
             if opener is None:
-                opener = urllib.request.build_opener(_GuardedRedirect(allow_private=key))
+                opener = build_safe_opener(redirect_handler=_GuardedRedirect(allow_private=key))
                 _GUARDED_OPENERS[key] = opener
     return opener
 

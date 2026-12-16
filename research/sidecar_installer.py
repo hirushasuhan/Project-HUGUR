@@ -116,7 +116,7 @@ def _validated_open(url: str, headers: Optional[Dict[str, str]] = None, timeout:
     if not _is_allowed_provision_host(url):
         raise ValueError(f"Host not in trusted runtime/model provision allowlist: {url}")
     req = urllib.request.Request(url, headers=headers or {"User-Agent": "PAI-Provisioner/1.0"})
-    opener = urllib.request.build_opener(_SafeProvisionRedirectHandler())
+    opener = net_guard.build_safe_opener(redirect_handler=_SafeProvisionRedirectHandler())
     return opener.open(req, timeout=timeout)
 
 
