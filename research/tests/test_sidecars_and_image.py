@@ -2733,6 +2733,138 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         self.assertEqual(st_err["active_engines"], [])
         self.assertEqual(st_err["top_external_apps"], [])
 
+    def test_get_llama_runtime_telemetry_parallel_and_bounded_timeout(self) -> None:
+        import http.server
+        import socketserver
+        import threading
+        import time as _time
+
+        events_lock = threading.Lock()
+        events: list[tuple[str, str, float]] = []
+        delay_cfg = {"sec": 0.05}
+
+        class _MockLlamaHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                t_start = _time.monotonic()
+                with events_lock:
+                    events.append(("start", self.path, t_start))
+                _time.sleep(delay_cfg["sec"])
+                t_end = _time.monotonic()
+                with events_lock:
+                    events.append(("end", self.path, t_end))
+                if self.path == "/health":
+                    body = b'{"status":"ok"}'
+                elif self.path == "/slots":
+                    body = b'[{"id":0,"is_processing":false,"n_ctx":4096}]'
+                elif self.path == "/metrics":
+                    body = (
+                        b"llamacpp:kv_cache_usage_ratio 0.42\n"
+                        b"llamacpp:requests_processing 1\n"
+                    )
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except OSError:
+                    return
+
+        class _ThreadedSrv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+
+        class _AliveProc:
+            def poll(self):
+                return None
+
+        srv = _ThreadedSrv(("127.0.0.1", 0), _MockLlamaHandler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            # 1. Managed alive sidecar: /health, /slots, /metrics run in ONE parallel batch (< 140 ms)
+            mgr = local_sidecars.SidecarRuntimeManager(
+                llama_endpoint=f"http://127.0.0.1:{port}"
+            )
+            mgr._llama_proc = _AliveProc()
+            events.clear()
+            t0 = _time.monotonic()
+            tel = mgr.get_llama_runtime_telemetry(timeout=0.5)
+            elapsed = _time.monotonic() - t0
+
+            self.assertTrue(tel["running"])
+            self.assertEqual(len(tel["slots"]), 1)
+            self.assertAlmostEqual(
+                tel["metrics_excerpt"].get("llamacpp:kv_cache_usage_ratio"), 0.42
+            )
+            self.assertLess(
+                elapsed,
+                0.14,
+                f"Managed parallel sidecar telemetry took {elapsed * 1000:.1f}ms (expected < 140ms)",
+            )
+            starts = {p: ts for kind, p, ts in events if kind == "start"}
+            ends = {p: ts for kind, p, ts in events if kind == "end"}
+            self.assertLess(
+                starts["/slots"],
+                ends["/metrics"],
+                "/slots and /metrics must overlap in parallel",
+            )
+            self.assertLess(
+                starts["/metrics"],
+                ends["/slots"],
+                "/slots and /metrics must overlap in parallel",
+            )
+
+            # 2. External sidecar (_llama_proc is None): loopback detection still works and /slots + /metrics run in parallel
+            mgr_ext = local_sidecars.SidecarRuntimeManager(
+                llama_endpoint=f"http://127.0.0.1:{port}"
+            )
+            events.clear()
+            t0 = _time.monotonic()
+            tel_ext = mgr_ext.get_llama_runtime_telemetry(timeout=0.5)
+            elapsed_ext = _time.monotonic() - t0
+
+            self.assertTrue(tel_ext["running"])
+            self.assertEqual(len(tel_ext["slots"]), 1)
+            self.assertLess(
+                elapsed_ext,
+                0.35,
+                f"External sidecar telemetry took {elapsed_ext * 1000:.1f}ms",
+            )
+            ext_starts = {p: ts for kind, p, ts in events if kind == "start"}
+            ext_ends = {p: ts for kind, p, ts in events if kind == "end"}
+            self.assertLess(
+                ext_starts["/slots"],
+                ext_ends["/metrics"],
+                "External sidecar /slots and /metrics must overlap in parallel",
+            )
+            self.assertLess(
+                ext_starts["/metrics"],
+                ext_ends["/slots"],
+                "External sidecar /slots and /metrics must overlap in parallel",
+            )
+
+            # 3. Stalled sidecar: total elapsed time stays bounded by a single timeout window
+            delay_cfg["sec"] = 1.2
+            t0 = _time.monotonic()
+            tel_stall = mgr.get_llama_runtime_telemetry(timeout=0.25)
+            elapsed_stall = _time.monotonic() - t0
+            self.assertFalse(tel_stall["running"])
+            self.assertLess(
+                elapsed_stall,
+                0.55,
+                f"Stalled sidecar blocked for {elapsed_stall * 1000:.1f}ms (exceeds single timeout budget)",
+            )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

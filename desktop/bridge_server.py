@@ -16,6 +16,7 @@ high-speed endpoints for the HUGUR Studio Desktop UI:
 from __future__ import annotations
 
 import base64
+import copy
 import errno
 import hmac
 import io
@@ -2028,8 +2029,142 @@ _GRAPH_BRIDGE_CACHE: Dict[str, WorkspaceGraphBridge] = {}
 _GRAPH_BRIDGE_LOCK = threading.RLock()
 
 
+class _DeepHardwareSnapshotCoordinator:
+    """Thread-safe single-flight coordinator with a short monotonic TTL for deep hardware snapshots."""
+
+    def __init__(self, ttl_sec: float = 1.5) -> None:
+        self.ttl_sec = float(ttl_sec)
+        self._lock = threading.Lock()
+        self._cached_snap: Optional[Dict[str, Any]] = None
+        self._cached_at: float = 0.0
+        self._in_flight: Optional[Dict[str, Any]] = None
+        self._generation: int = 0
+
+    def get(self, *, cpu_sample_ms: int = 15, fresh: bool = False) -> Dict[str, Any]:
+        while True:
+            waiter: Optional[Dict[str, Any]] = None
+            is_leader = False
+            start_gen = 0
+            with self._lock:
+                now = time.monotonic()
+                if (
+                    not fresh
+                    and self._cached_snap is not None
+                    and (now - self._cached_at) < self.ttl_sec
+                ):
+                    return copy.deepcopy(self._cached_snap)
+                if not fresh and self._in_flight is not None:
+                    waiter = self._in_flight
+                elif self._in_flight is None:
+                    start_gen = self._generation
+                    waiter = {
+                        "event": threading.Event(),
+                        "result": None,
+                        "error": None,
+                    }
+                    self._in_flight = waiter
+                    is_leader = True
+                else:
+                    # fresh=True while another probe is already in-flight: run an independent live probe
+                    start_gen = self._generation
+                    is_leader = False
+                    waiter = None
+
+            if waiter is not None and not is_leader:
+                waiter["event"].wait()
+                if waiter["error"] is not None:
+                    raise waiter["error"]
+                if waiter["result"] is not None:
+                    return copy.deepcopy(waiter["result"])
+                continue
+
+            if is_leader and waiter is not None:
+                try:
+                    snap = hardware_deep_probe.get_deep_hardware_snapshot(
+                        cpu_sample_ms=cpu_sample_ms
+                    )
+                except BaseException as exc:
+                    with self._lock:
+                        waiter["error"] = exc
+                        if self._in_flight is waiter:
+                            self._in_flight = None
+                        waiter["event"].set()
+                    raise
+                with self._lock:
+                    if self._generation == start_gen:
+                        self._cached_snap = copy.deepcopy(snap)
+                        self._cached_at = time.monotonic()
+                    waiter["result"] = snap
+                    if self._in_flight is waiter:
+                        self._in_flight = None
+                    waiter["event"].set()
+                return copy.deepcopy(snap)
+
+            # Independent fresh probe path when another probe was already in-flight
+            snap = hardware_deep_probe.get_deep_hardware_snapshot(
+                cpu_sample_ms=cpu_sample_ms
+            )
+            with self._lock:
+                if self._generation == start_gen:
+                    self._cached_snap = copy.deepcopy(snap)
+                    self._cached_at = time.monotonic()
+            return copy.deepcopy(snap)
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._generation += 1
+            self._cached_snap = None
+            self._cached_at = 0.0
+
+
+_DEEP_HW_SNAPSHOT_COORDINATOR = _DeepHardwareSnapshotCoordinator(ttl_sec=1.5)
+
+
+def _get_shared_deep_hardware_snapshot(
+    cpu_sample_ms: int = 15, fresh: bool = False
+) -> Dict[str, Any]:
+    return _DEEP_HW_SNAPSHOT_COORDINATOR.get(cpu_sample_ms=cpu_sample_ms, fresh=fresh)
+
+
+def _invalidate_deep_hardware_snapshot_cache() -> None:
+    global _HARDWARE_CACHE, _HARDWARE_CACHE_TS
+    _DEEP_HW_SNAPSHOT_COORDINATOR.invalidate()
+    _HARDWARE_CACHE = None
+    _HARDWARE_CACHE_TS = 0.0
+
+
+def _is_truthy_query_flag(
+    query_params: Optional[Dict[str, List[str]]], key: str
+) -> bool:
+    if not query_params:
+        return False
+    raw = str((query_params.get(key) or [""])[0] or "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def _get_saved_hw_resource_profile() -> str:
+    try:
+        return (
+            str(
+                load_user_config(get_user_config_path()).get(
+                    "hw_resource_profile", "auto_balanced"
+                )
+                or "auto_balanced"
+            )
+            .strip()
+            .lower()
+        )
+    except Exception:
+        _log.debug(
+            "_get_saved_hw_resource_profile suppressed exception",
+            exc_info=True,
+        )
+        return "auto_balanced"
+
+
 def _mcp_tool_refresh_hw(_args: Dict[str, Any]) -> Dict[str, Any]:
-    snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
+    fresh = bool((_args or {}).get("fresh"))
+    snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=15, fresh=fresh)
     mgr = _get_active_sidecar_manager()
     sidecar_tel = mgr.get_llama_runtime_telemetry(timeout=0.5)
     local_models, _ = get_all_installed_local_models()
@@ -2044,9 +2179,12 @@ def _mcp_tool_refresh_hw(_args: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _mcp_tool_reclaim_mem(_args: Dict[str, Any]) -> Dict[str, Any]:
-    return memory_optimizer.prepare_memory_for_engine(
-        "manual", sidecar_mgr=_get_active_sidecar_manager()
-    )
+    try:
+        return memory_optimizer.prepare_memory_for_engine(
+            "manual", sidecar_mgr=_get_active_sidecar_manager()
+        )
+    finally:
+        _invalidate_deep_hardware_snapshot_cache()
 
 
 def _create_mcp_apps_host() -> Any:
@@ -4350,13 +4488,23 @@ _HARDWARE_CACHE_TS: float = 0.0
 _HARDWARE_CACHE_TTL: float = 300.0
 
 
-def detect_system_hardware() -> Dict[str, Any]:
+def detect_system_hardware(
+    deep_snapshot: Optional[Dict[str, Any]] = None, fresh: bool = False
+) -> Dict[str, Any]:
     """Inspect local hardware: exact OS, CPU, GPU, RAM, Commit, VRAM and Storage."""
     global _HARDWARE_CACHE, _HARDWARE_CACHE_TS
     now = time.time()
-    if _HARDWARE_CACHE is None or (now - _HARDWARE_CACHE_TS) > _HARDWARE_CACHE_TTL:
+    if (
+        fresh
+        or _HARDWARE_CACHE is None
+        or (now - _HARDWARE_CACHE_TS) > _HARDWARE_CACHE_TTL
+    ):
         try:
-            deep = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
+            deep = (
+                deep_snapshot
+                if isinstance(deep_snapshot, dict)
+                else _get_shared_deep_hardware_snapshot(cpu_sample_ms=15, fresh=fresh)
+            )
             cpu = deep.get("cpu") or {}
             mem = deep.get("memory") or {}
             gpu_list = (deep.get("gpu") or {}).get("gpus") or []
@@ -4396,17 +4544,27 @@ def detect_system_hardware() -> Dict[str, Any]:
 
     if _HARDWARE_CACHE is not None:
         try:
-            default_root = platform_ops.get_default_storage_root()
-            total, used, free = shutil.disk_usage(default_root)
-            _HARDWARE_CACHE["storage"]["drive"] = default_root
-            _HARDWARE_CACHE["storage"]["total_gb"] = round(total / (1024**3), 1)
-            _HARDWARE_CACHE["storage"]["free_gb"] = round(free / (1024**3), 1)
-            _HARDWARE_CACHE["storage"]["used_gb"] = round(used / (1024**3), 1)
-            mem_live = hardware_deep_probe.read_memory_commit_info()
-            if mem_live.get("avail_phys_mb") is not None:
-                _HARDWARE_CACHE["ram_avail_gb"] = round(
-                    float(mem_live["avail_phys_mb"]) / 1024.0, 2
-                )
+            if isinstance(deep_snapshot, dict):
+                snap_storage = deep_snapshot.get("storage")
+                if isinstance(snap_storage, dict):
+                    _HARDWARE_CACHE["storage"] = dict(snap_storage)
+                snap_mem = deep_snapshot.get("memory") or {}
+                if snap_mem.get("avail_phys_mb") is not None:
+                    _HARDWARE_CACHE["ram_avail_gb"] = round(
+                        float(snap_mem["avail_phys_mb"]) / 1024.0, 2
+                    )
+            else:
+                default_root = platform_ops.get_default_storage_root()
+                total, used, free = shutil.disk_usage(default_root)
+                _HARDWARE_CACHE["storage"]["drive"] = default_root
+                _HARDWARE_CACHE["storage"]["total_gb"] = round(total / (1024**3), 1)
+                _HARDWARE_CACHE["storage"]["free_gb"] = round(free / (1024**3), 1)
+                _HARDWARE_CACHE["storage"]["used_gb"] = round(used / (1024**3), 1)
+                mem_live = hardware_deep_probe.read_memory_commit_info()
+                if mem_live.get("avail_phys_mb") is not None:
+                    _HARDWARE_CACHE["ram_avail_gb"] = round(
+                        float(mem_live["avail_phys_mb"]) / 1024.0, 2
+                    )
         except Exception:
             _log.debug(
                 "detect_system_hardware (line 2521) suppressed exception", exc_info=True
@@ -8365,38 +8523,39 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
         # 11. Doctor / Hardware telemetry / System Capabilities
         elif path in ("/api/doctor", "/api/system/hardware"):
-            self._handle_doctor()
+            self._handle_doctor(query_params)
         elif path == "/api/system/capabilities":
             self._send_json(get_system_capabilities())
         elif path == "/api/hardware/deep_status":
-            snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
+            fresh = _is_truthy_query_flag(query_params, "fresh")
+            include_fit = _is_truthy_query_flag(query_params, "include_fit_matrix")
+            snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=15, fresh=fresh)
             mgr = _get_active_sidecar_manager()
             sidecar_tel = mgr.get_llama_runtime_telemetry(timeout=0.5)
-            prof_val = "auto_balanced"
-            try:
-                prof_val = load_user_config(get_user_config_path()).get(
-                    "hw_resource_profile", "auto_balanced"
-                )
-            except Exception:
-                _log.debug(
-                    "PAIBridgeHandler.do_GET (line 4706) suppressed exception",
-                    exc_info=True,
-                )
-            self._send_json(
-                {
-                    "success": True,
-                    "deep_hardware": snap,
-                    "sidecar_telemetry": sidecar_tel,
-                    "profile": prof_val,
-                }
+            req_prof = (
+                str((query_params.get("profile") or [""])[0] or "").strip().lower()
             )
+            prof_val = req_prof or _get_saved_hw_resource_profile()
+            payload: Dict[str, Any] = {
+                "success": True,
+                "deep_hardware": snap,
+                "sidecar_telemetry": sidecar_tel,
+                "profile": prof_val,
+            }
+            if include_fit:
+                local_models, _ = get_all_installed_local_models()
+                payload["fit_matrix"] = model_resource_manager.build_model_fit_matrix(
+                    local_models, hw_snapshot=snap, profile=prof_val
+                )
+            self._send_json(payload)
         elif path == "/api/hardware/model_fit_matrix":
+            fresh = _is_truthy_query_flag(query_params, "fresh")
             prof = (
                 (query_params.get("profile", ["auto_balanced"])[0] or "auto_balanced")
                 .strip()
                 .lower()
             )
-            snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
+            snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=15, fresh=fresh)
             local_models, _ = get_all_installed_local_models()
             matrix = model_resource_manager.build_model_fit_matrix(
                 local_models, hw_snapshot=snap, profile=prof
@@ -10726,11 +10885,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
         elif path == "/api/system/optimize_memory":
             stop_all = bool(body.get("stop_all_engines", True))
-            res_opt = memory_optimizer.prepare_memory_for_engine(
-                target_engine="manual",
-                sidecar_mgr=_get_active_sidecar_manager(),
-                stop_all_sidecars=stop_all,
-            )
+            try:
+                res_opt = memory_optimizer.prepare_memory_for_engine(
+                    target_engine="manual",
+                    sidecar_mgr=_get_active_sidecar_manager(),
+                    stop_all_sidecars=stop_all,
+                )
+            finally:
+                _invalidate_deep_hardware_snapshot_cache()
             res_opt["top_external_apps"] = (
                 memory_optimizer.get_top_external_memory_consumers(limit=5)
             )
@@ -11688,35 +11850,52 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             }
         )
 
-    def _handle_doctor(self) -> None:
+    def _handle_doctor(
+        self, query_params: Optional[Dict[str, List[str]]] = None
+    ) -> None:
         # Live Deep Hardware inspection (Physical RAM, Commit Charge, VRAM, CPU ISA)
-        hw = detect_system_hardware()
-        deep = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
+        fresh = _is_truthy_query_flag(query_params, "fresh")
+        include_fit = _is_truthy_query_flag(query_params, "include_fit_matrix")
+        include_sidecar = _is_truthy_query_flag(query_params, "include_sidecar")
+        deep = _get_shared_deep_hardware_snapshot(cpu_sample_ms=15, fresh=fresh)
+        hw = detect_system_hardware(deep_snapshot=deep, fresh=fresh)
         mem = deep.get("memory") or {}
         avail_gb = (
             round(float(mem["avail_phys_mb"]) / 1024.0, 2)
             if mem.get("avail_phys_mb") is not None
             else hw.get("ram_avail_gb", hw["ram_total_gb"])
         )
-        self._send_json(
-            {
-                "platform": hw["os"],
-                "platform_os": platform_ops.get_platform_os(),
-                "python_version": sys.version.split()[0],
-                "ram": {
-                    "total_gb": hw["ram_total_gb"],
-                    "available_gb": avail_gb,
-                    "commit_total_mb": mem.get("commit_total_mb"),
-                    "commit_limit_mb": mem.get("commit_limit_mb"),
-                    "commit_pct": mem.get("commit_pct"),
-                },
-                "hardware": hw,
-                "deep_hardware": deep,
-                "internet_enabled": is_internet_enabled(),
-                "factcheck_enabled": is_factcheck_enabled(),
-                "active_model": get_current_model(),
-            }
+        req_prof = (
+            str(((query_params or {}).get("profile") or [""])[0] or "").strip().lower()
         )
+        prof_val = req_prof or _get_saved_hw_resource_profile()
+        payload: Dict[str, Any] = {
+            "platform": hw["os"],
+            "platform_os": platform_ops.get_platform_os(),
+            "python_version": sys.version.split()[0],
+            "ram": {
+                "total_gb": hw["ram_total_gb"],
+                "available_gb": avail_gb,
+                "commit_total_mb": mem.get("commit_total_mb"),
+                "commit_limit_mb": mem.get("commit_limit_mb"),
+                "commit_pct": mem.get("commit_pct"),
+            },
+            "hardware": hw,
+            "deep_hardware": deep,
+            "profile": prof_val,
+            "internet_enabled": is_internet_enabled(),
+            "factcheck_enabled": is_factcheck_enabled(),
+            "active_model": get_current_model(),
+        }
+        if include_fit:
+            local_models, _ = get_all_installed_local_models()
+            payload["fit_matrix"] = model_resource_manager.build_model_fit_matrix(
+                local_models, hw_snapshot=deep, profile=prof_val
+            )
+        if include_sidecar:
+            mgr = _get_active_sidecar_manager()
+            payload["sidecar_telemetry"] = mgr.get_llama_runtime_telemetry(timeout=0.5)
+        self._send_json(payload)
 
     def _handle_projects_list(self) -> None:
         data = load_projects_data()
