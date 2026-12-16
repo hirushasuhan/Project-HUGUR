@@ -1445,13 +1445,29 @@ worker_proc = subprocess.Popen(
     [py_exe, "-I", "-B", "-s", os.path.join(scratch_dir, "_pai_worker.py")],
     stdin=subprocess.PIPE,
     stdout=subprocess.PIPE,
-    stderr=subprocess.DEVNULL,
+    stderr=subprocess.PIPE,
     close_fds=True,
     cwd=scratch_dir,
     env=worker_env,
     text=True,
     creationflags=(0x08000000 if sys.platform == "win32" else 0),
 )
+
+def _drain_worker_stderr(pipe):
+    try:
+        while pipe.read(4096):
+            pass
+    except Exception:
+        pass
+    finally:
+        try:
+            pipe.close()
+        except Exception:
+            pass
+
+if worker_proc.stderr is not None:
+    import threading
+    threading.Thread(target=_drain_worker_stderr, args=(worker_proc.stderr,), daemon=True).start()
 
 handshake_line = worker_proc.stdout.readline()
 worker_symbols = []
