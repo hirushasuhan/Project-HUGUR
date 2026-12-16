@@ -8,7 +8,7 @@
 //! - Strict scalar verification rejecting malleated s >= L signatures
 //! - RFC 8032 test vectors cross-checked
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 // ==============================================================================
 // 1. SHA-512 (FIPS 180-4) Pure Rust Implementation

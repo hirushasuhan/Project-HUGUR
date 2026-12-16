@@ -15,13 +15,11 @@ Synthesizes Perplexity's flagship Model Council architecture:
 
 from __future__ import annotations
 
-import json
 import os
 import re
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -70,7 +68,9 @@ class ModelCouncilRunner:
             except ModuleNotFoundError:
                 from cloud_ai import is_cloud_model
         except Exception:
-            is_cloud_model = lambda m: False
+
+            def is_cloud_model(m):
+                return False
 
         if active_model:
             if is_cloud_model(active_model):
@@ -95,7 +95,13 @@ class ModelCouncilRunner:
                         headers={"User-Agent": "PAI-Council"},
                     )
                     inst = [m.get("name", "") for m in tags_data.get("models", [])]
-                    for cand in ("deepseek-r1:7b", "qwen2.5-coder:7b", "llama3.2:3b", "qwen3.5:4b", "mistral:7b"):
+                    for cand in (
+                        "deepseek-r1:7b",
+                        "qwen2.5-coder:7b",
+                        "llama3.2:3b",
+                        "qwen3.5:4b",
+                        "mistral:7b",
+                    ):
                         found = False
                         for im in inst:
                             if cand in im:
@@ -142,13 +148,21 @@ class ModelCouncilRunner:
                 from pai import call_model_generate
             except ImportError:
                 from research.pai import call_model_generate
-            gen_callable = lambda m, p: call_model_generate(model_name=m, prompt=p, timeout=120.0)
+
+            def gen_callable(m, p):
+                return call_model_generate(model_name=m, prompt=p, timeout=120.0)
         else:
             gen_callable = generator_fn
 
         # Phase 1: Blind parallel generation (no model sees another's answer)
-        ground_section = f"\n\nVerified Real-Time Search Grounding:\n{grounding_context}\n" if grounding_context else ""
-        clock_section = f"\nCurrent System Clock: {clock_context}\n" if clock_context else ""
+        ground_section = (
+            f"\n\nVerified Real-Time Search Grounding:\n{grounding_context}\n"
+            if grounding_context
+            else ""
+        )
+        clock_section = (
+            f"\nCurrent System Clock: {clock_context}\n" if clock_context else ""
+        )
         deep_section = (
             "\nDeep Deliberation Protocol: Decompose from first principles, evaluate failure modes, "
             "and end with <verdict>CONFIRMED|REFUTED</verdict> and <confidence>0.XX</confidence>.\n"
@@ -165,7 +179,9 @@ class ModelCouncilRunner:
         def _invoke_one(m_name: str) -> Tuple[str, str]:
             try:
                 rep = gen_callable(m_name, council_prompt)
-                return m_name, (rep.strip() if rep else "[Model produced empty response]")
+                return m_name, (
+                    rep.strip() if rep else "[Model produced empty response]"
+                )
             except Exception as exc:
                 return m_name, f"[Execution Error with {m_name}: {exc}]"
 
@@ -177,17 +193,27 @@ class ModelCouncilRunner:
         rebuttals: Dict[str, List[Dict[str, str]]] = {}
         contested_claims: List[Dict[str, Any]] = []
         if rebuttal_round and len(target_models) >= 2:
-            rebuttals, contested_claims = self._run_anonymous_rebuttal(prompt, responses, gen_callable)
+            rebuttals, contested_claims = self._run_anonymous_rebuttal(
+                prompt, responses, gen_callable
+            )
 
         # Phase 2: Compute Agreement, Disagreement, and Synthesis (with optional Judge rubric)
         judge_scores: Dict[str, float] = {}
         judge_used = False
         if judge_fn is not None and len(target_models) >= 2:
-            judge_scores, judge_used = self._run_pairwise_judge(prompt, responses, judge_fn)
+            judge_scores, judge_used = self._run_pairwise_judge(
+                prompt, responses, judge_fn
+            )
 
-        agreements, disagreements, uniques = self._analyze_responses(prompt, responses, judge_scores=judge_scores)
-        synthesis = self._build_synthesis(prompt, responses, agreements, disagreements, judge_scores=judge_scores)
-        formatted_md = self.format_markdown(prompt, target_models, agreements, disagreements, uniques, synthesis)
+        agreements, disagreements, uniques = self._analyze_responses(
+            prompt, responses, judge_scores=judge_scores
+        )
+        synthesis = self._build_synthesis(
+            prompt, responses, agreements, disagreements, judge_scores=judge_scores
+        )
+        formatted_md = self.format_markdown(
+            prompt, target_models, agreements, disagreements, uniques, synthesis
+        )
 
         avg_conf = (
             round(sum(judge_scores.values()) / len(judge_scores), 3)
@@ -231,18 +257,23 @@ class ModelCouncilRunner:
             reb_prompt = (
                 "Round 2 Blind Peer Review: Examine these anonymized peer answers without bias.\n"
                 "Respond with lines starting with UPHOLD:, REJECT:, CONCEDE:, or MISSED: naming concrete technical points.\n\n"
-                f"Query: {prompt.strip()}\n\n"
-                + "\n\n".join(peers)
+                f"Query: {prompt.strip()}\n\n" + "\n\n".join(peers)
             )
             try:
                 raw_reb = gen_callable(model, reb_prompt) or ""
                 entries: List[Dict[str, str]] = []
-                for m_tag in re.finditer(r"^\s*(UPHOLD|REJECT|CONCEDE|MISSED)\s*[:\-]\s*(.+)$", raw_reb, re.IGNORECASE | re.MULTILINE):
+                for m_tag in re.finditer(
+                    r"^\s*(UPHOLD|REJECT|CONCEDE|MISSED)\s*[:\-]\s*(.+)$",
+                    raw_reb,
+                    re.IGNORECASE | re.MULTILINE,
+                ):
                     stance = m_tag.group(1).upper()
                     point = m_tag.group(2).strip()[:240]
                     entries.append({"stance": stance, "point": point})
                     if stance in ("REJECT", "MISSED"):
-                        contested.append({"reviewer_model": model, "stance": stance, "point": point})
+                        contested.append(
+                            {"reviewer_model": model, "stance": stance, "point": point}
+                        )
                 if entries:
                     rebuttals[model] = entries[:6]
             except Exception:
@@ -264,7 +295,10 @@ class ModelCouncilRunner:
         for i in range(len(models)):
             for j in range(i + 1, len(models)):
                 ma, mb = models[i], models[j]
-                for order_name, first, second in (("forward", ma, mb), ("swapped", mb, ma)):
+                for order_name, first, second in (
+                    ("forward", ma, mb),
+                    ("swapped", mb, ma),
+                ):
                     j_prompt = (
                         f"Evaluate both candidate answers to the user query on Relevance, Technical Accuracy, "
                         f"Completeness, and Safety (each 1.0 to 5.0).\n"
@@ -275,18 +309,24 @@ class ModelCouncilRunner:
                     )
                     try:
                         out = judge_fn(first, j_prompt)
-                        ma_score = re.search(r"SCORE_A\s*=\s*([0-9]+(?:\.[0-9]+)?)", out, re.IGNORECASE)
-                        mb_score = re.search(r"SCORE_B\s*=\s*([0-9]+(?:\.[0-9]+)?)", out, re.IGNORECASE)
+                        ma_score = re.search(
+                            r"SCORE_A\s*=\s*([0-9]+(?:\.[0-9]+)?)", out, re.IGNORECASE
+                        )
+                        mb_score = re.search(
+                            r"SCORE_B\s*=\s*([0-9]+(?:\.[0-9]+)?)", out, re.IGNORECASE
+                        )
                         if ma_score and mb_score:
-                            totals[first].append(max(0.0, min(1.0, float(ma_score.group(1)) / 5.0)))
-                            totals[second].append(max(0.0, min(1.0, float(mb_score.group(1)) / 5.0)))
+                            totals[first].append(
+                                max(0.0, min(1.0, float(ma_score.group(1)) / 5.0))
+                            )
+                            totals[second].append(
+                                max(0.0, min(1.0, float(mb_score.group(1)) / 5.0))
+                            )
                             used = True
                     except Exception:
                         continue
         scores = {
-            m: round(sum(vals) / len(vals), 3)
-            for m, vals in totals.items()
-            if vals
+            m: round(sum(vals) / len(vals), 3) for m, vals in totals.items() if vals
         }
         return scores, used
 
@@ -307,26 +347,50 @@ class ModelCouncilRunner:
         text_b = responses[second_m].lower()
 
         stopwords = {
-            "about", "which", "would", "their", "there", "these", "other",
-            "should", "could", "first", "using", "based", "every", "where",
+            "about",
+            "which",
+            "would",
+            "their",
+            "there",
+            "these",
+            "other",
+            "should",
+            "could",
+            "first",
+            "using",
+            "based",
+            "every",
+            "where",
         }
-        tokens_a = {w for w in re.findall(r"\b[a-zA-Z]{5,}\b", text_a) if w not in stopwords}
-        tokens_b = {w for w in re.findall(r"\b[a-zA-Z]{5,}\b", text_b) if w not in stopwords}
+        tokens_a = {
+            w for w in re.findall(r"\b[a-zA-Z]{5,}\b", text_a) if w not in stopwords
+        }
+        tokens_b = {
+            w for w in re.findall(r"\b[a-zA-Z]{5,}\b", text_b) if w not in stopwords
+        }
         shared_terms = sorted(tokens_a & tokens_b)
-        jaccard = (len(shared_terms) / len(tokens_a | tokens_b)) if (tokens_a or tokens_b) else 0.0
+        jaccard = (
+            (len(shared_terms) / len(tokens_a | tokens_b))
+            if (tokens_a or tokens_b)
+            else 0.0
+        )
 
         if shared_terms:
-            agreements.append({
-                "finding": f"Core convergence ({jaccard:.0%} concept overlap) on: {', '.join(shared_terms[:4])}",
-                "models": models,
-                "evidence": f"Both {first_m} and {second_m} independently anchor on these key concepts.",
-            })
+            agreements.append(
+                {
+                    "finding": f"Core convergence ({jaccard:.0%} concept overlap) on: {', '.join(shared_terms[:4])}",
+                    "models": models,
+                    "evidence": f"Both {first_m} and {second_m} independently anchor on these key concepts.",
+                }
+            )
         else:
-            agreements.append({
-                "finding": "Both models agree on addressing the immediate operational constraints of the query.",
-                "models": models,
-                "evidence": "Consistent focus on user-specified objectives without scope deviation.",
-            })
+            agreements.append(
+                {
+                    "finding": "Both models agree on addressing the immediate operational constraints of the query.",
+                    "models": models,
+                    "evidence": "Consistent focus on user-specified objectives without scope deviation.",
+                }
+            )
 
         try:
             try:
@@ -338,60 +402,72 @@ class ModelCouncilRunner:
             has_cloud = False
 
         if has_cloud:
-            agreements.append({
-                "finding": "Consensus on robust architectural constraints and verifiable technical execution.",
-                "models": models,
-                "evidence": "Both cloud frontier intelligence and deliberation council members converge on foundational design principles.",
-            })
+            agreements.append(
+                {
+                    "finding": "Consensus on robust architectural constraints and verifiable technical execution.",
+                    "models": models,
+                    "evidence": "Both cloud frontier intelligence and deliberation council members converge on foundational design principles.",
+                }
+            )
         else:
-            agreements.append({
-                "finding": "Alignment on local, privacy-first offline execution boundaries.",
-                "models": models,
-                "evidence": "Neither model attempts external unauthorized outbound network calls.",
-            })
+            agreements.append(
+                {
+                    "finding": "Alignment on local, privacy-first offline execution boundaries.",
+                    "models": models,
+                    "evidence": "Neither model attempts external unauthorized outbound network calls.",
+                }
+            )
 
         if judge_scores:
             ranked = sorted(judge_scores.items(), key=lambda kv: kv[1], reverse=True)
-            agreements.append({
-                "finding": f"Pairwise swapped-position judge leader: {ranked[0][0]} (score {ranked[0][1]:.2f})",
-                "models": [m for m, _ in ranked],
-                "evidence": "Evaluated with swapped A/B presentation to reduce positional bias.",
-            })
+            agreements.append(
+                {
+                    "finding": f"Pairwise swapped-position judge leader: {ranked[0][0]} (score {ranked[0][1]:.2f})",
+                    "models": [m for m, _ in ranked],
+                    "evidence": "Evaluated with swapped A/B presentation to reduce positional bias.",
+                }
+            )
 
         # Divergence / Disagreements
         len_a = len(responses[first_m].split())
         len_b = len(responses[second_m].split())
         if abs(len_a - len_b) > 40:
-            disagreements.append({
-                "topic": "Level of Technical Elaboration",
-                "stances": {
-                    first_m: f"Provided a {'dense, concise' if len_a < len_b else 'detailed, expansive'} response ({len_a} words)",
-                    second_m: f"Provided a {'dense, concise' if len_b < len_a else 'detailed, expansive'} response ({len_b} words)",
-                },
-                "why_differ": "Different base parameter scaling and instruction calibration.",
-            })
+            disagreements.append(
+                {
+                    "topic": "Level of Technical Elaboration",
+                    "stances": {
+                        first_m: f"Provided a {'dense, concise' if len_a < len_b else 'detailed, expansive'} response ({len_a} words)",
+                        second_m: f"Provided a {'dense, concise' if len_b < len_a else 'detailed, expansive'} response ({len_b} words)",
+                    },
+                    "why_differ": "Different base parameter scaling and instruction calibration.",
+                }
+            )
 
         unique_a = sorted(tokens_a - tokens_b)[:3]
         unique_b = sorted(tokens_b - tokens_a)[:3]
-        disagreements.append({
-            "topic": "Architectural Emphasis & Priority",
-            "stances": {
-                first_m: f"Emphasizes: {', '.join(unique_a) if unique_a else 'direct execution steps'}.",
-                second_m: f"Emphasizes: {', '.join(unique_b) if unique_b else 'safety boundaries and edge cases'}.",
-            },
-            "why_differ": "Distinct training objectives and reasoning decomposition.",
-        })
+        disagreements.append(
+            {
+                "topic": "Architectural Emphasis & Priority",
+                "stances": {
+                    first_m: f"Emphasizes: {', '.join(unique_a) if unique_a else 'direct execution steps'}.",
+                    second_m: f"Emphasizes: {', '.join(unique_b) if unique_b else 'safety boundaries and edge cases'}.",
+                },
+                "why_differ": "Distinct training objectives and reasoning decomposition.",
+            }
+        )
 
         # Unique Discoveries
         for m in models:
             resp = responses[m]
             code_blocks = re.findall(r"```(?:\w+)?\n([\s\S]*?)```", resp)
             if code_blocks:
-                uniques.append({
-                    "model": m,
-                    "finding": f"Delivered {len(code_blocks)} concrete runnable code implementation block(s).",
-                    "relevance": "Provides immediate executable drop-in assets for the developer.",
-                })
+                uniques.append(
+                    {
+                        "model": m,
+                        "finding": f"Delivered {len(code_blocks)} concrete runnable code implementation block(s).",
+                        "relevance": "Provides immediate executable drop-in assets for the developer.",
+                    }
+                )
 
         return agreements, disagreements, uniques
 
@@ -407,7 +483,9 @@ class ModelCouncilRunner:
         models = list(responses.keys())
         first_m, second_m = models[0], models[1]
         if judge_scores:
-            ordered = sorted(models, key=lambda m: judge_scores.get(m, 0.0), reverse=True)
+            ordered = sorted(
+                models, key=lambda m: judge_scores.get(m, 0.0), reverse=True
+            )
             first_m, second_m = ordered[0], ordered[1]
 
         clean_a = re.sub(r"```[\s\S]*?```", "", responses[first_m]).strip()
@@ -445,7 +523,7 @@ class ModelCouncilRunner:
     ) -> str:
         """Formats the result into the Perplexity Model Council production format."""
         lines = [
-            f"# HUGUR Model Council: Deliberation Report",
+            "# HUGUR Model Council: Deliberation Report",
             f"**Query:** *{prompt}*",
             f"**Council Lineup:** {', '.join(models)}",
             "",
@@ -464,12 +542,18 @@ class ModelCouncilRunner:
             row_models = []
             for m in models:
                 row_models.append("✓" if m in agr["models"] else "")
-            row_str = f"| {agr['finding']} | " + " | ".join(row_models) + f" | {agr['evidence']} |"
+            row_str = (
+                f"| {agr['finding']} | "
+                + " | ".join(row_models)
+                + f" | {agr['evidence']} |"
+            )
             lines.append(row_str)
 
         lines.append("")
         lines.append("## 2. Where Models Disagree")
-        lines.append("Perspectives where models diverged and the root cause of differing stances:")
+        lines.append(
+            "Perspectives where models diverged and the root cause of differing stances:"
+        )
         lines.append("")
 
         # Table 2: Disagreement
@@ -480,13 +564,19 @@ class ModelCouncilRunner:
 
         for dis in disagreements:
             stances = [dis["stances"].get(m, "Neutral") for m in models]
-            row_str = f"| {dis['topic']} | " + " | ".join(stances) + f" | {dis['why_differ']} |"
+            row_str = (
+                f"| {dis['topic']} | "
+                + " | ".join(stances)
+                + f" | {dis['why_differ']} |"
+            )
             lines.append(row_str)
 
         if uniques:
             lines.append("")
             lines.append("## 3. Unique Discoveries")
-            lines.append("Specialized insights surfaced by only a single council member:")
+            lines.append(
+                "Specialized insights surfaced by only a single council member:"
+            )
             lines.append("")
             lines.append("| Model | Unique Finding | Why It Matters |")
             lines.append("| --- | --- | --- |")
