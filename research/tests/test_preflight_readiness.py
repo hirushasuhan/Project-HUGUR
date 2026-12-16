@@ -321,7 +321,9 @@ class TestPreflightAndReadiness(unittest.TestCase):
         self.assertEqual(rec_tight_disk["fit_tier"], "cpu")
 
     def test_ui_starter_cards_and_inline_setup_controls_present(self):
-        index_html = (REPO_ROOT / "desktop" / "ui" / "index.html").read_text(encoding="utf-8")
+        index_html = (REPO_ROOT / "desktop" / "ui" / "index.html").read_text(
+            encoding="utf-8"
+        )
         app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
 
         self.assertEqual(index_html.count('class="starter-prompt-card"'), 4)

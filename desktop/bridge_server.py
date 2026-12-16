@@ -5303,22 +5303,22 @@ def _parse_model_size_bytes(size_str: Any, size_gb: Any = None) -> int:
         try:
             gb_val = float(size_gb)
             if gb_val > 0:
-                return int(gb_val * (1024 ** 3))
+                return int(gb_val * (1024**3))
         except (TypeError, ValueError):
             pass
     text = str(size_str or "").strip().upper()
     m = re.search(r"(\d+(?:\.\d+)?)\s*(TB|GB|MB|KB|B)\b", text)
     if not m:
-        return int(2.0 * (1024 ** 3))
+        return int(2.0 * (1024**3))
     val = float(m.group(1))
     unit = m.group(2)
     mult = {
         "B": 1,
         "KB": 1024,
-        "MB": 1024 ** 2,
-        "GB": 1024 ** 3,
-        "TB": 1024 ** 4,
-    }.get(unit, 1024 ** 3)
+        "MB": 1024**2,
+        "GB": 1024**3,
+        "TB": 1024**4,
+    }.get(unit, 1024**3)
     return int(val * mult)
 
 
@@ -5349,7 +5349,9 @@ def _extract_vram_mb_from_hw(hw: Optional[Dict[str, Any]]) -> float:
         if m:
             best_mb = max(best_mb, float(m.group(1)) * 1024.0)
         else:
-            m_mb = re.search(r"(\d+(?:\.\d+)?)\s*MB\s*VRAM", str(g), flags=re.IGNORECASE)
+            m_mb = re.search(
+                r"(\d+(?:\.\d+)?)\s*MB\s*VRAM", str(g), flags=re.IGNORECASE
+            )
             if m_mb:
                 best_mb = max(best_mb, float(m_mb.group(1)))
     return best_mb
@@ -5367,18 +5369,32 @@ def select_recommended_first_model(
         from pai_setup import HardwareProfile, evaluate_model_fit
 
     hw_dict = hw if isinstance(hw, dict) else {}
-    st_dict = storage if isinstance(storage, dict) else (hw_dict.get("storage") if isinstance(hw_dict.get("storage"), dict) else {})
+    st_dict = (
+        storage
+        if isinstance(storage, dict)
+        else (
+            hw_dict.get("storage") if isinstance(hw_dict.get("storage"), dict) else {}
+        )
+    )
 
     raw_catalog = candidates if candidates is not None else DEFAULT_RECOMMENDED_MODELS
     eligible: List[Dict[str, Any]] = []
     for item in raw_catalog:
         if not isinstance(item, dict):
             continue
-        if item.get("runtime") in ("llama.cpp", "llama.cpp-ternary", "stable-diffusion.cpp", "cloud"):
+        if item.get("runtime") in (
+            "llama.cpp",
+            "llama.cpp-ternary",
+            "stable-diffusion.cpp",
+            "cloud",
+        ):
             continue
         if str(item.get("model_type") or "chat").lower() != "chat":
             continue
-        if str(item.get("category") or "").strip().lower() in _EXCLUDED_FIRST_MODEL_CATEGORIES:
+        if (
+            str(item.get("category") or "").strip().lower()
+            in _EXCLUDED_FIRST_MODEL_CATEGORIES
+        ):
             continue
         tag = str(item.get("tag") or item.get("name") or "").strip()
         if not tag:
@@ -5388,7 +5404,9 @@ def select_recommended_first_model(
     if not eligible:
         eligible = [dict(DEFAULT_RECOMMENDED_MODELS[0])]
 
-    def _compact_fallback(reason: str, fits_disk: bool = True, fits_ram: bool = True) -> Dict[str, Any]:
+    def _compact_fallback(
+        reason: str, fits_disk: bool = True, fits_ram: bool = True
+    ) -> Dict[str, Any]:
         # Prefer llama3.2:3b if disk allows, else llama3.2:1b
         free_gb_val = 0.0
         try:
@@ -5397,15 +5415,19 @@ def select_recommended_first_model(
             free_gb_val = 0.0
         preferred_tag = "llama3.2:1b" if (0 < free_gb_val < 5.0) else "llama3.2:3b"
         chosen = next(
-            (m for m in eligible if str(m.get("tag") or m.get("name") or "").lower() == preferred_tag),
+            (
+                m
+                for m in eligible
+                if str(m.get("tag") or m.get("name") or "").lower() == preferred_tag
+            ),
             eligible[0],
         )
         size_bytes = _parse_model_size_bytes(chosen.get("size"), chosen.get("size_gb"))
         return {
             "name": chosen.get("name") or chosen.get("tag") or preferred_tag,
             "tag": chosen.get("tag") or chosen.get("name") or preferred_tag,
-            "size": chosen.get("size") or f"{round(size_bytes / (1024 ** 3), 1)} GB",
-            "size_gb": round(size_bytes / (1024 ** 3), 2),
+            "size": chosen.get("size") or f"{round(size_bytes / (1024**3), 1)} GB",
+            "size_gb": round(size_bytes / (1024**3), 2),
             "desc": chosen.get("desc") or "",
             "category": chosen.get("category") or "Chat & Fast Reasoning",
             "fit_tier": "cpu",
@@ -5419,23 +5441,33 @@ def select_recommended_first_model(
     ram_total_gb = None
     ram_avail_gb = None
     try:
-        if hw_dict.get("ram_total_gb") is not None and float(hw_dict["ram_total_gb"]) > 0:
+        if (
+            hw_dict.get("ram_total_gb") is not None
+            and float(hw_dict["ram_total_gb"]) > 0
+        ):
             ram_total_gb = float(hw_dict["ram_total_gb"])
     except (TypeError, ValueError):
         ram_total_gb = None
     try:
-        if hw_dict.get("ram_avail_gb") is not None and float(hw_dict["ram_avail_gb"]) > 0:
+        if (
+            hw_dict.get("ram_avail_gb") is not None
+            and float(hw_dict["ram_avail_gb"]) > 0
+        ):
             ram_avail_gb = float(hw_dict["ram_avail_gb"])
     except (TypeError, ValueError):
         ram_avail_gb = None
 
     vram_mb = _extract_vram_mb_from_hw(hw_dict)
-    avail_ram_mb: Optional[float] = (ram_avail_gb * 1024.0) if ram_avail_gb is not None else (
-        (ram_total_gb * 1024.0 * 0.7) if ram_total_gb is not None else None
+    avail_ram_mb: Optional[float] = (
+        (ram_avail_gb * 1024.0)
+        if ram_avail_gb is not None
+        else ((ram_total_gb * 1024.0 * 0.7) if ram_total_gb is not None else None)
     )
 
     if avail_ram_mb is None and vram_mb <= 0:
-        return _compact_fallback("Compact fallback (hardware RAM/VRAM telemetry unavailable)")
+        return _compact_fallback(
+            "Compact fallback (hardware RAM/VRAM telemetry unavailable)"
+        )
 
     free_gb = None
     try:
@@ -5444,8 +5476,12 @@ def select_recommended_first_model(
     except (TypeError, ValueError):
         free_gb = None
     # If storage telemetry is unavailable, use a neutral non-blocking value while noting it
-    free_disk_bytes = int(free_gb * (1024 ** 3)) if free_gb is not None else int(64 * (1024 ** 3))
-    drive_label = str(st_dict.get("drive") or ("C:" if sys.platform == "win32" else "/"))
+    free_disk_bytes = (
+        int(free_gb * (1024**3)) if free_gb is not None else int(64 * (1024**3))
+    )
+    drive_label = str(
+        st_dict.get("drive") or ("C:" if sys.platform == "win32" else "/")
+    )
 
     total_gb = None
     try:
@@ -5453,7 +5489,11 @@ def select_recommended_first_model(
             total_gb = float(st_dict["total_gb"])
     except (TypeError, ValueError):
         total_gb = None
-    total_disk_bytes = int(total_gb * (1024 ** 3)) if total_gb is not None else max(free_disk_bytes, int(128 * (1024 ** 3)))
+    total_disk_bytes = (
+        int(total_gb * (1024**3))
+        if total_gb is not None
+        else max(free_disk_bytes, int(128 * (1024**3)))
+    )
 
     survey = HardwareProfile(
         total_ram_mb=float((ram_total_gb or 8.0) * 1024.0),
@@ -5461,7 +5501,9 @@ def select_recommended_first_model(
         free_disk_bytes=free_disk_bytes,
         total_disk_bytes=total_disk_bytes,
         model_drive=drive_label,
-        gpu_name=(hw_dict.get("gpus") or ["Integrated / CPU"])[0] if isinstance(hw_dict.get("gpus"), list) and hw_dict.get("gpus") else "Integrated / CPU",
+        gpu_name=(hw_dict.get("gpus") or ["Integrated / CPU"])[0]
+        if isinstance(hw_dict.get("gpus"), list) and hw_dict.get("gpus")
+        else "Integrated / CPU",
         dedicated_vram_mb=vram_mb,
         gpu_driver_version=None,
         cpu_cores=int(hw_dict.get("cores") or 4),
@@ -5496,7 +5538,9 @@ def select_recommended_first_model(
             "license": {"license_status": "verified"},
         }
         report = evaluate_model_fit(model_spec, survey)
-        fit_tier = report.fits_gpu if report.fits_gpu in ("full", "partial", "cpu") else "cpu"
+        fit_tier = (
+            report.fits_gpu if report.fits_gpu in ("full", "partial", "cpu") else "cpu"
+        )
         priority = _FIRST_MODEL_PRIORITY.get(tag.lower(), 40)
 
         # Build concise human-readable fit reason
@@ -5524,28 +5568,33 @@ def select_recommended_first_model(
             tier_rank.get(fit_tier, 1),
             priority,
         )
-        scored.append((
-            rank_key,
-            {
-                "name": item.get("name") or tag,
-                "tag": tag,
-                "size": item.get("size") or f"{round(size_bytes / (1024 ** 3), 1)} GB",
-                "size_gb": round(size_bytes / (1024 ** 3), 2),
-                "desc": item.get("desc") or "",
-                "category": item.get("category") or "Chat & Fast Reasoning",
-                "fit_tier": fit_tier,
-                "fit_label": tier_labels.get(fit_tier, "CPU Fit"),
-                "fit_reason": fit_reason,
-                "fits_disk": bool(report.fits_disk),
-                "fits_ram": bool(report.fits_ram),
-            },
-        ))
+        scored.append(
+            (
+                rank_key,
+                {
+                    "name": item.get("name") or tag,
+                    "tag": tag,
+                    "size": item.get("size")
+                    or f"{round(size_bytes / (1024**3), 1)} GB",
+                    "size_gb": round(size_bytes / (1024**3), 2),
+                    "desc": item.get("desc") or "",
+                    "category": item.get("category") or "Chat & Fast Reasoning",
+                    "fit_tier": fit_tier,
+                    "fit_label": tier_labels.get(fit_tier, "CPU Fit"),
+                    "fit_reason": fit_reason,
+                    "fits_disk": bool(report.fits_disk),
+                    "fits_ram": bool(report.fits_ram),
+                },
+            )
+        )
 
     if not scored:
         return _compact_fallback("Compact fallback")
 
     # If no model fits RAM or GPU, safely pick the smallest/compact model that fits disk
-    runnable_candidates = [pair for pair in scored if pair[0][0] == 1 and pair[0][1] == 1]
+    runnable_candidates = [
+        pair for pair in scored if pair[0][0] == 1 and pair[0][1] == 1
+    ]
     if not runnable_candidates:
         return _compact_fallback(
             "Compact CPU Fit (Low available RAM or disk)",
@@ -5564,13 +5613,21 @@ def _get_zero_key_cloud_recommendation() -> Dict[str, Any]:
     chosen_cfg: Dict[str, Any] = {}
     for pid in preferred_order:
         cfg = CLOUD_PROVIDERS.get(pid)
-        if isinstance(cfg, dict) and cfg.get("zero_key") and cfg.get("type", "chat") == "chat":
+        if (
+            isinstance(cfg, dict)
+            and cfg.get("zero_key")
+            and cfg.get("type", "chat") == "chat"
+        ):
             chosen_id = pid
             chosen_cfg = cfg
             break
     if not chosen_id:
         for pid, cfg in CLOUD_PROVIDERS.items():
-            if isinstance(cfg, dict) and cfg.get("zero_key") and cfg.get("type", "chat") == "chat":
+            if (
+                isinstance(cfg, dict)
+                and cfg.get("zero_key")
+                and cfg.get("type", "chat") == "chat"
+            ):
                 chosen_id = pid
                 chosen_cfg = cfg
                 break
@@ -5582,7 +5639,11 @@ def _get_zero_key_cloud_recommendation() -> Dict[str, Any]:
             "provider_url": "https://text.pollinations.ai/openai/chat/completions",
             "privacy_note": "Zero-key cloud routes via Pollinations.ai (prompts leave device).",
         }
-    display = str(chosen_cfg.get("display_name") or chosen_id).replace(" (Zero-Key)", "").strip()
+    display = (
+        str(chosen_cfg.get("display_name") or chosen_id)
+        .replace(" (Zero-Key)", "")
+        .strip()
+    )
     if chosen_id == "pollinations":
         display = "Pollinations.ai"
     return {
