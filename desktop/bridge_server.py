@@ -5016,9 +5016,16 @@ def _execute_local_ollama_query(
             abort_fn=abort_fn,
         )
     # Pre-inference swapper: evict resident llama.cpp / unrelated Ollama models before booting new Ollama model
+    ollama_online = False
     try:
-        memory_optimizer.prepare_memory_for_engine(
-            "ollama", sidecar_mgr=active_sc, target_model=model_name
+        prep_res = memory_optimizer.prepare_memory_for_engine(
+            "ollama",
+            sidecar_mgr=active_sc,
+            target_model=model_name,
+            include_post_telemetry=False,
+        )
+        ollama_online = bool(
+            isinstance(prep_res, dict) and prep_res.get("ollama_online")
         )
     except Exception:
         _log.debug(
@@ -5030,7 +5037,14 @@ def _execute_local_ollama_query(
     if not adm["allowed"]:
         return False, adm["reason"]
     num_ctx = min(num_ctx, int(adm["recommended_ctx_size"]))
-    ensure_ollama_server(timeout=8.0)
+    if not ollama_online:
+        server_ok = ensure_ollama_server(timeout=8.0)
+        if server_ok is False:
+            return (
+                False,
+                "Local AI service (Ollama) is not running on 127.0.0.1:11434 and could not be started automatically. "
+                "Please ensure Ollama is running, or switch to a Cloud AI model in the Cloud AI tab.",
+            )
     ollama_url = "http://127.0.0.1:11434/api/generate"
     use_stream = callable(on_token)
     payload: Dict[str, Any] = {
@@ -5452,9 +5466,16 @@ def _execute_local_ollama_chat(
         }
 
     # Pre-inference memory swapper & runtime admission gate before loading Ollama model
+    ollama_online = False
     try:
-        memory_optimizer.prepare_memory_for_engine(
-            "ollama", sidecar_mgr=active_sc, target_model=model_name
+        prep_res = memory_optimizer.prepare_memory_for_engine(
+            "ollama",
+            sidecar_mgr=active_sc,
+            target_model=model_name,
+            include_post_telemetry=False,
+        )
+        ollama_online = bool(
+            isinstance(prep_res, dict) and prep_res.get("ollama_online")
         )
     except Exception:
         _log.debug(
@@ -5466,7 +5487,8 @@ def _execute_local_ollama_chat(
     if not adm["allowed"]:
         return False, {"error": adm["reason"], "status": 503}
     num_ctx = min(num_ctx, int(adm["recommended_ctx_size"]))
-    ensure_ollama_server(timeout=8.0)
+    if not ollama_online:
+        ensure_ollama_server(timeout=8.0)
 
     ollama_url = "http://127.0.0.1:11434/api/chat"
     options: Dict[str, Any] = {
@@ -5718,9 +5740,16 @@ def _execute_local_ollama_embeddings(
         )
 
     # Pre-inference memory swapper & runtime admission gate before loading Ollama embedding model
+    ollama_online = False
     try:
-        memory_optimizer.prepare_memory_for_engine(
-            "ollama", sidecar_mgr=active_sc, target_model=model_name
+        prep_res = memory_optimizer.prepare_memory_for_engine(
+            "ollama",
+            sidecar_mgr=active_sc,
+            target_model=model_name,
+            include_post_telemetry=False,
+        )
+        ollama_online = bool(
+            isinstance(prep_res, dict) and prep_res.get("ollama_online")
         )
     except Exception:
         _log.debug(
@@ -5731,7 +5760,8 @@ def _execute_local_ollama_embeddings(
     adm = check_runtime_admission(model_name, size_gb=0.0)
     if not adm["allowed"]:
         return False, {"error": adm["reason"], "status": 503}
-    ensure_ollama_server(timeout=8.0)
+    if not ollama_online:
+        ensure_ollama_server(timeout=8.0)
 
     embed_url = "http://127.0.0.1:11434/api/embed"
     payload: Dict[str, Any] = {
@@ -15632,16 +15662,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         else:
             # 4. Other Local Ollama Model
-            server_ok = ensure_ollama_server(timeout=8.0)
-            if not server_ok:
-                return {
-                    "success": False,
-                    "error": (
-                        "Local AI service (Ollama) is not running on 127.0.0.1:11434 and could not be started automatically. "
-                        "Please ensure Ollama is running, or switch to a Cloud AI model in the Cloud AI tab."
-                    ),
-                }
-
             if installed_names and model not in installed_names:
                 model = resolve_local_virtual_model("auto", installed_names)
                 set_current_model(model)

@@ -428,13 +428,15 @@ def check_runtime_admission(
     est_gb = _estimate_model_size_gb(
         model_name, size_gb, streaming_image=streaming_image
     )
-    snap = hardware_telemetry.HardwareTelemetry().get_system_snapshot()
-    tier = snap["budget"].compute_tier
 
     if gguf_path is not None:
         meta = model_resource_manager.inspect_gguf_metadata(gguf_path)
         if not meta.get("valid"):
             err = meta.get("error") or "Invalid GGUF header"
+            snap = hardware_telemetry.HardwareTelemetry(
+                cpu_sample_ms=0
+            ).get_system_snapshot()
+            tier = snap["budget"].compute_tier
             raw_avail = snap.get("avail_ram_mb")
             avail_ram_fallback = (
                 round(max(0.0, float(raw_avail)), 1) if raw_avail is not None else 0.0
@@ -453,13 +455,26 @@ def check_runtime_admission(
 
     if os.environ.get("HUGUR_KV_PHYSICS_ADMISSION", "1") != "0":
         try:
-            deep_snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=10)
+            deep_snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=0)
+            budget_info = (
+                deep_snap.get("budget") if isinstance(deep_snap, dict) else None
+            )
+            if isinstance(budget_info, dict):
+                tier = str(budget_info.get("compute_tier") or "BALANCED")
+            elif budget_info is not None and hasattr(budget_info, "compute_tier"):
+                tier = str(budget_info.compute_tier)
+            else:
+                tier = "BALANCED"
             solved = model_resource_manager.solve_optimal_runtime_profile(
                 model_name=model_name,
                 weight_gb=est_gb,
                 hw_snapshot=deep_snap,
                 gguf_path=gguf_path,
                 profile=profile,
+            )
+            vram_free_mb = solved.get("vram_free_mb")
+            vram_mb = (
+                vram_free_mb if vram_free_mb is not None else _detect_nvidia_vram_mb()
             )
             return {
                 "allowed": bool(solved["allowed"]),
@@ -480,7 +495,7 @@ def check_runtime_admission(
                     "wddm_spillover_risk", solved.get("vram_spillover_risk", False)
                 ),
                 "avail_ram_mb": solved["effective_ram_mb"],
-                "vram_mb": solved["vram_free_mb"] or _detect_nvidia_vram_mb(),
+                "vram_mb": vram_mb,
                 "reason": solved["advisory"],
             }
         except Exception as exc:
@@ -490,13 +505,28 @@ def check_runtime_admission(
                 exc,
                 exc_info=True,
             )
-            raw_avail = snap.get("avail_ram_mb")
-            avail_ram_fallback = (
-                round(max(0.0, float(raw_avail)), 1) if raw_avail is not None else 0.0
-            )
+            fallback_tier = "BALANCED"
+            avail_ram_fallback = 0.0
+            try:
+                snap = hardware_telemetry.HardwareTelemetry(
+                    cpu_sample_ms=0
+                ).get_system_snapshot()
+                budget_fb = snap.get("budget") if isinstance(snap, dict) else None
+                if isinstance(budget_fb, dict):
+                    fallback_tier = str(budget_fb.get("compute_tier") or "BALANCED")
+                elif budget_fb is not None and hasattr(budget_fb, "compute_tier"):
+                    fallback_tier = str(budget_fb.compute_tier)
+                raw_avail = snap.get("avail_ram_mb") if isinstance(snap, dict) else None
+                if raw_avail is not None:
+                    avail_ram_fallback = round(max(0.0, float(raw_avail)), 1)
+            except Exception as snap_exc:
+                _log.debug(
+                    "Fallback HardwareTelemetry snapshot failed during fail-closed admission: %s",
+                    snap_exc,
+                )
             return {
                 "allowed": False,
-                "tier": tier,
+                "tier": fallback_tier,
                 "fit_mode": "LOW_HEADROOM_WARN",
                 "recommended_gpu_layers": 0,
                 "recommended_ctx_size": 2048,
@@ -508,6 +538,8 @@ def check_runtime_admission(
                 ),
             }
 
+    snap = hardware_telemetry.HardwareTelemetry(cpu_sample_ms=0).get_system_snapshot()
+    tier = snap["budget"].compute_tier
     hw_fit = assess_model_hardware_fit(model_name, est_gb)
     raw_avail_ram = snap.get("avail_ram_mb")
     avail_ram = (
