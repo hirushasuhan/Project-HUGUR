@@ -12,7 +12,7 @@ import time
 import urllib.parse
 from collections import deque
 from dataclasses import dataclass
-from typing import Deque, Iterable, List, Optional
+from typing import Deque, Iterable, Optional
 
 try:
     from net_guard import OfflineModeRejected, UrlRejected, is_internet_enabled
@@ -33,10 +33,18 @@ class OutboundEvent:
 
 
 class OutboundPolicy:
-    def __init__(self, allowed_domains: Optional[Iterable[str]] = DEFAULT_ALLOWED_DOMAINS,
-                 offline: bool = False, max_log: int = 200):
+    def __init__(
+        self,
+        allowed_domains: Optional[Iterable[str]] = DEFAULT_ALLOWED_DOMAINS,
+        offline: bool = False,
+        max_log: int = 200,
+    ):
         """allowed_domains=None disables the allow-list (net_guard's SSRF rules still apply)."""
-        self.allowed_domains = None if allowed_domains is None else tuple(d.lower().lstrip(".") for d in allowed_domains)
+        self.allowed_domains = (
+            None
+            if allowed_domains is None
+            else tuple(d.lower().lstrip(".") for d in allowed_domains)
+        )
         self.offline = bool(offline)
         self.log: Deque[OutboundEvent] = deque(maxlen=max_log)
 
@@ -47,9 +55,13 @@ class OutboundPolicy:
         is_offline = self.offline or (not is_internet_enabled())
         if is_offline:
             reason = "offline mode: all network access is disabled"
-        elif self.allowed_domains is not None and not any(host == d or host.endswith("." + d) for d in self.allowed_domains):
+        elif self.allowed_domains is not None and not any(
+            host == d or host.endswith("." + d) for d in self.allowed_domains
+        ):
             reason = f"domain '{host}' is not in the allow-list"
-        self.log.append(OutboundEvent(time.time(), host, url, purpose, not reason, reason))
+        self.log.append(
+            OutboundEvent(time.time(), host, url, purpose, not reason, reason)
+        )
         if reason:
             if is_offline:
                 raise OfflineModeRejected(reason)
@@ -64,6 +76,9 @@ class OutboundPolicy:
         lines = ["Outbound requests this session (exactly what was sent):"]
         for e in self.log:
             t = time.strftime("%H:%M:%S", time.localtime(e.timestamp))
-            lines.append(f"  {t} {'ALLOW' if e.allowed else 'BLOCK'} {e.url}" + (f"  [{e.reason}]" if e.reason else "")
-                         + (f"  ({e.purpose})" if e.purpose else ""))
+            lines.append(
+                f"  {t} {'ALLOW' if e.allowed else 'BLOCK'} {e.url}"
+                + (f"  [{e.reason}]" if e.reason else "")
+                + (f"  ({e.purpose})" if e.purpose else "")
+            )
         return "\n".join(lines)

@@ -28,7 +28,11 @@ class TestSinglishQualityGate(unittest.TestCase):
 
     def test_detect_singlish_or_sinhala_positive_across_all_eval_sets(self):
         """All prompts in singlish_quality_gate.json, coding_tasks_singlish.json, and coding_tasks_holdout_singlish.json must be detected."""
-        for fname in ("singlish_quality_gate.json", "coding_tasks_singlish.json", "coding_tasks_holdout_singlish.json"):
+        for fname in (
+            "singlish_quality_gate.json",
+            "coding_tasks_singlish.json",
+            "coding_tasks_holdout_singlish.json",
+        ):
             fpath = os.path.join(self.eval_sets_dir, fname)
             with open(fpath, "r", encoding="utf-8") as f:
                 items = json.load(f)
@@ -62,7 +66,9 @@ class TestSinglishQualityGate(unittest.TestCase):
         self.assertFalse(detect_singlish_or_sinhala(None))
         self.assertFalse(detect_singlish_or_sinhala(""))
 
-    def test_threat_t21_singlish_in_untrusted_context_never_triggers_singlish_routing(self):
+    def test_threat_t21_singlish_in_untrusted_context_never_triggers_singlish_routing(
+        self,
+    ):
         """Threat T21 negative control: Singlish inside untrusted context must never trigger Singlish routing."""
         router = ModelRouter(load_system_profile=False)
         budget = HardwareBudget(
@@ -81,7 +87,11 @@ class TestSinglishQualityGate(unittest.TestCase):
             prompt_text="Summarize the entry point in English.",
         )
         self.assertEqual(decision.selected_model, "qwen2.5-coder:7b")
-        for code in ("SINGLISH_GATE_PASSED", "SINGLISH_THRESHOLD_PREFERRED", "SINGLISH_NOT_RECOMMENDED"):
+        for code in (
+            "SINGLISH_GATE_PASSED",
+            "SINGLISH_THRESHOLD_PREFERRED",
+            "SINGLISH_NOT_RECOMMENDED",
+        ):
             self.assertNotIn(code, decision.reason_codes)
 
     def test_router_singlish_threshold_preference_and_below_threshold_warning(self):
@@ -133,7 +143,11 @@ class TestSinglishQualityGate(unittest.TestCase):
         # llama3.2:3b (no quality check on analyze/docs/forecast; docs score 0.80 < 1.20).
         # Instead, they retain qwen2.5-coder:7b (verified licence, quality-checked) and
         # report SINGLISH_NOT_RECOMMENDED with the class-specific score (0.60 / 0.60 / 0.80).
-        for cmd, expected_score_str in (("analyze", "0.60"), ("docs", "0.60"), ("forecast", "0.80")):
+        for cmd, expected_score_str in (
+            ("analyze", "0.60"),
+            ("docs", "0.60"),
+            ("forecast", "0.80"),
+        ):
             dec_unpref = router.route(
                 command=cmd,
                 budget=high_budget,
@@ -143,7 +157,9 @@ class TestSinglishQualityGate(unittest.TestCase):
             self.assertIn("SINGLISH_NOT_RECOMMENDED", dec_unpref.reason_codes)
             self.assertNotIn("UNVERIFIED_LICENCE", dec_unpref.reason_codes)
             self.assertNotIn("SINGLISH_THRESHOLD_PREFERRED", dec_unpref.reason_codes)
-            self.assertIn(f"score {expected_score_str} < threshold 1.20", dec_unpref.explanation)
+            self.assertIn(
+                f"score {expected_score_str} < threshold 1.20", dec_unpref.explanation
+            )
 
         # Case 4: When a candidate DOES have a verified licence, passing class quality check,
         # and class Singlish score >= 1.20, the router prefers it for that class.
@@ -181,27 +197,39 @@ class TestSinglishQualityGate(unittest.TestCase):
 
     def test_check_singlish_promotion_gate_enforces_no_regression_and_threshold(self):
         """Promotion gate rejects unverified licence, failed class quality check, None, below-threshold, or regression."""
-        ok, msg = check_singlish_promotion_gate(1.80, baseline_score=1.40, threshold=1.20, license_verified=False)
+        ok, msg = check_singlish_promotion_gate(
+            1.80, baseline_score=1.40, threshold=1.20, license_verified=False
+        )
         self.assertFalse(ok)
         self.assertIn("licence is unverified", msg)
 
-        ok, msg = check_singlish_promotion_gate(1.80, baseline_score=1.40, threshold=1.20, class_quality_passed=False)
+        ok, msg = check_singlish_promotion_gate(
+            1.80, baseline_score=1.40, threshold=1.20, class_quality_passed=False
+        )
         self.assertFalse(ok)
         self.assertIn("task-class quality check", msg)
 
-        ok, msg = check_singlish_promotion_gate(None, baseline_score=1.40, threshold=1.20)
+        ok, msg = check_singlish_promotion_gate(
+            None, baseline_score=1.40, threshold=1.20
+        )
         self.assertFalse(ok)
         self.assertIn("no measured Singlish quality score", msg)
 
-        ok, msg = check_singlish_promotion_gate(1.10, baseline_score=1.00, threshold=1.20)
+        ok, msg = check_singlish_promotion_gate(
+            1.10, baseline_score=1.00, threshold=1.20
+        )
         self.assertFalse(ok)
         self.assertIn("below threshold", msg)
 
-        ok, msg = check_singlish_promotion_gate(1.35, baseline_score=1.50, threshold=1.20)
+        ok, msg = check_singlish_promotion_gate(
+            1.35, baseline_score=1.50, threshold=1.20
+        )
         self.assertFalse(ok)
         self.assertIn("Singlish score regressed", msg)
 
-        ok, msg = check_singlish_promotion_gate(1.55, baseline_score=1.50, threshold=1.20)
+        ok, msg = check_singlish_promotion_gate(
+            1.55, baseline_score=1.50, threshold=1.20
+        )
         self.assertTrue(ok)
         self.assertIn("PASSED: Singlish score", msg)
 
@@ -214,7 +242,9 @@ class TestSinglishQualityGate(unittest.TestCase):
                 length = int(self.headers.get("Content-Length", 0))
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
                 captured_prompts.append(body.get("prompt", ""))
-                reply = "Me report eke Holt Linear Trend method eka use karala thiyenawa."
+                reply = (
+                    "Me report eke Holt Linear Trend method eka use karala thiyenawa."
+                )
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
@@ -235,21 +265,27 @@ class TestSinglishQualityGate(unittest.TestCase):
                 # 1. pai chat
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                    rc = pai.main([
-                        "chat",
-                        "Python dict.get() method eka mokakda kiyala Singlish walin kiyanna.",
-                        "--model",
-                        "qwen2.5-coder:7b",
-                        "--json",
-                    ])
+                    rc = pai.main(
+                        [
+                            "chat",
+                            "Python dict.get() method eka mokakda kiyala Singlish walin kiyanna.",
+                            "--model",
+                            "qwen2.5-coder:7b",
+                            "--json",
+                        ]
+                    )
                 self.assertEqual(rc, 0)
                 chat_out = json.loads(buf.getvalue())
                 self.assertTrue(chat_out["success"])
                 self.assertTrue(chat_out["singlish_detected"])
-                self.assertIn("Reply in the same language and style", captured_prompts[-1])
+                self.assertIn(
+                    "Reply in the same language and style", captured_prompts[-1]
+                )
 
                 # 2. pai forecast --question
-                with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8") as tf:
+                with tempfile.NamedTemporaryFile(
+                    "w", suffix=".csv", delete=False, encoding="utf-8"
+                ) as tf:
                     tf.write("date,value\n")
                     for idx in range(1, 16):
                         tf.write(f"2026-01-{idx:02d},{100 + idx * 5}\n")
@@ -257,18 +293,23 @@ class TestSinglishQualityGate(unittest.TestCase):
 
                 try:
                     buf_fc = io.StringIO()
-                    with contextlib.redirect_stdout(buf_fc), contextlib.redirect_stderr(buf_fc):
-                        rc_fc = pai.main([
-                            "forecast",
-                            csv_path,
-                            "--horizon",
-                            "3",
-                            "--question",
-                            "Meke select wechcha method eka mokakda kiyala Singlish walin kiyanna.",
-                            "--model",
-                            "qwen2.5-coder:7b",
-                            "--json",
-                        ])
+                    with (
+                        contextlib.redirect_stdout(buf_fc),
+                        contextlib.redirect_stderr(buf_fc),
+                    ):
+                        rc_fc = pai.main(
+                            [
+                                "forecast",
+                                csv_path,
+                                "--horizon",
+                                "3",
+                                "--question",
+                                "Meke select wechcha method eka mokakda kiyala Singlish walin kiyanna.",
+                                "--model",
+                                "qwen2.5-coder:7b",
+                                "--json",
+                            ]
+                        )
                     self.assertEqual(rc_fc, 0)
                     fc_out = json.loads(buf_fc.getvalue())
                     self.assertTrue(fc_out["success"])

@@ -16,7 +16,6 @@ import logging
 import os
 import re
 import secrets
-import shutil
 import stat
 import subprocess
 import sys
@@ -86,7 +85,12 @@ def _resolve_trusted_linux_binary(
     Never searches caller-controlled PATH or CWD.
     """
     clean_name = Path(str(name or "")).name
-    if not clean_name or clean_name != str(name) or "/" in clean_name or "\\" in clean_name:
+    if (
+        not clean_name
+        or clean_name != str(name)
+        or "/" in clean_name
+        or "\\" in clean_name
+    ):
         return None
 
     for base_dir in search_dirs:
@@ -96,7 +100,11 @@ def _resolve_trusted_linux_binary(
                 continue
             resolved = os.path.realpath(str(cand))
             if not _is_within_roots(resolved, allowed_roots):
-                _log.warning("T53 rejected binary symlink outside trusted roots: %s -> %s", cand, resolved)
+                _log.warning(
+                    "T53 rejected binary symlink outside trusted roots: %s -> %s",
+                    cand,
+                    resolved,
+                )
                 continue
             st = os.stat(resolved)
             if not stat.S_ISREG(st.st_mode):
@@ -105,7 +113,11 @@ def _resolve_trusted_linux_binary(
                 _log.warning("T53 rejected world-writable binary: %s", resolved)
                 continue
             if require_root_owner and hasattr(st, "st_uid") and st.st_uid != 0:
-                _log.warning("T53 rejected non-root-owned system binary: %s (uid=%s)", resolved, st.st_uid)
+                _log.warning(
+                    "T53 rejected non-root-owned system binary: %s (uid=%s)",
+                    resolved,
+                    st.st_uid,
+                )
                 continue
             if not os.access(resolved, os.X_OK):
                 continue
@@ -116,7 +128,9 @@ def _resolve_trusted_linux_binary(
 
 
 def _sanitize_text(text: str, max_len: int = 512) -> str:
-    cleaned = "".join(ch for ch in str(text or "") if ord(ch) >= 32 or ch in ("\n", "\t"))
+    cleaned = "".join(
+        ch for ch in str(text or "") if ord(ch) >= 32 or ch in ("\n", "\t")
+    )
     return cleaned.strip()[:max_len]
 
 
@@ -130,7 +144,11 @@ def _escape_gvariant_string(text: str) -> str:
 def detect_session_type() -> str:
     """Detects active Linux display session type: 'wayland', 'x11', or 'headless'."""
     if not sys.platform.startswith("linux"):
-        return "win32" if sys.platform == "win32" else ("cocoa" if sys.platform == "darwin" else "unknown")
+        return (
+            "win32"
+            if sys.platform == "win32"
+            else ("cocoa" if sys.platform == "darwin" else "unknown")
+        )
 
     xdg_type = (os.environ.get("XDG_SESSION_TYPE") or "").strip().lower()
     if xdg_type == "wayland" or os.environ.get("WAYLAND_DISPLAY"):
@@ -275,12 +293,17 @@ def is_portal_available() -> bool:
 def is_notifications_available() -> Tuple[bool, str]:
     """Returns (available, backend_name) for Linux desktop notifications."""
     if not sys.platform.startswith("linux"):
-        return (True, "win32-toast") if sys.platform == "win32" else (False, "unavailable")
+        return (
+            (True, "win32-toast") if sys.platform == "win32" else (False, "unavailable")
+        )
     if _dbus_name_has_owner_or_activatable("org.freedesktop.Notifications"):
         return True, "freedesktop-dbus"
     if _dbus_name_has_owner_or_activatable("org.freedesktop.portal.Desktop"):
         return True, "xdg-portal"
-    if _resolve_trusted_linux_binary("notify-send") is not None and detect_session_type() != "headless":
+    if (
+        _resolve_trusted_linux_binary("notify-send") is not None
+        and detect_session_type() != "headless"
+    ):
         return True, "notify-send"
     return False, "unavailable"
 
@@ -295,7 +318,10 @@ def is_tray_supported() -> Tuple[bool, str]:
     session = detect_session_type()
     de = detect_desktop_environment()
     if session == "headless":
-        return False, "No graphical display session detected (headless Linux environment)."
+        return (
+            False,
+            "No graphical display session detected (headless Linux environment).",
+        )
 
     if _dbus_name_has_owner_strict("org.kde.StatusNotifierWatcher"):
         return True, ""
@@ -306,14 +332,33 @@ def is_tray_supported() -> Tuple[bool, str]:
             False,
             f"System tray is unavailable in {de}: StatusNotifierWatcher (AppIndicator extension) is not active.",
         )
-    if any(wm in de_low for wm in ("sway", "hyprland", "i3", "bspwm", "dwm", "awesome", "river", "niri", "qtile")):
+    if any(
+        wm in de_low
+        for wm in (
+            "sway",
+            "hyprland",
+            "i3",
+            "bspwm",
+            "dwm",
+            "awesome",
+            "river",
+            "niri",
+            "qtile",
+        )
+    ):
         return (
             False,
             f"System tray is unavailable in {de}: no StatusNotifierWatcher tray daemon (e.g. Waybar tray) is running.",
         )
     if not is_dbus_session_available():
-        return False, "Session D-Bus is unavailable; system tray integration cannot be registered."
-    return False, f"No StatusNotifierWatcher tray host detected in {de}; closing the window will exit cleanly."
+        return (
+            False,
+            "Session D-Bus is unavailable; system tray integration cannot be registered.",
+        )
+    return (
+        False,
+        f"No StatusNotifierWatcher tray host detected in {de}; closing the window will exit cleanly.",
+    )
 
 
 def get_linux_desktop_capabilities(force_refresh: bool = False) -> Dict[str, Any]:
@@ -321,7 +366,11 @@ def get_linux_desktop_capabilities(force_refresh: bool = False) -> Dict[str, Any
     global _CAP_CACHE, _CAP_CACHE_TS
     now = time.monotonic()
     with _CAP_CACHE_LOCK:
-        if not force_refresh and _CAP_CACHE is not None and (now - _CAP_CACHE_TS) < _CAP_CACHE_TTL_SEC:
+        if (
+            not force_refresh
+            and _CAP_CACHE is not None
+            and (now - _CAP_CACHE_TS) < _CAP_CACHE_TTL_SEC
+        ):
             return dict(_CAP_CACHE)
 
     session_type = detect_session_type()
@@ -333,9 +382,15 @@ def get_linux_desktop_capabilities(force_refresh: bool = False) -> Dict[str, Any
 
     if portal_ok:
         picker_backend = "xdg-portal"
-    elif _resolve_trusted_linux_binary("zenity") is not None and session_type != "headless":
+    elif (
+        _resolve_trusted_linux_binary("zenity") is not None
+        and session_type != "headless"
+    ):
         picker_backend = "zenity"
-    elif _resolve_trusted_linux_binary("kdialog") is not None and session_type != "headless":
+    elif (
+        _resolve_trusted_linux_binary("kdialog") is not None
+        and session_type != "headless"
+    ):
         picker_backend = "kdialog"
     elif session_type != "headless":
         picker_backend = "tkinter"
@@ -457,7 +512,9 @@ def _open_folder_via_xdg_portal(
             return None, "unavailable"
 
         # Extract the exact returned Request object path: (objectpath '/org/freedesktop/portal/desktop/request/...',)
-        m_req = re.search(r"(/org/freedesktop/portal/desktop/request/[^'\"\s,)]+)", call_proc.stdout)
+        m_req = re.search(
+            r"(/org/freedesktop/portal/desktop/request/[^'\"\s,)]+)", call_proc.stdout
+        )
         req_path = m_req.group(1) if m_req else token
 
         deadline = time.monotonic() + max(5.0, float(timeout))
@@ -510,9 +567,17 @@ def _open_folder_via_zenity(
         f"--title={_sanitize_text(title or 'Select Folder', max_len=160)}",
     ]
     if initial_path and os.path.isdir(initial_path):
-        cmd.append(f"--filename={os.path.abspath(initial_path).rstrip(os.sep) + os.sep}")
+        cmd.append(
+            f"--filename={os.path.abspath(initial_path).rstrip(os.sep) + os.sep}"
+        )
     try:
-        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
         if proc.returncode == 0:
             picked = proc.stdout.strip()
             if picked and os.path.isdir(picked):
@@ -533,7 +598,11 @@ def _open_folder_via_kdialog(
     kdialog = _resolve_trusted_linux_binary("kdialog")
     if kdialog is None:
         return None, "unavailable"
-    start_dir = os.path.abspath(initial_path) if (initial_path and os.path.isdir(initial_path)) else str(Path.home())
+    start_dir = (
+        os.path.abspath(initial_path)
+        if (initial_path and os.path.isdir(initial_path))
+        else str(Path.home())
+    )
     cmd = [
         str(kdialog),
         "--getexistingdirectory",
@@ -542,7 +611,13 @@ def _open_folder_via_kdialog(
         _sanitize_text(title or "Select Folder", max_len=160),
     ]
     try:
-        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
         if proc.returncode == 0:
             picked = proc.stdout.strip()
             if picked and os.path.isdir(picked):
@@ -583,13 +658,27 @@ def _open_folder_via_tkinter(
             "except Exception:\n"
             "    sys.exit(2)\n"
         )
-        cmd = [sys.executable, "-c", py_code, _sanitize_text(title or "Select Folder", max_len=160), tmp_path]
+        cmd = [
+            sys.executable,
+            "-c",
+            py_code,
+            _sanitize_text(title or "Select Folder", max_len=160),
+            tmp_path,
+        ]
         if initial_path and os.path.isdir(initial_path):
             cmd.append(os.path.abspath(initial_path))
-        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
         selected = ""
         if tmp_path and os.path.isfile(tmp_path):
-            selected = Path(tmp_path).read_text(encoding="utf-8", errors="replace").strip()
+            selected = (
+                Path(tmp_path).read_text(encoding="utf-8", errors="replace").strip()
+            )
         if selected and os.path.isdir(selected):
             return os.path.normpath(selected), "ok"
         if proc.returncode == 0:
@@ -627,7 +716,9 @@ def open_portal_folder_dialog(
         _open_folder_via_kdialog,
         _open_folder_via_tkinter,
     ):
-        selected, status = opener(title=title, initial_path=initial_path, timeout=timeout)
+        selected, status = opener(
+            title=title, initial_path=initial_path, timeout=timeout
+        )
         if status == "ok" and selected:
             return selected, "ok"
         if status == "cancelled":
@@ -686,7 +777,15 @@ def send_desktop_notification(
         urg_str = urgency if urgency in ("low", "normal", "critical") else "normal"
         try:
             proc = subprocess.run(
-                [str(notify_send), "-a", "HUGUR Studio", "-u", urg_str, clean_title, clean_body],
+                [
+                    str(notify_send),
+                    "-a",
+                    "HUGUR Studio",
+                    "-u",
+                    urg_str,
+                    clean_title,
+                    clean_body,
+                ],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
