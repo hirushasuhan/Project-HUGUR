@@ -905,5 +905,136 @@ class TestCloudConfigStatCacheAndReuse(unittest.TestCase):
             self.assertEqual(counts["unprotect_calls"], 0)
 
 
+class TestCloudStatusJsonRedaction(unittest.TestCase):
+    """Verify API keys are redacted in sanitize_cloud_config_for_display and cmd_cloud status --json."""
+
+    def test_sanitize_cloud_config_for_display_edge_cases_and_immutability(self):
+        long_list_key = "".join(["sk-", "TESTSECRETKEY", "1234567890"])
+        long_str_key = "".join(["gsk_", "LONGSTRINGKEY", "9876543210"])
+        short_key = "".join(["ab", "cd123456"])  # 10 chars -> ***
+        model_secret = "".join(["sk-", "CUSTOMMODELSECRET", "5555"])
+
+        original = {
+            "active_provider": "openai",
+            "active_model": "gpt-4o",
+            "keys": {
+                "openai": [long_list_key, short_key, "", "   ", "zero-key-open"],
+                "groq": long_str_key,
+                "empty_str": "",
+                "short_str": "tiny",
+                "pollinations": "zero-key-open",
+            },
+            "configured_models": [
+                {
+                    "model_name": "custom-gpt",
+                    "provider": "custom",
+                    "provider_url": "https://example.invalid/v1",
+                    "api_key": model_secret,
+                },
+                {"model_name": "keyless-model", "provider": "custom"},
+                "non-dict-placeholder",
+            ],
+        }
+
+        sanitized = cloud_ai.sanitize_cloud_config_for_display(original)
+
+        # Verify masked list keys
+        self.assertEqual(
+            sanitized["keys"]["openai"],
+            ["sk-TES...7890", "***", "", "", "zero-key-open"],
+        )
+        # Verify masked string keys and edge cases
+        self.assertEqual(sanitized["keys"]["groq"], "gsk_LO...3210")
+        self.assertEqual(sanitized["keys"]["empty_str"], "")
+        self.assertEqual(sanitized["keys"]["short_str"], "***")
+        self.assertEqual(sanitized["keys"]["pollinations"], "zero-key-open")
+
+        # Verify configured_models drops api_key and preserves non-dict entries
+        self.assertNotIn("api_key", sanitized["configured_models"][0])
+        self.assertEqual(sanitized["configured_models"][0]["model_name"], "custom-gpt")
+        self.assertEqual(
+            sanitized["configured_models"][1],
+            {"model_name": "keyless-model", "provider": "custom"},
+        )
+        self.assertEqual(sanitized["configured_models"][2], "non-dict-placeholder")
+
+        # Verify original nested structures were not mutated
+        self.assertEqual(original["keys"]["openai"][0], long_list_key)
+        self.assertEqual(original["keys"]["groq"], long_str_key)
+        self.assertEqual(original["configured_models"][0]["api_key"], model_secret)
+
+    def test_cmd_cloud_status_json_redacts_secrets_from_stdout(self):
+        import argparse
+        import io
+        from contextlib import redirect_stdout
+
+        import pai  # noqa: E402
+
+        list_secret = "".join(["sk-", "LISTSECRETKEY", "1234567890"])
+        str_secret = "".join(["gsk_", "STRINGSECRET", "0987654321"])
+        short_secret = "".join(["s", "hortkey"])
+        model_secret = "".join(["sk-", "MODELSECRET", "7777888899"])
+
+        fake_cfg = {
+            "active_provider": "openai",
+            "active_model": "auto",
+            "keys": {
+                "openai": [list_secret, short_secret],
+                "groq": str_secret,
+                "pollinations": ["zero-key-open"],
+            },
+            "custom_endpoint": "",
+            "configured_models": [
+                {
+                    "model_name": "my-custom-model",
+                    "provider": "custom",
+                    "provider_url": "https://api.example.invalid/v1",
+                    "api_key": model_secret,
+                }
+            ],
+            "key_rotation_strategy": "round-robin",
+        }
+        fake_models = [{"model": "auto", "provider": "virtual", "has_key": True}]
+
+        args = argparse.Namespace(cloud_action="status", json=True)
+        buf = io.StringIO()
+        with (
+            patch.object(cloud_ai, "load_cloud_config", return_value=fake_cfg),
+            patch.object(
+                cloud_ai, "list_available_cloud_models", return_value=fake_models
+            ),
+            redirect_stdout(buf),
+        ):
+            rc = pai.cmd_cloud(args)
+
+        self.assertEqual(rc, 0)
+        raw_out = buf.getvalue()
+
+        # Negative controls: zero plaintext secrets may appear in stdout
+        self.assertNotIn(list_secret, raw_out)
+        self.assertNotIn(str_secret, raw_out)
+        self.assertNotIn(short_secret, raw_out)
+        self.assertNotIn(model_secret, raw_out)
+
+        payload = json.loads(raw_out)
+        self.assertIn("config", payload)
+        self.assertIn("models", payload)
+        self.assertEqual(payload["models"], fake_models)
+
+        cfg_out = payload["config"]
+        self.assertEqual(cfg_out["keys"]["openai"], ["sk-LIS...7890", "***"])
+        self.assertEqual(cfg_out["keys"]["groq"], "gsk_ST...4321")
+        self.assertEqual(cfg_out["keys"]["pollinations"], ["zero-key-open"])
+        self.assertEqual(len(cfg_out["configured_models"]), 1)
+        self.assertNotIn("api_key", cfg_out["configured_models"][0])
+        self.assertEqual(
+            cfg_out["configured_models"][0]["model_name"], "my-custom-model"
+        )
+
+        # Ensure fake_cfg itself was not mutated
+        self.assertEqual(fake_cfg["keys"]["openai"][0], list_secret)
+        self.assertEqual(fake_cfg["configured_models"][0]["api_key"], model_secret)
+
+
 if __name__ == "__main__":
     unittest.main()

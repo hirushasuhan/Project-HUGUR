@@ -742,6 +742,53 @@ def load_cloud_config() -> Dict[str, Any]:
             return default_cfg
 
 
+def _mask_secret_for_display(raw_val: Any) -> str:
+    """Mask an API key for display using the same prefix-suffix or *** rule as bridge_server."""
+    if raw_val is None:
+        return ""
+    k_str = str(raw_val).strip()
+    if not k_str:
+        return ""
+    if k_str == "zero-key-open":
+        return k_str
+    if len(k_str) > 10:
+        return f"{k_str[:6]}...{k_str[-4:]}"
+    return "***"
+
+
+def sanitize_cloud_config_for_display(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a deep copy of a cloud config dict with all API keys redacted for display."""
+    if not isinstance(cfg, dict):
+        return {}
+
+    sanitized = copy.deepcopy(cfg)
+
+    raw_keys = sanitized.get("keys")
+    if isinstance(raw_keys, dict):
+        redacted_keys: Dict[str, Any] = {}
+        for prov, val in raw_keys.items():
+            if isinstance(val, list):
+                redacted_keys[prov] = [_mask_secret_for_display(entry) for entry in val]
+            elif isinstance(val, str):
+                redacted_keys[prov] = _mask_secret_for_display(val)
+            elif val is None:
+                redacted_keys[prov] = ""
+            else:
+                redacted_keys[prov] = _mask_secret_for_display(val)
+        sanitized["keys"] = redacted_keys
+
+    raw_models = sanitized.get("configured_models")
+    if isinstance(raw_models, list):
+        sanitized["configured_models"] = [
+            {k: v for k, v in cm.items() if k != "api_key"}
+            if isinstance(cm, dict)
+            else cm
+            for cm in raw_models
+        ]
+
+    return sanitized
+
+
 def save_cloud_config(cfg: Dict[str, Any]) -> None:
     """Persist cloud AI provider configuration with DPAPI/0o600 secret protection."""
     p = get_cloud_credentials_path()
