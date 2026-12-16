@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import atexit
+import contextlib
 import hashlib
 import json
 import logging
@@ -29,7 +30,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 try:
     from research.subprocess_win32 import no_window_kwargs
@@ -97,6 +98,86 @@ HUGUR_SHADOW_COMPARE = PAI_SHADOW_COMPARE
 
 _FALLBACK_WARNING_EMITTED = False
 
+_BRIDGE_ATTR_NAMES: Tuple[str, ...] = (
+    "PAI_USE_RUST_CORE",
+    "PAI_RUST_FALLBACK_PYTHON",
+    "PAI_SHADOW_COMPARE",
+    "HUGUR_USE_RUST_CORE",
+    "HUGUR_RUST_FALLBACK_PYTHON",
+    "HUGUR_SHADOW_COMPARE",
+)
+
+_BRIDGE_ENV_NAMES: Tuple[str, ...] = (
+    "PAI_USE_RUST_CORE",
+    "HUGUR_USE_RUST_CORE",
+    "PAI_RUST_FALLBACK_PYTHON",
+    "HUGUR_RUST_FALLBACK_PYTHON",
+    "PAI_SHADOW_COMPARE",
+    "HUGUR_SHADOW_COMPARE",
+    "PAI_REQUIRE_RUST_CORE",
+    "HUGUR_REQUIRE_RUST_CORE",
+)
+
+
+@contextlib.contextmanager
+def scoped_bridge_flags(
+    *,
+    use_rust_core: Optional[bool] = None,
+    fallback_python: Optional[bool] = None,
+    shadow_compare: Optional[bool] = None,
+    require_rust_core: Optional[bool] = None,
+) -> Iterator[None]:
+    """
+    Context manager that saves and restores bridge module flags
+    (PAI_USE_RUST_CORE, PAI_RUST_FALLBACK_PYTHON, PAI_SHADOW_COMPARE,
+    and their HUGUR_* aliases) along with their corresponding environment
+    variables on exit.
+    """
+    global PAI_USE_RUST_CORE, PAI_RUST_FALLBACK_PYTHON, PAI_SHADOW_COMPARE
+    global HUGUR_USE_RUST_CORE, HUGUR_RUST_FALLBACK_PYTHON, HUGUR_SHADOW_COMPARE
+
+    saved_attrs = {name: globals()[name] for name in _BRIDGE_ATTR_NAMES}
+    saved_env = {name: os.environ.get(name) for name in _BRIDGE_ENV_NAMES}
+    try:
+        if use_rust_core is not None:
+            flag = bool(use_rust_core)
+            PAI_USE_RUST_CORE = flag
+            HUGUR_USE_RUST_CORE = flag
+            os.environ["PAI_USE_RUST_CORE"] = "1" if flag else "0"
+            os.environ.pop("HUGUR_USE_RUST_CORE", None)
+
+        if fallback_python is not None:
+            flag = bool(fallback_python)
+            PAI_RUST_FALLBACK_PYTHON = flag
+            HUGUR_RUST_FALLBACK_PYTHON = flag
+            os.environ["PAI_RUST_FALLBACK_PYTHON"] = "1" if flag else "0"
+            os.environ.pop("HUGUR_RUST_FALLBACK_PYTHON", None)
+
+        if shadow_compare is not None:
+            flag = bool(shadow_compare)
+            PAI_SHADOW_COMPARE = flag
+            HUGUR_SHADOW_COMPARE = flag
+            os.environ["PAI_SHADOW_COMPARE"] = "1" if flag else "0"
+            os.environ.pop("HUGUR_SHADOW_COMPARE", None)
+
+        if require_rust_core is not None:
+            if require_rust_core:
+                os.environ["PAI_REQUIRE_RUST_CORE"] = "1"
+                os.environ.pop("HUGUR_REQUIRE_RUST_CORE", None)
+            else:
+                os.environ.pop("PAI_REQUIRE_RUST_CORE", None)
+                os.environ.pop("HUGUR_REQUIRE_RUST_CORE", None)
+
+        yield
+    finally:
+        for name, val in saved_attrs.items():
+            globals()[name] = val
+        for name, val in saved_env.items():
+            if val is not None:
+                os.environ[name] = val
+            else:
+                os.environ.pop(name, None)
+
 
 def reset_fallback_warning() -> None:
     """Resets the single-warning gate for graceful fallback logging."""
@@ -106,7 +187,7 @@ def reset_fallback_warning() -> None:
 
 def is_python_fallback_forced() -> bool:
     """Returns True if the 1-release fallback to Python is active via kill switch."""
-    if PAI_RUST_FALLBACK_PYTHON:
+    if PAI_RUST_FALLBACK_PYTHON or HUGUR_RUST_FALLBACK_PYTHON:
         return True
     env = os.environ
     if "HUGUR_RUST_FALLBACK_PYTHON" not in env and "PAI_RUST_FALLBACK_PYTHON" not in env:
@@ -133,16 +214,20 @@ def is_core_binary_available() -> bool:
 
 def get_bridge_mode() -> str:
     """
-    Returns the active bridge operational mode description:
+    Returns the active bridge operational mode description using the same
+    precedence as is_rust_core_enabled():
     - 'forced fallback (kill-switch)': PAI_RUST_FALLBACK_PYTHON active
-    - 'explicitly-disabled': PAI_USE_RUST_CORE explicitly '0'/'false'
-    - 'explicitly-enabled': PAI_USE_RUST_CORE explicitly '1'/'true' in env
+    - 'required (fail-closed)': HUGUR_REQUIRE_RUST_CORE / PAI_REQUIRE_RUST_CORE active
+    - 'explicitly-enabled': PAI_USE_RUST_CORE explicitly '1'/'true'/'yes' in env
+    - 'explicitly-disabled': PAI_USE_RUST_CORE explicitly '0'/'false' in env or module flag False
     - 'default-on': binary exists and handshake succeeds by default
-    - 'required (fail-closed)': HUGUR_REQUIRE_RUST_CORE / PAI_REQUIRE_RUST_CORE active and binary missing
     - 'binary-missing fallback': defaulted to on, but binary missing/invalid
     """
     if is_python_fallback_forced():
         return "forced fallback (kill-switch)"
+
+    if is_rust_core_required():
+        return "required (fail-closed)"
 
     env_val = _env_first("HUGUR_USE_RUST_CORE", "PAI_USE_RUST_CORE")
     if env_val is not None:
@@ -155,38 +240,35 @@ def get_bridge_mode() -> str:
 
     if is_core_binary_available():
         return "default-on"
-    if is_rust_core_required():
-        return "required (fail-closed)"
     return "binary-missing fallback"
 
 
 def is_rust_core_enabled() -> bool:
     """
     Returns True if Rust core should be used for execution.
-    In Release N:
-    - If kill-switch HUGUR_RUST_FALLBACK_PYTHON / PAI_RUST_FALLBACK_PYTHON=1 is set -> False (pure Python).
-    - If PAI_USE_RUST_CORE module flag is False -> False (pure Python).
-    - If binary exists and passes handshake -> True.
-    - If binary is missing or failed handshake:
-        - If HUGUR_REQUIRE_RUST_CORE / PAI_REQUIRE_RUST_CORE is '1'/'true'/'yes' in env -> True (strict mode; fails closed).
-        - If HUGUR_USE_RUST_CORE / PAI_USE_RUST_CORE is explicitly '1'/'true'/'yes' in env -> True (strict mode; fails closed).
-        - Otherwise (default-on): False (graceful fallback to pure Python with warning).
+    Precedence (consistent with get_bridge_mode()):
+    1. If kill-switch HUGUR_RUST_FALLBACK_PYTHON / PAI_RUST_FALLBACK_PYTHON=1 is set -> False (pure Python).
+    2. If HUGUR_REQUIRE_RUST_CORE / PAI_REQUIRE_RUST_CORE is '1'/'true'/'yes' in env -> True (strict fail-closed).
+    3. If HUGUR_USE_RUST_CORE / PAI_USE_RUST_CORE is set in env -> True for '1'/'true'/'yes', else False.
+    4. If PAI_USE_RUST_CORE module flag is False -> False (pure Python).
+    5. If binary exists and passes handshake -> True (default-on).
+    6. Otherwise -> False (graceful fallback to pure Python with single warning).
     """
     global _FALLBACK_WARNING_EMITTED
     if is_python_fallback_forced():
         return False
 
-    if PAI_USE_RUST_CORE is False:
-        return False
-
-    if is_core_binary_available():
-        return True
-
     if is_rust_core_required():
         return True
 
     env_val = _env_first("HUGUR_USE_RUST_CORE", "PAI_USE_RUST_CORE")
-    if env_val is not None and env_val.lower() in ("1", "true", "yes"):
+    if env_val is not None:
+        return env_val.lower() in ("1", "true", "yes")
+
+    if PAI_USE_RUST_CORE is False:
+        return False
+
+    if is_core_binary_available():
         return True
 
     if not _FALLBACK_WARNING_EMITTED:
@@ -217,7 +299,7 @@ except ImportError:
         _pai_core_ext = None
 
 _CORE_BIN_CACHE: Optional[str] = None
-_CORE_BIN_HASH_CACHE: Optional[Tuple[str, int, int, str]] = None
+_CORE_BIN_HASH_CACHE: Optional[Tuple[str, int, int, int, int, int, str]] = None
 _CORE_BIN_NOT_FOUND: bool = False
 _DISCREPANCY_LOG_PATH_CACHE: Dict[Tuple[Optional[str], Optional[str], str], Path] = {}
 
@@ -228,20 +310,23 @@ def _invalidate_discrepancy_log_path_cache() -> None:
 
 
 def _get_or_compute_binary_hash(bin_path: str) -> str:
-    """Computes and caches the lowercase SHA-256 digest of bin_path validated by (path, size, mtime_ns)."""
+    """Computes and caches the lowercase SHA-256 digest of bin_path validated by (path, dev, ino, size, mtime_ns, ctime_ns)."""
     global _CORE_BIN_HASH_CACHE
-    st = os.stat(bin_path)
-    cached = _CORE_BIN_HASH_CACHE
-    if (
-        cached is not None
-        and cached[0] == bin_path
-        and cached[1] == st.st_size
-        and cached[2] == st.st_mtime_ns
-    ):
-        return cached[3]
     with open(bin_path, "rb") as bf:
+        st = os.fstat(bf.fileno())
+        cache_key = (
+            bin_path,
+            st.st_dev,
+            st.st_ino,
+            st.st_size,
+            st.st_mtime_ns,
+            st.st_ctime_ns,
+        )
+        cached = _CORE_BIN_HASH_CACHE
+        if cached is not None and cached[:6] == cache_key:
+            return cached[6]
         h = hashlib.sha256(bf.read()).hexdigest().lower()
-    _CORE_BIN_HASH_CACHE = (bin_path, st.st_size, st.st_mtime_ns, h)
+    _CORE_BIN_HASH_CACHE = (*cache_key, h)
     return h
 
 
@@ -251,7 +336,6 @@ def reset_core_binary_cache() -> None:
     _CORE_BIN_CACHE = None
     _CORE_BIN_HASH_CACHE = None
     _CORE_BIN_NOT_FOUND = False
-    _invalidate_discrepancy_log_path_cache()
     _shutdown_bridge_worker()
     if _pai_core_ext is not None:
         _pai_core_ext.reset_native_ext_cache()
@@ -318,6 +402,7 @@ def is_telemetry_driver() -> bool:
 
 
 def _get_discrepancy_log_path() -> Path:
+    global _DISCREPANCY_LOG_PATH_CACHE
     override = os.environ.get("PAI_SHADOW_LOG")
     pai_dir_env = os.environ.get("PAI_DIR")
     home_dir = Path.home()
@@ -1014,7 +1099,8 @@ def check_handshake(binary_path: str) -> Dict[str, Any]:
 
 
 def _verify_pinned_binary_hash(bin_path: str) -> None:
-    """Verifies binary SHA-256 matches HUGUR_CORE_SHA256 or PAI_CORE_SHA256 env var if set (stat-validated cache)."""
+    """Verifies binary SHA-256 matches HUGUR_CORE_SHA256 or PAI_CORE_SHA256 env var if set (cached by path/mtime/pin)."""
+    global _PINNED_BIN_VERIFIED_CACHE
     pinned = _env_first("HUGUR_CORE_SHA256", "PAI_CORE_SHA256")
     if pinned:
         pinned = pinned.strip().lower()
@@ -1123,6 +1209,381 @@ def find_core_binary() -> str:
     raise CoreBridgeUnavailableError(msg)
 
 
+class _BridgeWorker:
+    """
+    Thread-safe persistent NDJSON stdio worker for `hugur-core --bridge-stream`.
+    Reuses one child process per Python process, enforces a per-call timeout budget,
+    and terminates/reaps the child fail-closed on timeout, crash, or framing errors.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: Optional[subprocess.Popen] = None
+        self._binary: Optional[str] = None
+        self._resp_queue: Optional[queue.Queue[Tuple[Optional[bytes], Optional[Exception]]]] = None
+        self._reader_thread: Optional[threading.Thread] = None
+        self._write_queue: Optional[
+            queue.Queue[Optional[Tuple[bytes, threading.Event, List[Optional[Exception]]]]]
+        ] = None
+        self._writer_thread: Optional[threading.Thread] = None
+
+    @property
+    def pid(self) -> Optional[int]:
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                return self._proc.pid
+            return None
+
+    @staticmethod
+    def _writer_loop(
+        stdin_pipe: Any,
+        write_queue: "queue.Queue[Optional[Tuple[bytes, threading.Event, List[Optional[Exception]]]]]",
+    ) -> None:
+        while True:
+            item = write_queue.get()
+            if item is None:
+                return
+            frame, done_event, err_box = item
+            try:
+                view = memoryview(frame)
+                written_total = 0
+                while written_total < len(view):
+                    n = stdin_pipe.write(view[written_total:])
+                    if not n:
+                        raise BrokenPipeError("Short write to pai-core bridge worker stdin")
+                    written_total += n
+                stdin_pipe.flush()
+            except Exception as exc:
+                err_box[0] = exc
+                done_event.set()
+                return
+            done_event.set()
+
+    @staticmethod
+    def _reader_loop(
+        stdout_pipe: Any,
+        resp_queue: "queue.Queue[Tuple[Optional[bytes], Optional[Exception]]]",
+    ) -> None:
+        buf = bytearray()
+        try:
+            while True:
+                chunk = stdout_pipe.read(65536)
+                if not chunk:
+                    if buf:
+                        resp_queue.put((bytes(buf), None))
+                        buf.clear()
+                    resp_queue.put((b"", None))
+                    return
+                buf.extend(chunk)
+                while True:
+                    nl = buf.find(b"\n")
+                    if nl == -1:
+                        break
+                    line = bytes(buf[:nl])
+                    del buf[: nl + 1]
+                    resp_queue.put((line, None))
+        except Exception as exc:
+            resp_queue.put((None, exc))
+
+    def _collect_stderr_locked(self, proc: subprocess.Popen) -> str:
+        if proc.stderr is None or proc.poll() is None:
+            return ""
+        try:
+            data = proc.stderr.read(4096)
+            if isinstance(data, bytes):
+                return data.decode("utf-8", errors="replace").strip()
+            return str(data).strip()
+        except Exception:
+            return ""
+
+    def _close_locked(self, force_kill: bool = False) -> str:
+        proc = self._proc
+        reader_thread = self._reader_thread
+        writer_thread = self._writer_thread
+        write_queue = self._write_queue
+        self._proc = None
+        self._binary = None
+        self._resp_queue = None
+        self._reader_thread = None
+        self._write_queue = None
+        self._writer_thread = None
+        if proc is None:
+            return ""
+
+        if force_kill:
+            # Kill the child first so the OS closes the pipe read end and unblocks any
+            # stalled stdin write in the daemon writer thread on both Linux and Windows.
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+            if write_queue is not None:
+                try:
+                    write_queue.put_nowait(None)
+                except queue.Full:
+                    pass
+        else:
+            if write_queue is not None:
+                try:
+                    write_queue.put_nowait(None)
+                except queue.Full:
+                    pass
+            if writer_thread is not None and writer_thread is not threading.current_thread():
+                try:
+                    writer_thread.join(timeout=0.5)
+                except Exception:
+                    pass
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+                    try:
+                        proc.wait(timeout=0.5)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                        try:
+                            proc.wait(timeout=1.0)
+                        except Exception:
+                            pass
+
+        err_msg = ""
+        if proc.poll() is not None:
+            err_msg = self._collect_stderr_locked(proc)
+
+        if writer_thread is not None and writer_thread is not threading.current_thread():
+            try:
+                writer_thread.join(timeout=1.0)
+            except Exception:
+                pass
+
+        if reader_thread is not None and reader_thread is not threading.current_thread():
+            try:
+                reader_thread.join(timeout=1.0)
+            except Exception:
+                pass
+
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
+        return err_msg
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_locked(force_kill=False)
+
+    def _spawn_locked(self, binary: str) -> None:
+        try:
+            proc = subprocess.Popen(
+                [binary, "--bridge-stream"],
+                **no_window_kwargs(
+                    {
+                        "stdin": subprocess.PIPE,
+                        "stdout": subprocess.PIPE,
+                        "stderr": subprocess.PIPE,
+                        "bufsize": 0,
+                    }
+                ),
+            )
+        except Exception as exc:
+            raise BridgeProtocolError(f"pai-core bridge failed to spawn worker: {exc}") from exc
+
+        resp_queue: queue.Queue[Tuple[Optional[bytes], Optional[Exception]]] = queue.Queue()
+        reader_thread = threading.Thread(
+            target=self._reader_loop,
+            args=(proc.stdout, resp_queue),
+            name="pai-core-bridge-reader",
+            daemon=True,
+        )
+        write_queue: queue.Queue[Optional[Tuple[bytes, threading.Event, List[Optional[Exception]]]]] = (
+            queue.Queue(maxsize=1)
+        )
+        writer_thread = threading.Thread(
+            target=self._writer_loop,
+            args=(proc.stdin, write_queue),
+            name="pai-core-bridge-writer",
+            daemon=True,
+        )
+        reader_thread.start()
+        writer_thread.start()
+        self._proc = proc
+        self._binary = binary
+        self._resp_queue = resp_queue
+        self._reader_thread = reader_thread
+        self._write_queue = write_queue
+        self._writer_thread = writer_thread
+
+    def request(self, binary: str, req_bytes: bytes, op: str, timeout: float = 10.0) -> Dict[str, Any]:
+        with self._lock:
+            deadline = time.monotonic() + timeout
+
+            if self._proc is not None:
+                if self._binary != binary:
+                    self._close_locked(force_kill=False)
+                else:
+                    rc = self._proc.poll()
+                    if rc is not None:
+                        err_msg = self._collect_stderr_locked(self._proc)
+                        self._close_locked(force_kill=True)
+                        raise BridgeProtocolError(
+                            f"pai-core bridge worker exited unexpectedly (exit code {rc}): {err_msg}"
+                        )
+
+            if self._proc is None:
+                self._spawn_locked(binary)
+
+            proc = self._proc
+            resp_queue = self._resp_queue
+            write_queue = self._write_queue
+            writer_thread = self._writer_thread
+            assert (
+                proc is not None
+                and proc.stdin is not None
+                and resp_queue is not None
+                and write_queue is not None
+                and writer_thread is not None
+            )
+
+            # Reject any pre-existing unread frames in resp_queue before sending a new request.
+            try:
+                resp_queue.get_nowait()
+            except queue.Empty:
+                pass
+            else:
+                self._close_locked(force_kill=True)
+                raise BridgeProtocolError(
+                    f"pai-core bridge worker had unexpected unread response frame before op '{op}'"
+                )
+
+            if not writer_thread.is_alive():
+                err_msg = self._close_locked(force_kill=True)
+                detail = f" ({err_msg})" if err_msg else ""
+                raise BridgeProtocolError(
+                    f"pai-core bridge writer thread is not running for op '{op}'{detail}"
+                )
+
+            frame = req_bytes + b"\n"
+            done_event = threading.Event()
+            err_box: List[Optional[Exception]] = [None]
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._close_locked(force_kill=True)
+                raise TimeoutError(f"pai-core bridge timed out for op '{op}'")
+
+            try:
+                write_queue.put((frame, done_event, err_box), timeout=remaining)
+            except queue.Full as exc:
+                self._close_locked(force_kill=True)
+                raise TimeoutError(f"pai-core bridge timed out for op '{op}'") from exc
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not done_event.wait(timeout=remaining):
+                self._close_locked(force_kill=True)
+                raise TimeoutError(f"pai-core bridge timed out for op '{op}'")
+
+            if err_box[0] is not None:
+                write_exc = err_box[0]
+                err_msg = self._close_locked(force_kill=True)
+                detail = f" ({err_msg})" if err_msg else ""
+                raise BridgeProtocolError(
+                    f"pai-core bridge write failed for op '{op}': {write_exc}{detail}"
+                ) from write_exc
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._close_locked(force_kill=True)
+                raise TimeoutError(f"pai-core bridge timed out for op '{op}'")
+
+            try:
+                line_bytes, read_exc = resp_queue.get(timeout=remaining)
+            except queue.Empty as exc:
+                self._close_locked(force_kill=True)
+                raise TimeoutError(f"pai-core bridge timed out for op '{op}'") from exc
+
+            if read_exc is not None:
+                err_msg = self._close_locked(force_kill=True)
+                detail = f" ({err_msg})" if err_msg else ""
+                raise BridgeProtocolError(
+                    f"pai-core bridge read failed for op '{op}': {read_exc}{detail}"
+                ) from read_exc
+
+            if not line_bytes:
+                rc = proc.poll()
+                if rc is None:
+                    try:
+                        rc = proc.wait(timeout=0.5)
+                    except Exception:
+                        rc = None
+                err_msg = self._close_locked(force_kill=True)
+                if rc is not None and rc != 0:
+                    raise BridgeProtocolError(
+                        f"pai-core bridge failed (exit code {rc}): {err_msg}"
+                    )
+                raise BridgeProtocolError(f"pai-core bridge returned empty output for op '{op}'")
+
+            stdout_str = line_bytes.decode("utf-8", errors="replace").strip()
+            if not stdout_str:
+                self._close_locked(force_kill=True)
+                raise BridgeProtocolError(f"pai-core bridge returned empty output for op '{op}'")
+
+            try:
+                resp = json.loads(stdout_str)
+            except Exception as exc:
+                self._close_locked(force_kill=True)
+                raise BridgeProtocolError(
+                    f"pai-core bridge returned invalid JSON: {stdout_str[:200]}"
+                ) from exc
+
+            if not isinstance(resp, dict):
+                self._close_locked(force_kill=True)
+                raise TypeError(
+                    f"pai-core bridge response must be a JSON object, got {type(resp).__name__}"
+                )
+
+            status = resp.get("status")
+            if status not in ("ok", "error"):
+                self._close_locked(force_kill=True)
+                raise BridgeProtocolError(f"Unexpected bridge status '{status}'")
+
+            return resp
+
+
+_BRIDGE_WORKER = _BridgeWorker()
+
+
+def _shutdown_bridge_worker() -> None:
+    """Cleanly shuts down and reaps the persistent bridge worker process."""
+    _BRIDGE_WORKER.close()
+
+
+def get_bridge_worker_pid() -> Optional[int]:
+    """Returns the active persistent bridge worker PID, or None if not running."""
+    return _BRIDGE_WORKER.pid
+
+
+atexit.register(_shutdown_bridge_worker)
+
+
 def _parse_bridge_response(resp: Any) -> Any:
     """Validates a decoded bridge JSON response object and raises typed errors on failure."""
     if not isinstance(resp, dict):
@@ -1229,259 +1690,11 @@ def _try_native_fast_path(ext: Any, op: str, kwargs: Dict[str, Any]) -> Tuple[bo
     return False, None
 
 
-class _BridgeWorker:
-    """
-    Thread-safe persistent NDJSON stdio worker for `hugur-core --bridge-stream`.
-    Reuses one child process per Python process, enforces a per-call timeout budget,
-    and terminates/reaps the child fail-closed on timeout, crash, or framing errors.
-    """
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._proc: Optional[subprocess.Popen] = None
-        self._binary: Optional[str] = None
-        self._resp_queue: Optional[queue.Queue[Tuple[Optional[bytes], Optional[Exception]]]] = None
-        self._reader_thread: Optional[threading.Thread] = None
-
-    @property
-    def pid(self) -> Optional[int]:
-        with self._lock:
-            if self._proc is not None and self._proc.poll() is None:
-                return self._proc.pid
-            return None
-
-    @staticmethod
-    def _reader_loop(
-        stdout_pipe: Any,
-        resp_queue: "queue.Queue[Tuple[Optional[bytes], Optional[Exception]]]",
-    ) -> None:
-        buf = bytearray()
-        try:
-            while True:
-                chunk = stdout_pipe.read(65536)
-                if not chunk:
-                    if buf:
-                        resp_queue.put((bytes(buf), None))
-                        buf.clear()
-                    resp_queue.put((b"", None))
-                    return
-                buf.extend(chunk)
-                while True:
-                    nl = buf.find(b"\n")
-                    if nl == -1:
-                        break
-                    line = bytes(buf[:nl])
-                    del buf[: nl + 1]
-                    resp_queue.put((line, None))
-        except Exception as exc:
-            resp_queue.put((None, exc))
-
-    def _collect_stderr_locked(self, proc: subprocess.Popen) -> str:
-        if proc.stderr is None or proc.poll() is None:
-            return ""
-        try:
-            data = proc.stderr.read(4096)
-            if isinstance(data, bytes):
-                return data.decode("utf-8", errors="replace").strip()
-            return str(data).strip()
-        except Exception:
-            return ""
-
-    def _close_locked(self, force_kill: bool = False) -> str:
-        proc = self._proc
-        reader_thread = self._reader_thread
-        self._proc = None
-        self._binary = None
-        self._resp_queue = None
-        self._reader_thread = None
-        if proc is None:
-            return ""
-
-        if proc.stdin is not None:
-            try:
-                proc.stdin.close()
-            except Exception:
-                pass
-
-        if force_kill:
-            if proc.poll() is None:
-                try:
-                    proc.terminate()
-                except Exception:
-                    pass
-                try:
-                    proc.wait(timeout=0.5)
-                except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-                    try:
-                        proc.wait(timeout=1.0)
-                    except Exception:
-                        pass
-        else:
-            if proc.poll() is None:
-                try:
-                    proc.wait(timeout=1.0)
-                except Exception:
-                    try:
-                        proc.terminate()
-                    except Exception:
-                        pass
-                    try:
-                        proc.wait(timeout=0.5)
-                    except Exception:
-                        try:
-                            proc.kill()
-                        except Exception:
-                            pass
-                        try:
-                            proc.wait(timeout=1.0)
-                        except Exception:
-                            pass
-
-        err_msg = ""
-        if proc.poll() is not None:
-            err_msg = self._collect_stderr_locked(proc)
-
-        if reader_thread is not None and reader_thread is not threading.current_thread():
-            try:
-                reader_thread.join(timeout=1.0)
-            except Exception:
-                pass
-
-        for pipe in (proc.stdout, proc.stderr):
-            if pipe is not None:
-                try:
-                    pipe.close()
-                except Exception:
-                    pass
-        return err_msg
-
-    def close(self) -> None:
-        with self._lock:
-            self._close_locked(force_kill=False)
-
-    def _spawn_locked(self, binary: str) -> None:
-        try:
-            proc = subprocess.Popen(
-                [binary, "--bridge-stream"],
-                **no_window_kwargs(
-                    {
-                        "stdin": subprocess.PIPE,
-                        "stdout": subprocess.PIPE,
-                        "stderr": subprocess.PIPE,
-                        "bufsize": 0,
-                    }
-                ),
-            )
-        except Exception as exc:
-            raise BridgeProtocolError(f"pai-core bridge failed to spawn worker: {exc}") from exc
-
-        resp_queue: queue.Queue[Tuple[Optional[bytes], Optional[Exception]]] = queue.Queue()
-        reader_thread = threading.Thread(
-            target=self._reader_loop,
-            args=(proc.stdout, resp_queue),
-            name="pai-core-bridge-reader",
-            daemon=True,
-        )
-        reader_thread.start()
-        self._proc = proc
-        self._binary = binary
-        self._resp_queue = resp_queue
-        self._reader_thread = reader_thread
-
-    def request(self, binary: str, req_bytes: bytes, op: str, timeout: float = 10.0) -> bytes:
-        with self._lock:
-            if self._proc is not None:
-                if self._binary != binary:
-                    self._close_locked(force_kill=False)
-                else:
-                    rc = self._proc.poll()
-                    if rc is not None:
-                        err_msg = self._collect_stderr_locked(self._proc)
-                        self._close_locked(force_kill=True)
-                        raise BridgeProtocolError(
-                            f"pai-core bridge worker exited unexpectedly (exit code {rc}): {err_msg}"
-                        )
-
-            if self._proc is None:
-                self._spawn_locked(binary)
-
-            proc = self._proc
-            resp_queue = self._resp_queue
-            assert proc is not None and proc.stdin is not None and resp_queue is not None
-
-            frame = req_bytes + b"\n"
-            try:
-                view = memoryview(frame)
-                written_total = 0
-                while written_total < len(view):
-                    n = proc.stdin.write(view[written_total:])
-                    if not n:
-                        raise BrokenPipeError("Short write to pai-core bridge worker stdin")
-                    written_total += n
-                proc.stdin.flush()
-            except Exception as exc:
-                err_msg = self._close_locked(force_kill=True)
-                detail = f" ({err_msg})" if err_msg else ""
-                raise BridgeProtocolError(
-                    f"pai-core bridge write failed for op '{op}': {exc}{detail}"
-                ) from exc
-
-            try:
-                line_bytes, read_exc = resp_queue.get(timeout=timeout)
-            except queue.Empty as exc:
-                self._close_locked(force_kill=True)
-                raise TimeoutError(f"pai-core bridge timed out for op '{op}'") from exc
-
-            if read_exc is not None:
-                err_msg = self._close_locked(force_kill=True)
-                detail = f" ({err_msg})" if err_msg else ""
-                raise BridgeProtocolError(
-                    f"pai-core bridge read failed for op '{op}': {read_exc}{detail}"
-                ) from read_exc
-
-            if not line_bytes:
-                rc = proc.poll()
-                if rc is None:
-                    try:
-                        rc = proc.wait(timeout=0.5)
-                    except Exception:
-                        rc = None
-                err_msg = self._close_locked(force_kill=True)
-                if rc is not None and rc != 0:
-                    raise BridgeProtocolError(
-                        f"pai-core bridge failed (exit code {rc}): {err_msg}"
-                    )
-                raise BridgeProtocolError(f"pai-core bridge returned empty output for op '{op}'")
-
-            return line_bytes
-
-
-_BRIDGE_WORKER = _BridgeWorker()
-
-
-def _shutdown_bridge_worker() -> None:
-    """Cleanly shuts down and reaps the persistent bridge worker process."""
-    _BRIDGE_WORKER.close()
-
-
-def get_bridge_worker_pid() -> Optional[int]:
-    """Returns the active persistent bridge worker PID, or None if not running."""
-    return _BRIDGE_WORKER.pid
-
-
-atexit.register(_shutdown_bridge_worker)
-
-
 def call_core_bridge(op: str, **kwargs: Any) -> Any:
     """
     Executes a single Rust policy request.
-    Prefers the verified in-process native extension (`pai_core_ext`) to avoid OS subprocess
-    spawning and JSON IPC overhead, falling back to the persistent `hugur-core --bridge-stream`
-    worker when the native extension is unavailable or explicitly disabled.
+    Prefers the verified in-process native extension (`pai_core_ext`) when available,
+    falling back to the persistent `hugur-core --bridge-stream` worker.
     Enforces 16 MiB payload size cap, strict shape validation, and fail-closed error propagation.
     """
     binary = find_core_binary()
@@ -1528,17 +1741,7 @@ def call_core_bridge(op: str, **kwargs: Any) -> Any:
     if len(req_bytes) > MAX_REQUEST_BYTES:
         raise ValueError(f"Request payload size ({len(req_bytes)} bytes) exceeds maximum limit of 16 MiB")
 
-    raw_line = _BRIDGE_WORKER.request(binary, req_bytes, op=op, timeout=10.0)
-    stdout_str = raw_line.decode("utf-8", errors="replace").strip()
-    if not stdout_str:
-        raise BridgeProtocolError(f"pai-core bridge returned empty output for op '{op}'")
-
-    try:
-        resp = json.loads(stdout_str)
-    except Exception as exc:
-        _shutdown_bridge_worker()
-        raise BridgeProtocolError(f"pai-core bridge returned invalid JSON: {stdout_str[:200]}") from exc
-
+    resp = _BRIDGE_WORKER.request(binary, req_bytes, op=op, timeout=10.0)
     return _parse_bridge_response(resp)
 
 

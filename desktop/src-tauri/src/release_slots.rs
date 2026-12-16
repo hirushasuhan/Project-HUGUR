@@ -23,7 +23,11 @@ pub fn is_safe_release_version(version: &str) -> bool {
         None => (s, None),
     };
     let parts: Vec<&str> = core.split('.').collect();
-    if parts.len() != 3 || parts.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+    if parts.len() != 3
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
         return false;
     }
     if let Some(p) = pre {
@@ -34,7 +38,10 @@ pub fn is_safe_release_version(version: &str) -> bool {
         if !first.is_ascii_alphanumeric() {
             return false;
         }
-        if !p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+        if !p
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        {
             return false;
         }
     }
@@ -87,12 +94,22 @@ pub fn parse_current_release_json(content: &str) -> Option<CurrentRelease> {
     Some(CurrentRelease { version, previous })
 }
 
+pub fn is_real_slot_dir(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            let ft = meta.file_type();
+            ft.is_dir() && !ft.is_symlink()
+        }
+        Err(_) => false,
+    }
+}
+
 pub fn read_current_release(pai_dir: &Path) -> Option<CurrentRelease> {
     let curr_path = pai_dir.join("releases").join("current.json");
     let content = fs::read_to_string(curr_path).ok()?;
     let rel = parse_current_release_json(&content)?;
     let slot_dir = pai_dir.join("releases").join(&rel.version);
-    if slot_dir.is_dir() {
+    if is_real_slot_dir(&slot_dir) {
         Some(rel)
     } else {
         None
@@ -102,7 +119,7 @@ pub fn read_current_release(pai_dir: &Path) -> Option<CurrentRelease> {
 pub fn resolve_active_release_dir(pai_dir: &Path) -> Option<PathBuf> {
     let rel = read_current_release(pai_dir)?;
     let slot_dir = pai_dir.join("releases").join(&rel.version);
-    if slot_dir.is_dir() {
+    if is_real_slot_dir(&slot_dir) {
         Some(slot_dir)
     } else {
         None
@@ -113,13 +130,19 @@ pub fn resolve_active_release_dir(pai_dir: &Path) -> Option<PathBuf> {
 /// Returns `(script_path, from_release_slot)`.
 pub fn resolve_bridge_script_from_root(pai_dir: &Path) -> Option<(PathBuf, bool)> {
     if let Some(slot_dir) = resolve_active_release_dir(pai_dir) {
-        for cand in [slot_dir.join("bridge_server.py"), slot_dir.join("desktop/bridge_server.py")] {
+        for cand in [
+            slot_dir.join("bridge_server.py"),
+            slot_dir.join("desktop/bridge_server.py"),
+        ] {
             if cand.is_file() {
                 return Some((cand, true));
             }
         }
     }
-    for cand in [pai_dir.join("bridge_server.py"), pai_dir.join("desktop/bridge_server.py")] {
+    for cand in [
+        pai_dir.join("bridge_server.py"),
+        pai_dir.join("desktop/bridge_server.py"),
+    ] {
         if cand.is_file() {
             return Some((cand, false));
         }
@@ -152,7 +175,10 @@ fn atomic_write_file(target: &Path, content: &str) -> std::io::Result<()> {
         .unwrap_or(0);
     let tmp_name = format!(
         ".{}.{}.{}.tmp",
-        target.file_name().and_then(|s| s.to_str()).unwrap_or("current.json"),
+        target
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("current.json"),
         std::process::id(),
         nanos
     );
@@ -177,7 +203,7 @@ pub fn rollback_current_release(pai_dir: &Path) -> Option<String> {
         return None;
     }
     let prev_dir = pai_dir.join("releases").join(&prev);
-    if !prev_dir.is_dir() {
+    if !is_real_slot_dir(&prev_dir) {
         return None;
     }
     let now_secs = SystemTime::now()
@@ -242,7 +268,12 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("hugur_rel_test_{}_{}_{}", label, std::process::id(), nanos));
+        let dir = std::env::temp_dir().join(format!(
+            "hugur_rel_test_{}_{}_{}",
+            label,
+            std::process::id(),
+            nanos
+        ));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -322,5 +353,75 @@ mod tests {
         assert!(state.contains("1.5.3"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    fn create_dir_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link)
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_dir(target, link)
+        }
+    }
+
+    #[test]
+    fn test_symlinked_release_slots_rejected() {
+        let root = make_temp_dir("symlink_reject");
+        let outside = make_temp_dir("symlink_outside");
+        fs::write(outside.join("bridge_server.py"), "# outside").unwrap();
+
+        let releases = root.join("releases");
+        fs::create_dir_all(&releases).unwrap();
+
+        let symlink_slot = releases.join("1.6.0");
+        if let Err(err) = create_dir_symlink(&outside, &symlink_slot) {
+            // Windows environments without Developer Mode or symlink privileges cannot create directory symlinks
+            if cfg!(windows) {
+                let _ = fs::remove_dir_all(&root);
+                let _ = fs::remove_dir_all(&outside);
+                return;
+            }
+            panic!("failed to create symlink for test: {}", err);
+        }
+
+        // Active slot pointing to a symlinked directory must be rejected
+        assert!(!is_real_slot_dir(&symlink_slot));
+        fs::write(
+            releases.join("current.json"),
+            r#"{"version": "1.6.0", "previous": null}"#,
+        )
+        .unwrap();
+        assert_eq!(read_current_release(&root), None);
+        assert_eq!(resolve_active_release_dir(&root), None);
+        assert_eq!(rollback_current_release(&root), None);
+
+        // Real active slot with a symlinked previous slot must reject rollback
+        let real_slot = releases.join("1.6.1");
+        fs::create_dir_all(&real_slot).unwrap();
+        assert!(is_real_slot_dir(&real_slot));
+        fs::write(
+            releases.join("current.json"),
+            r#"{"version": "1.6.1", "previous": "1.6.0"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_current_release(&root),
+            Some(CurrentRelease {
+                version: "1.6.1".to_string(),
+                previous: Some("1.6.0".to_string()),
+            })
+        );
+        assert_eq!(resolve_active_release_dir(&root), Some(real_slot));
+        assert_eq!(rollback_current_release(&root), None);
+        // current.json must remain on 1.6.1 after rejected rollback
+        assert_eq!(
+            read_current_release(&root).map(|r| r.version).as_deref(),
+            Some("1.6.1")
+        );
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
     }
 }

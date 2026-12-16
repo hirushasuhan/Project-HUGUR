@@ -18,7 +18,7 @@
 //!     `PAI_CORE_SHA256`, and `PAI_INSTALL_DIR`, and spawns Python with `-B` (or `-E -s -B`
 //!     for developer system-Python opt-in), inheriting caller's working directory and stdio.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 use std::env;
 use std::ffi::OsString;

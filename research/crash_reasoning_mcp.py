@@ -13,7 +13,6 @@ Implements nikkoxgonzales/crash-mcp style Cascading Reasoning & Adaptive Step Hi
 from __future__ import annotations
 
 import json
-import sys
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -22,6 +21,22 @@ try:
     from thought_graph import ThoughtGraph, sanitize_thought_text
 except ImportError:  # pragma: no cover
     from research.thought_graph import ThoughtGraph, sanitize_thought_text
+
+if __package__:
+    from .mcp_stdio_server import (
+        DEFAULT_MCP_PROTOCOL_VERSION,
+        dispatch_jsonrpc_request,
+        run_jsonrpc_stdio_loop,
+    )
+else:
+    from mcp_stdio_server import (
+        DEFAULT_MCP_PROTOCOL_VERSION,
+        dispatch_jsonrpc_request,
+        run_jsonrpc_stdio_loop,
+    )
+
+MCP_PROTOCOL_VERSION = DEFAULT_MCP_PROTOCOL_VERSION
+CRASH_SERVER_INFO = {"name": "pai-crash-reasoning", "version": "1.0.0"}
 
 
 VALID_PURPOSES = (
@@ -299,49 +314,20 @@ class CrashMCPServer:
 
     def handle_request(self, req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Handles a single JSON-RPC 2.0 request object."""
-        req_id = req.get("id")
-        method = str(req.get("method", ""))
-        params = req.get("params") or {}
-
-        if method == "notifications/initialized":
-            return None
-
-        if method == "initialize":
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "protocolVersion": "2024-11-05",
-                    "serverInfo": {"name": "pai-crash-reasoning", "version": "1.0.0"},
-                    "capabilities": {"tools": {}},
-                },
-            }
-
-        if method == "tools/list":
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"tools": CRASH_TOOL_DEFINITIONS},
-            }
-
-        if method == "tools/call":
-            tool_name = str(params.get("name", ""))
-            args = params.get("arguments") or {}
+        def _call_tool(tool_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             ok, payload = self._dispatch_tool(tool_name, args)
             return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "content": [{"type": "text", "text": json.dumps(payload)}],
-                    "isError": not ok,
-                },
+                "content": [{"type": "text", "text": json.dumps(payload)}],
+                "isError": not ok,
             }
 
-        return {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "error": {"code": -32601, "message": f"Method not found: {method}"},
-        }
+        return dispatch_jsonrpc_request(
+            req,
+            server_info=CRASH_SERVER_INFO,
+            tools=CRASH_TOOL_DEFINITIONS,
+            call_tool=_call_tool,
+            protocol_version=MCP_PROTOCOL_VERSION,
+        )
 
     def _dispatch_tool(self, tool_name: str, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
         if tool_name == "crash_think":
@@ -376,22 +362,7 @@ class CrashMCPServer:
 def run_stdio_server() -> int:  # pragma: no cover
     """Runs the CRASH MCP server over newline-delimited JSON-RPC STDIO."""
     server = CrashMCPServer()
-    for line in sys.stdin:
-        raw = line.strip()
-        if not raw:
-            continue
-        try:
-            req = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}}
-            sys.stdout.write(json.dumps(resp) + "\n")
-            sys.stdout.flush()
-            continue
-        resp = server.handle_request(req)
-        if resp is not None:
-            sys.stdout.write(json.dumps(resp) + "\n")
-            sys.stdout.flush()
-    return 0
+    return run_jsonrpc_stdio_loop(server.handle_request, include_parse_error_detail=True)
 
 
 if __name__ == "__main__":  # pragma: no cover
