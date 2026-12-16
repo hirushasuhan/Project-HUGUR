@@ -449,7 +449,16 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
         cls.workflow_text = DESKTOP_WORKFLOW_PATH.read_text(encoding="utf-8")
         cls.gate_block = extract_job_block(cls.workflow_text, "desktop-ci-gate")
         cls.gate_script = extract_desktop_ci_gate_bash_script(cls.workflow_text)
-        cls.bash_bin = shutil.which("bash") or "bash"
+        cls.bash_bin = shutil.which("bash")
+        if not cls.bash_bin:
+            for candidate in (
+                r"C:\Program Files\Git\bin\bash.exe",
+                r"C:\Program Files\Git\usr\bin\bash.exe",
+            ):
+                if Path(candidate).is_file():
+                    cls.bash_bin = candidate
+                    break
+        cls.bash_bin = cls.bash_bin or "bash"
 
     def _run_desktop_gate(
         self,
