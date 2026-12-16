@@ -204,6 +204,61 @@ class TestVersionedReleaseSlots(unittest.TestCase):
             self.assertTrue((releases / "1.5.3").is_dir())
             self.assertTrue((releases / ".staging-1.5.4-abc").is_dir())
 
+    def test_simulated_update_blocked_in_signed_mode_and_does_not_advance_highest_seen_in_dev(self):
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "HUGUR"
+            slot1 = pai_dir / "releases" / "1.5.1"
+            slot1.mkdir(parents=True)
+            (slot1 / "VERSION").write_text("1.5.1", encoding="utf-8")
+            (pai_dir / "releases" / "current.json").write_text(
+                json.dumps({"version": "1.5.1", "previous": None}),
+                encoding="utf-8",
+            )
+            (pai_dir / "state.json").write_text(json.dumps({"highest_seen": "1.5.1"}), encoding="utf-8")
+
+            # 1. Production / signed mode rejects is_simulated, removes pending_update.json, leaves state untouched
+            (pai_dir / "pending_update.json").write_text(json.dumps({
+                "target_version": "999.0.0",
+                "is_simulated": True,
+            }), encoding="utf-8")
+            with patch.dict(
+                os.environ,
+                {
+                    "HUGUR_INSTALL_DIR": str(pai_dir),
+                    "PAI_REQUIRE_SIGNED_UPDATE": "1",
+                    "PAI_ENV": "production",
+                },
+            ):
+                self.assertFalse(apu.check_and_apply_pending())
+
+            self.assertFalse((pai_dir / "pending_update.json").exists())
+            self.assertFalse((pai_dir / "releases" / "999.0.0").exists())
+            cur = json.loads((pai_dir / "releases" / "current.json").read_text(encoding="utf-8"))
+            self.assertEqual(cur["version"], "1.5.1")
+            state = json.loads((pai_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["highest_seen"], "1.5.1")
+
+            # 2. Dev override allows simulated update without advancing highest_seen
+            (pai_dir / "pending_update.json").write_text(json.dumps({
+                "target_version": "9.9.9",
+                "is_simulated": True,
+            }), encoding="utf-8")
+            with patch.dict(
+                os.environ,
+                {
+                    "HUGUR_INSTALL_DIR": str(pai_dir),
+                    "PAI_ALLOW_UNSIGNED_DEV_UPDATE": "1",
+                    "PAI_ENV": "test",
+                },
+            ):
+                os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
+                self.assertTrue(apu.check_and_apply_pending())
+
+            cur_dev = json.loads((pai_dir / "releases" / "current.json").read_text(encoding="utf-8"))
+            self.assertEqual(cur_dev["version"], "9.9.9")
+            state_dev = json.loads((pai_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_dev["highest_seen"], "1.5.1")
+
 
 class TestLauncherAndBridgeReleaseResolution(unittest.TestCase):
     """Verify desktop_launcher.py and bridge_server.py resolve from releases/current.json with flat fallback."""
@@ -444,6 +499,31 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
         self.assertIn("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE", main_rs)
         self.assertIn("AssignProcessToJobObject", main_rs)
         self.assertIn("mod release_slots;", main_rs)
+
+    def test_apply_and_restart_windows_fallback_kills_desktop_images_when_app_pid_none(self):
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "HUGUR"
+            pai_dir.mkdir(parents=True)
+            win_exe = pai_dir / "hugur-desktop.exe"
+            win_exe.write_bytes(b"MZ")
+            (pai_dir / "pending_update.json").write_text(json.dumps({
+                "target_version": "1.6.0",
+                "launch_exe": str(win_exe),
+            }), encoding="utf-8")
+
+            with patch.dict(os.environ, {"HUGUR_INSTALL_DIR": str(pai_dir)}), \
+                 patch.object(apu.sys, "platform", "win32"), \
+                 patch.object(apu.subprocess, "run") as mock_run, \
+                 patch.object(apu.subprocess, "Popen") as mock_popen, \
+                 patch.object(apu, "check_and_apply_pending", return_value=True), \
+                 patch.object(apu.time, "sleep"):
+                applied = apu.apply_and_restart(grace_seconds=0)
+
+            self.assertTrue(applied)
+            cmds = [call.args[0] for call in mock_run.call_args_list]
+            self.assertIn(["taskkill", "/F", "/IM", "hugur-desktop.exe"], cmds)
+            self.assertIn(["taskkill", "/F", "/IM", "pai-desktop.exe"], cmds)
+            self.assertTrue(mock_popen.called)
 
 
 if __name__ == "__main__":

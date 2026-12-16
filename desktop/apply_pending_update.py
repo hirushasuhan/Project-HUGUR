@@ -405,6 +405,8 @@ def _activate_release_slot(
     clean_v: str,
     pending_file: Path,
     staged_path: Optional[str],
+    *,
+    update_highest_seen: bool = True,
 ) -> None:
     """Atomically switch releases/current.json, advance highest_seen, and clean up staging artifacts."""
     releases_dir = pai_dir / "releases"
@@ -425,7 +427,8 @@ def _activate_release_slot(
             "updated_at": time.time(),
         },
     )
-    _update_highest_seen(pai_dir, clean_v)
+    if update_highest_seen:
+        _update_highest_seen(pai_dir, clean_v)
 
     try:
         if pending_file.exists():
@@ -690,12 +693,27 @@ def check_and_apply_pending() -> bool:
             except Exception:
                 pass
             return False
+        if require_signed or not allow_unsigned_dev:
+            _log_update(
+                f"[REJECTED] Simulated update for v{clean_v} rejected because signed updates are required."
+            )
+            try:
+                pending_file.unlink()
+            except Exception:
+                pass
+            return False
         releases_dir = pai_dir / "releases"
         releases_dir.mkdir(parents=True, exist_ok=True)
         sim_dir = releases_dir / clean_v
         sim_dir.mkdir(parents=True, exist_ok=True)
         (sim_dir / "VERSION").write_text(clean_v, encoding="utf-8")
-        _activate_release_slot(pai_dir, clean_v, pending_file, staged_path)
+        _activate_release_slot(
+            pai_dir,
+            clean_v,
+            pending_file,
+            staged_path,
+            update_highest_seen=False,
+        )
         _log_update(f"[SUCCESS] Simulated update applied cleanly for v{clean_v}.")
         return True
 
@@ -797,7 +815,8 @@ def check_and_apply_pending() -> bool:
         if signed_mode and updater_instance is not None:
             # TOCTOU: re-verify the exact staged directory before atomic promotion
             updater_instance.verify_release(str(staging_dir), check_rollback=True)
-        _stamp_slot_metadata(staging_dir, clean_v)
+        if not signed_mode:
+            _stamp_slot_metadata(staging_dir, clean_v)
 
         if dest_dir.exists():
             shutil.rmtree(dest_dir)
@@ -1113,13 +1132,11 @@ def apply_and_restart(grace_seconds: float = 1.8) -> bool:
     if sys.platform == "win32" and app_pid is None:
         try:
             flags = 0x08000000  # CREATE_NO_WINDOW
-            for pid in pids:
-                subprocess.run(["taskkill", "/F", "/PID", str(pid)], creationflags=flags, capture_output=True)
             subprocess.run(["taskkill", "/F", "/IM", "hugur-desktop.exe"], creationflags=flags, capture_output=True)
             subprocess.run(["taskkill", "/F", "/IM", "pai-desktop.exe"], creationflags=flags, capture_output=True)
             time.sleep(0.4)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_update(f"[WARN] Windows fallback process termination failed: {exc}")
 
     applied = check_and_apply_pending()
 
