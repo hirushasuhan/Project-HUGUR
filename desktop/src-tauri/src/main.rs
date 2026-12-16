@@ -401,6 +401,11 @@ fn app_window_toggle_maximize(window: tauri::Window) {
     }
 }
 
+fn terminate_bridge_child(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 #[tauri::command]
 fn app_window_close(window: tauri::Window, state: tauri::State<AppState>) {
     let to_tray = state.close_to_tray.lock().map(|l| *l).unwrap_or(true);
@@ -410,7 +415,7 @@ fn app_window_close(window: tauri::Window, state: tauri::State<AppState>) {
     } else {
         if let Ok(mut lock) = state.bridge_child.lock() {
             if let Some(mut child) = lock.take() {
-                let _ = child.kill();
+                terminate_bridge_child(&mut child);
             }
         }
         std::process::exit(0);
@@ -421,7 +426,7 @@ fn app_window_close(window: tauri::Window, state: tauri::State<AppState>) {
 fn app_window_exit(state: tauri::State<AppState>) {
     if let Ok(mut lock) = state.bridge_child.lock() {
         if let Some(mut child) = lock.take() {
-            let _ = child.kill();
+            terminate_bridge_child(&mut child);
         }
     }
     std::process::exit(0);
@@ -488,6 +493,22 @@ fn resolve_python_path() -> PathBuf {
     })
 }
 
+fn normalize_script_path(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    std::env::current_dir()
+        .map(|cwd| cwd.join(path))
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn script_working_dir(script: &Path) -> Option<&Path> {
+    script.parent().filter(|p| !p.as_os_str().is_empty())
+}
+
 fn resolve_bridge_script() -> Option<(PathBuf, Option<PathBuf>)> {
     // 1. Prefer active immutable release slot listed in releases/current.json
     if let Some(install_dir) = resolve_install_dir() {
@@ -535,7 +556,7 @@ fn resolve_bridge_script() -> Option<(PathBuf, Option<PathBuf>)> {
     for c in &candidates {
         let p = Path::new(c);
         if p.is_file() {
-            return Some((p.to_path_buf(), None));
+            return Some((normalize_script_path(p), None));
         }
     }
     let local_app = std::env::var("LOCALAPPDATA").unwrap_or_default();
@@ -576,8 +597,14 @@ fn spawn_bridge_once(
     let py_bin = resolve_python_path();
     let host_pid = std::process::id().to_string();
 
+    let resolved_script = if script.is_relative() {
+        normalize_script_path(script)
+    } else {
+        script.to_path_buf()
+    };
+
     let mut cmd = Command::new(&py_bin);
-    cmd.arg(script);
+    cmd.arg(&resolved_script);
     cmd.arg("--port");
     cmd.arg("0");
     cmd.arg("--parent-pid");
@@ -596,7 +623,7 @@ fn spawn_bridge_once(
         cmd.env_remove("PAI_ACTIVE_RELEASE_DIR");
     }
 
-    if let Some(script_dir) = script.parent() {
+    if let Some(script_dir) = script_working_dir(&resolved_script) {
         cmd.current_dir(script_dir);
     }
 
@@ -643,7 +670,7 @@ fn spawn_bridge_once(
     }
 
     if !ready {
-        let _ = child.kill();
+        terminate_bridge_child(&mut child);
         return (None, None, 8765, token, false);
     }
 
@@ -795,7 +822,7 @@ fn main() {
                         let state = app.state::<AppState>();
                         if let Ok(mut lock) = state.bridge_child.lock() {
                             if let Some(mut child) = lock.take() {
-                                let _ = child.kill();
+                                terminate_bridge_child(&mut child);
                             }
                         }
                         app.exit(0);
@@ -859,7 +886,7 @@ fn main() {
                         let lock_res = state.bridge_child.lock();
                         if let Ok(mut lock) = lock_res {
                             if let Some(mut child) = lock.take() {
-                                let _ = child.kill();
+                                terminate_bridge_child(&mut child);
                             }
                         }
                     }
@@ -872,7 +899,7 @@ fn main() {
                     let lock_res = state.bridge_child.lock();
                     if let Ok(mut lock) = lock_res {
                         if let Some(mut child) = lock.take() {
-                            let _ = child.kill();
+                            terminate_bridge_child(&mut child);
                         }
                     }
                 }
@@ -1016,5 +1043,146 @@ mod tests {
             !is_valid_tauri_event_name("invalid event name"),
             "spaces must be rejected by Tauri event name validation"
         );
+    }
+
+    #[test]
+    fn normalize_script_path_resolves_existing_and_fallback_relative_paths() {
+        let existing_rel = Path::new("src/main.rs");
+        assert!(
+            existing_rel.is_file(),
+            "expected src/main.rs to exist relative to crate manifest dir"
+        );
+        let resolved_existing = normalize_script_path(existing_rel);
+        assert!(
+            resolved_existing.is_absolute(),
+            "existing relative script path must be normalized to an absolute path: {:?}",
+            resolved_existing
+        );
+        assert!(resolved_existing.ends_with(existing_rel));
+        assert!(script_working_dir(&resolved_existing).is_some());
+
+        let missing_nested = Path::new("desktop/nonexistent_bridge_server.py");
+        let resolved_nested = normalize_script_path(missing_nested);
+        assert!(
+            resolved_nested.is_absolute(),
+            "fallback relative path must join with current_dir when canonicalize fails: {:?}",
+            resolved_nested
+        );
+        assert!(resolved_nested.ends_with(missing_nested));
+        assert!(script_working_dir(&resolved_nested).is_some());
+
+        let bare_filename = Path::new("nonexistent_bridge_server.py");
+        assert_eq!(
+            script_working_dir(bare_filename),
+            None,
+            "bare relative filename must not produce an empty working directory"
+        );
+        let resolved_bare = normalize_script_path(bare_filename);
+        assert!(resolved_bare.is_absolute());
+        assert!(
+            script_working_dir(&resolved_bare).is_some(),
+            "normalized bare filename must have a non-empty parent directory"
+        );
+
+        let abs_missing = std::env::temp_dir().join("hugur_nonexistent_bridge_server.py");
+        let resolved_abs = normalize_script_path(&abs_missing);
+        assert_eq!(resolved_abs, abs_missing);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_linux_zombie(pid: u32) -> bool {
+        let status_path = format!("/proc/{pid}/status");
+        match std::fs::read_to_string(status_path) {
+            Ok(content) => content
+                .lines()
+                .any(|line| line.starts_with("State:") && line.contains("Z (zombie)")),
+            Err(_) => false,
+        }
+    }
+
+    fn spawn_long_running_test_child() -> Child {
+        #[cfg(unix)]
+        {
+            Command::new("sleep")
+                .arg("60")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn sleep child")
+        }
+        #[cfg(windows)]
+        {
+            Command::new("ping")
+                .args(["-n", "60", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn ping child")
+        }
+    }
+
+    fn spawn_immediate_exit_test_child() -> Child {
+        #[cfg(unix)]
+        {
+            Command::new("true")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn true child")
+        }
+        #[cfg(windows)]
+        {
+            Command::new("cmd")
+                .args(["/C", "exit", "0"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn cmd exit child")
+        }
+    }
+
+    #[test]
+    fn terminate_bridge_child_kills_and_reaps_running_process() {
+        let mut child = spawn_long_running_test_child();
+        let pid = child.id();
+
+        terminate_bridge_child(&mut child);
+
+        let status = child
+            .try_wait()
+            .expect("try_wait after terminate_bridge_child should succeed");
+        assert!(
+            status.is_some(),
+            "killed child process must be reaped with an exit status"
+        );
+        #[cfg(target_os = "linux")]
+        assert!(
+            !is_linux_zombie(pid),
+            "reaped child pid {pid} must not remain in zombie state"
+        );
+        let _ = pid;
+    }
+
+    #[test]
+    fn terminate_bridge_child_reaps_already_exited_process() {
+        let mut child = spawn_immediate_exit_test_child();
+        let pid = child.id();
+        std::thread::sleep(Duration::from_millis(50));
+
+        terminate_bridge_child(&mut child);
+
+        let status = child
+            .try_wait()
+            .expect("try_wait after reaping already-exited child should succeed");
+        assert!(
+            status.is_some(),
+            "already-exited child process must still be reaped"
+        );
+        #[cfg(target_os = "linux")]
+        assert!(
+            !is_linux_zombie(pid),
+            "already-exited child pid {pid} must not remain in zombie state"
+        );
+        let _ = pid;
     }
 }
