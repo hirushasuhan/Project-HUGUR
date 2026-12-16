@@ -139,8 +139,18 @@ CURATED_OLLAMA_CATALOG: List[Dict[str, Any]] = [
         "native_ctx": 32768,
         "desc": "Qwen 2.5 Coder 14B - High-accuracy code generation, refactoring & architecture.",
         "quantizations": [
-            {"quant": "Q4_K_M", "tag": "qwen2.5-coder:14b", "size_gb": 9.0, "size_bytes": int(9.0 * (1024 ** 3))},
-            {"quant": "Q8_0", "tag": "qwen2.5-coder:14b-instruct-q8_0", "size_gb": 15.7, "size_bytes": int(15.7 * (1024 ** 3))},
+            {
+                "quant": "Q4_K_M",
+                "tag": "qwen2.5-coder:14b",
+                "size_gb": 9.0,
+                "size_bytes": int(9.0 * (1024**3)),
+            },
+            {
+                "quant": "Q8_0",
+                "tag": "qwen2.5-coder:14b-instruct-q8_0",
+                "size_gb": 15.7,
+                "size_bytes": int(15.7 * (1024**3)),
+            },
         ],
     },
     {
@@ -156,8 +166,18 @@ CURATED_OLLAMA_CATALOG: List[Dict[str, Any]] = [
         "native_ctx": 32768,
         "desc": "Qwen 2.5 Coder 7B - Fast, compact coding & architecture specialist.",
         "quantizations": [
-            {"quant": "Q4_K_M", "tag": "qwen2.5-coder:7b", "size_gb": 4.7, "size_bytes": int(4.7 * (1024 ** 3))},
-            {"quant": "Q8_0", "tag": "qwen2.5-coder:7b-instruct-q8_0", "size_gb": 8.1, "size_bytes": int(8.1 * (1024 ** 3))},
+            {
+                "quant": "Q4_K_M",
+                "tag": "qwen2.5-coder:7b",
+                "size_gb": 4.7,
+                "size_bytes": int(4.7 * (1024**3)),
+            },
+            {
+                "quant": "Q8_0",
+                "tag": "qwen2.5-coder:7b-instruct-q8_0",
+                "size_gb": 8.1,
+                "size_bytes": int(8.1 * (1024**3)),
+            },
         ],
     },
     {
@@ -173,8 +193,18 @@ CURATED_OLLAMA_CATALOG: List[Dict[str, Any]] = [
         "native_ctx": 32768,
         "desc": "DeepSeek R1 14B - Deep chain-of-thought mathematical and coding reasoning.",
         "quantizations": [
-            {"quant": "Q4_K_M", "tag": "deepseek-r1:14b", "size_gb": 9.0, "size_bytes": int(9.0 * (1024 ** 3))},
-            {"quant": "Q8_0", "tag": "deepseek-r1:14b-qwen-distill-q8_0", "size_gb": 15.7, "size_bytes": int(15.7 * (1024 ** 3))},
+            {
+                "quant": "Q4_K_M",
+                "tag": "deepseek-r1:14b",
+                "size_gb": 9.0,
+                "size_bytes": int(9.0 * (1024**3)),
+            },
+            {
+                "quant": "Q8_0",
+                "tag": "deepseek-r1:14b-qwen-distill-q8_0",
+                "size_gb": 15.7,
+                "size_bytes": int(15.7 * (1024**3)),
+            },
         ],
     },
     {
@@ -190,7 +220,12 @@ CURATED_OLLAMA_CATALOG: List[Dict[str, Any]] = [
         "native_ctx": 32768,
         "desc": "DeepSeek R1 7B - Compact reasoning model for local step-by-step analysis.",
         "quantizations": [
-            {"quant": "Q4_K_M", "tag": "deepseek-r1:7b", "size_gb": 4.7, "size_bytes": int(4.7 * (1024 ** 3))},
+            {
+                "quant": "Q4_K_M",
+                "tag": "deepseek-r1:7b",
+                "size_gb": 4.7,
+                "size_bytes": int(4.7 * (1024**3)),
+            },
         ],
     },
     {
@@ -206,7 +241,12 @@ CURATED_OLLAMA_CATALOG: List[Dict[str, Any]] = [
         "native_ctx": 131072,
         "desc": "Meta Llama 3.2 3B - Ultra-fast, low RAM reasoning & general chat.",
         "quantizations": [
-            {"quant": "Q4_K_M", "tag": "llama3.2:3b", "size_gb": 2.0, "size_bytes": int(2.0 * (1024 ** 3))},
+            {
+                "quant": "Q4_K_M",
+                "tag": "llama3.2:3b",
+                "size_gb": 2.0,
+                "size_bytes": int(2.0 * (1024**3)),
+            },
         ],
     },
     {
@@ -222,7 +262,12 @@ CURATED_OLLAMA_CATALOG: List[Dict[str, Any]] = [
         "native_ctx": 131072,
         "desc": "Meta Llama 3.2 1B - Ultra-compact, low latency conversational model.",
         "quantizations": [
-            {"quant": "Q8_0", "tag": "llama3.2:1b", "size_gb": 1.3, "size_bytes": int(1.3 * (1024 ** 3))},
+            {
+                "quant": "Q8_0",
+                "tag": "llama3.2:1b",
+                "size_gb": 1.3,
+                "size_bytes": int(1.3 * (1024**3)),
+            },
         ],
     },
     {
@@ -238,7 +283,12 @@ CURATED_OLLAMA_CATALOG: List[Dict[str, Any]] = [
         "native_ctx": 32768,
         "desc": "Mistral 7B Instruct - High precision versatile reasoning & chat.",
         "quantizations": [
-            {"quant": "Q4_0", "tag": "mistral:7b", "size_gb": 4.1, "size_bytes": int(4.1 * (1024 ** 3))},
+            {
+                "quant": "Q4_0",
+                "tag": "mistral:7b",
+                "size_gb": 4.1,
+                "size_bytes": int(4.1 * (1024**3)),
+            },
         ],
     },
     {
@@ -254,7 +304,12 @@ CURATED_OLLAMA_CATALOG: List[Dict[str, Any]] = [
         "native_ctx": 131072,
         "desc": "Microsoft Phi-3.5 Mini - Lightweight agentic assistant.",
         "quantizations": [
-            {"quant": "Q4_K_M", "tag": "phi3.5:3.8b", "size_gb": 2.2, "size_bytes": int(2.2 * (1024 ** 3))},
+            {
+                "quant": "Q4_K_M",
+                "tag": "phi3.5:3.8b",
+                "size_gb": 2.2,
+                "size_bytes": int(2.2 * (1024**3)),
+            },
         ],
     },
     {
@@ -270,7 +325,12 @@ CURATED_OLLAMA_CATALOG: List[Dict[str, Any]] = [
         "native_ctx": 4096,
         "desc": "LLaVA 7B - Multimodal vision understanding for image inspection.",
         "quantizations": [
-            {"quant": "Q4_0", "tag": "llava:7b", "size_gb": 4.7, "size_bytes": int(4.7 * (1024 ** 3))},
+            {
+                "quant": "Q4_0",
+                "tag": "llava:7b",
+                "size_gb": 4.7,
+                "size_bytes": int(4.7 * (1024**3)),
+            },
         ],
     },
     {
@@ -286,7 +346,12 @@ CURATED_OLLAMA_CATALOG: List[Dict[str, Any]] = [
         "native_ctx": 2048,
         "desc": "Moondream 2 - Fast compact vision model for captioning & UI inspection.",
         "quantizations": [
-            {"quant": "Q4_0", "tag": "moondream:latest", "size_gb": 1.7, "size_bytes": int(1.7 * (1024 ** 3))},
+            {
+                "quant": "Q4_0",
+                "tag": "moondream:latest",
+                "size_gb": 1.7,
+                "size_bytes": int(1.7 * (1024**3)),
+            },
         ],
     },
     {
@@ -302,7 +367,12 @@ CURATED_OLLAMA_CATALOG: List[Dict[str, Any]] = [
         "native_ctx": 131072,
         "desc": "Google Gemma 3 12B - Multimodal reasoning and long-context assistant.",
         "quantizations": [
-            {"quant": "Q4_K_M", "tag": "gemma3:12b", "size_gb": 8.1, "size_bytes": int(8.1 * (1024 ** 3))},
+            {
+                "quant": "Q4_K_M",
+                "tag": "gemma3:12b",
+                "size_gb": 8.1,
+                "size_bytes": int(8.1 * (1024**3)),
+            },
         ],
     },
     {
@@ -318,7 +388,12 @@ CURATED_OLLAMA_CATALOG: List[Dict[str, Any]] = [
         "native_ctx": 32768,
         "desc": "Qwen 2.5 Coder 1.5B - Ultra-lightweight coding model for low-RAM hosts.",
         "quantizations": [
-            {"quant": "Q4_K_M", "tag": "qwen2.5-coder:1.5b", "size_gb": 0.98, "size_bytes": int(0.98 * (1024 ** 3))},
+            {
+                "quant": "Q4_K_M",
+                "tag": "qwen2.5-coder:1.5b",
+                "size_gb": 0.98,
+                "size_bytes": int(0.98 * (1024**3)),
+            },
         ],
     },
 ]
@@ -341,13 +416,13 @@ CURATED_HF_FALLBACK_CATALOG: List[Dict[str, Any]] = [
                 "quant": "Q4_K_M",
                 "filename": "Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf",
                 "size_gb": 8.99,
-                "size_bytes": int(8.99 * (1024 ** 3)),
+                "size_bytes": int(8.99 * (1024**3)),
                 "shard_count": 1,
                 "shards": [
                     {
                         "filename": "Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf",
                         "url": "https://huggingface.co/bartowski/Qwen2.5-Coder-14B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-14B-Instruct-Q4_K_M.gguf",
-                        "size_bytes": int(8.99 * (1024 ** 3)),
+                        "size_bytes": int(8.99 * (1024**3)),
                         "sha256": "",
                     }
                 ],
@@ -356,13 +431,13 @@ CURATED_HF_FALLBACK_CATALOG: List[Dict[str, Any]] = [
                 "quant": "Q5_K_M",
                 "filename": "Qwen2.5-Coder-14B-Instruct-Q5_K_M.gguf",
                 "size_gb": 10.5,
-                "size_bytes": int(10.5 * (1024 ** 3)),
+                "size_bytes": int(10.5 * (1024**3)),
                 "shard_count": 1,
                 "shards": [
                     {
                         "filename": "Qwen2.5-Coder-14B-Instruct-Q5_K_M.gguf",
                         "url": "https://huggingface.co/bartowski/Qwen2.5-Coder-14B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-14B-Instruct-Q5_K_M.gguf",
-                        "size_bytes": int(10.5 * (1024 ** 3)),
+                        "size_bytes": int(10.5 * (1024**3)),
                         "sha256": "",
                     }
                 ],
@@ -371,13 +446,13 @@ CURATED_HF_FALLBACK_CATALOG: List[Dict[str, Any]] = [
                 "quant": "Q3_K_L",
                 "filename": "Qwen2.5-Coder-14B-Instruct-Q3_K_L.gguf",
                 "size_gb": 7.32,
-                "size_bytes": int(7.32 * (1024 ** 3)),
+                "size_bytes": int(7.32 * (1024**3)),
                 "shard_count": 1,
                 "shards": [
                     {
                         "filename": "Qwen2.5-Coder-14B-Instruct-Q3_K_L.gguf",
                         "url": "https://huggingface.co/bartowski/Qwen2.5-Coder-14B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-14B-Instruct-Q3_K_L.gguf",
-                        "size_bytes": int(7.32 * (1024 ** 3)),
+                        "size_bytes": int(7.32 * (1024**3)),
                         "sha256": "",
                     }
                 ],
@@ -402,13 +477,13 @@ CURATED_HF_FALLBACK_CATALOG: List[Dict[str, Any]] = [
                 "quant": "Q4_K_M",
                 "filename": "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
                 "size_gb": 4.68,
-                "size_bytes": int(4.68 * (1024 ** 3)),
+                "size_bytes": int(4.68 * (1024**3)),
                 "shard_count": 1,
                 "shards": [
                     {
                         "filename": "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
                         "url": "https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/qwen2.5-coder-7b-instruct-q4_k_m.gguf",
-                        "size_bytes": int(4.68 * (1024 ** 3)),
+                        "size_bytes": int(4.68 * (1024**3)),
                         "sha256": "",
                     }
                 ],
@@ -417,13 +492,13 @@ CURATED_HF_FALLBACK_CATALOG: List[Dict[str, Any]] = [
                 "quant": "Q5_K_M",
                 "filename": "qwen2.5-coder-7b-instruct-q5_k_m.gguf",
                 "size_gb": 5.44,
-                "size_bytes": int(5.44 * (1024 ** 3)),
+                "size_bytes": int(5.44 * (1024**3)),
                 "shard_count": 1,
                 "shards": [
                     {
                         "filename": "qwen2.5-coder-7b-instruct-q5_k_m.gguf",
                         "url": "https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/qwen2.5-coder-7b-instruct-q5_k_m.gguf",
-                        "size_bytes": int(5.44 * (1024 ** 3)),
+                        "size_bytes": int(5.44 * (1024**3)),
                         "sha256": "",
                     }
                 ],
@@ -448,13 +523,13 @@ CURATED_HF_FALLBACK_CATALOG: List[Dict[str, Any]] = [
                 "quant": "Q4_K_M",
                 "filename": "Codestral-22B-v0.1-Q4_K_M.gguf",
                 "size_gb": 13.3,
-                "size_bytes": int(13.3 * (1024 ** 3)),
+                "size_bytes": int(13.3 * (1024**3)),
                 "shard_count": 1,
                 "shards": [
                     {
                         "filename": "Codestral-22B-v0.1-Q4_K_M.gguf",
                         "url": "https://huggingface.co/bartowski/Codestral-22B-v0.1-GGUF/resolve/main/Codestral-22B-v0.1-Q4_K_M.gguf",
-                        "size_bytes": int(13.3 * (1024 ** 3)),
+                        "size_bytes": int(13.3 * (1024**3)),
                         "sha256": "",
                     }
                 ],
@@ -479,13 +554,13 @@ CURATED_HF_FALLBACK_CATALOG: List[Dict[str, Any]] = [
                 "quant": "Q4_K_M",
                 "filename": "Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf",
                 "size_gb": 4.68,
-                "size_bytes": int(4.68 * (1024 ** 3)),
+                "size_bytes": int(4.68 * (1024**3)),
                 "shard_count": 1,
                 "shards": [
                     {
                         "filename": "Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf",
                         "url": "https://huggingface.co/ggml-org/Qwen2.5-VL-7B-Instruct-GGUF/resolve/main/Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf",
-                        "size_bytes": int(4.68 * (1024 ** 3)),
+                        "size_bytes": int(4.68 * (1024**3)),
                         "sha256": "",
                     }
                 ],
@@ -495,7 +570,7 @@ CURATED_HF_FALLBACK_CATALOG: List[Dict[str, Any]] = [
             {
                 "filename": "mmproj-Qwen2.5-VL-7B-Instruct-f16.gguf",
                 "url": "https://huggingface.co/ggml-org/Qwen2.5-VL-7B-Instruct-GGUF/resolve/main/mmproj-Qwen2.5-VL-7B-Instruct-f16.gguf",
-                "size_bytes": int(1.35 * (1024 ** 3)),
+                "size_bytes": int(1.35 * (1024**3)),
                 "size_gb": 1.35,
                 "sha256": "",
             }
@@ -508,6 +583,7 @@ CURATED_HF_FALLBACK_CATALOG: List[Dict[str, Any]] = [
 # Security Helpers: Air-Gap, net_guard, Redirect Guard, Host Allowlist
 # ---------------------------------------------------------------------------
 
+
 def _is_allowed_hub_host(hostname: str) -> bool:
     h = (hostname or "").strip().lower().rstrip(".")
     if not h:
@@ -518,7 +594,9 @@ def _is_allowed_hub_host(hostname: str) -> bool:
     return False
 
 
-def validate_hub_url(url: str, *, allow_private: bool = False) -> Tuple[urllib.parse.SplitResult, List[str]]:
+def validate_hub_url(
+    url: str, *, allow_private: bool = False
+) -> Tuple[urllib.parse.SplitResult, List[str]]:
     """Enforces net_guard URL validation + HTTPS + hub host allowlist."""
     parts, ips = net_guard.validate_url(url, allow_private=allow_private)
     if not allow_private:
@@ -526,14 +604,18 @@ def validate_hub_url(url: str, *, allow_private: bool = False) -> Tuple[urllib.p
             raise net_guard.UrlRejected("Model Hub requires HTTPS for remote endpoints")
         host = (parts.hostname or "").lower()
         if not _is_allowed_hub_host(host):
-            raise net_guard.UrlRejected(f"Host '{host}' is not in the Model Hub allowlist")
+            raise net_guard.UrlRejected(
+                f"Host '{host}' is not in the Model Hub allowlist"
+            )
     return parts, ips
 
 
 class _GuardedHubRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Re-validates every HTTP redirect target against net_guard and host policy."""
 
-    def __init__(self, *, allow_private: bool = False, max_redirects: int = MAX_REDIRECTS) -> None:
+    def __init__(
+        self, *, allow_private: bool = False, max_redirects: int = MAX_REDIRECTS
+    ) -> None:
         super().__init__()
         self._allow_private = allow_private
         self._max_redirects = max_redirects
@@ -593,14 +675,44 @@ def _fetch_hub_json(
 # Metadata & Hardware Fit Helpers
 # ---------------------------------------------------------------------------
 
+
 def _infer_capabilities(name: str, tags: Sequence[str] = ()) -> List[str]:
     low = (name + " " + " ".join(str(t) for t in tags)).lower()
     caps: List[str] = []
-    if any(k in low for k in ("coder", "code", "codestral", "starcoder", "devstral", "deepseek-coder", "qwen2.5-coder")):
+    if any(
+        k in low
+        for k in (
+            "coder",
+            "code",
+            "codestral",
+            "starcoder",
+            "devstral",
+            "deepseek-coder",
+            "qwen2.5-coder",
+        )
+    ):
         caps.append("coding")
-    if any(k in low for k in ("r1", "reason", "qwq", "think", "o1", "phi-4", "phi4", "deepseek-r1")):
+    if any(
+        k in low
+        for k in ("r1", "reason", "qwq", "think", "o1", "phi-4", "phi4", "deepseek-r1")
+    ):
         caps.append("reasoning")
-    if any(k in low for k in ("vl", "vision", "llava", "moondream", "pixtral", "minicpm-v", "bakllava", "mmproj", "multimodal", "gemma3", "gemma-3")):
+    if any(
+        k in low
+        for k in (
+            "vl",
+            "vision",
+            "llava",
+            "moondream",
+            "pixtral",
+            "minicpm-v",
+            "bakllava",
+            "mmproj",
+            "multimodal",
+            "gemma3",
+            "gemma-3",
+        )
+    ):
         caps.append("vision")
     if not caps:
         caps.append("general")
@@ -654,9 +766,13 @@ def compute_model_fit(
     num_layers = int(fit.get("num_layers") or fit.get("arch_layers") or 32)
     ngl = min(num_layers, int(fit.get("recommended_gpu_layers") or 0))
     vram_free_mb = float(fit.get("vram_free_mb") or 0.0)
-    est_vram_gb = round(min(eff_size, (vram_free_mb / 1024.0) * 0.9) if ngl > 0 else 0.0, 2)
+    est_vram_gb = round(
+        min(eff_size, (vram_free_mb / 1024.0) * 0.9) if ngl > 0 else 0.0, 2
+    )
     if badge_info["fit_badge"] == "FULL GPU":
-        est_vram_gb = round(eff_size + (float(fit.get("kv_cache_mb") or 256.0) / 1024.0), 2)
+        est_vram_gb = round(
+            eff_size + (float(fit.get("kv_cache_mb") or 256.0) / 1024.0), 2
+        )
     return {
         "fit_mode": fit.get("fit_mode", "CPU_RAM_ONLY"),
         "fit_badge": badge_info["fit_badge"],
@@ -676,6 +792,7 @@ def compute_model_fit(
 # ---------------------------------------------------------------------------
 # Hub Cache Helpers
 # ---------------------------------------------------------------------------
+
 
 def _load_hub_cache() -> Dict[str, Any]:
     p = get_hub_cache_path()
@@ -706,6 +823,7 @@ def _save_hub_cache(cache: Dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 # Remote Providers: Hugging Face GGUF & Ollama Library
 # ---------------------------------------------------------------------------
+
 
 def _search_huggingface_remote(
     query: str,
@@ -750,23 +868,27 @@ def _search_huggingface_remote(
                 est_size_gb = round(max(0.6, float(m_p.group(1)) * 0.62), 2)
             except ValueError:
                 pass
-        out.append({
-            "id": repo_id,
-            "name": repo_id,
-            "registry": "huggingface",
-            "params": params_lbl,
-            "size_gb": est_size_gb,
-            "downloads": int(item.get("downloads") or 0),
-            "likes": int(item.get("likes") or 0),
-            "capabilities": caps,
-            "desc": f"Hugging Face GGUF repository ({', '.join(caps)})",
-            "last_modified": str(item.get("lastModified") or ""),
-            "default_runtime": "llama.cpp",
-        })
+        out.append(
+            {
+                "id": repo_id,
+                "name": repo_id,
+                "registry": "huggingface",
+                "params": params_lbl,
+                "size_gb": est_size_gb,
+                "downloads": int(item.get("downloads") or 0),
+                "likes": int(item.get("likes") or 0),
+                "capabilities": caps,
+                "desc": f"Hugging Face GGUF repository ({', '.join(caps)})",
+                "last_modified": str(item.get("lastModified") or ""),
+                "default_runtime": "llama.cpp",
+            }
+        )
     return out
 
 
-def _group_hf_gguf_files(repo_id: str, tree_entries: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def _group_hf_gguf_files(
+    repo_id: str, tree_entries: Sequence[Dict[str, Any]]
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Groups HF repo GGUF files into logical quantization variants (merging split shards) + mmproj files."""
     mmproj_files: List[Dict[str, Any]] = []
     shard_groups: Dict[str, List[Tuple[int, int, Dict[str, Any]]]] = {}
@@ -793,7 +915,7 @@ def _group_hf_gguf_files(repo_id: str, tree_entries: Sequence[Dict[str, Any]]) -
             "repo_path": fpath,
             "url": url,
             "size_bytes": size_bytes,
-            "size_gb": round(size_bytes / (1024 ** 3), 2) if size_bytes else 0.0,
+            "size_gb": round(size_bytes / (1024**3), 2) if size_bytes else 0.0,
             "sha256": sha256,
         }
         if "mmproj" in fpath.lower():
@@ -805,21 +927,25 @@ def _group_hf_gguf_files(repo_id: str, tree_entries: Sequence[Dict[str, Any]]) -
             base_key = str(Path(fpath).parent / m_shard.group("base")).lower()
             part_idx = int(m_shard.group("part"))
             total_parts = int(m_shard.group("total"))
-            shard_groups.setdefault(base_key, []).append((part_idx, total_parts, file_rec))
+            shard_groups.setdefault(base_key, []).append(
+                (part_idx, total_parts, file_rec)
+            )
         else:
             singles.append(file_rec)
 
     quantizations: List[Dict[str, Any]] = []
     for rec in singles:
         quant = _extract_quant_from_filename(rec["filename"])
-        quantizations.append({
-            "quant": quant,
-            "filename": rec["filename"],
-            "size_bytes": rec["size_bytes"],
-            "size_gb": rec["size_gb"],
-            "shard_count": 1,
-            "shards": [rec],
-        })
+        quantizations.append(
+            {
+                "quant": quant,
+                "filename": rec["filename"],
+                "size_bytes": rec["size_bytes"],
+                "size_gb": rec["size_gb"],
+                "shard_count": 1,
+                "shards": [rec],
+            }
+        )
 
     for _base, parts in shard_groups.items():
         parts.sort(key=lambda t: t[0])
@@ -827,17 +953,26 @@ def _group_hf_gguf_files(repo_id: str, tree_entries: Sequence[Dict[str, Any]]) -
         total_expected = parts[0][1]
         total_bytes = sum(p[2]["size_bytes"] for p in parts)
         quant = _extract_quant_from_filename(first_rec["filename"])
-        quantizations.append({
-            "quant": quant,
-            "filename": first_rec["filename"],
-            "size_bytes": total_bytes,
-            "size_gb": round(total_bytes / (1024 ** 3), 2) if total_bytes else 0.0,
-            "shard_count": max(len(parts), total_expected),
-            "shards": [p[2] for p in parts],
-        })
+        quantizations.append(
+            {
+                "quant": quant,
+                "filename": first_rec["filename"],
+                "size_bytes": total_bytes,
+                "size_gb": round(total_bytes / (1024**3), 2) if total_bytes else 0.0,
+                "shard_count": max(len(parts), total_expected),
+                "shards": [p[2] for p in parts],
+            }
+        )
 
     # Prefer Q4_K_M first, then Q5_K_M, Q3_K_L, Q8_0, etc.
-    pref_order = {"Q4_K_M": 0, "Q5_K_M": 1, "Q3_K_L": 2, "Q4_K_S": 3, "Q6_K": 4, "Q8_0": 5}
+    pref_order = {
+        "Q4_K_M": 0,
+        "Q5_K_M": 1,
+        "Q3_K_L": 2,
+        "Q4_K_S": 3,
+        "Q6_K": 4,
+        "Q8_0": 5,
+    }
     quantizations.sort(key=lambda q: (pref_order.get(q["quant"], 50), q["size_bytes"]))
     return quantizations, mmproj_files
 
@@ -893,7 +1028,10 @@ def search_models(
         hf_items: Optional[List[Dict[str, Any]]] = None
         cached_entry = cache.get("searches", {}).get(cache_key)
         now = time.time()
-        if isinstance(cached_entry, dict) and (now - float(cached_entry.get("ts", 0))) < HUB_CACHE_TTL_SECONDS:
+        if (
+            isinstance(cached_entry, dict)
+            and (now - float(cached_entry.get("ts", 0))) < HUB_CACHE_TTL_SECONDS
+        ):
             hf_items = cached_entry.get("items")
             source_notes.append("hf_cache")
         elif online:
@@ -904,14 +1042,19 @@ def search_models(
                     internet_enabled_fn=check_net,
                     allow_private=allow_private,
                 )
-                cache.setdefault("searches", {})[cache_key] = {"ts": now, "items": hf_items}
+                cache.setdefault("searches", {})[cache_key] = {
+                    "ts": now,
+                    "items": hf_items,
+                }
                 _save_hub_cache(cache)
                 source_notes.append("hf_live")
             except Exception:
                 hf_items = None
         if hf_items is None:
             # Offline or network failure fallback: use stale cache if present, else curated fallback
-            if isinstance(cached_entry, dict) and isinstance(cached_entry.get("items"), list):
+            if isinstance(cached_entry, dict) and isinstance(
+                cached_entry.get("items"), list
+            ):
                 hf_items = cached_entry["items"]
                 source_notes.append("hf_stale_cache")
             else:
@@ -919,7 +1062,9 @@ def search_models(
                 hf_items = [
                     dict(m, default_runtime="llama.cpp")
                     for m in CURATED_HF_FALLBACK_CATALOG
-                    if not q_low or q_low in f"{m['id']} {m.get('desc', '')} {' '.join(m.get('capabilities', []))}".lower()
+                    if not q_low
+                    or q_low
+                    in f"{m['id']} {m.get('desc', '')} {' '.join(m.get('capabilities', []))}".lower()
                 ]
                 source_notes.append("hf_offline_fallback")
         results.extend(hf_items)
@@ -936,7 +1081,9 @@ def search_models(
         if mid in seen_ids:
             continue
         seen_ids.add(mid)
-        caps = list(item.get("capabilities") or _infer_capabilities(item.get("name", "")))
+        caps = list(
+            item.get("capabilities") or _infer_capabilities(item.get("name", ""))
+        )
         if cap != "all" and cap not in caps:
             continue
         fit = compute_model_fit(
@@ -994,7 +1141,9 @@ def get_model_detail(
 
     # Ollama catalog detail
     if reg == "ollama":
-        found = next((m for m in CURATED_OLLAMA_CATALOG if m["id"].lower() == mid.lower()), None)
+        found = next(
+            (m for m in CURATED_OLLAMA_CATALOG if m["id"].lower() == mid.lower()), None
+        )
         if found is None:
             found = {
                 "id": mid,
@@ -1009,21 +1158,41 @@ def get_model_detail(
                 "native_ctx": 8192,
                 "desc": f"Ollama library model {mid}",
                 "quantizations": [
-                    {"quant": "Q4_K_M", "tag": mid, "size_gb": 4.7, "size_bytes": int(4.7 * (1024 ** 3)), "shard_count": 1, "shards": []}
+                    {
+                        "quant": "Q4_K_M",
+                        "tag": mid,
+                        "size_gb": 4.7,
+                        "size_bytes": int(4.7 * (1024**3)),
+                        "shard_count": 1,
+                        "shards": [],
+                    }
                 ],
             }
         detail = dict(found)
         detail["mmproj_files"] = []
         detail["default_runtime"] = "ollama"
         for q in detail.get("quantizations", []):
-            q["fit"] = compute_model_fit(detail["name"], float(q.get("size_gb") or detail.get("size_gb") or 4.0), hw_snapshot=snap)
-        detail["fit"] = detail["quantizations"][0]["fit"] if detail.get("quantizations") else compute_model_fit(detail["name"], float(detail.get("size_gb") or 4.0), hw_snapshot=snap)
+            q["fit"] = compute_model_fit(
+                detail["name"],
+                float(q.get("size_gb") or detail.get("size_gb") or 4.0),
+                hw_snapshot=snap,
+            )
+        detail["fit"] = (
+            detail["quantizations"][0]["fit"]
+            if detail.get("quantizations")
+            else compute_model_fit(
+                detail["name"], float(detail.get("size_gb") or 4.0), hw_snapshot=snap
+            )
+        )
         return {"success": True, "offline": not online, "model": detail}
 
     # Hugging Face GGUF detail
     # Validate repo_id characters strictly (owner/repo)
     if not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", mid):
-        return {"success": False, "error": "Invalid Hugging Face repository identifier."}
+        return {
+            "success": False,
+            "error": "Invalid Hugging Face repository identifier.",
+        }
 
     cache = _load_hub_cache()
     cache_key = f"hf_detail:{mid.lower()}"
@@ -1031,7 +1200,10 @@ def get_model_detail(
     now = time.time()
     detail_data: Optional[Dict[str, Any]] = None
 
-    if isinstance(cached, dict) and (now - float(cached.get("ts", 0))) < HUB_CACHE_TTL_SECONDS:
+    if (
+        isinstance(cached, dict)
+        and (now - float(cached.get("ts", 0))) < HUB_CACHE_TTL_SECONDS
+    ):
         detail_data = dict(cached["detail"])
     elif online:
         try:
@@ -1053,12 +1225,20 @@ def get_model_detail(
                     "arch": arch_spec.arch,
                     "num_layers": arch_spec.num_layers,
                     "native_ctx": arch_spec.native_ctx,
-                    "capabilities": _infer_capabilities(mid) + (["vision"] if mmprojs and "vision" not in _infer_capabilities(mid) else []),
+                    "capabilities": _infer_capabilities(mid)
+                    + (
+                        ["vision"]
+                        if mmprojs and "vision" not in _infer_capabilities(mid)
+                        else []
+                    ),
                     "quantizations": quants,
                     "mmproj_files": mmprojs,
                     "default_runtime": "llama.cpp",
                 }
-                cache.setdefault("details", {})[cache_key] = {"ts": now, "detail": detail_data}
+                cache.setdefault("details", {})[cache_key] = {
+                    "ts": now,
+                    "detail": detail_data,
+                }
                 _save_hub_cache(cache)
         except Exception:
             detail_data = None
@@ -1068,7 +1248,14 @@ def get_model_detail(
         if isinstance(cached, dict) and isinstance(cached.get("detail"), dict):
             detail_data = dict(cached["detail"])
         else:
-            fallback = next((m for m in CURATED_HF_FALLBACK_CATALOG if m["id"].lower() == mid.lower()), None)
+            fallback = next(
+                (
+                    m
+                    for m in CURATED_HF_FALLBACK_CATALOG
+                    if m["id"].lower() == mid.lower()
+                ),
+                None,
+            )
             if fallback:
                 detail_data = json.loads(json.dumps(fallback))
                 detail_data["default_runtime"] = "llama.cpp"
@@ -1076,15 +1263,23 @@ def get_model_detail(
                 return {
                     "success": False,
                     "offline": not online,
-                    "error": "Model detail unavailable offline (not cached)." if not online else f"Could not fetch Hugging Face metadata for '{mid}'.",
+                    "error": "Model detail unavailable offline (not cached)."
+                    if not online
+                    else f"Could not fetch Hugging Face metadata for '{mid}'.",
                 }
 
     for q in detail_data.get("quantizations", []):
-        q["fit"] = compute_model_fit(detail_data["name"], float(q.get("size_gb") or 4.0), hw_snapshot=snap)
+        q["fit"] = compute_model_fit(
+            detail_data["name"], float(q.get("size_gb") or 4.0), hw_snapshot=snap
+        )
     if detail_data.get("quantizations"):
         detail_data["fit"] = detail_data["quantizations"][0]["fit"]
     else:
-        detail_data["fit"] = compute_model_fit(detail_data["name"], float(detail_data.get("size_gb") or 4.0), hw_snapshot=snap)
+        detail_data["fit"] = compute_model_fit(
+            detail_data["name"],
+            float(detail_data.get("size_gb") or 4.0),
+            hw_snapshot=snap,
+        )
 
     return {"success": True, "offline": not online, "model": detail_data}
 
@@ -1092,6 +1287,7 @@ def get_model_detail(
 # ---------------------------------------------------------------------------
 # Persistent Local GGUF Indexer (~/.pai/gguf_index.json)
 # ---------------------------------------------------------------------------
+
 
 def detect_known_external_folders() -> List[Dict[str, Any]]:
     """Detects common external GGUF directories such as LM Studio (~/.lmstudio/models)."""
@@ -1111,11 +1307,13 @@ def detect_known_external_folders() -> List[Dict[str, Any]]:
             if norm.lower() in seen:
                 continue
             seen.add(norm.lower())
-            detected.append({
-                "label": label,
-                "path": norm,
-                "exists": True,
-            })
+            detected.append(
+                {
+                    "label": label,
+                    "path": norm,
+                    "exists": True,
+                }
+            )
         except OSError:
             continue
     return detected
@@ -1174,7 +1372,13 @@ class LocalGGUFIndexer:
                     return data
             except Exception:
                 pass
-        return {"version": 1, "watch_folders": [], "models": {}, "runtime_prefs": {}, "last_scan_ts": 0.0}
+        return {
+            "version": 1,
+            "watch_folders": [],
+            "models": {},
+            "runtime_prefs": {},
+            "last_scan_ts": 0.0,
+        }
 
     def _save_state(self, state: Dict[str, Any]) -> None:
         _atomic_write_json(self._get_index_path(), state)
@@ -1186,14 +1390,18 @@ class LocalGGUFIndexer:
             models = state.get("models", {})
             for wf in state.get("watch_folders", []):
                 wf_path = str(wf.get("path") or "")
-                count = sum(1 for m in models.values() if m.get("watch_folder") == wf_path)
-                folders.append({
-                    "path": wf_path,
-                    "label": wf.get("label") or Path(wf_path).name or wf_path,
-                    "added_at": wf.get("added_at", 0.0),
-                    "model_count": count,
-                    "exists": Path(wf_path).is_dir(),
-                })
+                count = sum(
+                    1 for m in models.values() if m.get("watch_folder") == wf_path
+                )
+                folders.append(
+                    {
+                        "path": wf_path,
+                        "label": wf.get("label") or Path(wf_path).name or wf_path,
+                        "added_at": wf.get("added_at", 0.0),
+                        "model_count": count,
+                        "exists": Path(wf_path).is_dir(),
+                    }
+                )
             return folders
 
     def add_watch_folder(
@@ -1212,14 +1420,21 @@ class LocalGGUFIndexer:
         with self._lock:
             state = self._load_state()
             existing = state.get("watch_folders", [])
-            if len(existing) >= MAX_WATCH_FOLDERS and not any(w.get("path") == norm for w in existing):
-                return {"success": False, "error": f"Maximum watch folder limit ({MAX_WATCH_FOLDERS}) reached."}
+            if len(existing) >= MAX_WATCH_FOLDERS and not any(
+                w.get("path") == norm for w in existing
+            ):
+                return {
+                    "success": False,
+                    "error": f"Maximum watch folder limit ({MAX_WATCH_FOLDERS}) reached.",
+                }
             if not any(w.get("path") == norm for w in existing):
-                existing.append({
-                    "path": norm,
-                    "label": (label or resolved.name or norm).strip(),
-                    "added_at": time.time(),
-                })
+                existing.append(
+                    {
+                        "path": norm,
+                        "label": (label or resolved.name or norm).strip(),
+                        "added_at": time.time(),
+                    }
+                )
                 state["watch_folders"] = existing
                 self._save_state(state)
 
@@ -1248,7 +1463,8 @@ class LocalGGUFIndexer:
             state = self._load_state()
             before_wf = len(state.get("watch_folders", []))
             state["watch_folders"] = [
-                w for w in state.get("watch_folders", [])
+                w
+                for w in state.get("watch_folders", [])
                 if os.path.normcase(str(w.get("path") or "")) not in norm_targets
             ]
             removed_models = 0
@@ -1271,7 +1487,10 @@ class LocalGGUFIndexer:
     def set_model_runtime(self, model_name: str, runtime: str) -> Dict[str, Any]:
         rt = (runtime or "").strip().lower()
         if rt not in ("llama.cpp", "ollama"):
-            return {"success": False, "error": "Runtime must be 'llama.cpp' or 'ollama'."}
+            return {
+                "success": False,
+                "error": "Runtime must be 'llama.cpp' or 'ollama'.",
+            }
         key = (model_name or "").strip().lower()
         if not key:
             return {"success": False, "error": "Model name is required."}
@@ -1279,7 +1498,10 @@ class LocalGGUFIndexer:
             state = self._load_state()
             state.setdefault("runtime_prefs", {})[key] = rt
             for m in state.get("models", {}).values():
-                if str(m.get("name", "")).lower() == key or str(m.get("path", "")).lower() == key:
+                if (
+                    str(m.get("name", "")).lower() == key
+                    or str(m.get("path", "")).lower() == key
+                ):
                     m["preferred_runtime"] = rt
             self._save_state(state)
         return {"success": True, "model": model_name, "runtime": rt}
@@ -1320,7 +1542,9 @@ class LocalGGUFIndexer:
                 if ingest._is_symlink_or_reparse(str(epath)):
                     skipped_symlinks += 1
                     continue
-                if ingest.has_ads_colon(str(epath)) or ingest.is_reserved_device_name(entry.name):
+                if ingest.has_ads_colon(str(epath)) or ingest.is_reserved_device_name(
+                    entry.name
+                ):
                     continue
                 try:
                     resolved = epath.resolve()
@@ -1332,7 +1556,9 @@ class LocalGGUFIndexer:
 
                 if entry.is_dir(follow_symlinks=False):
                     _walk(epath, depth + 1)
-                elif entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(".gguf"):
+                elif entry.is_file(
+                    follow_symlinks=False
+                ) and entry.name.lower().endswith(".gguf"):
                     found.append(epath)
 
         _walk(root, 0)
@@ -1349,7 +1575,11 @@ class LocalGGUFIndexer:
         t0 = time.time()
         with self._lock:
             state = self._load_state()
-            watch_list = [str(w.get("path") or "") for w in state.get("watch_folders", []) if w.get("path")]
+            watch_list = [
+                str(w.get("path") or "")
+                for w in state.get("watch_folders", [])
+                if w.get("path")
+            ]
             target_folders = list(folders) if folders is not None else watch_list
             existing_models: Dict[str, Dict[str, Any]] = state.get("models", {})
             runtime_prefs: Dict[str, str] = state.get("runtime_prefs", {})
@@ -1377,12 +1607,16 @@ class LocalGGUFIndexer:
                     by_dir.setdefault(gf.parent, []).append(gf)
 
                 for parent_dir, dir_files in by_dir.items():
-                    mmproj_candidates = [f for f in dir_files if "mmproj" in f.name.lower()]
+                    mmproj_candidates = [
+                        f for f in dir_files if "mmproj" in f.name.lower()
+                    ]
                     mmproj_path = str(mmproj_candidates[0]) if mmproj_candidates else ""
 
                     # Separate split shards from standalone GGUFs
                     shard_map: Dict[str, List[Tuple[int, int, Path]]] = {}
-                    primary_files: List[Tuple[Path, int, List[str], int]] = []  # (path, shard_count, shard_paths, total_bytes)
+                    primary_files: List[
+                        Tuple[Path, int, List[str], int]
+                    ] = []  # (path, shard_count, shard_paths, total_bytes)
 
                     for gf in dir_files:
                         if "mmproj" in gf.name.lower():
@@ -1391,7 +1625,11 @@ class LocalGGUFIndexer:
                         if m_shard:
                             bkey = m_shard.group("base").lower()
                             shard_map.setdefault(bkey, []).append(
-                                (int(m_shard.group("part")), int(m_shard.group("total")), gf)
+                                (
+                                    int(m_shard.group("part")),
+                                    int(m_shard.group("total")),
+                                    gf,
+                                )
                             )
                         else:
                             try:
@@ -1412,7 +1650,9 @@ class LocalGGUFIndexer:
                                 s_paths.append(str(sp))
                             except OSError:
                                 pass
-                        primary_files.append((first_path, total_expected, s_paths, total_bytes))
+                        primary_files.append(
+                            (first_path, total_expected, s_paths, total_bytes)
+                        )
 
                     for gf, shard_count, shard_paths, total_bytes in primary_files:
                         norm_p = str(gf)
@@ -1421,7 +1661,9 @@ class LocalGGUFIndexer:
                             st = gf.stat()
                         except OSError:
                             continue
-                        mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+                        mtime_ns = int(
+                            getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))
+                        )
                         prev = existing_models.get(norm_p)
 
                         if (
@@ -1446,8 +1688,12 @@ class LocalGGUFIndexer:
                         if m_sh:
                             display_name = m_sh.group("base")
                         quant = _extract_quant_from_filename(gf.name)
-                        size_gb = round(total_bytes / (1024 ** 3), 3)
-                        pref_rt = runtime_prefs.get(display_name.lower()) or runtime_prefs.get(norm_p.lower()) or "llama.cpp"
+                        size_gb = round(total_bytes / (1024**3), 3)
+                        pref_rt = (
+                            runtime_prefs.get(display_name.lower())
+                            or runtime_prefs.get(norm_p.lower())
+                            or "llama.cpp"
+                        )
 
                         existing_models[norm_p] = {
                             "id": display_name.lower(),
@@ -1467,7 +1713,8 @@ class LocalGGUFIndexer:
                             "shard_count": shard_count,
                             "shard_paths": shard_paths,
                             "mmproj_path": mmproj_path,
-                            "has_vision": bool(mmproj_path) or ("vision" in _infer_capabilities(display_name)),
+                            "has_vision": bool(mmproj_path)
+                            or ("vision" in _infer_capabilities(display_name)),
                             "preferred_runtime": pref_rt,
                             "indexed_at": time.time(),
                         }
@@ -1481,7 +1728,10 @@ class LocalGGUFIndexer:
                     target_set.add(wf_str)
             pruned = 0
             for k in list(existing_models.keys()):
-                if existing_models[k].get("watch_folder") in target_set and k not in seen_paths_in_targets:
+                if (
+                    existing_models[k].get("watch_folder") in target_set
+                    and k not in seen_paths_in_targets
+                ):
                     existing_models.pop(k, None)
                     pruned += 1
 
@@ -1503,20 +1753,28 @@ class LocalGGUFIndexer:
             "models": models_with_fit,
         }
 
-    def list_indexed_models(self, *, hw_snapshot: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    def list_indexed_models(
+        self, *, hw_snapshot: Optional[Dict[str, Any]] = None
+    ) -> List[Dict[str, Any]]:
         """Returns all indexed GGUF models enriched with live hardware fit matrix via build_model_fit_matrix."""
         with self._lock:
             state = self._load_state()
-            raw_models = [dict(m) for m in state.get("models", {}).values() if isinstance(m, dict)]
+            raw_models = [
+                dict(m) for m in state.get("models", {}).values() if isinstance(m, dict)
+            ]
 
         if not raw_models:
             return []
 
-        fit_rows = model_resource_manager.build_model_fit_matrix(raw_models, hw_snapshot=hw_snapshot)
+        fit_rows = model_resource_manager.build_model_fit_matrix(
+            raw_models, hw_snapshot=hw_snapshot
+        )
         out: List[Dict[str, Any]] = []
         for idx, m in enumerate(raw_models):
             fit_raw = fit_rows[idx] if idx < len(fit_rows) else {}
-            badge_info = _fit_badge_from_mode(str(fit_raw.get("fit_mode") or "CPU_RAM_ONLY"))
+            badge_info = _fit_badge_from_mode(
+                str(fit_raw.get("fit_mode") or "CPU_RAM_ONLY")
+            )
             num_layers = int(m.get("num_layers") or fit_raw.get("num_layers") or 32)
             ngl = min(num_layers, int(fit_raw.get("recommended_gpu_layers") or 0))
             m["fit"] = {
@@ -1527,7 +1785,9 @@ class LocalGGUFIndexer:
                 "allowed": bool(fit_raw.get("allowed", True)),
                 "gpu_layers": ngl,
                 "total_layers": num_layers,
-                "recommended_ctx_size": int(fit_raw.get("recommended_ctx_size") or m.get("native_ctx") or 4096),
+                "recommended_ctx_size": int(
+                    fit_raw.get("recommended_ctx_size") or m.get("native_ctx") or 4096
+                ),
                 "kv_cache_mb": round(float(fit_raw.get("kv_cache_mb") or 0.0), 1),
                 "advisory": str(fit_raw.get("advisory") or ""),
             }
@@ -1561,6 +1821,7 @@ class LocalGGUFIndexer:
 # Resumable Multi-File Download Manager (HTTP Range + SHA-256 + SSE)
 # ---------------------------------------------------------------------------
 
+
 def _sanitize_download_filename(filename: str) -> str:
     base = Path(filename or "").name.strip()
     if not base or base in (".", "..") or "/" in base or "\\" in base or ":" in base:
@@ -1586,7 +1847,9 @@ class HubDownloadManager:
     ) -> None:
         self._queue_path = queue_path
         self._storage_root_fn = storage_root_fn
-        self._internet_enabled_fn = internet_enabled_fn or internet_service.is_internet_enabled
+        self._internet_enabled_fn = (
+            internet_enabled_fn or internet_service.is_internet_enabled
+        )
         self._indexer = indexer
         self._allow_private = bool(allow_private_for_tests)
         self._lock = threading.RLock()
@@ -1597,7 +1860,11 @@ class HubDownloadManager:
         self._load_queue()
 
     def _get_queue_path(self) -> Path:
-        return self._queue_path if self._queue_path is not None else get_download_queue_path()
+        return (
+            self._queue_path
+            if self._queue_path is not None
+            else get_download_queue_path()
+        )
 
     def _get_default_target_dir(self) -> Path:
         if callable(self._storage_root_fn):
@@ -1643,7 +1910,12 @@ class HubDownloadManager:
             if q in self._subscribers:
                 self._subscribers.remove(q)
 
-    def _emit_event(self, event_type: str, job: Dict[str, Any], extra: Optional[Dict[str, Any]] = None) -> None:
+    def _emit_event(
+        self,
+        event_type: str,
+        job: Dict[str, Any],
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> None:
         payload = {
             "type": event_type,
             "job": self._public_job(job),
@@ -1690,13 +1962,22 @@ class HubDownloadManager:
         auto_start: bool = True,
     ) -> Dict[str, Any]:
         if not self._internet_enabled_fn():
-            return {"success": False, "error": "Internet access is disabled (Air-Gap Mode)."}
+            return {
+                "success": False,
+                "error": "Internet access is disabled (Air-Gap Mode).",
+            }
         if not model_id or not files:
-            return {"success": False, "error": "model_id and at least one file are required."}
+            return {
+                "success": False,
+                "error": "model_id and at least one file are required.",
+            }
 
         dest_dir = Path(target_dir) if target_dir else self._get_default_target_dir()
         if ingest._is_symlink_or_reparse(str(dest_dir)):
-            return {"success": False, "error": "Symlinked target download directory rejected."}
+            return {
+                "success": False,
+                "error": "Symlinked target download directory rejected.",
+            }
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest_res = dest_dir.resolve()
 
@@ -1707,31 +1988,49 @@ class HubDownloadManager:
             try:
                 validate_hub_url(url, allow_private=self._allow_private)
             except Exception as exc:
-                return {"success": False, "error": f"URL rejected by security policy: {exc}"}
+                return {
+                    "success": False,
+                    "error": f"URL rejected by security policy: {exc}",
+                }
             try:
-                safe_name = _sanitize_download_filename(str(f.get("filename") or Path(urllib.parse.urlsplit(url).path).name))
+                safe_name = _sanitize_download_filename(
+                    str(f.get("filename") or Path(urllib.parse.urlsplit(url).path).name)
+                )
             except ValueError as exc:
                 return {"success": False, "error": str(exc)}
             final_path = (dest_res / safe_name).resolve()
             if not final_path.is_relative_to(dest_res):
-                return {"success": False, "error": "Path traversal rejected in download destination."}
+                return {
+                    "success": False,
+                    "error": "Path traversal rejected in download destination.",
+                }
             part_path = final_path.with_name(final_path.name + ".part")
             sz = max(0, int(f.get("size_bytes") or 0))
             total_bytes += sz
-            prepared_files.append({
-                "filename": safe_name,
-                "url": url,
-                "size_bytes": sz,
-                "downloaded_bytes": part_path.stat().st_size if part_path.is_file() else 0,
-                "sha256_expected": str(f.get("sha256") or f.get("sha256_expected") or "").strip().lower(),
-                "sha256_actual": "",
-                "sha256_verified": False,
-                "is_mmproj": bool(f.get("is_mmproj") or "mmproj" in safe_name.lower()),
-                "part_path": str(part_path),
-                "final_path": str(final_path),
-                "status": "queued",
-                "error": "",
-            })
+            prepared_files.append(
+                {
+                    "filename": safe_name,
+                    "url": url,
+                    "size_bytes": sz,
+                    "downloaded_bytes": part_path.stat().st_size
+                    if part_path.is_file()
+                    else 0,
+                    "sha256_expected": str(
+                        f.get("sha256") or f.get("sha256_expected") or ""
+                    )
+                    .strip()
+                    .lower(),
+                    "sha256_actual": "",
+                    "sha256_verified": False,
+                    "is_mmproj": bool(
+                        f.get("is_mmproj") or "mmproj" in safe_name.lower()
+                    ),
+                    "part_path": str(part_path),
+                    "final_path": str(final_path),
+                    "status": "queued",
+                    "error": "",
+                }
+            )
 
         job_id = f"dl-{uuid.uuid4().hex[:10]}"
         now = time.time()
@@ -1772,10 +2071,17 @@ class HubDownloadManager:
             existing = self._threads.get(job_id)
             if existing is not None and existing.is_alive():
                 return
-            ctrl = self._controls.setdefault(job_id, {"pause": threading.Event(), "cancel": threading.Event()})
+            ctrl = self._controls.setdefault(
+                job_id, {"pause": threading.Event(), "cancel": threading.Event()}
+            )
             ctrl["pause"].clear()
             ctrl["cancel"].clear()
-            t = threading.Thread(target=self._run_job, args=(job_id,), name=f"hub-dl-{job_id}", daemon=True)
+            t = threading.Thread(
+                target=self._run_job,
+                args=(job_id,),
+                name=f"hub-dl-{job_id}",
+                daemon=True,
+            )
             self._threads[job_id] = t
             t.start()
 
@@ -1784,7 +2090,9 @@ class HubDownloadManager:
             job = self._jobs.get(job_id)
             if not job:
                 return {"success": False, "error": "Download job not found."}
-            ctrl = self._controls.setdefault(job_id, {"pause": threading.Event(), "cancel": threading.Event()})
+            ctrl = self._controls.setdefault(
+                job_id, {"pause": threading.Event(), "cancel": threading.Event()}
+            )
             ctrl["pause"].set()
             if job["status"] in ("queued", "downloading"):
                 job["status"] = "paused"
@@ -1795,7 +2103,10 @@ class HubDownloadManager:
 
     def resume(self, job_id: str) -> Dict[str, Any]:
         if not self._internet_enabled_fn():
-            return {"success": False, "error": "Internet access is disabled (Air-Gap Mode)."}
+            return {
+                "success": False,
+                "error": "Internet access is disabled (Air-Gap Mode).",
+            }
         with self._lock:
             job = self._jobs.get(job_id)
             if not job:
@@ -1814,7 +2125,9 @@ class HubDownloadManager:
             job = self._jobs.get(job_id)
             if not job:
                 return {"success": False, "error": "Download job not found."}
-            ctrl = self._controls.setdefault(job_id, {"pause": threading.Event(), "cancel": threading.Event()})
+            ctrl = self._controls.setdefault(
+                job_id, {"pause": threading.Event(), "cancel": threading.Event()}
+            )
             ctrl["cancel"].set()
             job["status"] = "cancelled"
             job["updated_at"] = time.time()
@@ -1836,13 +2149,18 @@ class HubDownloadManager:
             if not job:
                 return {"success": False, "error": "Download job not found."}
             if job["status"] in ("downloading", "verifying"):
-                return {"success": False, "error": "Pause or cancel active download before removing."}
+                return {
+                    "success": False,
+                    "error": "Pause or cancel active download before removing.",
+                }
             self._jobs.pop(job_id, None)
             self._controls.pop(job_id, None)
             self._save_queue()
         return {"success": True, "removed": job_id}
 
-    def wait_for_job(self, job_id: str, timeout: float = 30.0) -> Optional[Dict[str, Any]]:
+    def wait_for_job(
+        self, job_id: str, timeout: float = 30.0
+    ) -> Optional[Dict[str, Any]]:
         """Helper for tests and synchronous callers to await a worker thread."""
         t = self._threads.get(job_id)
         if t is not None:
@@ -1850,7 +2168,10 @@ class HubDownloadManager:
         return self.get_job(job_id)
 
     def _recalc_job_progress(self, job: Dict[str, Any]) -> None:
-        total = sum(max(int(f.get("size_bytes") or 0), int(f.get("downloaded_bytes") or 0)) for f in job["files"])
+        total = sum(
+            max(int(f.get("size_bytes") or 0), int(f.get("downloaded_bytes") or 0))
+            for f in job["files"]
+        )
         dl = sum(int(f.get("downloaded_bytes") or 0) for f in job["files"])
         job["total_bytes"] = total
         job["downloaded_bytes"] = dl
@@ -1862,7 +2183,9 @@ class HubDownloadManager:
             job = self._jobs.get(job_id)
             if not job:
                 return
-            ctrl = self._controls.setdefault(job_id, {"pause": threading.Event(), "cancel": threading.Event()})
+            ctrl = self._controls.setdefault(
+                job_id, {"pause": threading.Event(), "cancel": threading.Event()}
+            )
             job["status"] = "downloading"
             job["error"] = ""
             job["updated_at"] = time.time()
@@ -1885,7 +2208,9 @@ class HubDownloadManager:
                     return
 
                 if not self._internet_enabled_fn():
-                    raise PermissionError("Internet access disabled during download (Air-Gap Mode).")
+                    raise PermissionError(
+                        "Internet access disabled during download (Air-Gap Mode)."
+                    )
 
                 url = f["url"]
                 validate_hub_url(url, allow_private=self._allow_private)
@@ -1909,7 +2234,11 @@ class HubDownloadManager:
                     status_code = getattr(resp, "status", 200)
                     resp_headers = getattr(resp, "headers", {}) or {}
                     content_len_raw = resp_headers.get("Content-Length")
-                    content_len = int(content_len_raw) if content_len_raw and str(content_len_raw).isdigit() else 0
+                    content_len = (
+                        int(content_len_raw)
+                        if content_len_raw and str(content_len_raw).isdigit()
+                        else 0
+                    )
 
                     if status_code == 206 and existing_offset > 0:
                         mode = "ab"
@@ -1952,7 +2281,9 @@ class HubDownloadManager:
                                 with self._lock:
                                     job["speed_bps"] = int(speed_bytes / dt)
                                     self._recalc_job_progress(job)
-                                self._emit_event("progress", job, {"filename": f["filename"]})
+                                self._emit_event(
+                                    "progress", job, {"filename": f["filename"]}
+                                )
                                 last_emit = now
 
                 # SHA-256 verification before promoting .part -> final_path
@@ -1990,7 +2321,11 @@ class HubDownloadManager:
                 f["downloaded_bytes"] = f["size_bytes"]
                 self._recalc_job_progress(job)
                 self._save_queue()
-                self._emit_event("file_verified", job, {"filename": f["filename"], "sha256": actual_sha})
+                self._emit_event(
+                    "file_verified",
+                    job,
+                    {"filename": f["filename"], "sha256": actual_sha},
+                )
 
             with self._lock:
                 job["status"] = "completed"
@@ -2002,7 +2337,9 @@ class HubDownloadManager:
             # Register target directory and index newly downloaded GGUF files
             if self._indexer is not None:
                 try:
-                    self._indexer.add_watch_folder(job["target_dir"], label="HUGUR Downloads", scan_now=True)
+                    self._indexer.add_watch_folder(
+                        job["target_dir"], label="HUGUR Downloads", scan_now=True
+                    )
                 except Exception:
                     pass
 

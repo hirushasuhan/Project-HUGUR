@@ -8957,7 +8957,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             self._send_json(res)
         elif path == "/api/hub/model_detail":
-            mid = query_params.get("id", [""])[0].strip() or query_params.get("model_id", [""])[0].strip()
+            mid = (
+                query_params.get("id", [""])[0].strip()
+                or query_params.get("model_id", [""])[0].strip()
+            )
             reg = query_params.get("registry", ["huggingface"])[0].strip().lower()
             res = _model_hub_mod.get_model_detail(
                 mid,
@@ -8966,22 +8969,30 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             self._send_json(res, status=200 if res.get("success") else 400)
         elif path == "/api/hub/watch_folders":
-            self._send_json({
-                "success": True,
-                "watch_folders": _gguf_indexer.list_watch_folders(),
-                "detected_folders": _model_hub_mod.detect_known_external_folders(),
-                "models": _gguf_indexer.list_indexed_models(),
-            })
+            self._send_json(
+                {
+                    "success": True,
+                    "watch_folders": _gguf_indexer.list_watch_folders(),
+                    "detected_folders": _model_hub_mod.detect_known_external_folders(),
+                    "models": _gguf_indexer.list_indexed_models(),
+                }
+            )
         elif path == "/api/hub/queue":
-            stream_flag = query_params.get("stream", ["0"])[0].strip().lower() in ("1", "true", "yes")
+            stream_flag = query_params.get("stream", ["0"])[0].strip().lower() in (
+                "1",
+                "true",
+                "yes",
+            )
             accept_hdr = (self.headers.get("Accept") or "").lower()
             if stream_flag or "text/event-stream" in accept_hdr:
                 self._handle_hub_queue_stream()
             else:
-                self._send_json({
-                    "success": True,
-                    "jobs": _hub_download_mgr.list_jobs(),
-                })
+                self._send_json(
+                    {
+                        "success": True,
+                        "jobs": _hub_download_mgr.list_jobs(),
+                    }
+                )
         # 12. Preflight system health check
         elif path == "/api/system/preflight":
             self._handle_system_preflight()
@@ -9539,12 +9550,29 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 try:
                     if prev_m and prev_m.lower() != m.lower():
                         active_sc = _get_active_sidecar_manager()
-                        gguf_names = {gm["name"].lower() for gm in active_sc.list_installed_gguf_models()}
-                        pref_rt = _gguf_indexer.get_model_runtime(m.lower(), default="llama.cpp")
-                        target_engine = "llama.cpp" if (m.lower().startswith("ternary-bonsai") or (m.lower() in gguf_names and pref_rt != "ollama")) else "ollama"
-                        memory_optimizer.prepare_memory_for_engine(target_engine, sidecar_mgr=active_sc, target_model=m)
+                        gguf_names = {
+                            gm["name"].lower()
+                            for gm in active_sc.list_installed_gguf_models()
+                        }
+                        pref_rt = _gguf_indexer.get_model_runtime(
+                            m.lower(), default="llama.cpp"
+                        )
+                        target_engine = (
+                            "llama.cpp"
+                            if (
+                                m.lower().startswith("ternary-bonsai")
+                                or (m.lower() in gguf_names and pref_rt != "ollama")
+                            )
+                            else "ollama"
+                        )
+                        memory_optimizer.prepare_memory_for_engine(
+                            target_engine, sidecar_mgr=active_sc, target_model=m
+                        )
                 except Exception:
-                    _log.debug('PAIBridgeHandler.do_POST /api/models/switch memory prep suppressed', exc_info=True)
+                    _log.debug(
+                        "PAIBridgeHandler.do_POST /api/models/switch memory prep suppressed",
+                        exc_info=True,
+                    )
                 self._send_json({"success": True, "active_model": m})
             else:
                 self._send_json(
@@ -9577,12 +9605,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(res, status=200 if res.get("success") else 400)
             else:
                 self._send_json(
-                    {"success": False, "error": f"Unknown watch_folders action: {action}"},
+                    {
+                        "success": False,
+                        "error": f"Unknown watch_folders action: {action}",
+                    },
                     status=400,
                 )
         elif path == "/api/hub/reindex":
             force = bool(body.get("force", False))
-            folders = body.get("folders") if isinstance(body.get("folders"), list) else None
+            folders = (
+                body.get("folders") if isinstance(body.get("folders"), list) else None
+            )
             res = _gguf_indexer.reindex(folders=folders, force=force)
             invalidate_local_models_cache()
             self._send_json(res)
@@ -13877,7 +13910,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         sub_q = _hub_download_mgr.subscribe()
         try:
-            init_payload = {"type": "snapshot", "jobs": _hub_download_mgr.list_jobs(), "ts": time.time()}
+            init_payload = {
+                "type": "snapshot",
+                "jobs": _hub_download_mgr.list_jobs(),
+                "ts": time.time(),
+            }
             self.wfile.write(f"data: {json.dumps(init_payload)}\n\n".encode("utf-8"))
             self.wfile.flush()
             deadline = time.time() + 120.0

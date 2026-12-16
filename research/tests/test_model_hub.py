@@ -13,7 +13,6 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -32,6 +31,7 @@ def _make_minimal_gguf_bytes(
     kv_heads: int = 8,
 ) -> bytes:
     """Builds a valid binary GGUF v3 header readable by inspect_gguf_metadata."""
+
     def _pack_str(s: str) -> bytes:
         b = s.encode("utf-8")
         return struct.pack("<Q", len(b)) + b
@@ -81,7 +81,9 @@ class _RangeHTTPServer:
                     start = int(range_hdr.split("=", 1)[1].split("-", 1)[0] or 0)
                     chunk = data[start:]
                     self.send_response(206)
-                    self.send_header("Content-Range", f"bytes {start}-{len(data)-1}/{len(data)}")
+                    self.send_header(
+                        "Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}"
+                    )
                     self.send_header("Content-Length", str(len(chunk)))
                     self.end_headers()
                     self.wfile.write(chunk)
@@ -116,8 +118,15 @@ class TestModelHubSearchAndSecurity(unittest.TestCase):
             model_hub.validate_hub_url("https://evil.example.com/model.gguf")
 
     def test_offline_search_fallback_makes_zero_network_calls(self) -> None:
-        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"PAI_CONFIG_DIR": td}):
-            with patch.object(model_hub, "_fetch_hub_json", side_effect=AssertionError("Must not call network offline")):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            with patch.object(
+                model_hub,
+                "_fetch_hub_json",
+                side_effect=AssertionError("Must not call network offline"),
+            ):
                 res = model_hub.search_models(
                     query="coder",
                     registry="all",
@@ -155,7 +164,9 @@ class TestModelHubSearchAndSecurity(unittest.TestCase):
                 "lfs": {"size": 1000, "oid": "d" * 64},
             },
         ]
-        quants, mmprojs = model_hub._group_hf_gguf_files("org/Qwen2.5-VL-72B-GGUF", tree)
+        quants, mmprojs = model_hub._group_hf_gguf_files(
+            "org/Qwen2.5-VL-72B-GGUF", tree
+        )
         self.assertEqual(len(quants), 1)
         self.assertEqual(quants[0]["quant"], "Q4_K_M")
         self.assertEqual(quants[0]["shard_count"], 2)
@@ -166,8 +177,13 @@ class TestModelHubSearchAndSecurity(unittest.TestCase):
 
 
 class TestLocalGGUFIndexer(unittest.TestCase):
-    def test_nested_indexing_incremental_skip_shards_mmproj_and_non_destructive_unlink(self) -> None:
-        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"PAI_CONFIG_DIR": td}):
+    def test_nested_indexing_incremental_skip_shards_mmproj_and_non_destructive_unlink(
+        self,
+    ) -> None:
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
             lib_root = Path(td) / "lmstudio_models"
             nested = lib_root / "bartowski" / "Qwen2.5-VL-7B-GGUF"
             nested.mkdir(parents=True)
@@ -175,13 +191,17 @@ class TestLocalGGUFIndexer(unittest.TestCase):
             shard1 = nested / "Qwen2.5-VL-7B-Q4_K_M-00001-of-00002.gguf"
             shard2 = nested / "Qwen2.5-VL-7B-Q4_K_M-00002-of-00002.gguf"
             mmproj = nested / "mmproj-Qwen2.5-VL-7B-f16.gguf"
-            gguf_bytes = _make_minimal_gguf_bytes(arch="qwen2", name="Qwen2.5-VL-7B", block_count=28, ctx_len=32768)
+            gguf_bytes = _make_minimal_gguf_bytes(
+                arch="qwen2", name="Qwen2.5-VL-7B", block_count=28, ctx_len=32768
+            )
             shard1.write_bytes(gguf_bytes)
             shard2.write_bytes(gguf_bytes)
             mmproj.write_bytes(gguf_bytes)
 
             indexer = model_hub.LocalGGUFIndexer()
-            add_res = indexer.add_watch_folder(str(lib_root), label="LM Studio", scan_now=True)
+            add_res = indexer.add_watch_folder(
+                str(lib_root), label="LM Studio", scan_now=True
+            )
             self.assertTrue(add_res["success"])
             self.assertEqual(add_res["scan"]["parsed"], 1)
             self.assertEqual(add_res["scan"]["total_models"], 1)
@@ -214,12 +234,18 @@ class TestLocalGGUFIndexer(unittest.TestCase):
             self.assertTrue(unlink_res["success"])
             self.assertEqual(unlink_res["removed_index_records"], 1)
             self.assertEqual(len(indexer.list_indexed_models()), 0)
-            self.assertTrue(shard1.is_file(), "Unlinking watch folder MUST NOT delete external GGUF files!")
+            self.assertTrue(
+                shard1.is_file(),
+                "Unlinking watch folder MUST NOT delete external GGUF files!",
+            )
             self.assertTrue(shard2.is_file())
             self.assertTrue(mmproj.is_file())
 
     def test_indexer_rejects_symlinks_and_enforces_depth_and_file_caps(self) -> None:
-        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"PAI_CONFIG_DIR": td}):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
             lib_root = Path(td) / "watch"
             lib_root.mkdir()
             outside = Path(td) / "outside.gguf"
@@ -241,7 +267,9 @@ class TestLocalGGUFIndexer(unittest.TestCase):
 
             # Create 3 valid root files to test max_files=2
             for i in range(3):
-                (lib_root / f"model-{i}-Q4_K_M.gguf").write_bytes(_make_minimal_gguf_bytes(name=f"M{i}"))
+                (lib_root / f"model-{i}-Q4_K_M.gguf").write_bytes(
+                    _make_minimal_gguf_bytes(name=f"M{i}")
+                )
 
             indexer = model_hub.LocalGGUFIndexer(max_depth=1, max_files=2)
             res = indexer.add_watch_folder(str(lib_root), scan_now=True)
@@ -261,12 +289,17 @@ class TestResumableDownloadManager(unittest.TestCase):
         sha1 = hashlib.sha256(shard1_data).hexdigest()
         sha_mm = hashlib.sha256(mmproj_data).hexdigest()
 
-        srv = _RangeHTTPServer({
-            "model-Q4_K_M-00001-of-00001.gguf": shard1_data,
-            "mmproj-model-f16.gguf": mmproj_data,
-        })
+        srv = _RangeHTTPServer(
+            {
+                "model-Q4_K_M-00001-of-00001.gguf": shard1_data,
+                "mmproj-model-f16.gguf": mmproj_data,
+            }
+        )
         try:
-            with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"PAI_CONFIG_DIR": td}):
+            with (
+                tempfile.TemporaryDirectory() as td,
+                patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+            ):
                 dl_dir = Path(td) / "downloads"
                 dl_dir.mkdir()
                 # Pre-populate half of shard1 as .part to verify HTTP Range resume (206)!
@@ -304,10 +337,17 @@ class TestResumableDownloadManager(unittest.TestCase):
                 job = mgr.wait_for_job(res["job"]["job_id"], timeout=15.0)
                 self.assertIsNotNone(job)
                 self.assertEqual(job["status"], "completed")
-                self.assertGreaterEqual(srv.range_requests, 1, "Expected HTTP Range resume request for pre-existing .part file")
+                self.assertGreaterEqual(
+                    srv.range_requests,
+                    1,
+                    "Expected HTTP Range resume request for pre-existing .part file",
+                )
                 self.assertTrue((dl_dir / "model-Q4_K_M-00001-of-00001.gguf").is_file())
                 self.assertTrue((dl_dir / "mmproj-model-f16.gguf").is_file())
-                self.assertEqual((dl_dir / "model-Q4_K_M-00001-of-00001.gguf").read_bytes(), shard1_data)
+                self.assertEqual(
+                    (dl_dir / "model-Q4_K_M-00001-of-00001.gguf").read_bytes(),
+                    shard1_data,
+                )
                 self.assertTrue(all(f["sha256_verified"] for f in job["files"]))
 
                 # Verify SSE events were emitted
@@ -323,7 +363,10 @@ class TestResumableDownloadManager(unittest.TestCase):
         payload = _make_minimal_gguf_bytes() + b"CORRUPT"
         srv = _RangeHTTPServer({"bad.gguf": payload})
         try:
-            with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"PAI_CONFIG_DIR": td}):
+            with (
+                tempfile.TemporaryDirectory() as td,
+                patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+            ):
                 # Air-gap negative control
                 offline_mgr = model_hub.HubDownloadManager(
                     internet_enabled_fn=lambda: False,
@@ -332,7 +375,13 @@ class TestResumableDownloadManager(unittest.TestCase):
                 off_res = offline_mgr.enqueue(
                     model_id="org/bad",
                     target_dir=td,
-                    files=[{"filename": "bad.gguf", "url": srv.url("bad.gguf"), "size_bytes": len(payload)}],
+                    files=[
+                        {
+                            "filename": "bad.gguf",
+                            "url": srv.url("bad.gguf"),
+                            "size_bytes": len(payload),
+                        }
+                    ],
                 )
                 self.assertFalse(off_res["success"])
 
@@ -357,14 +406,20 @@ class TestResumableDownloadManager(unittest.TestCase):
                 job = online_mgr.wait_for_job(res["job"]["job_id"], timeout=10.0)
                 self.assertEqual(job["status"], "error")
                 self.assertIn("SHA-256", job["error"])
-                self.assertFalse((Path(td) / "bad.gguf").exists(), "Corrupted file must never be promoted to final .gguf")
+                self.assertFalse(
+                    (Path(td) / "bad.gguf").exists(),
+                    "Corrupted file must never be promoted to final .gguf",
+                )
         finally:
             srv.close()
 
 
 class TestSidecarExplicitPathAndMmproj(unittest.TestCase):
     def test_ensure_llama_server_passes_mmproj_and_switches_models(self) -> None:
-        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {"PAI_CONFIG_DIR": td}):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
             m1 = Path(td) / "model1-Q4_K_M.gguf"
             m2 = Path(td) / "model2-Q4_K_M.gguf"
             mm = Path(td) / "mmproj-f16.gguf"
@@ -400,14 +455,30 @@ class TestSidecarExplicitPathAndMmproj(unittest.TestCase):
             def _fake_health(timeout=0.8):
                 return health_calls.pop(0) if health_calls else True
 
-            with patch.object(local_sidecars, "find_llama_server_binary", return_value=fake_bin), \
-                 patch.object(local_sidecars, "check_runtime_admission", return_value={
-                     "allowed": True, "fit_mode": "GPU_FULL", "recommended_ctx_size": 8192,
-                     "recommended_gpu_layers": 32, "kv_dtype": "q8_0", "n_threads": 4,
-                 }), \
-                 patch.object(local_sidecars.subprocess, "Popen", side_effect=_fake_popen), \
-                 patch.object(sc, "is_llama_server_running", side_effect=_fake_health):
-                ok1, _msg1 = sc.ensure_llama_server(model_path=m1, mmproj_path=mm, timeout=5.0)
+            with (
+                patch.object(
+                    local_sidecars, "find_llama_server_binary", return_value=fake_bin
+                ),
+                patch.object(
+                    local_sidecars,
+                    "check_runtime_admission",
+                    return_value={
+                        "allowed": True,
+                        "fit_mode": "GPU_FULL",
+                        "recommended_ctx_size": 8192,
+                        "recommended_gpu_layers": 32,
+                        "kv_dtype": "q8_0",
+                        "n_threads": 4,
+                    },
+                ),
+                patch.object(
+                    local_sidecars.subprocess, "Popen", side_effect=_fake_popen
+                ),
+                patch.object(sc, "is_llama_server_running", side_effect=_fake_health),
+            ):
+                ok1, _msg1 = sc.ensure_llama_server(
+                    model_path=m1, mmproj_path=mm, timeout=5.0
+                )
                 self.assertTrue(ok1)
                 self.assertEqual(len(launched_cmds), 1)
                 self.assertIn("-m", launched_cmds[0])
@@ -427,20 +498,31 @@ class TestBridgeHubEndpoints(unittest.TestCase):
     def test_hub_endpoints_auth_and_end_to_end_flow(self) -> None:
         import urllib.error
         import urllib.request
+
         desktop_dir = str(Path(__file__).resolve().parent.parent.parent / "desktop")
         if desktop_dir not in sys.path:
             sys.path.insert(0, desktop_dir)
         import bridge_server
 
-        with tempfile.TemporaryDirectory() as td, patch.dict(
-            os.environ, {"PAI_CONFIG_DIR": td, "PAI_DISABLE_WINREG": "1", "PAI_INTERNET_ENABLED": "0"}
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(
+                os.environ,
+                {
+                    "PAI_CONFIG_DIR": td,
+                    "PAI_DISABLE_WINREG": "1",
+                    "PAI_INTERNET_ENABLED": "0",
+                },
+            ),
         ):
             wf_dir = Path(td) / "ext_ggufs"
             wf_dir.mkdir()
             gfile = wf_dir / "qwen-test-Q4_K_M.gguf"
             gfile.write_bytes(_make_minimal_gguf_bytes(arch="qwen2", name="qwen-test"))
 
-            srv = bridge_server.ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+            srv = bridge_server.ThreadingHTTPServer(
+                ("127.0.0.1", 0), bridge_server.PAIBridgeHandler
+            )
             port = srv.server_address[1]
             t = threading.Thread(target=srv.serve_forever, daemon=True)
             t.start()
@@ -448,7 +530,9 @@ class TestBridgeHubEndpoints(unittest.TestCase):
             base = f"http://127.0.0.1:{port}"
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-            def _req(method: str, path: str, body: dict | None = None, auth: bool = True):
+            def _req(
+                method: str, path: str, body: dict | None = None, auth: bool = True
+            ):
                 headers = {"Host": f"127.0.0.1:{port}", "Origin": base}
                 if auth:
                     headers["X-PAI-Token"] = token
@@ -456,7 +540,9 @@ class TestBridgeHubEndpoints(unittest.TestCase):
                 if body is not None:
                     headers["Content-Type"] = "application/json"
                     data = json.dumps(body).encode("utf-8")
-                req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+                req = urllib.request.Request(
+                    base + path, data=data, headers=headers, method=method
+                )
                 with opener.open(req, timeout=10.0) as r:
                     return r.status, json.loads(r.read().decode("utf-8"))
 
@@ -467,19 +553,27 @@ class TestBridgeHubEndpoints(unittest.TestCase):
                 self.assertEqual(ctx.exception.code, 403)
 
                 # Search (offline fallback)
-                st, data = _req("GET", "/api/hub/search?q=coder&registry=all&capability=coding")
+                st, data = _req(
+                    "GET", "/api/hub/search?q=coder&registry=all&capability=coding"
+                )
                 self.assertEqual(st, 200)
                 self.assertTrue(data["success"])
                 self.assertGreater(data["count"], 0)
 
                 # Model detail
-                st, det = _req("GET", "/api/hub/model_detail?id=deepseek-r1:14b&registry=ollama")
+                st, det = _req(
+                    "GET", "/api/hub/model_detail?id=deepseek-r1:14b&registry=ollama"
+                )
                 self.assertEqual(st, 200)
                 self.assertTrue(det["success"])
                 self.assertEqual(det["model"]["id"], "deepseek-r1:14b")
 
                 # Add watch folder
-                st, wf_add = _req("POST", "/api/hub/watch_folders", {"action": "add", "path": str(wf_dir), "label": "Ext"})
+                st, wf_add = _req(
+                    "POST",
+                    "/api/hub/watch_folders",
+                    {"action": "add", "path": str(wf_dir), "label": "Ext"},
+                )
                 self.assertEqual(st, 200)
                 self.assertTrue(wf_add["success"])
                 self.assertEqual(wf_add["scan"]["total_models"], 1)
@@ -502,7 +596,11 @@ class TestBridgeHubEndpoints(unittest.TestCase):
                 self.assertTrue(qlist["success"])
 
                 # Unlink watch folder must preserve disk file
-                st, wf_rm = _req("POST", "/api/hub/watch_folders", {"action": "remove", "path": str(wf_dir)})
+                st, wf_rm = _req(
+                    "POST",
+                    "/api/hub/watch_folders",
+                    {"action": "remove", "path": str(wf_dir)},
+                )
                 self.assertEqual(st, 200)
                 self.assertTrue(gfile.is_file())
             finally:
