@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -64,11 +65,24 @@ COMMIT_7A3AF45_FILES = [
 ]
 
 
+_AMBIENT_CI_ENV_VARS = (
+    "GITHUB_EVENT_PATH",
+    "GITHUB_STEP_SUMMARY",
+    "GITHUB_ACTIONS",
+    "PR_BODY",
+    "PR_LABELS",
+)
+
+
 def _run_cli(argv: list[str]) -> tuple[int, str, str]:
     stdout_buf = io.StringIO()
     stderr_buf = io.StringIO()
-    with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
-        code = ctms.main(argv)
+    saved = {k: os.environ.pop(k) for k in _AMBIENT_CI_ENV_VARS if k in os.environ}
+    try:
+        with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+            code = ctms.main(argv)
+    finally:
+        os.environ.update(saved)
     return code, stdout_buf.getvalue(), stderr_buf.getvalue()
 
 
@@ -266,6 +280,29 @@ class TestExemptions(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertIn("placeholder", out)
+
+    def test_cli_helper_ignores_ambient_github_event_path_exemption(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            event_file = Path(tmpdir) / "ambient_event.json"
+            payload = {
+                "pull_request": {
+                    "body": "Threat-Model-Exempt: Ambient PR exemption should not leak into unit tests.",
+                    "labels": [{"name": "threat-model-exempt"}],
+                }
+            }
+            event_file.write_text(json.dumps(payload), encoding="utf-8")
+            prev = os.environ.get("GITHUB_EVENT_PATH")
+            os.environ["GITHUB_EVENT_PATH"] = str(event_file)
+            try:
+                code, out, _ = _run_cli(["--changed-files", *COMMIT_21507CD_FILES])
+                self.assertEqual(code, 1, out)
+                self.assertIn("Missing required threat-model document update(s)", out)
+                self.assertEqual(os.environ.get("GITHUB_EVENT_PATH"), str(event_file))
+            finally:
+                if prev is None:
+                    os.environ.pop("GITHUB_EVENT_PATH", None)
+                else:
+                    os.environ["GITHUB_EVENT_PATH"] = prev
 
 
 class TestGitDiffAndHeaderSync(unittest.TestCase):
