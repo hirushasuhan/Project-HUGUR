@@ -146,8 +146,8 @@
             <!-- Model Selector (with Cascading Cloud Provider Flyout Submenus) -->
             <div class="nav-control-item" id="nav-model-picker-wrapper">
               <svg class="box-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
-              <span class="nav-control-label">Model:</span>
-              <select id="header-model-select" class="nav-control-select hidden-accessible">
+              <label id="header-model-select-label" for="header-model-select" class="nav-control-label">Model:</label>
+              <select id="header-model-select" class="nav-control-select hidden-accessible" aria-labelledby="header-model-select-label">
                 <option value="">Loading installed models...</option>
               </select>
               <div class="custom-model-dropdown" id="custom-model-dropdown">
@@ -164,8 +164,8 @@
             <!-- Project Selector Dropdown & Browse Action -->
             <div class="nav-control-item">
               <svg class="box-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-              <span class="nav-control-label">Project:</span>
-              <select id="header-project-select" class="nav-control-select">
+              <label id="header-project-select-label" for="header-project-select" class="nav-control-label">Project:</label>
+              <select id="header-project-select" class="nav-control-select" aria-labelledby="header-project-select-label">
                 <option value="">No Active Project (Global)</option>
               </select>
               <button type="button" class="btn-nav-browse" id="btn-header-browse-folder" title="Browse / Add project workspace folder">
@@ -653,7 +653,7 @@
                   <input type="text" id="mcp-name-input" class="form-input" placeholder="e.g. github-mcp, filesystem-tools" required />
                 </div>
                 <div class="form-group">
-                  <label class="form-label">Transport</label>
+                  <label for="mcp-transport-select" class="form-label">Transport</label>
                   <select id="mcp-transport-select" class="form-input">
                     <option value="stdio">STDIO (Local Subprocess)</option>
                     <option value="sse">Streamable HTTP / SSE (Remote)</option>
@@ -809,7 +809,7 @@
 
             <div class="agency-browser-controls mb-3">
               <input type="text" id="agency-search-input" class="form-input" placeholder="Search curated Agency & ECC roles (e.g. tdd-guide, security-reviewer, frontend, devops, python)..." />
-              <select id="agency-division-filter" class="select-field" style="max-width: 240px;">
+              <select id="agency-division-filter" class="select-field" style="max-width: 240px;" aria-label="Filter by division">
                 <option value="all">All Divisions</option>
               </select>
             </div>
@@ -968,7 +968,7 @@
 
             <div class="form-row-grid mb-3">
               <div class="form-group mb-0">
-                <label class="form-label">Base Model Recipe</label>
+                <label for="ft-recipe-select" class="form-label">Base Model Recipe</label>
                 <select id="ft-recipe-select" class="form-input">
                   <option value="gemma3-270m">Gemma 3 270M Instruct (Ultra-Light QLoRA, >=4GB VRAM)</option>
                   <option value="gemma3-1b">Gemma 3 1B Instruct (Edge QLoRA, >=6GB VRAM)</option>
@@ -1783,7 +1783,7 @@
             <div class="hw-inline-controls" id="hw-resource-inline-panel">
               <div class="hw-inline-toolbar">
                 <div class="flex-center-gap" style="flex-wrap: wrap;">
-                  <span class="telemetry-label" style="margin-right: 4px;">KV &amp; Context Profile:</span>
+                  <label for="setting-hw-profile" class="telemetry-label" style="margin-right: 4px;">KV &amp; Context Profile:</label>
                   <select id="setting-hw-profile" class="select-field" style="min-width: 190px; padding: 5px 10px; font-size: 12px;">
                     <option value="auto_balanced">Auto Balanced (Default)</option>
                     <option value="max_context">Max Context Window (q8_0 KV)</option>
@@ -2840,7 +2840,7 @@
           <label for="key-modal-input" class="form-label" style="font-size: 12px; font-weight: 600;">API Key</label>
           <div style="position: relative; display: flex; align-items: center;">
             <input type="password" id="key-modal-input" class="form-input" placeholder="Paste your API key here..." required autocomplete="off" spellcheck="false" style="font-family: var(--font-mono); font-size: 13px; width: 100%; padding-right: 38px;" />
-            <button type="button" id="btn-toggle-key-visibility" title="Show/Hide Key" style="position: absolute; right: 8px; background: transparent; border: none; color: var(--text-muted); cursor: pointer; padding: 4px; display: flex; align-items: center;">
+            <button type="button" id="btn-toggle-modal-key-visibility" title="Show/Hide Key" style="position: absolute; right: 8px; background: transparent; border: none; color: var(--text-muted); cursor: pointer; padding: 4px; display: flex; align-items: center;">
               <svg id="icon-eye-key" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
             </button>
           </div>
