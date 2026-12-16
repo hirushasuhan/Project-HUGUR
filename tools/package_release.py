@@ -25,11 +25,14 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 from check_release_version import normalize_version, verify_release_versions
+from desktop.asset_manifest import DESKTOP_BACKEND_FILES
 
 ARTIFACT_MANIFEST_REL = Path("packaging") / "release_artifacts.json"
 REQUIRED_ARCHIVE_MEMBERS = (
@@ -331,8 +334,8 @@ def package_release(
                 f"(run 'npm ci && npm run build' in desktop/openui_bundle)"
             )
 
-    # 5. Copy bridge_server.py & root files
-    for fname in ["bridge_server.py", "apply_pending_update.py", "launch_desktop.bat", "desktop_launcher.py"]:
+    # 5. Copy bridge_server.py, asset_manifest.py & root files
+    for fname in DESKTOP_BACKEND_FILES:
         src_f = repo_root / "desktop" / fname
         if src_f.is_file():
             shutil.copy2(src_f, staging_dir / fname)
