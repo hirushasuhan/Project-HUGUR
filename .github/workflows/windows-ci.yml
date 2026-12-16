@@ -128,10 +128,13 @@ jobs:
           python tools/test_check_threat_model_sync.py -v
 
       - name: Verify Threat-Model Synchronization for Boundary Changes
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           python tools/check_threat_model_sync.py \
-            --base "${{ github.event.pull_request.base.sha }}" \
-            --head "${{ github.event.pull_request.head.sha }}"
+            --base "$PR_BASE_SHA" \
+            --head "$PR_HEAD_SHA"
 
   python-research:
     runs-on: windows-latest

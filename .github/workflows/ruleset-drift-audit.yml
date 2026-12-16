@@ -30,8 +30,9 @@ jobs:
           # Minimal fine-grained PAT or GitHub App token with Administration: Read-only only.
           # Never mutates live rulesets.
           RULESET_AUDIT_TOKEN: ${{ secrets.RULESET_AUDIT_TOKEN }}
+          TARGET_REPO: ${{ github.repository }}
         run: |
           python tools/check_ruleset_drift.py \
-            --repo "${{ github.repository }}" \
+            --repo "$TARGET_REPO" \
             --spec .github/rulesets/master-ci-gate.json \
             --token-env RULESET_AUDIT_TOKEN
