@@ -6,7 +6,7 @@ Synthesizes Overmind (`modal_shared/serving/capacity.py`, `gpu_selector.py`,
 
 Security invariants (T52, T54):
 - Pure-Python GGUF binary header parser fails closed on symlinks, bad magic, `version > 3`,
-  `tensor_count > 32768`, `kv_count > 16384`, strings > 64 KiB, array nesting >= 16, or > 8 MiB header scan.
+  `tensor_count > 32768`, `kv_count > 16384`, strings > 64 KiB, array nesting >= 8, or > 8 MiB header scan.
 - Runtime admission and architecture resolution fail closed on invalid GGUF files by default.
 - Canonical prefix sorting operates only within an active TopicBranch after secret screening.
 """
@@ -38,7 +38,7 @@ MAX_GGUF_TENSORS = 32768
 MAX_GGUF_KV_COUNT = 16384
 MAX_GGUF_STRING_BYTES = 65536
 MAX_GGUF_SKIP_ARRAY_LEN = 262144
-MAX_GGUF_ARRAY_DEPTH = 16
+MAX_GGUF_ARRAY_DEPTH = 8
 
 KV_DTYPE_BYTES: Dict[str, float] = {
     "f16": 2.0,
@@ -187,7 +187,7 @@ def _skip_or_read_gguf_value(
         return raw.decode("utf-8", errors="replace") if keep else None
     if vtype == 9:  # ARRAY
         if depth >= MAX_GGUF_ARRAY_DEPTH:
-            raise ValueError(f"GGUF array nesting depth exceeds limit ({MAX_GGUF_ARRAY_DEPTH})")
+            raise ValueError(f"GGUF array nesting depth exceeds safety cap ({MAX_GGUF_ARRAY_DEPTH})")
         elem_type, arr_len = struct.unpack("<IQ", _read_exact(stream, 12, budget_remaining))
         if arr_len > MAX_GGUF_SKIP_ARRAY_LEN:
             raise ValueError(f"GGUF array length exceeds safety cap ({arr_len})")
@@ -492,13 +492,23 @@ def solve_optimal_runtime_profile(
 
     raw_phys_avail = mem.get("avail_phys_mb")
     phys_avail_mb = max(0.0, float(raw_phys_avail)) if raw_phys_avail is not None else 0.0
+    mem_source = str(mem.get("source") or "")
+    if mem_source == "linux-procfs":
+        raw_commit_enforced = mem.get("commit_enforced")
+        commit_enforced = (
+            bool(raw_commit_enforced)
+            if raw_commit_enforced is not None
+            else (mem.get("overcommit_mode") == 2)
+        )
+    else:
+        commit_enforced = True
     commit_total_mb = mem.get("commit_total_mb")
     commit_limit_mb = mem.get("commit_limit_mb")
-    if commit_limit_mb is not None and commit_total_mb is not None:
+    if commit_enforced and commit_limit_mb is not None and commit_total_mb is not None:
         commit_free_mb = max(0.0, float(commit_limit_mb) - float(commit_total_mb))
+        effective_ram_mb = max(0.0, min(phys_avail_mb, commit_free_mb))
     else:
-        commit_free_mb = phys_avail_mb * 1.25
-    effective_ram_mb = max(0.0, min(phys_avail_mb, commit_free_mb))
+        effective_ram_mb = max(0.0, phys_avail_mb)
 
     vram_free_mb = 0.0
     vram_source = "none"
