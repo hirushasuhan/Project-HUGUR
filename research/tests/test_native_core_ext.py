@@ -37,7 +37,9 @@ class TestNativeCoreExt(unittest.TestCase):
         except Exception as exc:
             raise unittest.SkipTest(f"pai-core or native extension unavailable: {exc}")
         if cls.ext is None:
-            raise unittest.SkipTest("pai_core_ext shared library not built; run `cargo build --release` in core/")
+            raise unittest.SkipTest(
+                "pai_core_ext shared library not built; run `cargo build --release` in core/"
+            )
 
     def setUp(self):
         self._orig_use = pai_core_bridge.PAI_USE_RUST_CORE
@@ -82,7 +84,9 @@ class TestNativeCoreExt(unittest.TestCase):
             hs = pai_core_bridge.call_core_bridge("handshake")
             self.assertEqual(hs["protocol_version"], 1)
             limits = pai_core_bridge.get_ingest_limits()
-            self.assertEqual(limits["max_file_size_bytes"], ingest.DEFAULT_MAX_FILE_SIZE)
+            self.assertEqual(
+                limits["max_file_size_bytes"], ingest.DEFAULT_MAX_FILE_SIZE
+            )
 
             # 2. Fast-path primitives
             self.assertTrue(pai_core_bridge.is_secret_file(".env"))
@@ -92,7 +96,9 @@ class TestNativeCoreExt(unittest.TestCase):
 
             secret_sample = "sk-proj-" + "abcdefghijklmnopqrstuvwxyz1234567890"
             self.assertIsNotNone(pai_core_bridge.scan_secret_content(secret_sample))
-            self.assertIsNone(pai_core_bridge.scan_secret_content("benign text", "main.py"))
+            self.assertIsNone(
+                pai_core_bridge.scan_secret_content("benign text", "main.py")
+            )
 
             self.assertEqual(
                 pai_core_bridge.sanitize_header("a.py\n\r\x1b[31m"),
@@ -107,11 +113,17 @@ class TestNativeCoreExt(unittest.TestCase):
                 "a\nb",
             )
             self.assertEqual(
-                pai_core_bridge.defang_envelope_markers("--- UNTRUSTED DATA BEGIN ---", nonce="abcd"),
-                ingest.defang_envelope_markers("--- UNTRUSTED DATA BEGIN ---", nonce="abcd"),
+                pai_core_bridge.defang_envelope_markers(
+                    "--- UNTRUSTED DATA BEGIN ---", nonce="abcd"
+                ),
+                ingest.defang_envelope_markers(
+                    "--- UNTRUSTED DATA BEGIN ---", nonce="abcd"
+                ),
             )
             self.assertEqual(
-                pai_core_bridge.wrap_untrusted_envelope("body", header="hdr", nonce="abcd1234"),
+                pai_core_bridge.wrap_untrusted_envelope(
+                    "body", header="hdr", nonce="abcd1234"
+                ),
                 ingest.wrap_untrusted_envelope("body", header="hdr", nonce="abcd1234"),
             )
 
@@ -160,7 +172,9 @@ class TestNativeCoreExt(unittest.TestCase):
             "",
         ]
         for s in samples:
-            self.assertEqual(pai_core_bridge.sanitize_header(s), ingest.sanitize_header(s))
+            self.assertEqual(
+                pai_core_bridge.sanitize_header(s), ingest.sanitize_header(s)
+            )
             self.assertEqual(
                 pai_core_bridge.sanitize_terminal_output(s),
                 ingest.sanitize_terminal_output(s),
@@ -210,11 +224,15 @@ class TestNativeCoreExt(unittest.TestCase):
     def test_strict_schema_errors_preserved_in_process(self):
         """Verifies unknown fields and out-of-range parameters fail closed identically in-process."""
         with self.assertRaises(ValueError) as ctx:
-            pai_core_bridge.call_core_bridge("is_secret_file", path=".env", extra_bogus=1)
+            pai_core_bridge.call_core_bridge(
+                "is_secret_file", path=".env", extra_bogus=1
+            )
         self.assertIn("unknown field", str(ctx.exception))
 
         with self.assertRaises(ValueError) as ctx:
-            pai_core_bridge.call_core_bridge("sanitize_text_content", text="hi", max_line_length=0)
+            pai_core_bridge.call_core_bridge(
+                "sanitize_text_content", text="hi", max_line_length=0
+            )
         self.assertIn("max_line_length", str(ctx.exception))
 
     def test_discrepancy_log_path_cached_no_repeated_probe_write(self):
@@ -223,18 +241,25 @@ class TestNativeCoreExt(unittest.TestCase):
         saved_dir = os.environ.pop("PAI_DIR", None)
         pai_core_bridge.reset_core_binary_cache()
         try:
-            with tempfile.TemporaryDirectory(prefix="pai_home_probe_") as fake_home_1, \
-                    tempfile.TemporaryDirectory(prefix="pai_home_probe2_") as fake_home_2:
+            with (
+                tempfile.TemporaryDirectory(prefix="pai_home_probe_") as fake_home_1,
+                tempfile.TemporaryDirectory(prefix="pai_home_probe2_") as fake_home_2,
+            ):
                 with mock.patch.object(Path, "home", return_value=Path(fake_home_1)):
                     p1 = pai_core_bridge._get_discrepancy_log_path()
-                    with mock.patch("builtins.open", side_effect=AssertionError("Should not re-probe .probe_write")):
+                    with mock.patch(
+                        "builtins.open",
+                        side_effect=AssertionError("Should not re-probe .probe_write"),
+                    ):
                         p2 = pai_core_bridge._get_discrepancy_log_path()
                     self.assertEqual(p1, p2)
                 # Switching Path.home() must invalidate the cached path without requiring reset_core_binary_cache()
                 with mock.patch.object(Path, "home", return_value=Path(fake_home_2)):
                     p3 = pai_core_bridge._get_discrepancy_log_path()
                     self.assertNotEqual(p1, p3)
-                    self.assertEqual(p3, Path(fake_home_2) / ".pai" / "shadow_discrepancies.jsonl")
+                    self.assertEqual(
+                        p3, Path(fake_home_2) / ".pai" / "shadow_discrepancies.jsonl"
+                    )
         finally:
             if saved_log is not None:
                 os.environ["PAI_SHADOW_LOG"] = saved_log
@@ -257,7 +282,9 @@ class TestNativeCoreExt(unittest.TestCase):
                 recorded["op"] = op
                 recorded["content_digest"] = content_digest
 
-            with mock.patch.object(pai_core_bridge, "record_shadow_comparison", side_effect=_capture):
+            with mock.patch.object(
+                pai_core_bridge, "record_shadow_comparison", side_effect=_capture
+            ):
                 item, rej = pai_core_bridge.ingest_file(f_path)
             self.assertIsNotNone(item)
             self.assertIsNone(rej)
@@ -272,7 +299,11 @@ class TestNativeCoreExt(unittest.TestCase):
         for _ in range(n):
             pai_core_bridge.is_secret_file("src/config/.env.local")
         avg_ms = (time.perf_counter() - t0) * 1000.0 / n
-        self.assertLess(avg_ms, 1.0, f"Expected sub-millisecond in-process latency, got {avg_ms:.4f} ms/call")
+        self.assertLess(
+            avg_ms,
+            1.0,
+            f"Expected sub-millisecond in-process latency, got {avg_ms:.4f} ms/call",
+        )
 
 
 if __name__ == "__main__":

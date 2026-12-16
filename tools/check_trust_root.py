@@ -152,7 +152,9 @@ def verify_trust_root(
     if not const_path.is_file():
         all_ok = False
         lines.append("2. CONSTITUTION SHA-256 PARITY: FAIL")
-        lines.append(f"   [FAIL    ] docs/CONSTITUTION.md          : file not found at {const_path}")
+        lines.append(
+            f"   [FAIL    ] docs/CONSTITUTION.md          : file not found at {const_path}"
+        )
         lines.append(f"   [INFO    ] research/trust.json           : {pinned_sha}")
         lines.append("")
     else:
@@ -160,7 +162,9 @@ def verify_trust_root(
         parity_ok = pinned_sha is not None and live_sha == pinned_sha
         if not parity_ok:
             all_ok = False
-        lines.append(f"2. CONSTITUTION SHA-256 PARITY: {'PASS' if parity_ok else 'FAIL'}")
+        lines.append(
+            f"2. CONSTITUTION SHA-256 PARITY: {'PASS' if parity_ok else 'FAIL'}"
+        )
         lines.append(
             f"   [{'MATCH' if parity_ok else 'MISMATCH':8}] docs/CONSTITUTION.md          : {live_sha}"
         )
@@ -250,7 +254,9 @@ def verify_codeowners_rules(
         norm_req = _normalize_repo_path(req.lstrip("/"))
         owners = entries.get(norm_req)
         if not owners or required_owner not in owners:
-            errors.append(f"Missing CODEOWNERS rule assigning {required_owner} to {norm_req}")
+            errors.append(
+                f"Missing CODEOWNERS rule assigning {required_owner} to {norm_req}"
+            )
 
     return len(errors) == 0, errors
 
@@ -328,7 +334,9 @@ def check_pr_diff_guard(
                 "(initial creation verified)"
             )
         else:
-            lines.append("   [PASS    ] protected trust-root files    : no protected files modified")
+            lines.append(
+                "   [PASS    ] protected trust-root files    : no protected files modified"
+            )
         lines.append("=" * 80)
         return True, lines
 
@@ -344,9 +352,7 @@ def check_pr_diff_guard(
         return True, lines
 
     lines.append("PR DIFF GUARD: FAIL")
-    lines.append(
-        f"   [FAIL    ] protected files modified      : {', '.join(touched)}"
-    )
+    lines.append(f"   [FAIL    ] protected files modified      : {', '.join(touched)}")
     lines.append(
         f"   [FAIL    ] authorization label           : missing required '{required_label}' label"
     )
@@ -422,7 +428,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                     repo_root=REPO_ROOT,
                 )
                 if not existed_in_base:
-                    codeowners_ok, _ = verify_codeowners_rules(REPO_ROOT / CODEOWNERS_REL_PATH)
+                    codeowners_ok, _ = verify_codeowners_rules(
+                        REPO_ROOT / CODEOWNERS_REL_PATH
+                    )
                     if codeowners_ok:
                         bootstrap_allowed.append(CODEOWNERS_REL_PATH)
             diff_ok, diff_lines = check_pr_diff_guard(

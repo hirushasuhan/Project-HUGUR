@@ -19,7 +19,6 @@ import json
 import sys
 import tempfile
 import threading
-import time
 import unittest
 import urllib.error
 import urllib.request
@@ -39,8 +38,12 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import desktop.bridge_server as bridge_server
-from desktop.bridge_server import ChatJobManager, PAIBridgeHandler, PAI_BRIDGE_TOKEN
+import desktop.bridge_server as bridge_server  # noqa: E402
+from desktop.bridge_server import (  # noqa: E402
+    PAI_BRIDGE_TOKEN,
+    ChatJobManager,
+    PAIBridgeHandler,
+)
 
 
 class TestChatJobManagerIsolation(unittest.TestCase):
@@ -82,10 +85,18 @@ class TestChatJobManagerIsolation(unittest.TestCase):
             "sess_partial",
             "Analyze latency bottlenecks",
             "gemini-2.5-flash",
-            {"role": "user", "text": "Analyze latency bottlenecks", "timestamp": "10:00 AM"},
+            {
+                "role": "user",
+                "text": "Analyze latency bottlenecks",
+                "timestamp": "10:00 AM",
+            },
         )
-        self.mgr.emit_event("task_partial", "think", {"delta": "Checking bridge_server.py..."})
-        self.mgr.emit_event("task_partial", "token", {"delta": "Profiling shows p95 spikes "})
+        self.mgr.emit_event(
+            "task_partial", "think", {"delta": "Checking bridge_server.py..."}
+        )
+        self.mgr.emit_event(
+            "task_partial", "token", {"delta": "Profiling shows p95 spikes "}
+        )
         self.mgr.emit_event("task_partial", "token", {"delta": "at 420ms."})
 
         self.assertTrue(self.mgr.cancel_job("task_partial"))
@@ -99,14 +110,24 @@ class TestChatJobManagerIsolation(unittest.TestCase):
             aborted_events = [e for e in job_raw["events"] if e["type"] == "aborted"]
             self.assertEqual(len(aborted_events), 1)
             aborted_data = aborted_events[0]["data"]
-            self.assertEqual(aborted_data["partial_text"], "Profiling shows p95 spikes at 420ms.")
-            self.assertEqual(aborted_data["partial_thinking"], "Checking bridge_server.py...")
-            self.assertEqual(job_raw["partial_text"], "Profiling shows p95 spikes at 420ms.")
+            self.assertEqual(
+                aborted_data["partial_text"], "Profiling shows p95 spikes at 420ms."
+            )
+            self.assertEqual(
+                aborted_data["partial_thinking"], "Checking bridge_server.py..."
+            )
+            self.assertEqual(
+                job_raw["partial_text"], "Profiling shows p95 spikes at 420ms."
+            )
 
         # Idempotent second cancel should not duplicate events or disk entries
         self.assertTrue(self.mgr.cancel_job("task_partial"))
         with self.mgr.lock:
-            aborted_events_again = [e for e in self.mgr.jobs["task_partial"]["events"] if e["type"] == "aborted"]
+            aborted_events_again = [
+                e
+                for e in self.mgr.jobs["task_partial"]["events"]
+                if e["type"] == "aborted"
+            ]
             self.assertEqual(len(aborted_events_again), 1)
 
         # Persisted session file on disk must contain the partial assistant turn
@@ -155,10 +176,14 @@ class TestCloudCancellationNoLocalFallback(unittest.TestCase):
 
     def test_cloud_cancel_exits_without_local_fallback(self):
         task_id = "task_cloud_cancel"
-        self.mgr.register_job(task_id, "sess_cloud", "Explain distributed consensus", "gemini-2.5-flash")
+        self.mgr.register_job(
+            task_id, "sess_cloud", "Explain distributed consensus", "gemini-2.5-flash"
+        )
 
         captured_kwargs = {}
-        local_fallback_mock = MagicMock(return_value=(True, "SHOULD NOT RUN LOCAL FALLBACK", "llama3.2:3b"))
+        local_fallback_mock = MagicMock(
+            return_value=(True, "SHOULD NOT RUN LOCAL FALLBACK", "llama3.2:3b")
+        )
 
         def fake_query_cloud_ai(**kwargs):
             captured_kwargs.update(kwargs)
@@ -177,11 +202,17 @@ class TestCloudCancellationNoLocalFallback(unittest.TestCase):
 
         handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
         with (
-            patch.object(bridge_server, "query_cloud_ai", side_effect=fake_query_cloud_ai),
-            patch.object(bridge_server, "_execute_local_with_failover", local_fallback_mock),
+            patch.object(
+                bridge_server, "query_cloud_ai", side_effect=fake_query_cloud_ai
+            ),
+            patch.object(
+                bridge_server, "_execute_local_with_failover", local_fallback_mock
+            ),
             patch.object(bridge_server, "is_internet_enabled", return_value=True),
             patch.object(bridge_server, "has_usable_cloud_keys", return_value=True),
-            patch.object(bridge_server, "_can_route_model_via_cloud", return_value=True),
+            patch.object(
+                bridge_server, "_can_route_model_via_cloud", return_value=True
+            ),
             patch.object(bridge_server, "is_cloud_model", return_value=True),
             patch.object(
                 bridge_server,
@@ -273,7 +304,9 @@ class TestLiveBridgeChatJobEndpoints(unittest.TestCase):
         self.assertEqual(jobs["live_b"]["status"], "running")
 
         # 4. SSE stream for aborted job emits partial_text in aborted event
-        st, sse_body = self._req("/api/chat/stream?task_id=live_a&offset=0", method="GET")
+        st, sse_body = self._req(
+            "/api/chat/stream?task_id=live_a&offset=0", method="GET"
+        )
         self.assertEqual(st, 200)
         self.assertIn("event: aborted", sse_body)
         self.assertIn("Hello from A", sse_body)

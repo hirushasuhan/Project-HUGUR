@@ -18,7 +18,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import safe_code_runner
 from safe_code_runner import (
     WORKER_SCRIPT,
-    SubprocessFunctionProxy,
     invoke_isolated_worker,
     reset_sandbox_probe_cache,
     run_isolated_task_eval,
@@ -34,32 +33,43 @@ class TestSafeCodeRunner(unittest.TestCase):
 
     def test_valid_execution(self):
         code = "def add(a, b):\n    print('debug noise')\n    return a + b\n"
-        test_fn = lambda f: f(2, 3) == 5 and f(-1, 1) == 0
+
+        def test_fn(f):
+            return f(2, 3) == 5 and f(-1, 1) == 0
+
         passed, msg = run_isolated_task_eval(code, "add", test_fn, timeout_sec=5.0)
         self.assertTrue(passed, f"Expected pass, got: {msg}")
 
     def test_syntax_error(self):
         code = "def broken(:\n    pass\n"
-        test_fn = lambda f: True
+
+        def test_fn(f):
+            return True
+
         passed, msg = run_isolated_task_eval(code, "broken", test_fn, timeout_sec=2.0)
         self.assertFalse(passed)
         self.assertIn("SyntaxError", msg)
 
     def test_infinite_loop_timeout_and_process_kill(self):
         code = "def loop_forever():\n    while True:\n        pass\n"
-        test_fn = lambda f: f()
-        passed, msg = run_isolated_task_eval(code, "loop_forever", test_fn, timeout_sec=1.0)
+
+        def test_fn(f):
+            return f()
+
+        passed, msg = run_isolated_task_eval(
+            code, "loop_forever", test_fn, timeout_sec=1.0
+        )
         self.assertFalse(passed)
         self.assertIn("hard limit exceeded; subprocess killed", msg)
 
     def test_network_blocked(self):
         code = (
-            "import socket\n"
-            "def try_net():\n"
-            "    s = socket.socket()\n"
-            "    return True\n"
+            "import socket\ndef try_net():\n    s = socket.socket()\n    return True\n"
         )
-        test_fn = lambda f: f()
+
+        def test_fn(f):
+            return f()
+
         passed, msg = run_isolated_task_eval(code, "try_net", test_fn, timeout_sec=2.0)
         self.assertFalse(passed)
         self.assertIn("AST guard rejected code", msg)
@@ -71,28 +81,45 @@ class TestSafeCodeRunner(unittest.TestCase):
             "def check_env():\n"
             "    return os.environ.get('USERPROFILE') is None and os.environ.get('HUGUR_TEST_SECRET') is None\n"
         )
-        passed, msg = run_isolated_task_eval(code, "check_env", lambda f: f() is True, timeout_sec=2.0)
+        passed, msg = run_isolated_task_eval(
+            code, "check_env", lambda f: f() is True, timeout_sec=2.0
+        )
         self.assertFalse(passed)
         self.assertIn("AST guard rejected code", msg)
 
         # Tier-2 OS sandbox also scrubs host environment variables even if AST guard is bypassed
         with patch.dict(os.environ, {"HUGUR_TEST_SECRET": "sensitive_value"}):
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
-                with open(os.path.join(tmp_dir, "solution.py"), "w", encoding="utf-8") as f:
+                with open(
+                    os.path.join(tmp_dir, "solution.py"), "w", encoding="utf-8"
+                ) as f:
                     f.write(code)
-                with open(os.path.join(tmp_dir, "worker.py"), "w", encoding="utf-8") as f:
+                with open(
+                    os.path.join(tmp_dir, "worker.py"), "w", encoding="utf-8"
+                ) as f:
                     f.write(WORKER_SCRIPT)
                 ok, result, err = invoke_isolated_worker(
                     tmp_dir,
-                    {"op": "call", "entry_point": "check_env", "args": [], "kwargs": {}},
+                    {
+                        "op": "call",
+                        "entry_point": "check_env",
+                        "args": [],
+                        "kwargs": {},
+                    },
                     timeout_sec=5.0,
                 )
-                self.assertTrue(ok, f"Expected Tier-2 worker call to succeed, got: {err}")
-                self.assertTrue(result, "Host environment variables leaked into sandboxed worker")
+                self.assertTrue(
+                    ok, f"Expected Tier-2 worker call to succeed, got: {err}"
+                )
+                self.assertTrue(
+                    result, "Host environment variables leaked into sandboxed worker"
+                )
 
                 # Even if the underlying OS sandbox inherits host env vars (e.g. Win32 CreateProcessW),
                 # WORKER_SCRIPT must scrub them before compiling/executing solution.py.
-                sb = safe_code_runner.get_sandbox(scratch_dir=tmp_dir, timeout_sec=5.0, max_processes=1)
+                sb = safe_code_runner.get_sandbox(
+                    scratch_dir=tmp_dir, timeout_sec=5.0, max_processes=1
+                )
                 sb.setup()
                 try:
                     res = sb.execute(
@@ -105,9 +132,17 @@ class TestSafeCodeRunner(unittest.TestCase):
                 finally:
                     sb.cleanup()
                 parsed = safe_code_runner._parse_worker_json(res.stdout)
-                self.assertIsNotNone(parsed, f"Expected JSON worker output, got stdout={res.stdout!r}, stderr={res.stderr!r}")
-                self.assertEqual(parsed.get("status"), "ok", f"Unexpected worker status: {parsed}")
-                self.assertTrue(parsed.get("result"), "Inherited environment variables leaked past WORKER_SCRIPT scrubbing")
+                self.assertIsNotNone(
+                    parsed,
+                    f"Expected JSON worker output, got stdout={res.stdout!r}, stderr={res.stderr!r}",
+                )
+                self.assertEqual(
+                    parsed.get("status"), "ok", f"Unexpected worker status: {parsed}"
+                )
+                self.assertTrue(
+                    parsed.get("result"),
+                    "Inherited environment variables leaked past WORKER_SCRIPT scrubbing",
+                )
 
     def test_class_circular_buffer(self):
         code = (
@@ -126,16 +161,23 @@ class TestSafeCodeRunner(unittest.TestCase):
             "    def is_empty(self):\n"
             "        return len(self.buf) == 0\n"
         )
-        test_fn = lambda cls: cls.execute_steps([
-            {"method": "__init__", "args": [2]},
-            {"method": "enqueue", "args": [1]},
-            {"method": "enqueue", "args": [2]},
-            {"method": "is_full"},
-            {"method": "enqueue", "args": [3]},
-            {"method": "dequeue"},
-            {"method": "is_empty"},
-        ]) == [True, True, True, True, False, 1, False]
-        passed, msg = run_isolated_task_eval(code, "CircularBuffer", test_fn, timeout_sec=5.0)
+
+        def test_fn(cls):
+            return cls.execute_steps(
+                [
+                    {"method": "__init__", "args": [2]},
+                    {"method": "enqueue", "args": [1]},
+                    {"method": "enqueue", "args": [2]},
+                    {"method": "is_full"},
+                    {"method": "enqueue", "args": [3]},
+                    {"method": "dequeue"},
+                    {"method": "is_empty"},
+                ]
+            ) == [True, True, True, True, False, 1, False]
+
+        passed, msg = run_isolated_task_eval(
+            code, "CircularBuffer", test_fn, timeout_sec=5.0
+        )
         self.assertTrue(passed, f"Expected pass, got: {msg}")
 
     def test_canary_escape_and_raw_socket_blocked_end_to_end(self):
@@ -152,13 +194,23 @@ def solve():
     s.close()
     return fd >= 0
 """
-            passed, msg = run_isolated_task_eval(code, "solve", lambda fn: fn() is True, timeout_sec=5.0)
-            self.assertFalse(passed, f"Sandbox escape succeeded: passed={passed}, msg={msg}")
-            self.assertFalse(os.path.exists(canary), f"Canary file was created outside sandbox: {canary}")
+            passed, msg = run_isolated_task_eval(
+                code, "solve", lambda fn: fn() is True, timeout_sec=5.0
+            )
+            self.assertFalse(
+                passed, f"Sandbox escape succeeded: passed={passed}, msg={msg}"
+            )
+            self.assertFalse(
+                os.path.exists(canary),
+                f"Canary file was created outside sandbox: {canary}",
+            )
 
     def test_tier2_os_sandbox_blocks_canary_write_and_raw_socket(self):
         """Negative control: even bypassing Tier-1 AST guard, Tier-2 OS sandbox blocks host write and _socket."""
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as external_dir, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+        with (
+            tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as external_dir,
+            tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir,
+        ):
             canary = os.path.join(external_dir, "tier2_canary_escape.txt")
             code = f"""
 import _socket
@@ -184,7 +236,10 @@ def raw_socket():
                 {"op": "call", "entry_point": "escape_write", "args": [], "kwargs": {}},
                 timeout_sec=5.0,
             )
-            self.assertFalse(os.path.exists(canary), f"Tier-2 OS sandbox allowed write to host path: {canary}")
+            self.assertFalse(
+                os.path.exists(canary),
+                f"Tier-2 OS sandbox allowed write to host path: {canary}",
+            )
 
             # 2. _socket.socket() instantiation must be blocked
             ok_sock, _, err_sock = invoke_isolated_worker(
@@ -192,7 +247,10 @@ def raw_socket():
                 {"op": "call", "entry_point": "raw_socket", "args": [], "kwargs": {}},
                 timeout_sec=5.0,
             )
-            self.assertFalse(ok_sock, "Expected _socket.socket() instantiation to fail inside sandboxed worker")
+            self.assertFalse(
+                ok_sock,
+                "Expected _socket.socket() instantiation to fail inside sandboxed worker",
+            )
             self.assertIn("Network access is blocked", err_sock)
 
     def test_tier1_ast_precheck_fails_fast_before_sandbox(self):
@@ -206,11 +264,17 @@ def raw_socket():
             ("def f(): return eval('1+1')\n", "eval"),
             ("def f(): exec('x = 1')\n", "exec"),
         ]
-        with patch.object(safe_code_runner, "is_sandbox_supported", return_value=True), \
-             patch.object(safe_code_runner, "probe_system_boundary", return_value=(True, "ok")), \
-             patch.object(safe_code_runner, "get_sandbox") as mock_get_sandbox:
+        with (
+            patch.object(safe_code_runner, "is_sandbox_supported", return_value=True),
+            patch.object(
+                safe_code_runner, "probe_system_boundary", return_value=(True, "ok")
+            ),
+            patch.object(safe_code_runner, "get_sandbox") as mock_get_sandbox,
+        ):
             for code, label in dangerous_snippets:
-                passed, msg = run_isolated_task_eval(code, "f", lambda fn: fn() == 1, timeout_sec=2.0)
+                passed, msg = run_isolated_task_eval(
+                    code, "f", lambda fn: fn() == 1, timeout_sec=2.0
+                )
                 self.assertFalse(passed, f"Expected AST guard rejection for {label}")
                 self.assertIn("AST guard rejected code", msg)
             mock_get_sandbox.assert_not_called()
@@ -218,17 +282,29 @@ def raw_socket():
     def test_fails_closed_when_os_sandbox_probe_returns_false(self):
         """Refuses execution and returns fail-closed error when probe_system_boundary() returns False."""
         code = "def add(a, b):\n    return a + b\n"
-        with patch.object(safe_code_runner, "is_sandbox_supported", return_value=True), \
-             patch.object(safe_code_runner, "probe_system_boundary", return_value=(False, "bwrap blocked by AppArmor")) as mock_probe, \
-             patch.object(safe_code_runner, "get_sandbox") as mock_get_sandbox:
-            passed, msg = run_isolated_task_eval(code, "add", lambda f: f(1, 2) == 3, timeout_sec=2.0)
+        with (
+            patch.object(safe_code_runner, "is_sandbox_supported", return_value=True),
+            patch.object(
+                safe_code_runner,
+                "probe_system_boundary",
+                return_value=(False, "bwrap blocked by AppArmor"),
+            ) as mock_probe,
+            patch.object(safe_code_runner, "get_sandbox") as mock_get_sandbox,
+        ):
+            passed, msg = run_isolated_task_eval(
+                code, "add", lambda f: f(1, 2) == 3, timeout_sec=2.0
+            )
             self.assertFalse(passed)
-            self.assertTrue(msg.startswith("OS sandbox unavailable:"), f"Unexpected message: {msg}")
+            self.assertTrue(
+                msg.startswith("OS sandbox unavailable:"), f"Unexpected message: {msg}"
+            )
             self.assertIn("bwrap blocked by AppArmor", msg)
             mock_get_sandbox.assert_not_called()
 
             # Second call should use per-process cache and still fail closed
-            passed2, msg2 = run_isolated_task_eval(code, "add", lambda f: f(1, 2) == 3, timeout_sec=2.0)
+            passed2, msg2 = run_isolated_task_eval(
+                code, "add", lambda f: f(1, 2) == 3, timeout_sec=2.0
+            )
             self.assertFalse(passed2)
             self.assertEqual(msg2, msg)
             self.assertEqual(mock_probe.call_count, 1)
@@ -236,11 +312,17 @@ def raw_socket():
     def test_fails_closed_when_platform_unsupported(self):
         """Refuses execution when is_sandbox_supported() returns False."""
         code = "def add(a, b):\n    return a + b\n"
-        with patch.object(safe_code_runner, "is_sandbox_supported", return_value=False), \
-             patch.object(safe_code_runner, "get_sandbox") as mock_get_sandbox:
-            passed, msg = run_isolated_task_eval(code, "add", lambda f: f(1, 2) == 3, timeout_sec=2.0)
+        with (
+            patch.object(safe_code_runner, "is_sandbox_supported", return_value=False),
+            patch.object(safe_code_runner, "get_sandbox") as mock_get_sandbox,
+        ):
+            passed, msg = run_isolated_task_eval(
+                code, "add", lambda f: f(1, 2) == 3, timeout_sec=2.0
+            )
             self.assertFalse(passed)
-            self.assertTrue(msg.startswith("OS sandbox unavailable:"), f"Unexpected message: {msg}")
+            self.assertTrue(
+                msg.startswith("OS sandbox unavailable:"), f"Unexpected message: {msg}"
+            )
             mock_get_sandbox.assert_not_called()
 
 

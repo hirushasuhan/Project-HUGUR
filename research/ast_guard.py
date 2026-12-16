@@ -16,11 +16,45 @@ import sys
 from dataclasses import dataclass, field
 from typing import List
 
-ALLOWED_IMPORTS = {"math", "re", "json", "dataclasses", "typing", "collections", "itertools", "functools",
-                   "heapq", "bisect", "string", "textwrap", "statistics", "enum", "fractions", "decimal",
-                   "copy", "operator", "__future__"}
-FORBIDDEN_CALLS = {"eval", "exec", "compile", "open", "__import__", "input", "breakpoint", "globals", "locals",
-                   "vars", "getattr", "setattr", "delattr", "memoryview", "exit", "quit"}
+ALLOWED_IMPORTS = {
+    "math",
+    "re",
+    "json",
+    "dataclasses",
+    "typing",
+    "collections",
+    "itertools",
+    "functools",
+    "heapq",
+    "bisect",
+    "string",
+    "textwrap",
+    "statistics",
+    "enum",
+    "fractions",
+    "decimal",
+    "copy",
+    "operator",
+    "__future__",
+}
+FORBIDDEN_CALLS = {
+    "eval",
+    "exec",
+    "compile",
+    "open",
+    "__import__",
+    "input",
+    "breakpoint",
+    "globals",
+    "locals",
+    "vars",
+    "getattr",
+    "setattr",
+    "delattr",
+    "memoryview",
+    "exit",
+    "quit",
+}
 ALLOWED_DUNDERS = {"__init__", "__name__", "__future__"}
 MAX_SOURCE_BYTES = 200_000
 MAX_NODES = 20_000
@@ -47,7 +81,9 @@ def check_source(source: str) -> GuardReport:
     v: List[Violation] = []
     w: List[Violation] = []
     if len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
-        return GuardReport(False, [Violation("size", 0, f"source exceeds {MAX_SOURCE_BYTES} bytes")])
+        return GuardReport(
+            False, [Violation("size", 0, f"source exceeds {MAX_SOURCE_BYTES} bytes")]
+        )
     try:
         tree = ast.parse(source)
     except SyntaxError as e:
@@ -55,26 +91,60 @@ def check_source(source: str) -> GuardReport:
 
     nodes = list(ast.walk(tree))
     if len(nodes) > MAX_NODES:
-        return GuardReport(False, [Violation("complexity", 0, f"more than {MAX_NODES} AST nodes")])
+        return GuardReport(
+            False, [Violation("complexity", 0, f"more than {MAX_NODES} AST nodes")]
+        )
 
     for n in nodes:
         line = getattr(n, "lineno", 0)
         if isinstance(n, ast.Import):
             for a in n.names:
                 if a.name.split(".")[0] not in ALLOWED_IMPORTS:
-                    v.append(Violation("import", line, f"module '{a.name}' not in allow-list"))
+                    v.append(
+                        Violation(
+                            "import", line, f"module '{a.name}' not in allow-list"
+                        )
+                    )
         elif isinstance(n, ast.ImportFrom):
             if n.level or (n.module or "").split(".")[0] not in ALLOWED_IMPORTS:
-                v.append(Violation("import", line, f"module '{'.' * n.level}{n.module or ''}' not in allow-list"))
-        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in FORBIDDEN_CALLS:
-            v.append(Violation("call", line, f"call to forbidden builtin '{n.func.id}'"))
-        elif isinstance(n, ast.Attribute) and n.attr.startswith("__") and n.attr.endswith("__") and n.attr not in ALLOWED_DUNDERS:
+                v.append(
+                    Violation(
+                        "import",
+                        line,
+                        f"module '{'.' * n.level}{n.module or ''}' not in allow-list",
+                    )
+                )
+        elif (
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Name)
+            and n.func.id in FORBIDDEN_CALLS
+        ):
+            v.append(
+                Violation("call", line, f"call to forbidden builtin '{n.func.id}'")
+            )
+        elif (
+            isinstance(n, ast.Attribute)
+            and n.attr.startswith("__")
+            and n.attr.endswith("__")
+            and n.attr not in ALLOWED_DUNDERS
+        ):
             v.append(Violation("dunder", line, f"access to '{n.attr}'"))
-        elif isinstance(n, ast.Name) and n.id.startswith("__") and n.id.endswith("__") and n.id not in ALLOWED_DUNDERS:
+        elif (
+            isinstance(n, ast.Name)
+            and n.id.startswith("__")
+            and n.id.endswith("__")
+            and n.id not in ALLOWED_DUNDERS
+        ):
             v.append(Violation("dunder", line, f"reference to '{n.id}'"))
-        elif isinstance(n, ast.While) and isinstance(n.test, ast.Constant) and n.test.value is True:
+        elif (
+            isinstance(n, ast.While)
+            and isinstance(n.test, ast.Constant)
+            and n.test.value is True
+        ):
             if not any(isinstance(c, ast.Break) for c in ast.walk(n)):
-                w.append(Violation("unbounded-loop", line, "`while True` without a break"))
+                w.append(
+                    Violation("unbounded-loop", line, "`while True` without a break")
+                )
     return GuardReport(ok=not v, violations=v, warnings=w)
 
 

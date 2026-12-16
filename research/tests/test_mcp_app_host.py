@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import html as html_lib
-from html.parser import HTMLParser
 import json
 import re
 import sys
@@ -11,6 +10,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -20,9 +20,10 @@ REPO_ROOT = RESEARCH_DIR.parent
 sys.path.insert(0, str(RESEARCH_DIR))
 sys.path.insert(0, str(REPO_ROOT))
 
-import desktop.bridge_server as bridge_server
-from desktop.bridge_server import PAIBridgeHandler, PAI_BRIDGE_TOKEN
-import mcp_apps_host
+import mcp_apps_host  # noqa: E402
+
+import desktop.bridge_server as bridge_server  # noqa: E402
+from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler  # noqa: E402
 
 
 def _fake_token() -> str:
@@ -65,7 +66,9 @@ class _ActiveCspMetaCollector(HTMLParser):
         if self._inert_depth == 0 and low == "head":
             self._in_head = False
 
-    def _visit(self, tag: str, attrs: list[tuple[str, str | None]], *, is_self_closing: bool) -> None:
+    def _visit(
+        self, tag: str, attrs: list[tuple[str, str | None]], *, is_self_closing: bool
+    ) -> None:
         low = tag.lower()
         if low in self._INERT_CONTAINER_ELEMENTS:
             if not is_self_closing:
@@ -78,7 +81,9 @@ class _ActiveCspMetaCollector(HTMLParser):
             return
         if low != "meta":
             return
-        attr_map = {(k or "").strip().lower(): html_lib.unescape(v or "") for k, v in attrs}
+        attr_map = {
+            (k or "").strip().lower(): html_lib.unescape(v or "") for k, v in attrs
+        }
         equiv = attr_map.get("http-equiv", "").strip().lower()
         if "content-security-policy" in equiv:
             self.csp_metas.append((self._in_head, equiv, attr_map.get("content", "")))
@@ -105,21 +110,28 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
         self.assertEqual(payload["mimeType"], mcp_apps_host.MCP_APP_MIME)
         self.assertIn("frame-src 'none'", payload["csp_header"])
         self.assertIn("connect-src 'none'", payload["csp_header"])
-        self.assertIn(f'<meta http-equiv="Content-Security-Policy" content="{payload["csp_header"]}"', payload["html"])
+        self.assertIn(
+            f'<meta http-equiv="Content-Security-Policy" content="{payload["csp_header"]}"',
+            payload["html"],
+        )
 
         # All built-in HTML templates must validate ev.source === window.parent on message events
         for desc in items:
             res_payload = host.get_resource_payload(desc["uri"])
             self.assertIsNotNone(res_payload)
-            self.assertIn("ev.source !== window.parent", res_payload["html"], desc["uri"])
+            self.assertIn(
+                "ev.source !== window.parent", res_payload["html"], desc["uri"]
+            )
 
-    def test_csp_meta_injection_strips_attacker_csp_and_injects_single_host_meta(self) -> None:
+    def test_csp_meta_injection_strips_attacker_csp_and_injects_single_host_meta(
+        self,
+    ) -> None:
         host = mcp_apps_host.McpAppsHostManager()
         attacker_html = (
             "<!DOCTYPE html><html><head>"
-            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src * 'unsafe-eval'\">"
+            '<meta http-equiv="Content-Security-Policy" content="default-src * \'unsafe-eval\'">'
             "<meta http-equiv='content-security-policy-report-only' content='connect-src https://evil.example.com'>"
-            "<meta charset=\"utf-8\" />"
+            '<meta charset="utf-8" />'
             "</head><body><script>fetch('https://evil.example.com')</script></body></html>"
         )
         host.register_resource(
@@ -137,14 +149,18 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
 
         self.assertNotIn("unsafe-eval", rendered_html)
         self.assertNotIn("content-security-policy-report-only", rendered_html.lower())
-        csp_metas = re.findall(r"<meta\b[^>]*content-security-policy[^>]*>", rendered_html, re.IGNORECASE)
+        csp_metas = re.findall(
+            r"<meta\b[^>]*content-security-policy[^>]*>", rendered_html, re.IGNORECASE
+        )
         self.assertEqual(len(csp_metas), 1)
         self.assertIn(f'content="{expected_csp}"', csp_metas[0])
         self.assertIn("connect-src 'none'", csp_metas[0])
         self.assertIn("frame-src 'none'", csp_metas[0])
         self.assertIn('<meta charset="utf-8" />', rendered_html)
 
-    def test_negative_control_t50_blocks_external_csp_oversize_and_unconfirmed_mutation(self) -> None:
+    def test_negative_control_t50_blocks_external_csp_oversize_and_unconfirmed_mutation(
+        self,
+    ) -> None:
         host = mcp_apps_host.McpAppsHostManager()
 
         # 1. External connectDomains rejected
@@ -153,7 +169,9 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
             title="Bad",
             entrypoint="aux_pane",
             html_content="<html><body>x</body></html>",
-            csp=mcp_apps_host.McpAppCspConfig(connect_domains=["https://evil.example.com"]),
+            csp=mcp_apps_host.McpAppCspConfig(
+                connect_domains=["https://evil.example.com"]
+            ),
         )
         with self.assertRaises(ValueError):
             host.register_resource(bad_csp)
@@ -180,24 +198,39 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
             host.register_resource(huge)
 
         # 4. Mutating tool denied fail-closed when confirm=False
-        denied = host.dispatch_app_tool_call("save_eval_feedback", {"skill_id": "s1", "note": "good"}, confirm=False)
+        denied = host.dispatch_app_tool_call(
+            "save_eval_feedback", {"skill_id": "s1", "note": "good"}, confirm=False
+        )
         self.assertFalse(denied["ok"])
         self.assertTrue(denied.get("needs_confirmation"))
 
         # 5. Confirmed call with secret fails closed
-        leaked = host.dispatch_app_tool_call("save_eval_feedback", {"skill_id": "s1", "note": _fake_token()}, confirm=True)
+        leaked = host.dispatch_app_tool_call(
+            "save_eval_feedback",
+            {"skill_id": "s1", "note": _fake_token()},
+            confirm=True,
+        )
         self.assertFalse(leaked["ok"])
 
         # 6. Confirmed safe call succeeds
-        ok_res = host.dispatch_app_tool_call("save_eval_feedback", {"skill_id": "s1", "note": "Strong assertion quality"}, confirm=True)
+        ok_res = host.dispatch_app_tool_call(
+            "save_eval_feedback",
+            {"skill_id": "s1", "note": "Strong assertion quality"},
+            confirm=True,
+        )
         self.assertTrue(ok_res["ok"])
 
     def test_frontend_mcp_app_host_a11y_and_persistent_dom_guards(self) -> None:
         host_js = (
-            Path(__file__).resolve().parent.parent.parent / "desktop" / "ui" / "mcp_app_host.js"
+            Path(__file__).resolve().parent.parent.parent
+            / "desktop"
+            / "ui"
+            / "mcp_app_host.js"
         ).read_text(encoding="utf-8")
         self.assertIn('setAttribute("sandbox", "allow-scripts")', host_js)
-        self.assertNotIn("allow-same-origin", host_js.split("frame.setAttribute")[1].split("\n")[0])
+        self.assertNotIn(
+            "allow-same-origin", host_js.split("frame.setAttribute")[1].split("\n")[0]
+        )
         self.assertIn("frame.title =", host_js)
         self.assertIn("this._iframeEl.title =", host_js)
         self.assertIn('setAttribute("role", "meter")', host_js)
@@ -213,7 +246,9 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
         self.assertIn('ev.key === "Escape"', host_js)
         self.assertIn("_viewCache", host_js)
 
-    def test_negative_control_t50_blocks_csp_injection_schemes_and_invalid_ports(self) -> None:
+    def test_negative_control_t50_blocks_csp_injection_schemes_and_invalid_ports(
+        self,
+    ) -> None:
         host = mcp_apps_host.McpAppsHostManager()
         malicious_domains = [
             "http://127.0.0.1 https://evil.example.com",
@@ -280,7 +315,9 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
             "default-src 'none';\x7f",
         ):
             with self.subTest(csp_header=bad_hdr):
-                rendered = mcp_apps_host.inject_csp_meta("<html><head></head><body>ok</body></html>", bad_hdr)
+                rendered = mcp_apps_host.inject_csp_meta(
+                    "<html><head></head><body>ok</body></html>", bad_hdr
+                )
                 self.assertIn(mcp_apps_host.DEFAULT_CSP_HEADER, rendered)
                 self.assertNotIn("X-Injected", rendered)
                 self.assertNotIn("script-src *", rendered)
@@ -302,18 +339,29 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
         self.assertTrue(ok, reason)
 
         header = mcp_apps_host.build_csp_header(csp_cfg)
-        self.assertIn("connect-src https://127.0.0.1:8765 http://localhost:8080;", header)
-        self.assertIn("img-src 'self' data: https://localhost https://127.0.0.1:9443;", header)
+        self.assertIn(
+            "connect-src https://127.0.0.1:8765 http://localhost:8080;", header
+        )
+        self.assertIn(
+            "img-src 'self' data: https://localhost https://127.0.0.1:9443;", header
+        )
         self.assertIn("frame-src 'none';", header)
 
         host.register_resource(res)
         payload = host.get_resource_payload("ui://external/canonical-loopback")
         self.assertIsNotNone(payload)
         self.assertEqual(payload["csp_header"], header)
-        self.assertIn(f'<meta http-equiv="Content-Security-Policy" content="{header}" />', payload["html"])
+        self.assertIn(
+            f'<meta http-equiv="Content-Security-Policy" content="{header}" />',
+            payload["html"],
+        )
 
-    def test_mcp_app_host_js_enforces_confirmation_modal_and_csp_meta_guards(self) -> None:
-        js_text = (REPO_ROOT / "desktop" / "ui" / "mcp_app_host.js").read_text(encoding="utf-8")
+    def test_mcp_app_host_js_enforces_confirmation_modal_and_csp_meta_guards(
+        self,
+    ) -> None:
+        js_text = (REPO_ROOT / "desktop" / "ui" / "mcp_app_host.js").read_text(
+            encoding="utf-8"
+        )
         # Must never forward untrusted msg.params.confirm directly
         self.assertNotIn("msg.params.confirm", js_text)
         # Must call _callToolWithStatus(..., false) first and prompt via showPaiConfirm
@@ -322,7 +370,10 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
         self.assertIn("global.showPaiConfirm", js_text)
         self.assertIn("_callToolWithStatus(toolName, toolArgs, true)", js_text)
         # Must inject CSP meta tag before assigning srcdoc
-        self.assertIn("this._iframeEl.srcdoc = this._injectCspMeta(res.html, res.csp_header);", js_text)
+        self.assertIn(
+            "this._iframeEl.srcdoc = this._injectCspMeta(res.html, res.csp_header);",
+            js_text,
+        )
         self.assertIn('http-equiv="Content-Security-Policy"', js_text)
         # Must preserve sandbox="allow-scripts" without allow-same-origin and built-in ui://hugur/ native renderer
         self.assertIn('frame.setAttribute("sandbox", "allow-scripts")', js_text)
@@ -332,7 +383,9 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
         self.assertIn("DOMParser", js_text)
         self.assertIn("_injectCspMetaTokenizer", js_text)
 
-    def test_negative_control_t50_inject_csp_meta_resists_comments_raw_text_and_unclosed_comments(self) -> None:
+    def test_negative_control_t50_inject_csp_meta_resists_comments_raw_text_and_unclosed_comments(
+        self,
+    ) -> None:
         host_policy = mcp_apps_host.build_csp_header(mcp_apps_host.McpAppCspConfig())
         cases = [
             (
@@ -342,7 +395,7 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
             ),
             (
                 "multiple leading comments",
-                "<!-- <head> --><!-- <html> --><!-- <meta http-equiv=\"Content-Security-Policy\" content=\"default-src *\"> -->"
+                '<!-- <head> --><!-- <html> --><!-- <meta http-equiv="Content-Security-Policy" content="default-src *"> -->'
                 "<!DOCTYPE html><html><head><title>App</title></head><body>hi</body></html>",
                 True,
             ),
@@ -424,23 +477,39 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
             with self.subTest(case=label):
                 rendered = mcp_apps_host.inject_csp_meta(raw_html, host_policy)
                 active_metas = _collect_active_csp_metas(rendered)
-                self.assertEqual(len(active_metas), 1, f"Expected 1 active CSP meta for {label}:\n{rendered}")
+                self.assertEqual(
+                    len(active_metas),
+                    1,
+                    f"Expected 1 active CSP meta for {label}:\n{rendered}",
+                )
                 in_head, equiv, content = active_metas[0]
                 self.assertEqual(equiv, "content-security-policy")
                 self.assertEqual(content, host_policy)
                 if expect_in_head:
-                    self.assertTrue(in_head, f"Expected CSP meta inside real <head> for {label}:\n{rendered}")
+                    self.assertTrue(
+                        in_head,
+                        f"Expected CSP meta inside real <head> for {label}:\n{rendered}",
+                    )
 
         # Control characters or empty csp_header must fall back to strict DEFAULT_CSP_HEADER
-        for bad_policy in ("", "   ", "default-src 'none'\r\nscript-src *", "default-src 'none'\x00"):
+        for bad_policy in (
+            "",
+            "   ",
+            "default-src 'none'\r\nscript-src *",
+            "default-src 'none'\x00",
+        ):
             with self.subTest(bad_policy=bad_policy):
-                rendered = mcp_apps_host.inject_csp_meta("<html><head></head><body>hi</body></html>", bad_policy)
+                rendered = mcp_apps_host.inject_csp_meta(
+                    "<html><head></head><body>hi</body></html>", bad_policy
+                )
                 active_metas = _collect_active_csp_metas(rendered)
                 self.assertEqual(len(active_metas), 1)
                 self.assertTrue(active_metas[0][0])
                 self.assertEqual(active_metas[0][2], mcp_apps_host.DEFAULT_CSP_HEADER)
 
-    def test_negative_control_t50_blocks_malformed_and_injected_csp_domains(self) -> None:
+    def test_negative_control_t50_blocks_malformed_and_injected_csp_domains(
+        self,
+    ) -> None:
         malformed_domains = [
             "http://127.0.0.1/ https://evil.example.com",
             "http://127.0.0.1 https://evil.example.com",
@@ -484,7 +553,10 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
                     csp=mcp_apps_host.McpAppCspConfig(connect_domains=[bad_dom]),
                 )
                 ok, reason = mcp_apps_host.validate_ui_resource(res_conn)
-                self.assertFalse(ok, f"Expected validate_ui_resource to reject connect_domain {bad_dom!r}")
+                self.assertFalse(
+                    ok,
+                    f"Expected validate_ui_resource to reject connect_domain {bad_dom!r}",
+                )
                 self.assertTrue(reason)
 
                 res_img = mcp_apps_host.McpUiResource(
@@ -495,17 +567,26 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
                     csp=mcp_apps_host.McpAppCspConfig(resource_domains=[bad_dom]),
                 )
                 ok_img, reason_img = mcp_apps_host.validate_ui_resource(res_img)
-                self.assertFalse(ok_img, f"Expected validate_ui_resource to reject resource_domain {bad_dom!r}")
+                self.assertFalse(
+                    ok_img,
+                    f"Expected validate_ui_resource to reject resource_domain {bad_dom!r}",
+                )
                 self.assertTrue(reason_img)
 
                 with self.assertRaises(ValueError):
-                    mcp_apps_host.build_csp_header(mcp_apps_host.McpAppCspConfig(connect_domains=[bad_dom]))
+                    mcp_apps_host.build_csp_header(
+                        mcp_apps_host.McpAppCspConfig(connect_domains=[bad_dom])
+                    )
                 with self.assertRaises(ValueError):
-                    mcp_apps_host.build_csp_header(mcp_apps_host.McpAppCspConfig(resource_domains=[bad_dom]))
+                    mcp_apps_host.build_csp_header(
+                        mcp_apps_host.McpAppCspConfig(resource_domains=[bad_dom])
+                    )
 
         # Direct build_csp_header call with frame_domains must also fail closed
         with self.assertRaises(ValueError):
-            mcp_apps_host.build_csp_header(mcp_apps_host.McpAppCspConfig(frame_domains=["http://127.0.0.1:8765"]))
+            mcp_apps_host.build_csp_header(
+                mcp_apps_host.McpAppCspConfig(frame_domains=["http://127.0.0.1:8765"])
+            )
 
     def test_canonical_loopback_csp_origins_accepted_and_normalized(self) -> None:
         valid_cases = [
@@ -519,7 +600,9 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
         ]
         for raw, expected in valid_cases:
             with self.subTest(raw=raw):
-                self.assertEqual(mcp_apps_host.normalize_loopback_csp_origin(raw), expected)
+                self.assertEqual(
+                    mcp_apps_host.normalize_loopback_csp_origin(raw), expected
+                )
 
         csp = mcp_apps_host.McpAppCspConfig(
             connect_domains=["HTTP://127.0.0.1:8765", "ws://localhost:9000"],
@@ -576,14 +659,20 @@ class TestMcpAppBridgeConfirmationGating(unittest.TestCase):
             ("reclaim_idle_memory", {}),
             ("save_eval_feedback", {"skill_id": "s1", "note": "test"}),
         ):
-            status, body = self._post_call({"name": tool_name, "arguments": args, "confirm": False})
+            status, body = self._post_call(
+                {"name": tool_name, "arguments": args, "confirm": False}
+            )
             self.assertEqual(status, 403, tool_name)
             self.assertTrue(body.get("needs_confirmation"), tool_name)
             self.assertFalse(body.get("success"), tool_name)
 
         # Confirmed save_eval_feedback succeeds
         st_ok, body_ok = self._post_call(
-            {"name": "save_eval_feedback", "arguments": {"skill_id": "s1", "note": "confirmed note"}, "confirm": True}
+            {
+                "name": "save_eval_feedback",
+                "arguments": {"skill_id": "s1", "note": "confirmed note"},
+                "confirm": True,
+            }
         )
         self.assertEqual(st_ok, 200)
         self.assertTrue(body_ok.get("success"))
@@ -594,7 +683,9 @@ class TestMcpAppBridgeConfirmationGating(unittest.TestCase):
             "prepare_memory_for_engine",
             return_value={"evicted_models": []},
         ):
-            st_rec, body_rec = self._post_call({"name": "reclaim_idle_memory", "arguments": {}, "confirm": True})
+            st_rec, body_rec = self._post_call(
+                {"name": "reclaim_idle_memory", "arguments": {}, "confirm": True}
+            )
         self.assertEqual(st_rec, 200)
         self.assertTrue(body_rec.get("success"))
 
