@@ -6,42 +6,126 @@
 let API_BASE = "http://127.0.0.1:8765";
 
 // Keep loopback bridge token in private IIFE closure scope (never exposed on window)
-// and wrap window.fetch to inject X-PAI-Token and rewrite API_BASE if bound port changes.
+// and wrap window.fetch to inject X-PAI-Token only for API_BASE origin and rewrite default bridge port if bound port changes.
 const _bridgeAuth = (() => {
   let _token = "";
   const _originalFetch = window.fetch;
+  const DEFAULT_BRIDGE_ORIGIN = "http://127.0.0.1:8765";
 
-  window.fetch = async function(resource, init = {}) {
+  function _getBridgeOrigin() {
+    try {
+      const parsed = new URL(API_BASE);
+      return parsed.origin && parsed.origin !== "null" ? parsed.origin : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function _resolveTargetUrl(target) {
+    let raw = "";
+    if (typeof target === "string") {
+      raw = target;
+    } else if (typeof URL !== "undefined" && target instanceof URL) {
+      raw = target.href;
+    } else if (typeof Request !== "undefined" && target instanceof Request) {
+      raw = target.url;
+    } else {
+      return null;
+    }
+    try {
+      const base =
+        typeof window !== "undefined" &&
+        window.location &&
+        typeof window.location.href === "string" &&
+        window.location.href
+          ? window.location.href
+          : undefined;
+      return base ? new URL(raw, base) : new URL(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function _rewriteDefaultBridgeUrl(rawUrl) {
+    const bridgeOrigin = _getBridgeOrigin();
+    if (!bridgeOrigin || bridgeOrigin === DEFAULT_BRIDGE_ORIGIN) {
+      return rawUrl;
+    }
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.origin === DEFAULT_BRIDGE_ORIGIN) {
+        return `${bridgeOrigin}${parsed.pathname}${parsed.search}${parsed.hash}`;
+      }
+    } catch (_) {
+      return rawUrl;
+    }
+    return rawUrl;
+  }
+
+  function _isBridgeTarget(target) {
+    const bridgeOrigin = _getBridgeOrigin();
+    if (!bridgeOrigin) {
+      return false;
+    }
+    const resolved = _resolveTargetUrl(target);
+    if (!resolved || !resolved.origin || resolved.origin === "null") {
+      return false;
+    }
+    return resolved.origin === bridgeOrigin;
+  }
+
+  window.fetch = async function(resource, init) {
     let url = resource;
     if (typeof resource === "string") {
-      if (resource.startsWith("http://127.0.0.1:8765")) {
-        url = resource.replace("http://127.0.0.1:8765", API_BASE);
+      url = _rewriteDefaultBridgeUrl(resource);
+    } else if (typeof URL !== "undefined" && resource instanceof URL) {
+      const rewritten = _rewriteDefaultBridgeUrl(resource.href);
+      if (rewritten !== resource.href) {
+        url = new URL(rewritten);
       }
-    } else if (resource instanceof Request) {
-      let reqUrl = resource.url;
-      if (reqUrl.startsWith("http://127.0.0.1:8765")) {
-        reqUrl = reqUrl.replace("http://127.0.0.1:8765", API_BASE);
-        resource = new Request(reqUrl, resource);
+    } else if (typeof Request !== "undefined" && resource instanceof Request) {
+      const reqUrl = _rewriteDefaultBridgeUrl(resource.url);
+      if (reqUrl !== resource.url) {
+        url = new Request(reqUrl, resource);
       }
     }
-    init = init || {};
-    init.headers = init.headers || {};
-    if (_token) {
-      if (init.headers instanceof Headers) {
-        if (!init.headers.has("X-PAI-Token")) {
-          init.headers.set("X-PAI-Token", _token);
+
+    if (_token && _isBridgeTarget(url)) {
+      const nextInit = init ? { ...init } : {};
+      const existingHeaders = nextInit.headers;
+      if (existingHeaders instanceof Headers) {
+        const headers = new Headers(existingHeaders);
+        if (!headers.has("X-PAI-Token")) {
+          headers.set("X-PAI-Token", _token);
         }
-      } else if (Array.isArray(init.headers)) {
-        if (!init.headers.some(([k]) => k.toLowerCase() === "x-pai-token")) {
-          init.headers.push(["X-PAI-Token", _token]);
+        nextInit.headers = headers;
+      } else if (Array.isArray(existingHeaders)) {
+        const headers = existingHeaders.slice();
+        if (!headers.some(([k]) => String(k).toLowerCase() === "x-pai-token")) {
+          headers.push(["X-PAI-Token", _token]);
         }
+        nextInit.headers = headers;
+      } else if (existingHeaders && typeof existingHeaders === "object") {
+        const headers = { ...existingHeaders };
+        if (!Object.keys(headers).some((k) => k.toLowerCase() === "x-pai-token")) {
+          headers["X-PAI-Token"] = _token;
+        }
+        nextInit.headers = headers;
+      } else if (typeof Request !== "undefined" && url instanceof Request) {
+        const headers = new Headers(url.headers);
+        if (!headers.has("X-PAI-Token")) {
+          headers.set("X-PAI-Token", _token);
+        }
+        nextInit.headers = headers;
       } else {
-        if (!init.headers["X-PAI-Token"] && !init.headers["x-pai-token"]) {
-          init.headers["X-PAI-Token"] = _token;
-        }
+        nextInit.headers = { "X-PAI-Token": _token };
       }
+      return _originalFetch.call(this, url, nextInit);
     }
-    return _originalFetch.call(this, url, init);
+
+    return init === undefined
+      ? _originalFetch.call(this, url)
+      : _originalFetch.call(this, url, init);
   };
 
   return Object.freeze({
@@ -4384,7 +4468,7 @@ function showChatPermissionDock(pending, onSubmitDecision) {
   const spec = pending.spec || {};
   const cmd = spec.command || pending.step_description || "";
   const cwd = spec.cwd || activeProjectPath || "Current Workspace";
-  const prefix = spec.prefix || cmd.split(/\s+/)[0] || "command";
+  const prefix = typeof spec.prefix === "string" ? spec.prefix.trim() : "";
   const safetyWarning =
     pending.safety ||
     pending.safetyNote ||
@@ -4400,7 +4484,9 @@ function showChatPermissionDock(pending, onSubmitDecision) {
   if (sub) {
     sub.textContent = spec.is_dev_server
       ? "Starts dev server in background and captures its local URL without blocking chat."
-      : "Review the command below, allow once or for this project session, or enter a custom command.";
+      : (prefix
+          ? "Review the command below, allow once or for this project session, or enter a custom command."
+          : "Review the command below, allow once, or enter a custom command to re-stage for review.");
     sub.classList.remove("hidden");
   }
   if (safetyBanner) {
@@ -4413,9 +4499,9 @@ function showChatPermissionDock(pending, onSubmitDecision) {
   }
   if (input) {
     input.value = "";
-    input.placeholder = "Custom command to run instead (e.g. npm run dev -- --port 4000)...";
+    input.placeholder = "Custom command to stage instead (e.g. npm run dev -- --port 4000)...";
   }
-  if (submitBtn) submitBtn.textContent = "Run Custom";
+  if (submitBtn) submitBtn.textContent = "Stage Custom";
 
   _interactiveDockSubmitFn = async (customCmd) => {
     hideChatInteractiveDock();
@@ -4425,9 +4511,15 @@ function showChatPermissionDock(pending, onSubmitDecision) {
   optList.innerHTML = "";
   const actions = [
     { label: "Allow Once (Run)", tone: "tone-allow", handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(true, {}); } },
-    { label: `Allow "${prefix}" for Project`, tone: "tone-session", handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(true, { session_allow: true }); } },
-    { label: "Decline", tone: "tone-decline", handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(false, {}); } },
   ];
+  if (prefix) {
+    actions.push({
+      label: `Allow "${prefix}" for Project`,
+      tone: "tone-session",
+      handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(true, { session_allow: true }); },
+    });
+  }
+  actions.push({ label: "Decline", tone: "tone-decline", handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(false, {}); } });
   actions.forEach((act, idx) => {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -4979,7 +5071,7 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            action_id: actionId,
+            action_id: currentActionId,
             approved: approved,
             confirm: approved,
             session_allow: !!decisionOpts.session_allow,
@@ -4987,6 +5079,16 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
           }),
         });
         const resp = await res.json();
+        if (resp.status === "restaged" && resp.pending_confirmation && resp.pending_confirmation.action_id) {
+          const restaged = resp.pending_confirmation;
+          currentActionId = restaged.action_id;
+          hitlCard.setAttribute("data-action-id", currentActionId);
+          if (btnApprove) btnApprove.disabled = false;
+          if (btnCancel) btnCancel.disabled = false;
+          if (statusNote) statusNote.textContent = resp.summary || "Re-staged custom command for review.";
+          showChatPermissionDock(restaged, submitDecision);
+          return;
+        }
         if (resp.session_allowed_prefix) {
           showToast(`Allowed "${resp.session_allowed_prefix}" for this project session.`, "success", "Session Permission");
         }
@@ -12995,7 +13097,7 @@ function openSoftwareUpdateModal() {
     sizeEl.textContent = mb;
   }
   if (notesEl) {
-    let htmlNotes = relNotes
+    let htmlNotes = escapeHtml(relNotes)
       .replace(/### (.*)/g, '<h4 style="font-size: 13px; font-weight: 600; margin: 6px 0; color: var(--text-normal);">$1</h4>')
       .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
       .replace(/^- (.*)/gm, '<li style="margin-left: 18px; margin-bottom: 4px; color: var(--text-dim);">$1</li>');
@@ -15068,7 +15170,7 @@ const _devServerState = {
   host: "127.0.0.1",
   port: 1234,
   baseUrl: "http://127.0.0.1:1234/v1",
-  requireAuth: false,
+  requireAuth: true,
   apiKey: "",
   apiKeyMasked: "sk-hugur-••••••••",
   corsEnabled: false,
@@ -15110,6 +15212,12 @@ function _devRenderQuickConnectSnippet() {
             apiKey: keyDisplay,
           },
         ],
+        embeddingsProvider: {
+          provider: "openai",
+          model: "nomic-embed-text",
+          apiBase: baseUrl,
+          apiKey: keyDisplay,
+        },
       },
       null,
       2
@@ -15119,10 +15227,16 @@ function _devRenderQuickConnectSnippet() {
       ? `  -H "Authorization: Bearer ${keyDisplay}" \\\n`
       : "";
     text =
+      `# Chat completions\n` +
       `curl ${baseUrl}/chat/completions \\\n` +
       authLine +
       `  -H "Content-Type: application/json" \\\n` +
-      `  -d '{"model":"${model}","stream":true,"messages":[{"role":"user","content":"Hello"}]}'`;
+      `  -d '{"model":"${model}","stream":true,"messages":[{"role":"user","content":"Hello"}]}'\n\n` +
+      `# Embeddings\n` +
+      `curl ${baseUrl}/embeddings \\\n` +
+      authLine +
+      `  -H "Content-Type: application/json" \\\n` +
+      `  -d '{"model":"nomic-embed-text","input":"Hello from HUGUR"}'`;
   } else {
     text = JSON.stringify(
       {
