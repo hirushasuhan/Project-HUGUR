@@ -17,7 +17,8 @@ from dataclasses import dataclass, field
 from typing import List
 
 ALLOWED_IMPORTS = {"math", "re", "json", "dataclasses", "typing", "collections", "itertools", "functools",
-                   "heapq", "bisect", "string", "textwrap", "statistics", "enum", "fractions", "decimal", "__future__"}
+                   "heapq", "bisect", "string", "textwrap", "statistics", "enum", "fractions", "decimal",
+                   "copy", "operator", "__future__"}
 FORBIDDEN_CALLS = {"eval", "exec", "compile", "open", "__import__", "input", "breakpoint", "globals", "locals",
                    "vars", "getattr", "setattr", "delattr", "memoryview", "exit", "quit"}
 ALLOWED_DUNDERS = {"__init__", "__name__", "__future__"}
