@@ -480,6 +480,8 @@ const CONTROL_ACCESSIBLE_LABELS = Object.freeze({
   "para-new-content": "PARA memory content",
   "antigravity-task-input": "Antigravity task prompt",
   "pai-dialog-input": "Dialog input",
+  "rag-new-collection-name": "New collection name",
+  "rag-file-input": "Upload document to local RAG collection",
 });
 
 let _a11yGeneratedIdCounter = 0;
@@ -2870,29 +2872,138 @@ function formatBytes(bytes) {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
 }
 
+const PINNED_ATTACHMENTS_STORAGE_KEY = "hugur_pinned_chat_attachments";
+const ACTIVE_RAG_COLLECTIONS_STORAGE_KEY = "hugur_active_rag_collections";
+
+let ragCollections = [];
+let activeRagCollectionIds = [];
+let ragEmbeddingStatus = {
+  available: false,
+  model: "",
+  mode: "fts5_bm25",
+  recommended_model: "nomic-embed-text",
+};
+let ragTargetUploadCollectionId = "";
+
+function loadPersistedRagState() {
+  try {
+    const rawCols = localStorage.getItem(ACTIVE_RAG_COLLECTIONS_STORAGE_KEY);
+    if (rawCols) {
+      const parsedCols = JSON.parse(rawCols);
+      if (Array.isArray(parsedCols)) {
+        activeRagCollectionIds = parsedCols.filter(id => typeof id === "string" && id.trim());
+      }
+    }
+  } catch (_) {
+    activeRagCollectionIds = [];
+  }
+  try {
+    const rawAtts = localStorage.getItem(PINNED_ATTACHMENTS_STORAGE_KEY);
+    if (rawAtts) {
+      const parsedAtts = JSON.parse(rawAtts);
+      if (Array.isArray(parsedAtts)) {
+        currentChatAttachments = parsedAtts.filter(a => a && typeof a === "object" && a.name);
+      }
+    }
+  } catch (_) {
+    currentChatAttachments = [];
+  }
+}
+
+function savePinnedChatAttachments() {
+  try {
+    const toPersist = (currentChatAttachments || [])
+      .filter(att => att && !att.image_base64)
+      .map(att => ({
+        name: att.name,
+        type: att.type || "file",
+        size: att.size || 0,
+        size_str: att.size_str || formatBytes(att.size || 0),
+        char_count: att.char_count || 0,
+        rag_doc_id: att.rag_doc_id || "",
+        chunk_count: att.chunk_count || 0,
+        auto_rag: !!att.auto_rag,
+        retrieval_mode: att.retrieval_mode || "",
+        content: att.auto_rag && att.rag_doc_id ? "" : String(att.content || "").slice(0, 15000),
+        preview: att.preview || "",
+      }));
+    localStorage.setItem(PINNED_ATTACHMENTS_STORAGE_KEY, JSON.stringify(toPersist));
+  } catch (_) {}
+}
+
+function saveActiveRagCollections() {
+  try {
+    localStorage.setItem(ACTIVE_RAG_COLLECTIONS_STORAGE_KEY, JSON.stringify(activeRagCollectionIds || []));
+  } catch (_) {}
+}
+
+function updateDocumentsActiveBadge() {
+  const badge = document.getElementById("documents-active-count-badge");
+  if (!badge) return;
+  const attCount = Array.isArray(currentChatAttachments) ? currentChatAttachments.length : 0;
+  const colCount = Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds.length : 0;
+  badge.textContent = String(attCount + colCount);
+}
+
 function renderChatAttachmentsTray() {
+  updateDocumentsActiveBadge();
   if (!chatAttachmentsTray) return;
-  if (!currentChatAttachments || currentChatAttachments.length === 0) {
+  const atts = Array.isArray(currentChatAttachments) ? currentChatAttachments : [];
+  const activeCols = (Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds : [])
+    .map(cid => {
+      const found = (Array.isArray(ragCollections) ? ragCollections : []).find(c => c.id === cid);
+      return found ? { id: found.id, name: found.name, file_count: found.file_count || 0 } : null;
+    })
+    .filter(Boolean);
+
+  if (atts.length === 0 && activeCols.length === 0) {
     chatAttachmentsTray.innerHTML = "";
     chatAttachmentsTray.classList.add("hidden");
     return;
   }
   chatAttachmentsTray.classList.remove("hidden");
-  chatAttachmentsTray.innerHTML = currentChatAttachments.map((att, idx) => `
-    <div class="chat-attachment-chip" title="${escapeHtml(att.name)} (${att.size_str}, ${att.char_count || 0} characters parsed)">
-      <svg class="att-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-      <span class="att-name">${escapeHtml(att.name)}</span>
-      <span class="att-size">${att.size_str}</span>
-      <button type="button" class="att-remove" data-action="remove-chat-attachment" data-att-idx="${idx}" title="Remove attachment">&times;</button>
+
+  const attHtml = atts.map((att, idx) => {
+    const isRag = !!(att.auto_rag && att.chunk_count > 0);
+    const labelText = isRag
+      ? `${att.name} · Auto-RAG · ${att.chunk_count} chunks`
+      : att.name;
+    const chipClass = isRag ? "chat-attachment-chip is-rag-chip" : "chat-attachment-chip";
+    return `
+      <div class="${chipClass}" title="${escapeHtml(att.name)} (${att.size_str || formatBytes(att.size || 0)}, ${att.char_count || 0} characters parsed)">
+        <svg class="att-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+        <span class="att-name">${escapeHtml(labelText)}</span>
+        ${isRag ? "" : `<span class="att-size">${escapeHtml(att.size_str || formatBytes(att.size || 0))}</span>`}
+        <button type="button" class="att-remove" data-action="remove-chat-attachment" data-att-idx="${idx}" title="Unpin attachment" aria-label="Unpin ${escapeHtml(att.name)}">&times;</button>
+      </div>
+    `;
+  }).join("");
+
+  const colHtml = activeCols.map((col) => `
+    <div class="chat-attachment-chip is-collection-chip" title="Active Local RAG Collection: ${escapeHtml(col.name)} (${col.file_count} files)">
+      <span class="rag-status-dot" aria-hidden="true"></span>
+      <span class="att-name">Collection: ${escapeHtml(col.name)} · Active</span>
+      <button type="button" class="att-remove" data-action="deactivate-rag-collection" data-col-id="${escapeHtml(col.id)}" title="Deactivate collection" aria-label="Deactivate collection ${escapeHtml(col.name)}">&times;</button>
     </div>
   `).join("");
+
+  chatAttachmentsTray.innerHTML = attHtml + colHtml;
 }
 
 function removeChatAttachment(idx) {
   if (idx >= 0 && idx < currentChatAttachments.length) {
     currentChatAttachments.splice(idx, 1);
+    savePinnedChatAttachments();
     renderChatAttachmentsTray();
   }
+}
+
+function deactivateRagCollection(colId) {
+  if (!colId) return;
+  activeRagCollectionIds = activeRagCollectionIds.filter(id => id !== colId);
+  saveActiveRagCollections();
+  renderRagCollectionsList();
+  renderChatAttachmentsTray();
 }
 
 async function parseAndAddAttachment(file) {
@@ -2924,22 +3035,31 @@ async function parseAndAddAttachment(file) {
           body: JSON.stringify({
             name: file.name,
             size: file.size,
-            base64: base64Data
+            base64: base64Data,
+            session_id: activeSessionId || ""
           })
         });
         const data = await res.json();
         if (data.success) {
+          const isAutoRag = !!(data.auto_rag && data.rag_doc_id);
           currentChatAttachments.push({
             name: data.filename || file.name,
             type: data.type || "file",
             size: data.size || file.size,
             size_str: formatBytes(data.size || file.size),
             char_count: data.char_count || 0,
-            content: data.content || "",
-            preview: data.preview || ""
+            content: isAutoRag ? "" : (data.content || ""),
+            image_base64: data.image_base64 || undefined,
+            preview: data.preview || "",
+            rag_doc_id: data.rag_doc_id || "",
+            chunk_count: data.chunk_count || 0,
+            auto_rag: isAutoRag,
+            retrieval_mode: data.retrieval_mode || "",
           });
+          savePinnedChatAttachments();
           renderChatAttachmentsTray();
-          showToast(`Attached: ${file.name} (${formatBytes(file.size)})`, "success");
+          const ragSuffix = isAutoRag ? ` · Auto-RAG (${data.chunk_count} chunks)` : "";
+          showToast(`Pinned: ${file.name} (${formatBytes(file.size)})${ragSuffix}`, "success");
         } else {
           showToast(`Failed to parse ${file.name}: ${data.error || "Unknown error"}`, "error");
         }
@@ -2954,6 +3074,402 @@ async function parseAndAddAttachment(file) {
     };
     reader.readAsDataURL(file);
   });
+}
+
+// ==========================================================================
+// Local SQLite RAG: Documents & Collections Drawer Controller
+// ==========================================================================
+function setDocumentsDrawerOpen(isOpen, options = {}) {
+  const drawer = document.getElementById("documents-drawer");
+  const btn = document.getElementById("btn-toggle-documents-drawer");
+  if (!drawer) return;
+  const open = !!isOpen;
+  if (open) {
+    if (typeof toggleBranchesDrawer === "function") {
+      toggleBranchesDrawer(false);
+    }
+    drawer.classList.remove("collapsed");
+    drawer.removeAttribute("inert");
+    drawer.setAttribute("aria-hidden", "false");
+    if (btn) btn.setAttribute("aria-expanded", "true");
+    fetchRagCollections();
+  } else {
+    const hadFocusInside = drawer.contains(document.activeElement);
+    drawer.classList.add("collapsed");
+    drawer.setAttribute("inert", "");
+    drawer.setAttribute("aria-hidden", "true");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+    if ((options.restoreFocus || hadFocusInside) && btn) {
+      btn.focus();
+    }
+  }
+}
+
+async function fetchRagCollections() {
+  try {
+    const res = await fetch(`${API_BASE}/api/rag/collections`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data.success) return;
+    ragCollections = Array.isArray(data.collections) ? data.collections : [];
+    if (data.embedding_status && typeof data.embedding_status === "object") {
+      ragEmbeddingStatus = data.embedding_status;
+    }
+    const validIds = new Set(ragCollections.map(c => c.id));
+    const pruned = activeRagCollectionIds.filter(id => validIds.has(id));
+    if (pruned.length !== activeRagCollectionIds.length) {
+      activeRagCollectionIds = pruned;
+      saveActiveRagCollections();
+    }
+    renderRagEmbeddingNotice();
+    renderRagCollectionsList();
+    renderChatAttachmentsTray();
+  } catch (_) {}
+}
+
+function renderRagEmbeddingNotice() {
+  const noticeEl = document.getElementById("rag-embedding-notice");
+  const textEl = document.getElementById("rag-embedding-notice-text");
+  const footerEl = document.getElementById("rag-footer-status");
+  if (!noticeEl) return;
+  if (ragEmbeddingStatus && ragEmbeddingStatus.available && ragEmbeddingStatus.model) {
+    noticeEl.classList.add("hidden");
+    if (footerEl) {
+      footerEl.textContent = `Local SQLite RAG · ${ragEmbeddingStatus.model}`;
+    }
+  } else {
+    noticeEl.classList.remove("hidden");
+    if (textEl) {
+      const rec = (ragEmbeddingStatus && ragEmbeddingStatus.recommended_model) || "nomic-embed-text";
+      textEl.textContent = `No local embedding model installed — using offline SQLite FTS5 BM25 search. Install ${rec} for semantic vector search.`;
+    }
+    if (footerEl) {
+      footerEl.textContent = "Local SQLite RAG · Offline (FTS5)";
+    }
+  }
+}
+
+function renderRagCollectionsList() {
+  const listEl = document.getElementById("rag-collections-list");
+  const targetHint = document.getElementById("rag-dropzone-target");
+  if (!listEl) return;
+
+  if (targetHint) {
+    const activeFirst = ragCollections.find(c => activeRagCollectionIds.includes(c.id));
+    targetHint.textContent = activeFirst
+      ? `Uploads into active collection: ${activeFirst.name}`
+      : "Indexes into pinned chat (or select a collection)";
+  }
+
+  if (!Array.isArray(ragCollections) || ragCollections.length === 0) {
+    listEl.innerHTML = `<div class="rag-collections-empty">No saved collections yet. Create a collection or drop files below to index locally.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = ragCollections.map((col) => {
+    const isActive = activeRagCollectionIds.includes(col.id);
+    const docs = Array.isArray(col.documents) ? col.documents : [];
+    const fileLabel = `${col.file_count || 0} ${(col.file_count || 0) === 1 ? "file" : "files"} · Indexed`;
+    const docsHtml = docs.length > 0
+      ? `<div class="rag-collection-files">
+          ${docs.map((d) => `
+            <div class="rag-file-item" title="${escapeHtml(d.filename)} (${d.chunk_count || 0} chunks)">
+              <span class="rag-file-name">${escapeHtml(d.filename)}</span>
+              <button type="button" class="rag-file-delete" data-action="delete-rag-doc" data-doc-id="${escapeHtml(d.id)}" title="Delete ${escapeHtml(d.filename)}" aria-label="Delete ${escapeHtml(d.filename)}">&times;</button>
+            </div>
+          `).join("")}
+        </div>`
+      : "";
+    return `
+      <div class="rag-collection-card ${isActive ? "is-active" : ""}" data-col-id="${escapeHtml(col.id)}">
+        <label class="rag-collection-row">
+          <input type="checkbox" class="rag-collection-checkbox" data-action="toggle-rag-collection" data-col-id="${escapeHtml(col.id)}" ${isActive ? "checked" : ""} aria-label="Activate collection ${escapeHtml(col.name)}" />
+          <div class="rag-collection-info">
+            <div class="rag-collection-head">
+              <span class="rag-collection-name">${escapeHtml(col.name)}</span>
+              ${isActive ? `<span class="rag-status-dot" title="Active in chat"></span>` : ""}
+            </div>
+            <span class="rag-collection-meta">${escapeHtml(fileLabel)}</span>
+          </div>
+        </label>
+        ${docsHtml}
+        <div class="rag-collection-actions">
+          <button type="button" class="rag-col-action-btn" data-action="upload-to-rag-collection" data-col-id="${escapeHtml(col.id)}">+ Add File</button>
+          <button type="button" class="rag-col-action-btn danger" data-action="delete-rag-collection" data-col-id="${escapeHtml(col.id)}" data-col-name="${escapeHtml(col.name)}">Delete</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function uploadFileToRagCollection(file, collectionId) {
+  if (!file) return;
+  if (!collectionId) {
+    await parseAndAddAttachment(file);
+    return;
+  }
+  const ext = (file.name || "").split(".").pop().toLowerCase();
+  if (["png", "jpg", "jpeg", "webp", "gif", "bmp"].includes(ext)) {
+    showToast("Images use multimodal chat attachments and are not indexed in document collections.", "warning");
+    return;
+  }
+  if (file.size > 50 * 1024 * 1024) {
+    showToast(`File ${file.name} is too large (> 50MB)`, "warning");
+    return;
+  }
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const resultStr = reader.result;
+        const commaIdx = resultStr.indexOf(",");
+        const base64Data = commaIdx >= 0 ? resultStr.substring(commaIdx + 1) : resultStr;
+        const res = await fetch(`${API_BASE}/api/rag/collections/upload`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            collection_id: collectionId,
+            name: file.name,
+            base64: base64Data,
+          }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          const chunks = data.document ? data.document.chunk_count : 0;
+          showToast(`Indexed ${file.name} (${chunks} chunks)`, "success");
+          await fetchRagCollections();
+        } else {
+          showToast(`Failed to index ${file.name}: ${data.error || "Unknown error"}`, "error");
+        }
+      } catch (err) {
+        showToast(`Error indexing ${file.name}: ${err.message}`, "error");
+      }
+      resolve();
+    };
+    reader.onerror = () => {
+      showToast(`Could not read ${file.name}`, "error");
+      resolve();
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function initDocumentsDrawer() {
+  loadPersistedRagState();
+  renderChatAttachmentsTray();
+
+  const btnToggle = document.getElementById("btn-toggle-documents-drawer");
+  const btnClose = document.getElementById("btn-close-documents-drawer");
+  const btnNew = document.getElementById("btn-new-rag-collection");
+  const formNew = document.getElementById("rag-new-collection-form");
+  const inputNew = document.getElementById("rag-new-collection-name");
+  const btnCancelNew = document.getElementById("btn-cancel-rag-collection");
+  const btnInstallEmbed = document.getElementById("btn-rag-install-embed");
+  const listEl = document.getElementById("rag-collections-list");
+  const dropzone = document.getElementById("rag-dropzone");
+  const fileInput = document.getElementById("rag-file-input");
+
+  if (btnToggle) {
+    btnToggle.addEventListener("click", () => {
+      const drawer = document.getElementById("documents-drawer");
+      const currentlyCollapsed = !drawer || drawer.classList.contains("collapsed");
+      setDocumentsDrawerOpen(currentlyCollapsed);
+    });
+  }
+  if (btnClose) {
+    btnClose.addEventListener("click", () => setDocumentsDrawerOpen(false, { restoreFocus: true }));
+  }
+  if (!document.documentElement.dataset.documentsDrawerEscBound) {
+    document.documentElement.dataset.documentsDrawerEscBound = "1";
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      const drawer = document.getElementById("documents-drawer");
+      if (!drawer || drawer.classList.contains("collapsed")) return;
+      setDocumentsDrawerOpen(false, { restoreFocus: true });
+    });
+  }
+
+  if (btnNew && formNew && inputNew) {
+    btnNew.addEventListener("click", () => {
+      formNew.classList.remove("hidden");
+      inputNew.value = "";
+      inputNew.focus();
+    });
+  }
+  if (btnCancelNew && formNew) {
+    btnCancelNew.addEventListener("click", () => {
+      formNew.classList.add("hidden");
+    });
+  }
+  if (formNew && inputNew) {
+    formNew.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = (inputNew.value || "").trim();
+      if (!name) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/rag/collections`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name }),
+        });
+        const data = await res.json();
+        if (data.success && data.collection) {
+          formNew.classList.add("hidden");
+          inputNew.value = "";
+          if (!activeRagCollectionIds.includes(data.collection.id)) {
+            activeRagCollectionIds.push(data.collection.id);
+            saveActiveRagCollections();
+          }
+          showToast(`Created collection: ${data.collection.name}`, "success");
+          await fetchRagCollections();
+        } else {
+          showToast(data.error || "Could not create collection", "warning");
+        }
+      } catch (err) {
+        showToast(`Error creating collection: ${err.message}`, "error");
+      }
+    });
+  }
+
+  if (btnInstallEmbed) {
+    btnInstallEmbed.addEventListener("click", () => {
+      if (typeof switchTab === "function") {
+        switchTab("models");
+      }
+    });
+  }
+
+  if (listEl) {
+    listEl.addEventListener("change", (e) => {
+      const cb = e.target.closest("[data-action='toggle-rag-collection']");
+      if (!cb) return;
+      const cid = cb.dataset.colId || "";
+      if (!cid) return;
+      if (cb.checked) {
+        if (!activeRagCollectionIds.includes(cid)) {
+          activeRagCollectionIds.push(cid);
+        }
+      } else {
+        activeRagCollectionIds = activeRagCollectionIds.filter(id => id !== cid);
+      }
+      saveActiveRagCollections();
+      renderRagCollectionsList();
+      renderChatAttachmentsTray();
+    });
+
+    listEl.addEventListener("click", async (e) => {
+      const uploadBtn = e.target.closest("[data-action='upload-to-rag-collection']");
+      if (uploadBtn && fileInput) {
+        ragTargetUploadCollectionId = uploadBtn.dataset.colId || "";
+        fileInput.value = "";
+        fileInput.click();
+        return;
+      }
+
+      const delColBtn = e.target.closest("[data-action='delete-rag-collection']");
+      if (delColBtn) {
+        const cid = delColBtn.dataset.colId || "";
+        const cname = delColBtn.dataset.colName || "this collection";
+        const confirmed = typeof showPaiConfirm === "function"
+          ? await showPaiConfirm({
+              title: "Delete Collection",
+              message: `Delete "${cname}" and all its indexed local chunks?`,
+              confirmText: "Delete",
+              danger: true,
+              safety: "Original files on your disk are not deleted; only the local SQLite index entries are removed.",
+            })
+          : true;
+        if (!confirmed) return;
+        try {
+          const res = await fetch(`${API_BASE}/api/rag/collections/delete`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ collection_id: cid }),
+          });
+          const data = await res.json();
+          if (data.success) {
+            activeRagCollectionIds = activeRagCollectionIds.filter(id => id !== cid);
+            saveActiveRagCollections();
+            showToast(`Deleted collection: ${cname}`, "info");
+            await fetchRagCollections();
+          } else {
+            showToast(data.error || "Failed to delete collection", "error");
+          }
+        } catch (err) {
+          showToast(`Error deleting collection: ${err.message}`, "error");
+        }
+        return;
+      }
+
+      const delDocBtn = e.target.closest("[data-action='delete-rag-doc']");
+      if (delDocBtn) {
+        const docId = delDocBtn.dataset.docId || "";
+        if (!docId) return;
+        try {
+          const res = await fetch(`${API_BASE}/api/rag/documents/delete`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ doc_id: docId }),
+          });
+          const data = await res.json();
+          if (data.success) {
+            showToast("Removed document from collection", "info");
+            await fetchRagCollections();
+          } else {
+            showToast(data.error || "Failed to delete document", "error");
+          }
+        } catch (err) {
+          showToast(`Error deleting document: ${err.message}`, "error");
+        }
+      }
+    });
+  }
+
+  if (dropzone && fileInput) {
+    const triggerDropzonePicker = () => {
+      const firstActive = activeRagCollectionIds[0] || "";
+      ragTargetUploadCollectionId = firstActive;
+      fileInput.value = "";
+      fileInput.click();
+    };
+    dropzone.addEventListener("click", (e) => {
+      if (e.target === fileInput) return;
+      triggerDropzonePicker();
+    });
+    dropzone.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        triggerDropzonePicker();
+      }
+    });
+    dropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropzone.classList.add("is-dragover");
+    });
+    dropzone.addEventListener("dragleave", () => {
+      dropzone.classList.remove("is-dragover");
+    });
+    dropzone.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      dropzone.classList.remove("is-dragover");
+      const files = Array.from(e.dataTransfer?.files || []);
+      const targetCol = activeRagCollectionIds[0] || "";
+      for (const f of files) {
+        await uploadFileToRagCollection(f, targetCol);
+      }
+    });
+    fileInput.addEventListener("change", async () => {
+      const files = Array.from(fileInput.files || []);
+      const targetCol = ragTargetUploadCollectionId || activeRagCollectionIds[0] || "";
+      ragTargetUploadCollectionId = "";
+      for (const f of files) {
+        await uploadFileToRagCollection(f, targetCol);
+      }
+    });
+  }
+
+  // Hydrate saved collections asynchronously on startup so active chips render immediately
+  fetchRagCollections();
 }
 
 // ==========================================================================
@@ -3054,6 +3570,7 @@ function initChatHistory() {
   });
 
   initBranchesDrawer();
+  initDocumentsDrawer();
 }
 
 // ==========================================================================
@@ -3096,6 +3613,9 @@ function toggleBranchesDrawer(forceOpen) {
   }
 
   if (shouldOpen) {
+    if (typeof setDocumentsDrawerOpen === "function") {
+      setDocumentsDrawerOpen(false);
+    }
     // Ensure visibility: hidden removal is applied before focusing a descendant.
     void drawer.offsetWidth;
     const focusTarget =
@@ -3397,6 +3917,8 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
             applied_skills: localMeta.applied_skills,
             summoned_agents: localMeta.summoned_agents,
             learned_skill: localMeta.learned_skill,
+            document_citations: localMeta.document_citations || [],
+            rag_meta: localMeta.rag_meta || null,
             openui_state: localMeta.openui_state || null,
             sessionMsgRef: localMeta,
             turnMeta,
@@ -3820,6 +4342,8 @@ function loadSessionMessages(session) {
             applied_skills: item.applied_skills,
             summoned_agents: item.summoned_agents,
             learned_skill: item.learned_skill,
+            document_citations: item.document_citations || [],
+            rag_meta: item.rag_meta || null,
             openui_state: item.openui_state || null,
             sessionMsgRef: item,
             turnMeta,
@@ -4111,7 +4635,7 @@ function setupChat() {
       chatAutocompleteController.closeAll();
     }
     const prompt = chatInput.value.trim();
-    if (!prompt && currentChatAttachments.length === 0) return;
+    if (!prompt && currentChatAttachments.length === 0 && activeRagCollectionIds.length === 0) return;
 
     // Intercept client-side interactive slash commands
     const lowerPrompt = prompt.toLowerCase();
@@ -4265,7 +4789,9 @@ function setupChat() {
 
     const promptToSend = prompt || "Please analyze and summarize the attached document(s).";
     const sentAttachments = [...currentChatAttachments];
-    currentChatAttachments = [];
+    // Keep pinned document attachments active across turns; clear one-shot images only
+    currentChatAttachments = currentChatAttachments.filter(att => att && !att.image_base64);
+    savePinnedChatAttachments();
     renderChatAttachmentsTray();
 
     lastSentPrompt = promptToSend;
@@ -4493,6 +5019,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       ui_mode: uiModeVal,
       client_surface: "desktop_studio",
       attachments: sentAttachments,
+      collection_ids: [...activeRagCollectionIds],
     };
     if (dagOptions.hasExplicitParent) {
       payload.parent_turn_id = dagOptions.parentTurnId ?? null;
@@ -4559,6 +5086,8 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         text: data.response || (data.is_image ? `[Generated Image: ${data.prompt}]` : `[Action Completed]`),
         factcheck: data.factcheck,
         grounding: data.grounding,
+        document_citations: data.document_citations || [],
+        rag_meta: data.rag_meta || null,
         is_image: !!data.is_image,
         image_url: data.image_url,
         model: data.model,
@@ -4604,6 +5133,8 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
           thought_graph_mermaid: data.thought_graph_mermaid,
           context_budget: data.context_budget,
           context_telemetry: data.context_telemetry,
+          document_citations: data.document_citations || [],
+          rag_meta: data.rag_meta || null,
           visual_data: data.visual_data || null,
           sessionMsgRef: assistantMsgRecord,
         });
@@ -4991,6 +5522,8 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     applied_skills: res.applied_skills || [],
     summoned_agents: res.summoned_agents || [],
     learned_skill: res.learned_skill || null,
+    document_citations: res.document_citations || [],
+    rag_meta: res.rag_meta || null,
     workflow_worthy: !!res.workflow_worthy,
     openui_profile: res.openui_profile || "off",
     openui_state: null,
@@ -5047,6 +5580,8 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
             thought_graph_mermaid: res.thought_graph_mermaid,
             context_budget: res.context_budget,
             context_telemetry: res.context_telemetry,
+            document_citations: res.document_citations || [],
+            rag_meta: res.rag_meta || null,
             visual_data: res.visual_data || null,
             openui_state: assistantMsgRecord.openui_state,
             sessionMsgRef: assistantMsgRecord,
@@ -6053,6 +6588,37 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
         </details>
       `;
     }
+  }
+
+  if (extra && Array.isArray(extra.document_citations) && extra.document_citations.length > 0) {
+    const docCites = extra.document_citations;
+    html += `
+      <details class="doc-citations-collapsible" open>
+        <summary class="doc-citations-summary">
+          <span class="doc-citations-summary-left">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+            <span>Document Citations (${docCites.length})</span>
+          </span>
+          <span class="fc-toggle-hint">Passages &#9662;</span>
+        </summary>
+        <div class="doc-citations-list">
+          ${docCites.map(c => {
+            const chunkLabel = `Chunk ${Number(c.chunk_index || 1)}`;
+            const headingPart = c.heading ? ` · ${c.heading}` : "";
+            const scoreNum = typeof c.score === "number" && c.score > 0 ? ` · ${Math.round(c.score * 100)}%` : "";
+            return `
+              <div class="doc-citation-card">
+                <div class="doc-citation-header">
+                  <span class="doc-citation-filename">${escapeHtml(c.filename || "document")}</span>
+                  <span class="doc-citation-meta">${escapeHtml(chunkLabel + headingPart + scoreNum)}</span>
+                </div>
+                <p class="doc-citation-excerpt">${escapeHtml(c.excerpt || "")}</p>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </details>
+    `;
   }
 
   if (grounding && grounding.length > 0) {
@@ -16005,6 +16571,12 @@ document.addEventListener("click", (e) => {
     if (!Number.isNaN(idx)) {
       removeChatAttachment(idx);
     }
+    return;
+  }
+
+  const deactivateColBtn = e.target.closest("[data-action='deactivate-rag-collection']");
+  if (deactivateColBtn) {
+    deactivateRagCollection(deactivateColBtn.dataset.colId || "");
     return;
   }
 
