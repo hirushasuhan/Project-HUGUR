@@ -24,13 +24,90 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 _MAX_UNCOMPRESSED_ZIP_BYTES = 250 * 1024 * 1024  # 250 MiB zip-bomb cap
-_STRICT_SEMVER_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z")
-_SAFE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$")
+_WIN32_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+_WIN32_CREATE_NO_WINDOW = 0x08000000
+_WIN32_CREATE_NEW_PROCESS_GROUP = 0x00000200
+_MAX_U32 = 4294967295
+_PRERELEASE_IDENT_RE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+_STRICT_SEMVER_RE = re.compile(
+    rf"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+    rf"(?:-{_PRERELEASE_IDENT_RE}(?:\.{_PRERELEASE_IDENT_RE})*)?\Z"
+)
+_SAFE_VERSION_RE = _STRICT_SEMVER_RE
+
+_FALLBACK_RESEARCH_DATA_FILES: Tuple[str, ...] = (
+    "trust.json",
+    "model_profiles.json",
+    "catalog.json",
+    "openui_spec.json",
+    "agency_agents_catalog.json",
+    "ecc_skills_catalog.json",
+    "ecc_commands_catalog.json",
+)
+
+
+def _load_research_data_files(pai_dir: Path) -> Tuple[str, ...]:
+    """Loads required research JSON filenames from packaging/release_artifacts.json with standalone fallback."""
+    candidates = [
+        pai_dir / "packaging" / "release_artifacts.json",
+        Path(__file__).resolve().parent.parent / "packaging" / "release_artifacts.json",
+    ]
+    for manifest_path in candidates:
+        if not manifest_path.is_file():
+            continue
+        try:
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                continue
+            raw_list = data.get("research_data_files")
+            if not isinstance(raw_list, list) or not raw_list:
+                req = data.get("required_paths", {})
+                if isinstance(req, dict) and isinstance(req.get("research_data"), list):
+                    raw_list = [
+                        str(p).split("/", 1)[1]
+                        for p in req["research_data"]
+                        if isinstance(p, str) and p.startswith("research/")
+                    ]
+            if not isinstance(raw_list, list) or not raw_list:
+                continue
+            validated = []
+            for item in raw_list:
+                if (
+                    isinstance(item, str)
+                    and item.endswith(".json")
+                    and "/" not in item
+                    and "\\" not in item
+                    and ".." not in item
+                    and item not in validated
+                ):
+                    validated.append(item)
+            if validated:
+                return tuple(validated)
+        except Exception:
+            continue
+    return _FALLBACK_RESEARCH_DATA_FILES
 
 
 def _is_valid_semver(v: Any) -> bool:
-    """Return True only for strict SemVer strings without path traversal or injection characters."""
-    return isinstance(v, str) and ".." not in v and bool(_STRICT_SEMVER_RE.fullmatch(v))
+    """Return True only for strict SemVer 2.0.0 strings (no build metadata) safe as directory names."""
+    if (
+        not isinstance(v, str)
+        or "+" in v
+        or "/" in v
+        or "\\" in v
+        or ".." in v
+        or "\x00" in v
+        or not _STRICT_SEMVER_RE.fullmatch(v)
+    ):
+        return False
+    core, sep, pre = v.partition("-")
+    if any(int(p) > _MAX_U32 for p in core.split(".")):
+        return False
+    if sep:
+        for ident in pre.split("."):
+            if ident.isascii() and ident.isdigit() and int(ident) > _MAX_U32:
+                return False
+    return True
 
 
 def _log_update(msg: str) -> None:
@@ -51,15 +128,13 @@ def _log_update(msg: str) -> None:
 
 
 def is_safe_release_version(version: str) -> bool:
-    """Return True only for canonical SemVer strings safe for use as a release directory name."""
+    """Return True only for canonical SemVer 2.0.0 strings safe for use as a release directory name."""
     if not isinstance(version, str):
         return False
     cleaned = version.strip()
     if not cleaned or len(cleaned) > 128:
         return False
-    if ".." in cleaned or "/" in cleaned or "\\" in cleaned or "\x00" in cleaned:
-        return False
-    return bool(_SAFE_VERSION_RE.fullmatch(cleaned))
+    return _is_valid_semver(cleaned)
 
 
 def get_pai_install_dir() -> Path:
@@ -125,26 +200,25 @@ def _find_trust_root(pai_dir: Path) -> Optional[Path]:
 
 
 def _parse_semver(v: str) -> Tuple[int, int, int, str]:
-    cleaned = str(v or "").strip().lstrip("vV")
-    m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?", cleaned)
-    if not m:
+    cleaned = str(v or "").strip()
+    if not _is_valid_semver(cleaned):
         return (0, 0, 0, "")
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4) or "")
+    core, _, pre = cleaned.partition("-")
+    maj, minr, pat = (int(p) for p in core.split("."))
+    return (maj, minr, pat, pre)
 
 
 def _semver_sort_key(v: str) -> Tuple[int, int, int, int, Tuple[Tuple[int, Any], ...]]:
-    """SemVer 2.0.0 sort key handling numeric prerelease parts (beta.10 > beta.3)."""
+    """SemVer 2.0.0 sort key handling dot-separated prerelease identifiers (beta.10 > beta.3, prerelease < stable)."""
     maj, minr, pat, pre = _parse_semver(v)
     is_stable = 1 if not pre else 0
     pre_parts: List[Tuple[int, Any]] = []
     if pre:
-        for tok in re.split(r"[.-]", pre):
-            if not tok:
-                continue
-            if tok.isdigit():
+        for tok in pre.split("."):
+            if tok.isascii() and tok.isdigit():
                 pre_parts.append((0, int(tok)))
             else:
-                pre_parts.append((1, tok.lower()))
+                pre_parts.append((1, tok))
     return (maj, minr, pat, is_stable, tuple(pre_parts))
 
 
@@ -286,11 +360,8 @@ def prune_old_releases(pai_dir: Optional[Path] = None) -> List[str]:
 
 
 def _sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
     with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest().lower()
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def _validate_zip_safety(zf: zipfile.ZipFile) -> None:
@@ -405,8 +476,10 @@ def _activate_release_slot(
     clean_v: str,
     pending_file: Path,
     staged_path: Optional[str],
+    *,
+    update_highest_seen: bool = True,
 ) -> None:
-    """Atomically switch releases/current.json, advance highest_seen, and clean up staging artifacts."""
+    """Atomically switch releases/current.json, optionally advance highest_seen, and clean up staging artifacts."""
     releases_dir = pai_dir / "releases"
     releases_dir.mkdir(parents=True, exist_ok=True)
 
@@ -425,7 +498,8 @@ def _activate_release_slot(
             "updated_at": time.time(),
         },
     )
-    _update_highest_seen(pai_dir, clean_v)
+    if update_highest_seen:
+        _update_highest_seen(pai_dir, clean_v)
 
     try:
         if pending_file.exists():
@@ -679,6 +753,16 @@ def check_and_apply_pending() -> bool:
     require_signed = not allow_unsigned_dev
     trust_root = _find_trust_root(pai_dir)
 
+    if is_simulated and not allow_unsigned_dev:
+        _log_update(
+            f"[REJECTED] Simulated update to v{clean_v} blocked outside explicit dev/test mode."
+        )
+        try:
+            pending_file.unlink()
+        except Exception:
+            pass
+        return False
+
     # Reject missing staged zips unless this is explicitly a simulated developer flow
     is_zip = bool(staged_path and os.path.isfile(staged_path) and str(staged_path).lower().endswith(".zip"))
     is_dir = bool(staged_path and os.path.isdir(staged_path))
@@ -690,12 +774,27 @@ def check_and_apply_pending() -> bool:
             except Exception:
                 pass
             return False
+        if require_signed or not allow_unsigned_dev:
+            _log_update(
+                f"[REJECTED] Simulated update for v{clean_v} rejected because signed updates are required."
+            )
+            try:
+                pending_file.unlink()
+            except Exception:
+                pass
+            return False
         releases_dir = pai_dir / "releases"
         releases_dir.mkdir(parents=True, exist_ok=True)
         sim_dir = releases_dir / clean_v
         sim_dir.mkdir(parents=True, exist_ok=True)
         (sim_dir / "VERSION").write_text(clean_v, encoding="utf-8")
-        _activate_release_slot(pai_dir, clean_v, pending_file, staged_path)
+        _activate_release_slot(
+            pai_dir,
+            clean_v,
+            pending_file,
+            staged_path,
+            update_highest_seen=False,
+        )
         _log_update(f"[SUCCESS] Simulated update applied cleanly for v{clean_v}.")
         return True
 
@@ -721,6 +820,7 @@ def check_and_apply_pending() -> bool:
 
     signed_mode = require_signed or has_signature
     updater_instance = None
+    verified_release = None
     if signed_mode:
         if not trust_root:
             _log_update("[REJECTED] Signed update required but trust.json trust root was not found.")
@@ -736,7 +836,7 @@ def check_and_apply_pending() -> bool:
                 from updater import Updater
             updater_instance = Updater(str(trust_root), str(pai_dir), product="pai-desktop")
             if is_dir:
-                updater_instance.verify_release(staged_path, check_rollback=True)
+                verified_release = updater_instance.verify_release(staged_path, check_rollback=True)
             else:
                 with tempfile.TemporaryDirectory() as verify_tmp:
                     with zipfile.ZipFile(staged_path, "r") as zf:
@@ -745,7 +845,7 @@ def check_and_apply_pending() -> bool:
                         shutil.copy2(signature_path, Path(verify_tmp) / "manifest.sig")
                     if manifest_path and os.path.isfile(str(manifest_path)) and not (Path(verify_tmp) / "manifest.json").is_file():
                         shutil.copy2(manifest_path, Path(verify_tmp) / "manifest.json")
-                    updater_instance.verify_release(verify_tmp, check_rollback=True)
+                    verified_release = updater_instance.verify_release(verify_tmp, check_rollback=True)
         except Exception as verif_err:
             _log_update(f"[REJECTED] Signed update verification failed: {verif_err}")
             try:
@@ -753,6 +853,26 @@ def check_and_apply_pending() -> bool:
             except Exception:
                 pass
             return False
+
+        verified_version = getattr(verified_release, "version", None)
+        if not isinstance(verified_version, str) or not _is_valid_semver(verified_version):
+            _log_update(f"[REJECTED] Signed manifest returned invalid version: {verified_version!r}")
+            try:
+                pending_file.unlink()
+            except Exception:
+                pass
+            return False
+        if verified_version != target_version:
+            _log_update(
+                f"[REJECTED] Signed manifest version {verified_version!r} does not match "
+                f"pending_update.json target_version {target_version!r}"
+            )
+            try:
+                pending_file.unlink()
+            except Exception:
+                pass
+            return False
+        clean_v = verified_version
     elif is_zip and allow_unsigned_dev:
         # Explicit non-production developer override: require SHA-256 and/or manifest.json match
         if not expected_sha256 and not (manifest_path and os.path.isfile(str(manifest_path))):
@@ -796,8 +916,14 @@ def check_and_apply_pending() -> bool:
 
         if signed_mode and updater_instance is not None:
             # TOCTOU: re-verify the exact staged directory before atomic promotion
-            updater_instance.verify_release(str(staging_dir), check_rollback=True)
-        _stamp_slot_metadata(staging_dir, clean_v)
+            staged_verified = updater_instance.verify_release(str(staging_dir), check_rollback=True)
+            if getattr(staged_verified, "version", None) != clean_v:
+                raise ValueError(
+                    f"Staged signed manifest version {getattr(staged_verified, 'version', None)!r} "
+                    f"does not match verified version {clean_v!r}"
+                )
+        elif not signed_mode:
+            _stamp_slot_metadata(staging_dir, clean_v)
 
         if dest_dir.exists():
             shutil.rmtree(dest_dir)
@@ -808,7 +934,13 @@ def check_and_apply_pending() -> bool:
         # Preserve pending_update.json and leave releases/current.json unchanged on mid-extraction failure
         return False
 
-    _activate_release_slot(pai_dir, clean_v, pending_file, staged_path)
+    _activate_release_slot(
+        pai_dir,
+        clean_v,
+        pending_file,
+        staged_path,
+        update_highest_seen=not is_simulated,
+    )
     _log_update(f"[SUCCESS] HUGUR Studio release slot v{clean_v} activated atomically!")
     return True
 
@@ -1112,14 +1244,12 @@ def apply_and_restart(grace_seconds: float = 1.8) -> bool:
 
     if sys.platform == "win32" and app_pid is None:
         try:
-            flags = 0x08000000  # CREATE_NO_WINDOW
-            for pid in pids:
-                subprocess.run(["taskkill", "/F", "/PID", str(pid)], creationflags=flags, capture_output=True)
+            flags = _WIN32_CREATE_NO_WINDOW
             subprocess.run(["taskkill", "/F", "/IM", "hugur-desktop.exe"], creationflags=flags, capture_output=True)
             subprocess.run(["taskkill", "/F", "/IM", "pai-desktop.exe"], creationflags=flags, capture_output=True)
             time.sleep(0.4)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_update(f"[WARN] Windows fallback process cleanup failed: {exc}")
 
     applied = check_and_apply_pending()
 
@@ -1131,7 +1261,11 @@ def apply_and_restart(grace_seconds: float = 1.8) -> bool:
     if cmd:
         popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
         if sys.platform == "win32":
-            popen_kwargs["creationflags"] = 0x08000000 | 0x00000200
+            popen_kwargs["creationflags"] = (
+                _WIN32_CREATE_BREAKAWAY_FROM_JOB
+                | _WIN32_CREATE_NO_WINDOW
+                | _WIN32_CREATE_NEW_PROCESS_GROUP
+            )
         else:
             popen_kwargs["start_new_session"] = True
         subprocess.Popen(cmd, **popen_kwargs)
