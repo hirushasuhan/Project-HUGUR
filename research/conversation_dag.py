@@ -1316,11 +1316,15 @@ class ConversationDAG:
     @classmethod
     def wal_path(cls, sessions_dir: Path, session_id: str) -> Path:
         clean_sid = cls._clean_session_id(session_id)
-        base = Path(sessions_dir).resolve()
-        target = (base / f"{clean_sid}_dag.wal.jsonl").resolve()
-        if not target.is_relative_to(base) or ingest._is_symlink_or_reparse(
-            str(target)
-        ):
+        raw_sessions_dir = Path(sessions_dir)
+        if ingest._is_symlink_or_reparse(str(raw_sessions_dir)):
+            raise ValueError("Unsafe DAG WAL session path rejected.")
+        base = raw_sessions_dir.resolve()
+        raw_target = base / f"{clean_sid}_dag.wal.jsonl"
+        if ingest._is_symlink_or_reparse(str(raw_target)):
+            raise ValueError("Unsafe DAG WAL session path rejected.")
+        target = raw_target.resolve()
+        if not target.is_relative_to(base):
             raise ValueError("Unsafe DAG WAL session path rejected.")
         return target
 
@@ -1450,9 +1454,17 @@ class ConversationDAG:
         updated_at: Optional[str] = None,
     ) -> Tuple[Path, int]:
         """Appends one secret-screened O(1) JSONL delta entry to `{session_id}_dag.wal.jsonl`."""
-        base = Path(sessions_dir).resolve()
+        raw_sessions_dir = Path(sessions_dir)
+        if ingest._is_symlink_or_reparse(str(raw_sessions_dir)):
+            raise ValueError("Unsafe DAG WAL session path rejected.")
+        base = raw_sessions_dir.resolve()
+        raw_wal = base / f"{self.session_id}_dag.wal.jsonl"
+        if ingest._is_symlink_or_reparse(str(raw_wal)):
+            raise ValueError("Unsafe DAG WAL session path rejected.")
+        wal = raw_wal.resolve()
+        if not wal.is_relative_to(base):
+            raise ValueError("Unsafe DAG WAL session path rejected.")
         base.mkdir(parents=True, exist_ok=True)
-        wal = self.wal_path(base, self.session_id)
 
         (
             staged_branches,
@@ -1516,13 +1528,17 @@ class ConversationDAG:
         return wal, len(line_bytes)
 
     def save(self, sessions_dir: Path, *, remove_wal: bool = True) -> Path:
-        base = Path(sessions_dir).resolve()
-        base.mkdir(parents=True, exist_ok=True)
-        target = (base / f"{self.session_id}_dag.json").resolve()
-        if not target.is_relative_to(base) or ingest._is_symlink_or_reparse(
-            str(target)
-        ):
+        raw_sessions_dir = Path(sessions_dir)
+        if ingest._is_symlink_or_reparse(str(raw_sessions_dir)):
             raise ValueError("Unsafe DAG session path rejected.")
+        base = raw_sessions_dir.resolve()
+        raw_target = base / f"{self.session_id}_dag.json"
+        if ingest._is_symlink_or_reparse(str(raw_target)):
+            raise ValueError("Unsafe DAG session path rejected.")
+        target = raw_target.resolve()
+        if not target.is_relative_to(base):
+            raise ValueError("Unsafe DAG session path rejected.")
+        base.mkdir(parents=True, exist_ok=True)
 
         staged_branches, _, staged_turns = self._collect_and_screen_dirty_records(
             allow_branch_patches=False
@@ -1845,11 +1861,15 @@ class ConversationDAG:
         Incomplete or corrupted trailing WAL lines are safely ignored.
         """
         clean_sid = cls._clean_session_id(session_id)
-        base = Path(sessions_dir).resolve()
-        target = (base / f"{clean_sid}_dag.json").resolve()
-        if not target.is_relative_to(base) or ingest._is_symlink_or_reparse(
-            str(target)
-        ):
+        raw_sessions_dir = Path(sessions_dir)
+        if ingest._is_symlink_or_reparse(str(raw_sessions_dir)):
+            return cls(session_id=clean_sid), {}, {}, 0, 0
+        base = raw_sessions_dir.resolve()
+        raw_target = base / f"{clean_sid}_dag.json"
+        if ingest._is_symlink_or_reparse(str(raw_target)):
+            return cls(session_id=clean_sid), {}, {}, 0, 0
+        target = raw_target.resolve()
+        if not target.is_relative_to(base):
             return cls(session_id=clean_sid), {}, {}, 0, 0
 
         dag = cls(session_id=clean_sid)

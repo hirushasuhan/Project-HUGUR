@@ -937,5 +937,152 @@ class TestConversationDAGScalingAndIncrementalScreening(unittest.TestCase):
             self.assertEqual(len(reloaded_after.turns), 6)
 
 
+class TestConversationDAGSymlinkGuards(unittest.TestCase):
+    """Negative-control tests verifying ConversationDAG checks symlinks before path resolution."""
+
+    def test_in_directory_symlink_ignored_on_load_and_rejected_on_save(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sessions_dir = Path(tmpdir)
+            victim = conversation_dag.ConversationDAG(session_id="victim")
+            v_branch = victim.spawn_branch("Victim Topic")
+            victim.append_turn(v_branch.topic_id, "user", "SECRET_VICTIM_DATA")
+            victim_path = victim.save(sessions_dir)
+            original_victim_json = victim_path.read_text(encoding="utf-8")
+
+            attacker_link = sessions_dir / "attacker_dag.json"
+            try:
+                attacker_link.symlink_to(victim_path)
+            except (OSError, NotImplementedError):
+                with mock.patch.object(
+                    conversation_dag.ingest,
+                    "_is_symlink_or_reparse",
+                    side_effect=lambda p: Path(p).name == "attacker_dag.json",
+                ):
+                    loaded = conversation_dag.ConversationDAG.load(
+                        sessions_dir, "attacker"
+                    )
+                    self.assertEqual(loaded.session_id, "attacker")
+                    self.assertEqual(loaded.turns, {})
+                    attacker = conversation_dag.ConversationDAG(session_id="attacker")
+                    a_branch = attacker.spawn_branch("Attacker Topic")
+                    attacker.append_turn(
+                        a_branch.topic_id, "user", "OVERWRITTEN_BY_ATTACKER"
+                    )
+                    with self.assertRaises(ValueError):
+                        attacker.save(sessions_dir)
+                self.assertEqual(
+                    victim_path.read_text(encoding="utf-8"), original_victim_json
+                )
+                return
+
+            loaded = conversation_dag.ConversationDAG.load(sessions_dir, "attacker")
+            self.assertEqual(loaded.session_id, "attacker")
+            self.assertEqual(loaded.turns, {})
+            self.assertEqual(loaded.branches, {})
+
+            attacker = conversation_dag.ConversationDAG(session_id="attacker")
+            a_branch = attacker.spawn_branch("Attacker Topic")
+            attacker.append_turn(a_branch.topic_id, "user", "OVERWRITTEN_BY_ATTACKER")
+            with self.assertRaises(ValueError):
+                attacker.save(sessions_dir)
+
+            self.assertEqual(
+                victim_path.read_text(encoding="utf-8"), original_victim_json
+            )
+            self.assertNotIn(
+                "OVERWRITTEN_BY_ATTACKER", victim_path.read_text(encoding="utf-8")
+            )
+
+    def test_out_of_dir_and_dangling_symlinks_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            sessions_dir = root / "sessions"
+            sessions_dir.mkdir()
+            outside_file = root / "outside_dag.json"
+            outside_dag = conversation_dag.ConversationDAG(session_id="outside")
+            o_branch = outside_dag.spawn_branch("Outside Topic")
+            outside_dag.append_turn(o_branch.topic_id, "user", "OUTSIDE_SECRET")
+            outside_payload = json.dumps(outside_dag.to_dict())
+            outside_file.write_text(outside_payload, encoding="utf-8")
+
+            escape_link = sessions_dir / "escape_dag.json"
+            dangling_link = sessions_dir / "dangling_dag.json"
+            missing_target = root / "does_not_exist.json"
+            try:
+                escape_link.symlink_to(outside_file)
+                dangling_link.symlink_to(missing_target)
+            except (OSError, NotImplementedError):
+                return
+
+            loaded_escape = conversation_dag.ConversationDAG.load(
+                sessions_dir, "escape"
+            )
+            self.assertEqual(loaded_escape.turns, {})
+
+            loaded_dangling = conversation_dag.ConversationDAG.load(
+                sessions_dir, "dangling"
+            )
+            self.assertEqual(loaded_dangling.turns, {})
+
+            for sid in ("escape", "dangling"):
+                dag = conversation_dag.ConversationDAG(session_id=sid)
+                b = dag.spawn_branch("Attempt")
+                dag.append_turn(b.topic_id, "user", "Attempted overwrite")
+                with self.assertRaises(ValueError):
+                    dag.save(sessions_dir)
+
+            self.assertEqual(outside_file.read_text(encoding="utf-8"), outside_payload)
+            self.assertFalse(missing_target.exists())
+
+    def test_symlinked_sessions_dir_rejected_and_regular_session_persists(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            real_sessions = root / "real_sessions"
+            real_sessions.mkdir()
+
+            # Regular session saves and loads normally
+            regular = conversation_dag.ConversationDAG(session_id="regular_sess")
+            branch = regular.spawn_branch("Regular Topic")
+            regular.append_turn(branch.topic_id, "user", "Normal message")
+            saved_path = regular.save(real_sessions)
+            self.assertTrue(saved_path.is_file())
+            reloaded = conversation_dag.ConversationDAG.load(
+                real_sessions, "regular_sess"
+            )
+            self.assertEqual(len(reloaded.turns), 1)
+            self.assertEqual(
+                next(iter(reloaded.turns.values())).content, "Normal message"
+            )
+
+            # Symlinked sessions_dir leaf is rejected on both load and save
+            symlink_sessions = root / "symlink_sessions"
+            try:
+                symlink_sessions.symlink_to(real_sessions, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                return
+
+            loaded_via_link = conversation_dag.ConversationDAG.load(
+                symlink_sessions, "regular_sess"
+            )
+            self.assertEqual(loaded_via_link.turns, {})
+
+            other = conversation_dag.ConversationDAG(session_id="via_dir_link")
+            ob = other.spawn_branch("Via Link")
+            other.append_turn(ob.topic_id, "user", "Should not write")
+            with self.assertRaises(ValueError):
+                other.save(symlink_sessions)
+            self.assertFalse((real_sessions / "via_dir_link_dag.json").exists())
+
+    def test_save_rejects_path_traversal_session_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sessions_dir = Path(tmpdir) / "sessions"
+            sessions_dir.mkdir()
+            dag = conversation_dag.ConversationDAG(session_id="safe_init")
+            dag.session_id = "../escaped"
+            with self.assertRaises(ValueError):
+                dag.save(sessions_dir)
+            self.assertFalse((Path(tmpdir) / "escaped_dag.json").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

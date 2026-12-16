@@ -22,7 +22,6 @@ import os
 import re
 import ssl
 import subprocess
-import sys
 import threading
 import time
 import urllib.error
@@ -34,10 +33,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from research import ingest, local_sidecars, net_guard
+    from research.subprocess_win32 import no_window_kwargs
 except ModuleNotFoundError:
     import ingest
     import local_sidecars
     import net_guard
+    from subprocess_win32 import no_window_kwargs
 
 if __package__:
     from .hash_utils import sha256_file
@@ -94,12 +95,13 @@ class _SafeProvisionRedirectHandler(net_guard.GuardedRedirectHandler):
     def __init__(self) -> None:
         super().__init__(allow_private=False, max_redirections=5)
 
-    def _validate_target(self, url: str) -> None:
-        super()._validate_target(url)
+    def _validate_target(self, url: str) -> Optional[List[str]]:
+        validated_ips = super()._validate_target(url)
         if not _is_allowed_provision_host(url):
             raise net_guard.UrlRejected(
                 f"Disallowed redirect host during model provision: {url}"
             )
+        return validated_ips
 
     def _should_strip_headers(
         self,
@@ -117,13 +119,16 @@ class _SafeProvisionRedirectHandler(net_guard.GuardedRedirectHandler):
 def _validated_open(
     url: str, headers: Optional[Dict[str, str]] = None, timeout: float = 30.0
 ):
-    net_guard.validate_url(url, allow_private=False)
+    validation_result = net_guard.validate_url(url, allow_private=False)
     if not _is_allowed_provision_host(url):
         raise ValueError(
             f"Host not in trusted runtime/model provision allowlist: {url}"
         )
     req = urllib.request.Request(
         url, headers=headers or {"User-Agent": "PAI-Provisioner/1.0"}
+    )
+    net_guard._attach_pinned_ips(
+        req, net_guard._extract_validated_ips(validation_result)
     )
     opener = net_guard.build_safe_opener(
         redirect_handler=_SafeProvisionRedirectHandler()
@@ -271,14 +276,16 @@ def _verify_binary_runnable(exe_path: Path) -> bool:
         return False
     if local_sidecars._has_missing_cuda_runtime_dlls(exe_path.parent):
         return False
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     try:
         proc = subprocess.run(
             [str(exe_path), "--help"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=5.0,
-            creationflags=flags,
+            **no_window_kwargs(
+                {
+                    "stdin": subprocess.DEVNULL,
+                    "capture_output": True,
+                    "timeout": 5.0,
+                }
+            ),
         )
         return proc.returncode not in _WIN_STATUS_DLL_NOT_FOUND
     except (OSError, subprocess.SubprocessError):
