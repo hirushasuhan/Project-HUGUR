@@ -1332,15 +1332,39 @@ function setupDesktopTitlebar() {
 }
 
 // Toast Notification System
-function showToast(message, type = "info", title = "", duration = 4000) {
+function showToast(message, type = "info", title = "", duration = null) {
   if (!toastContainer) return;
+
+  const DEFAULT_TOAST_DURATION_MS = 4000;
+  const MIN_RESUME_MS = 1000;
+
+  let autoDismissDisabled = false;
+  try {
+    autoDismissDisabled =
+      typeof localStorage !== "undefined" &&
+      localStorage !== null &&
+      localStorage.getItem("pai_toast_auto_dismiss") === "false";
+  } catch (_) {
+    autoDismissDisabled = false;
+  }
+
+  let effectiveDuration = null;
+  if (!autoDismissDisabled) {
+    if (duration !== null && duration !== undefined) {
+      const numericDuration = Number(duration);
+      effectiveDuration = Number.isFinite(numericDuration) && numericDuration > 0 ? numericDuration : null;
+    } else if (type !== "error") {
+      effectiveDuration = DEFAULT_TOAST_DURATION_MS;
+    }
+  }
+
   const toast = document.createElement("div");
   toast.className = `toast toast-${type}`;
-  
+
   const iconSvg = type === "success" ? SVG_ICONS.check :
                   type === "error" ? SVG_ICONS.alert :
                   type === "warning" ? SVG_ICONS.alert : SVG_ICONS.info;
-  
+
   const defaultTitle = type === "success" ? "Success" :
                        type === "error" ? "Error" :
                        type === "warning" ? "Notice" : "Information";
@@ -1354,15 +1378,89 @@ function showToast(message, type = "info", title = "", duration = 4000) {
     <button type="button" class="toast-close" title="Dismiss">&times;</button>
   `;
 
-  const closeBtn = toast.querySelector(".toast-close");
+  let timerId = null;
+  let startedAt = 0;
+  let remainingMs = effectiveDuration;
+  let isHovered = false;
+  let isFocused = false;
+  let isDismissed = false;
+
   const dismiss = () => {
+    if (isDismissed) return;
+    isDismissed = true;
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
     toast.classList.add("toast-hiding");
     setTimeout(() => toast.remove(), 250);
   };
-  closeBtn.addEventListener("click", dismiss);
+
+  const startTimer = (delay) => {
+    if (isDismissed || delay === null) return;
+    startedAt = Date.now();
+    timerId = setTimeout(dismiss, delay);
+  };
+
+  const pauseTimer = () => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+      const elapsed = Math.max(0, Date.now() - startedAt);
+      remainingMs = Math.max(0, remainingMs - elapsed);
+    }
+  };
+
+  const resumeTimer = () => {
+    if (isDismissed || isHovered || isFocused || remainingMs === null || timerId !== null) {
+      return;
+    }
+    const minResume = Math.min(MIN_RESUME_MS, effectiveDuration);
+    const delay = Math.max(remainingMs, minResume);
+    remainingMs = delay;
+    startTimer(delay);
+  };
+
+  const closeBtn = toast.querySelector(".toast-close");
+  if (closeBtn) {
+    closeBtn.addEventListener("click", dismiss);
+  }
+
+  toast.addEventListener("mouseenter", () => {
+    isHovered = true;
+    pauseTimer();
+  });
+
+  toast.addEventListener("mouseleave", () => {
+    isHovered = false;
+    resumeTimer();
+  });
+
+  toast.addEventListener("focusin", () => {
+    isFocused = true;
+    pauseTimer();
+  });
+
+  toast.addEventListener("focusout", (event) => {
+    if (event && event.relatedTarget && toast.contains(event.relatedTarget)) {
+      return;
+    }
+    isFocused = false;
+    resumeTimer();
+  });
+
+  toast.addEventListener("keydown", (event) => {
+    if (event && event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      dismiss();
+    }
+  });
 
   toastContainer.appendChild(toast);
-  setTimeout(dismiss, duration);
+  if (effectiveDuration !== null) {
+    startTimer(effectiveDuration);
+  }
 }
 
 // 1. Navigation & Global Controls
