@@ -967,7 +967,7 @@ def _terminate_pid(pid: Optional[int], timeout: float = 2.5) -> None:
             return
         time.sleep(0.1)
     try:
-        os.kill(pid, signal.SIGKILL)
+        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
     except (ProcessLookupError, PermissionError):
         pass
 

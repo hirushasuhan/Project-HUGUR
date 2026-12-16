@@ -739,7 +739,6 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
 
         # 2. POSIX clean exit sends SIGTERM only (no SIGKILL)
         kill_calls = []
-        sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
         with (
             patch.object(apu.sys, "platform", "linux"),
             patch.object(
@@ -754,8 +753,10 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
         # 3. POSIX stuck process escalates from SIGTERM to SIGKILL after deadline
         stuck_calls = []
         monotonic_vals = iter([0.0, 0.2, 5.0])
+        sigkill = getattr(signal, "SIGKILL", 9)
         with (
             patch.object(apu.sys, "platform", "linux"),
+            patch.object(apu.signal, "SIGKILL", sigkill, create=True),
             patch.object(
                 apu.os, "kill", side_effect=lambda p, s: stuck_calls.append((p, s))
             ),
