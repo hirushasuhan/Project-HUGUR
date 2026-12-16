@@ -47,8 +47,10 @@ from router import ModelRouter
 
 if __package__:
     from .code_extraction import extract_python_code
+    from .subprocess_win32 import no_window_kwargs
 else:
     from code_extraction import extract_python_code
+    from subprocess_win32 import no_window_kwargs
 
 
 # -----------------------------------------------------------------------------
@@ -60,10 +62,13 @@ def probe_gpu() -> str:
     try:
         res = subprocess.run(
             ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
-            capture_output=True,
-            text=True,
-            timeout=1.5,
-            creationflags=(0x08000000 if sys.platform == "win32" else 0),
+            **no_window_kwargs(
+                {
+                    "capture_output": True,
+                    "text": True,
+                    "timeout": 1.5,
+                }
+            ),
         )
         if res.returncode == 0 and res.stdout.strip():
             return "; ".join(
@@ -84,11 +89,14 @@ def probe_gpu() -> str:
             ]
             res = subprocess.run(
                 cmd,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=2.5,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                **no_window_kwargs(
+                    {
+                        "stdin": subprocess.DEVNULL,
+                        "capture_output": True,
+                        "text": True,
+                        "timeout": 2.5,
+                    }
+                ),
             )
             if res.returncode == 0 and res.stdout.strip():
                 gpus = [

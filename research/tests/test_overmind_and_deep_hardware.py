@@ -518,6 +518,145 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
             self.assertFalse(eof_kv_res["valid"])
             self.assertIn("EOF", eof_kv_res["error"])
 
+    def test_gguf_skip_seeks_enforce_file_size_bounds(self):
+        def _wstr(s: str) -> bytes:
+            b = s.encode("utf-8")
+            return struct.pack("<Q", len(b)) + b
+
+        big_str_len = model_resource_manager.MAX_GGUF_STRING_BYTES + 16
+        with tempfile.TemporaryDirectory() as td:
+            # Truncated skipped string (> 64 KiB) must fail closed with EOF
+            trunc_str = Path(td) / "trunc_skip_str.gguf"
+            trunc_str_hdr = (
+                b"GGUF"
+                + struct.pack("<IQQ", 3, 0, 1)
+                + _wstr("ignored.large_str")
+                + struct.pack("<IQ", 8, big_str_len)
+            )
+            trunc_str.write_bytes(trunc_str_hdr)
+            trunc_str_res = model_resource_manager.inspect_gguf_metadata(trunc_str)
+            self.assertFalse(trunc_str_res["valid"])
+            self.assertIn("EOF", trunc_str_res["error"])
+
+            # Exact-boundary skipped string ending at file_size must succeed
+            exact_str = Path(td) / "exact_skip_str.gguf"
+            exact_str.write_bytes(trunc_str_hdr + (b"a" * big_str_len))
+            exact_str_res = model_resource_manager.inspect_gguf_metadata(exact_str)
+            self.assertTrue(exact_str_res["valid"])
+
+            # Truncated skipped primitive array must fail closed with EOF
+            trunc_arr = Path(td) / "trunc_skip_arr.gguf"
+            trunc_arr_hdr = (
+                b"GGUF"
+                + struct.pack("<IQQ", 3, 0, 1)
+                + _wstr("ignored.u32_arr")
+                + struct.pack("<IIQ", 9, 4, 1024)
+            )
+            trunc_arr.write_bytes(trunc_arr_hdr)
+            trunc_arr_res = model_resource_manager.inspect_gguf_metadata(trunc_arr)
+            self.assertFalse(trunc_arr_res["valid"])
+            self.assertIn("EOF", trunc_arr_res["error"])
+
+            # Exact-boundary skipped primitive array ending at file_size must succeed
+            exact_arr = Path(td) / "exact_skip_arr.gguf"
+            exact_arr.write_bytes(trunc_arr_hdr + (b"\x00" * (1024 * 4)))
+            exact_arr_res = model_resource_manager.inspect_gguf_metadata(exact_arr)
+            self.assertTrue(exact_arr_res["valid"])
+
+            # Truncated nested array containing a skipped primitive array must fail closed
+            trunc_nested = Path(td) / "trunc_nested_arr.gguf"
+            trunc_nested.write_bytes(
+                b"GGUF"
+                + struct.pack("<IQQ", 3, 0, 1)
+                + _wstr("ignored.nested_arr")
+                + struct.pack("<IIQ", 9, 9, 1)
+                + struct.pack("<IQ", 4, 64)
+            )
+            trunc_nested_res = model_resource_manager.inspect_gguf_metadata(
+                trunc_nested
+            )
+            self.assertFalse(trunc_nested_res["valid"])
+            self.assertIn("EOF", trunc_nested_res["error"])
+
+    def test_intel_sysfs_preserves_zero_vram_and_explicit_fallbacks(self):
+        gib = 1024 * 1024 * 1024
+        mib = 1024 * 1024
+        with tempfile.TemporaryDirectory() as td:
+            # Case 1: Idle Intel Arc GPU with mem_info_vram_used == 0
+            dev_idle = Path(td) / "card0"
+            dev_idle.mkdir()
+            (dev_idle / "mem_info_vram_total").write_text(
+                str(8 * gib), encoding="ascii"
+            )
+            (dev_idle / "mem_info_vram_used").write_text("0", encoding="ascii")
+            # Even if lmem_used_bytes exists with a non-zero value, 0 must be preserved
+            (dev_idle / "lmem_used_bytes").write_text(str(512 * mib), encoding="ascii")
+
+            gpus_idle = hardware_deep_probe._query_intel_gpus_via_sysfs(
+                [
+                    {
+                        "vendor": "intel",
+                        "name": "Intel Arc A750",
+                        "device_dir": str(dev_idle),
+                    }
+                ],
+                vulkan_present=True,
+            )
+            self.assertEqual(len(gpus_idle), 1)
+            self.assertEqual(gpus_idle[0]["vram_total_mb"], 8192.0)
+            self.assertEqual(gpus_idle[0]["vram_used_mb"], 0.0)
+            self.assertEqual(gpus_idle[0]["vram_free_mb"], 8192.0)
+
+            # Case 2: mem_info_vram_used missing -> falls back to lmem_used_bytes == 0
+            dev_lmem_zero = Path(td) / "card1"
+            dev_lmem_zero.mkdir()
+            (dev_lmem_zero / "lmem_total_bytes").write_text(
+                str(4 * gib), encoding="ascii"
+            )
+            (dev_lmem_zero / "lmem_used_bytes").write_text("0", encoding="ascii")
+
+            gpus_lmem_zero = hardware_deep_probe._query_intel_gpus_via_sysfs(
+                [
+                    {
+                        "vendor": "intel",
+                        "name": "Intel Arc A380",
+                        "device_dir": str(dev_lmem_zero),
+                    }
+                ],
+                vulkan_present=False,
+            )
+            self.assertEqual(len(gpus_lmem_zero), 1)
+            self.assertEqual(gpus_lmem_zero[0]["vram_total_mb"], 4096.0)
+            self.assertEqual(gpus_lmem_zero[0]["vram_used_mb"], 0.0)
+            self.assertEqual(gpus_lmem_zero[0]["vram_free_mb"], 4096.0)
+
+            # Case 3: mem_info_vram_total == 0 (non-positive) falls back to lmem_total_bytes,
+            # and missing mem_info_vram_used falls back to positive lmem_used_bytes
+            dev_lmem_pos = Path(td) / "card2"
+            dev_lmem_pos.mkdir()
+            (dev_lmem_pos / "mem_info_vram_total").write_text("0", encoding="ascii")
+            (dev_lmem_pos / "lmem_total_bytes").write_text(
+                str(16 * gib), encoding="ascii"
+            )
+            (dev_lmem_pos / "lmem_used_bytes").write_text(
+                str(1024 * mib), encoding="ascii"
+            )
+
+            gpus_lmem_pos = hardware_deep_probe._query_intel_gpus_via_sysfs(
+                [
+                    {
+                        "vendor": "intel",
+                        "name": "Intel Arc A770",
+                        "device_dir": str(dev_lmem_pos),
+                    }
+                ],
+                vulkan_present=True,
+            )
+            self.assertEqual(len(gpus_lmem_pos), 1)
+            self.assertEqual(gpus_lmem_pos[0]["vram_total_mb"], 16384.0)
+            self.assertEqual(gpus_lmem_pos[0]["vram_used_mb"], 1024.0)
+            self.assertEqual(gpus_lmem_pos[0]["vram_free_mb"], 15360.0)
+
     def test_kv_cache_math_and_solver(self):
         arch = model_resource_manager.ModelArchSpec(
             model_id="qwen3-8b",

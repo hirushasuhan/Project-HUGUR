@@ -765,7 +765,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
                 )
 
         with (
-            patch.object(sc, "is_llama_server_running", return_value=True),
+            patch.object(sc, "_ensure_llama_server_for_model", return_value=(True, "")),
             patch.object(
                 local_sidecars.urllib.request,
                 "build_opener",
@@ -932,7 +932,9 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
                 return _StreamResp(sse_body)
 
         with (
-            patch.object(mgr, "is_llama_server_running", return_value=True),
+            patch.object(
+                mgr, "_ensure_llama_server_for_model", return_value=(True, "")
+            ),
             patch.object(
                 local_sidecars.urllib.request,
                 "build_opener",
@@ -2283,7 +2285,9 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             json.dumps({"choices": [None]}).encode("utf-8"),
         ):
             with (
-                patch.object(mgr, "is_llama_server_running", return_value=True),
+                patch.object(
+                    mgr, "_ensure_llama_server_for_model", return_value=(True, "")
+                ),
                 patch.object(
                     local_sidecars.urllib.request,
                     "build_opener",
@@ -2323,7 +2327,9 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
 
         sse_empty = b'data: {"choices":[]}\n\ndata: [DONE]\n\n'
         with (
-            patch.object(mgr, "is_llama_server_running", return_value=True),
+            patch.object(
+                mgr, "_ensure_llama_server_for_model", return_value=(True, "")
+            ),
             patch.object(
                 local_sidecars.urllib.request,
                 "build_opener",
@@ -2336,7 +2342,9 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
 
         sse_json_line_empty = b'{"choices":[]}\n'
         with (
-            patch.object(mgr, "is_llama_server_running", return_value=True),
+            patch.object(
+                mgr, "_ensure_llama_server_for_model", return_value=(True, "")
+            ),
             patch.object(
                 local_sidecars.urllib.request,
                 "build_opener",
@@ -2350,7 +2358,9 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         # 3. Buffered SSE response (no readline) with empty choices
         buffered_sse_empty = b'data: {"choices":[]}\n\ndata: [DONE]\n\n'
         with (
-            patch.object(mgr, "is_llama_server_running", return_value=True),
+            patch.object(
+                mgr, "_ensure_llama_server_for_model", return_value=(True, "")
+            ),
             patch.object(
                 local_sidecars.urllib.request,
                 "build_opener",
@@ -2864,6 +2874,379 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_concurrent_stop_during_ensure_readiness_poll_no_attribute_error_or_orphan(
+        self,
+    ) -> None:
+        import threading
+        from unittest.mock import MagicMock
+
+        import memory_optimizer
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            gguf_file = Path(td) / "model_a.gguf"
+            gguf_file.write_bytes(b"GGUF_A")
+            fake_bin = Path(td) / (
+                "llama-server.exe" if sys.platform == "win32" else "llama-server"
+            )
+            fake_bin.write_bytes(b"MZ")
+
+            mgr = local_sidecars.SidecarRuntimeManager()
+            proc = MagicMock()
+            proc.poll.return_value = None
+            polling_entered = threading.Event()
+            stop_finished = threading.Event()
+
+            def _fake_sleep(_sec: float) -> None:
+                polling_entered.set()
+                stop_finished.wait(timeout=5.0)
+
+            fake_adm = {
+                "allowed": True,
+                "recommended_ctx_size": 4096,
+                "recommended_gpu_layers": 0,
+                "fit_mode": "CPU_RAM_ONLY",
+                "kv_dtype": "q8_0",
+                "n_threads": 2,
+            }
+            errors: list[Exception] = []
+            results: list[tuple[bool, str]] = []
+
+            def _run_ensure() -> None:
+                try:
+                    results.append(
+                        mgr.ensure_llama_server(model_path=gguf_file, timeout=5.0)
+                    )
+                except Exception as exc:
+                    errors.append(exc)
+
+            def _run_stop() -> None:
+                try:
+                    self.assertTrue(polling_entered.wait(timeout=5.0))
+                    mgr.stop_llama_server()
+                    # Second concurrent stop must also be a clean no-op
+                    mgr.stop_llama_server()
+                except Exception as exc:
+                    errors.append(exc)
+                finally:
+                    stop_finished.set()
+
+            with (
+                patch.object(mgr, "is_llama_server_running", return_value=False),
+                patch.object(
+                    local_sidecars, "find_llama_server_binary", return_value=fake_bin
+                ),
+                patch.object(
+                    local_sidecars, "check_runtime_admission", return_value=fake_adm
+                ),
+                patch.object(
+                    memory_optimizer,
+                    "prepare_memory_for_engine",
+                    return_value={"actions": []},
+                ),
+                patch.object(local_sidecars.subprocess, "Popen", return_value=proc),
+                patch.object(mgr, "_start_idle_reaper", return_value=None),
+                patch.object(local_sidecars.time, "sleep", side_effect=_fake_sleep),
+            ):
+                t_ensure = threading.Thread(target=_run_ensure)
+                t_stop = threading.Thread(target=_run_stop)
+                t_ensure.start()
+                t_stop.start()
+                t_ensure.join(timeout=10.0)
+                t_stop.join(timeout=10.0)
+
+            self.assertEqual(errors, [])
+            self.assertEqual(len(results), 1)
+            self.assertFalse(results[0][0])
+            self.assertIn("stopped during startup", results[0][1].lower())
+            proc.terminate.assert_called_once()
+            self.assertIsNone(mgr._llama_proc)
+            self.assertIsNone(mgr._loaded_model_path)
+            self.assertEqual(mgr._starting_count, 0)
+
+    def test_concurrent_ensure_llama_server_spawns_at_most_one_process(self) -> None:
+        import threading
+        from unittest.mock import MagicMock
+
+        import memory_optimizer
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            gguf_file = Path(td) / "model_a.gguf"
+            gguf_file.write_bytes(b"GGUF_A")
+            fake_bin = Path(td) / (
+                "llama-server.exe" if sys.platform == "win32" else "llama-server"
+            )
+            fake_bin.write_bytes(b"MZ")
+
+            mgr = local_sidecars.SidecarRuntimeManager()
+            spawned: list[MagicMock] = []
+            server_ready = threading.Event()
+            worker_count = 6
+            barrier = threading.Barrier(worker_count)
+
+            def _fake_popen(cmd, **_kwargs):
+                p = MagicMock()
+                p.poll.return_value = None
+                p.cmd = list(cmd)
+                spawned.append(p)
+                # Delay slightly inside Popen to maximize contention window
+                threading.Timer(0.05, server_ready.set).start()
+                return p
+
+            fake_adm = {
+                "allowed": True,
+                "recommended_ctx_size": 4096,
+                "recommended_gpu_layers": 0,
+                "fit_mode": "CPU_RAM_ONLY",
+                "kv_dtype": "q8_0",
+                "n_threads": 2,
+            }
+            results: list[tuple[bool, str]] = []
+            res_lock = threading.Lock()
+
+            def _worker() -> None:
+                barrier.wait(timeout=5.0)
+                res = mgr.ensure_llama_server(model_path=gguf_file, timeout=5.0)
+                with res_lock:
+                    results.append(res)
+
+            with (
+                patch.object(
+                    mgr,
+                    "is_llama_server_running",
+                    side_effect=lambda timeout=0.8: server_ready.is_set(),
+                ),
+                patch.object(
+                    local_sidecars, "find_llama_server_binary", return_value=fake_bin
+                ),
+                patch.object(
+                    local_sidecars, "check_runtime_admission", return_value=fake_adm
+                ),
+                patch.object(
+                    memory_optimizer,
+                    "prepare_memory_for_engine",
+                    return_value={"actions": []},
+                ),
+                patch.object(
+                    local_sidecars.subprocess, "Popen", side_effect=_fake_popen
+                ),
+                patch.object(mgr, "_start_idle_reaper", return_value=None),
+                patch.object(local_sidecars.time, "sleep", return_value=None),
+            ):
+                threads = [
+                    threading.Thread(target=_worker) for _ in range(worker_count)
+                ]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(timeout=10.0)
+
+            self.assertEqual(len(spawned), 1)
+            self.assertEqual(len(results), worker_count)
+            self.assertTrue(all(ok for ok, _ in results))
+            self.assertIs(mgr._llama_proc, spawned[0])
+            self.assertEqual(
+                mgr._loaded_model_path, mgr._canonical_model_path(gguf_file)
+            )
+            self.assertEqual(mgr._starting_count, 0)
+
+    def test_model_switch_restarts_server_same_model_reuses_and_all_queries_route(
+        self,
+    ) -> None:
+        import json
+        from unittest.mock import MagicMock
+
+        import memory_optimizer
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            gguf_dir = local_sidecars.get_gguf_models_dir(Path(td))
+            model_a = gguf_dir / "model_a.gguf"
+            model_b = gguf_dir / "model_b.gguf"
+            model_a.write_bytes(b"GGUF_A")
+            model_b.write_bytes(b"GGUF_B")
+            fake_bin = Path(td) / (
+                "llama-server.exe" if sys.platform == "win32" else "llama-server"
+            )
+            fake_bin.write_bytes(b"MZ")
+
+            mgr = local_sidecars.SidecarRuntimeManager(storage_root=Path(td))
+            launched_cmds: list[list[str]] = []
+            procs: list[MagicMock] = []
+            running_flag = [False]
+
+            def _fake_popen(cmd, **_kwargs):
+                p = MagicMock()
+                alive = [True]
+                p.poll.side_effect = lambda: None if alive[0] else 0
+
+                def _term():
+                    alive[0] = False
+                    running_flag[0] = False
+
+                p.terminate.side_effect = _term
+                p.wait.return_value = 0
+                launched_cmds.append(list(cmd))
+                procs.append(p)
+                running_flag[0] = True
+                return p
+
+            fake_adm = {
+                "allowed": True,
+                "recommended_ctx_size": 4096,
+                "recommended_gpu_layers": 0,
+                "fit_mode": "CPU_RAM_ONLY",
+                "kv_dtype": "q8_0",
+                "n_threads": 2,
+            }
+
+            class _RoutingOpener:
+                def open(self, req, timeout=45):
+                    url = req.full_url if hasattr(req, "full_url") else str(req)
+                    if url.endswith("/v1/embeddings"):
+                        return _FakeHTTPResp(
+                            json.dumps(
+                                {
+                                    "data": [{"index": 0, "embedding": [0.1, 0.2]}],
+                                    "usage": {"prompt_tokens": 2, "total_tokens": 2},
+                                }
+                            ).encode("utf-8"),
+                            headers={"Content-Type": "application/json"},
+                        )
+                    return _FakeHTTPResp(
+                        json.dumps(
+                            {
+                                "choices": [
+                                    {
+                                        "message": {"content": "ok"},
+                                        "finish_reason": "stop",
+                                    }
+                                ],
+                                "usage": {
+                                    "prompt_tokens": 2,
+                                    "completion_tokens": 1,
+                                    "total_tokens": 3,
+                                },
+                            }
+                        ).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                    )
+
+            with (
+                patch.object(
+                    mgr,
+                    "is_llama_server_running",
+                    side_effect=lambda timeout=0.8: running_flag[0],
+                ),
+                patch.object(
+                    local_sidecars, "find_llama_server_binary", return_value=fake_bin
+                ),
+                patch.object(
+                    local_sidecars, "check_runtime_admission", return_value=fake_adm
+                ),
+                patch.object(
+                    memory_optimizer,
+                    "prepare_memory_for_engine",
+                    return_value={"actions": []},
+                ),
+                patch.object(
+                    local_sidecars.subprocess, "Popen", side_effect=_fake_popen
+                ),
+                patch.object(mgr, "_start_idle_reaper", return_value=None),
+                patch.object(
+                    local_sidecars.urllib.request,
+                    "build_opener",
+                    return_value=_RoutingOpener(),
+                ),
+            ):
+                # 1. query_llama_cpp starts model_a
+                ok1, out1 = mgr.query_llama_cpp("hi", model_name="model_a")
+                self.assertTrue(ok1)
+                self.assertEqual(out1, "ok")
+                self.assertEqual(len(launched_cmds), 1)
+                self.assertIn(str(model_a), launched_cmds[0])
+
+                # 2. Repeated request for model_a (via non-canonical path too) reuses running server
+                ok_reuse, _ = mgr.ensure_llama_server(
+                    model_path=model_a.parent / "." / model_a.name, timeout=5.0
+                )
+                self.assertTrue(ok_reuse)
+                self.assertEqual(len(launched_cmds), 1)
+                procs[0].terminate.assert_not_called()
+
+                # 3. query_llama_cpp_openai_chat switches to model_b -> stops model_a, starts model_b
+                ok2, res2 = mgr.query_llama_cpp_openai_chat(
+                    {"messages": [{"role": "user", "content": "hi"}]},
+                    model_name="model_b",
+                )
+                self.assertTrue(ok2)
+                self.assertEqual(res2["content"], "ok")
+                procs[0].terminate.assert_called_once()
+                self.assertEqual(len(launched_cmds), 2)
+                self.assertIn(str(model_b), launched_cmds[1])
+
+                # 4. query_llama_cpp_embeddings switches back to model_a -> stops model_b, starts model_a
+                ok3, res3 = mgr.query_llama_cpp_embeddings(
+                    model_name="model_a", inputs=["hello"]
+                )
+                self.assertTrue(ok3)
+                self.assertEqual(res3["embeddings"], [[0.1, 0.2]])
+                procs[1].terminate.assert_called_once()
+                self.assertEqual(len(launched_cmds), 3)
+                self.assertIn(str(model_a), launched_cmds[2])
+                self.assertEqual(mgr._active_requests, 0)
+
+    def test_idle_reaper_skips_active_or_starting_and_external_server_fails_closed(
+        self,
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        with tempfile.TemporaryDirectory() as td:
+            model_a = Path(td) / "model_a.gguf"
+            model_a.write_bytes(b"GGUF_A")
+
+            # 1. Idle reaper must not terminate while request is active or startup is in progress
+            mgr = local_sidecars.SidecarRuntimeManager()
+            proc = MagicMock()
+            proc.poll.return_value = None
+            mgr._llama_proc = proc
+            mgr._loaded_model_path = mgr._canonical_model_path(model_a)
+            mgr._last_llama_used_ts = local_sidecars.time.time() - 600.0
+
+            with mgr._active_llama_request():
+                # Simulate elapsed idle time during a long stream
+                mgr._last_llama_used_ts = local_sidecars.time.time() - 600.0
+                self.assertFalse(mgr._reap_idle_llama_once(idle_timeout_sec=300.0))
+                proc.terminate.assert_not_called()
+
+            mgr._last_llama_used_ts = local_sidecars.time.time() - 600.0
+            mgr._starting_count = 1
+            self.assertFalse(mgr._reap_idle_llama_once(idle_timeout_sec=300.0))
+            proc.terminate.assert_not_called()
+
+            # Once neither starting nor active, reaper stops the idle server
+            mgr._starting_count = 0
+            self.assertTrue(mgr._reap_idle_llama_once(idle_timeout_sec=300.0))
+            proc.terminate.assert_called_once()
+            self.assertIsNone(mgr._llama_proc)
+            self.assertIsNone(mgr._loaded_model_path)
+
+            # 2. Negative control: externally started llama-server with unknown model fails closed
+            ext_mgr = local_sidecars.SidecarRuntimeManager()
+            with patch.object(ext_mgr, "is_llama_server_running", return_value=True):
+                ok_ext, msg_ext = ext_mgr.ensure_llama_server(
+                    model_path=model_a, timeout=5.0
+                )
+            self.assertFalse(ok_ext)
+            self.assertIn("unknown loaded model", msg_ext.lower())
 
 
 if __name__ == "__main__":

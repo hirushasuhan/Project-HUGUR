@@ -25,11 +25,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 if __package__ == "research":
     from research import hardware_telemetry, ingest
+    from research.subprocess_win32 import no_window_kwargs
 else:
     import hardware_telemetry
     import ingest
-
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    from subprocess_win32 import no_window_kwargs
 
 _CODE_OR_EDIT_GUARD = (
     "write a python",
@@ -75,9 +75,7 @@ def _run_argv(argv: List[str], timeout: float = 8.0) -> Tuple[bool, str]:
             "stdin": subprocess.DEVNULL,
             "timeout": timeout,
         }
-        if sys.platform == "win32":
-            kwargs["creationflags"] = _NO_WINDOW
-        proc = subprocess.run(argv, **kwargs)
+        proc = subprocess.run(argv, **no_window_kwargs(kwargs))
         out = (proc.stdout or "").strip()
         err = (proc.stderr or "").strip()
         return proc.returncode == 0, out or err
