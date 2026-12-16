@@ -202,10 +202,6 @@ class CCRCache:
 _SESSION_CCR_CACHE = CCRCache()
 
 
-def get_session_ccr_cache() -> CCRCache:
-    return _SESSION_CCR_CACHE
-
-
 def smart_crush_text(
     text: str,
     query: str = "",
@@ -307,89 +303,3 @@ def smart_crush_text(
         "saved_tokens_est": saved_tok,
         "ccr_ref": ref,
     }
-
-
-def smart_crush_json(
-    payload: Any,
-    query: str = "",
-    max_chars: int = 2400,
-    use_toon: bool = True,
-    ccr_cache: Optional[CCRCache] = None,
-    label: str = "json",
-) -> Tuple[str, Dict[str, Any]]:
-    """SmartCrushes uniform JSON arrays/dicts preserving anomalies + query hits and encodes in TOON."""
-    raw_json = json.dumps(payload, ensure_ascii=False, indent=2)
-    orig_len = len(raw_json)
-    if (
-        isinstance(payload, list)
-        and len(payload) > 8
-        and all(isinstance(x, dict) for x in payload)
-    ):
-        q_tokens = {
-            t
-            for t in re.findall(r"[a-zA-Z0-9_\-]{3,}", (query or "").lower())
-            if t not in _QUERY_STOP
-        }
-        keep_idx: set[int] = set(range(min(3, len(payload)))) | set(
-            range(max(0, len(payload) - 3), len(payload))
-        )
-        for idx, item in enumerate(payload):
-            blob = json.dumps(item, ensure_ascii=False)
-            if _ANOMALY_RE.search(blob) or (
-                q_tokens and any(qt in blob.lower() for qt in q_tokens)
-            ):
-                keep_idx.add(idx)
-        kept = [payload[i] for i in sorted(keep_idx)]
-        ref = (
-            (ccr_cache or _SESSION_CCR_CACHE).put(raw_json, label=label)
-            if len(kept) < len(payload)
-            else ""
-        )
-        encoded, is_toon = (
-            to_toon(kept, name=label)
-            if use_toon
-            else (json.dumps(kept, ensure_ascii=False, separators=(",", ":")), False)
-        )
-        if ref:
-            encoded += f"\n# crushed {len(payload) - len(kept)} uniform entries -> ref ccr:{ref}"
-        if len(encoded) > max_chars:
-            return smart_crush_text(
-                encoded,
-                query=query,
-                max_chars=max_chars,
-                ccr_cache=ccr_cache,
-                label=label,
-            )
-        saved_tok = max(
-            0, estimate_tokens_fast(raw_json) - estimate_tokens_fast(encoded)
-        )
-        return encoded, {
-            "compressed": True,
-            "toon_used": is_toon,
-            "orig_chars": orig_len,
-            "out_chars": len(encoded),
-            "saved_tokens_est": saved_tok,
-            "ccr_ref": ref,
-        }
-
-    if use_toon:
-        toon_str, is_toon = to_toon(payload, name=label)
-        if len(toon_str) <= max_chars:
-            saved_tok = max(
-                0, estimate_tokens_fast(raw_json) - estimate_tokens_fast(toon_str)
-            )
-            return toon_str, {
-                "compressed": is_toon,
-                "toon_used": is_toon,
-                "orig_chars": orig_len,
-                "out_chars": len(toon_str),
-                "saved_tokens_est": saved_tok,
-                "ccr_ref": "",
-            }
-        return smart_crush_text(
-            toon_str, query=query, max_chars=max_chars, ccr_cache=ccr_cache, label=label
-        )
-
-    return smart_crush_text(
-        raw_json, query=query, max_chars=max_chars, ccr_cache=ccr_cache, label=label
-    )

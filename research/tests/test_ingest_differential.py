@@ -184,12 +184,10 @@ class TestIngestDifferential(unittest.TestCase):
             raise unittest.SkipTest(f"pai-core binary not available: {exc}")
 
     def setUp(self):
-        self.orig_flag = pai_core_bridge.PAI_USE_RUST_CORE
-        pai_core_bridge.PAI_USE_RUST_CORE = True
+        self.enterContext(pai_core_bridge.scoped_bridge_flags(use_rust_core=True))
         self.test_dir = tempfile.mkdtemp(prefix="pai_ingest_diff_")
 
     def tearDown(self):
-        pai_core_bridge.PAI_USE_RUST_CORE = self.orig_flag
         shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def test_single_file_differential_edge_cases(self):
@@ -435,72 +433,70 @@ class TestIngestDifferential(unittest.TestCase):
             )
 
         # Set shadow mode active
-        old_env = os.environ.get("PAI_USE_RUST_CORE")
         old_pai_dir = os.environ.get("PAI_DIR")
         pai_dir = os.path.join(self.test_dir, ".pai")
         os.makedirs(pai_dir, exist_ok=True)
         os.environ["PAI_DIR"] = pai_dir
-        os.environ["PAI_USE_RUST_CORE"] = "1"
-        pai_core_bridge.PAI_USE_RUST_CORE = True
         pai_core_bridge.reset_shadow_discrepancies()
 
         try:
-            initial_comparisons, initial_discrepancies, _ = (
-                pai_core_bridge.get_shadow_stats()
-            )
+            with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
+                initial_comparisons, initial_discrepancies, _ = (
+                    pai_core_bridge.get_shadow_stats()
+                )
 
-            with mock.patch("sandbox.probe_system_boundary", return_value=(True, "OK")):
                 with mock.patch(
-                    "pai.probe_ollama_server",
-                    return_value={"reachable": True, "version": "0.1.0"},
+                    "sandbox.probe_system_boundary", return_value=(True, "OK")
                 ):
                     with mock.patch(
-                        "pai.call_model_generate",
-                        return_value="Objective analysis response",
+                        "pai.probe_ollama_server",
+                        return_value={"reachable": True, "version": "0.1.0"},
                     ):
-                        # Execute pai analyze
-                        ret_analyze = pai.main(
-                            ["analyze", repo_dir, "--model", "test-model", "--json"]
-                        )
-                        self.assertEqual(ret_analyze, 0, "pai analyze should succeed")
+                        with mock.patch(
+                            "pai.call_model_generate",
+                            return_value="Objective analysis response",
+                        ):
+                            # Execute pai analyze
+                            ret_analyze = pai.main(
+                                ["analyze", repo_dir, "--model", "test-model", "--json"]
+                            )
+                            self.assertEqual(
+                                ret_analyze, 0, "pai analyze should succeed"
+                            )
 
-                        comps_after_analyze, disc_after_analyze, _ = (
-                            pai_core_bridge.get_shadow_stats()
-                        )
-                        self.assertGreater(
-                            comps_after_analyze,
-                            initial_comparisons,
-                            "ingest_folder comparison counter must increment",
-                        )
-                        self.assertEqual(
-                            disc_after_analyze, 0, "No discrepancies after pai analyze"
-                        )
+                            comps_after_analyze, disc_after_analyze, _ = (
+                                pai_core_bridge.get_shadow_stats()
+                            )
+                            self.assertGreater(
+                                comps_after_analyze,
+                                initial_comparisons,
+                                "ingest_folder comparison counter must increment",
+                            )
+                            self.assertEqual(
+                                disc_after_analyze,
+                                0,
+                                "No discrepancies after pai analyze",
+                            )
 
-                        # Execute pai docs
-                        ret_docs = pai.main(
-                            ["docs", doc_file, "--model", "test-model", "--json"]
-                        )
-                        self.assertEqual(ret_docs, 0, "pai docs should succeed")
+                            # Execute pai docs
+                            ret_docs = pai.main(
+                                ["docs", doc_file, "--model", "test-model", "--json"]
+                            )
+                            self.assertEqual(ret_docs, 0, "pai docs should succeed")
 
-                        comps_after_docs, disc_after_docs, _ = (
-                            pai_core_bridge.get_shadow_stats()
-                        )
-                        self.assertGreater(
-                            comps_after_docs,
-                            comps_after_analyze,
-                            "ingest_file comparison counter must increment",
-                        )
-                        self.assertEqual(
-                            disc_after_docs, 0, "No discrepancies after pai docs"
-                        )
+                            comps_after_docs, disc_after_docs, _ = (
+                                pai_core_bridge.get_shadow_stats()
+                            )
+                            self.assertGreater(
+                                comps_after_docs,
+                                comps_after_analyze,
+                                "ingest_file comparison counter must increment",
+                            )
+                            self.assertEqual(
+                                disc_after_docs, 0, "No discrepancies after pai docs"
+                            )
 
         finally:
-            if old_env is None:
-                os.environ.pop("PAI_USE_RUST_CORE", None)
-                pai_core_bridge.PAI_USE_RUST_CORE = False
-            else:
-                os.environ["PAI_USE_RUST_CORE"] = old_env
-                pai_core_bridge.PAI_USE_RUST_CORE = old_env == "1"
             if old_pai_dir is None:
                 os.environ.pop("PAI_DIR", None)
             else:
@@ -904,13 +900,11 @@ class TestIngestDifferential(unittest.TestCase):
         """
         from unittest import mock
 
-        orig_core = pai_core_bridge.PAI_USE_RUST_CORE
-        orig_shadow = pai_core_bridge.PAI_SHADOW_COMPARE
-        orig_fallback = pai_core_bridge.PAI_RUST_FALLBACK_PYTHON
-        pai_core_bridge.PAI_USE_RUST_CORE = True
-        pai_core_bridge.PAI_SHADOW_COMPARE = False
-        pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = False
-        try:
+        with pai_core_bridge.scoped_bridge_flags(
+            use_rust_core=True,
+            shadow_compare=False,
+            fallback_python=False,
+        ):
             # Create test files
             repo_dir = os.path.join(self.test_dir, "auth_repo")
             os.makedirs(repo_dir, exist_ok=True)
@@ -953,10 +947,6 @@ class TestIngestDifferential(unittest.TestCase):
                     self.assertTrue(
                         any(r.reason_code == "SECRET_FILE" for r in rep.rejections)
                     )
-        finally:
-            pai_core_bridge.PAI_USE_RUST_CORE = orig_core
-            pai_core_bridge.PAI_SHADOW_COMPARE = orig_shadow
-            pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = orig_fallback
 
     def test_python_fallback_flag_ingest(self):
         """
@@ -967,11 +957,10 @@ class TestIngestDifferential(unittest.TestCase):
         """
         from unittest import mock
 
-        orig_core = pai_core_bridge.PAI_USE_RUST_CORE
-        orig_fallback = pai_core_bridge.PAI_RUST_FALLBACK_PYTHON
-        pai_core_bridge.PAI_USE_RUST_CORE = True
-        pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = True
-        try:
+        with pai_core_bridge.scoped_bridge_flags(
+            use_rust_core=True,
+            fallback_python=True,
+        ):
             repo_dir = os.path.join(self.test_dir, "fallback_repo")
             os.makedirs(repo_dir, exist_ok=True)
             f_path = os.path.join(repo_dir, "script.py")
@@ -995,9 +984,6 @@ class TestIngestDifferential(unittest.TestCase):
 
                     rep = pai_core_bridge.ingest_folder(repo_dir)
                     self.assertEqual(len(rep.items), 1)
-        finally:
-            pai_core_bridge.PAI_USE_RUST_CORE = orig_core
-            pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = orig_fallback
 
     def test_bridge_failure_raises_fail_closed(self):
         """
@@ -1008,11 +994,10 @@ class TestIngestDifferential(unittest.TestCase):
         """
         from unittest import mock
 
-        orig_core = pai_core_bridge.PAI_USE_RUST_CORE
-        orig_fallback = pai_core_bridge.PAI_RUST_FALLBACK_PYTHON
-        pai_core_bridge.PAI_USE_RUST_CORE = True
-        pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = False
-        try:
+        with pai_core_bridge.scoped_bridge_flags(
+            use_rust_core=True,
+            fallback_python=False,
+        ):
             repo_dir = os.path.join(self.test_dir, "fail_repo")
             os.makedirs(repo_dir, exist_ok=True)
             f_path = os.path.join(repo_dir, "sample.py")
@@ -1031,9 +1016,6 @@ class TestIngestDifferential(unittest.TestCase):
 
                 with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError):
                     pai_core_bridge.verify_ed25519(bytes(32), b"msg", bytes(64))
-        finally:
-            pai_core_bridge.PAI_USE_RUST_CORE = orig_core
-            pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = orig_fallback
 
     def test_pai_doctor_fallback_and_disabled_wording(self):
         """
@@ -1042,6 +1024,9 @@ class TestIngestDifferential(unittest.TestCase):
         - When PAI_USE_RUST_CORE=1 and PAI_SHADOW_COMPARE=0: 'comparison disabled'
         """
         import argparse
+        import contextlib
+        import io
+        import json
         from unittest import mock
 
         import pai
@@ -1049,25 +1034,16 @@ class TestIngestDifferential(unittest.TestCase):
         args = argparse.Namespace(
             skip_smoke=True, clear_shadow=False, reset_shadow=False, json=True
         )
-        old_core = os.environ.get("PAI_USE_RUST_CORE")
-        old_fallback = os.environ.get("PAI_RUST_FALLBACK_PYTHON")
-        old_shadow = os.environ.get("PAI_SHADOW_COMPARE")
 
-        try:
-            # 1. Fallback active
-            os.environ["PAI_USE_RUST_CORE"] = "1"
-            os.environ["PAI_RUST_FALLBACK_PYTHON"] = "1"
-            pai_core_bridge.PAI_USE_RUST_CORE = True
-            pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = True
-
+        # 1. Fallback active
+        with pai_core_bridge.scoped_bridge_flags(
+            use_rust_core=True,
+            fallback_python=True,
+        ):
             with mock.patch("sandbox.probe_system_boundary", return_value=(True, "OK")):
                 with mock.patch(
                     "pai.probe_ollama_server", return_value={"reachable": False}
                 ):
-                    import contextlib
-                    import io
-                    import json
-
                     buf = io.StringIO()
                     with contextlib.redirect_stdout(buf):
                         pai.cmd_doctor(args)
@@ -1079,12 +1055,12 @@ class TestIngestDifferential(unittest.TestCase):
                         shadow_check["detail"], "fallback to Python active"
                     )
 
-            # 2. Comparison disabled
-            os.environ["PAI_RUST_FALLBACK_PYTHON"] = "0"
-            os.environ["PAI_SHADOW_COMPARE"] = "0"
-            pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = False
-            pai_core_bridge.PAI_SHADOW_COMPARE = False
-
+        # 2. Comparison disabled
+        with pai_core_bridge.scoped_bridge_flags(
+            use_rust_core=True,
+            fallback_python=False,
+            shadow_compare=False,
+        ):
             with mock.patch("sandbox.probe_system_boundary", return_value=(True, "OK")):
                 with mock.patch(
                     "pai.probe_ollama_server", return_value={"reachable": False}
@@ -1097,27 +1073,6 @@ class TestIngestDifferential(unittest.TestCase):
                         c for c in res["checks"] if c["check"] == "core_bridge_shadow"
                     )
                     self.assertEqual(shadow_check["detail"], "comparison disabled")
-        finally:
-            if old_core is not None:
-                os.environ["PAI_USE_RUST_CORE"] = old_core
-                pai_core_bridge.PAI_USE_RUST_CORE = old_core == "1"
-            else:
-                os.environ.pop("PAI_USE_RUST_CORE", None)
-                pai_core_bridge.PAI_USE_RUST_CORE = False
-
-            if old_fallback is not None:
-                os.environ["PAI_RUST_FALLBACK_PYTHON"] = old_fallback
-                pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = old_fallback == "1"
-            else:
-                os.environ.pop("PAI_RUST_FALLBACK_PYTHON", None)
-                pai_core_bridge.PAI_RUST_FALLBACK_PYTHON = False
-
-            if old_shadow is not None:
-                os.environ["PAI_SHADOW_COMPARE"] = old_shadow
-                pai_core_bridge.PAI_SHADOW_COMPARE = old_shadow == "1"
-            else:
-                os.environ.pop("PAI_SHADOW_COMPARE", None)
-                pai_core_bridge.PAI_SHADOW_COMPARE = True
 
     def test_relative_path_with_directory_component_without_root_parity(self):
         """
@@ -1153,9 +1108,7 @@ class TestIngestDifferential(unittest.TestCase):
                 has_binary = False
 
             if has_binary:
-                orig_core = pai_core_bridge.PAI_USE_RUST_CORE
-                try:
-                    pai_core_bridge.PAI_USE_RUST_CORE = True
+                with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
                     rust_item, rust_rej = pai_core_bridge.ingest_file(
                         rel_path, root_path=None
                     )
@@ -1173,8 +1126,6 @@ class TestIngestDifferential(unittest.TestCase):
                     )
                     self.assertEqual(py_rej.path, rust_rej.path)
                     self.assertEqual(py_rej.reason_code, rust_rej.reason_code)
-                finally:
-                    pai_core_bridge.PAI_USE_RUST_CORE = orig_core
 
     def test_lone_surrogate_filename_handled_without_bridge_crash(self):
         """
@@ -1183,16 +1134,12 @@ class TestIngestDifferential(unittest.TestCase):
         returning an INVALID_FILENAME rejection in both Python and Rust-authoritative mode.
         """
         surrogate_path = "bad_\ud800_name.txt"
-        orig_core = pai_core_bridge.PAI_USE_RUST_CORE
-        try:
-            pai_core_bridge.PAI_USE_RUST_CORE = True
+        with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
             item, rej = pai_core_bridge.ingest_file(surrogate_path)
             self.assertIsNone(item)
             self.assertIsNotNone(rej)
             self.assertEqual(rej.reason_code, "INVALID_FILENAME")
             self.assertIn("\ufffd", rej.path)
-        finally:
-            pai_core_bridge.PAI_USE_RUST_CORE = orig_core
 
     def test_bridge_protocol_error_distinction(self):
         """
@@ -1201,9 +1148,7 @@ class TestIngestDifferential(unittest.TestCase):
         """
         from unittest import mock
 
-        orig_core = pai_core_bridge.PAI_USE_RUST_CORE
-        try:
-            pai_core_bridge.PAI_USE_RUST_CORE = True
+        with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
             with mock.patch(
                 "pai_core_bridge.find_core_binary", return_value="dummy_bin"
             ):
@@ -1214,8 +1159,6 @@ class TestIngestDifferential(unittest.TestCase):
                     with self.assertRaises(pai_core_bridge.BridgeProtocolError) as ctx:
                         pai_core_bridge.call_core_bridge("test_op")
                     self.assertIn("pai-core bridge failed", str(ctx.exception))
-        finally:
-            pai_core_bridge.PAI_USE_RUST_CORE = orig_core
 
     def test_scan_secret_content_with_replacement_char_calls_bridge(self):
         """
@@ -1225,9 +1168,7 @@ class TestIngestDifferential(unittest.TestCase):
         """
         from unittest import mock
 
-        orig_core = pai_core_bridge.PAI_USE_RUST_CORE
-        try:
-            pai_core_bridge.PAI_USE_RUST_CORE = True
+        with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
             try:
                 pai_core_bridge.find_core_binary()
                 has_bin = True
@@ -1257,8 +1198,6 @@ class TestIngestDifferential(unittest.TestCase):
                         "call_core_bridge must NOT be invoked for text with lone surrogates",
                     )
                     self.assertIsNone(res_surrogate)
-        finally:
-            pai_core_bridge.PAI_USE_RUST_CORE = orig_core
 
 
 if __name__ == "__main__":

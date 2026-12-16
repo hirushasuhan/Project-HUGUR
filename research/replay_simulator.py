@@ -13,7 +13,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set
 
 _DEFAULT_MAX_STEPS = 12
 _MAX_STEPS_CEILING = 100
@@ -226,74 +226,3 @@ class ReplayToolProvider:
             matched=True,
             match_tier=tier,
         )
-
-
-def run_replay_episode(
-    *,
-    prompt: str,
-    spans: List[Dict[str, Any]],
-    step_fn: Callable[[List[Dict[str, Any]], List[Dict[str, Any]]], Dict[str, Any]],
-    system_prompt: str = "",
-    tool_defs: Optional[List[Dict[str, Any]]] = None,
-    max_steps_override: Optional[int] = None,
-) -> Dict[str, Any]:
-    """Runs one model evaluation episode against a `ReplayToolProvider` cleanly."""
-    provider = ReplayToolProvider.from_trace_spans(spans, tool_defs=tool_defs)
-    max_steps = resolve_max_steps(
-        recorded_tool_calls=len(provider.recorded_calls), override=max_steps_override
-    )
-    messages: List[Dict[str, Any]] = []
-    if system_prompt.strip():
-        messages.append({"role": "system", "content": system_prompt.strip()})
-    messages.append({"role": "user", "content": prompt})
-
-    called_tools: List[str] = []
-    final_output = ""
-    finish_reason = "stop"
-    incomplete = False
-
-    for step_idx in range(max_steps):
-        turn = step_fn(messages, provider.tool_defs) or {}
-        finish_reason = str(turn.get("finish_reason") or "stop")
-        if finish_reason in INCOMPLETE_FINISH_REASONS:
-            incomplete = True
-        tool_calls = turn.get("tool_calls") or []
-        content = str(turn.get("content") or "")
-        if not tool_calls:
-            final_output = content
-            break
-
-        messages.append(
-            {"role": "assistant", "content": content, "tool_calls": tool_calls}
-        )
-        for tc in tool_calls:
-            tname = str(tc.get("name") or "")
-            targs = tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {}
-            called_tools.append(provider.original_name(tname))
-            res = provider.execute(tname, targs)
-            messages.append(
-                {
-                    "role": "tool",
-                    "name": tname,
-                    "content": res.content
-                    if not res.error
-                    else f"ERROR: {res.error}\n{res.content}".strip(),
-                }
-            )
-    else:
-        incomplete = True
-
-    return {
-        "final_output": final_output,
-        "called_tools": called_tools,
-        "steps_used": len(called_tools) + 1,
-        "max_steps": max_steps,
-        "finish_reason": finish_reason,
-        "incomplete": incomplete,
-        "replay_stats": {
-            "exact_hits": provider.exact_hits,
-            "idempotent_hits": provider.idempotent_hits,
-            "fuzzy_hits": provider.fuzzy_hits,
-            "misses": provider.misses,
-        },
-    }

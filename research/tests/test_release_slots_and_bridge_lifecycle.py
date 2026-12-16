@@ -280,6 +280,79 @@ class TestVersionedReleaseSlots(unittest.TestCase):
             self.assertTrue((releases / "1.5.3").is_dir())
             self.assertTrue((releases / ".staging-1.5.4-abc").is_dir())
 
+    def test_simulated_update_blocked_in_signed_mode_and_does_not_advance_highest_seen_in_dev(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "HUGUR"
+            slot1 = pai_dir / "releases" / "1.5.1"
+            slot1.mkdir(parents=True)
+            (slot1 / "VERSION").write_text("1.5.1", encoding="utf-8")
+            (pai_dir / "releases" / "current.json").write_text(
+                json.dumps({"version": "1.5.1", "previous": None}),
+                encoding="utf-8",
+            )
+            (pai_dir / "state.json").write_text(
+                json.dumps({"highest_seen": "1.5.1"}), encoding="utf-8"
+            )
+
+            # 1. Production / signed mode rejects is_simulated, removes pending_update.json, leaves state untouched
+            (pai_dir / "pending_update.json").write_text(
+                json.dumps(
+                    {
+                        "target_version": "999.0.0",
+                        "is_simulated": True,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch.dict(
+                os.environ,
+                {
+                    "HUGUR_INSTALL_DIR": str(pai_dir),
+                    "PAI_REQUIRE_SIGNED_UPDATE": "1",
+                    "PAI_ENV": "production",
+                },
+            ):
+                self.assertFalse(apu.check_and_apply_pending())
+
+            self.assertFalse((pai_dir / "pending_update.json").exists())
+            self.assertFalse((pai_dir / "releases" / "999.0.0").exists())
+            cur = json.loads(
+                (pai_dir / "releases" / "current.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(cur["version"], "1.5.1")
+            state = json.loads((pai_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["highest_seen"], "1.5.1")
+
+            # 2. Dev override allows simulated update without advancing highest_seen
+            (pai_dir / "pending_update.json").write_text(
+                json.dumps(
+                    {
+                        "target_version": "9.9.9",
+                        "is_simulated": True,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch.dict(
+                os.environ,
+                {
+                    "HUGUR_INSTALL_DIR": str(pai_dir),
+                    "PAI_ALLOW_UNSIGNED_DEV_UPDATE": "1",
+                    "PAI_ENV": "test",
+                },
+            ):
+                os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
+                self.assertTrue(apu.check_and_apply_pending())
+
+            cur_dev = json.loads(
+                (pai_dir / "releases" / "current.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(cur_dev["version"], "9.9.9")
+            state_dev = json.loads((pai_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_dev["highest_seen"], "1.5.1")
+
 
 class TestLauncherAndBridgeReleaseResolution(unittest.TestCase):
     """Verify desktop_launcher.py and bridge_server.py resolve from releases/current.json with flat fallback."""
@@ -581,10 +654,270 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
         self.assertGreater(spawn_idx, setup_idx)
         self.assertNotIn("spawn_bridge_daemon()", main_body[:single_inst_idx])
 
-        # Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE must be configured
+        # Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and JOB_OBJECT_LIMIT_BREAKAWAY_OK must be configured
         self.assertIn("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE", main_rs)
+        self.assertIn("JOB_OBJECT_LIMIT_BREAKAWAY_OK", main_rs)
+        self.assertIn(
+            "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK",
+            main_rs,
+        )
         self.assertIn("AssignProcessToJobObject", main_rs)
         self.assertIn("mod release_slots;", main_rs)
+
+    def test_signed_release_slot_immutability_and_prerelease_upgrade(self):
+        """A signed release activated by check_and_apply_pending remains immutable and passes Updater.verify_release re-verification."""
+        import ed25519_ref
+        from updater import MANIFEST, SIGNATURE, Updater, build_manifest
+
+        seed = bytes(range(32))
+        pub = ed25519_ref.secret_to_public(seed)
+        const_sha = hashlib.sha256(b"test constitution").hexdigest()
+
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "HUGUR"
+            trust_dir = pai_dir / "research"
+            trust_dir.mkdir(parents=True)
+            (trust_dir / "trust.json").write_text(
+                json.dumps(
+                    {
+                        "keys": [
+                            {"id": "rel-1", "public_hex": pub.hex(), "revoked": False}
+                        ],
+                        "constitution_sha256": const_sha,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (pai_dir / "state.json").write_text(
+                json.dumps({"highest_seen": "1.5.4-beta.1"}),
+                encoding="utf-8",
+            )
+
+            # Build a signed pai-desktop release zip for 1.5.4-beta.2
+            src_dir = Path(td) / "rel_src"
+            (src_dir / "ui").mkdir(parents=True)
+            (src_dir / "ui" / "index.html").write_text(
+                "<html>1.5.4-beta.2</html>", encoding="utf-8"
+            )
+            (src_dir / "bridge_server.py").write_text(
+                'PAI_CURRENT_VERSION = "1.5.4-beta.2"\n', encoding="utf-8"
+            )
+            manifest_bytes = build_manifest(
+                str(src_dir), "pai-desktop", "1.5.4-beta.2", const_sha
+            )
+            sig_bytes = ed25519_ref.sign(seed, manifest_bytes)
+            (src_dir / MANIFEST).write_bytes(manifest_bytes)
+            (src_dir / SIGNATURE).write_bytes(sig_bytes)
+
+            rel_zip = Path(td) / "hugur-1.5.4-beta.2.zip"
+            with zipfile.ZipFile(rel_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+                for p in sorted(src_dir.rglob("*")):
+                    if p.is_file():
+                        zf.write(p, p.relative_to(src_dir).as_posix())
+
+            (pai_dir / "pending_update.json").write_text(
+                json.dumps(
+                    {
+                        "target_version": "1.5.4-beta.2",
+                        "staged_path": str(rel_zip),
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with patch.dict(
+                os.environ,
+                {"HUGUR_INSTALL_DIR": str(pai_dir), "PAI_REQUIRE_SIGNED_UPDATE": "1"},
+            ):
+                self.assertTrue(apu.check_and_apply_pending())
+
+            slot_dir = pai_dir / "releases" / "1.5.4-beta.2"
+            self.assertTrue(slot_dir.is_dir())
+            # Signed slot must NOT have unlisted VERSION file stamped into it
+            self.assertFalse((slot_dir / "VERSION").exists())
+            cur = json.loads(
+                (pai_dir / "releases" / "current.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(cur["version"], "1.5.4-beta.2")
+            state = json.loads((pai_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["highest_seen"], "1.5.4-beta.2")
+
+            # Subsequent Updater.verify_release(slot_dir, check_rollback=False) must pass with zero tampering or unlisted files
+            verifier = Updater(str(trust_dir), str(pai_dir), product="pai-desktop")
+            reverified = verifier.verify_release(str(slot_dir), check_rollback=False)
+            self.assertEqual(reverified.version, "1.5.4-beta.2")
+
+    def test_signed_release_target_version_spoofing_rejected(self):
+        """Negative control: signed 1.2.0 release with spoofed target_version='9.9.9' is rejected with no state change."""
+        import ed25519_ref
+        from updater import MANIFEST, SIGNATURE, build_manifest
+
+        seed = bytes(range(32))
+        pub = ed25519_ref.secret_to_public(seed)
+        const_sha = hashlib.sha256(b"test constitution").hexdigest()
+
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "HUGUR"
+            trust_dir = pai_dir / "research"
+            trust_dir.mkdir(parents=True)
+            (trust_dir / "trust.json").write_text(
+                json.dumps(
+                    {
+                        "keys": [
+                            {"id": "rel-1", "public_hex": pub.hex(), "revoked": False}
+                        ],
+                        "constitution_sha256": const_sha,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (pai_dir / "releases" / "1.1.0").mkdir(parents=True)
+            (pai_dir / "releases" / "current.json").write_text(
+                json.dumps({"version": "1.1.0", "previous": None}),
+                encoding="utf-8",
+            )
+            (pai_dir / "state.json").write_text(
+                json.dumps({"highest_seen": "1.1.0"}),
+                encoding="utf-8",
+            )
+
+            src_dir = Path(td) / "rel_120"
+            (src_dir / "ui").mkdir(parents=True)
+            (src_dir / "ui" / "index.html").write_text(
+                "<html>1.2.0</html>", encoding="utf-8"
+            )
+            manifest_bytes = build_manifest(
+                str(src_dir), "pai-desktop", "1.2.0", const_sha
+            )
+            sig_bytes = ed25519_ref.sign(seed, manifest_bytes)
+            (src_dir / MANIFEST).write_bytes(manifest_bytes)
+            (src_dir / SIGNATURE).write_bytes(sig_bytes)
+
+            rel_zip = Path(td) / "hugur-1.2.0.zip"
+            with zipfile.ZipFile(rel_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+                for p in sorted(src_dir.rglob("*")):
+                    if p.is_file():
+                        zf.write(p, p.relative_to(src_dir).as_posix())
+
+            (pai_dir / "pending_update.json").write_text(
+                json.dumps(
+                    {
+                        "target_version": "9.9.9",
+                        "staged_path": str(rel_zip),
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with patch.dict(
+                os.environ,
+                {"HUGUR_INSTALL_DIR": str(pai_dir), "PAI_REQUIRE_SIGNED_UPDATE": "1"},
+            ):
+                self.assertFalse(apu.check_and_apply_pending())
+
+            self.assertFalse((pai_dir / "releases" / "9.9.9").exists())
+            self.assertFalse((pai_dir / "releases" / "1.2.0").exists())
+            cur = json.loads(
+                (pai_dir / "releases" / "current.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(cur["version"], "1.1.0")
+            state = json.loads((pai_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["highest_seen"], "1.1.0")
+
+    def test_windows_fallback_taskkill_and_relaunch_breakaway_flags(self):
+        """Mocked Windows apply_and_restart with app_pid=None runs taskkill for desktop exes and relaunches with breakaway flags."""
+        expected_breakaway_flags = 0x01000000 | 0x08000000 | 0x00000200
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "HUGUR"
+            pai_dir.mkdir(parents=True)
+            win_exe = pai_dir / "hugur-desktop.exe"
+            win_exe.write_bytes(b"MZ")
+            (pai_dir / "pending_update.json").write_text(
+                json.dumps(
+                    {"app_pid": None, "bridge_pid": None, "launch_exe": str(win_exe)}
+                ),
+                encoding="utf-8",
+            )
+
+            with (
+                patch.dict(os.environ, {"HUGUR_INSTALL_DIR": str(pai_dir)}),
+                patch.object(apu.sys, "platform", "win32"),
+                patch.object(apu.time, "sleep"),
+                patch.object(apu, "check_and_apply_pending", return_value=True),
+                patch.object(apu.subprocess, "run") as mock_run,
+                patch.object(apu.subprocess, "Popen") as mock_popen,
+            ):
+                applied = apu.apply_and_restart(grace_seconds=0)
+
+            self.assertTrue(applied)
+            taskkill_cmds = [call.args[0] for call in mock_run.call_args_list]
+            self.assertIn(["taskkill", "/F", "/IM", "hugur-desktop.exe"], taskkill_cmds)
+            self.assertIn(["taskkill", "/F", "/IM", "pai-desktop.exe"], taskkill_cmds)
+            self.assertTrue(mock_popen.called)
+            self.assertEqual(
+                mock_popen.call_args.kwargs.get("creationflags"),
+                expected_breakaway_flags,
+            )
+
+            # Exception during Windows fallback cleanup must be logged via _log_update instead of silently ignored
+            with (
+                patch.dict(os.environ, {"HUGUR_INSTALL_DIR": str(pai_dir)}),
+                patch.object(apu.sys, "platform", "win32"),
+                patch.object(apu.time, "sleep"),
+                patch.object(apu, "check_and_apply_pending", return_value=True),
+                patch.object(apu, "_log_update") as mock_log,
+                patch.object(
+                    apu.subprocess, "run", side_effect=OSError("taskkill failed")
+                ),
+                patch.object(apu.subprocess, "Popen"),
+            ):
+                apu.apply_and_restart(grace_seconds=0)
+            self.assertTrue(
+                any(
+                    "Windows fallback process cleanup failed" in str(c.args[0])
+                    for c in mock_log.call_args_list
+                )
+            )
+
+    def test_bridge_apply_update_spawns_applicator_with_breakaway_flags_on_windows(
+        self,
+    ):
+        """bridge_server.py spawns apply_pending_update.py --restart with CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP on Windows."""
+        expected_flags = 0x01000000 | 0x08000000 | 0x00000200
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "HUGUR"
+            pai_dir.mkdir(parents=True)
+            staged_zip = pai_dir / "staged.zip"
+            staged_zip.write_bytes(b"PK")
+
+            mgr = bridge_server.PAIUpdateManager()
+            mgr.download_state.update(
+                {
+                    "status": "ready",
+                    "target_version": "1.6.0",
+                    "staged_path": str(staged_zip),
+                    "manifest_path": None,
+                    "signature_path": None,
+                    "expected_sha256": None,
+                    "is_simulated": False,
+                    "verification_mode": "signed",
+                }
+            )
+
+            with (
+                patch.dict(os.environ, {"HUGUR_INSTALL_DIR": str(pai_dir)}),
+                patch.object(bridge_server.sys, "platform", "win32"),
+                patch.object(bridge_server.subprocess, "Popen") as mock_popen,
+            ):
+                res = mgr.apply_update()
+
+            self.assertTrue(res.get("success"), f"apply_update failed: {res}")
+            self.assertTrue(mock_popen.called)
+            spawn_cmd = mock_popen.call_args.args[0]
+            self.assertIn("--restart", spawn_cmd)
+            self.assertEqual(
+                mock_popen.call_args.kwargs.get("creationflags"), expected_flags
+            )
 
 
 if __name__ == "__main__":

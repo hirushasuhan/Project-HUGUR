@@ -1891,7 +1891,7 @@ class SkillDistiller:
         selected = self.plugin_mgr.select_active_skills(
             query=query,
             base_catalog=base_catalog,
-            max_items=6,
+            max_items=8,
             project_path=project_path,
             force_skill_ids=force_skill_ids,
         )
@@ -1901,6 +1901,7 @@ class SkillDistiller:
             max_chars=skill_budget,
             project_path=project_path,
             force_skill_ids=force_skill_ids,
+            preselected=selected,
         )
         if instinct_blk:
             ctx = f"{ctx}\n\n# Active Scoped Instincts\n{instinct_blk}".strip()
@@ -1916,7 +1917,7 @@ class SkillDistiller:
                 "usage_count": s["usage_count"],
                 "forced": bool(s.get("forced", False)),
             }
-            for s in selected
+            for s in selected[:6]
             if s.get("id") and s["id"] != "_core_capabilities"
         ]
         return ctx, applied_meta

@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
@@ -108,6 +109,23 @@ except ModuleNotFoundError:
         TicketBoard = None  # type: ignore
 
 
+_DEFAULT_SKILL_DISTILLER_LOCK = threading.Lock()
+_DEFAULT_SKILL_DISTILLER: Optional[Any] = None
+
+
+def _get_default_skill_distiller() -> Optional[Any]:
+    """Returns a shared default SkillDistiller so PluginBundleManager caches stay warm across team runs."""
+    global _DEFAULT_SKILL_DISTILLER
+    if SkillDistiller is None:
+        return None
+    with _DEFAULT_SKILL_DISTILLER_LOCK:
+        if _DEFAULT_SKILL_DISTILLER is None or not isinstance(
+            _DEFAULT_SKILL_DISTILLER, SkillDistiller
+        ):
+            _DEFAULT_SKILL_DISTILLER = SkillDistiller()
+        return _DEFAULT_SKILL_DISTILLER
+
+
 def _is_internet_allowed_safely() -> bool:
     """Return current internet toggle cleanly (fail-closed False on error)."""
     try:
@@ -146,9 +164,9 @@ def _has_usable_cloud_models() -> bool:
                 has_usable_cloud_keys,
                 load_cloud_config,
             )
-        if has_usable_cloud_keys():
-            return True
         cfg = load_cloud_config() or {}
+        if has_usable_cloud_keys(cfg=cfg):
+            return True
         if cfg.get("configured_models"):
             return True
         return any(
@@ -258,24 +276,6 @@ def get_role_agent_card(role: str) -> Dict[str, Any]:
     """Returns least-privilege Agent Card capability policy for a multi-agent role."""
     key = (role or "").strip().lower()
     return dict(AGENT_CAPABILITY_CARDS.get(key, AGENT_CAPABILITY_CARDS["qa_engineer"]))
-
-
-def make_role_mcp_broker(
-    role: str,
-    confirm: Optional[Callable[[ToolRequest], bool]] = None,
-    max_calls: Optional[int] = 25,
-) -> ToolBroker:
-    """Constructs a role-scoped ToolBroker enforcing least-privilege MCP access."""
-    card = get_role_agent_card(role)
-    tools = [
-        Tool(
-            "mcp_call_tool",
-            card["max_risk"],
-            lambda server="", tool="", arguments=None: True,
-        )
-    ]
-    grants = [Grant("mcp_call_tool", max_calls=max_calls)]
-    return ToolBroker(tools=tools, grants=grants, confirm=confirm)
 
 
 def _contains_untrusted_marker(text: Optional[str]) -> bool:
@@ -2986,9 +2986,11 @@ class MultiAgentTeam:
         effective_skills_ctx = learned_skills_context
         if not effective_skills_ctx and SkillDistiller is not None:
             try:
-                effective_skills_ctx, _ = SkillDistiller().build_skills_context(
-                    query=task_prompt, max_chars=1400
-                )
+                distiller = _get_default_skill_distiller()
+                if distiller is not None:
+                    effective_skills_ctx, _ = distiller.build_skills_context(
+                        query=task_prompt, max_chars=1400
+                    )
             except Exception:
                 effective_skills_ctx = ""
         if summoned_ctx_xml:
@@ -3354,7 +3356,6 @@ class MultiAgentTeam:
             if sparse_sdl and not sparse_sdl.startswith(
                 "# Schema introspection failed:"
             ):
-                _ = True
                 effective_tainted = True
                 results["graphql_context"] = ingest.wrap_untrusted_envelope(
                     sparse_sdl,
@@ -3969,12 +3970,17 @@ class MultiAgentTeam:
             and not self._service_offline
         ):
             try:
-                learned = SkillDistiller().learn_from_sprint(
-                    task_prompt=task_prompt,
-                    code_updates=results["code_updates"],
-                    qa_verdict=qa_out,
-                    plan=plan_out,
-                    workspace_dir=str(active_project_dir or ""),
+                distiller = _get_default_skill_distiller()
+                learned = (
+                    distiller.learn_from_sprint(
+                        task_prompt=task_prompt,
+                        code_updates=results["code_updates"],
+                        qa_verdict=qa_out,
+                        plan=plan_out,
+                        workspace_dir=str(active_project_dir or ""),
+                    )
+                    if distiller is not None
+                    else None
                 )
                 if learned is not None:
                     results["learned_skill"] = {

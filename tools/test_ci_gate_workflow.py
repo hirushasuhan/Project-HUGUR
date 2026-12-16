@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Unit tests for the Windows CI aggregator gate, ruleset spec, and docs.
+
+Uses Python stdlib only so it runs in any repository environment without extra
+dependencies. Executes the inline Python script directly extracted from the
+`ci-gate` job in `.github/workflows/windows-ci.yml` against both positive and
+negative controls (failure, cancelled, skipped, empty, malformed).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "windows-ci.yml"
+RULESET_PATH = REPO_ROOT / ".github" / "rulesets" / "master-ci-gate.json"
+PR_TEMPLATE_PATH = REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
+CONTRIBUTING_PATH = REPO_ROOT / "CONTRIBUTING.md"
+DOD_PATH = REPO_ROOT / "docs" / "DEFINITION_OF_DONE.md"
+FREEZE_PATH = REPO_ROOT / "docs" / "FREEZE_CHECKLIST.md"
+
+REQUIRED_UPSTREAM_JOBS = (
+    "python-research",
+    "rust-core",
+    "linux-portability",
+    "packaging-ci",
+)
+
+
+def extract_top_level_jobs(workflow_text: str) -> list[str]:
+    """Return all job IDs defined at 2-space indentation under `jobs:`."""
+    jobs: list[str] = []
+    in_jobs = False
+    for line in workflow_text.splitlines():
+        if re.match(r"^jobs:\s*$", line):
+            in_jobs = True
+            continue
+        if in_jobs and re.match(r"^\S", line):
+            break
+        if in_jobs:
+            m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+            if m:
+                jobs.append(m.group(1))
+    return jobs
+
+
+def extract_job_block(workflow_text: str, job_id: str) -> str:
+    """Return the indented YAML block for a single job under `jobs:`."""
+    lines = workflow_text.splitlines()
+    start = None
+    for idx, line in enumerate(lines):
+        if re.match(rf"^  {re.escape(job_id)}:\s*$", line):
+            start = idx
+            break
+    if start is None:
+        raise AssertionError(f"Job {job_id!r} not found in {WORKFLOW_PATH}")
+
+    end = len(lines)
+    for idx in range(start + 1, len(lines)):
+        if re.match(r"^  [A-Za-z0-9_-]+:\s*$", lines[idx]) or re.match(
+            r"^\S", lines[idx]
+        ):
+            end = idx
+            break
+    return "\n".join(lines[start:end])
+
+
+def extract_ci_gate_python_script(workflow_text: str) -> str:
+    """Extract the heredoc Python script executed by the `ci-gate` job."""
+    block = extract_job_block(workflow_text, "ci-gate")
+    m = re.search(r"python3 - <<'PY'\n(.*?)\n\s*PY\b", block, flags=re.DOTALL)
+    if not m:
+        raise AssertionError("Could not locate python3 heredoc inside ci-gate job")
+    return textwrap.dedent(m.group(1))
+
+
+class TestCiGateWorkflow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        cls.ci_gate_block = extract_job_block(cls.workflow_text, "ci-gate")
+        cls.ci_gate_script = extract_ci_gate_python_script(cls.workflow_text)
+
+    def _run_gate_script(
+        self, needs_payload: str | None
+    ) -> tuple[subprocess.CompletedProcess[str], str]:
+        with tempfile.NamedTemporaryFile("w+", encoding="utf-8", delete=False) as tmp:
+            summary_path = tmp.name
+        try:
+            env = dict(os.environ)
+            env["GITHUB_STEP_SUMMARY"] = summary_path
+            if needs_payload is None:
+                env.pop("NEEDS_JSON", None)
+            else:
+                env["NEEDS_JSON"] = needs_payload
+            proc = subprocess.run(
+                [sys.executable, "-c", self.ci_gate_script],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            summary = Path(summary_path).read_text(encoding="utf-8")
+            return proc, summary
+        finally:
+            Path(summary_path).unlink(missing_ok=True)
+
+    def test_concurrency_cancels_prs_and_preserves_protected_branches(self) -> None:
+        m = re.search(
+            r"^concurrency:\s*\n(?P<body>(?:  .*\n)+)",
+            self.workflow_text,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(
+            m, "Top-level concurrency block missing from windows-ci.yml"
+        )
+        body = m.group("body")
+        self.assertIn("github.event.pull_request.number || github.ref", body)
+        self.assertIn(
+            "cancel-in-progress: ${{ github.event_name == 'pull_request' }}", body
+        )
+
+    def test_ci_gate_job_definition_and_needs(self) -> None:
+        self.assertIn("runs-on: ubuntu-latest", self.ci_gate_block)
+        self.assertIn("if: always()", self.ci_gate_block)
+        self.assertIn("NEEDS_JSON: ${{ toJSON(needs) }}", self.ci_gate_block)
+        # Keep runtime minimal: ci-gate does not need actions/checkout.
+        self.assertNotIn("actions/checkout", self.ci_gate_block)
+
+        needs_match = re.search(
+            r"^\s+needs:\s*\[([^\]]+)\]", self.ci_gate_block, flags=re.MULTILINE
+        )
+        self.assertIsNotNone(needs_match, "ci-gate must declare a needs list")
+        declared_needs = [
+            item.strip() for item in needs_match.group(1).split(",") if item.strip()
+        ]
+
+        for job in REQUIRED_UPSTREAM_JOBS:
+            self.assertIn(job, declared_needs)
+
+        # Every non-gate job in windows-ci.yml must be registered in ci-gate.needs.
+        all_non_gate_jobs = [
+            j for j in extract_top_level_jobs(self.workflow_text) if j != "ci-gate"
+        ]
+        self.assertEqual(set(declared_needs), set(all_non_gate_jobs))
+
+    def test_live_network_step_remains_informational(self) -> None:
+        py_block = extract_job_block(self.workflow_text, "python-research")
+        m = re.search(
+            r"- name: Verify Ingestion & Raw Transport \(live network - informational, must not block merges\)\n(?P<step>(?:        .*\n)+)",
+            py_block,
+        )
+        self.assertIsNotNone(
+            m, "Informational live-network step missing from python-research"
+        )
+        self.assertIn("continue-on-error: true", m.group("step"))
+
+    def test_ci_gate_script_positive_control_all_success(self) -> None:
+        payload = json.dumps(
+            {job: {"result": "success"} for job in REQUIRED_UPSTREAM_JOBS}
+        )
+        proc, summary = self._run_gate_script(payload)
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Expected pass, got stderr={proc.stderr!r} stdout={proc.stdout!r}",
+        )
+        self.assertIn("all 4 required upstream jobs succeeded", proc.stdout)
+        for job in REQUIRED_UPSTREAM_JOBS:
+            self.assertIn(f"| `{job}` | `success` | PASS |", summary)
+
+    def test_ci_gate_script_negative_controls_fail_closed(self) -> None:
+        for bad_result in ("failure", "cancelled", "skipped"):
+            with self.subTest(bad_result=bad_result):
+                data = {job: {"result": "success"} for job in REQUIRED_UPSTREAM_JOBS}
+                data["linux-portability"] = {"result": bad_result}
+                proc, summary = self._run_gate_script(json.dumps(data))
+                self.assertNotEqual(
+                    proc.returncode, 0, f"ci-gate must fail when a job is {bad_result}"
+                )
+                self.assertIn(f"linux-portability={bad_result}", proc.stdout)
+                self.assertIn(
+                    f"| `linux-portability` | `{bad_result}` | FAIL |", summary
+                )
+
+        # Future job added to needs also fails closed if non-success.
+        with self.subTest(case="future_job_failure"):
+            data = {job: {"result": "success"} for job in REQUIRED_UPSTREAM_JOBS}
+            data["desktop-tauri-ci"] = {"result": "failure"}
+            proc, _ = self._run_gate_script(json.dumps(data))
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("desktop-tauri-ci=failure", proc.stdout)
+
+        # Empty, missing, and malformed payloads must fail closed.
+        for label, payload in (
+            ("empty_dict", "{}"),
+            ("missing_env", None),
+            ("malformed_json", "{not-json"),
+        ):
+            with self.subTest(case=label):
+                proc, _ = self._run_gate_script(payload)
+                self.assertNotEqual(
+                    proc.returncode, 0, f"ci-gate must fail closed for {label}"
+                )
+
+
+class TestMasterRulesetAndDocs(unittest.TestCase):
+    def test_ruleset_json_configuration(self) -> None:
+        data = json.loads(RULESET_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(data["target"], "branch")
+        self.assertEqual(data["enforcement"], "active")
+        includes = set(data["conditions"]["ref_name"]["include"])
+        self.assertIn("refs/heads/master", includes)
+        self.assertIn("refs/heads/build-stage", includes)
+        self.assertEqual(data["bypass_actors"], [])
+
+        rules_by_type = {rule["type"]: rule for rule in data["rules"]}
+        self.assertIn("deletion", rules_by_type)
+        self.assertIn("non_fast_forward", rules_by_type)
+        self.assertIn("pull_request", rules_by_type)
+        self.assertIn("required_status_checks", rules_by_type)
+
+        status_params = rules_by_type["required_status_checks"]["parameters"]
+        self.assertTrue(status_params["strict_required_status_checks_policy"])
+        contexts = [c["context"] for c in status_params["required_status_checks"]]
+        self.assertEqual(contexts, ["ci-gate"])
+
+    def test_documentation_lists_ci_gate_and_all_four_jobs(self) -> None:
+        for path in (CONTRIBUTING_PATH, DOD_PATH, FREEZE_PATH, PR_TEMPLATE_PATH):
+            with self.subTest(doc=path.relative_to(REPO_ROOT).as_posix()):
+                content = path.read_text(encoding="utf-8")
+                self.assertIn("ci-gate", content)
+                for job in REQUIRED_UPSTREAM_JOBS:
+                    self.assertIn(job, content)
+
+
+if __name__ == "__main__":
+    unittest.main()

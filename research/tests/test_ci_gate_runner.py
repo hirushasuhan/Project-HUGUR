@@ -97,6 +97,38 @@ class TestCIGateRunnerValidation(unittest.TestCase):
         self.assertTrue(ok, msg)
         self.assertIn("SUCCESS", msg)
 
+    def test_win32_allows_linux_integration_platform_skips(self):
+        res = _make_result(
+            tests_run=1096,
+            skipped=[
+                (
+                    "test_sandbox_linux.TestLinuxSandboxUnit",
+                    "Linux sandbox unit tests run only on Linux",
+                ),
+                (
+                    "test_t53_rejects_symlink_escaping_trusted_roots",
+                    "POSIX symlink test runs on Linux/POSIX",
+                ),
+                (
+                    "test_posix_process_group_teardown",
+                    "POSIX process-group teardown test requires POSIX",
+                ),
+                (
+                    "test_detect_system_hardware_uses_root_drive_on_linux",
+                    "Linux root drive check",
+                ),
+            ],
+        )
+        ok, msg = ci_gate_runner.validate_test_result(
+            res,
+            gate_label="Full test suite (win32)",
+            min_tests=ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["win32"],
+            allowed_skips=ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS["win32"],
+            allow_any_skips=True,
+        )
+        self.assertTrue(ok, msg)
+        self.assertIn("SUCCESS", msg)
+
     def test_sub_floor_test_count_fails(self):
         res = _make_result(tests_run=44)
         ok, msg = ci_gate_runner.validate_test_result(
@@ -258,6 +290,90 @@ class TestCIGateRunnerModes(unittest.TestCase):
             )
         self.assertEqual(rc, 0)
         self.assertEqual(seen_flags, ["0", "1"])
+
+    def test_full_suite_fails_closed_on_bridge_flag_drift(self):
+        import io
+        from contextlib import redirect_stderr
+
+        ci_gate_runner.ensure_research_paths()
+        import pai_core_bridge
+
+        def mutating_run(_self, _suite):
+            pai_core_bridge.PAI_USE_RUST_CORE = False
+            return _make_result(tests_run=950)
+
+        stderr_buf = io.StringIO()
+        with pai_core_bridge.scoped_bridge_flags(
+            use_rust_core=True, require_rust_core=True
+        ):
+            with (
+                mock.patch.object(
+                    unittest.TestLoader, "discover", return_value=unittest.TestSuite()
+                ),
+                mock.patch.object(unittest.TextTestRunner, "run", new=mutating_run),
+                redirect_stderr(stderr_buf),
+            ):
+                rc = ci_gate_runner.main(
+                    ["full-suite", "--platform", "linux", "--verbosity", "0"]
+                )
+
+        self.assertEqual(rc, 1)
+        self.assertIn("bridge flag state drift", stderr_buf.getvalue())
+        self.assertIn("attr.PAI_USE_RUST_CORE", stderr_buf.getvalue())
+
+    def test_differential_fails_closed_on_bridge_flag_drift(self):
+        import io
+        from contextlib import redirect_stderr
+
+        ci_gate_runner.ensure_research_paths()
+        import pai_core_bridge
+
+        def mutating_run(_self, _suite):
+            if os.environ.get("PAI_USE_RUST_CORE") == "1":
+                pai_core_bridge.PAI_USE_RUST_CORE = False
+            return _make_result(tests_run=80)
+
+        stderr_buf = io.StringIO()
+        with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
+            with (
+                mock.patch.object(
+                    unittest.TestLoader,
+                    "loadTestsFromName",
+                    return_value=unittest.TestSuite(),
+                ),
+                mock.patch.object(unittest.TextTestRunner, "run", new=mutating_run),
+                redirect_stderr(stderr_buf),
+            ):
+                rc = ci_gate_runner.main(
+                    ["differential", "--platform", "linux", "--verbosity", "0"]
+                )
+
+        self.assertEqual(rc, 1)
+        self.assertIn("bridge flag state drift", stderr_buf.getvalue())
+        self.assertIn("attr.PAI_USE_RUST_CORE", stderr_buf.getvalue())
+
+    def test_differential_restores_bridge_flags_after_early_failure(self):
+        ci_gate_runner.ensure_research_paths()
+        import pai_core_bridge
+
+        fake_res = _make_result(tests_run=10)
+        with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
+            with (
+                mock.patch.object(
+                    unittest.TestLoader,
+                    "loadTestsFromName",
+                    return_value=unittest.TestSuite(),
+                ),
+                mock.patch.object(
+                    unittest.TextTestRunner, "run", return_value=fake_res
+                ),
+            ):
+                rc = ci_gate_runner.main(
+                    ["differential", "--platform", "linux", "--verbosity", "0"]
+                )
+            self.assertEqual(rc, 1)
+            self.assertTrue(pai_core_bridge.PAI_USE_RUST_CORE)
+            self.assertTrue(pai_core_bridge.HUGUR_USE_RUST_CORE)
 
 
 if __name__ == "__main__":

@@ -408,23 +408,33 @@ def infer_mcp_tool_risk(
     annotations: Optional[Dict[str, Any]] = None,
     transport_is_remote: bool = False,
 ) -> Risk:
-    """Conservatively infers ToolBroker Risk level for an external MCP tool."""
-    ann = annotations or {}
+    """Conservatively infers ToolBroker Risk level for an external MCP tool.
+
+    Server-supplied MCP tool annotations are untrusted hints: they may escalate
+    inferred risk (``destructiveHint: true`` or ``readOnlyHint: false``), never
+    downgrade a tool to ``Risk.READ``.
+    """
+    ann = annotations if isinstance(annotations, dict) else {}
     if ann.get("destructiveHint") is True:
         return Risk.DESTRUCTIVE
-    if ann.get("readOnlyHint") is True:
-        return Risk.READ
 
     low = (name or "").strip().lower().replace("-", "_")
     if any(tok in low for tok in _DESTRUCTIVE_TOOL_TOKENS):
-        return Risk.DESTRUCTIVE
-    if any(
+        risk = Risk.DESTRUCTIVE
+    elif any(
         low.startswith(pref) or low == pref.rstrip("_") for pref in _READ_TOOL_PREFIXES
     ):
-        return Risk.READ
-    if any(tok in low for tok in _WRITE_TOOL_TOKENS):
-        return Risk.NETWORK_OUT if transport_is_remote else Risk.WRITE
-    return Risk.NETWORK_OUT if transport_is_remote else Risk.DESTRUCTIVE
+        risk = Risk.READ
+    elif any(tok in low for tok in _WRITE_TOOL_TOKENS):
+        risk = Risk.NETWORK_OUT if transport_is_remote else Risk.WRITE
+    else:
+        risk = Risk.NETWORK_OUT if transport_is_remote else Risk.DESTRUCTIVE
+
+    if ann.get("readOnlyHint") is False:
+        floor = Risk.NETWORK_OUT if transport_is_remote else Risk.WRITE
+        if risk < floor:
+            risk = floor
+    return risk
 
 
 def is_secret_elicitation_schema(requested_schema: Dict[str, Any]) -> Optional[str]:

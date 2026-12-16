@@ -4,22 +4,26 @@ Unit tests for tools/check_n_plus_1.py (installed copy verification and release 
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Optional
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tools.check_n_plus_1 import (  # noqa: E402
+    PINNED_BINARY_SHA256,
     PINNED_CORE_TREE,
     PINNED_RESEARCH_TREE,
+    check_n_plus_1_progress,
     verify_installed_copy,
 )
 
@@ -80,7 +84,10 @@ class TestCheckNPlus1(unittest.TestCase):
     def test_verify_installed_copy_clean(self) -> None:
         """Asserts that a valid installed directory matching pins is accepted."""
         install_dir = self._create_mock_installed_dir()
-        ok, res = verify_installed_copy(install_dir)
+        with patch(
+            "tools.check_n_plus_1.sha256_file", return_value=PINNED_BINARY_SHA256
+        ):
+            ok, res = verify_installed_copy(install_dir)
         self.assertTrue(res["manifest_found"])
         self.assertTrue(res["core_tree_match"])
         self.assertTrue(res["research_tree_match"])
@@ -125,14 +132,20 @@ class TestCheckNPlus1(unittest.TestCase):
         self.assertFalse(res["manifest_found"])
 
     def test_cli_installed_dir_invocation(self) -> None:
-        """Asserts running tools/check_n_plus_1.py with --installed-dir inspects the target directory."""
+        """Asserts check_n_plus_1_progress with custom_installed_dir inspects the target directory."""
         install_dir = self._create_mock_installed_dir()
-        script = REPO_ROOT / "tools" / "check_n_plus_1.py"
-        cmd = [sys.executable, str(script), "--installed-dir", str(install_dir)]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-        self.assertIn("[INSTALLED COPY]", proc.stdout)
-        self.assertIn("Installed Manifest      : FOUND", proc.stdout)
-        self.assertIn("Installed Core Binary   : MATCH", proc.stdout)
+        buf = io.StringIO()
+        with (
+            patch(
+                "tools.check_n_plus_1.sha256_file", return_value=PINNED_BINARY_SHA256
+            ),
+            contextlib.redirect_stdout(buf),
+        ):
+            check_n_plus_1_progress(custom_installed_dir=install_dir)
+        stdout = buf.getvalue()
+        self.assertIn("[INSTALLED COPY]", stdout)
+        self.assertIn("Installed Manifest      : FOUND", stdout)
+        self.assertIn("Installed Core Binary   : MATCH", stdout)
 
 
 if __name__ == "__main__":

@@ -34,13 +34,23 @@ if __package__:
     from . import automation
     from .capabilities import PermissionDenied, ToolRequest
     from .desktop_control import DesktopControlError, DesktopController
+    from .mcp_stdio_server import (
+        DEFAULT_MCP_PROTOCOL_VERSION,
+        dispatch_jsonrpc_request,
+        run_jsonrpc_stdio_loop,
+    )
 else:
     import automation
     from capabilities import PermissionDenied, ToolRequest
     from desktop_control import DesktopControlError, DesktopController
+    from mcp_stdio_server import (
+        DEFAULT_MCP_PROTOCOL_VERSION,
+        dispatch_jsonrpc_request,
+        run_jsonrpc_stdio_loop,
+    )
 
 
-MCP_PROTOCOL_VERSION = "2024-11-05"
+MCP_PROTOCOL_VERSION = DEFAULT_MCP_PROTOCOL_VERSION
 SERVER_INFO = {"name": "pai-windows-mcp", "version": "1.0.0"}
 
 TOOL_SCHEMAS: List[Dict[str, Any]] = [
@@ -337,88 +347,37 @@ class WindowsMCPServer:
         raise DesktopControlError(f"Unknown tool: {name}")
 
     def handle_request(self, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        req_id = payload.get("id")
-        method = payload.get("method", "")
-        params = payload.get("params") or {}
-
-        if method == "notifications/initialized":
-            return None
-
-        if method == "initialize":
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "protocolVersion": MCP_PROTOCOL_VERSION,
-                    "capabilities": {"tools": {}},
-                    "serverInfo": SERVER_INFO,
-                },
-            }
-
-        if method == "tools/list":
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {"tools": TOOL_SCHEMAS},
-            }
-
-        if method == "tools/call":
-            tool_name = str(params.get("name", ""))
-            tool_args = params.get("arguments") or {}
+        def _call_tool(tool_name: str, tool_args: Dict[str, Any]) -> Dict[str, Any]:
             try:
-                res = self._call_tool(tool_name, tool_args)
-                return {"jsonrpc": "2.0", "id": req_id, "result": res}
+                return self._call_tool(tool_name, tool_args)
             except (PermissionDenied, DesktopControlError, KeyError, ValueError) as exc:
                 return {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {
-                        "content": [{"type": "text", "text": f"Error: {exc}"}],
-                        "isError": True,
-                    },
+                    "content": [{"type": "text", "text": f"Error: {exc}"}],
+                    "isError": True,
                 }
             except Exception as exc:
                 if type(exc).__name__ == "PermissionDenied":
                     return {
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": {
-                            "content": [{"type": "text", "text": f"Error: {exc}"}],
-                            "isError": True,
-                        },
+                        "content": [{"type": "text", "text": f"Error: {exc}"}],
+                        "isError": True,
                     }
                 raise
 
-        return {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "error": {"code": -32601, "message": f"Method not found: {method}"},
-        }
+        return dispatch_jsonrpc_request(
+            payload,
+            server_info=SERVER_INFO,
+            tools=TOOL_SCHEMAS,
+            call_tool=_call_tool,
+            protocol_version=MCP_PROTOCOL_VERSION,
+        )
 
 
 def serve_stdio(allow_control: bool = False) -> int:
     confirm_fn = (lambda _req: True) if allow_control else None
     server = WindowsMCPServer(confirm=confirm_fn)
-    for line in sys.stdin:
-        raw = line.strip()
-        if not raw:
-            continue
-        try:
-            req = json.loads(raw)
-        except json.JSONDecodeError:
-            resp = {
-                "jsonrpc": "2.0",
-                "id": None,
-                "error": {"code": -32700, "message": "Parse error"},
-            }
-            sys.stdout.write(json.dumps(resp) + "\n")
-            sys.stdout.flush()
-            continue
-        resp = server.handle_request(req)
-        if resp is not None:
-            sys.stdout.write(json.dumps(resp) + "\n")
-            sys.stdout.flush()
-    return 0
+    return run_jsonrpc_stdio_loop(
+        server.handle_request, include_parse_error_detail=False
+    )
 
 
 if __name__ == "__main__":

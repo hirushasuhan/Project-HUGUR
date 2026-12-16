@@ -16,7 +16,6 @@ Prints a clear PASS / FAIL tabular summary and exits with code 0 on full consist
 from __future__ import annotations
 
 import argparse
-import hashlib
 import re
 import subprocess
 import sys
@@ -31,24 +30,13 @@ from packaging.build_payload import (  # noqa: E402
     EXPECTED_BINARY_SHA256,
     EXPECTED_CORE_TREE,
     EXPECTED_RESEARCH_TREE,
+    sha256_file,
 )
 from tools.check_n_plus_1 import (  # noqa: E402
     PINNED_BINARY_SHA256,
     PINNED_CORE_TREE,
     PINNED_RESEARCH_TREE,
 )
-
-
-def sha256_file(path: Path) -> str:
-    """Computes SHA-256 digest of a file in lowercase hex."""
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while True:
-            chunk = f.read(65536)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest().lower()
 
 
 def get_git_tree_hash(ref: str, subtree: str) -> str:
@@ -205,6 +193,21 @@ def check_pin_consistency(
                 else "MISMATCH"
             )
             lines.append(f"   [{match_str:8}] {src:30}: {val}")
+    lines.append("")
+
+    # 4. Native Python Extension Library SHA-256 (informational when present)
+    ext_name = "pai_core_ext.dll" if sys.platform == "win32" else "libpai_core_ext.so"
+    ext_file = REPO_ROOT / "core" / "target" / "release" / ext_name
+    actual_ext_sha = sha256_file(ext_file) if ext_file.is_file() else None
+    lines.append(
+        f"4. NATIVE EXTENSION ({ext_name}): {'PRESENT' if actual_ext_sha else 'NOT BUILT'}"
+    )
+    if actual_ext_sha:
+        lines.append(f"   [SHA-256 ] {f'file ({ext_name})':30}: {actual_ext_sha}")
+    else:
+        lines.append(
+            f"   [NOTE    ] {f'file ({ext_name})':30}: native extension not found in core/target/release"
+        )
     lines.append("")
 
     lines.append("=" * 80)

@@ -916,6 +916,109 @@ class TestSafeIngestModule(unittest.TestCase):
         self.assertIn("\ufffd", rej.path)
         self.assertNotIn("?", rej.path)
 
+    def test_scan_secret_content_multiline_export_prefix(self):
+        """Verifies multiline export prefixes and CRLF line endings match inline credentials."""
+        key = "pass" + "word"
+        secret_val = "s3cr3t_" + "prod_token_99"
+        lf_payload = f'# header\nexport\n{key} = "{secret_val}"\n# footer\n'
+        crlf_payload = f'# header\r\nexport\r\n{key} = "{secret_val}"\r\n# footer\r\n'
+        self.assertEqual(
+            scan_secret_content(lf_payload, file_path="deploy.sh"),
+            "inline_secret_assignment",
+        )
+        self.assertEqual(
+            scan_secret_content(lf_payload, file_path=None), "inline_secret_assignment"
+        )
+        self.assertEqual(
+            scan_secret_content(crlf_payload, file_path="deploy.sh"),
+            "inline_secret_assignment",
+        )
+        unquoted_crlf = f"DB_{key.upper()}={secret_val}\r\n"
+        self.assertEqual(
+            scan_secret_content(unquoted_crlf, file_path=".env"),
+            "inline_secret_assignment",
+        )
+
+    def test_scan_secret_content_sinhala_and_zwj_boundaries(self):
+        """Verifies adjacent Sinhala and ZWJ characters respect delimiter boundaries."""
+        key = "pass" + "word"
+        secret_val = "s3cr3t_" + "sinhala_val_42"
+        # Adjacent non-whitespace Sinhala or ZWJ before keyword must NOT match
+        for neg_line in (
+            f'\u0dc3\u0dd2\u0d82\u0dc4\u0dbd{key} = "{secret_val}"\n',
+            f'\u0dc3\u0dd2\u0d82\u0dc4\u0dbd\u200d{key} = "{secret_val}"\n',
+            f'\u200d{key} = "{secret_val}"\n',
+        ):
+            self.assertIsNone(scan_secret_content(neg_line, file_path="notes.py"))
+            self.assertIsNone(scan_secret_content(neg_line, file_path=None))
+
+        # Space- or newline-delimited Sinhala/ZWJ before keyword MUST match
+        for pos_line in (
+            f'\u0dc3\u0dd2\u0d82\u0dc4\u0dbd\u200d {key} = "{secret_val}"\n',
+            f'\u0dc3\u0dd2\u0d82\u0dc4\u0dbd\n{key} = "{secret_val}"\n',
+        ):
+            self.assertEqual(
+                scan_secret_content(pos_line, file_path="notes.py"),
+                "inline_secret_assignment",
+            )
+            self.assertEqual(
+                scan_secret_content(pos_line, file_path=None),
+                "inline_secret_assignment",
+            )
+
+    def test_scan_secret_content_long_s_and_length_expanding_unicode(self):
+        """Verifies long-s negative controls and index alignment after U+0130 length-expanding lower()."""
+        secret_val = "SuperSecret99!" + "_prod"
+        long_s_line = f'pas\u017fword = "{secret_val}"\n'
+        self.assertIsNone(scan_secret_content(long_s_line, file_path="src/auth.py"))
+        self.assertIsNone(scan_secret_content(long_s_line, file_path=None))
+
+        # U+0130 ('\u0130'.lower() has length 2) preceding a real credential must not shift slice indices
+        key = "pass" + "word"
+        mixed_text = ("\u0130stanbul header\n" * 10) + f'{key} = "{secret_val}"\n'
+        self.assertEqual(
+            scan_secret_content(mixed_text, file_path="src/auth.py"),
+            "inline_secret_assignment",
+        )
+        self.assertEqual(
+            scan_secret_content(mixed_text, file_path=None), "inline_secret_assignment"
+        )
+
+    def test_scan_secret_content_large_clean_json_performance_regression(self):
+        """Guards against regressions to full-text regex backtracking on large clean JSON payloads."""
+        import json
+        import statistics
+        import time
+
+        record = {
+            "id": "node-000001",
+            "role": "assistant",
+            "timestamp": "2026-12-13T12:00:00Z",
+            "metadata": {"tokens": 128, "latency_ms": 42, "status": "ok"},
+            "content": "The quick brown fox jumps over the lazy dog while analyzing repository architecture.",
+        }
+        # ~1 MB clean JSON payload
+        payload = json.dumps({"nodes": [record] * 3600}, indent=2)
+        self.assertGreaterEqual(len(payload), 900_000)
+
+        # Warmup
+        self.assertIsNone(scan_secret_content(payload, file_path=None))
+
+        samples_ms = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            res = scan_secret_content(payload, file_path=None)
+            samples_ms.append((time.perf_counter() - t0) * 1000.0)
+            self.assertIsNone(res)
+
+        median_ms = statistics.median(samples_ms)
+        # Full-text backtracking took ~340-390 ms; prefiltered scan takes ~20 ms.
+        self.assertLess(
+            median_ms,
+            150.0,
+            f"scan_secret_content on ~1 MB clean JSON regressed to {median_ms:.2f} ms",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

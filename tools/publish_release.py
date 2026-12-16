@@ -26,7 +26,18 @@ import sys
 import time
 from pathlib import Path
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from check_release_version import verify_release_versions  # noqa: E402
+from check_secrets import audit_repository_secrets  # noqa: E402
 
 SEMVER_REGEX = re.compile(
     r"^v?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?:-(?P<prerelease>[0-9A-Za-z.-]+))?$"
@@ -61,13 +72,46 @@ def validate_version(ver_str: str) -> tuple[str, str, bool]:
     return clean_ver, inferred_channel, is_prerelease
 
 
-def check_git_status() -> None:
-    res = run_cmd(["git", "status", "--porcelain"], check=False)
+def check_git_status(repo_root: Path = REPO_ROOT) -> None:
+    res = run_cmd(["git", "status", "--porcelain"], cwd=repo_root, check=False)
+    if res.returncode != 0:
+        sys.exit(f"Error: Failed to check git status: {res.stderr.strip()}")
     if res.stdout.strip():
-        print("⚠️ Warning: You have uncommitted changes in your working tree:")
-        for line in res.stdout.strip().splitlines()[:5]:
-            print(f"   {line}")
-        print("   It is recommended to commit your changes before tagging a release.\n")
+        lines = res.stdout.strip().splitlines()
+        preview = "\n".join(f"   {line}" for line in lines[:10])
+        sys.exit(
+            "Error: Working tree has uncommitted or untracked changes. "
+            "Commit or clean your working tree before publishing a release:\n"
+            f"{preview}"
+        )
+
+
+def check_version_alignment(expected_version: str, repo_root: Path = REPO_ROOT) -> None:
+    passed, _, _, errors = verify_release_versions(
+        expected_version=expected_version,
+        repo_root=repo_root,
+        include_core_crate=False,
+    )
+    if not passed:
+        details = "\n".join(f"   - {err}" for err in errors)
+        sys.exit(
+            f"Error: Release version '{expected_version}' does not match repository version files:\n"
+            f"{details}"
+        )
+
+
+def check_secret_hygiene(repo_root: Path = REPO_ROOT) -> None:
+    passed, violations = audit_repository_secrets(repo_root)
+    if not passed:
+        details = "\n".join(f"   - {v}" for v in violations)
+        sys.exit(f"Error: Secret scan (tools/check_secrets.py) failed:\n{details}")
+
+
+def run_preflight_checks(expected_version: str, repo_root: Path = REPO_ROOT) -> None:
+    """Fail-closed local preflight gate: clean git tree, version alignment, secret scan."""
+    check_git_status(repo_root=repo_root)
+    check_version_alignment(expected_version, repo_root=repo_root)
+    check_secret_hygiene(repo_root=repo_root)
 
 
 def main() -> None:
@@ -108,8 +152,14 @@ def main() -> None:
         action="store_true",
         help="Preview tag creation and payload parameters without modifying git or pushing",
     )
+    parser.add_argument(
+        "--repo-root",
+        default=str(REPO_ROOT),
+        help="Repository root path (default: auto-detected)",
+    )
 
     args = parser.parse_args()
+    repo_root = Path(args.repo_root).resolve()
 
     clean_ver, inferred_chan, is_prerelease = validate_version(args.version)
     channel = args.channel or inferred_chan
@@ -151,36 +201,40 @@ def main() -> None:
     print(f"  • Release Title:  {release_title}")
     print("=" * 68)
 
-    check_git_status()
+    run_preflight_checks(clean_ver, repo_root=repo_root)
 
     if args.dry_run:
-        print("🔍 [Dry-Run Active]: No git tags or remote pushes will be executed.")
+        print("[Dry-Run Active]: No git tags or remote pushes will be executed.")
         print(f"  Would create tag: {tag_name}")
         print(f"  Would push to:    git push origin {tag_name}")
         print(f"  GitHub Release Workflow will mark prerelease={is_prerelease}")
-        print("\n✅ Dry run validation successful.")
+        print(
+            "\n[OK] Dry run validation passed (clean git tree, version alignment, secret scan)."
+        )
         return
 
     # Check if tag already exists locally
-    check_tag = run_cmd(["git", "tag", "-l", tag_name], check=False)
+    check_tag = run_cmd(["git", "tag", "-l", tag_name], cwd=repo_root, check=False)
     if tag_name in check_tag.stdout.split():
         print(f"⚠️ Local tag '{tag_name}' already exists.")
         ans = (
             input(f"Overwrite existing local tag '{tag_name}'? [y/N]: ").strip().lower()
         )
         if ans == "y":
-            run_cmd(["git", "tag", "-d", tag_name])
+            run_cmd(["git", "tag", "-d", tag_name], cwd=repo_root)
         else:
             sys.exit("Aborted by user.")
 
     # Create annotated git tag
     print(f"📦 Creating local annotated git tag '{tag_name}'...")
-    run_cmd(["git", "tag", "-a", tag_name, "-m", release_title])
+    run_cmd(["git", "tag", "-a", tag_name, "-m", release_title], cwd=repo_root)
     print(f"✅ Created tag '{tag_name}'.")
 
     if args.push:
         print(f"🌐 Pushing tag '{tag_name}' to GitHub (origin)...")
-        push_res = run_cmd(["git", "push", "origin", tag_name], check=False)
+        push_res = run_cmd(
+            ["git", "push", "origin", tag_name], cwd=repo_root, check=False
+        )
         if push_res.returncode == 0:
             print(f"🎉 Successfully pushed '{tag_name}' to GitHub!")
             print("\n⚙️ GitHub Actions Workflow Triggered:")

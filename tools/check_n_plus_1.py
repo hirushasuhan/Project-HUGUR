@@ -34,8 +34,8 @@ REQUIRED_SPAN_DAYS = 14.0
 REQUIRED_SPAN_SECONDS = REQUIRED_SPAN_DAYS * 86400.0
 
 # Immutable pins for the N+1 Evaluation Window (governed by ADR-004, ADR-005, PACKAGING_SPEC)
-PINNED_CORE_TREE = "58cf28f0c8c7210d96b49e3e79f97ae969eeaf42"
-PINNED_RESEARCH_TREE = "6d591a24cf96a372c57903a2d9e27e724959a690"
+PINNED_CORE_TREE = "14c60746ca9a41d91aafd88cc0c7d98719cfe3a9"
+PINNED_RESEARCH_TREE = "dd94b32683bd158c8741c5089ead615f5e5d1613"
 PINNED_BINARY_SHA256 = (
     "6f13d49463c757f2f3e43506f9743c37f602196544ce8fa85d5c5ce9332e3efe"
 )
@@ -43,14 +43,8 @@ PINNED_BINARY_SHA256 = (
 
 def sha256_file(path: Path) -> str:
     """Computes hexadecimal SHA-256 digest of a file."""
-    h = hashlib.sha256()
     with open(path, "rb") as f:
-        while True:
-            chunk = f.read(65536)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest().lower()
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def get_default_installed_dir() -> Path:

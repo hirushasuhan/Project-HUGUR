@@ -11,11 +11,14 @@ Reduces OOM blocks and inference timeouts on 16 GB RAM + 6–8 GB VRAM systems b
 
 from __future__ import annotations
 
+import concurrent.futures
 import gc
 import json
+import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 try:
@@ -35,20 +38,82 @@ except ModuleNotFoundError:
     )
 
 
+def _read_linux_ram_stats(
+    meminfo_path: Path = Path("/proc/meminfo"),
+) -> Optional[Dict[str, float]]:
+    """Parses Linux /proc/meminfo for physical RAM, load %, and swap availability."""
+    try:
+        info: Dict[str, int] = {}
+        for line in meminfo_path.read_text(
+            encoding="ascii", errors="ignore"
+        ).splitlines():
+            k, _, rest = line.partition(":")
+            parts = rest.split()
+            if parts and parts[0].isdigit():
+                info[k] = int(parts[0])  # kB
+        total_kb = info.get("MemTotal", 0)
+        if total_kb <= 0:
+            return None
+        avail_kb = info.get("MemAvailable", info.get("MemFree", 0))
+        swap_free_kb = info.get("SwapFree", 0)
+        total_mb = round(total_kb / 1024.0, 1)
+        avail_mb = round(avail_kb / 1024.0, 1)
+        load_pct = (
+            round(((total_kb - avail_kb) / total_kb) * 100.0, 1)
+            if total_kb > 0
+            else 0.0
+        )
+        return {
+            "total_ram_mb": total_mb,
+            "avail_ram_mb": avail_mb,
+            "memory_load_pct": max(0.0, min(100.0, load_pct)),
+            "page_avail_mb": round(swap_free_kb / 1024.0, 1),
+        }
+    except Exception:
+        return None
+
+
 def get_host_ram_stats() -> Dict[str, float]:
-    """Reads live physical and pagefile memory metrics cleanly."""
-    win_stats = memory_probe.get_windows_ram_stats()
-    if isinstance(win_stats, dict):
-        return win_stats
+    """Reads live physical and swap/pagefile memory metrics cleanly across Windows and Linux."""
+    if sys.platform == "win32":
+        win_stats = memory_probe.get_windows_ram_stats()
+        if isinstance(win_stats, dict):
+            return win_stats
+    elif sys.platform.startswith("linux"):
+        linux_stats = _read_linux_ram_stats()
+        if isinstance(linux_stats, dict):
+            return linux_stats
+        try:
+            try:
+                from research import hardware_deep_probe
+            except ModuleNotFoundError:
+                import hardware_deep_probe
+            mem_info = hardware_deep_probe.read_memory_commit_info()
+            if (
+                isinstance(mem_info, dict)
+                and mem_info.get("available")
+                and mem_info.get("total_phys_mb")
+            ):
+                return {
+                    "total_ram_mb": float(mem_info.get("total_phys_mb") or 0.0),
+                    "avail_ram_mb": float(mem_info.get("avail_phys_mb") or 0.0),
+                    "memory_load_pct": float(mem_info.get("memory_load_pct") or 0.0),
+                    "page_avail_mb": float(mem_info.get("page_avail_mb") or 0.0),
+                }
+        except Exception:
+            pass
     try:
         from research.hardware_telemetry import HardwareTelemetry
     except ModuleNotFoundError:
         from hardware_telemetry import HardwareTelemetry
     snap = HardwareTelemetry().get_system_snapshot()
+    tot = float(snap.get("total_ram_mb") or 0.0)
+    avail = float(snap.get("avail_ram_mb") or 0.0)
+    load_pct = round(((tot - avail) / tot) * 100.0, 1) if tot > 0 else 0.0
     return {
-        "total_ram_mb": float(snap.get("total_ram_mb") or 0.0),
-        "avail_ram_mb": float(snap.get("avail_ram_mb") or 0.0),
-        "memory_load_pct": 0.0,
+        "total_ram_mb": tot,
+        "avail_ram_mb": avail,
+        "memory_load_pct": max(0.0, min(100.0, load_pct)),
         "page_avail_mb": 0.0,
     }
 
@@ -100,8 +165,82 @@ def evict_ollama_loaded_models(
     return evicted
 
 
+_LINUX_EXCLUDED_PROCS = {
+    "systemd",
+    "init",
+    "kthreadd",
+    "dbus-daemon",
+    "dbus-broker",
+    "systemd-journal",
+    "systemd-udevd",
+    "hugur-desktop",
+    "pai-desktop",
+    "python",
+    "python3",
+    "pythonw",
+}
+
+
+def _get_linux_top_external_memory_consumers(
+    limit: int = 5,
+    proc_root: Path = Path("/proc"),
+    min_mb: float = 120.0,
+) -> List[Dict[str, Any]]:
+    """Read-only Linux /proc/<pid>/comm + /proc/<pid>/statm survey (T53: never reads cmdline)."""
+    try:
+        page_size = os.sysconf("SC_PAGE_SIZE")
+    except Exception:
+        page_size = 4096
+
+    grouped: Dict[str, float] = {}
+    own_pid = os.getpid()
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return []
+
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == own_pid:
+            continue
+        try:
+            statm_parts = (
+                (entry / "statm").read_text(encoding="ascii", errors="ignore").split()
+            )
+            if len(statm_parts) < 2:
+                continue
+            rss_pages = int(statm_parts[1])
+            if rss_pages <= 0:
+                continue
+            rss_mb = (rss_pages * page_size) / (1024.0 * 1024.0)
+            comm = (
+                (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+            )
+            if not comm:
+                continue
+            # Sanitize basename only (never cmdline)
+            safe_name = Path(comm).name[:64]
+            if safe_name.lower() in _LINUX_EXCLUDED_PROCS:
+                continue
+            grouped[safe_name] = grouped.get(safe_name, 0.0) + rss_mb
+        except Exception:
+            continue
+
+    rows = [
+        {"name": name, "ram_mb": round(mb, 1)}
+        for name, mb in grouped.items()
+        if mb > min_mb
+    ]
+    rows.sort(key=lambda r: r["ram_mb"], reverse=True)
+    return rows[: max(1, int(limit))]
+
+
 def get_top_external_memory_consumers(limit: int = 5) -> List[Dict[str, Any]]:
-    """Read-only survey of top non-system Windows desktop apps for user advisory (no killing)."""
+    """Read-only survey of top non-system desktop apps for user advisory (no killing)."""
+    if sys.platform.startswith("linux"):
+        return _get_linux_top_external_memory_consumers(limit=limit)
     if sys.platform != "win32":
         return []
     ps_cmd = (
@@ -195,16 +334,40 @@ def prepare_memory_for_engine(
     }
 
 
+def _safe_future_result(fut: concurrent.futures.Future, default: Any) -> Any:
+    try:
+        return fut.result()
+    except Exception:
+        return default
+
+
 def get_memory_optimizer_status(
     sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
     include_top_apps: bool = False,
 ) -> Dict[str, Any]:
     """Returns live RAM, VRAM, active resident engines, and optional heavy-app advisory."""
     ram = get_host_ram_stats()
-    vram_mb = local_sidecars._detect_nvidia_vram_mb()
     mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
-    llama_up = mgr.is_llama_server_running(timeout=0.35)
-    ollama_loaded = list_loaded_ollama_models(timeout=0.5)
+    max_workers = 4 if include_top_apps else 3
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=max_workers,
+        thread_name_prefix="pai-mem-probe",
+    ) as pool:
+        f_vram = pool.submit(local_sidecars._detect_nvidia_vram_mb)
+        f_llama = pool.submit(mgr.is_llama_server_running, timeout=0.35)
+        f_ollama = pool.submit(list_loaded_ollama_models, timeout=0.5)
+        f_apps = (
+            pool.submit(get_top_external_memory_consumers, limit=4)
+            if include_top_apps
+            else None
+        )
+        vram_mb = _safe_future_result(f_vram, None)
+        llama_up = bool(_safe_future_result(f_llama, False))
+        ollama_raw = _safe_future_result(f_ollama, [])
+        ollama_loaded = list(ollama_raw) if isinstance(ollama_raw, list) else []
+        top_apps_raw = _safe_future_result(f_apps, []) if f_apps is not None else []
+        top_apps = list(top_apps_raw) if isinstance(top_apps_raw, list) else []
+
     active_engines = []
     if llama_up:
         active_engines.append("llama.cpp (Ternary Bonsai 2.5)")
@@ -217,8 +380,6 @@ def get_memory_optimizer_status(
         "llama_running": llama_up,
         "ollama_loaded_models": ollama_loaded,
         "active_engines": active_engines,
-        "top_external_apps": get_top_external_memory_consumers(limit=4)
-        if include_top_apps
-        else [],
+        "top_external_apps": top_apps,
     }
     return res

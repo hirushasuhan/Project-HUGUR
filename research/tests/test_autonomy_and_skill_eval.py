@@ -122,6 +122,211 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
         self.assertFalse(rep_lan.ok)
         self.assertEqual(rep_lan.engine, "blocked")
 
+    def test_verify_live_webapp_blocks_redirects_and_allows_loopback_relative(
+        self,
+    ) -> None:
+        import json
+        import os
+        import threading
+        import urllib.error
+        import urllib.request
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from desktop import bridge_server
+
+        class _TestHTTPServer(ThreadingHTTPServer):
+            allow_reuse_address = os.name != "nt"
+
+        canary_hits: list[str] = []
+
+        class _CanaryHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                canary_hits.append(self.path)
+                body = b"<!doctype html><html><head><title>CanaryRedirectTarget</title></head><body>canary</body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        target_srv = _TestHTTPServer(("127.0.0.2", 0), _CanaryHandler)
+        target_port = target_srv.server_address[1]
+        threading.Thread(target=target_srv.serve_forever, daemon=True).start()
+        canary_url = f"http://127.0.0.2:{target_port}/canary"
+
+        class _RedirectHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                if self.path == "/to-canary":
+                    self.send_response(302)
+                    self.send_header("Location", canary_url)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == "/chain-to-canary":
+                    self.send_response(302)
+                    self.send_header("Location", "/to-canary")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == "/to-metadata":
+                    self.send_response(302)
+                    self.send_header(
+                        "Location", "http://169.254.169.254/latest/meta-data/"
+                    )
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == "/relative":
+                    self.send_response(302)
+                    self.send_header("Location", "/app")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == "/app":
+                    body = b"<!doctype html><html><head><title>App Ready</title></head><body><button>Go</button></body></html>"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+            def log_message(self, *args) -> None:
+                pass
+
+        redir_srv = _TestHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        redir_port = redir_srv.server_address[1]
+        threading.Thread(target=redir_srv.serve_forever, daemon=True).start()
+
+        bridge_srv = _TestHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+        bridge_port = bridge_srv.server_address[1]
+        threading.Thread(target=bridge_srv.serve_forever, daemon=True).start()
+
+        try:
+            # 1. Single-hop 302 to disallowed host 127.0.0.2 is blocked without contacting target
+            rep_canary = webapp_verifier.verify_live_webapp(
+                f"http://127.0.0.1:{redir_port}/to-canary", timeout_sec=5.0
+            )
+            self.assertFalse(rep_canary.ok)
+            self.assertEqual(rep_canary.engine, "blocked")
+            self.assertNotEqual(rep_canary.title, "CanaryRedirectTarget")
+
+            # 2. Multi-hop chain (127.0.0.1 -> 127.0.0.1 -> 127.0.0.2) is also blocked without contacting target
+            rep_chain = webapp_verifier.verify_live_webapp(
+                f"http://127.0.0.1:{redir_port}/chain-to-canary", timeout_sec=5.0
+            )
+            self.assertFalse(rep_chain.ok)
+            self.assertEqual(rep_chain.engine, "blocked")
+            self.assertNotEqual(rep_chain.title, "CanaryRedirectTarget")
+
+            # 3. Redirect to link-local metadata IP is blocked
+            rep_meta = webapp_verifier.verify_live_webapp(
+                f"http://127.0.0.1:{redir_port}/to-metadata", timeout_sec=5.0
+            )
+            self.assertFalse(rep_meta.ok)
+            self.assertEqual(rep_meta.engine, "blocked")
+
+            # 4. Same-host relative loopback redirect succeeds cleanly
+            rep_ok = webapp_verifier.verify_live_webapp(
+                f"http://127.0.0.1:{redir_port}/relative", timeout_sec=5.0
+            )
+            self.assertTrue(rep_ok.ok)
+            self.assertEqual(rep_ok.title, "App Ready")
+
+            # 5. Bridge endpoint POST /api/desktop/verify_webapp rejects redirect with 400 and 0 canary hits
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{bridge_port}/api/desktop/verify_webapp",
+                data=json.dumps(
+                    {
+                        "url": f"http://127.0.0.1:{redir_port}/to-canary",
+                        "timeout_sec": 5.0,
+                    }
+                ).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                },
+                method="POST",
+            )
+            no_proxy_opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({})
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                no_proxy_opener.open(req, timeout=10)
+            self.assertEqual(ctx.exception.code, 400)
+            body_data = json.loads(ctx.exception.read().decode("utf-8"))
+            self.assertFalse(body_data["success"])
+            self.assertEqual(body_data["report"]["engine"], "blocked")
+            self.assertNotIn("CanaryRedirectTarget", json.dumps(body_data))
+            self.assertEqual(canary_hits, [])
+        finally:
+            bridge_srv.shutdown()
+            bridge_srv.server_close()
+            redir_srv.shutdown()
+            redir_srv.server_close()
+            target_srv.shutdown()
+            target_srv.server_close()
+
+    def test_verify_live_webapp_playwright_route_guard_and_post_goto_url_check(
+        self,
+    ) -> None:
+        from unittest.mock import patch
+
+        registered_routes: list[tuple[str, object]] = []
+        aborted_calls: list[str] = []
+        continued_urls: list[str] = []
+
+        fake_page = MagicMock()
+        fake_page.url = "http://169.254.169.254/latest/meta-data/"
+        fake_page.title.return_value = "Escaped"
+        fake_page.goto.return_value = MagicMock(status=200)
+        fake_page.route.side_effect = lambda pattern, handler: registered_routes.append(
+            (pattern, handler)
+        )
+
+        fake_browser = MagicMock()
+        fake_browser.new_page.return_value = fake_page
+
+        fake_pw = MagicMock()
+        fake_pw.chromium.launch.return_value = fake_browser
+        fake_cm = MagicMock()
+        fake_cm.__enter__.return_value = fake_pw
+        fake_cm.__exit__.return_value = False
+
+        fake_pw_mod = MagicMock(sync_playwright=MagicMock(return_value=fake_cm))
+
+        with patch.dict(sys.modules, {"playwright.sync_api": fake_pw_mod}):
+            rep = webapp_verifier.verify_live_webapp(
+                "http://127.0.0.1:8080/", timeout_sec=5.0
+            )
+
+        self.assertFalse(rep.ok)
+        self.assertEqual(rep.engine, "blocked")
+        self.assertEqual(len(registered_routes), 1)
+        self.assertEqual(registered_routes[0][0], "**/*")
+
+        # Directly exercise the registered route guard for data:/blob: and non-loopback sub-requests
+        route_guard = registered_routes[0][1]
+        for allowed_url in (
+            "data:image/png;base64,AAAA",
+            "blob:http://127.0.0.1:8080/abc",
+        ):
+            r = MagicMock()
+            r.request.url = allowed_url
+            r.request.is_navigation_request.return_value = False
+            r.continue_.side_effect = lambda u=allowed_url: continued_urls.append(u)
+            route_guard(r)
+        self.assertEqual(len(continued_urls), 2)
+
+        bad_route = MagicMock()
+        bad_route.request.url = "http://169.254.169.254/latest/meta-data/"
+        bad_route.request.is_navigation_request.return_value = False
+        bad_route.abort.side_effect = lambda code: aborted_calls.append(code)
+        route_guard(bad_route)
+        self.assertEqual(aborted_calls, ["blockedbyclient"])
+
     def test_orchestrator_aborts_on_repeated_zero_delta_clicks(self) -> None:
         ctrl = MagicMock()
         ctrl.is_available.return_value = True

@@ -250,23 +250,3 @@ def strip_openui_blocks_for_prose(text: str) -> str:
         ]
         stripped = (before + "\n" + "\n".join(after_lines)).strip()
     return stripped.strip()
-
-
-def extract_openui_blocks(text: str) -> List[str]:
-    """Return all openui-lang DSL blocks present in a response."""
-    if not text:
-        return []
-    blocks: List[str] = []
-    for m in re.finditer(
-        r"```(?:openui-lang|openui)\s*\r?\n([\s\S]*?)```", text, re.IGNORECASE
-    ):
-        body = sanitize_openui_response(m.group(1)).strip()
-        if body:
-            blocks.append(body)
-    if not blocks:
-        m_bare = _BARE_ROOT_RE.search(text)
-        if m_bare:
-            body = sanitize_openui_response(text[m_bare.start() :]).strip()
-            if body:
-                blocks.append(body)
-    return blocks

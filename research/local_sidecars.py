@@ -32,7 +32,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from research import (
@@ -340,7 +340,7 @@ def assess_install_and_run_readiness(
 
     required_disk_gb = round(size_gb + need_runtime_gb + 1.5, 2)
     disk_ok = free_gb >= required_disk_gb
-    hw_fit = assess_model_hardware_fit(model_tag, size_gb)
+    hw_fit = assess_model_hardware_fit(model_tag, size_gb, vram_mb=gpu_info["vram_mb"])
     ram_ok = (hw_fit.fit_mode != "LOW_HEADROOM_WARN") or (hw_fit.avail_ram_mb >= 2048.0)
 
     advisories: List[str] = [hw_fit.advisory]
@@ -430,6 +430,26 @@ def check_runtime_admission(
     snap = hardware_telemetry.HardwareTelemetry().get_system_snapshot()
     tier = snap["budget"].compute_tier
 
+    if gguf_path is not None:
+        meta = model_resource_manager.inspect_gguf_metadata(gguf_path)
+        if not meta.get("valid"):
+            err = meta.get("error") or "Invalid GGUF header"
+            raw_avail = snap.get("avail_ram_mb")
+            avail_ram_fallback = (
+                round(max(0.0, float(raw_avail)), 1) if raw_avail is not None else 0.0
+            )
+            return {
+                "allowed": False,
+                "tier": tier,
+                "fit_mode": "INVALID_GGUF",
+                "recommended_gpu_layers": 0,
+                "recommended_ctx_size": 0,
+                "kv_on_gpu": False,
+                "avail_ram_mb": avail_ram_fallback,
+                "vram_mb": _detect_nvidia_vram_mb(),
+                "reason": f"Admission blocked (T52 invalid GGUF): {err}",
+            }
+
     if os.environ.get("HUGUR_KV_PHYSICS_ADMISSION", "1") != "0":
         try:
             deep_snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=10)
@@ -452,7 +472,12 @@ def check_runtime_admission(
                 "cache_ram_mb": solved["cache_ram_mb"],
                 "fit_target_mb": solved["fit_target_mb"],
                 "n_threads": solved["n_threads"],
-                "wddm_spillover_risk": solved["wddm_spillover_risk"],
+                "vram_spillover_risk": solved.get(
+                    "vram_spillover_risk", solved.get("wddm_spillover_risk", False)
+                ),
+                "wddm_spillover_risk": solved.get(
+                    "wddm_spillover_risk", solved.get("vram_spillover_risk", False)
+                ),
                 "avail_ram_mb": solved["effective_ram_mb"],
                 "vram_mb": solved["vram_free_mb"] or _detect_nvidia_vram_mb(),
                 "reason": solved["advisory"],
@@ -621,61 +646,48 @@ def find_sd_cpp_binary() -> Optional[Path]:
     return _find_pinned_binary(names, "stable-diffusion.cpp")
 
 
-def _detect_nvidia_vram_mb() -> Optional[int]:
-    """Queries nvidia-smi cleanly with short timeout (never shell=True)."""
-    smi: Optional[Path] = None
-    creationflags = 0
-    if sys.platform == "win32":
-        smi_candidates = [
-            Path(os.environ.get("SystemRoot", r"C:\Windows"))
-            / "System32"
-            / "nvidia-smi.exe",
-            Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
-            / "NVIDIA Corporation"
-            / "NVSMI"
-            / "nvidia-smi.exe",
-        ]
-        smi = next((p for p in smi_candidates if p.is_file()), None)
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    elif sys.platform.startswith("linux"):
-        for cand in hardware_deep_probe._LINUX_NVIDIA_SMI_CANDIDATES:
-            resolved = hardware_deep_probe._resolve_trusted_linux_path(cand)
-            if resolved is not None:
-                smi = resolved
-                break
-        creationflags = 0
-    else:
+def _extract_max_nvidia_vram_mb(probe_res: Optional[Dict[str, Any]]) -> Optional[int]:
+    """Extracts the maximum finite positive integer vram_total_mb across NVIDIA GPUs."""
+    if not isinstance(probe_res, dict):
         return None
+    gpus = probe_res.get("gpus")
+    if not isinstance(gpus, list):
+        return None
+    vals: List[int] = []
+    for gpu in gpus:
+        if not isinstance(gpu, dict):
+            continue
+        vendor = str(gpu.get("vendor") or "").strip().lower()
+        if vendor and vendor != "nvidia":
+            continue
+        raw = gpu.get("vram_total_mb")
+        if raw is None or isinstance(raw, bool):
+            continue
+        try:
+            parsed = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(parsed) and parsed > 0:
+            vals.append(int(parsed))
+    return max(vals) if vals else None
 
-    if smi is None:
+
+def _detect_nvidia_vram_mb() -> Optional[int]:
+    """Detects max NVIDIA total VRAM (MB) via in-process NVML, falling back to cached nvidia-smi."""
+    if sys.platform != "win32" and not sys.platform.startswith("linux"):
         return None
     try:
-        proc = subprocess.run(
-            [str(smi), "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-            creationflags=creationflags,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            vals: List[int] = []
-            for raw_line in proc.stdout.strip().splitlines():
-                token = raw_line.strip()
-                if not token:
-                    continue
-                try:
-                    parsed = float(token)
-                except ValueError:
-                    continue
-                if math.isfinite(parsed) and parsed > 0:
-                    vals.append(int(parsed))
-            if vals:
-                return max(vals)
+        nvml_res = hardware_deep_probe._query_gpus_via_nvml()
     except Exception:
-        pass
-    return None
+        nvml_res = None
+    vram_mb = _extract_max_nvidia_vram_mb(nvml_res)
+    if vram_mb is not None:
+        return vram_mb
+    try:
+        smi_res = hardware_deep_probe._query_gpus_via_nvidia_smi()
+    except Exception:
+        smi_res = None
+    return _extract_max_nvidia_vram_mb(smi_res)
 
 
 @dataclass
@@ -1353,6 +1365,399 @@ class SidecarRuntimeManager:
                     )
                 return False, f"llama.cpp sidecar query error: {exc}"
         return False, "llama.cpp sidecar did not return a valid completion."
+
+    def _ensure_llama_server_for_model(
+        self, model_name: str, timeout: float = 50.0
+    ) -> Tuple[bool, str]:
+        """Ensure loopback llama-server is running for the requested GGUF model."""
+        if self.is_llama_server_running(timeout=0.8):
+            return True, ""
+        installed = self.list_installed_gguf_models()
+        low_m = (model_name or "").strip().lower()
+        matched = next(
+            (m for m in installed if m["name"] == low_m),
+            installed[0] if installed else None,
+        )
+        if not matched:
+            return False, f"Model '{model_name}' not installed in ~/.pai/models/gguf/."
+        return self.ensure_llama_server(
+            model_path=Path(matched["path"]), timeout=timeout
+        )
+
+    def query_llama_cpp_openai_chat(
+        self,
+        payload: Dict[str, Any],
+        model_name: str,
+        timeout: float = 150.0,
+        on_delta: Optional[Callable[[Dict[str, Any]], None]] = None,
+        abort_fn: Optional[Callable[[], bool]] = None,
+    ) -> Tuple[bool, Dict[str, Any]]:
+        """Send a structured OpenAI /v1/chat/completions payload directly to loopback llama-server.
+
+        Preserves full messages, tools, tool_choice, response_format, images, sampling parameters,
+        and real token usage without flattening messages or clamping prompt length at 9200 chars.
+        """
+        endpoint = _validate_loopback_url(self.llama_endpoint) + "/v1/chat/completions"
+        ok_up, msg_up = self._ensure_llama_server_for_model(model_name, timeout=50.0)
+        if not ok_up:
+            status = 404 if "not installed" in msg_up.lower() else 502
+            return False, {"error": msg_up, "status": status}
+
+        self._last_llama_used_ts = time.time()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req_payload = dict(payload)
+        req_payload["model"] = model_name
+        use_stream = bool(req_payload.get("stream", False))
+        req_bytes = json.dumps(req_payload, ensure_ascii=False).encode("utf-8")
+        req_timeout = max(20.0, float(timeout))
+
+        for attempt in range(3):
+            req = urllib.request.Request(
+                endpoint,
+                data=req_bytes,
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": "PAI-Sidecar/1.0",
+                },
+                method="POST",
+            )
+            content_pieces: List[str] = []
+            tool_calls_by_idx: Dict[int, Dict[str, Any]] = {}
+            finish_reason: Optional[str] = None
+            usage: Optional[Dict[str, int]] = None
+            try:
+                with opener.open(req, timeout=req_timeout) as resp:
+                    hdrs = getattr(resp, "headers", None) or {}
+                    ctype = str(hdrs.get("Content-Type") or "").lower()
+                    if (
+                        use_stream
+                        and ("event-stream" in ctype or not ctype)
+                        and hasattr(resp, "readline")
+                    ):
+                        while True:
+                            if callable(abort_fn) and abort_fn():
+                                return False, {
+                                    "error": "Generation cancelled by user",
+                                    "status": 499,
+                                }
+                            raw_line = resp.readline()
+                            if not raw_line:
+                                break
+                            line = raw_line.decode("utf-8", errors="replace").strip()
+                            if not line:
+                                continue
+                            if line.startswith("{"):
+                                try:
+                                    obj = json.loads(line)
+                                except Exception as exc:
+                                    _log.debug(
+                                        "query_llama_cpp_openai_chat: invalid JSON line: %s",
+                                        exc,
+                                    )
+                                    continue
+                                return True, self._extract_openai_chat_json(obj)
+                            if not line.startswith("data:"):
+                                continue
+                            data_str = line[5:].strip()
+                            if data_str == "[DONE]":
+                                break
+                            try:
+                                ev = json.loads(data_str)
+                            except Exception as exc:
+                                _log.debug(
+                                    "query_llama_cpp_openai_chat: malformed SSE chunk: %s",
+                                    exc,
+                                )
+                                continue
+                            if isinstance(ev.get("usage"), dict):
+                                u = ev["usage"]
+                                pt = u.get("prompt_tokens")
+                                ct = u.get("completion_tokens")
+                                tt = u.get("total_tokens")
+                                if isinstance(pt, int) and isinstance(ct, int):
+                                    usage = {
+                                        "prompt_tokens": max(0, pt),
+                                        "completion_tokens": max(0, ct),
+                                        "total_tokens": max(
+                                            0, tt if isinstance(tt, int) else pt + ct
+                                        ),
+                                    }
+                            choices = ev.get("choices")
+                            if not isinstance(choices, list) or not choices:
+                                continue
+                            ch0 = choices[0] if isinstance(choices[0], dict) else {}
+                            if ch0.get("finish_reason"):
+                                finish_reason = str(ch0["finish_reason"])
+                            delta = ch0.get("delta")
+                            if isinstance(delta, dict):
+                                tok = delta.get("content")
+                                if isinstance(tok, str) and tok:
+                                    content_pieces.append(tok)
+                                tc_deltas = delta.get("tool_calls")
+                                if isinstance(tc_deltas, list) and tc_deltas:
+                                    for tc_d in tc_deltas:
+                                        if not isinstance(tc_d, dict):
+                                            continue
+                                        idx = int(tc_d.get("index", 0))
+                                        entry = tool_calls_by_idx.setdefault(
+                                            idx,
+                                            {
+                                                "id": "",
+                                                "type": "function",
+                                                "function": {
+                                                    "name": "",
+                                                    "arguments": "",
+                                                },
+                                            },
+                                        )
+                                        if tc_d.get("id"):
+                                            entry["id"] = str(tc_d["id"])
+                                        if tc_d.get("type"):
+                                            entry["type"] = str(tc_d["type"])
+                                        fn = tc_d.get("function")
+                                        if isinstance(fn, dict):
+                                            if fn.get("name"):
+                                                entry["function"]["name"] += str(
+                                                    fn["name"]
+                                                )
+                                            if fn.get("arguments"):
+                                                entry["function"]["arguments"] += str(
+                                                    fn["arguments"]
+                                                )
+                                if callable(on_delta) and (tok or tc_deltas):
+                                    out_delta: Dict[str, Any] = {}
+                                    if isinstance(tok, str) and tok:
+                                        out_delta["content"] = tok
+                                    if isinstance(tc_deltas, list) and tc_deltas:
+                                        out_delta["tool_calls"] = tc_deltas
+                                    try:
+                                        on_delta(out_delta)
+                                    except Exception as exc:
+                                        _log.debug(
+                                            "query_llama_cpp_openai_chat: on_delta callback error: %s",
+                                            exc,
+                                        )
+                        self._last_llama_used_ts = time.time()
+                        assembled_tcs = [
+                            tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx)
+                        ]
+                        final_reason = finish_reason or (
+                            "tool_calls" if assembled_tcs else "stop"
+                        )
+                        return True, {
+                            "content": "".join(content_pieces),
+                            "tool_calls": assembled_tcs,
+                            "finish_reason": final_reason,
+                            "usage": usage,
+                        }
+
+                    raw_txt = (
+                        resp.read(16 * 1024 * 1024)
+                        .decode("utf-8", errors="replace")
+                        .strip()
+                    )
+                    obj = json.loads(raw_txt) if raw_txt else {}
+                    self._last_llama_used_ts = time.time()
+                    result = self._extract_openai_chat_json(obj)
+                    if use_stream and callable(on_delta):
+                        if result.get("content"):
+                            try:
+                                on_delta({"content": result["content"]})
+                            except Exception as exc:
+                                _log.debug(
+                                    "query_llama_cpp_openai_chat: on_delta fallback content error: %s",
+                                    exc,
+                                )
+                        if result.get("tool_calls"):
+                            tc_list = [
+                                {"index": idx, **tc}
+                                for idx, tc in enumerate(result["tool_calls"])
+                            ]
+                            try:
+                                on_delta({"tool_calls": tc_list})
+                            except Exception as exc:
+                                _log.debug(
+                                    "query_llama_cpp_openai_chat: on_delta fallback tool_calls error: %s",
+                                    exc,
+                                )
+                    return True, result
+            except urllib.error.HTTPError as exc:
+                err_body = ""
+                try:
+                    err_body = exc.read(2048).decode("utf-8", errors="replace").strip()
+                except Exception as read_exc:
+                    _log.debug(
+                        "query_llama_cpp_openai_chat: failed reading HTTPError body: %s",
+                        read_exc,
+                    )
+                if exc.code == 503 and attempt < 2:
+                    time.sleep(2.0)
+                    continue
+                detail = f" ({err_body[:240]})" if err_body else ""
+                return False, {
+                    "error": f"llama.cpp sidecar query error: HTTP {exc.code}{detail}",
+                    "status": 400 if exc.code == 400 else 502,
+                }
+            except Exception as exc:
+                _log.debug(
+                    "query_llama_cpp_openai_chat: request error: %s", exc, exc_info=True
+                )
+                return False, {
+                    "error": f"llama.cpp sidecar query error: {exc}",
+                    "status": 502,
+                }
+        return False, {
+            "error": "llama.cpp sidecar did not return a valid completion.",
+            "status": 502,
+        }
+
+    @staticmethod
+    def _extract_openai_chat_json(obj: Dict[str, Any]) -> Dict[str, Any]:
+        choices = obj.get("choices") if isinstance(obj, dict) else None
+        ch0 = (
+            choices[0]
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict)
+            else {}
+        )
+        msg = ch0.get("message") if isinstance(ch0.get("message"), dict) else {}
+        content = msg.get("content")
+        if content is None:
+            content = ""
+        elif not isinstance(content, str):
+            content = str(content)
+        tool_calls = (
+            msg.get("tool_calls") if isinstance(msg.get("tool_calls"), list) else []
+        )
+        finish_reason = ch0.get("finish_reason")
+        if not finish_reason:
+            finish_reason = "tool_calls" if tool_calls else "stop"
+        usage: Optional[Dict[str, int]] = None
+        raw_usage = obj.get("usage") if isinstance(obj, dict) else None
+        if isinstance(raw_usage, dict):
+            pt = raw_usage.get("prompt_tokens")
+            ct = raw_usage.get("completion_tokens")
+            tt = raw_usage.get("total_tokens")
+            if isinstance(pt, int) and isinstance(ct, int):
+                usage = {
+                    "prompt_tokens": max(0, pt),
+                    "completion_tokens": max(0, ct),
+                    "total_tokens": max(0, tt if isinstance(tt, int) else pt + ct),
+                }
+        return {
+            "content": content,
+            "tool_calls": tool_calls,
+            "finish_reason": str(finish_reason),
+            "usage": usage,
+        }
+
+    def query_llama_cpp_embeddings(
+        self,
+        model_name: str,
+        inputs: List[str],
+        dimensions: Optional[int] = None,
+        timeout: float = 120.0,
+    ) -> Tuple[bool, Dict[str, Any]]:
+        """Send OpenAI /v1/embeddings request directly to loopback llama-server."""
+        endpoint = _validate_loopback_url(self.llama_endpoint) + "/v1/embeddings"
+        ok_up, msg_up = self._ensure_llama_server_for_model(model_name, timeout=50.0)
+        if not ok_up:
+            status = 404 if "not installed" in msg_up.lower() else 502
+            return False, {"error": msg_up, "status": status}
+
+        self._last_llama_used_ts = time.time()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req_payload: Dict[str, Any] = {
+            "model": model_name,
+            "input": inputs,
+        }
+        if dimensions is not None:
+            req_payload["dimensions"] = int(dimensions)
+        req_bytes = json.dumps(req_payload, ensure_ascii=False).encode("utf-8")
+
+        for attempt in range(3):
+            req = urllib.request.Request(
+                endpoint,
+                data=req_bytes,
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": "PAI-Sidecar/1.0",
+                },
+                method="POST",
+            )
+            try:
+                with opener.open(req, timeout=max(20.0, float(timeout))) as resp:
+                    raw_txt = (
+                        resp.read(16 * 1024 * 1024)
+                        .decode("utf-8", errors="replace")
+                        .strip()
+                    )
+                    obj = json.loads(raw_txt) if raw_txt else {}
+                self._last_llama_used_ts = time.time()
+                raw_data = obj.get("data")
+                if not isinstance(raw_data, list):
+                    return False, {
+                        "error": "llama-server returned malformed embeddings response.",
+                        "status": 502,
+                    }
+                sorted_data = sorted(
+                    (d for d in raw_data if isinstance(d, dict)),
+                    key=lambda item: int(item.get("index", 0)),
+                )
+                embeddings: List[List[float]] = []
+                for item in sorted_data:
+                    vec = item.get("embedding")
+                    if not isinstance(vec, list):
+                        return False, {
+                            "error": "llama-server returned non-vector embedding.",
+                            "status": 502,
+                        }
+                    float_vec = [float(x) for x in vec]
+                    if dimensions is not None and len(float_vec) > dimensions:
+                        float_vec = float_vec[:dimensions]
+                    embeddings.append(float_vec)
+                raw_usage = (
+                    obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
+                )
+                pt = raw_usage.get("prompt_tokens")
+                tt = raw_usage.get("total_tokens")
+                if not isinstance(pt, int) or pt < 0:
+                    pt = sum(max(1, len(s) // 4) for s in inputs)
+                if not isinstance(tt, int) or tt < 0:
+                    tt = pt
+                return True, {
+                    "embeddings": embeddings,
+                    "prompt_tokens": pt,
+                    "total_tokens": tt,
+                }
+            except urllib.error.HTTPError as exc:
+                err_body = ""
+                try:
+                    err_body = exc.read(2048).decode("utf-8", errors="replace").strip()
+                except Exception as read_exc:
+                    _log.debug(
+                        "query_llama_cpp_embeddings: failed reading HTTPError body: %s",
+                        read_exc,
+                    )
+                if exc.code == 503 and attempt < 2:
+                    time.sleep(2.0)
+                    continue
+                detail = f" ({err_body[:240]})" if err_body else ""
+                return False, {
+                    "error": f"llama.cpp sidecar embeddings error: HTTP {exc.code}{detail}",
+                    "status": 400 if exc.code == 400 else 502,
+                }
+            except Exception as exc:
+                _log.debug(
+                    "query_llama_cpp_embeddings: request error: %s", exc, exc_info=True
+                )
+                return False, {
+                    "error": f"llama.cpp sidecar embeddings error: {exc}",
+                    "status": 502,
+                }
+        return False, {
+            "error": "llama.cpp sidecar did not return valid embeddings.",
+            "status": 502,
+        }
 
     def generate_image_local_sdcpp(
         self,

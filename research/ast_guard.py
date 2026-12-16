@@ -33,6 +33,8 @@ ALLOWED_IMPORTS = {
     "enum",
     "fractions",
     "decimal",
+    "copy",
+    "operator",
     "__future__",
 }
 FORBIDDEN_CALLS = {

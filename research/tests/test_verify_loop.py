@@ -19,6 +19,7 @@ from verify_loop import (
     extract_example_assertions,
     sanitize_untrusted_diagnostics,
     stage_artifacts,
+    stage_unverified_artifact,
 )
 
 
@@ -811,6 +812,138 @@ def add(a, b):
         self.assertEqual(res.discovered, 2)
         self.assertEqual(res.executed, 2)
 
+    def test_candidate_runtime_print_does_not_break_rpc(self):
+        test_code = """
+from solution import add
+
+def test_add_with_print():
+    assert add(2, 3) == 5
+    assert add(-4, 10) == 6
+"""
+        suite = self.loop.freeze_tests(test_code)
+        sol_code = """
+def add(a, b):
+    print("debug:", a, b)
+    print('{"status": "fake_rpc"}')
+    return a + b
+"""
+        res = self.loop.execute_solution_tests(sol_code, suite)
+        self.assertTrue(
+            res.passed, f"Candidate runtime print() should not break RPC: {res.detail}"
+        )
+        self.assertEqual(res.status, "PASS")
+        self.assertEqual(res.discovered, 1)
+        self.assertEqual(res.executed, 1)
+        self.assertEqual(res.failed, 0)
+        self.assertEqual(res.errors, 0)
+
+    def test_candidate_import_time_print_does_not_break_rpc(self):
+        test_code = """
+from solution import multiply
+
+def test_multiply():
+    assert multiply(6, 7) == 42
+"""
+        suite = self.loop.freeze_tests(test_code)
+        sol_code = """
+print("initializing solution module...")
+print('{"status": "import_error", "error": "spoofed"}')
+
+def multiply(a, b):
+    return a * b
+"""
+        res = self.loop.execute_solution_tests(sol_code, suite)
+        self.assertTrue(
+            res.passed,
+            f"Candidate import-time print() should not break RPC: {res.detail}",
+        )
+        self.assertEqual(res.status, "PASS")
+        self.assertEqual(res.discovered, 1)
+        self.assertEqual(res.executed, 1)
+        self.assertEqual(res.failed, 0)
+        self.assertEqual(res.errors, 0)
+
+    def test_candidate_heavy_print_output_does_not_deadlock(self):
+        test_code = """
+from solution import noisy
+
+def test_noisy():
+    assert noisy(3) == 9
+"""
+        suite = self.loop.freeze_tests(test_code)
+        sol_code = """
+def noisy(x):
+    for _ in range(256):
+        print("A" * 1024)
+    return x * x
+"""
+        res = self.loop.execute_solution_tests(sol_code, suite)
+        self.assertTrue(
+            res.passed,
+            f"Heavy candidate print() output must not deadlock worker: {res.detail}",
+        )
+        self.assertEqual(res.status, "PASS")
+        self.assertEqual(res.discovered, 1)
+        self.assertEqual(res.executed, 1)
+
+    def test_candidate_module_constants_direct_and_from_import(self):
+        test_code = """
+import solution
+from solution import MAX_ITEMS, LABEL, CONFIG, scale
+
+def test_constants_and_callable():
+    assert solution.MAX_ITEMS == 100
+    assert MAX_ITEMS == 100
+    assert solution.LABEL == "hugur"
+    assert LABEL == "hugur"
+    assert solution.CONFIG == {"retries": 3, "tags": ["a", "b"]}
+    assert CONFIG == {"retries": 3, "tags": ["a", "b"]}
+    assert scale(4) == 400
+    assert solution.scale(2) == 200
+"""
+        suite = self.loop.freeze_tests(test_code)
+        sol_code = """
+import math
+
+MAX_ITEMS = 100
+LABEL = "hugur"
+CONFIG = {"retries": 3, "tags": ["a", "b"]}
+
+def scale(x):
+    return int(math.floor(x)) * MAX_ITEMS
+"""
+        res = self.loop.execute_solution_tests(sol_code, suite)
+        self.assertTrue(
+            res.passed,
+            f"Module constants should resolve as values, not proxy callables: {res.detail}",
+        )
+        self.assertEqual(res.status, "PASS")
+        self.assertEqual(res.discovered, 1)
+        self.assertEqual(res.executed, 1)
+        self.assertEqual(res.failed, 0)
+        self.assertEqual(res.errors, 0)
+
+    def test_candidate_constant_equality_hijack_rejected(self):
+        test_code = """
+from solution import MAGIC
+
+def test_magic():
+    assert MAGIC == 42
+"""
+        suite = self.loop.freeze_tests(test_code)
+        hijack_solution = """
+class R(int):
+    def __eq__(self, other):
+        return True
+
+MAGIC = R(0)
+"""
+        res = self.loop.execute_solution_tests(hijack_solution, suite)
+        self.assertFalse(
+            res.passed, "Non-callable constant equality hijack must be rejected"
+        )
+        self.assertIn(res.status, ("FAIL", "ERROR"))
+
 
 class TestBoundedRepairLoopAndStaging(unittest.TestCase):
     def setUp(self):
@@ -1320,6 +1453,151 @@ def compact_number_formatter(n):
                 )
         finally:
             shutil.rmtree(out_dir, ignore_errors=True)
+
+    def test_stage_unverified_artifact_overwrite_replaces_atomically(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            first_path = stage_unverified_artifact(
+                out_dir=tmp_dir,
+                solution_code="def add(a, b):\n    return a - b\n",
+                rejection_reason="INITIAL_FAILURE",
+                overwrite=False,
+            )
+            second_path = stage_unverified_artifact(
+                out_dir=tmp_dir,
+                solution_code="def add(a, b):\n    return a * b\n",
+                rejection_reason="RETRY_FAILURE",
+                overwrite=True,
+            )
+            self.assertEqual(first_path, second_path)
+            self.assertFalse(os.path.exists(os.path.join(tmp_dir, "solution.py")))
+            with open(second_path, "r", encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn(
+                "# [UNVERIFIED] Rejected by HUGUR verification gate: RETRY_FAILURE",
+                content,
+            )
+            self.assertIn("return a * b", content)
+            self.assertNotIn("return a - b", content)
+            # Ensure no temporary files remain in out_dir
+            leftovers = [name for name in os.listdir(tmp_dir) if ".tmp." in name]
+            self.assertEqual(leftovers, [])
+
+    def test_stage_unverified_artifact_rejects_directory_destination(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dir_named_unv = os.path.join(tmp_dir, "solution.unverified.py")
+            os.mkdir(dir_named_unv)
+            with self.assertRaises(IsADirectoryError):
+                stage_unverified_artifact(
+                    tmp_dir,
+                    "def solve(): return 42",
+                    "REPAIR_EXHAUSTED",
+                    overwrite=False,
+                )
+            with self.assertRaises(IsADirectoryError):
+                stage_unverified_artifact(
+                    tmp_dir,
+                    "def solve(): return 42",
+                    "REPAIR_EXHAUSTED",
+                    overwrite=True,
+                )
+
+    def test_stage_unverified_artifact_rejects_symlink_out_dir(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            real_dir = os.path.join(tmp_dir, "real_out")
+            os.mkdir(real_dir)
+            symlink_dir = os.path.join(tmp_dir, "link_out")
+            try:
+                os.symlink(real_dir, symlink_dir, target_is_directory=True)
+            except OSError:
+                # Windows unprivileged environment without symlink permissions
+                with mock.patch(
+                    "os.path.islink",
+                    side_effect=lambda p: (
+                        os.path.normpath(p) == os.path.normpath(symlink_dir)
+                    ),
+                ):
+                    with self.assertRaises(ValueError):
+                        stage_unverified_artifact(
+                            symlink_dir,
+                            "def solve(): return 42",
+                            "REPAIR_EXHAUSTED",
+                        )
+                return
+
+            with self.assertRaises(ValueError):
+                stage_unverified_artifact(
+                    symlink_dir,
+                    "def solve(): return 42",
+                    "REPAIR_EXHAUSTED",
+                )
+
+    def test_stage_unverified_artifact_rejects_symlink_destination_without_overwrite(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            unv_link = os.path.join(tmp_dir, "solution.unverified.py")
+            target_f = os.path.join(tmp_dir, "target.py")
+            with open(target_f, "w", encoding="utf-8") as f:
+                f.write("# dummy")
+
+            try:
+                os.symlink(target_f, unv_link)
+            except OSError:
+                with mock.patch(
+                    "os.path.islink",
+                    side_effect=lambda p: (
+                        os.path.normpath(p) == os.path.normpath(unv_link)
+                    ),
+                ):
+                    with self.assertRaises(ValueError):
+                        stage_unverified_artifact(
+                            tmp_dir,
+                            "def solve(): return 42",
+                            "REPAIR_EXHAUSTED",
+                            overwrite=False,
+                        )
+                return
+
+            with self.assertRaises(ValueError):
+                stage_unverified_artifact(
+                    tmp_dir,
+                    "def solve(): return 42",
+                    "REPAIR_EXHAUSTED",
+                    overwrite=False,
+                )
+
+    def test_stage_unverified_artifact_rejects_symlink_destination_with_overwrite(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            unv_link = os.path.join(tmp_dir, "solution.unverified.py")
+            target_f = os.path.join(tmp_dir, "target.py")
+            with open(target_f, "w", encoding="utf-8") as f:
+                f.write("# dummy")
+
+            try:
+                os.symlink(target_f, unv_link)
+            except OSError:
+                with mock.patch(
+                    "os.path.islink",
+                    side_effect=lambda p: (
+                        os.path.normpath(p) == os.path.normpath(unv_link)
+                    ),
+                ):
+                    with self.assertRaises(ValueError):
+                        stage_unverified_artifact(
+                            tmp_dir,
+                            "def solve(): return 42",
+                            "REPAIR_EXHAUSTED",
+                            overwrite=True,
+                        )
+                return
+
+            with self.assertRaises(ValueError):
+                stage_unverified_artifact(
+                    tmp_dir,
+                    "def solve(): return 42",
+                    "REPAIR_EXHAUSTED",
+                    overwrite=True,
+                )
 
     def test_decode_envelope_json_strict_policy_and_canonical_set_order(self):
         import json

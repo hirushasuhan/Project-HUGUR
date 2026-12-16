@@ -5,24 +5,19 @@ Measures pass@1 baseline on the frozen 20 hand-crafted coding tasks.
 
 import json
 import os
-import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from eval_m1_dataset import TASKS
 from hardware_telemetry import HardwareBudget
 from reasoner import LocalLLMReasoner, TemplateReasoner
+
+if __package__:
+    from .code_extraction import extract_python_code
+else:
+    from code_extraction import extract_python_code
+
 from safe_code_runner import run_isolated_task_eval
-
-
-def extract_python_code(raw_text: str) -> str:
-    """Extracts python code from markdown fence or returns raw code."""
-    # Match ```python ... ``` or ``` ... ```
-    pattern = r"```(?:python)?\s*([\s\S]*?)```"
-    matches = re.findall(pattern, raw_text, re.IGNORECASE)
-    if matches:
-        return matches[0].strip()
-    return raw_text.strip()
 
 
 def run_single_task_eval(

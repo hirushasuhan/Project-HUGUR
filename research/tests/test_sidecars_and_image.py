@@ -69,21 +69,29 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
 
         resolved_smi = Path("/usr/lib/nvidia/current/nvidia-smi")
         ok_proc = SimpleNamespace(
-            returncode=0, stdout="8192\n24576.5\n[N/A]\n", stderr=""
+            returncode=0,
+            stdout=(
+                "0, NVIDIA RTX 3070, 8192, 512, 7680\n"
+                "1, NVIDIA RTX 4090, 24576.5, 1024, 23552\n"
+                "2, NVIDIA Unknown, [N/A], [N/A], [N/A]\n"
+            ),
+            stderr="",
         )
+        hdp = local_sidecars.hardware_deep_probe
 
         with (
             patch.object(local_sidecars.sys, "platform", "linux"),
+            patch.object(hdp, "_query_gpus_via_nvml", return_value=None),
+            patch.object(hdp, "_SMI_CACHE", None),
+            patch.object(hdp, "_SMI_CACHE_TS", 0.0),
             patch.object(
-                local_sidecars.hardware_deep_probe,
+                hdp,
                 "_resolve_trusted_linux_path",
                 side_effect=lambda p, **_kw: (
                     resolved_smi if str(p) == "/usr/bin/nvidia-smi" else None
                 ),
             ),
-            patch.object(
-                local_sidecars.subprocess, "run", return_value=ok_proc
-            ) as mock_run,
+            patch.object(hdp.subprocess, "run", return_value=ok_proc) as mock_run,
         ):
             vram = local_sidecars._detect_nvidia_vram_mb()
             self.assertEqual(vram, 24576)
@@ -110,42 +118,57 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
                 self.assertEqual(fit.fit_mode, "GPU_FULL")
                 self.assertEqual(fit.vram_mb, 24576)
                 self.assertEqual(fit.recommended_gpu_layers, 99)
+            # All 3 calls within _SMI_CACHE_TTL_SEC reused the single cached nvidia-smi invocation
+            self.assertEqual(mock_run.call_count, 1)
 
         # Edge cases: [N/A] rows, non-zero exit code, timeout, untrusted symlink, and macOS
         with (
             patch.object(local_sidecars.sys, "platform", "linux"),
-            patch.object(
-                local_sidecars.hardware_deep_probe,
-                "_resolve_trusted_linux_path",
-                return_value=resolved_smi,
-            ),
+            patch.object(hdp, "_query_gpus_via_nvml", return_value=None),
+            patch.object(hdp, "_resolve_trusted_linux_path", return_value=resolved_smi),
         ):
-            with patch.object(
-                local_sidecars.subprocess,
-                "run",
-                return_value=SimpleNamespace(
-                    returncode=0, stdout="[N/A]\n[Not Supported]\n", stderr=""
+            with (
+                patch.object(hdp, "_SMI_CACHE", None),
+                patch.object(hdp, "_SMI_CACHE_TS", 0.0),
+                patch.object(
+                    hdp.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(
+                        returncode=0,
+                        stdout="0, NVIDIA GPU, [N/A], [N/A], [N/A]\n1, NVIDIA GPU, [Not Supported], [N/A], [N/A]\n",
+                        stderr="",
+                    ),
                 ),
             ):
                 self.assertIsNone(local_sidecars._detect_nvidia_vram_mb())
-            with patch.object(
-                local_sidecars.subprocess,
-                "run",
-                return_value=SimpleNamespace(returncode=1, stdout="", stderr="failed"),
+            with (
+                patch.object(hdp, "_SMI_CACHE", None),
+                patch.object(hdp, "_SMI_CACHE_TS", 0.0),
+                patch.object(
+                    hdp.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(
+                        returncode=1, stdout="", stderr="failed"
+                    ),
+                ),
             ):
                 self.assertIsNone(local_sidecars._detect_nvidia_vram_mb())
-            with patch.object(
-                local_sidecars.subprocess,
-                "run",
-                side_effect=subprocess.TimeoutExpired(
-                    cmd=[str(resolved_smi)], timeout=2.0
+            with (
+                patch.object(hdp, "_SMI_CACHE", None),
+                patch.object(hdp, "_SMI_CACHE_TS", 0.0),
+                patch.object(
+                    hdp.subprocess,
+                    "run",
+                    side_effect=subprocess.TimeoutExpired(
+                        cmd=[str(resolved_smi)], timeout=2.5
+                    ),
                 ),
             ):
                 self.assertIsNone(local_sidecars._detect_nvidia_vram_mb())
 
         with (
             patch.object(local_sidecars.sys, "platform", "darwin"),
-            patch.object(local_sidecars.subprocess, "run") as mock_darwin_run,
+            patch.object(hdp.subprocess, "run") as mock_darwin_run,
         ):
             self.assertIsNone(local_sidecars._detect_nvidia_vram_mb())
             mock_darwin_run.assert_not_called()
@@ -567,6 +590,67 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             handler.redirect_request(
                 orig_req, None, 302, "Found", {}, "http://127.0.0.1:8080/internal"
             )
+
+        # 1b. Verify inheritance, max_redirections=5, all six sensitive headers stripped on CDN hop,
+        #     credentials preserved on HTTPS huggingface.co hops, stripped on HTTP downgrade, and offline block.
+        self.assertIsInstance(
+            handler, sidecar_installer.net_guard.GuardedRedirectHandler
+        )
+        self.assertEqual(handler.max_redirections, 5)
+        full_headers = {
+            "Authorization": "Bearer hf_secret_tok",
+            "Proxy-Authorization": "Basic proxy_secret",
+            "Cookie": "hf_session=secret",
+            "Mcp-Session-Id": "mcp-sess-999",
+            "X-Goog-Api-Key": "AIza-fake-key",
+            "X-Api-Key": "sk-fake-key",
+            "User-Agent": "PAI-Provisioner/1.0",
+        }
+        hf_req = urllib.request.Request(
+            "https://huggingface.co/org/model/resolve/main/weights.gguf",
+            headers=full_headers,
+        )
+        with patch.object(
+            sidecar_installer.net_guard,
+            "validate_url",
+            return_value=(None, ["93.184.216.34"]),
+        ):
+            cdn_req = handler.redirect_request(hf_req, None, 302, "Found", {}, cdn_url)
+            self.assertIsNotNone(cdn_req)
+            cdn_hdrs = {k.lower() for k, _ in cdn_req.header_items()}
+            for hdr in sidecar_installer.net_guard.SENSITIVE_REDIRECT_HEADERS:
+                self.assertNotIn(hdr, cdn_hdrs)
+            self.assertIn("user-agent", cdn_hdrs)
+
+            hf_sub_req = handler.redirect_request(
+                hf_req,
+                None,
+                302,
+                "Found",
+                {},
+                "https://cdn-lfs.huggingface.co/repos/blob123",
+            )
+            self.assertIsNotNone(hf_sub_req)
+            hf_sub_hdrs = {k.lower() for k, _ in hf_sub_req.header_items()}
+            self.assertIn("authorization", hf_sub_hdrs)
+            self.assertIn("cookie", hf_sub_hdrs)
+
+            hf_downgrade_req = handler.redirect_request(
+                hf_req,
+                None,
+                302,
+                "Found",
+                {},
+                "http://huggingface.co/org/model/resolve/main/weights.gguf",
+            )
+            self.assertIsNotNone(hf_downgrade_req)
+            hf_downgrade_hdrs = {k.lower() for k, _ in hf_downgrade_req.header_items()}
+            for hdr in sidecar_installer.net_guard.SENSITIVE_REDIRECT_HEADERS:
+                self.assertNotIn(hdr, hf_downgrade_hdrs)
+
+        with patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "0"}):
+            with self.assertRaises(sidecar_installer.net_guard.OfflineModeRejected):
+                handler.redirect_request(hf_req, None, 302, "Found", {}, cdn_url)
 
         # 2. Transient IncompleteRead mid-stream automatically resumes using Range: bytes=...
         full_blob = b"GGUF" + (b"X" * 4096)
@@ -1708,6 +1792,130 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
                 self.assertTrue(ok2)
                 self.assertNotIn("--no-kv-offload", captured_cmds[-1])
 
+    def test_gguf_fail_closed_runtime_admission_and_unmocked_llama_server_rejection(
+        self,
+    ) -> None:
+        import struct
+
+        def _wstr(s: str) -> bytes:
+            b = s.encode("utf-8")
+            return struct.pack("<Q", len(b)) + b
+
+        ample_sys_snap = {
+            "avail_ram_mb": 16384.0,
+            "budget": SimpleNamespace(compute_tier="HIGH"),
+        }
+        ample_deep_snap = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {
+                "avail_phys_mb": 16384.0,
+                "commit_total_mb": 4000.0,
+                "commit_limit_mb": 32000.0,
+            },
+            "gpu": {
+                "gpus": [
+                    {
+                        "name": "Test GPU 12GB",
+                        "vram_free_mb": 10500.0,
+                        "vram_total_mb": 12288.0,
+                    }
+                ]
+            },
+        }
+
+        with tempfile.TemporaryDirectory() as td:
+            kv_bomb = Path(td) / "kv_bomb.gguf"
+            kv_bomb.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 0xFFFFFFFF))
+
+            bad_magic = Path(td) / "bad_magic.gguf"
+            bad_magic.write_bytes(b"NOPE" + b"\x00" * 64)
+
+            nested_1200 = Path(td) / "nested_1200.gguf"
+            nbuf = bytearray(
+                b"GGUF"
+                + struct.pack("<IQQ", 3, 0, 1)
+                + _wstr("ignored.nested")
+                + struct.pack("<I", 9)
+            )
+            for _ in range(1199):
+                nbuf += struct.pack("<IQ", 9, 1)
+            nbuf += struct.pack("<IQ", 4, 1) + struct.pack("<I", 1)
+            nested_1200.write_bytes(bytes(nbuf))
+
+            fake_bin = Path(td) / "llama-server"
+            fake_bin.write_bytes(b"BIN")
+
+            for bad_gguf in (kv_bomb, bad_magic, nested_1200):
+                for mode in ("1", "0"):
+                    # 1. check_runtime_admission rejects invalid GGUF in both KV-physics and legacy modes
+                    with (
+                        patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": mode}),
+                        patch.object(
+                            local_sidecars.hardware_telemetry.HardwareTelemetry,
+                            "get_system_snapshot",
+                            return_value=ample_sys_snap,
+                        ),
+                        patch.object(
+                            local_sidecars.hardware_deep_probe,
+                            "get_deep_hardware_snapshot",
+                            return_value=ample_deep_snap,
+                        ),
+                        patch.object(
+                            local_sidecars, "_detect_nvidia_vram_mb", return_value=12288
+                        ),
+                    ):
+                        adm = local_sidecars.check_runtime_admission(
+                            "qwen3-8b", 4.8, gguf_path=bad_gguf
+                        )
+                        self.assertFalse(
+                            adm["allowed"],
+                            f"Expected rejection for {bad_gguf.name} in mode={mode}",
+                        )
+                        self.assertEqual(adm["fit_mode"], "INVALID_GGUF")
+                        self.assertEqual(adm["recommended_gpu_layers"], 0)
+                        self.assertIn("T52", adm["reason"])
+
+                    # 2. Unmocked ensure_llama_server rejects invalid GGUF without calling subprocess.Popen
+                    sc = local_sidecars.SidecarRuntimeManager()
+                    with (
+                        patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": mode}),
+                        patch.object(sc, "is_llama_server_running", return_value=False),
+                        patch.object(
+                            local_sidecars,
+                            "find_llama_server_binary",
+                            return_value=fake_bin,
+                        ),
+                        patch.object(
+                            local_sidecars.hardware_telemetry.HardwareTelemetry,
+                            "get_system_snapshot",
+                            return_value=ample_sys_snap,
+                        ),
+                        patch.object(
+                            local_sidecars.hardware_deep_probe,
+                            "get_deep_hardware_snapshot",
+                            return_value=ample_deep_snap,
+                        ),
+                        patch.object(
+                            local_sidecars, "_detect_nvidia_vram_mb", return_value=12288
+                        ),
+                        patch.object(local_sidecars.subprocess, "Popen") as mock_popen,
+                    ):
+                        ok, reason = sc.ensure_llama_server(
+                            model_path=bad_gguf, timeout=5.0
+                        )
+                        self.assertFalse(
+                            ok,
+                            f"Expected launch rejection for {bad_gguf.name} in mode={mode}",
+                        )
+                        self.assertIn("T52", reason)
+                        self.assertFalse(
+                            any(
+                                str(fake_bin) in str(c)
+                                for c in mock_popen.call_args_list
+                            ),
+                            f"llama-server must not be spawned on invalid GGUF: {mock_popen.call_args_list}",
+                        )
+
     def test_assess_model_hardware_fit_hoisted_vs_direct_parity_all_modes(self) -> None:
         cases = [
             # (expected_mode, model_name, size_gb, avail_ram_mb, vram_mb)
@@ -2272,6 +2480,259 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
                 self.assertFalse((dest_dir / "ggml-cuda.dll").exists())
                 self.assertFalse((dest_dir / "cublas64_12.dll").exists())
                 self.assertTrue((dest_dir / "ggml-vulkan.dll").is_file())
+
+    def test_detect_nvidia_vram_prefers_nvml_zero_subprocess_and_caches_smi_monotonic(
+        self,
+    ) -> None:
+        hdp = local_sidecars.hardware_deep_probe
+
+        # 1. NVML-capable host: returns max NVIDIA int VRAM with 0 subprocess.run invocations
+        nvml_payload = {
+            "available": True,
+            "source": "linux-nvml",
+            "gpus": [
+                {"index": 0, "vendor": "amd", "vram_total_mb": 65536.0},
+                {"index": 1, "vendor": "nvidia", "vram_total_mb": 8192.2},
+                {"index": 2, "vendor": "nvidia", "vram_total_mb": 16384.9},
+                {"index": 3, "vendor": "nvidia", "vram_total_mb": float("nan")},
+                {"index": 4, "vendor": "nvidia", "vram_total_mb": -512.0},
+            ],
+        }
+        with (
+            patch.object(local_sidecars.sys, "platform", "linux"),
+            patch.object(
+                hdp, "_query_gpus_via_nvml", return_value=nvml_payload
+            ) as mock_nvml,
+            patch.object(hdp.subprocess, "run") as mock_subproc,
+        ):
+            vram = local_sidecars._detect_nvidia_vram_mb()
+            self.assertEqual(vram, 16384)
+            self.assertIsInstance(vram, int)
+            mock_nvml.assert_called_once()
+            mock_subproc.assert_not_called()
+
+        # 2. Fallback when NVML unavailable: caches nvidia-smi via time.monotonic(), immune to time.time() jumps
+        resolved_smi = Path("/usr/lib/nvidia/current/nvidia-smi")
+        ok_proc = SimpleNamespace(
+            returncode=0,
+            stdout="0, NVIDIA RTX 4080, 16384, 1024, 15360\n",
+            stderr="",
+        )
+        mono_clock = [100.0]
+        wall_clock = [1_700_000_000.0]
+
+        with (
+            patch.object(local_sidecars.sys, "platform", "linux"),
+            patch.object(hdp, "_query_gpus_via_nvml", return_value=None),
+            patch.object(hdp, "_SMI_CACHE", None),
+            patch.object(hdp, "_SMI_CACHE_TS", 0.0),
+            patch.object(hdp.time, "monotonic", side_effect=lambda: mono_clock[0]),
+            patch.object(hdp.time, "time", side_effect=lambda: wall_clock[0]),
+            patch.object(
+                hdp,
+                "_resolve_trusted_linux_path",
+                side_effect=lambda p, **_kw: (
+                    resolved_smi if str(p) == "/usr/bin/nvidia-smi" else None
+                ),
+            ),
+            patch.object(hdp.subprocess, "run", return_value=ok_proc) as mock_run,
+        ):
+            self.assertEqual(local_sidecars._detect_nvidia_vram_mb(), 16384)
+            self.assertEqual(mock_run.call_count, 1)
+
+            # Wall-clock jumps backwards by 1 hour; monotonic advances only 0.5s (< 1.5s TTL) -> cache hit
+            wall_clock[0] -= 3600.0
+            mono_clock[0] += 0.5
+            self.assertEqual(local_sidecars._detect_nvidia_vram_mb(), 16384)
+            self.assertEqual(mock_run.call_count, 1)
+
+            # Monotonic advances past _SMI_CACHE_TTL_SEC -> cache expires and refreshes
+            mono_clock[0] += hdp._SMI_CACHE_TTL_SEC + 0.1
+            self.assertEqual(local_sidecars._detect_nvidia_vram_mb(), 16384)
+            self.assertEqual(mock_run.call_count, 2)
+
+    def test_assess_install_and_run_readiness_probes_vram_once_with_payload_parity(
+        self,
+    ) -> None:
+        fake_snap = {"avail_ram_mb": 16384.0}
+        with tempfile.TemporaryDirectory() as td:
+            for vram_val, expected_backend, expected_fit_mode in (
+                (12288, "cuda", "GPU_FULL"),
+                (None, "cpu", "CPU_RAM_ONLY"),
+            ):
+                with (
+                    patch.object(local_sidecars.sys, "platform", "linux"),
+                    patch.object(local_sidecars, "get_disk_free_gb", return_value=50.0),
+                    patch.object(
+                        local_sidecars,
+                        "find_llama_server_binary",
+                        return_value=Path("/tmp/llama-server"),
+                    ),
+                    patch.object(
+                        local_sidecars.hardware_telemetry.HardwareTelemetry,
+                        "get_system_snapshot",
+                        return_value=fake_snap,
+                    ),
+                    patch.object(
+                        local_sidecars, "_detect_nvidia_vram_mb", return_value=vram_val
+                    ) as vram_mock,
+                ):
+                    readiness = local_sidecars.assess_install_and_run_readiness(
+                        "ternary-bonsai-2.5-27b-q2_0",
+                        target_path=td,
+                    )
+                    self.assertEqual(
+                        vram_mock.call_count,
+                        1,
+                        f"assess_install_and_run_readiness must probe VRAM once, got {vram_mock.call_count}",
+                    )
+                self.assertEqual(readiness["model"], "ternary-bonsai-2.5-27b-q2_0")
+                self.assertEqual(readiness["runtime"], "llama.cpp")
+                self.assertEqual(readiness["gpu_backend"], expected_backend)
+                self.assertEqual(readiness["vram_mb"], vram_val)
+                self.assertEqual(readiness["fit_mode"], expected_fit_mode)
+                self.assertTrue(readiness["disk_ok"])
+                self.assertTrue(readiness["install_ready"])
+                self.assertTrue(readiness["run_ready"])
+                self.assertEqual(readiness["avail_ram_mb"], 16384.0)
+
+    def test_get_memory_optimizer_status_parallel_probes_benchmark_and_failsafe(
+        self,
+    ) -> None:
+        import time as _time
+
+        import memory_optimizer
+
+        mgr = local_sidecars.SidecarRuntimeManager()
+        fake_ram = {
+            "total_ram_mb": 16384.0,
+            "avail_ram_mb": 8192.0,
+            "memory_load_pct": 50.0,
+            "page_avail_mb": 4096.0,
+        }
+        fake_apps = [{"name": "chrome", "ram_mb": 2048.0}]
+
+        def _slow_vram() -> int:
+            _time.sleep(0.20)
+            return 8192
+
+        def _slow_llama(timeout: float = 0.35) -> bool:
+            _time.sleep(0.35)
+            return True
+
+        def _slow_ollama(timeout: float = 0.5) -> list[str]:
+            _time.sleep(0.50)
+            return ["qwen2.5-coder:7b"]
+
+        def _slow_apps(limit: int = 5) -> list[dict]:
+            _time.sleep(0.60)
+            return fake_apps
+
+        # 1. Modal open (include_top_apps=True): sequential sum = 1.65s; parallel must finish near 0.60s
+        with (
+            patch.object(memory_optimizer, "get_host_ram_stats", return_value=fake_ram),
+            patch.object(
+                memory_optimizer.local_sidecars,
+                "_detect_nvidia_vram_mb",
+                side_effect=_slow_vram,
+            ),
+            patch.object(mgr, "is_llama_server_running", side_effect=_slow_llama),
+            patch.object(
+                memory_optimizer, "list_loaded_ollama_models", side_effect=_slow_ollama
+            ),
+            patch.object(
+                memory_optimizer,
+                "get_top_external_memory_consumers",
+                side_effect=_slow_apps,
+            ) as apps_mock,
+        ):
+            t0 = _time.monotonic()
+            st_full = memory_optimizer.get_memory_optimizer_status(
+                sidecar_mgr=mgr, include_top_apps=True
+            )
+            elapsed_full = _time.monotonic() - t0
+
+        self.assertLess(
+            elapsed_full,
+            1.15,
+            f"Expected parallel execution near 0.60s (<1.15s vs 1.65s sequential sum), took {elapsed_full:.3f}s",
+        )
+        apps_mock.assert_called_once_with(limit=4)
+        self.assertEqual(st_full["total_ram_mb"], 16384.0)
+        self.assertEqual(st_full["avail_ram_mb"], 8192.0)
+        self.assertEqual(st_full["vram_mb"], 8192)
+        self.assertIs(st_full["llama_running"], True)
+        self.assertEqual(st_full["ollama_loaded_models"], ["qwen2.5-coder:7b"])
+        self.assertEqual(
+            st_full["active_engines"],
+            ["llama.cpp (Ternary Bonsai 2.5)", "Ollama (qwen2.5-coder:7b)"],
+        )
+        self.assertEqual(st_full["top_external_apps"], fake_apps)
+
+        # 2. Pill poll (include_top_apps=False): sequential sum = 1.05s; parallel must finish near 0.50s
+        with (
+            patch.object(memory_optimizer, "get_host_ram_stats", return_value=fake_ram),
+            patch.object(
+                memory_optimizer.local_sidecars,
+                "_detect_nvidia_vram_mb",
+                side_effect=_slow_vram,
+            ),
+            patch.object(mgr, "is_llama_server_running", side_effect=_slow_llama),
+            patch.object(
+                memory_optimizer, "list_loaded_ollama_models", side_effect=_slow_ollama
+            ),
+            patch.object(
+                memory_optimizer,
+                "get_top_external_memory_consumers",
+                side_effect=AssertionError("should not run"),
+            ),
+        ):
+            t1 = _time.monotonic()
+            st_poll = memory_optimizer.get_memory_optimizer_status(
+                sidecar_mgr=mgr, include_top_apps=False
+            )
+            elapsed_poll = _time.monotonic() - t1
+
+        self.assertLess(
+            elapsed_poll,
+            0.85,
+            f"Expected parallel pill poll near 0.50s (<0.85s vs 1.05s sequential sum), took {elapsed_poll:.3f}s",
+        )
+        self.assertEqual(st_poll["top_external_apps"], [])
+        self.assertEqual(st_poll["vram_mb"], 8192)
+        self.assertIs(st_poll["llama_running"], True)
+
+        # 3. Negative control: exceptions in every probe degrade cleanly to fail-safe defaults
+        with (
+            patch.object(memory_optimizer, "get_host_ram_stats", return_value=fake_ram),
+            patch.object(
+                memory_optimizer.local_sidecars,
+                "_detect_nvidia_vram_mb",
+                side_effect=RuntimeError("nvml err"),
+            ),
+            patch.object(
+                mgr, "is_llama_server_running", side_effect=OSError("llama err")
+            ),
+            patch.object(
+                memory_optimizer,
+                "list_loaded_ollama_models",
+                side_effect=RuntimeError("ollama err"),
+            ),
+            patch.object(
+                memory_optimizer,
+                "get_top_external_memory_consumers",
+                side_effect=RuntimeError("ps err"),
+            ),
+        ):
+            st_err = memory_optimizer.get_memory_optimizer_status(
+                sidecar_mgr=mgr, include_top_apps=True
+            )
+
+        self.assertIsNone(st_err["vram_mb"])
+        self.assertIs(st_err["llama_running"], False)
+        self.assertEqual(st_err["ollama_loaded_models"], [])
+        self.assertEqual(st_err["active_engines"], [])
+        self.assertEqual(st_err["top_external_apps"], [])
 
 
 if __name__ == "__main__":

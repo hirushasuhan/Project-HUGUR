@@ -9,9 +9,7 @@ Measures: RAM Delta, Footprint, Latency, pass@1, Singlish score, Doc accuracy, T
 
 import json
 import os
-import re
 import sys
-import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -19,51 +17,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
 from hardware_telemetry import HardwareBudget, HardwareTelemetry
 from reasoner import LocalLLMReasoner
+
+if __package__:
+    from .code_extraction import extract_python_code
+else:
+    from code_extraction import extract_python_code
+
+
 from safe_code_runner import run_isolated_task_eval
-
-
-def extract_python_code(raw_text: str) -> str:
-    """Extracts python code from markdown code fences or returns raw text."""
-    py_matches = re.findall(
-        r"```(?:python|py)\s*\n?([\s\S]*?)```", raw_text, re.IGNORECASE
-    )
-    if py_matches:
-        valid_blocks = [m.strip() for m in py_matches if m.strip()]
-        if valid_blocks:
-            return max(valid_blocks, key=len)
-
-    generic_matches = re.findall(r"```(?:\w+)?\s*\n?([\s\S]*?)```", raw_text)
-    for m in generic_matches:
-        cleaned = m.strip()
-        if cleaned and cleaned.lower() not in ("markdown", "python", "py"):
-            return cleaned
-
-    return raw_text.strip()
-
-
-def run_with_timeout(
-    fn: Any, args: tuple = (), timeout: float = 2.0
-) -> Tuple[bool, Any]:
-    """Runs a callable in a worker thread with timeout to contain infinite loops."""
-    res_box = [False, None]
-
-    def target():
-        try:
-            res_box[1] = fn(*args)
-            res_box[0] = True
-        except Exception as e:
-            res_box[1] = e
-
-    t = threading.Thread(target=target)
-    t.daemon = True
-    t.start()
-    t.join(timeout=timeout)
-
-    if t.is_alive():
-        return False, TimeoutError(f"Execution exceeded timeout of {timeout}s")
-    if isinstance(res_box[1], Exception):
-        return False, res_box[1]
-    return res_box[0], res_box[1]
 
 
 def evaluate_coding_task(

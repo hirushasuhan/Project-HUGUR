@@ -555,6 +555,104 @@ def _is_literal_like_unquoted_rhs(raw_val: str) -> bool:
     return True
 
 
+_SECRET_CONTENT_PREFILTERS: Dict[str, Tuple[str, ...]] = {
+    "pem_private_key": ("-----BEGIN ",),
+    "aws_access_key": ("AKIA", "ASIA"),
+    "github_token": ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
+    "api_secret_key": ("sk-",),
+    "slack_token": ("xox",),
+    "google_api_key": ("AIza",),
+}
+
+_CRED_CORE_KEYWORDS: Tuple[str, ...] = (
+    "password",
+    "passwd",
+    "pwd",
+    "api_key",
+    "apikey",
+    "secret_key",
+    "secret_access_key",
+    "aws_secret",
+    "access_token",
+    "auth_token",
+    "refresh_token",
+    "private_key",
+    "client_secret",
+    "app_secret",
+    "jwt_secret",
+)
+
+_CRED_CORE_KEYWORD_RE = re.compile(
+    "|".join(_CRED_CORE_KEYWORDS),
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _merge_line_ranges(ranges: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
+    """Sorts and merges overlapping or adjacent (start, end) line slice ranges."""
+    if len(ranges) <= 1:
+        return ranges
+    ranges.sort()
+    merged: List[Tuple[int, int]] = [ranges[0]]
+    for start, end in ranges[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end:
+            if end > prev_end:
+                merged[-1] = (prev_start, end)
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _find_credential_line_ranges(
+    text: str,
+    text_lower: str,
+    matched_keywords: List[str],
+    include_unquoted: bool,
+) -> Tuple[List[Tuple[int, int]], List[Tuple[int, int]]]:
+    """
+    Locates occurrences of core credential keywords and returns merged bounded
+    line slices for quoted (current line plus one preceding line for `export\\n`)
+    and unquoted (current line only) inline credential verification.
+    """
+    quoted_ranges: List[Tuple[int, int]] = []
+    unquoted_ranges: List[Tuple[int, int]] = []
+    text_len = len(text)
+
+    if len(text_lower) == text_len:
+        for kw in matched_keywords:
+            kw_len = len(kw)
+            pos = text_lower.find(kw)
+            while pos != -1:
+                cur_line_start = text.rfind("\n", 0, pos) + 1
+                prev_line_start = (
+                    text.rfind("\n", 0, cur_line_start - 1) + 1
+                    if cur_line_start > 0
+                    else 0
+                )
+                nl_pos = text.find("\n", pos + kw_len)
+                line_end = nl_pos + 1 if nl_pos != -1 else text_len
+                quoted_ranges.append((prev_line_start, line_end))
+                if include_unquoted:
+                    unquoted_ranges.append((cur_line_start, line_end))
+                pos = text_lower.find(kw, pos + kw_len)
+    else:
+        # Fallback when `.lower()` expanded string length (e.g. U+0130) so
+        # indices stay aligned with `text`.
+        for m in _CRED_CORE_KEYWORD_RE.finditer(text):
+            cur_line_start = text.rfind("\n", 0, m.start()) + 1
+            prev_line_start = (
+                text.rfind("\n", 0, cur_line_start - 1) + 1 if cur_line_start > 0 else 0
+            )
+            nl_pos = text.find("\n", m.end())
+            line_end = nl_pos + 1 if nl_pos != -1 else text_len
+            quoted_ranges.append((prev_line_start, line_end))
+            if include_unquoted:
+                unquoted_ranges.append((cur_line_start, line_end))
+
+    return _merge_line_ranges(quoted_ranges), _merge_line_ranges(unquoted_ranges)
+
+
 def scan_secret_content(text: str, file_path: Optional[str] = None) -> Optional[str]:
     """
     Scans text content for embedded high-confidence credential/private-key patterns:
@@ -569,23 +667,61 @@ def scan_secret_content(text: str, file_path: Optional[str] = None) -> Optional[
     """
     if not text:
         return None
+    text_len = len(text)
     for label, pattern in _SECRET_CONTENT_PATTERNS:
-        if pattern.search(text):
-            return label
-    for m in _DB_URL_PASSWORD_RE.finditer(text):
-        if not _is_benign_credential_rhs(m.group("pw"), min_len=4):
-            return "database_url_password"
-    for m in _INLINE_CREDENTIAL_QUOTED_RE.finditer(text):
-        if _is_non_secret_key_name(m.group("key")):
+        needles = _SECRET_CONTENT_PREFILTERS.get(label)
+        if needles is None:
+            if pattern.search(text):
+                return label
             continue
-        if not _is_benign_credential_rhs(m.group("val")):
-            return "inline_secret_assignment"
-    if _is_config_file_for_unquoted_secrets(file_path):
-        for m in _INLINE_CREDENTIAL_UNQUOTED_RE.finditer(text):
+        for needle in needles:
+            pos = text.find(needle)
+            if pos == -1:
+                continue
+            needle_len = len(needle)
+            while pos != -1:
+                cur_line_start = text.rfind("\n", 0, pos) + 1
+                nl_pos = text.find("\n", pos + needle_len)
+                line_end = nl_pos if nl_pos != -1 else text_len
+                if pattern.search(text, cur_line_start, line_end):
+                    return label
+                if nl_pos == -1:
+                    break
+                pos = text.find(needle, nl_pos + 1)
+    if "@" in text:
+        pos = text.find("://")
+        while pos != -1:
+            cur_line_start = text.rfind("\n", 0, pos) + 1
+            nl_pos = text.find("\n", pos + 3)
+            line_end = nl_pos if nl_pos != -1 else text_len
+            if text.find("@", pos + 3, line_end) != -1:
+                for m in _DB_URL_PASSWORD_RE.finditer(text, cur_line_start, line_end):
+                    if not _is_benign_credential_rhs(m.group("pw"), min_len=4):
+                        return "database_url_password"
+            if nl_pos == -1:
+                break
+            pos = text.find("://", nl_pos + 1)
+    text_lower = text.lower()
+    matched_keywords = [kw for kw in _CRED_CORE_KEYWORDS if kw in text_lower]
+    if not matched_keywords:
+        return None
+    check_unquoted = _is_config_file_for_unquoted_secrets(file_path)
+    quoted_ranges, unquoted_ranges = _find_credential_line_ranges(
+        text, text_lower, matched_keywords, check_unquoted
+    )
+    for start, end in quoted_ranges:
+        for m in _INLINE_CREDENTIAL_QUOTED_RE.finditer(text[start:end]):
             if _is_non_secret_key_name(m.group("key")):
                 continue
-            if _is_literal_like_unquoted_rhs(m.group("val")):
+            if not _is_benign_credential_rhs(m.group("val")):
                 return "inline_secret_assignment"
+    if check_unquoted:
+        for start, end in unquoted_ranges:
+            for m in _INLINE_CREDENTIAL_UNQUOTED_RE.finditer(text[start:end]):
+                if _is_non_secret_key_name(m.group("key")):
+                    continue
+                if _is_literal_like_unquoted_rhs(m.group("val")):
+                    return "inline_secret_assignment"
     return None
 
 
