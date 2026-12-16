@@ -506,7 +506,7 @@ except Exception as e:
             listener.close()
 
 
-@unittest.skipUnless(sys.platform.startswith("linux"), "Linux sandbox unit tests run only on Linux")
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux sandbox tests run only on Linux")
 class TestLinuxSandboxUnit(unittest.TestCase):
     """Unit tests for LinuxSandbox setup, error handling, and rlimit parity (no bwrap required)."""
 
@@ -570,6 +570,126 @@ class TestLinuxSandboxUnit(unittest.TestCase):
                     self.assertIn("resource.setrlimit(resource.RLIMIT_NPROC, (1, 1))", f.read())
             finally:
                 sb.cleanup()
+
+    def _run_execute_with_mock_proc(self, sb: LinuxSandbox, script: str):
+        from unittest import mock
+
+        fake_proc = mock.MagicMock()
+        fake_proc.returncode = 0
+        fake_proc.communicate.return_value = (b"ok\n", b"")
+
+        with mock.patch("sandbox_linux.shutil.which", return_value="/usr/bin/bwrap"), \
+             mock.patch("sandbox_linux.subprocess.Popen", return_value=fake_proc):
+            return sb.execute(script)
+
+    def test_execute_skips_symlinks_and_symlinked_dirs_in_scratch(self):
+        """Symlinks pointing outside scratch_dir must produce no entry in SandboxResult.output_files."""
+        with tempfile.TemporaryDirectory(prefix="pai_outside_secret_") as outside_dir:
+            secret_file = os.path.join(outside_dir, "host_secret.txt")
+            with open(secret_file, "w", encoding="utf-8") as f:
+                f.write("HOST_SECRET_DO_NOT_LEAK")
+
+            sb = LinuxSandbox(memory_mb=256.0, timeout_sec=3.0)
+            sb.setup()
+            try:
+                script = os.path.join(sb.scratch_dir, "worker.py")
+                with open(script, "w", encoding="utf-8") as f:
+                    f.write("print('ok')\n")
+
+                # Legitimate regular file
+                regular_out = os.path.join(sb.scratch_dir, "legit.txt")
+                with open(regular_out, "w", encoding="utf-8") as f:
+                    f.write("LEGIT_OUTPUT")
+
+                # Symlink to outside file
+                os.symlink(secret_file, os.path.join(sb.scratch_dir, "std_output.txt"))
+                # Symlink to outside directory
+                os.symlink(outside_dir, os.path.join(sb.scratch_dir, "linked_dir"))
+
+                res = self._run_execute_with_mock_proc(sb, script)
+                self.assertEqual(res.status, "ok")
+                self.assertNotIn("std_output.txt", res.output_files)
+                self.assertNotIn(os.path.join("linked_dir", "host_secret.txt"), res.output_files)
+                self.assertEqual(res.output_files.get("legit.txt"), "LEGIT_OUTPUT")
+                for val in res.output_files.values():
+                    self.assertNotIn("HOST_SECRET_DO_NOT_LEAK", val)
+            finally:
+                sb.cleanup()
+
+    def test_execute_skips_fifo_without_blocking(self):
+        """A FIFO inside scratch_dir must be skipped without blocking LinuxSandbox.execute."""
+        import time
+
+        sb = LinuxSandbox(memory_mb=256.0, timeout_sec=3.0)
+        sb.setup()
+        try:
+            script = os.path.join(sb.scratch_dir, "worker.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write("print('ok')\n")
+
+            fifo_path = os.path.join(sb.scratch_dir, "hang.fifo")
+            os.mkfifo(fifo_path)
+            with open(os.path.join(sb.scratch_dir, "ok.txt"), "w", encoding="utf-8") as f:
+                f.write("AFTER_FIFO")
+
+            t0 = time.monotonic()
+            res = self._run_execute_with_mock_proc(sb, script)
+            elapsed = time.monotonic() - t0
+
+            self.assertLess(elapsed, 1.5, f"execute blocked on FIFO for {elapsed:.2f}s")
+            self.assertEqual(res.status, "ok")
+            self.assertNotIn("hang.fifo", res.output_files)
+            self.assertEqual(res.output_files.get("ok.txt"), "AFTER_FIFO")
+        finally:
+            sb.cleanup()
+
+    def test_execute_caps_oversized_and_total_output_files(self):
+        """Per-file and total collected output_files bytes must be capped at max_output_bytes."""
+        cap = 1024
+        sb = LinuxSandbox(memory_mb=256.0, timeout_sec=3.0, max_output_bytes=cap)
+        sb.setup()
+        try:
+            script = os.path.join(sb.scratch_dir, "worker.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write("print('ok')\n")
+
+            with open(os.path.join(sb.scratch_dir, "a_big.txt"), "w", encoding="utf-8") as f:
+                f.write("A" * 200000)
+            with open(os.path.join(sb.scratch_dir, "b_extra.txt"), "w", encoding="utf-8") as f:
+                f.write("B" * 500)
+
+            res = self._run_execute_with_mock_proc(sb, script)
+            self.assertEqual(res.status, "ok")
+            self.assertIn("a_big.txt", res.output_files)
+            self.assertLessEqual(len(res.output_files["a_big.txt"].encode("utf-8")), cap)
+            total = sum(len(v.encode("utf-8")) for v in res.output_files.values())
+            self.assertLessEqual(total, cap)
+            self.assertNotIn("b_extra.txt", res.output_files)
+        finally:
+            sb.cleanup()
+
+    def test_probe_report_reader_rejects_symlink_and_fifo(self):
+        """_read_regular_file_nofollow rejects symlinks and FIFOs and truncates oversized regular files."""
+        from sandbox_linux import _read_regular_file_nofollow
+
+        with tempfile.TemporaryDirectory(prefix="pai_probe_reader_") as td:
+            outside = os.path.join(td, "outside.txt")
+            with open(outside, "w", encoding="utf-8") as f:
+                f.write("SECRET_PROBE_DATA")
+
+            sym = os.path.join(td, "probe_symlink.txt")
+            os.symlink(outside, sym)
+            self.assertIsNone(_read_regular_file_nofollow(sym, 4096))
+
+            fifo = os.path.join(td, "probe_fifo.txt")
+            os.mkfifo(fifo)
+            self.assertIsNone(_read_regular_file_nofollow(fifo, 4096))
+
+            big = os.path.join(td, "probe_big.txt")
+            with open(big, "w", encoding="utf-8") as f:
+                f.write("Z" * 5000)
+            data = _read_regular_file_nofollow(big, 128)
+            self.assertEqual(data, b"Z" * 128)
 
 
 
