@@ -250,7 +250,9 @@ def scan_file(path: Path, repo_root: Path) -> List[Violation]:
     for pattern, kind in FORBIDDEN_PATTERNS:
         for match in pattern.finditer(stripped):
             line_no = stripped.count("\n", 0, match.start()) + 1
-            snippet = raw_lines[line_no - 1].strip() if 1 <= line_no <= len(raw_lines) else ""
+            snippet = (
+                raw_lines[line_no - 1].strip() if 1 <= line_no <= len(raw_lines) else ""
+            )
             violations.append(
                 Violation(
                     rel_path=rel_path,

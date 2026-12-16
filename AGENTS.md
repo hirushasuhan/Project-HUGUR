@@ -63,6 +63,17 @@ HUGUR AI (PAI) uses a multi-tier architecture:
 
 ## 4. Build, Lint & Verification Commands
 
+### Python Lint, Formatting & Pre-Commit (run from repo root)
+```powershell
+pip install ruff==0.17.6 pre-commit
+pre-commit install
+git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+ruff check .                                         # Strict repo-wide E,F,W,I lint (matches CI python-lint)
+ruff format --check .                                # Strict repo-wide format check (matches CI python-lint)
+pre-commit run --all-files                           # Run ruff-check, ruff-format, check_secrets, and core/ Rust hooks
+```
+
 ### Python Research & Policy Suites (run from `research/` unless noted)
 ```powershell
 cd research
@@ -79,6 +90,25 @@ cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
 cargo test
 cargo run -- --conformance ../research/conformance
 cargo build --release
+```
+
+### Desktop Verification (`desktop/` — matches `Desktop CI Gate`)
+```powershell
+# Desktop Rust / Tauri (desktop/src-tauri)
+cd desktop/src-tauri
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+
+# OpenUI Bundle (desktop/openui_bundle)
+cd ../openui_bundle
+npm ci
+npm run build
+
+# Tauri Config & Capabilities Validation (run from repo root)
+cd ../..
+python desktop/scripts/validate_tauri_config.py
+python -m unittest discover -s desktop/scripts -p "test_*.py" -v
 ```
 
 ### Cross-Repo, Differential & Pin Audits (run from repo root)

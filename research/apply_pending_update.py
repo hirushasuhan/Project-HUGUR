@@ -18,8 +18,15 @@ except ImportError:
     _flat_path = _REPO_ROOT / "apply_pending_update.py"
     if not _flat_path.is_file():
         raise
-    _spec = importlib.util.spec_from_file_location("_pai_apply_pending_update_impl", _flat_path)
-    if _spec is None or _spec.loader is None or not _spec.origin or Path(_spec.origin).resolve() == _SELF_PATH:
+    _spec = importlib.util.spec_from_file_location(
+        "_pai_apply_pending_update_impl", _flat_path
+    )
+    if (
+        _spec is None
+        or _spec.loader is None
+        or not _spec.origin
+        or Path(_spec.origin).resolve() == _SELF_PATH
+    ):
         raise
     _impl = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(_impl)

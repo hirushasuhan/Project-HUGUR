@@ -31,7 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 try:
     from research.subprocess_win32 import no_window_kwargs
@@ -114,7 +114,11 @@ def _resolve_trusted_linux_binary(
                 continue
             resolved = os.path.realpath(str(cand))
             if not _is_within_roots(resolved, allowed_roots):
-                logger.warning("T53 rejected symlink outside trusted roots: %s -> %s", cand, resolved)
+                logger.warning(
+                    "T53 rejected symlink outside trusted roots: %s -> %s",
+                    cand,
+                    resolved,
+                )
                 continue
             st = os.stat(resolved)
             if not stat.S_ISREG(st.st_mode):
@@ -123,7 +127,11 @@ def _resolve_trusted_linux_binary(
                 logger.warning("T53 rejected world-writable binary: %s", resolved)
                 continue
             if require_root_owner and hasattr(st, "st_uid") and st.st_uid != 0:
-                logger.warning("T53 rejected non-root-owned binary: %s (uid=%s)", resolved, st.st_uid)
+                logger.warning(
+                    "T53 rejected non-root-owned binary: %s (uid=%s)",
+                    resolved,
+                    st.st_uid,
+                )
                 continue
             if not os.access(resolved, os.X_OK):
                 continue
@@ -141,10 +149,14 @@ def is_systemd_available() -> bool:
     """Returns True on Linux hosts booted with systemd (degrades cleanly on Alpine/Void/containers/WSL)."""
     if not sys.platform.startswith("linux"):
         return False
-    return Path("/run/systemd/system").is_dir() and _get_linux_systemctl_path() is not None
+    return (
+        Path("/run/systemd/system").is_dir() and _get_linux_systemctl_path() is not None
+    )
 
 
-def _query_systemd_unit_props(unit_name: str, user_scope: bool = False, timeout: float = 2.0) -> Optional[Dict[str, str]]:
+def _query_systemd_unit_props(
+    unit_name: str, user_scope: bool = False, timeout: float = 2.0
+) -> Optional[Dict[str, str]]:
     """Queries org.freedesktop.systemd1 unit properties via trusted systemctl."""
     systemctl = _get_linux_systemctl_path()
     if systemctl is None:
@@ -152,12 +164,14 @@ def _query_systemd_unit_props(unit_name: str, user_scope: bool = False, timeout:
     cmd = [str(systemctl)]
     if user_scope:
         cmd.append("--user")
-    cmd.extend([
-        "show",
-        unit_name,
-        "--property=LoadState,ActiveState,SubState,MainPID,FragmentPath",
-        "--no-pager",
-    ])
+    cmd.extend(
+        [
+            "show",
+            unit_name,
+            "--property=LoadState,ActiveState,SubState,MainPID,FragmentPath",
+            "--no-pager",
+        ]
+    )
     try:
         proc = subprocess.run(
             cmd,
@@ -229,7 +243,11 @@ def get_official_ollama_path() -> Path:
                 local_root = str((Path.home() / ".local").resolve())
                 if _is_within_roots(resolved, (local_root,)):
                     st = os.stat(resolved)
-                    if stat.S_ISREG(st.st_mode) and not (st.st_mode & stat.S_IWOTH) and os.access(resolved, os.X_OK):
+                    if (
+                        stat.S_ISREG(st.st_mode)
+                        and not (st.st_mode & stat.S_IWOTH)
+                        and os.access(resolved, os.X_OK)
+                    ):
                         if not hasattr(os, "getuid") or st.st_uid == os.getuid():
                             return Path(resolved)
         except OSError:
@@ -247,7 +265,8 @@ def get_ollama_consent_mode(config_dir: Optional[str | Path] = None) -> str:
     Returns user consent mode from ~/.pai/config.json.
     Allowed values: 'ask', 'always', 'never'. Default: 'ask' (D17 provisional default).
     """
-    from config import load_user_config, get_user_config_path
+    from config import get_user_config_path, load_user_config
+
     try:
         cfg_path = get_user_config_path(str(config_dir) if config_dir else None)
         cfg = load_user_config(cfg_path)
@@ -264,8 +283,11 @@ def set_ollama_consent_mode(mode: str, config_dir: Optional[str | Path] = None) 
     Persists user consent mode to ~/.pai/config.json.
     """
     if mode not in ALLOWED_CONSENT_MODES:
-        raise ValueError(f"Invalid consent mode: {mode!r}; must be one of {ALLOWED_CONSENT_MODES}")
-    from config import load_user_config, save_user_config, get_user_config_path
+        raise ValueError(
+            f"Invalid consent mode: {mode!r}; must be one of {ALLOWED_CONSENT_MODES}"
+        )
+    from config import get_user_config_path, load_user_config, save_user_config
+
     cfg_path = get_user_config_path(str(config_dir) if config_dir else None)
     cfg = load_user_config(cfg_path)
     cfg["ollama_start_consent"] = mode
@@ -276,7 +298,9 @@ def validate_ollama_loopback_endpoint(endpoint: str) -> str:
     """Enforces that an Ollama endpoint strictly targets local loopback over HTTP(S)."""
     parsed = urllib.parse.urlsplit(endpoint)
     if parsed.scheme not in ("http", "https"):
-        raise ValueError(f"Ollama service endpoint must use http or https, got {endpoint!r}")
+        raise ValueError(
+            f"Ollama service endpoint must use http or https, got {endpoint!r}"
+        )
     host = (parsed.hostname or "").lower()
     is_loopback = host in ("127.0.0.1", "localhost", "::1", "[::1]")
     if not is_loopback and host:
@@ -285,11 +309,15 @@ def validate_ollama_loopback_endpoint(endpoint: str) -> str:
         except ValueError:
             is_loopback = False
     if not is_loopback:
-        raise ValueError(f"Ollama service endpoint must be local loopback, got {endpoint!r}")
+        raise ValueError(
+            f"Ollama service endpoint must be local loopback, got {endpoint!r}"
+        )
     return endpoint.rstrip("/")
 
 
-def _read_bounded_response(resp: Any, max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES) -> bytes:
+def _read_bounded_response(
+    resp: Any, max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES
+) -> bytes:
     """Reads at most max_bytes from an HTTP response, raising ValueError if exceeded."""
     try:
         raw = resp.read(max_bytes + 1)
@@ -330,7 +358,9 @@ def ollama_loopback_request(
     with opener.open(req, timeout=timeout) as resp:
         status = getattr(resp, "status", None)
         if isinstance(status, int) and status != 200:
-            raise urllib.error.HTTPError(url, status, f"Unexpected HTTP status {status}", {}, None)
+            raise urllib.error.HTTPError(
+                url, status, f"Unexpected HTTP status {status}", {}, None
+            )
         raw = _read_bounded_response(resp, max_bytes=max_bytes)
 
     if not raw:
@@ -461,7 +491,11 @@ class OllamaServiceManager:
         self.endpoint = self._validate_loopback_endpoint(endpoint)
         self.config_dir = config_dir
         self.executable_path = Path(executable_path) if executable_path else None
-        self.verify_authenticode = (sys.platform == "win32") if verify_authenticode is None else bool(verify_authenticode)
+        self.verify_authenticode = (
+            (sys.platform == "win32")
+            if verify_authenticode is None
+            else bool(verify_authenticode)
+        )
         self.child_process: Optional[subprocess.Popen] = None
         self.child_pid: Optional[int] = None
         self._atexit_registered = False
@@ -538,7 +572,9 @@ class OllamaServiceManager:
         systemd_ok = is_systemd_available()
         running = self.is_running(timeout=0.8)
 
-        if self.child_pid is not None and (self.child_process is None or self.child_process.poll() is None):
+        if self.child_pid is not None and (
+            self.child_process is None or self.child_process.poll() is None
+        ):
             return {
                 "mode": "hugur-managed",
                 "unit_name": None,
@@ -553,7 +589,11 @@ class OllamaServiceManager:
             if user_props and user_props.get("LoadState") == "loaded":
                 u_state = user_props.get("ActiveState", "inactive")
                 u_pid_raw = user_props.get("MainPID", "0")
-                u_pid = int(u_pid_raw) if u_pid_raw.isdigit() and int(u_pid_raw) > 0 else None
+                u_pid = (
+                    int(u_pid_raw)
+                    if u_pid_raw.isdigit() and int(u_pid_raw) > 0
+                    else None
+                )
                 if u_state in ("active", "activating", "reloading") or not running:
                     return {
                         "mode": "systemd-user",
@@ -568,7 +608,11 @@ class OllamaServiceManager:
             if sys_props and sys_props.get("LoadState") == "loaded":
                 s_state = sys_props.get("ActiveState", "inactive")
                 s_pid_raw = sys_props.get("MainPID", "0")
-                s_pid = int(s_pid_raw) if s_pid_raw.isdigit() and int(s_pid_raw) > 0 else None
+                s_pid = (
+                    int(s_pid_raw)
+                    if s_pid_raw.isdigit() and int(s_pid_raw) > 0
+                    else None
+                )
                 if s_state in ("active", "activating", "reloading"):
                     return {
                         "mode": "systemd-system",
@@ -603,7 +647,9 @@ class OllamaServiceManager:
         if sys.platform.startswith("linux"):
             return self.inspect_linux_ollama_service()
         running = self.is_running(timeout=0.5)
-        if self.child_pid is not None and (self.child_process is None or self.child_process.poll() is None):
+        if self.child_pid is not None and (
+            self.child_process is None or self.child_process.poll() is None
+        ):
             mode = "hugur-managed"
         elif running:
             mode = "external-process"
@@ -618,12 +664,18 @@ class OllamaServiceManager:
             "pid": self.child_pid,
         }
 
-    def _update_systemd_user_models_path(self, resolved_models: str, readiness_timeout: float = 10.0) -> bool:
+    def _update_systemd_user_models_path(
+        self, resolved_models: str, readiness_timeout: float = 10.0
+    ) -> bool:
         """Writes a systemd --user drop-in for ollama.service and restarts the user unit."""
         systemctl = _get_linux_systemctl_path()
         if systemctl is None:
             return False
-        if any(ord(c) < 32 for c in resolved_models) or "\n" in resolved_models or "\r" in resolved_models:
+        if (
+            any(ord(c) < 32 for c in resolved_models)
+            or "\n" in resolved_models
+            or "\r" in resolved_models
+        ):
             return False
 
         dropin_dir = Path.home() / ".config" / "systemd" / "user" / "ollama.service.d"
@@ -654,7 +706,9 @@ class OllamaServiceManager:
                 check=True,
             )
         except Exception as exc:
-            logger.warning("Failed to reload/restart systemd --user ollama.service: %s", exc)
+            logger.warning(
+                "Failed to reload/restart systemd --user ollama.service: %s", exc
+            )
             return False
 
         deadline = time.monotonic() + readiness_timeout
@@ -664,7 +718,9 @@ class OllamaServiceManager:
             time.sleep(0.25)
         return False
 
-    def switch_model_storage(self, models_path: str, readiness_timeout: float = 10.0) -> Dict[str, Any]:
+    def switch_model_storage(
+        self, models_path: str, readiness_timeout: float = 10.0
+    ) -> Dict[str, Any]:
         """Switches OLLAMA_MODELS cleanly across HUGUR-managed daemons and Linux systemd units."""
         resolved = str(Path(models_path).resolve())
         os.environ["OLLAMA_MODELS"] = resolved
@@ -682,7 +738,9 @@ class OllamaServiceManager:
                 }
 
             if mode == "systemd-user":
-                ok = self._update_systemd_user_models_path(resolved, readiness_timeout=readiness_timeout)
+                ok = self._update_systemd_user_models_path(
+                    resolved, readiness_timeout=readiness_timeout
+                )
                 return {
                     "ok": ok,
                     "mode": "systemd-user",
@@ -754,7 +812,11 @@ class OllamaServiceManager:
             return True
 
         # Step 1b: On Linux, check systemd user unit before spawning a competing daemon
-        if sys.platform.startswith("linux") and self.executable_path is None and is_systemd_available():
+        if (
+            sys.platform.startswith("linux")
+            and self.executable_path is None
+            and is_systemd_available()
+        ):
             ownership = self.inspect_linux_ollama_service()
             if ownership["mode"] == "systemd-user":
                 systemctl = _get_linux_systemctl_path()
@@ -773,17 +835,24 @@ class OllamaServiceManager:
                                 return True
                             time.sleep(0.25)
                     except Exception as exc:
-                        logger.warning("systemctl --user start ollama.service failed: %s", exc)
+                        logger.warning(
+                            "systemctl --user start ollama.service failed: %s", exc
+                        )
 
         # Step 2: Locate executable without searching PATH
         target_exe = self.get_target_executable()
         if not target_exe or not target_exe.is_file():
-            logger.warning("Ollama executable not found at official path (%s)", target_exe)
+            logger.warning(
+                "Ollama executable not found at official path (%s)", target_exe
+            )
             return False
 
         # Step 3: Authenticode verification on Windows PE binaries
-        if self.verify_authenticode and (sys.platform == "win32" or target_exe.suffix.lower() == ".exe"):
+        if self.verify_authenticode and (
+            sys.platform == "win32" or target_exe.suffix.lower() == ".exe"
+        ):
             from pai_setup import verify_authenticode_publisher
+
             verify_authenticode_publisher(target_exe)
 
         # Step 4: Launch 'ollama serve' as child process (own POSIX process group on Linux)
@@ -793,13 +862,11 @@ class OllamaServiceManager:
             "stdout": subprocess.DEVNULL,
             "stderr": subprocess.DEVNULL,
         }
-        if sys.platform == "win32":
-            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-        else:
+        if sys.platform != "win32":
             popen_kwargs["start_new_session"] = True
 
         try:
-            proc = subprocess.Popen(cmd, **popen_kwargs)
+            proc = subprocess.Popen(cmd, **no_window_kwargs(popen_kwargs))
             self.child_process = proc
             self.child_pid = proc.pid
 
@@ -820,14 +887,20 @@ class OllamaServiceManager:
                 return True
             if proc.poll() is not None:
                 # Process exited prematurely
-                logger.error("Ollama process %d exited prematurely with code %s", proc.pid, proc.returncode)
+                logger.error(
+                    "Ollama process %d exited prematurely with code %s",
+                    proc.pid,
+                    proc.returncode,
+                )
                 self.child_process = None
                 self.child_pid = None
                 return False
             time.sleep(0.25)
 
         # Timed out waiting for readiness
-        logger.error("Timed out waiting for Ollama service readiness (%ss)", readiness_timeout)
+        logger.error(
+            "Timed out waiting for Ollama service readiness (%ss)", readiness_timeout
+        )
         self.stop_service()
         return False
 

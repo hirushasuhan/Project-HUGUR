@@ -22,12 +22,49 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-
 _MAX_UNCOMPRESSED_ZIP_BYTES = 250 * 1024 * 1024  # 250 MiB zip-bomb cap
 _WIN32_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
-_WIN32_CREATE_NO_WINDOW = 0x08000000
 _WIN32_CREATE_NEW_PROCESS_GROUP = 0x00000200
 _MAX_U32 = 4294967295
+
+
+def no_window_kwargs(kwargs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Lazily delegate to ``research.subprocess_win32.no_window_kwargs``."""
+    try:
+        from research.subprocess_win32 import no_window_kwargs as _no_window_kwargs
+
+        return _no_window_kwargs(kwargs)
+    except ImportError:
+        try:
+            from subprocess_win32 import no_window_kwargs as _no_window_kwargs  # type: ignore[no-redef]
+
+            return _no_window_kwargs(kwargs)
+        except ImportError:
+            # Standalone fallback when apply_pending_update.py runs outside the repo tree.
+            def no_window_kwargs(
+                inner_kwargs: Optional[Dict[str, Any]] = None,
+            ) -> Dict[str, Any]:
+                out: Dict[str, Any] = dict(inner_kwargs or {})
+                if sys.platform != "win32":
+                    return out
+                flags = int(out.get("creationflags") or 0)
+                if flags & getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010):
+                    return out
+                out["creationflags"] = flags | getattr(
+                    subprocess, "CREATE_NO_WINDOW", 0x08000000
+                )
+                if "startupinfo" not in out or out["startupinfo"] is None:
+                    startupinfo_cls = getattr(subprocess, "STARTUPINFO", None)
+                    if startupinfo_cls is not None:
+                        si = startupinfo_cls()
+                        si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
+                        si.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+                        out["startupinfo"] = si
+                return out
+
+            return no_window_kwargs(kwargs)
+
+
 _PRERELEASE_IDENT_RE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 _STRICT_SEMVER_RE = re.compile(
     rf"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
@@ -137,7 +174,7 @@ def is_safe_release_version(version: str) -> bool:
     return _is_valid_semver(cleaned)
 
 
-def get_pai_install_dir() -> Path:
+def get_pai_install_dir(fallback_to_repo_root: bool = True) -> Optional[Path]:
     """Resolve HUGUR / PAI installation root across Windows, macOS, and Linux."""
     for env_key in ("HUGUR_INSTALL_DIR", "PAI_INSTALL_DIR"):
         env_val = os.environ.get(env_key, "").strip()
@@ -158,19 +195,26 @@ def get_pai_install_dir() -> Path:
             if cand.is_dir():
                 return cand
     elif sys.platform != "win32":
-        xdg_data = Path(os.environ.get("XDG_DATA_HOME", "").strip() or (Path.home() / ".local" / "share"))
+        xdg_data = Path(
+            os.environ.get("XDG_DATA_HOME", "").strip()
+            or (Path.home() / ".local" / "share")
+        )
         for prog_name in ("HUGUR", "PAI"):
             cand = xdg_data / prog_name
             if cand.is_dir():
                 return cand
 
+    if not fallback_to_repo_root:
+        return None
     return Path(__file__).resolve().parent.parent
 
 
 def _atomic_write_json(path: Path, obj: Any) -> None:
     """Atomically write JSON using a sibling temp file, fsync, and os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+    )
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(obj, f, indent=2)
@@ -242,7 +286,11 @@ def read_current_release(pai_dir: Path) -> Optional[Dict[str, Any]]:
         if not is_safe_release_version(ver):
             return None
         prev_raw = doc.get("previous")
-        prev = str(prev_raw).strip() if isinstance(prev_raw, str) and prev_raw.strip() else None
+        prev = (
+            str(prev_raw).strip()
+            if isinstance(prev_raw, str) and prev_raw.strip()
+            else None
+        )
         if prev is not None and not is_safe_release_version(prev):
             prev = None
         return {"version": ver, "previous": prev, "raw": doc}
@@ -262,10 +310,8 @@ def resolve_active_release_dir(pai_dir: Optional[Path] = None) -> Optional[Path]
     return None
 
 
-def _read_installed_version(pai_dir: Path) -> str:
-    cur = read_current_release(pai_dir)
-    if cur and cur.get("version"):
-        return str(cur["version"])
+def _read_legacy_version(pai_dir: Path) -> str:
+    """Read legacy VERSION file from ui/VERSION or VERSION under pai_dir."""
     for cand in (pai_dir / "ui" / "VERSION", pai_dir / "VERSION"):
         if cand.is_file():
             try:
@@ -275,6 +321,13 @@ def _read_installed_version(pai_dir: Path) -> str:
             except Exception:
                 pass
     return ""
+
+
+def _read_installed_version(pai_dir: Path) -> str:
+    cur = read_current_release(pai_dir)
+    if cur and cur.get("version"):
+        return str(cur["version"])
+    return _read_legacy_version(pai_dir)
 
 
 def _read_highest_seen(pai_dir: Path) -> str:
@@ -325,7 +378,9 @@ def rollback_release(pai_dir: Optional[Path] = None) -> Optional[str]:
             "updated_at": time.time(),
         },
     )
-    _log_update(f"[ROLLBACK] Reverted active release from v{cur['version']} to v{prev}.")
+    _log_update(
+        f"[ROLLBACK] Reverted active release from v{cur['version']} to v{prev}."
+    )
     return prev
 
 
@@ -369,14 +424,20 @@ def _validate_zip_safety(zf: zipfile.ZipFile) -> None:
     total_size = 0
     for member in zf.namelist():
         norm = member.replace("\\", "/")
-        if ".." in norm.split("/") or norm.startswith("/") or re.match(r"^[A-Za-z]:", norm):
+        if (
+            ".." in norm.split("/")
+            or norm.startswith("/")
+            or re.match(r"^[A-Za-z]:", norm)
+        ):
             raise ValueError(f"Illegal traversal entry in update archive: {member}")
         info = zf.getinfo(member)
         if (info.external_attr >> 16) & stat.S_IFLNK == stat.S_IFLNK:
             raise ValueError(f"Symlink rejected in update archive: {member}")
         total_size += max(0, int(info.file_size))
         if total_size > _MAX_UNCOMPRESSED_ZIP_BYTES:
-            raise ValueError(f"Update archive exceeds uncompressed size cap ({total_size} > {_MAX_UNCOMPRESSED_ZIP_BYTES})")
+            raise ValueError(
+                f"Update archive exceeds uncompressed size cap ({total_size} > {_MAX_UNCOMPRESSED_ZIP_BYTES})"
+            )
 
 
 def _verify_archive_digest(
@@ -390,7 +451,9 @@ def _verify_archive_digest(
 
     if expected_sha256:
         if not hmac.compare_digest(actual_sha, str(expected_sha256).lower().strip()):
-            raise ValueError(f"Update archive SHA-256 mismatch ({actual_sha[:12]} != {str(expected_sha256)[:12]})")
+            raise ValueError(
+                f"Update archive SHA-256 mismatch ({actual_sha[:12]} != {str(expected_sha256)[:12]})"
+            )
 
     if manifest_path and Path(manifest_path).is_file():
         m_doc = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
@@ -406,9 +469,13 @@ def _verify_archive_digest(
                 m_sha = str(matched_meta.get("sha256", "")).lower().strip()
                 m_size = matched_meta.get("size")
                 if m_sha and not hmac.compare_digest(actual_sha, m_sha):
-                    raise ValueError(f"Manifest SHA-256 mismatch ({actual_sha[:12]} != {m_sha[:12]})")
+                    raise ValueError(
+                        f"Manifest SHA-256 mismatch ({actual_sha[:12]} != {m_sha[:12]})"
+                    )
                 if isinstance(m_size, int) and m_size > 0 and actual_size != m_size:
-                    raise ValueError(f"Manifest file size mismatch ({actual_size} != {m_size})")
+                    raise ValueError(
+                        f"Manifest file size mismatch ({actual_size} != {m_size})"
+                    )
 
 
 def _extract_zip_to_staging(zip_path: Path, staging_dir: Path) -> int:
@@ -416,7 +483,9 @@ def _extract_zip_to_staging(zip_path: Path, staging_dir: Path) -> int:
     with zipfile.ZipFile(zip_path, "r") as zf:
         _extract_zip_bounded(zf, staging_dir, max_bytes=_MAX_UNCOMPRESSED_ZIP_BYTES)
         extracted_count = sum(
-            1 for info in zf.infolist() if not (info.is_dir() or info.filename.endswith("/"))
+            1
+            for info in zf.infolist()
+            if not (info.is_dir() or info.filename.endswith("/"))
         )
     if extracted_count == 0:
         raise ValueError("Update archive contained no extractable files")
@@ -433,7 +502,9 @@ def _copy_dir_to_staging(src_dir: Path, staging_dir: Path) -> int:
         for dname in list(dirnames):
             cand_dir = dp / dname
             if cand_dir.is_symlink():
-                raise ValueError(f"Symlink directory rejected in staged release: {cand_dir}")
+                raise ValueError(
+                    f"Symlink directory rejected in staged release: {cand_dir}"
+                )
         for fname in filenames:
             src_f = dp / fname
             if src_f.is_symlink():
@@ -459,7 +530,10 @@ def _stamp_slot_metadata(staging_dir: Path, clean_v: str) -> None:
     desktop_ui = staging_dir / "desktop" / "ui"
     if desktop_ui.is_dir():
         (desktop_ui / "VERSION").write_text(clean_v, encoding="utf-8")
-    for bpath in (staging_dir / "bridge_server.py", staging_dir / "desktop" / "bridge_server.py"):
+    for bpath in (
+        staging_dir / "bridge_server.py",
+        staging_dir / "desktop" / "bridge_server.py",
+    ):
         if bpath.is_file():
             txt = bpath.read_text(encoding="utf-8")
             if "PAI_CURRENT_VERSION" in txt:
@@ -515,6 +589,8 @@ def _activate_release_slot(
                 shutil.rmtree(parent_dir, ignore_errors=True)
         except Exception:
             pass
+
+
 def _write_with_lock_retry(
     src_stream,
     dst_path: Path,
@@ -526,9 +602,7 @@ def _write_with_lock_retry(
     """Writes an extracted archive entry in bounded chunks with backoff if Windows file handles are releasing."""
     cap = _MAX_UNCOMPRESSED_ZIP_BYTES if max_bytes is None else max_bytes
     if already_extracted > cap:
-        raise ValueError(
-            f"Update archive decompressed stream exceeds {cap} byte cap"
-        )
+        raise ValueError(f"Update archive decompressed stream exceeds {cap} byte cap")
     last_err: Optional[Exception] = None
     for delay in (0.3, 0.7, 1.2):
         member_bytes = 0
@@ -579,7 +653,9 @@ def _extract_zip_bounded(
         member = info.filename
         raw_target = dest_resolved / member
         if raw_target.is_symlink():
-            raise ValueError(f"Symlink target blocked during update extraction: {member}")
+            raise ValueError(
+                f"Symlink target blocked during update extraction: {member}"
+            )
         target_file = raw_target.resolve()
         if not target_file.is_relative_to(dest_resolved):
             raise ValueError(f"Extraction escape blocked in update archive: {member}")
@@ -644,7 +720,9 @@ class _UpdateTransaction:
         dst_key = self._path_key(dst_path)
         if dst_key not in self.backups and dst_key not in self._created_keys:
             if dst_path.exists():
-                backup_path = self.backup_dir / f"{len(self.backups):06d}_{dst_path.name}"
+                backup_path = (
+                    self.backup_dir / f"{len(self.backups):06d}_{dst_path.name}"
+                )
                 shutil.copy2(dst_path, backup_path)
                 self.backups[dst_key] = (dst_path, backup_path)
             else:
@@ -680,7 +758,9 @@ class _UpdateTransaction:
                 if new_file.exists() or new_file.is_symlink():
                     new_file.unlink()
             except Exception as rb_err:
-                _log_update(f"[WARN] Rollback could not remove created file {new_file}: {rb_err}")
+                _log_update(
+                    f"[WARN] Rollback could not remove created file {new_file}: {rb_err}"
+                )
 
         for new_dir in reversed(self.created_dirs):
             try:
@@ -713,7 +793,9 @@ def check_and_apply_pending() -> bool:
 
     raw_target = data.get("target_version")
     if not _is_valid_semver(raw_target):
-        _log_update(f"[REJECTED] Invalid target_version in pending_update.json: {raw_target!r}")
+        _log_update(
+            f"[REJECTED] Invalid target_version in pending_update.json: {raw_target!r}"
+        )
         try:
             pending_file.unlink()
         except Exception:
@@ -748,7 +830,8 @@ def check_and_apply_pending() -> bool:
     allow_unsigned_dev = (
         os.environ.get("PAI_REQUIRE_SIGNED_UPDATE", "").strip() != "1"
         and os.environ.get("PAI_ALLOW_UNSIGNED_DEV_UPDATE", "").strip() == "1"
-        and os.environ.get("PAI_ENV", "").strip().lower() in ("dev", "development", "test")
+        and os.environ.get("PAI_ENV", "").strip().lower()
+        in ("dev", "development", "test")
     )
     require_signed = not allow_unsigned_dev
     trust_root = _find_trust_root(pai_dir)
@@ -764,11 +847,17 @@ def check_and_apply_pending() -> bool:
         return False
 
     # Reject missing staged zips unless this is explicitly a simulated developer flow
-    is_zip = bool(staged_path and os.path.isfile(staged_path) and str(staged_path).lower().endswith(".zip"))
+    is_zip = bool(
+        staged_path
+        and os.path.isfile(staged_path)
+        and str(staged_path).lower().endswith(".zip")
+    )
     is_dir = bool(staged_path and os.path.isdir(staged_path))
     if not is_zip and not is_dir:
         if not is_simulated:
-            _log_update(f"[REJECTED] Staged update archive missing or invalid: {staged_path}")
+            _log_update(
+                f"[REJECTED] Staged update archive missing or invalid: {staged_path}"
+            )
             try:
                 pending_file.unlink()
             except Exception:
@@ -823,7 +912,9 @@ def check_and_apply_pending() -> bool:
     verified_release = None
     if signed_mode:
         if not trust_root:
-            _log_update("[REJECTED] Signed update required but trust.json trust root was not found.")
+            _log_update(
+                "[REJECTED] Signed update required but trust.json trust root was not found."
+            )
             try:
                 pending_file.unlink()
             except Exception:
@@ -834,18 +925,34 @@ def check_and_apply_pending() -> bool:
                 from research.updater import Updater
             except ImportError:
                 from updater import Updater
-            updater_instance = Updater(str(trust_root), str(pai_dir), product="pai-desktop")
+            updater_instance = Updater(
+                str(trust_root), str(pai_dir), product="pai-desktop"
+            )
             if is_dir:
-                verified_release = updater_instance.verify_release(staged_path, check_rollback=True)
+                verified_release = updater_instance.verify_release(
+                    staged_path, check_rollback=True
+                )
             else:
                 with tempfile.TemporaryDirectory() as verify_tmp:
                     with zipfile.ZipFile(staged_path, "r") as zf:
-                        _extract_zip_bounded(zf, Path(verify_tmp), max_bytes=_MAX_UNCOMPRESSED_ZIP_BYTES)
-                    if signature_path and os.path.isfile(str(signature_path)) and not (Path(verify_tmp) / "manifest.sig").is_file():
+                        _extract_zip_bounded(
+                            zf, Path(verify_tmp), max_bytes=_MAX_UNCOMPRESSED_ZIP_BYTES
+                        )
+                    if (
+                        signature_path
+                        and os.path.isfile(str(signature_path))
+                        and not (Path(verify_tmp) / "manifest.sig").is_file()
+                    ):
                         shutil.copy2(signature_path, Path(verify_tmp) / "manifest.sig")
-                    if manifest_path and os.path.isfile(str(manifest_path)) and not (Path(verify_tmp) / "manifest.json").is_file():
+                    if (
+                        manifest_path
+                        and os.path.isfile(str(manifest_path))
+                        and not (Path(verify_tmp) / "manifest.json").is_file()
+                    ):
                         shutil.copy2(manifest_path, Path(verify_tmp) / "manifest.json")
-                    verified_release = updater_instance.verify_release(verify_tmp, check_rollback=True)
+                    verified_release = updater_instance.verify_release(
+                        verify_tmp, check_rollback=True
+                    )
         except Exception as verif_err:
             _log_update(f"[REJECTED] Signed update verification failed: {verif_err}")
             try:
@@ -855,8 +962,12 @@ def check_and_apply_pending() -> bool:
             return False
 
         verified_version = getattr(verified_release, "version", None)
-        if not isinstance(verified_version, str) or not _is_valid_semver(verified_version):
-            _log_update(f"[REJECTED] Signed manifest returned invalid version: {verified_version!r}")
+        if not isinstance(verified_version, str) or not _is_valid_semver(
+            verified_version
+        ):
+            _log_update(
+                f"[REJECTED] Signed manifest returned invalid version: {verified_version!r}"
+            )
             try:
                 pending_file.unlink()
             except Exception:
@@ -875,8 +986,12 @@ def check_and_apply_pending() -> bool:
         clean_v = verified_version
     elif is_zip and allow_unsigned_dev:
         # Explicit non-production developer override: require SHA-256 and/or manifest.json match
-        if not expected_sha256 and not (manifest_path and os.path.isfile(str(manifest_path))):
-            _log_update("[REJECTED] Update archive lacks both SHA-256 digest and Ed25519 signature.")
+        if not expected_sha256 and not (
+            manifest_path and os.path.isfile(str(manifest_path))
+        ):
+            _log_update(
+                "[REJECTED] Update archive lacks both SHA-256 digest and Ed25519 signature."
+            )
             try:
                 pending_file.unlink()
             except Exception:
@@ -899,24 +1014,38 @@ def check_and_apply_pending() -> bool:
 
     cur = read_current_release(pai_dir)
     if dest_dir.exists() and cur and cur["version"] == clean_v:
-        _log_update(f"[REJECTED] Release slot v{clean_v} is already active; refusing in-place overwrite.")
+        _log_update(
+            f"[REJECTED] Release slot v{clean_v} is already active; refusing in-place overwrite."
+        )
         return False
 
-    staging_dir = Path(tempfile.mkdtemp(prefix=f".staging-{clean_v}-", dir=str(releases_dir)))
+    staging_dir = Path(
+        tempfile.mkdtemp(prefix=f".staging-{clean_v}-", dir=str(releases_dir))
+    )
     try:
         if is_zip:
             _extract_zip_to_staging(Path(staged_path), staging_dir)
             if signed_mode:
-                if signature_path and os.path.isfile(str(signature_path)) and not (staging_dir / "manifest.sig").is_file():
+                if (
+                    signature_path
+                    and os.path.isfile(str(signature_path))
+                    and not (staging_dir / "manifest.sig").is_file()
+                ):
                     shutil.copy2(signature_path, staging_dir / "manifest.sig")
-                if manifest_path and os.path.isfile(str(manifest_path)) and not (staging_dir / "manifest.json").is_file():
+                if (
+                    manifest_path
+                    and os.path.isfile(str(manifest_path))
+                    and not (staging_dir / "manifest.json").is_file()
+                ):
                     shutil.copy2(manifest_path, staging_dir / "manifest.json")
         else:
             _copy_dir_to_staging(Path(staged_path), staging_dir)
 
         if signed_mode and updater_instance is not None:
             # TOCTOU: re-verify the exact staged directory before atomic promotion
-            staged_verified = updater_instance.verify_release(str(staging_dir), check_rollback=True)
+            staged_verified = updater_instance.verify_release(
+                str(staging_dir), check_rollback=True
+            )
             if getattr(staged_verified, "version", None) != clean_v:
                 raise ValueError(
                     f"Staged signed manifest version {getattr(staged_verified, 'version', None)!r} "
@@ -952,8 +1081,7 @@ def _is_pid_running(pid: int) -> bool:
         try:
             out = subprocess.check_output(
                 ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
-                creationflags=0x08000000,
-                text=True,
+                **no_window_kwargs({"text": True}),
             )
             return str(pid) in out
         except Exception:
@@ -975,8 +1103,7 @@ def _terminate_pid(pid: Optional[int], timeout: float = 2.5) -> None:
         try:
             subprocess.run(
                 ["taskkill", "/F", "/PID", str(pid)],
-                creationflags=0x08000000,
-                capture_output=True,
+                **no_window_kwargs({"capture_output": True}),
             )
         except Exception:
             pass
@@ -1057,23 +1184,40 @@ def _terminate_processes(
     self_pid = os.getpid()
     pids: List[int] = []
     for candidate in (app_pid, bridge_pid):
-        if isinstance(candidate, int) and candidate > 0 and candidate != self_pid and candidate not in pids:
+        if (
+            isinstance(candidate, int)
+            and candidate > 0
+            and candidate != self_pid
+            and candidate not in pids
+        ):
             pids.append(candidate)
     if sys.platform == "win32":
-        flags = 0x08000000
         for pid in pids:
-            subprocess.run(["taskkill", "/F", "/PID", str(pid)], creationflags=flags, capture_output=True)
+            subprocess.run(
+                ["taskkill", "/F", "/PID", str(pid)],
+                **no_window_kwargs({"capture_output": True}),
+            )
         if isinstance(bridge_port, int) and bridge_port > 0:
             try:
-                out = subprocess.check_output(["netstat", "-ano", "-p", "tcp"], creationflags=flags, text=True)
+                out = subprocess.check_output(
+                    ["netstat", "-ano", "-p", "tcp"],
+                    **no_window_kwargs({"text": True}),
+                )
                 port_suffix = f":{bridge_port}"
                 for line in out.splitlines():
                     parts = line.strip().split()
-                    if len(parts) >= 5 and parts[1].endswith(port_suffix) and parts[3] == "LISTENING":
+                    if (
+                        len(parts) >= 5
+                        and parts[1].endswith(port_suffix)
+                        and parts[3] == "LISTENING"
+                    ):
                         try:
                             pid = int(parts[4])
                             if pid > 0 and pid != self_pid:
-                                subprocess.run(["taskkill", "/F", "/PID", str(pid)], creationflags=flags, capture_output=True)
+                                subprocess.run(
+                                    ["taskkill", "/F", "/PID", str(pid)],
+                                    **no_window_kwargs({"capture_output": True}),
+                                )
                         except ValueError:
                             pass
             except Exception:
@@ -1082,20 +1226,25 @@ def _terminate_processes(
         for pid in pids:
             _terminate_posix_pid(pid)
 
+
 def _spawn_detached(cmd: List[str], cwd: Path) -> None:
     kwargs: Dict[str, Any] = {"cwd": str(cwd)}
     if sys.platform == "win32":
-        kwargs["creationflags"] = 0x08000000 | 0x00000200
+        kwargs["creationflags"] = _WIN32_CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
-    subprocess.Popen(cmd, **kwargs)
+    subprocess.Popen(cmd, **no_window_kwargs(kwargs))
 
 
 def _relaunch_application(pai_dir: Path, launch_exe: Optional[str]) -> bool:
     """Relaunches HUGUR Studio using launch_exe first, then platform binary and Python fallbacks."""
     if launch_exe:
         launch_path = Path(launch_exe)
-        if sys.platform == "darwin" and launch_path.suffix == ".app" and launch_path.is_dir():
+        if (
+            sys.platform == "darwin"
+            and launch_path.suffix == ".app"
+            and launch_path.is_dir()
+        ):
             _spawn_detached(["open", str(launch_path)], cwd=pai_dir)
             return True
         if launch_path.is_file():
@@ -1117,17 +1266,29 @@ def _relaunch_application(pai_dir: Path, launch_exe: Optional[str]) -> bool:
             if app_bundle.is_dir():
                 _spawn_detached(["open", str(app_bundle)], cwd=pai_dir)
                 return True
-        for bin_cand in (pai_dir / "hugur-desktop", pai_dir / "pai-desktop", pai_dir / "bin" / "hugur-desktop"):
+        for bin_cand in (
+            pai_dir / "hugur-desktop",
+            pai_dir / "pai-desktop",
+            pai_dir / "bin" / "hugur-desktop",
+        ):
             if bin_cand.is_file():
                 _spawn_detached([str(bin_cand)], cwd=pai_dir)
                 return True
     else:
-        for bin_cand in (pai_dir / "hugur-desktop", pai_dir / "pai-desktop", pai_dir / "bin" / "hugur-desktop"):
+        for bin_cand in (
+            pai_dir / "hugur-desktop",
+            pai_dir / "pai-desktop",
+            pai_dir / "bin" / "hugur-desktop",
+        ):
             if bin_cand.is_file():
                 _spawn_detached([str(bin_cand)], cwd=pai_dir)
                 return True
 
-    py_target = pai_dir / "python" / "pythonw.exe" if sys.platform == "win32" else Path(sys.executable)
+    py_target = (
+        pai_dir / "python" / "pythonw.exe"
+        if sys.platform == "win32"
+        else Path(sys.executable)
+    )
     if not py_target.is_file():
         py_target = Path(sys.executable)
 
@@ -1142,7 +1303,9 @@ def _relaunch_application(pai_dir: Path, launch_exe: Optional[str]) -> bool:
         _spawn_detached([str(py_target), str(flat_launcher)], cwd=pai_dir)
         return True
     if shim_launcher.is_file():
-        _spawn_detached([str(py_target), "-m", "research.desktop_launcher"], cwd=pai_dir)
+        _spawn_detached(
+            [str(py_target), "-m", "research.desktop_launcher"], cwd=pai_dir
+        )
         return True
 
     _log_update("[WARN] No relaunch binary or desktop_launcher.py found after update.")
@@ -1190,15 +1353,19 @@ def _resolve_relaunch_command(
     active_rel = resolve_active_release_dir(pai_dir)
     launcher_candidates: List[Path] = []
     if active_rel is not None:
-        launcher_candidates.extend([
-            active_rel / "desktop" / "desktop_launcher.py",
-            active_rel / "desktop_launcher.py",
-        ])
-    launcher_candidates.extend([
-        pai_dir / "desktop" / "desktop_launcher.py",
-        pai_dir / "desktop_launcher.py",
-        pai_dir / "research" / "desktop_launcher.py",
-    ])
+        launcher_candidates.extend(
+            [
+                active_rel / "desktop" / "desktop_launcher.py",
+                active_rel / "desktop_launcher.py",
+            ]
+        )
+    launcher_candidates.extend(
+        [
+            pai_dir / "desktop" / "desktop_launcher.py",
+            pai_dir / "desktop_launcher.py",
+            pai_dir / "research" / "desktop_launcher.py",
+        ]
+    )
 
     py_target = (
         pai_dir / "python" / "pythonw.exe"
@@ -1231,7 +1398,9 @@ def apply_and_restart(grace_seconds: float = 1.8) -> bool:
                 le = meta.get("launch_exe")
                 bridge_pid = bp if isinstance(bp, int) else None
                 app_pid = ap if isinstance(ap, int) else None
-                launch_exe = str(le).strip() if isinstance(le, str) and le.strip() else None
+                launch_exe = (
+                    str(le).strip() if isinstance(le, str) and le.strip() else None
+                )
         except Exception:
             pass
 
@@ -1244,9 +1413,14 @@ def apply_and_restart(grace_seconds: float = 1.8) -> bool:
 
     if sys.platform == "win32" and app_pid is None:
         try:
-            flags = _WIN32_CREATE_NO_WINDOW
-            subprocess.run(["taskkill", "/F", "/IM", "hugur-desktop.exe"], creationflags=flags, capture_output=True)
-            subprocess.run(["taskkill", "/F", "/IM", "pai-desktop.exe"], creationflags=flags, capture_output=True)
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "hugur-desktop.exe"],
+                **no_window_kwargs({"capture_output": True}),
+            )
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "pai-desktop.exe"],
+                **no_window_kwargs({"capture_output": True}),
+            )
             time.sleep(0.4)
         except Exception as exc:
             _log_update(f"[WARN] Windows fallback process cleanup failed: {exc}")
@@ -1262,13 +1436,11 @@ def apply_and_restart(grace_seconds: float = 1.8) -> bool:
         popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
         if sys.platform == "win32":
             popen_kwargs["creationflags"] = (
-                _WIN32_CREATE_BREAKAWAY_FROM_JOB
-                | _WIN32_CREATE_NO_WINDOW
-                | _WIN32_CREATE_NEW_PROCESS_GROUP
+                _WIN32_CREATE_BREAKAWAY_FROM_JOB | _WIN32_CREATE_NEW_PROCESS_GROUP
             )
         else:
             popen_kwargs["start_new_session"] = True
-        subprocess.Popen(cmd, **popen_kwargs)
+        subprocess.Popen(cmd, **no_window_kwargs(popen_kwargs))
 
     return applied
 

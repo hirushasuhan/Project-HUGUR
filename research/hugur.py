@@ -6,7 +6,6 @@ Entrypoint for `hugur` CLI commands, forwarding cleanly to `pai.py`
 while preserving full module & test compatibility.
 """
 
-import os
 import sys
 from pathlib import Path
 

@@ -16,19 +16,18 @@ _PARENT = os.path.dirname(_DIR)
 if _PARENT not in sys.path:
     sys.path.insert(0, _PARENT)
 
-from value_codec import (
-    CodecError,
-    EqualityHijackError,
+from value_codec import (  # noqa: E402
     MAX_COLLECTION_LENGTH,
     MAX_INT64,
-    MAX_ITEM_COUNT,
     MAX_RECURSION_DEPTH,
     MIN_INT64,
+    CodecError,
+    EqualityHijackError,
     decode_value,
     encode_value,
     get_codec_policy,
 )
-from verify_loop import format_authenticated_verdict_frame, verify_verdict_frame
+from verify_loop import format_authenticated_verdict_frame, verify_verdict_frame  # noqa: E402
 
 
 class TestValueCodecPositiveControls(unittest.TestCase):
@@ -201,7 +200,10 @@ class TestValueCodecNegativeControls(unittest.TestCase):
             encode_value(too_long)
         self.assertIn("1001 > 1000", str(ctx.exception).lower())
 
-        too_long_env = {"t": "list", "v": [{"t": "int", "v": 0}] * (MAX_COLLECTION_LENGTH + 1)}
+        too_long_env = {
+            "t": "list",
+            "v": [{"t": "int", "v": 0}] * (MAX_COLLECTION_LENGTH + 1),
+        }
         with self.assertRaises(CodecError) as ctx2:
             decode_value(too_long_env)
         self.assertIn("1001 > 1000", str(ctx2.exception).lower())
@@ -254,7 +256,7 @@ class TestValueCodecNegativeControls(unittest.TestCase):
             {"t": "unknown_type", "v": 123},
             {"t": "int", "v": "not an int"},
             {"t": "int", "v": True},  # bool is not int
-            {"t": "bool", "v": 1},    # 1 is not bool
+            {"t": "bool", "v": 1},  # 1 is not bool
             {"t": "tuple", "v": "not a list"},
             {"t": "dict", "v": [["only_one_item"]]},
         ]
