@@ -116,7 +116,7 @@ flowchart LR
         MCP_API["/api/mcp/* and /api/plugins/*"]
         AGY_API["/api/antigravity/run and /api/team/*"]
         UPD_API["/api/update/* and apply_pending_update.py"]
-        SSE_API["/api/events/stream (multiplexed SSE status push, capped at 16 clients)"]
+        SSE_API["/api/events/stream (multiplexed SSE status push, capped at 16 clients, short-slice socket EOF polling)"]
     end
 
     BRIDGE_API --> FS_API
