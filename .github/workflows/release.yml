@@ -192,7 +192,7 @@ jobs:
           }
 
       - name: Download Built Desktop Studio & Win32 Helpers
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-desktop-binaries
           path: desktop
