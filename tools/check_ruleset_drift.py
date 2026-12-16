@@ -1,0 +1,479 @@
+#!/usr/bin/env python3
+"""Read-only GitHub Repository Ruleset Drift Auditor for Project-HUGUR.
+
+Compares live GitHub repository rulesets against the committed specification in
+`.github/rulesets/master-ci-gate.json` and exits non-zero (fail-closed) on any
+governance drift, missing required status check, unexpected bypass actor, or
+API/authentication error.
+
+This tool is strictly read-only: it only issues HTTPS GET requests to the
+GitHub REST API and never creates, updates, or deletes live rulesets.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Sequence
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_SPEC_PATH = REPO_ROOT / ".github" / "rulesets" / "master-ci-gate.json"
+DEFAULT_API_BASE = "https://api.github.com"
+ALLOWED_API_HOSTS = frozenset({"api.github.com"})
+
+
+@dataclasses.dataclass(frozen=True)
+class DriftAuditResult:
+    passed: bool
+    matched_ruleset_name: str | None
+    matched_ruleset_id: Any
+    drifts: tuple[str, ...]
+
+
+def _validate_api_base(api_base: str) -> str:
+    """Require an HTTPS GitHub API base URL (fail-closed on non-HTTPS or untrusted host)."""
+    parsed = urllib.parse.urlparse(api_base.strip())
+    if parsed.scheme != "https":
+        raise ValueError(f"API base URL must use https:// (got {api_base!r})")
+    if parsed.hostname not in ALLOWED_API_HOSTS:
+        raise ValueError(
+            f"API base host {parsed.hostname!r} is not in allowed hosts {sorted(ALLOWED_API_HOSTS)}"
+        )
+    if parsed.username or parsed.password:
+        raise ValueError("API base URL must not embed credentials")
+    return api_base.rstrip("/")
+
+
+def _github_get_json(url: str, token: str, timeout: int = 20) -> Any:
+    """Perform a strictly read-only HTTPS GET request to the GitHub REST API."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname not in ALLOWED_API_HOSTS:
+        raise ValueError(f"Refusing non-HTTPS or untrusted request URL: {url!r}")
+
+    req = urllib.request.Request(
+        url,
+        method="GET",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "Project-HUGUR-Ruleset-Drift-Audit",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            raw = resp.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+        except Exception:
+            detail = ""
+        raise RuntimeError(
+            f"GitHub API GET {parsed.path} failed with HTTP {exc.code}: {detail}"
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(
+            f"GitHub API GET {parsed.path} network error: {exc.reason}"
+        ) from exc
+
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"GitHub API GET {parsed.path} returned malformed JSON: {exc}"
+        ) from exc
+
+
+def fetch_live_rulesets(
+    repo: str,
+    token: str,
+    api_base: str = DEFAULT_API_BASE,
+    timeout: int = 20,
+) -> list[dict[str, Any]]:
+    """Fetch full branch ruleset definitions from GitHub (read-only)."""
+    parts = [p for p in repo.strip().split("/") if p]
+    if len(parts) != 2:
+        raise ValueError(f"Repository must be in 'owner/repo' format (got {repo!r})")
+    owner, name = parts
+    base = _validate_api_base(api_base)
+
+    list_url = (
+        f"{base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(name)}"
+        "/rulesets?includes_parents=false"
+    )
+    summaries = _github_get_json(list_url, token=token, timeout=timeout)
+    if not isinstance(summaries, list):
+        raise RuntimeError(
+            f"Expected list from /rulesets endpoint, got {type(summaries).__name__}"
+        )
+
+    full_rulesets: list[dict[str, Any]] = []
+    for item in summaries:
+        if not isinstance(item, dict):
+            continue
+        if item.get("target") != "branch":
+            continue
+        ruleset_id = item.get("id")
+        if ruleset_id is None:
+            full_rulesets.append(item)
+            continue
+        detail_url = (
+            f"{base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(name)}"
+            f"/rulesets/{urllib.parse.quote(str(ruleset_id))}"
+        )
+        detail = _github_get_json(detail_url, token=token, timeout=timeout)
+        if isinstance(detail, dict):
+            full_rulesets.append(detail)
+    return full_rulesets
+
+
+def _extract_rules_by_type(ruleset: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    rules = ruleset.get("rules")
+    if not isinstance(rules, list):
+        return {}
+    by_type: dict[str, dict[str, Any]] = {}
+    for rule in rules:
+        if isinstance(rule, dict) and isinstance(rule.get("type"), str):
+            by_type[rule["type"]] = rule
+    return by_type
+
+
+def compare_ruleset_against_spec(
+    live: dict[str, Any], spec: dict[str, Any]
+) -> list[str]:
+    """Return a list of drift descriptions comparing one live ruleset to spec."""
+    drifts: list[str] = []
+
+    expected_target = spec.get("target", "branch")
+    if live.get("target") != expected_target:
+        drifts.append(
+            f"target mismatch: expected {expected_target!r}, got {live.get('target')!r}"
+        )
+
+    expected_enforcement = spec.get("enforcement", "active")
+    if live.get("enforcement") != expected_enforcement:
+        drifts.append(
+            f"enforcement mismatch: expected {expected_enforcement!r}, "
+            f"got {live.get('enforcement')!r}"
+        )
+
+    # Branch ref conditions
+    spec_ref = spec.get("conditions", {}).get("ref_name", {})
+    live_ref = live.get("conditions", {}).get("ref_name", {})
+    if not isinstance(live_ref, dict):
+        drifts.append("conditions.ref_name missing or malformed")
+    else:
+        spec_includes = set(spec_ref.get("include", []))
+        live_includes = set(live_ref.get("include", []))
+        # Every explicit branch ref in spec must be covered in live include list.
+        missing_refs = sorted(spec_includes - live_includes)
+        if missing_refs:
+            drifts.append(f"missing ref_name.include entries: {missing_refs}")
+
+        live_excludes = set(live_ref.get("exclude", []))
+        conflicting_excludes = sorted(live_excludes & spec_includes)
+        if conflicting_excludes:
+            drifts.append(
+                f"protected refs appear in ref_name.exclude: {conflicting_excludes}"
+            )
+        if spec_ref.get("exclude") == [] and live_excludes:
+            drifts.append(
+                f"ref_name.exclude expected empty [], got {sorted(live_excludes)}"
+            )
+
+    # Bypass actors
+    expected_bypass = spec.get("bypass_actors", [])
+    live_bypass = live.get("bypass_actors")
+    if not isinstance(live_bypass, list):
+        drifts.append(
+            f"bypass_actors missing or non-list: got {type(live_bypass).__name__}"
+        )
+    elif expected_bypass == [] and len(live_bypass) > 0:
+        drifts.append(
+            f"bypass_actors must be empty [], found {len(live_bypass)} actor(s): {live_bypass}"
+        )
+    elif live_bypass != expected_bypass:
+        drifts.append(
+            f"bypass_actors mismatch: expected {expected_bypass}, got {live_bypass}"
+        )
+
+    # Rules
+    spec_rules = _extract_rules_by_type(spec)
+    live_rules = _extract_rules_by_type(live)
+
+    for rule_type in (
+        "deletion",
+        "non_fast_forward",
+        "pull_request",
+        "required_status_checks",
+    ):
+        if rule_type in spec_rules and rule_type not in live_rules:
+            drifts.append(f"missing required rule: {rule_type!r}")
+
+    if "pull_request" in spec_rules and "pull_request" in live_rules:
+        spec_pr = spec_rules["pull_request"].get("parameters", {})
+        live_pr = live_rules["pull_request"].get("parameters", {})
+        if not isinstance(live_pr, dict):
+            drifts.append("pull_request.parameters missing or malformed")
+        else:
+            for bool_field in (
+                "require_code_owner_review",
+                "dismiss_stale_reviews_on_push",
+            ):
+                if (
+                    bool_field in spec_pr
+                    and live_pr.get(bool_field) is not spec_pr[bool_field]
+                ):
+                    drifts.append(
+                        f"pull_request.{bool_field} mismatch: "
+                        f"expected {spec_pr[bool_field]!r}, got {live_pr.get(bool_field)!r}"
+                    )
+            min_reviews = spec_pr.get("required_approving_review_count", 0)
+            actual_reviews = live_pr.get("required_approving_review_count")
+            if not isinstance(actual_reviews, int) or isinstance(actual_reviews, bool):
+                drifts.append(
+                    f"pull_request.required_approving_review_count invalid: {actual_reviews!r}"
+                )
+            elif actual_reviews < min_reviews:
+                drifts.append(
+                    f"pull_request.required_approving_review_count too low: "
+                    f"expected >= {min_reviews}, got {actual_reviews}"
+                )
+
+    if (
+        "required_status_checks" in spec_rules
+        and "required_status_checks" in live_rules
+    ):
+        spec_sc = spec_rules["required_status_checks"].get("parameters", {})
+        live_sc = live_rules["required_status_checks"].get("parameters", {})
+        if not isinstance(live_sc, dict):
+            drifts.append("required_status_checks.parameters missing or malformed")
+        else:
+            if live_sc.get("strict_required_status_checks_policy") is not spec_sc.get(
+                "strict_required_status_checks_policy"
+            ):
+                drifts.append(
+                    "required_status_checks.strict_required_status_checks_policy mismatch: "
+                    f"expected {spec_sc.get('strict_required_status_checks_policy')!r}, "
+                    f"got {live_sc.get('strict_required_status_checks_policy')!r}"
+                )
+            if "do_not_enforce_on_create" in spec_sc and live_sc.get(
+                "do_not_enforce_on_create"
+            ) is not spec_sc.get("do_not_enforce_on_create"):
+                drifts.append(
+                    "required_status_checks.do_not_enforce_on_create mismatch: "
+                    f"expected {spec_sc.get('do_not_enforce_on_create')!r}, "
+                    f"got {live_sc.get('do_not_enforce_on_create')!r}"
+                )
+            spec_contexts = {
+                c["context"]
+                for c in spec_sc.get("required_status_checks", [])
+                if isinstance(c, dict) and isinstance(c.get("context"), str)
+            }
+            live_checks = live_sc.get("required_status_checks", [])
+            live_contexts = (
+                {
+                    c["context"]
+                    for c in live_checks
+                    if isinstance(c, dict) and isinstance(c.get("context"), str)
+                }
+                if isinstance(live_checks, list)
+                else set()
+            )
+            missing_contexts = sorted(spec_contexts - live_contexts)
+            if missing_contexts:
+                drifts.append(
+                    f"missing required status check context(s): {missing_contexts} "
+                    f"(live contexts: {sorted(live_contexts)})"
+                )
+
+    return drifts
+
+
+def audit_rulesets(
+    live_rulesets: Sequence[dict[str, Any]], spec: dict[str, Any]
+) -> DriftAuditResult:
+    """Audit a collection of live rulesets against the committed specification."""
+    branch_rulesets = [
+        r for r in live_rulesets if isinstance(r, dict) and r.get("target") == "branch"
+    ]
+    if not branch_rulesets:
+        return DriftAuditResult(
+            passed=False,
+            matched_ruleset_name=None,
+            matched_ruleset_id=None,
+            drifts=(
+                "No branch rulesets found in live GitHub repository settings "
+                f"(expected active ruleset matching {spec.get('name')!r}).",
+            ),
+        )
+
+    best_candidate: dict[str, Any] | None = None
+    best_drifts: list[str] | None = None
+
+    for candidate in branch_rulesets:
+        drifts = compare_ruleset_against_spec(candidate, spec)
+        if not drifts:
+            return DriftAuditResult(
+                passed=True,
+                matched_ruleset_name=str(candidate.get("name", "")),
+                matched_ruleset_id=candidate.get("id"),
+                drifts=(),
+            )
+        if best_drifts is None or len(drifts) < len(best_drifts):
+            best_candidate = candidate
+            best_drifts = drifts
+
+    assert best_candidate is not None and best_drifts is not None
+    return DriftAuditResult(
+        passed=False,
+        matched_ruleset_name=str(best_candidate.get("name", "")),
+        matched_ruleset_id=best_candidate.get("id"),
+        drifts=tuple(best_drifts),
+    )
+
+
+def _write_summary(
+    result: DriftAuditResult, spec_path: Path, source_label: str
+) -> None:
+    lines = [
+        "## Ruleset Drift Audit",
+        "",
+        f"- **Spec:** `{spec_path.as_posix()}`",
+        f"- **Source:** `{source_label}`",
+        f"- **Status:** {'PASS' if result.passed else 'FAIL'}",
+    ]
+    if result.matched_ruleset_name is not None:
+        lines.append(
+            f"- **Evaluated Ruleset:** `{result.matched_ruleset_name}` "
+            f"(id=`{result.matched_ruleset_id}`)"
+        )
+    if result.drifts:
+        lines.append("")
+        lines.append("### Detected Drift")
+        for item in result.drifts:
+            lines.append(f"- {item}")
+
+    text = "\n".join(lines) + "\n"
+    print(text, end="")
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as fh:
+            fh.write(text)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Read-only audit comparing live GitHub rulesets against a committed ruleset JSON spec."
+    )
+    parser.add_argument(
+        "--spec",
+        type=Path,
+        default=DEFAULT_SPEC_PATH,
+        help="Path to committed ruleset JSON specification.",
+    )
+    parser.add_argument(
+        "--repo",
+        default=os.environ.get("GITHUB_REPOSITORY", ""),
+        help="GitHub repository in 'owner/repo' format (used when querying live API).",
+    )
+    parser.add_argument(
+        "--token-env",
+        default="RULESET_AUDIT_TOKEN",
+        help="Environment variable holding a read-only GitHub token with Administration: read.",
+    )
+    parser.add_argument(
+        "--api-base",
+        default=DEFAULT_API_BASE,
+        help="GitHub REST API base URL (must be https://api.github.com).",
+    )
+    parser.add_argument(
+        "--live-rulesets-file",
+        type=Path,
+        default=None,
+        help="Optional local JSON file of live rulesets (list or single object) for offline simulation/testing.",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        spec = json.loads(args.spec.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"::error title=ruleset-drift-audit spec error::{exc}", file=sys.stderr)
+        return 1
+
+    if not isinstance(spec, dict):
+        print(
+            "::error title=ruleset-drift-audit spec error::Ruleset spec must be a JSON object.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if args.live_rulesets_file is not None:
+        try:
+            raw_live = json.loads(args.live_rulesets_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(
+                f"::error title=ruleset-drift-audit live file error::{exc}",
+                file=sys.stderr,
+            )
+            return 1
+        if isinstance(raw_live, dict):
+            live_rulesets: list[dict[str, Any]] = [raw_live]
+        elif isinstance(raw_live, list):
+            live_rulesets = [r for r in raw_live if isinstance(r, dict)]
+        else:
+            print(
+                "::error title=ruleset-drift-audit live file error::Live rulesets JSON must be a list or object.",
+                file=sys.stderr,
+            )
+            return 1
+        source_label = f"file:{args.live_rulesets_file.as_posix()}"
+    else:
+        token = os.environ.get(args.token_env, "").strip()
+        if not token:
+            print(
+                f"::error title=ruleset-drift-audit missing token::Environment variable "
+                f"{args.token_env!r} is empty. Provision a minimal read-only token scoped to "
+                "Administration: Read-only.",
+                file=sys.stderr,
+            )
+            return 1
+        if not args.repo:
+            print(
+                "::error title=ruleset-drift-audit missing repo::Pass --repo owner/repo or set GITHUB_REPOSITORY.",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            live_rulesets = fetch_live_rulesets(
+                repo=args.repo, token=token, api_base=args.api_base
+            )
+        except (ValueError, RuntimeError) as exc:
+            print(
+                f"::error title=ruleset-drift-audit API error::{exc}", file=sys.stderr
+            )
+            return 1
+        source_label = f"github:{args.repo}"
+
+    result = audit_rulesets(live_rulesets, spec)
+    _write_summary(result, args.spec, source_label)
+    if not result.passed:
+        print(
+            "::error title=ruleset-drift-audit failed::Live GitHub rulesets drifted from "
+            f"{args.spec.as_posix()}: {'; '.join(result.drifts)}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
