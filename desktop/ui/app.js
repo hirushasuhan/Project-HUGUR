@@ -2980,7 +2980,7 @@ let isGeneratingResponse = false;
 let currentGeneratingBotId = null;
 
 function setSendButtonState(state) {
-  if (messagesList) {
+  if (messagesList && typeof messagesList.setAttribute === "function") {
     messagesList.setAttribute("aria-busy", state === "generating" ? "true" : "false");
   }
   if (!btnSend) return;
@@ -3051,7 +3051,9 @@ function stopCurrentChatGeneration() {
 }
 
 function renderGenerationStopped(id, userPrompt = "") {
-  if (messagesList) messagesList.setAttribute("aria-busy", "false");
+  if (messagesList && typeof messagesList.setAttribute === "function") {
+    messagesList.setAttribute("aria-busy", "false");
+  }
   const msg = document.getElementById(id);
   if (!msg) return;
   msg.setAttribute("aria-busy", "false");
@@ -3257,7 +3259,9 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       }
       chatHistory.push({ role: "user", content: promptToSend });
       chatHistory.push({ role: "assistant", content: data.response || `[Action Completed]` });
-      if (messagesList) messagesList.setAttribute("aria-busy", "false");
+      if (messagesList && typeof messagesList.setAttribute === "function") {
+        messagesList.setAttribute("aria-busy", "false");
+      }
       if (window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
         window.HugurA11y.announceStatus(
           data.is_image
@@ -3583,8 +3587,6 @@ function renderStreamingJobPreview(jobInfo) {
   if (!jobInfo || activeSessionId !== jobInfo.targetSessionId) return;
   const botMsgEl = document.getElementById(jobInfo.botMsgId);
   if (!botMsgEl) return;
-  if (messagesList) messagesList.setAttribute("aria-busy", "true");
-  botMsgEl.setAttribute("aria-busy", "true");
   const body = botMsgEl.querySelector(".msg-body");
   if (!body) return;
 
@@ -3592,6 +3594,13 @@ function renderStreamingJobPreview(jobInfo) {
   const shouldAutoScroll =
     !!(jobInfo.streamText && messagesList) &&
     (messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight) < 220;
+
+  if (messagesList && typeof messagesList.setAttribute === "function") {
+    messagesList.setAttribute("aria-busy", "true");
+  }
+  if (typeof botMsgEl.setAttribute === "function") {
+    botMsgEl.setAttribute("aria-busy", "true");
+  }
 
   let statusLine = body.querySelector(".loading-status-line");
   if (statusLine && jobInfo.lastPhase) {
@@ -5354,7 +5363,9 @@ function formatFriendlyChatError(rawErr) {
 }
 
 function updateAssistantError(id, errText, promptForRetry = "") {
-  if (messagesList) messagesList.setAttribute("aria-busy", "false");
+  if (messagesList && typeof messagesList.setAttribute === "function") {
+    messagesList.setAttribute("aria-busy", "false");
+  }
   const msg = document.getElementById(id);
   if (!msg) return;
   msg.setAttribute("aria-busy", "false");
