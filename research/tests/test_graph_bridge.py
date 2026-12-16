@@ -708,6 +708,447 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                 self.assertEqual(gb_d.edges, gb_base.edges)
                 self.assertEqual(gb_d.communities, gb_base.communities)
 
+    def test_indexed_query_context_parity_against_unindexed_scan(self) -> None:
+        import re as _re
+
+        def _unindexed_query_context(
+            gb: graph_bridge.WorkspaceGraphBridge,
+            question: str,
+            *,
+            mode: str = "bfs",
+            depth: int = 2,
+            token_budget: int = 1800,
+        ):
+            terms = [
+                t.lower()
+                for t in _re.findall(r"[A-Za-z0-9_.\-]{2,}", question or "")
+                if t.lower() not in graph_bridge._RELATIONAL_INTENT_VERBS
+            ]
+            scores = {}
+            for nid, nd in gb.nodes.items():
+                lbl = str(nd.get("label") or "").lower()
+                sf = str(nd.get("source_file") or "").lower()
+                sc = 0.0
+                for term in terms:
+                    if lbl == term:
+                        sc += 5.0
+                    elif term in lbl:
+                        sc += 2.5
+                    if term in sf:
+                        sc += 1.5
+                if sc > 0:
+                    if nd.get("kind") == "doc_section":
+                        sc *= 0.8
+                    scores[nid] = sc
+            ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
+            seed_ids = [nid for nid, _ in ranked[:6]]
+            if not seed_ids:
+                return graph_bridge.GraphQueryPack(text="", query_ms=0.0)
+            visited = {s: 0 for s in seed_ids}
+            frontier = graph_bridge.deque(seed_ids)
+            while frontier:
+                cur = frontier.popleft() if mode == "bfs" else frontier.pop()
+                d = visited[cur]
+                if d >= depth:
+                    continue
+                for nxt, _rel in list(gb.adj_out.get(cur) or ()) + list(
+                    gb.adj_in.get(cur) or ()
+                ):
+                    if nxt not in visited:
+                        visited[nxt] = d + 1
+                        frontier.append(nxt)
+                    if len(visited) >= 80:
+                        break
+            overlay = gb.reflector.build_node_overlay(
+                known_node_ids=set(visited.keys())
+            )
+            char_budget = max(450, int(token_budget) * 3)
+            ordered = sorted(
+                visited.keys(),
+                key=lambda n: (
+                    visited[n],
+                    -scores.get(n, 0.0),
+                    -(len(gb.adj_in.get(n, ())) + len(gb.adj_out.get(n, ()))),
+                    n,
+                ),
+            )
+            lines = ["[WORKSPACE STRUCTURAL GRAPH]"]
+            used_chars = len(lines[0])
+            files_touched = set()
+            cluster_ids = set()
+            warnings = []
+            for nid in ordered:
+                nd = gb.nodes.get(nid)
+                if not nd:
+                    continue
+                sf = str(nd.get("source_file") or "")
+                if sf:
+                    files_touched.add(sf)
+                cid = gb.communities.get(nid, 0)
+                cluster_ids.add(cid)
+                entry = f"- NODE `{nd.get('label')}` ({nd.get('kind')}, c={cid}) @ {sf}:{nd.get('line', 1)}"
+                out_rels = [
+                    f"->{gb.nodes[v].get('label')}({r})"
+                    for v, r in gb.adj_out.get(nid, ())[:3]
+                    if v in gb.nodes
+                ]
+                if out_rels:
+                    entry += " | " + ", ".join(out_rels)
+                notes = overlay.get(nid)
+                if notes:
+                    entry += " | NOTES: " + " ; ".join(notes)
+                    warnings.extend(notes)
+                if used_chars + len(entry) + 1 > char_budget:
+                    break
+                lines.append(entry)
+                used_chars += len(entry) + 1
+            return graph_bridge.GraphQueryPack(
+                text="\n".join(lines),
+                seed_node_ids=seed_ids,
+                cluster_ids=sorted(cluster_ids),
+                files_touched=sorted(files_touched),
+                overlay_warnings=list(dict.fromkeys(warnings))[:6],
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "io_ops.py").write_text(
+                "def io(x):\n    return x\n\n"
+                "def alpha_sync(v):\n    return io(v)\n\n"
+                "def beta_sync(v):\n    return alpha_sync(v)\n",
+                encoding="utf-8",
+            )
+            (ws / "pkg").mkdir()
+            (ws / "pkg" / "auth_handler.py").write_text(
+                "from io_ops import alpha_sync\n\n"
+                "def verify_token(tok):\n    return alpha_sync(tok)\n\n"
+                "def verify_token_v2(tok):\n    return verify_token(tok)\n",
+                encoding="utf-8",
+            )
+            (ws / "GUIDE.md").write_text(
+                "# verify_token\nDetails on verify_token and sync.\n\n"
+                "## IO Guide\nShort 2-char io notes.\n",
+                encoding="utf-8",
+            )
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=False)
+            gb.reflector.record_outcome(
+                "dead_end",
+                "Do not skip signature check",
+                ["pkg/auth_handler.py::verify_token"],
+            )
+            gb.reflector.record_outcome(
+                "useful", "Cache public keys", ["pkg/auth_handler.py::verify_token"]
+            )
+            gb.reflector.record_outcome(
+                "useful", "Cache public keys", ["pkg/auth_handler.py::verify_token"]
+            )
+
+            queries = [
+                "verify_token",  # exact label vs doc_section 0.8x vs substring
+                "io",  # 2-char bigram term
+                "sync",  # tie-break between alpha_sync and beta_sync
+                "auth_handler verify_token verify_token",  # duplicate terms + path match
+                "nonexistent_xyz_symbol",  # zero hits
+                "pkg guide io sync calls uses",  # relational verbs excluded + multi-term
+            ]
+            for q in queries:
+                got = gb.query_context(q, token_budget=1500)
+                exp = _unindexed_query_context(gb, q, token_budget=1500)
+                self.assertEqual(got.seed_node_ids, exp.seed_node_ids, msg=f"query={q}")
+                self.assertEqual(got.text, exp.text, msg=f"query={q}")
+                self.assertEqual(
+                    got.overlay_warnings, exp.overlay_warnings, msg=f"query={q}"
+                )
+                self.assertEqual(got.files_touched, exp.files_touched, msg=f"query={q}")
+                self.assertEqual(got.cluster_ids, exp.cluster_ids, msg=f"query={q}")
+
+    def test_incremental_delta_parity_add_modify_rename_delete_and_symbol_collision(
+        self,
+    ) -> None:
+        def _assert_parity(
+            ws: Path, gb_inc: graph_bridge.WorkspaceGraphBridge, step: str
+        ) -> None:
+            gb_cold = graph_bridge.WorkspaceGraphBridge(ws)
+            # Clear cached state on a separate cold bridge without touching delta.jsonl
+            gb_cold.ensure_index(incremental=False)
+            self.assertEqual(
+                gb_inc.nodes, gb_cold.nodes, msg=f"nodes mismatch at {step}"
+            )
+            self.assertEqual(
+                gb_inc.edges, gb_cold.edges, msg=f"edges mismatch at {step}"
+            )
+            self.assertEqual(
+                dict(gb_inc.adj_out),
+                dict(gb_cold.adj_out),
+                msg=f"adj_out mismatch at {step}",
+            )
+            self.assertEqual(
+                dict(gb_inc.adj_in),
+                dict(gb_cold.adj_in),
+                msg=f"adj_in mismatch at {step}",
+            )
+            self.assertEqual(
+                gb_inc.communities,
+                gb_cold.communities,
+                msg=f"communities mismatch at {step}",
+            )
+            expected_topo = graph_bridge._topology_hash(
+                gb_cold.nodes.keys(),
+                ((e["source"], e["target"], e["relation"]) for e in gb_cold.edges),
+            )
+            self.assertEqual(
+                f"{gb_inc._topo_acc:032x}",
+                expected_topo,
+                msg=f"topo mismatch at {step}",
+            )
+            self.assertEqual(
+                gb_inc.god_nodes(), gb_cold.god_nodes(), msg=f"god_nodes at {step}"
+            )
+            self.assertEqual(
+                gb_inc.surprising_connections(),
+                gb_cold.surprising_connections(),
+                msg=f"bridges at {step}",
+            )
+            self.assertEqual(
+                gb_inc.find_import_cycles(),
+                gb_cold.find_import_cycles(),
+                msg=f"cycles at {step}",
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "pkg_a").mkdir()
+            (ws / "pkg_b").mkdir()
+            (ws / "pkg_a" / "utils.py").write_text(
+                "def shared_fn(x):\n    return x + 1\n", encoding="utf-8"
+            )
+            (ws / "pkg_b" / "utils.py").write_text(
+                "def shared_fn(x):\n    return x + 2\n", encoding="utf-8"
+            )
+            (ws / "caller.py").write_text(
+                "import utils\n\ndef run_caller(v):\n    return shared_fn(v)\n",
+                encoding="utf-8",
+            )
+            (ws / "extra.py").write_text(
+                "from caller import run_caller\n\n"
+                "def entry():\n    return run_caller(1)\n",
+                encoding="utf-8",
+            )
+
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=False)
+            _assert_parity(ws, gb, "initial")
+
+            # 1. Modify existing file (add & remove symbols/calls)
+            (ws / "caller.py").write_text(
+                "import utils\nfrom extra import entry\n\n"
+                "def run_caller(v):\n    return shared_fn(v)\n\n"
+                "def second_caller(v):\n    return entry()\n",
+                encoding="utf-8",
+            )
+            gb.ensure_index(incremental=True)
+            _assert_parity(ws, gb, "modify")
+
+            # 2. Add new file creating 3rd and 4th symbol collision on shared_fn
+            (ws / "pkg_c").mkdir()
+            (ws / "pkg_c" / "more.py").write_text(
+                "def shared_fn(x):\n    return x + 3\n", encoding="utf-8"
+            )
+            (ws / "pkg_c" / "utils.py").write_text(
+                "def shared_fn(x):\n    return x + 4\n", encoding="utf-8"
+            )
+            gb.ensure_index(incremental=True)
+            _assert_parity(ws, gb, "add_collision")
+
+            # 3. Rename file (delete old + add new)
+            (ws / "extra.py").unlink()
+            (ws / "renamed_extra.py").write_text(
+                "from caller import run_caller\n\n"
+                "def renamed_entry():\n    return run_caller(2)\n",
+                encoding="utf-8",
+            )
+            gb.ensure_index(incremental=True)
+            _assert_parity(ws, gb, "rename")
+
+            # 4. Delete colliding module & symbol via changed_paths fast path
+            (ws / "pkg_c" / "utils.py").unlink()
+            gb.ensure_index(incremental=True, changed_paths=["pkg_c/utils.py"])
+            _assert_parity(ws, gb, "delete_changed_paths")
+
+            # 5. Query index parity after all in-place delta mutations
+            pack_inc = gb.query_context("renamed_entry shared_fn", token_budget=1500)
+            gb_cold = graph_bridge.WorkspaceGraphBridge(ws)
+            gb_cold.ensure_index(incremental=False)
+            pack_cold = gb_cold.query_context(
+                "renamed_entry shared_fn", token_budget=1500
+            )
+            self.assertEqual(pack_inc.seed_node_ids, pack_cold.seed_node_ids)
+            self.assertEqual(pack_inc.text, pack_cold.text)
+
+    def test_delta_journal_replay_crash_recovery_and_symlink_negative_control(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "a.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
+            (ws / "b.py").write_text(
+                "from a import alpha\ndef beta():\n    return alpha()\n",
+                encoding="utf-8",
+            )
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=False)
+            self.assertFalse(gb.delta_path.exists())
+
+            # Incremental edit appends to delta.jsonl instead of rewriting graph.json
+            (ws / "a.py").write_text(
+                "def alpha():\n    return 1\n\ndef gamma():\n    return 2\n",
+                encoding="utf-8",
+            )
+            (ws / "c.py").write_text(
+                "from a import gamma\ndef delta_fn():\n    return gamma()\n",
+                encoding="utf-8",
+            )
+            gb.ensure_index(incremental=True)
+            self.assertTrue(gb.delta_path.is_file())
+
+            # Simulate interrupted crash leaving a partial trailing JSON line
+            with open(gb.delta_path, "ab") as fh:
+                fh.write(b'{"v":1,"upserts":{"broken.py":')
+
+            # Fresh bridge instance must replay delta.jsonl and recover exact latest state
+            gb_reloaded = graph_bridge.WorkspaceGraphBridge(ws)
+            self.assertIn("a.py::gamma", gb_reloaded.nodes)
+            self.assertIn("c.py::delta_fn", gb_reloaded.nodes)
+            self.assertEqual(gb_reloaded.nodes, gb.nodes)
+            self.assertEqual(gb_reloaded.edges, gb.edges)
+            self.assertEqual(gb_reloaded.communities, gb.communities)
+
+            # Threshold compaction writes full snapshots and removes delta.jsonl
+            with mock.patch.object(graph_bridge, "_DELTA_COMPACT_MAX_ENTRIES", 1):
+                (ws / "c.py").write_text(
+                    "from a import gamma\ndef delta_fn_v2():\n    return gamma()\n",
+                    encoding="utf-8",
+                )
+                gb_reloaded.ensure_index(incremental=True)
+                gb_reloaded.flush_compaction(timeout=5.0)
+            self.assertFalse(gb_reloaded.delta_path.exists())
+            gb_after_compact = graph_bridge.WorkspaceGraphBridge(ws)
+            self.assertIn("c.py::delta_fn_v2", gb_after_compact.nodes)
+
+            # Negative control (T49): symlinked delta.jsonl must be rejected
+            outside = Path(td) / "outside_delta.jsonl"
+            outside.write_text('{"v":1,"upserts":{},"deletes":[]}\n', encoding="utf-8")
+            link_ok = False
+            try:
+                os.symlink(outside, gb_after_compact.delta_path)
+                link_ok = True
+            except OSError:
+                pass
+            if link_ok:
+                (ws / "a.py").write_text(
+                    "def alpha_v3():\n    return 3\n", encoding="utf-8"
+                )
+                with self.assertRaises(ValueError):
+                    gb_after_compact.ensure_index(incremental=True)
+
+    def test_watcher_passes_changed_paths_for_incremental_delta_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "mod1.py").write_text("def f1():\n    return 1\n", encoding="utf-8")
+            (ws / "mod2.py").write_text("def f2():\n    return 2\n", encoding="utf-8")
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=False)
+
+            watcher = graph_bridge.WorkspaceGraphWatcher(gb, debounce_sec=0.3)
+            watcher._last_stats = watcher._scan_workspace_stats()
+
+            # Modify mod1.py and add mod3.py
+            (ws / "mod1.py").write_text(
+                "def f1():\n    return 1\n\ndef f1_new():\n    return 11\n",
+                encoding="utf-8",
+            )
+            (ws / "mod3.py").write_text("def f3():\n    return 3\n", encoding="utf-8")
+
+            changed = watcher._poll_changed_paths()
+            self.assertEqual(set(changed), {"mod1.py", "mod3.py"})
+            rep = gb.ensure_index(incremental=True, changed_paths=changed)
+            self.assertEqual(rep.parsed_files, 2)
+            self.assertIn("mod1.py::f1_new", gb.nodes)
+            self.assertIn("mod3.py::f3", gb.nodes)
+
+    def test_reflection_store_build_node_overlay_skips_unrelated_records(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            refl = memory_reflector.ReflectionStore(Path(td) / "graph")
+            for i in range(40):
+                refl.record_outcome(
+                    "useful", f"Unrelated lesson {i}", [f"other_{i}.py::fn_{i}"]
+                )
+            refl.record_outcome(
+                "dead_end", "Avoid stale cache here", ["target.py::solve"]
+            )
+            refl.record_outcome("useful", "Use indexed lookup", ["target.py::solve"])
+            refl.record_outcome("useful", "Use indexed lookup", ["target.py::solve"])
+            now_ts = time.time() + 1.0
+
+            # Reference full-scan overlay
+            ref_overlay = {}
+            for rec in sorted(
+                refl.records.values(),
+                key=lambda r: r.effective_weight(now_ts),
+                reverse=True,
+            ):
+                w = rec.effective_weight(now_ts)
+                if w < memory_reflector.MIN_EFFECTIVE_WEIGHT:
+                    continue
+                tag = (
+                    "DEAD END"
+                    if rec.outcome == "dead_end"
+                    else ("Preferred" if rec.preferred else rec.outcome.upper())
+                )
+                line = f"[{tag} w={w:.2f}] {rec.note[:140]}"
+                for nid in rec.code_node_ids:
+                    if nid != "target.py::solve":
+                        continue
+                    bucket = ref_overlay.setdefault(nid, [])
+                    if line not in bucket and len(bucket) < 3:
+                        bucket.append(line)
+
+            scored_ids = []
+            orig_ew = memory_reflector.ReflectionRecord.effective_weight
+
+            def _spy_ew(rec_self, now=None):
+                scored_ids.append(rec_self.record_id)
+                return orig_ew(rec_self, now=now)
+
+            with mock.patch.object(
+                memory_reflector.ReflectionRecord,
+                "effective_weight",
+                autospec=True,
+                side_effect=_spy_ew,
+            ):
+                got_overlay = refl.build_node_overlay(
+                    known_node_ids={"target.py::solve"}, now=now_ts
+                )
+
+            self.assertEqual(got_overlay, ref_overlay)
+            # Only the 2 records attached to target.py::solve should be scored, not the 40 unrelated ones
+            self.assertEqual(len(scored_ids), 2)
+
+            # Empty/non-matching known_node_ids must score 0 records
+            scored_ids.clear()
+            with mock.patch.object(
+                memory_reflector.ReflectionRecord,
+                "effective_weight",
+                autospec=True,
+                side_effect=_spy_ew,
+            ):
+                empty_overlay = refl.build_node_overlay(
+                    known_node_ids={"missing.py::none"}, now=now_ts
+                )
+            self.assertEqual(empty_overlay, {})
+            self.assertEqual(len(scored_ids), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
