@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT / "tools") not in sys.path:
@@ -64,10 +66,24 @@ COMMIT_7A3AF45_FILES = [
 ]
 
 
+_AMBIENT_CI_ENV_VARS = (
+    "GITHUB_EVENT_PATH",
+    "GITHUB_STEP_SUMMARY",
+    "GITHUB_ACTIONS",
+    "PR_BODY",
+    "PR_LABELS",
+)
+
+
 def _run_cli(argv: list[str]) -> tuple[int, str, str]:
     stdout_buf = io.StringIO()
     stderr_buf = io.StringIO()
-    with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+    clean_env = {k: v for k, v in os.environ.items() if k not in _AMBIENT_CI_ENV_VARS}
+    with (
+        mock.patch.dict(os.environ, clean_env, clear=True),
+        redirect_stdout(stdout_buf),
+        redirect_stderr(stderr_buf),
+    ):
         code = ctms.main(argv)
     return code, stdout_buf.getvalue(), stderr_buf.getvalue()
 
@@ -266,6 +282,22 @@ class TestExemptions(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertIn("placeholder", out)
+
+    def test_run_cli_isolates_ambient_github_event_path_exemption(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            event_file = Path(tmpdir) / "ambient_event.json"
+            payload = {
+                "pull_request": {
+                    "body": "Threat-Model-Exempt: Ambient PR exemption should not leak into unit tests.",
+                    "labels": [{"name": "threat-model-exempt"}],
+                }
+            }
+            event_file.write_text(json.dumps(payload), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"GITHUB_EVENT_PATH": str(event_file)}):
+                code, out, _ = _run_cli(["--changed-files", *COMMIT_21507CD_FILES])
+            self.assertEqual(code, 1, out)
+            for doc in ctms.REQUIRED_THREAT_DOCS:
+                self.assertIn(doc, out)
 
 
 class TestGitDiffAndHeaderSync(unittest.TestCase):
