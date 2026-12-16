@@ -94,6 +94,7 @@ jobs:
     name: Build & Publish Release
     needs: [verify, build-desktop]
     runs-on: windows-latest
+    timeout-minutes: 45
     permissions:
       contents: write
     env:
@@ -234,8 +235,10 @@ jobs:
           python tools/package_release.py --version $env:RELEASE_VERSION --channel $env:RELEASE_CHANNEL --output-dir dist
 
       - name: Verify Release Archives & Checksums
+        env:
+          RELEASE_VERSION: ${{ steps.vars.outputs.VERSION }}
         run: |
-          python tools/verify_release_archive.py --version "${{ steps.vars.outputs.VERSION }}" --dist-dir dist
+          python tools/verify_release_archive.py --version $env:RELEASE_VERSION --dist-dir dist
 
       - name: Publish GitHub Release
         timeout-minutes: 10

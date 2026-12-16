@@ -24,9 +24,38 @@ from typing import Any, Dict, List, Optional, Tuple
 
 _MAX_UNCOMPRESSED_ZIP_BYTES = 250 * 1024 * 1024  # 250 MiB zip-bomb cap
 _WIN32_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
-_WIN32_CREATE_NO_WINDOW = 0x08000000
 _WIN32_CREATE_NEW_PROCESS_GROUP = 0x00000200
 _MAX_U32 = 4294967295
+
+try:
+    from research.subprocess_win32 import no_window_kwargs
+except ImportError:
+    try:
+        from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
+    except ImportError:
+        # Standalone fallback when apply_pending_update.py runs outside the repo tree.
+        def no_window_kwargs(
+            kwargs: Optional[Dict[str, Any]] = None,
+        ) -> Dict[str, Any]:
+            out: Dict[str, Any] = dict(kwargs or {})
+            if sys.platform != "win32":
+                return out
+            flags = int(out.get("creationflags") or 0)
+            if flags & getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010):
+                return out
+            out["creationflags"] = flags | getattr(
+                subprocess, "CREATE_NO_WINDOW", 0x08000000
+            )
+            if "startupinfo" not in out or out["startupinfo"] is None:
+                startupinfo_cls = getattr(subprocess, "STARTUPINFO", None)
+                if startupinfo_cls is not None:
+                    si = startupinfo_cls()
+                    si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
+                    si.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+                    out["startupinfo"] = si
+            return out
+
+
 _PRERELEASE_IDENT_RE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 _STRICT_SEMVER_RE = re.compile(
     rf"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
@@ -83,7 +112,7 @@ def is_safe_release_version(version: str) -> bool:
     return _is_valid_semver(cleaned)
 
 
-def get_pai_install_dir() -> Path:
+def get_pai_install_dir(fallback_to_repo_root: bool = True) -> Optional[Path]:
     """Resolve HUGUR / PAI installation root across Windows, macOS, and Linux."""
     for env_key in ("HUGUR_INSTALL_DIR", "PAI_INSTALL_DIR"):
         env_val = os.environ.get(env_key, "").strip()
@@ -113,6 +142,8 @@ def get_pai_install_dir() -> Path:
             if cand.is_dir():
                 return cand
 
+    if not fallback_to_repo_root:
+        return None
     return Path(__file__).resolve().parent.parent
 
 
@@ -217,10 +248,8 @@ def resolve_active_release_dir(pai_dir: Optional[Path] = None) -> Optional[Path]
     return None
 
 
-def _read_installed_version(pai_dir: Path) -> str:
-    cur = read_current_release(pai_dir)
-    if cur and cur.get("version"):
-        return str(cur["version"])
+def _read_legacy_version(pai_dir: Path) -> str:
+    """Read legacy VERSION file from ui/VERSION or VERSION under pai_dir."""
     for cand in (pai_dir / "ui" / "VERSION", pai_dir / "VERSION"):
         if cand.is_file():
             try:
@@ -230,6 +259,13 @@ def _read_installed_version(pai_dir: Path) -> str:
             except Exception:
                 pass
     return ""
+
+
+def _read_installed_version(pai_dir: Path) -> str:
+    cur = read_current_release(pai_dir)
+    if cur and cur.get("version"):
+        return str(cur["version"])
+    return _read_legacy_version(pai_dir)
 
 
 def _read_highest_seen(pai_dir: Path) -> str:
@@ -884,8 +920,7 @@ def _is_pid_running(pid: int) -> bool:
         try:
             out = subprocess.check_output(
                 ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
-                creationflags=0x08000000,
-                text=True,
+                **no_window_kwargs({"text": True}),
             )
             return str(pid) in out
         except Exception:
@@ -907,8 +942,7 @@ def _terminate_pid(pid: Optional[int], timeout: float = 2.5) -> None:
         try:
             subprocess.run(
                 ["taskkill", "/F", "/PID", str(pid)],
-                creationflags=0x08000000,
-                capture_output=True,
+                **no_window_kwargs({"capture_output": True}),
             )
         except Exception:
             pass
@@ -1030,16 +1064,13 @@ def apply_and_restart(grace_seconds: float = 1.8) -> bool:
 
     if sys.platform == "win32" and app_pid is None:
         try:
-            flags = _WIN32_CREATE_NO_WINDOW
             subprocess.run(
                 ["taskkill", "/F", "/IM", "hugur-desktop.exe"],
-                creationflags=flags,
-                capture_output=True,
+                **no_window_kwargs({"capture_output": True}),
             )
             subprocess.run(
                 ["taskkill", "/F", "/IM", "pai-desktop.exe"],
-                creationflags=flags,
-                capture_output=True,
+                **no_window_kwargs({"capture_output": True}),
             )
             time.sleep(0.4)
         except Exception as exc:
@@ -1056,13 +1087,11 @@ def apply_and_restart(grace_seconds: float = 1.8) -> bool:
         popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
         if sys.platform == "win32":
             popen_kwargs["creationflags"] = (
-                _WIN32_CREATE_BREAKAWAY_FROM_JOB
-                | _WIN32_CREATE_NO_WINDOW
-                | _WIN32_CREATE_NEW_PROCESS_GROUP
+                _WIN32_CREATE_BREAKAWAY_FROM_JOB | _WIN32_CREATE_NEW_PROCESS_GROUP
             )
         else:
             popen_kwargs["start_new_session"] = True
-        subprocess.Popen(cmd, **popen_kwargs)
+        subprocess.Popen(cmd, **no_window_kwargs(popen_kwargs))
 
     return applied
 

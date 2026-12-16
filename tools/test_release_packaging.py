@@ -18,6 +18,9 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -26,6 +29,8 @@ from packaging.build_launcher import CompilerNotFoundError  # noqa: E402
 from tools import package_release as pkg_mod  # noqa: E402
 from tools import update_installed_desktop_pai as upd_mod  # noqa: E402
 from tools import verify_release_archive as ver_mod  # noqa: E402
+from tools.finalize_signed_release import finalize_signed_release  # noqa: E402
+from tools.sign_exact_manifest import sign_exact_manifest  # noqa: E402
 
 
 def _write_bytes(path: Path, data: bytes) -> None:
@@ -221,6 +226,113 @@ class TestPackageReleaseFailClosed(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("[OK]", proc.stdout)
 
+    def test_offline_signature_finalizes_both_archives(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_repo = root / "repo"
+            unsigned_dir = root / "unsigned"
+            signed_dir = root / "signed"
+            _create_fake_repo(fake_repo)
+            key = Ed25519PrivateKey.generate()
+            raw_key = key.private_bytes(
+                serialization.Encoding.Raw,
+                serialization.PrivateFormat.Raw,
+                serialization.NoEncryption(),
+            )
+            public = key.public_key().public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw
+            )
+            key_path = root / "test-key"
+            key_path.write_bytes(raw_key)
+            trust_path = fake_repo / "research" / "trust.json"
+            trust = json.loads(trust_path.read_text(encoding="utf-8"))
+            trust["keys"][0]["public_hex"] = public.hex()
+            trust_path.write_text(json.dumps(trust), encoding="utf-8")
+            with patch(
+                "packaging.build_launcher.build_launcher",
+                side_effect=_fake_build_launcher,
+            ):
+                pkg_mod.package_release(
+                    "1.5.2", "stable", unsigned_dir, repo_root=fake_repo
+                )
+
+            with zipfile.ZipFile(
+                unsigned_dir / "pai-payload-1.5.2-win-x64.zip"
+            ) as archive:
+                inner = archive.read("manifest.json")
+            manifest_path = root / "exact-manifest.json"
+            manifest_path.write_bytes(inner)
+            signature_path = root / "manifest.sig"
+            wrong_key = Ed25519PrivateKey.generate()
+            wrong_key_path = root / "wrong-key"
+            wrong_key_path.write_bytes(
+                wrong_key.private_bytes(
+                    serialization.Encoding.Raw,
+                    serialization.PrivateFormat.Raw,
+                    serialization.NoEncryption(),
+                )
+            )
+            with self.assertRaisesRegex(ValueError, "Signing key does not match"):
+                sign_exact_manifest(
+                    manifest_path, wrong_key_path, trust_path, signature_path
+                )
+            self.assertFalse(signature_path.exists())
+            sign_exact_manifest(manifest_path, key_path, trust_path, signature_path)
+            self.assertEqual(signature_path.stat().st_size, 64)
+            with self.assertRaises(FileExistsError):
+                sign_exact_manifest(manifest_path, key_path, trust_path, signature_path)
+
+            bad_signature = root / "bad.sig"
+            forged = bytearray(signature_path.read_bytes())
+            forged[0] ^= 1
+            bad_signature.write_bytes(forged)
+            with self.assertRaisesRegex(ValueError, "Offline signature does not match"):
+                finalize_signed_release(
+                    "1.5.2",
+                    unsigned_dir,
+                    bad_signature,
+                    signed_dir,
+                    trust_json_path=trust_path,
+                    artifact_manifest_path=fake_repo
+                    / "packaging"
+                    / "release_artifacts.json",
+                )
+            self.assertFalse(signed_dir.exists())
+
+            finalize_signed_release(
+                "1.5.2",
+                unsigned_dir,
+                signature_path,
+                signed_dir,
+                trust_json_path=trust_path,
+                artifact_manifest_path=fake_repo
+                / "packaging"
+                / "release_artifacts.json",
+            )
+            self.assertEqual(
+                ver_mod.verify_release_archives(
+                    "1.5.2",
+                    signed_dir,
+                    fake_repo / "packaging" / "release_artifacts.json",
+                    require_signed=True,
+                    trust_json_path=trust_path,
+                ),
+                [],
+            )
+            extracted = root / "extracted"
+            with zipfile.ZipFile(
+                signed_dir / "pai-desktop-1.5.2-win-x64.zip"
+            ) as archive:
+                archive.extractall(extracted)
+            from research.updater import Updater
+
+            verified = Updater(
+                str(fake_repo / "research"),
+                str(root / "install"),
+                product="pai-desktop",
+            ).verify_release(str(extracted), check_rollback=False)
+            self.assertEqual(verified.version, "1.5.2")
+
     def test_fails_closed_when_openui_spec_missing(self):
         with tempfile.TemporaryDirectory() as td:
             fake_repo = Path(td) / "repo"
@@ -358,6 +470,43 @@ class TestVerifyReleaseArchiveNegativeControls(unittest.TestCase):
         (out_dir / "SHA256SUMS.txt").write_text(
             f"{p_sha}  {payload_name}\n{d_sha}  {desktop_name}\n", encoding="utf-8"
         )
+
+    def test_signed_gate_rejects_missing_signature(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_repo, out_dir = self._build_valid_dist(td)
+            errors = ver_mod.verify_release_archives(
+                "1.5.2",
+                out_dir,
+                fake_repo / "packaging" / "release_artifacts.json",
+                require_signed=True,
+            )
+            self.assertEqual(
+                sum("missing required manifest.sig" in e for e in errors), 2
+            )
+
+    def test_rejects_wrong_inner_product_and_constitution_hash(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_repo, out_dir = self._build_valid_dist(td)
+            archive = out_dir / "pai-payload-1.5.2-win-x64.zip"
+            with zipfile.ZipFile(archive) as zf:
+                inner = json.loads(zf.read("manifest.json"))
+            inner["product"] = "hugur"
+            inner["constitution_sha256"] = "0" * 64
+            _rewrite_zip_with_modification(
+                archive,
+                replace={"manifest.json": json.dumps(inner).encode("utf-8")},
+            )
+            self._update_outer_digests(out_dir)
+            errors = ver_mod.verify_release_archives(
+                "1.5.2", out_dir, fake_repo / "packaging" / "release_artifacts.json"
+            )
+            self.assertTrue(
+                any(
+                    "inner manifest identity or Constitution hash mismatch" in e
+                    for e in errors
+                ),
+                errors,
+            )
 
     def test_rejects_missing_required_file(self):
         with tempfile.TemporaryDirectory() as td:

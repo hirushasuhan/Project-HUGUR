@@ -28,6 +28,7 @@ try:
         evict_ollama_model,
         fetch_ollama_ps,
     )
+    from research.subprocess_win32 import no_window_kwargs
 except ModuleNotFoundError:
     import local_sidecars
     import memory_probe
@@ -36,6 +37,7 @@ except ModuleNotFoundError:
         evict_ollama_model,
         fetch_ollama_ps,
     )
+    from subprocess_win32 import no_window_kwargs
 
 
 def _read_linux_ram_stats(
@@ -253,11 +255,14 @@ def get_top_external_memory_consumers(limit: int = 5) -> List[Dict[str, Any]]:
     try:
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=3.5,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+            **no_window_kwargs(
+                {
+                    "stdin": subprocess.DEVNULL,
+                    "capture_output": True,
+                    "text": True,
+                    "timeout": 3.5,
+                }
+            ),
         )
         if proc.returncode == 0 and proc.stdout.strip():
             raw = json.loads(proc.stdout)

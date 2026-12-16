@@ -99,7 +99,27 @@ class ReflectionStore:
         self.sidecar_path = self.graph_dir / ".graphify_learning.json"
         self.lessons_path = self.graph_dir / "LESSONS.md"
         self.records: Dict[str, ReflectionRecord] = {}
+        self._node_to_records: Dict[str, Set[str]] = {}
+        self._record_order: Dict[str, int] = {}
+        self._next_order: int = 0
         self._load()
+
+    def _index_record(self, rec: ReflectionRecord) -> None:
+        rid = rec.record_id
+        if rid not in self._record_order:
+            self._record_order[rid] = self._next_order
+            self._next_order += 1
+        for nid in rec.code_node_ids:
+            self._node_to_records.setdefault(nid, set()).add(rid)
+
+    def _unindex_record(self, rid: str, node_ids: Iterable[str]) -> None:
+        for nid in node_ids:
+            bucket = self._node_to_records.get(nid)
+            if bucket is not None:
+                bucket.discard(rid)
+                if not bucket:
+                    self._node_to_records.pop(nid, None)
+        self._record_order.pop(rid, None)
 
     def _safe_dir_guard(self) -> None:
         self.graph_dir.mkdir(parents=True, exist_ok=True)
@@ -133,8 +153,12 @@ class ReflectionStore:
                     preferred=bool(raw.get("preferred", False)),
                 )
                 self.records[rid] = rec
+                self._index_record(rec)
         except Exception:
             self.records = {}
+            self._node_to_records = {}
+            self._record_order = {}
+            self._next_order = 0
 
     def _persist(self) -> None:
         self._safe_dir_guard()
@@ -243,12 +267,20 @@ class ReflectionStore:
             preferred=False,
         )
         self.records[rec.record_id] = rec
+        self._index_record(rec)
         self._persist()
         return rec
 
     def prune_stale_nodes(self, known_node_ids: Iterable[str]) -> int:
         """Drops node references that vanished from the live AST graph and prunes empty stale records."""
-        known: Set[str] = set(known_node_ids)
+        if not self.records:
+            return 0
+        known: Any = (
+            known_node_ids
+            if isinstance(known_node_ids, (set, frozenset, dict))
+            or type(known_node_ids).__name__ == "dict_keys"
+            else set(known_node_ids)
+        )
         if not known:
             return 0
         removed = 0
@@ -258,12 +290,20 @@ class ReflectionStore:
                 continue
             kept = [nid for nid in rec.code_node_ids if nid in known]
             if len(kept) != len(rec.code_node_ids):
+                stale_nids = [nid for nid in rec.code_node_ids if nid not in known]
+                for nid in stale_nids:
+                    bucket = self._node_to_records.get(nid)
+                    if bucket is not None:
+                        bucket.discard(rid)
+                        if not bucket:
+                            self._node_to_records.pop(nid, None)
                 rec.code_node_ids = kept
                 removed += 1
                 if not kept:
                     to_delete.append(rid)
         for rid in to_delete:
             self.records.pop(rid, None)
+            self._record_order.pop(rid, None)
         if removed or to_delete:
             self._persist()
         return len(to_delete)
@@ -274,16 +314,35 @@ class ReflectionStore:
         now: Optional[float] = None,
     ) -> Dict[str, List[str]]:
         """Maps node_id -> compact warning/preferred annotations for GraphQueryPack rendering."""
+        if not self.records:
+            return {}
         ref_ts = now if now is not None else time.time()
-        overlay: Dict[str, List[str]] = {}
-        for rec in sorted(
-            self.records.values(),
-            key=lambda r: r.effective_weight(ref_ts),
-            reverse=True,
-        ):
+        if known_node_ids is not None:
+            if not known_node_ids or not self._node_to_records:
+                return {}
+            cand_rids: Set[str] = set()
+            node_map = self._node_to_records
+            for nid in known_node_ids:
+                rids = node_map.get(nid)
+                if rids:
+                    cand_rids.update(rids)
+            if not cand_rids:
+                return {}
+            records_to_score = [
+                self.records[rid] for rid in cand_rids if rid in self.records
+            ]
+        else:
+            records_to_score = list(self.records.values())
+
+        scored = []
+        for rec in records_to_score:
             w = rec.effective_weight(ref_ts)
-            if w < MIN_EFFECTIVE_WEIGHT:
-                continue
+            if w >= MIN_EFFECTIVE_WEIGHT:
+                scored.append((w, self._record_order.get(rec.record_id, 0), rec))
+        scored.sort(key=lambda item: (-item[0], item[1]))
+
+        overlay: Dict[str, List[str]] = {}
+        for w, _order, rec in scored:
             tag = (
                 "DEAD END"
                 if rec.outcome == "dead_end"
