@@ -20,7 +20,8 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "windows-ci.yml"
+WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+WORKFLOW_PATH = WORKFLOWS_DIR / "windows-ci.yml"
 RULESET_PATH = REPO_ROOT / ".github" / "rulesets" / "master-ci-gate.json"
 PR_TEMPLATE_PATH = REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
 CONTRIBUTING_PATH = REPO_ROOT / "CONTRIBUTING.md"
@@ -240,6 +241,215 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
                 self.assertIn("ci-gate", content)
                 for job in REQUIRED_UPSTREAM_JOBS:
                     self.assertIn(job, content)
+
+
+INLINE_EXPR_RE = re.compile(r"\$\{\{.*?\}\}", flags=re.DOTALL)
+RUN_KEY_RE = re.compile(r"^(?P<prefix>\s*(?:-\s+)?)run\s*:\s*(?P<value>.*)$")
+BLOCK_SCALAR_HEADER_RE = re.compile(r"^[|>][+-]?[0-9]*[+-]?\s*(?:#.*)?$")
+ANY_BLOCK_SCALAR_KEY_RE = re.compile(
+    r"^(?P<prefix>\s*(?:-\s+)?)(?P<key>[A-Za-z0-9_.-]+)\s*:\s*(?P<value>[|>][+-]?[0-9]*[+-]?\s*(?:#.*)?)$"
+)
+
+
+def _line_indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def find_inline_expressions_in_run_blocks(workflow_text: str) -> list[tuple[int, str]]:
+    """Return ``(line_number, excerpt)`` for every ``${{ ... }}`` in a ``run:`` block.
+
+    Handles single-line ``run:`` scalars as well as YAML block scalars
+    (``|``, ``|-``, ``|+``, ``>``, ``>-``, ``>+``) and ``- run:`` step items,
+    while ignoring ``${{ ... }}`` in non-``run:`` keys (such as ``name:``,
+    ``if:``, ``with:``, and ``env:``) and non-``run:`` block scalars.
+    """
+    findings: list[tuple[int, str]] = []
+    lines = workflow_text.splitlines()
+    idx = 0
+    total = len(lines)
+
+    while idx < total:
+        line = lines[idx]
+        stripped = line.lstrip(" ")
+        if not stripped or stripped.startswith("#"):
+            idx += 1
+            continue
+
+        run_match = RUN_KEY_RE.match(line)
+        if run_match:
+            key_indent = len(run_match.group("prefix"))
+            value = run_match.group("value")
+            block_entries: list[tuple[int, str]] = []
+
+            if not BLOCK_SCALAR_HEADER_RE.match(value.strip()):
+                if value.strip():
+                    block_entries.append((idx + 1, value))
+
+            idx += 1
+            while idx < total:
+                next_line = lines[idx]
+                if not next_line.strip():
+                    block_entries.append((idx + 1, ""))
+                    idx += 1
+                    continue
+                if _line_indent(next_line) > key_indent:
+                    block_entries.append((idx + 1, next_line))
+                    idx += 1
+                    continue
+                break
+
+            if block_entries:
+                joined = "\n".join(text for _, text in block_entries)
+                for expr_match in INLINE_EXPR_RE.finditer(joined):
+                    entry_idx = joined.count("\n", 0, expr_match.start())
+                    line_no, raw_text = block_entries[entry_idx]
+                    findings.append((line_no, raw_text.strip()))
+            continue
+
+        other_block = ANY_BLOCK_SCALAR_KEY_RE.match(line)
+        if other_block:
+            key_indent = len(other_block.group("prefix"))
+            idx += 1
+            while idx < total:
+                next_line = lines[idx]
+                if not next_line.strip() or _line_indent(next_line) > key_indent:
+                    idx += 1
+                    continue
+                break
+            continue
+
+        idx += 1
+
+    return findings
+
+
+class TestWorkflowRunExpressions(unittest.TestCase):
+    def test_no_inline_expressions_in_workflow_run_blocks(self) -> None:
+        workflow_files = sorted(WORKFLOWS_DIR.glob("*.yml"))
+        self.assertTrue(workflow_files, f"No workflow files found in {WORKFLOWS_DIR}")
+        for wf_path in workflow_files:
+            with self.subTest(workflow=wf_path.name):
+                text = wf_path.read_text(encoding="utf-8")
+                findings = find_inline_expressions_in_run_blocks(text)
+                self.assertEqual(
+                    findings,
+                    [],
+                    f"Inline ${{{{ ... }}}} expression found in run: block of {wf_path.name}: {findings}",
+                )
+
+    def test_inline_expression_detector_negative_controls(self) -> None:
+        cases = (
+            (
+                "single_line_run",
+                textwrap.dedent(
+                    """\
+                    jobs:
+                      demo:
+                        runs-on: ubuntu-latest
+                        steps:
+                          - name: Bad single-line run
+                            run: echo "${{ inputs.build-profile }}"
+                    """
+                ),
+                1,
+            ),
+            (
+                "literal_block_pipe",
+                textwrap.dedent(
+                    """\
+                    jobs:
+                      demo:
+                        runs-on: ubuntu-latest
+                        steps:
+                          - name: Bad pipe block
+                            run: |
+                              $profile = "${{ inputs.build-profile }}"
+                              echo "$profile"
+                    """
+                ),
+                1,
+            ),
+            (
+                "literal_block_pipe_strip",
+                textwrap.dedent(
+                    """\
+                    jobs:
+                      demo:
+                        runs-on: ubuntu-latest
+                        steps:
+                          - name: Bad pipe-strip block
+                            run: |-
+                              python check.py --base "${{ github.event.pull_request.base.sha }}"
+                              python check.py --head "${{ github.event.pull_request.head.sha }}"
+                    """
+                ),
+                2,
+            ),
+            (
+                "folded_block_gt",
+                textwrap.dedent(
+                    """\
+                    jobs:
+                      demo:
+                        runs-on: ubuntu-latest
+                        steps:
+                          - name: Bad folded block
+                            run: >
+                              python verify.py
+                              --version "${{ steps.vars.outputs.VERSION }}"
+                    """
+                ),
+                1,
+            ),
+            (
+                "folded_block_gt_strip",
+                textwrap.dedent(
+                    """\
+                    jobs:
+                      demo:
+                        runs-on: ubuntu-latest
+                        steps:
+                          - run: >-
+                              echo "${{ github.ref_name }}"
+                    """
+                ),
+                1,
+            ),
+        )
+
+        for label, yaml_text, expected_count in cases:
+            with self.subTest(case=label):
+                findings = find_inline_expressions_in_run_blocks(yaml_text)
+                self.assertEqual(
+                    len(findings),
+                    expected_count,
+                    f"Expected {expected_count} finding(s) for {label}, got {findings}",
+                )
+
+    def test_inline_expression_detector_ignores_non_run_keys(self) -> None:
+        safe_workflow = textwrap.dedent(
+            """\
+            jobs:
+              demo:
+                name: Build (${{ inputs.build-profile }})
+                if: ${{ github.event_name == 'pull_request' }}
+                runs-on: ubuntu-latest
+                steps:
+                  - name: Safe step (${{ inputs.build-profile }})
+                    if: ${{ inputs.upload-artifacts }}
+                    env:
+                      BUILD_PROFILE: ${{ inputs.build-profile }}
+                    run: |
+                      echo "$BUILD_PROFILE"
+                  - name: Upload
+                    uses: actions/upload-artifact@v7
+                    with:
+                      name: ${{ inputs.artifact-name }}
+                      path: |
+                        target/${{ inputs.build-profile }}/app.exe
+            """
+        )
+        self.assertEqual(find_inline_expressions_in_run_blocks(safe_workflow), [])
 
 
 if __name__ == "__main__":
