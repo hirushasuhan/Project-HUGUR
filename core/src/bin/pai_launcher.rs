@@ -18,7 +18,7 @@
 //!     `PAI_CORE_SHA256`, and `PAI_INSTALL_DIR`, and spawns Python with `-B` (or `-E -s -B`
 //!     for developer system-Python opt-in), inheriting caller's working directory and stdio.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 use std::env;
 use std::ffi::OsString;
@@ -36,6 +36,8 @@ struct VerifiedLaunchPlan {
     install_root: PathBuf,
     core_bin_path: PathBuf,
     core_sha256: String,
+    core_ext_path: Option<PathBuf>,
+    core_ext_sha256: Option<String>,
     python_exe: PathBuf,
     script_path: PathBuf,
     use_system_opt_in: bool,
@@ -110,6 +112,16 @@ fn core_binary_rel_path() -> &'static str {
     }
 }
 
+fn core_ext_rel_path() -> &'static str {
+    if cfg!(windows) {
+        "bin/pai_core_ext.dll"
+    } else if cfg!(target_os = "macos") {
+        "bin/libpai_core_ext.dylib"
+    } else {
+        "bin/libpai_core_ext.so"
+    }
+}
+
 fn embedded_python_rel_path() -> &'static str {
     if cfg!(windows) {
         "python/python.exe"
@@ -169,6 +181,19 @@ fn verify_and_prepare_launch(
     let (core_bin_path, core_sha256) = verify_manifest_file(&root_canon, &manifest, core_rel)
         .map_err(|e| format!("{} verification failed: {}", core_rel, e))?;
 
+    // 2b. Verify optional in-process native extension (bin/pai_core_ext.dll / bin/libpai_core_ext.so)
+    // whenever present on disk or listed in the signed manifest (fail closed on tampering).
+    let ext_rel = core_ext_rel_path();
+    let ext_on_disk = install_root.join(ext_rel).exists();
+    let ext_in_manifest = manifest.files.contains_key(ext_rel);
+    let (core_ext_path, core_ext_sha256) = if ext_on_disk || ext_in_manifest {
+        let (verified_ext, ext_sha) = verify_manifest_file(&root_canon, &manifest, ext_rel)
+            .map_err(|e| format!("{} verification failed: {}", ext_rel, e))?;
+        (Some(strip_verbatim_prefix(&verified_ext)), Some(ext_sha))
+    } else {
+        (None, None)
+    };
+
     // 3. Verify target Python entrypoint (research/hugur.py or research/pai.py) against verified manifest.
     let script_rel = select_entrypoint_rel_path(&manifest, is_hugur_cli)?;
     let (script_path, _script_sha) = verify_manifest_file(&root_canon, &manifest, script_rel)
@@ -206,6 +231,8 @@ fn verify_and_prepare_launch(
             install_root: clean_install_root,
             core_bin_path: clean_core_bin,
             core_sha256,
+            core_ext_path,
+            core_ext_sha256,
             python_exe: clean_python_exe,
             script_path: clean_script_path,
             use_system_opt_in,
@@ -309,6 +336,13 @@ fn run_launcher() -> i32 {
         .env("PAI_CORE_BIN", &plan.core_bin_path)
         .env("PAI_CORE_SHA256", &plan.core_sha256)
         .env("PAI_INSTALL_DIR", &plan.install_root);
+
+    if let (Some(ext_path), Some(ext_sha)) = (&plan.core_ext_path, &plan.core_ext_sha256) {
+        cmd.env("PAI_CORE_EXT", ext_path)
+            .env("PAI_CORE_EXT_SHA256", ext_sha)
+            .env("HUGUR_CORE_EXT", ext_path)
+            .env("HUGUR_CORE_EXT_SHA256", ext_sha);
+    }
 
     if plan.use_system_opt_in {
         cmd.args(["-E", "-s", "-B"]);

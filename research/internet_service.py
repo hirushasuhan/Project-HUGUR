@@ -34,8 +34,11 @@ try:
     from net_guard import (
         GuardedRedirect,
         OfflineModeRejected,
+        PinnedHTTPHandler,
+        PinnedHTTPSHandler,
         SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,
         UrlRejected,
+        build_safe_opener,
         guarded_urlopen,
         is_internet_enabled,
         read_bounded as _read_bounded,
@@ -52,8 +55,11 @@ except ModuleNotFoundError:
     from research.net_guard import (
         GuardedRedirect,
         OfflineModeRejected,
+        PinnedHTTPHandler,
+        PinnedHTTPSHandler,
         SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,
         UrlRejected,
+        build_safe_opener,
         guarded_urlopen,
         is_internet_enabled,
         read_bounded as _read_bounded,
@@ -97,7 +103,12 @@ def _get_guarded_opener(allow_private: bool = False) -> urllib.request.OpenerDir
         with _GUARDED_OPENERS_LOCK:
             opener = _GUARDED_OPENERS.get(key)
             if opener is None:
-                opener = urllib.request.build_opener(_GuardedRedirect(allow_private=key))
+                opener = urllib.request.build_opener(
+                    urllib.request.ProxyHandler({}),
+                    PinnedHTTPHandler(allow_private=key, validator=lambda url, **kw: validate_url(url, **kw)),
+                    PinnedHTTPSHandler(allow_private=key, validator=lambda url, **kw: validate_url(url, **kw)),
+                    _GuardedRedirect(allow_private=key),
+                )
                 _GUARDED_OPENERS[key] = opener
     return opener
 

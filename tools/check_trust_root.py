@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""
+HUGUR AI (PAI) - Trust-Root Integrity, Hash-Parity, and PR Diff Guard.
+
+Verifies cryptographic and governance invariants for the release trust root:
+  1. research/trust.json parses cleanly and satisfies research/updater.py validation.
+  2. research/trust.json contains at least one non-revoked, valid Ed25519 public key.
+  3. constitution_sha256 in research/trust.json matches the live SHA-256 of docs/CONSTITUTION.md.
+  4. In --pr-base-ref mode, fails closed when a pull request modifies protected trust-root
+     governance files (docs/CONSTITUTION.md, research/trust.json, .github/CODEOWNERS)
+     unless the 'trust-root-approved' pull request label is present.
+
+Uses only Python 3.12 standard library modules and existing repository modules.
+Prints a PASS / FAIL audit summary and exits with code 0 on pass or 1 on failure.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Iterable, List, Optional, Sequence, Set, Tuple
+
+# Ensure UTF-8 console output on Windows runners
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+RESEARCH_DIR = REPO_ROOT / "research"
+for _p in (str(REPO_ROOT), str(RESEARCH_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import updater as pai_updater  # noqa: E402
+
+DEFAULT_TRUST_JSON = REPO_ROOT / "research" / "trust.json"
+DEFAULT_CONSTITUTION = REPO_ROOT / "docs" / "CONSTITUTION.md"
+
+CODEOWNERS_REL_PATH = ".github/CODEOWNERS"
+REQUIRED_CODEOWNER = "@hirushasuhan"
+REQUIRED_CODEOWNERS_PATHS: Tuple[str, ...] = (
+    "docs/CONSTITUTION.md",
+    "research/trust.json",
+    ".github/CODEOWNERS",
+    ".github/workflows/",
+    "tools/check_trust_root.py",
+)
+
+PROTECTED_TRUST_ROOT_FILES: Tuple[str, ...] = (
+    "docs/CONSTITUTION.md",
+    "research/trust.json",
+    CODEOWNERS_REL_PATH,
+)
+REQUIRED_APPROVAL_LABEL = "trust-root-approved"
+
+
+def sha256_file(path: Path) -> str:
+    """Computes SHA-256 digest of a file in lowercase hex."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def _normalize_repo_path(raw_path: str) -> str:
+    norm = raw_path.strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
+def verify_trust_root(
+    trust_json_path: Path = DEFAULT_TRUST_JSON,
+    constitution_path: Path = DEFAULT_CONSTITUTION,
+) -> Tuple[bool, List[str]]:
+    """
+    Validates trust.json via research/updater.py, ensures at least one non-revoked
+    valid Ed25519 key is present, and verifies live SHA-256 parity with CONSTITUTION.md.
+
+    Returns (passed, report_lines).
+    """
+    lines: List[str] = []
+    all_ok = True
+
+    lines.append("=" * 80)
+    lines.append("HUGUR AI TRUST-ROOT INTEGRITY & CONSTITUTION HASH-PARITY AUDIT")
+    lines.append("=" * 80)
+
+    trust_path = Path(trust_json_path)
+    const_path = Path(constitution_path)
+
+    # 1. Trust JSON parsing & Ed25519 key validation via research/updater.py
+    updater_instance = None
+    trust_error: Optional[str] = None
+    if not trust_path.is_file():
+        trust_error = f"trust.json not found at: {trust_path}"
+    else:
+        try:
+            with tempfile.TemporaryDirectory(prefix="hugur-trust-check-") as tmp_dir:
+                tmp_trust_dir = Path(tmp_dir) / "trust"
+                tmp_install_dir = Path(tmp_dir) / "install"
+                tmp_trust_dir.mkdir(parents=True, exist_ok=True)
+                tmp_install_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(trust_path, tmp_trust_dir / "trust.json")
+                updater_instance = pai_updater.Updater(
+                    trust_root=str(tmp_trust_dir),
+                    install_root=str(tmp_install_dir),
+                )
+        except Exception as exc:
+            trust_error = f"Updater trust validation failed: {exc}"
+
+    if trust_error is not None or updater_instance is None:
+        all_ok = False
+        lines.append("1. TRUST.JSON PARSE & ED25519 KEY VALIDATION: FAIL")
+        lines.append(f"   [FAIL    ] trust.json                    : {trust_error}")
+        lines.append("")
+        pinned_sha = None
+        active_key_ids: List[str] = []
+    else:
+        active_key_ids = sorted(
+            kid for kid in updater_instance.keys if isinstance(kid, str) and kid.strip()
+        )
+        pinned_sha = updater_instance.constitution_sha256.lower()
+        keys_ok = len(active_key_ids) >= 1
+        if not keys_ok:
+            all_ok = False
+            lines.append("1. TRUST.JSON PARSE & ED25519 KEY VALIDATION: FAIL")
+            lines.append(
+                "   [FAIL    ] active Ed25519 keys           : "
+                "no non-revoked valid Ed25519 keys found in trust.json"
+            )
+        else:
+            lines.append("1. TRUST.JSON PARSE & ED25519 KEY VALIDATION: PASS")
+            lines.append(
+                f"   [MATCH   ] active Ed25519 keys           : {', '.join(active_key_ids)}"
+            )
+        lines.append("")
+
+    # 2. Live Constitution SHA-256 parity
+    if not const_path.is_file():
+        all_ok = False
+        lines.append("2. CONSTITUTION SHA-256 PARITY: FAIL")
+        lines.append(f"   [FAIL    ] docs/CONSTITUTION.md          : file not found at {const_path}")
+        lines.append(f"   [INFO    ] research/trust.json           : {pinned_sha}")
+        lines.append("")
+    else:
+        live_sha = sha256_file(const_path)
+        parity_ok = pinned_sha is not None and live_sha == pinned_sha
+        if not parity_ok:
+            all_ok = False
+        lines.append(f"2. CONSTITUTION SHA-256 PARITY: {'PASS' if parity_ok else 'FAIL'}")
+        lines.append(
+            f"   [{'MATCH' if parity_ok else 'MISMATCH':8}] docs/CONSTITUTION.md          : {live_sha}"
+        )
+        lines.append(
+            f"   [{'MATCH' if parity_ok else 'MISMATCH':8}] research/trust.json           : {pinned_sha}"
+        )
+        lines.append("")
+
+    lines.append("=" * 80)
+    lines.append(f"TRUST-ROOT AUDIT VERDICT: {'PASS' if all_ok else 'FAIL'}")
+    lines.append("=" * 80)
+
+    return all_ok, lines
+
+
+def get_pr_changed_files(base_ref: str, repo_root: Path = REPO_ROOT) -> List[str]:
+    """Returns normalized file paths modified between base_ref...HEAD (fail-closed on git error)."""
+    if not base_ref or not base_ref.strip():
+        raise RuntimeError("PR base ref must be a non-empty git reference.")
+    cmd = ["git", "diff", "--name-only", "--no-renames", f"{base_ref}...HEAD"]
+    proc = subprocess.run(
+        cmd,
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        stderr = proc.stderr.strip() or f"exit code {proc.returncode}"
+        raise RuntimeError(
+            f"Failed to compute git diff against '{base_ref}' (failing closed): {stderr}"
+        )
+    changed = []
+    for line in proc.stdout.splitlines():
+        norm = _normalize_repo_path(line)
+        if norm:
+            changed.append(norm)
+    return changed
+
+
+def file_exists_in_git_ref(
+    git_ref: str,
+    repo_rel_path: str,
+    repo_root: Path = REPO_ROOT,
+) -> bool:
+    """Returns True if repo_rel_path exists in git_ref (fails closed on git error)."""
+    if not git_ref or not git_ref.strip():
+        raise RuntimeError("Git reference must be non-empty.")
+    norm_path = _normalize_repo_path(repo_rel_path)
+    cmd = ["git", "ls-tree", "--name-only", git_ref, "--", norm_path]
+    proc = subprocess.run(
+        cmd,
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        stderr = proc.stderr.strip() or f"exit code {proc.returncode}"
+        raise RuntimeError(
+            f"Failed to inspect '{norm_path}' at git ref '{git_ref}' (failing closed): {stderr}"
+        )
+    return bool(proc.stdout.strip())
+
+
+def verify_codeowners_rules(
+    codeowners_path: Path = REPO_ROOT / CODEOWNERS_REL_PATH,
+    required_paths: Sequence[str] = REQUIRED_CODEOWNERS_PATHS,
+    required_owner: str = REQUIRED_CODEOWNER,
+) -> Tuple[bool, List[str]]:
+    """Verifies that CODEOWNERS assigns required_owner to all required trust-root paths."""
+    errors: List[str] = []
+    path = Path(codeowners_path)
+    if not path.is_file():
+        return False, [f"CODEOWNERS file not found at {path}"]
+
+    entries: dict[str, List[str]] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) >= 2:
+            entries[_normalize_repo_path(parts[0].lstrip("/"))] = parts[1:]
+
+    for req in required_paths:
+        norm_req = _normalize_repo_path(req.lstrip("/"))
+        owners = entries.get(norm_req)
+        if not owners or required_owner not in owners:
+            errors.append(f"Missing CODEOWNERS rule assigning {required_owner} to {norm_req}")
+
+    return len(errors) == 0, errors
+
+
+def parse_pr_labels(
+    pr_labels_arg: Optional[str] = None,
+    env: Optional[dict] = None,
+) -> Set[str]:
+    """
+    Resolves pull request labels from CLI --pr-labels, PR_LABELS env var, or GITHUB_EVENT_PATH.
+    """
+    env_map = os.environ if env is None else env
+
+    raw_labels: Optional[str] = pr_labels_arg
+    if raw_labels is None and "PR_LABELS" in env_map:
+        raw_labels = env_map.get("PR_LABELS", "")
+
+    if raw_labels is not None:
+        return {part.strip() for part in raw_labels.split(",") if part.strip()}
+
+    event_path = env_map.get("GITHUB_EVENT_PATH")
+    if event_path:
+        try:
+            with open(event_path, "r", encoding="utf-8") as f:
+                event = json.load(f)
+            labels_obj = event.get("pull_request", {}).get("labels", [])
+            if isinstance(labels_obj, list):
+                return {
+                    str(item.get("name", "")).strip()
+                    for item in labels_obj
+                    if isinstance(item, dict) and str(item.get("name", "")).strip()
+                }
+        except Exception:
+            # Fail closed: treat unreadable/malformed event payload as no approval labels
+            return set()
+
+    return set()
+
+
+def check_pr_diff_guard(
+    changed_files: Iterable[str],
+    pr_labels: Iterable[str],
+    protected_files: Sequence[str] = PROTECTED_TRUST_ROOT_FILES,
+    required_label: str = REQUIRED_APPROVAL_LABEL,
+    bootstrap_allowed_files: Iterable[str] = (),
+) -> Tuple[bool, List[str]]:
+    """
+    Fails closed if any protected trust-root file was modified without the required PR label.
+    Files in bootstrap_allowed_files (e.g. initial creation of a verified .github/CODEOWNERS
+    that did not exist in the PR base ref) are exempt from the label requirement.
+    """
+    protected_set = {_normalize_repo_path(p) for p in protected_files}
+    bootstrap_set = {_normalize_repo_path(p) for p in bootstrap_allowed_files}
+    all_protected_touched = sorted(
+        {
+            _normalize_repo_path(path)
+            for path in changed_files
+            if _normalize_repo_path(path) in protected_set
+        }
+    )
+    bootstrapped = [p for p in all_protected_touched if p in bootstrap_set]
+    touched = [p for p in all_protected_touched if p not in bootstrap_set]
+    label_set = {label.strip() for label in pr_labels if label and label.strip()}
+
+    lines: List[str] = []
+    lines.append("=" * 80)
+    lines.append("HUGUR AI PULL REQUEST TRUST-ROOT DIFF GUARD")
+    lines.append("=" * 80)
+
+    if not touched:
+        lines.append("PR DIFF GUARD: PASS")
+        if bootstrapped:
+            lines.append(
+                f"   [PASS    ] bootstrapped governance files : {', '.join(bootstrapped)} "
+                "(initial creation verified)"
+            )
+        else:
+            lines.append("   [PASS    ] protected trust-root files    : no protected files modified")
+        lines.append("=" * 80)
+        return True, lines
+
+    if required_label in label_set:
+        lines.append("PR DIFF GUARD: PASS")
+        lines.append(
+            f"   [PASS    ] protected files modified      : {', '.join(touched)}"
+        )
+        lines.append(
+            f"   [PASS    ] authorization label           : '{required_label}' present"
+        )
+        lines.append("=" * 80)
+        return True, lines
+
+    lines.append("PR DIFF GUARD: FAIL")
+    lines.append(
+        f"   [FAIL    ] protected files modified      : {', '.join(touched)}"
+    )
+    lines.append(
+        f"   [FAIL    ] authorization label           : missing required '{required_label}' label"
+    )
+    lines.append("")
+    lines.append(
+        "POLICY VIOLATION (AGENTS.md lines 51-52): docs/CONSTITUTION.md, research/trust.json, "
+        "and .github/CODEOWNERS are protected trust-root governance files and must not be "
+        "modified without explicit owner authorization (@hirushasuhan)."
+    )
+    lines.append(
+        f"After owner review and hash-parity verification, a maintainer must apply the "
+        f"'{required_label}' label to this pull request before merge."
+    )
+    lines.append("=" * 80)
+    return False, lines
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Verify research/trust.json validity, active Ed25519 keys, live SHA-256 parity "
+            "with docs/CONSTITUTION.md, and optional pull request trust-root diff authorization."
+        )
+    )
+    parser.add_argument(
+        "--trust-json",
+        type=Path,
+        default=DEFAULT_TRUST_JSON,
+        help="Path to trust.json (default: research/trust.json)",
+    )
+    parser.add_argument(
+        "--constitution",
+        type=Path,
+        default=DEFAULT_CONSTITUTION,
+        help="Path to CONSTITUTION.md (default: docs/CONSTITUTION.md)",
+    )
+    parser.add_argument(
+        "--pr-base-ref",
+        default=None,
+        help=(
+            "Git base reference for pull request diff guard (e.g. origin/master or base SHA). "
+            "Fails closed if protected trust-root files changed without 'trust-root-approved' label."
+        ),
+    )
+    parser.add_argument(
+        "--pr-labels",
+        default=None,
+        help=(
+            "Comma-separated pull request labels (falls back to PR_LABELS env var or "
+            "GITHUB_EVENT_PATH when omitted)."
+        ),
+    )
+    args = parser.parse_args(argv)
+
+    all_passed = True
+    try:
+        trust_ok, trust_lines = verify_trust_root(
+            trust_json_path=args.trust_json,
+            constitution_path=args.constitution,
+        )
+        print("\n".join(trust_lines))
+        if not trust_ok:
+            all_passed = False
+
+        if args.pr_base_ref is not None:
+            changed_files = get_pr_changed_files(args.pr_base_ref, repo_root=REPO_ROOT)
+            labels = parse_pr_labels(pr_labels_arg=args.pr_labels)
+            bootstrap_allowed: List[str] = []
+            if CODEOWNERS_REL_PATH in changed_files:
+                existed_in_base = file_exists_in_git_ref(
+                    args.pr_base_ref,
+                    CODEOWNERS_REL_PATH,
+                    repo_root=REPO_ROOT,
+                )
+                if not existed_in_base:
+                    codeowners_ok, _ = verify_codeowners_rules(REPO_ROOT / CODEOWNERS_REL_PATH)
+                    if codeowners_ok:
+                        bootstrap_allowed.append(CODEOWNERS_REL_PATH)
+            diff_ok, diff_lines = check_pr_diff_guard(
+                changed_files,
+                labels,
+                bootstrap_allowed_files=bootstrap_allowed,
+            )
+            print("\n".join(diff_lines))
+            if not diff_ok:
+                all_passed = False
+
+        return 0 if all_passed else 1
+    except Exception as exc:
+        print(f"ERROR: Trust-root check failed: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
