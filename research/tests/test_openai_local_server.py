@@ -1616,6 +1616,7 @@ class TestOpenAINativeAdaptersAndEmbeddings(unittest.TestCase):
         from research.local_sidecars import SidecarRuntimeManager
 
         mgr = SidecarRuntimeManager()
+        mgr._loaded_model_path = mgr._canonical_model_path("/tmp/m.gguf")
         long_text = "A" * 15000  # Exceeds legacy 9200-char clamp
         sent_requests = []
         orig_build_opener = urllib.request.build_opener
