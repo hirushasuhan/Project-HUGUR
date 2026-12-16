@@ -13,6 +13,7 @@ Approved production modules:
 5. shell.py               (Win32 console mode query and Virtual Terminal Processing enablement/restoration per Finding EY, ADR-014)
 6. credential_store.py    (Win32 DPAPI CryptProtectData/CryptUnprotectData + LocalFree per FINDING-11, ADR-011)
 7. hardware_deep_probe.py (System32-pinned Win32 kernel32/psapi & NVML GPU telemetry per T53, ADR-011)
+8. pai_core_ext.py        (SHA-256-pinned in-process Rust core C-ABI shared library loader per T57, ADR-009 Amendment)
 """
 
 import ast
@@ -29,6 +30,7 @@ APPROVED_CTYPES_MODULES = {
     "sandbox_win32.py",
     "shell.py",
     "credential_store.py",
+    "pai_core_ext.py",
 }
 
 
@@ -192,6 +194,37 @@ class TestCtypesAllowlist(unittest.TestCase):
             unauthorized,
             [],
             f"Unauthorized ctypes usage in hardware_deep_probe.py: {unauthorized}",
+        )
+
+    def test_pai_core_ext_ctypes_usage_restricted_to_pinned_apis(self):
+        """T57 / ADR-009 Amendment: Ensures pai_core_ext.py uses only reviewed ctypes.CDLL and C-ABI primitives."""
+        ext_path = os.path.join(ROOT_DIR, "pai_core_ext.py")
+        self.assertTrue(os.path.isfile(ext_path), "pai_core_ext.py must exist in research root")
+
+        with open(ext_path, "r", encoding="utf-8") as f:
+            tree = ast.parse(f.read(), filename="pai_core_ext.py")
+
+        ALLOWED_CTYPES_ATTRS = {
+            "CDLL", "POINTER", "byref", "string_at",
+            "c_char_p", "c_void_p", "c_size_t", "c_int32",
+        }
+        unauthorized = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith("ctypes."):
+                        unauthorized.append(f"import {alias.name}")
+            elif isinstance(node, ast.ImportFrom):
+                if node.module == "ctypes" or (node.module and node.module.startswith("ctypes.")):
+                    unauthorized.append(f"from {node.module} import {[a.name for a in node.names]}")
+            elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "ctypes":
+                if node.attr not in ALLOWED_CTYPES_ATTRS:
+                    unauthorized.append(f"ctypes.{node.attr}")
+
+        self.assertEqual(
+            unauthorized,
+            [],
+            f"Unauthorized ctypes usage in pai_core_ext.py: {unauthorized}",
         )
 
 
