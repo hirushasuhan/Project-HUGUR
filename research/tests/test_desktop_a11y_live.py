@@ -21,6 +21,7 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
         cls.a11y_js = (UI_DIR / "a11y_live.js").read_text(encoding="utf-8")
         cls.index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
         cls.splash_html = (UI_DIR / "splash.html").read_text(encoding="utf-8")
+        cls.splash_js = (UI_DIR / "splash.js").read_text(encoding="utf-8")
         cls.app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
         cls.mcp_js = (UI_DIR / "mcp_app_host.js").read_text(encoding="utf-8")
         cls.openui_js = (UI_DIR / "openui_host.js").read_text(encoding="utf-8")
@@ -110,7 +111,8 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
             self.splash_html,
             r'class="progress-track"[^>]*role="progressbar"[^>]*aria-valuemin="0"[^>]*aria-valuemax="100"[^>]*aria-valuenow="18"[^>]*aria-label="HUGUR Studio startup progress"',
         )
-        self.assertIn('trackEl.setAttribute("aria-valuenow", String(pct))', self.splash_html)
+        self.assertIn('<script src="splash.js"></script>', self.splash_html)
+        self.assertIn('trackEl.setAttribute("aria-valuenow", String(pct))', self.splash_js)
 
     def test_mcp_app_host_live_busy_and_alert_semantics(self):
         self.assertIn('statusMsg.setAttribute("role", "status")', self.mcp_js)

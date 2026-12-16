@@ -800,43 +800,32 @@ class TestPaiCLI(unittest.TestCase):
         Finding BH: pai doctor smoke tests must be tagged with source='doctor'
         and never erroneously tagged with source='cli' (which would inflate organic counts).
         """
-        import tempfile
-        import subprocess
+        from pathlib import Path
+        from hardware_telemetry import HardwareTelemetry
 
-        with tempfile.NamedTemporaryFile(suffix=".jsonl", delete=False) as f:
-            log_path = f.name
-
-        try:
-            env = os.environ.copy()
-            env["PAI_SHADOW_LOG"] = log_path
-            env["PAI_USE_RUST_CORE"] = "1"
-            env["PAI_SHADOW_COMPARE"] = "1"
-            env.pop("PAI_TELEMETRY_DRIVER", None)
-            env.pop("PAI_TELEMETRY_SOURCE", None)
-
-            pai_script = os.path.join(os.path.dirname(__file__), "..", "pai.py")
-            cmd = [sys.executable, pai_script, "doctor", "--json"]
-            proc = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            self.assertEqual(proc.returncode, 0, f"pai doctor failed: {proc.stderr}")
-
-            records = []
-            if os.path.exists(log_path):
-                with open(log_path, "r", encoding="utf-8") as lf:
-                    for line in lf:
-                        if line.strip():
-                            records.append(json.loads(line))
-
-            self.assertGreater(len(records), 0, "Expected smoke test comparisons to be logged")
-            cli_records = [r for r in records if r.get("source") == "cli"]
-            self.assertEqual(len(cli_records), 0, f"Found {len(cli_records)} comparisons erroneously tagged as 'cli': {cli_records}")
-            doctor_records = [r for r in records if r.get("source") == "doctor"]
-            self.assertEqual(len(doctor_records), len(records), "All smoke test comparisons must have source='doctor'")
-        finally:
-            if os.path.exists(log_path):
-                try:
-                    os.remove(log_path)
-                except OSError:
-                    pass
+        snapshot = HardwareTelemetry().get_system_snapshot()
+        snapshot.update(avail_ram_mb=8192.0, avail_ram_gb=8.0, memory_load_pct=50)
+        with tempfile.TemporaryDirectory() as td:
+            log_path = Path(td) / "shadow.jsonl"
+            env = {
+                "PAI_SHADOW_LOG": str(log_path),
+                "PAI_USE_RUST_CORE": "1",
+                "PAI_SHADOW_COMPARE": "1",
+            }
+            output = io.StringIO()
+            import pai_core_bridge
+            with patch.dict(os.environ, env), patch.object(
+                pai_core_bridge, "PAI_USE_RUST_CORE", True
+            ), patch(
+                "pai.HardwareTelemetry.get_system_snapshot", return_value=snapshot
+            ), redirect_stdout(output):
+                os.environ.pop("PAI_TELEMETRY_DRIVER", None)
+                os.environ.pop("PAI_TELEMETRY_SOURCE", None)
+                rc = main(["doctor", "--json"])
+            self.assertEqual(rc, 0, json.loads(output.getvalue())["checks"])
+            records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertTrue(records, "Expected smoke test comparisons to be logged")
+            self.assertEqual({record.get("source") for record in records}, {"doctor"})
 
     def test_hugur_cli_entrypoint_help(self):
         """Verifies hugur.py entrypoint renders HUGUR AI help while preserving pai fallback."""
@@ -849,6 +838,93 @@ class TestPaiCLI(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn("usage: hugur", out)
         self.assertIn("HUGUR AI - Privacy-First Local Assistant CLI", out)
+
+    def test_non_code_chat_json_succeeds_when_sandbox_probe_fails(self):
+        """Non-code CLI commands (e.g. chat --json) must not require bwrap/sandbox probe."""
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with (
+            patch("sandbox.probe_system_boundary", return_value=(False, "bwrap not found")),
+            redirect_stdout(out_buf),
+            redirect_stderr(err_buf),
+        ):
+            rc = main(["chat", "what is the date", "--json"])
+        self.assertEqual(rc, 0)
+        parsed = json.loads(out_buf.getvalue())
+        self.assertIsInstance(parsed, dict)
+        self.assertTrue(parsed.get("success"))
+
+    def test_code_json_fails_closed_with_structured_json_on_probe_failure(self):
+        """Negative control: pai code --json must exit 5 and print a single valid JSON object to stdout."""
+        with tempfile.TemporaryDirectory(prefix="pai_code_gate_json_") as tmp:
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            with (
+                patch("sandbox.is_sandbox_supported", return_value=True),
+                patch("sandbox.probe_system_boundary", return_value=(False, "bwrap executable not found")),
+                redirect_stdout(out_buf),
+                redirect_stderr(err_buf),
+            ):
+                with self.assertRaises(SystemExit) as cm:
+                    main(["code", "Implement add", "--out", tmp, "--json"])
+            self.assertEqual(cm.exception.code, 5)
+            self.assertEqual(err_buf.getvalue(), "")
+            parsed = json.loads(out_buf.getvalue())
+            self.assertFalse(parsed["success"])
+            self.assertEqual(parsed["error"], "SANDBOX_BOUNDARY_FAILED")
+            self.assertEqual(parsed["exit_code"], 5)
+            self.assertIn("bwrap executable not found", parsed["detail"])
+
+    def test_code_text_fails_closed_with_fatal_on_stderr_and_clean_stdout(self):
+        """Negative control: pai code in text mode must exit 5, write FATAL to stderr, and keep stdout empty."""
+        with tempfile.TemporaryDirectory(prefix="pai_code_gate_text_") as tmp:
+            out_buf = io.StringIO()
+            err_buf = io.StringIO()
+            with (
+                patch("sandbox.is_sandbox_supported", return_value=True),
+                patch("sandbox.probe_system_boundary", return_value=(False, "bwrap executable not found")),
+                redirect_stdout(out_buf),
+                redirect_stderr(err_buf),
+            ):
+                with self.assertRaises(SystemExit) as cm:
+                    main(["code", "Implement add", "--out", tmp])
+            self.assertEqual(cm.exception.code, 5)
+            self.assertEqual(out_buf.getvalue(), "")
+            self.assertIn("FATAL:", err_buf.getvalue())
+            self.assertIn("bwrap executable not found", err_buf.getvalue())
+
+    def test_enforce_sandbox_boundary_unsupported_platform_json_and_text(self):
+        """Negative control: enforce_sandbox_boundary exits 5 with clean JSON or stderr when platform unsupported."""
+        from pai import enforce_sandbox_boundary
+
+        out_json = io.StringIO()
+        err_json = io.StringIO()
+        with (
+            patch("sandbox.is_sandbox_supported", return_value=False),
+            redirect_stdout(out_json),
+            redirect_stderr(err_json),
+        ):
+            with self.assertRaises(SystemExit) as cm:
+                enforce_sandbox_boundary(json_mode=True)
+        self.assertEqual(cm.exception.code, 5)
+        self.assertEqual(err_json.getvalue(), "")
+        parsed = json.loads(out_json.getvalue())
+        self.assertFalse(parsed["success"])
+        self.assertEqual(parsed["error"], "SANDBOX_BOUNDARY_FAILED")
+        self.assertEqual(parsed["exit_code"], 5)
+
+        out_text = io.StringIO()
+        err_text = io.StringIO()
+        with (
+            patch("sandbox.is_sandbox_supported", return_value=False),
+            redirect_stdout(out_text),
+            redirect_stderr(err_text),
+        ):
+            with self.assertRaises(SystemExit) as cm:
+                enforce_sandbox_boundary()
+        self.assertEqual(cm.exception.code, 5)
+        self.assertEqual(out_text.getvalue(), "")
+        self.assertIn("FATAL:", err_text.getvalue())
 
 
 if __name__ == "__main__":
