@@ -16,7 +16,7 @@ All preconditions must be verified and formally accepted before tagging the free
     - Shell UI ([`docs/evidence/MANUAL_PROOF_SHELL_UI.md`](evidence/MANUAL_PROOF_SHELL_UI.md)): Rows M-UI-01 through M-UI-07 all verified PASS across terminal emulators.
     - Managed Ollama Service ([`docs/evidence/MANUAL_PROOF_OLLAMA_SERVICE.md`](evidence/MANUAL_PROOF_OLLAMA_SERVICE.md)): Steps 1 through 4 (including "never" consent mode) verified PASS and signed off.
 - [ ] **Precondition 2 (CI Green on Candidate Commit):**
-  - GitHub Actions `Windows CI` runs on branch `build-stage` and reports green on the enforced `ci-gate` aggregator check across all 4 underlying jobs (`python-research`, `rust-core`, `linux-portability`, `packaging-ci`).
+  - GitHub Actions `Windows CI` and `Desktop CI` run on branch `build-stage` and report green on both enforced aggregator checks: `ci-gate` (across `python-research`, `rust-core`, `linux-portability`, `packaging-ci`, `python-lint`, `trust-root-guard`, and `threat-model-sync` on PRs) and `Desktop CI Gate`.
 - [x] **Precondition 3 (Decision D10 Decided):**
   - Formal confirmation of Decision D10: PAI never downloads Ollama directly; the installer's finished page provides direct guidance and link to the official installer.
 - [x] **Precondition 4 (Signed Model Catalog Distribution & Freshness Decided - Finding EF & EH):**
@@ -51,8 +51,8 @@ All preconditions must be verified and formally accepted before tagging the free
 When all preconditions above are marked complete, execute the freeze strictly in this sequence:
 
 ### Step 2.1: Pre-Freeze Promotion to `build-stage` and CI Verification
-User approves in chat: open a pull request promoting the candidate commit to `build-stage` (direct pushes to `master` and `build-stage` are blocked by the repository ruleset `.github/rulesets/master-ci-gate.json`).
-Wait for the GitHub Actions `Windows CI` run to complete green on the enforced `ci-gate` check across all 4 underlying jobs (`python-research`, `rust-core`, `linux-portability`, `packaging-ci`) before merging.
+User approves in chat: open a pull request promoting the candidate commit to `build-stage` (direct pushes to `master` and `build-stage` are blocked by the repository ruleset `.github/rulesets/master-ci-gate.json`, which also enforces `require_code_owner_review` and `dismiss_stale_reviews_on_push` for `.github/CODEOWNERS` paths).
+Wait for both GitHub Actions merge gates—`ci-gate` (covering `python-research`, `rust-core`, `linux-portability`, `packaging-ci`, `python-lint`, `trust-root-guard`, and `threat-model-sync`) and `Desktop CI Gate`—to complete green before merging.
 
 ### Step 2.2: Tag Candidate Commit (Declares the Freeze)
 User approves in chat (after Finding AV confirmation):
