@@ -647,6 +647,152 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
         self.assertEqual(act_payload["org_chart"], fake_org)
         self.assertNotIn("_internal", act_payload)
 
+    def test_loopback_preview_and_open_preview_block_disallowed_redirects(self):
+        import json
+        import os
+        import threading
+        import urllib.request
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from desktop import bridge_server
+        from research import terminal_executor
+
+        class _TestHTTPServer(ThreadingHTTPServer):
+            allow_reuse_address = os.name != "nt"
+
+        canary_hits = []
+
+        class _CanaryHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                canary_hits.append(self.path)
+                body = b"<!doctype html><html><head><title>CanaryRedirectTarget</title></head><body>canary</body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        target_srv = _TestHTTPServer(("127.0.0.2", 0), _CanaryHandler)
+        target_port = target_srv.server_address[1]
+        threading.Thread(target=target_srv.serve_forever, daemon=True).start()
+        canary_url = f"http://127.0.0.2:{target_port}/canary"
+
+        class _RedirectHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/to-canary":
+                    self.send_response(302)
+                    self.send_header("Location", canary_url)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == "/to-metadata":
+                    self.send_response(302)
+                    self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == "/to-file":
+                    self.send_response(302)
+                    self.send_header("Location", "file:///etc/passwd")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == "/loop":
+                    self.send_response(302)
+                    self.send_header("Location", "/loop")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == "/relative":
+                    self.send_response(302)
+                    self.send_header("Location", "/login")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                elif self.path == "/login":
+                    body = b"<!doctype html><html><head><title>Login Page</title></head><body>ok</body></html>"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        redir_srv = _TestHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        redir_port = redir_srv.server_address[1]
+        threading.Thread(target=redir_srv.serve_forever, daemon=True).start()
+
+        bridge_srv = _TestHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+        bridge_port = bridge_srv.server_address[1]
+        threading.Thread(target=bridge_srv.serve_forever, daemon=True).start()
+
+        try:
+            # 1. Direct inspect_loopback_web_preview blocks 302 -> 127.0.0.2 canary without contacting it
+            res_canary = terminal_executor.inspect_loopback_web_preview(f"http://127.0.0.1:{redir_port}/to-canary")
+            self.assertFalse(res_canary["ok"])
+            self.assertTrue(res_canary.get("blocked"))
+            self.assertNotEqual(res_canary.get("title"), "CanaryRedirectTarget")
+
+            # 2. Direct inspect_loopback_web_preview blocks 302 -> link-local metadata IP and file:// scheme
+            res_meta = terminal_executor.inspect_loopback_web_preview(f"http://127.0.0.1:{redir_port}/to-metadata")
+            self.assertFalse(res_meta["ok"])
+            self.assertTrue(res_meta.get("blocked"))
+
+            res_file = terminal_executor.inspect_loopback_web_preview(f"http://127.0.0.1:{redir_port}/to-file")
+            self.assertFalse(res_file["ok"])
+            self.assertTrue(res_file.get("blocked"))
+
+            # 3. Redirect loops are capped cleanly as blocked without leaking tracebacks
+            res_loop = terminal_executor.inspect_loopback_web_preview(f"http://127.0.0.1:{redir_port}/loop")
+            self.assertFalse(res_loop["ok"])
+            self.assertTrue(res_loop.get("blocked"))
+            self.assertNotIn("Traceback", str(res_loop.get("error") or ""))
+
+            # 4. Same-host relative loopback redirect continues to work
+            res_rel = terminal_executor.inspect_loopback_web_preview(f"http://127.0.0.1:{redir_port}/relative")
+            self.assertTrue(res_rel["ok"])
+            self.assertEqual(res_rel["title"], "Login Page")
+
+            # 5. POST /api/desktop/open_preview blocks redirect to disallowed host without hitting canary or opening browser
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{bridge_port}/api/desktop/open_preview",
+                data=json.dumps({
+                    "url": f"http://127.0.0.1:{redir_port}/to-canary",
+                    "open_browser": True,
+                    "inspect": True,
+                }).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                },
+                method="POST",
+            )
+            no_proxy_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with (
+                mock.patch.object(bridge_server.webbrowser, "open", return_value=True) as mock_browser_open,
+                mock.patch.object(bridge_server.os, "startfile", create=True) as mock_startfile,
+                no_proxy_opener.open(req, timeout=5) as resp,
+            ):
+                data = json.loads(resp.read().decode("utf-8"))
+            self.assertFalse(data["preview"]["ok"])
+            self.assertTrue(data["preview"].get("blocked"))
+            self.assertFalse(data["opened"])
+            mock_browser_open.assert_not_called()
+            mock_startfile.assert_not_called()
+            self.assertNotIn("CanaryRedirectTarget", json.dumps(data))
+            self.assertEqual(canary_hits, [])
+        finally:
+            bridge_srv.shutdown()
+            bridge_srv.server_close()
+            redir_srv.shutdown()
+            redir_srv.server_close()
+            target_srv.shutdown()
+            target_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

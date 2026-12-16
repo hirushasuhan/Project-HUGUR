@@ -189,6 +189,17 @@ def check_pin_consistency(ref: str = "HEAD", require_binary: bool = False) -> Tu
             lines.append(f"   [{match_str:8}] {src:30}: {val}")
     lines.append("")
 
+    # 4. Native Python Extension Library SHA-256 (informational when present)
+    ext_name = "pai_core_ext.dll" if sys.platform == "win32" else "libpai_core_ext.so"
+    ext_file = REPO_ROOT / "core" / "target" / "release" / ext_name
+    actual_ext_sha = sha256_file(ext_file) if ext_file.is_file() else None
+    lines.append(f"4. NATIVE EXTENSION ({ext_name}): {'PRESENT' if actual_ext_sha else 'NOT BUILT'}")
+    if actual_ext_sha:
+        lines.append(f"   [SHA-256 ] {f'file ({ext_name})':30}: {actual_ext_sha}")
+    else:
+        lines.append(f"   [NOTE    ] {f'file ({ext_name})':30}: native extension not found in core/target/release")
+    lines.append("")
+
     lines.append("=" * 80)
     lines.append(f"OVERALL PIN AUDIT VERDICT: {'PASS' if all_ok else 'FAIL'}")
     lines.append("=" * 80)

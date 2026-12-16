@@ -174,7 +174,6 @@ class TestPermissionPrefixAndDevServerPolicy(unittest.TestCase):
             ("cargo test --release", "cargo test"),
             ("git status -s", "git status"),
             ("python -m pytest -q", "python -m pytest"),
-            ("python3 -m http.server 8000", "python3 -m http.server"),
             ("py -m unittest discover -s tests", "py -m unittest"),
             ("pytest -q", "pytest"),
         ]
@@ -311,8 +310,9 @@ class TestConfirmActionCustomCommandBinding(unittest.TestCase):
                 })
             self.assertEqual(status, 200)
             self.assertTrue(body.get("success"))
+            self.assertEqual(body.get("status"), "restaged")
             self.assertEqual(body.get("session_allowed_prefix"), "")
-            mock_run.assert_called_once()
+            mock_run.assert_not_called()
             mock_allow.assert_not_called()
 
     def test_unmodified_staged_command_with_session_allow_registers_prefix(self) -> None:
