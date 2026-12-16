@@ -63,7 +63,7 @@ pub fn calculate_budget(
     let mut reasons = Vec::new();
 
     let mut tier = match (avail_ram_mb, memory_load_pct) {
-        (Some(avail), Some(load)) => {
+        (Some(avail), Some(load)) if avail.is_finite() && load.is_finite() => {
             if avail < COMPRESSED_AVAIL_MB || load >= COMPRESSED_LOAD_PCT {
                 reasons.push("critical-memory".to_string());
                 ComputeTier::COMPRESSED
@@ -83,7 +83,10 @@ pub fn calculate_budget(
     let mut speculation_ok = true;
     let on_low_battery = match battery {
         Some(ref b) => {
-            b.on_ac == Some(false) && b.percent.is_some() && (b.percent.unwrap() < LOW_BATTERY_PCT)
+            b.on_ac == Some(false)
+                && b.percent
+                    .filter(|v| v.is_finite())
+                    .is_some_and(|p| p < LOW_BATTERY_PCT)
         }
         None => false,
     };
@@ -93,19 +96,19 @@ pub fn calculate_budget(
         reasons.push("low-battery".to_string());
     }
 
-    let cpu_hot = match cpu_load_pct {
-        Some(load) => load >= HOT_CPU_LOAD_PCT,
-        None => false,
-    };
+    let cpu_hot = cpu_load_pct
+        .filter(|v| v.is_finite())
+        .is_some_and(|load| load >= HOT_CPU_LOAD_PCT);
     if cpu_hot {
         speculation_ok = false;
         reasons.push("cpu-saturated".to_string());
     }
 
+    let effective_cores = cpu_cores.max(1);
     let mut threads = match tier {
         ComputeTier::COMPRESSED => 1,
-        ComputeTier::BALANCED => std::cmp::min(2, cpu_cores),
-        ComputeTier::HIGH => cpu_cores,
+        ComputeTier::BALANCED => std::cmp::min(2, effective_cores),
+        ComputeTier::HIGH => effective_cores,
     };
     if cpu_hot {
         threads = std::cmp::max(1, threads / 2);
@@ -169,5 +172,71 @@ mod tests {
         assert_eq!(b.compute_tier, ComputeTier::BALANCED);
         assert_eq!(b.reasons, vec!["low-battery"]);
         assert!(!b.allow_speculation);
+    }
+
+    #[test]
+    fn test_non_finite_memory_telemetry_falls_back_to_balanced() {
+        let non_finite_values = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+
+        for bad in non_finite_values {
+            let b_avail = calculate_budget(Some(bad), Some(10.0), None, None, 8);
+            assert_eq!(b_avail.compute_tier, ComputeTier::BALANCED);
+            assert_eq!(b_avail.reasons, vec!["memory-telemetry-unavailable"]);
+            assert_eq!(b_avail.max_context_bytes, 16 * 1024 * 1024);
+            assert!(!b_avail.allow_speculation);
+            assert_eq!(b_avail.thread_pool_limit, 2);
+
+            let b_load = calculate_budget(Some(8000.0), Some(bad), None, None, 8);
+            assert_eq!(b_load.compute_tier, ComputeTier::BALANCED);
+            assert_eq!(b_load.reasons, vec!["memory-telemetry-unavailable"]);
+            assert_eq!(b_load.max_context_bytes, 16 * 1024 * 1024);
+            assert!(!b_load.allow_speculation);
+            assert_eq!(b_load.thread_pool_limit, 2);
+
+            let b_both = calculate_budget(Some(bad), Some(bad), None, None, 8);
+            assert_eq!(b_both.compute_tier, ComputeTier::BALANCED);
+            assert_eq!(b_both.reasons, vec!["memory-telemetry-unavailable"]);
+            assert_eq!(b_both.max_context_bytes, 16 * 1024 * 1024);
+            assert!(!b_both.allow_speculation);
+            assert_eq!(b_both.thread_pool_limit, 2);
+        }
+    }
+
+    #[test]
+    fn test_non_finite_battery_and_cpu_telemetry_ignored() {
+        let non_finite_values = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+
+        for bad in non_finite_values {
+            let bat = Some(BatteryInfo {
+                percent: Some(bad),
+                on_ac: Some(false),
+            });
+            let b = calculate_budget(Some(8000.0), Some(10.0), Some(bad), bat, 8);
+            assert_eq!(b.compute_tier, ComputeTier::HIGH);
+            assert!(b.reasons.is_empty());
+            assert!(b.allow_speculation);
+            assert_eq!(b.thread_pool_limit, 8);
+        }
+    }
+
+    #[test]
+    fn test_zero_cpu_cores_clamped_to_at_least_one_thread() {
+        let high = calculate_budget(Some(8000.0), Some(10.0), None, None, 0);
+        assert_eq!(high.compute_tier, ComputeTier::HIGH);
+        assert_eq!(high.thread_pool_limit, 1);
+
+        let balanced = calculate_budget(Some(1024.0), Some(10.0), None, None, 0);
+        assert_eq!(balanced.compute_tier, ComputeTier::BALANCED);
+        assert_eq!(balanced.thread_pool_limit, 1);
+
+        let compressed = calculate_budget(Some(256.0), Some(10.0), None, None, 0);
+        assert_eq!(compressed.compute_tier, ComputeTier::COMPRESSED);
+        assert_eq!(compressed.thread_pool_limit, 1);
+
+        let hot_high = calculate_budget(Some(8000.0), Some(10.0), Some(95.0), None, 0);
+        assert_eq!(hot_high.compute_tier, ComputeTier::HIGH);
+        assert_eq!(hot_high.thread_pool_limit, 1);
+        assert_eq!(hot_high.reasons, vec!["cpu-saturated"]);
+        assert!(!hot_high.allow_speculation);
     }
 }
