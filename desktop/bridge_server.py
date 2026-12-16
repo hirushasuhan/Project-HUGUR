@@ -5333,14 +5333,18 @@ def _collect_zero_key_chat_providers() -> List[Dict[str, Any]]:
             continue
         if (meta.get("type") or "chat").lower() != "chat":
             continue
-        providers.append({
-            "id": pid,
-            "name": meta.get("display_name", pid.upper()),
-            "default_model": meta.get("default_model", ""),
-            "provider_url": _strip_chat_completions_suffix(meta.get("endpoint", "")),
-            "type": "chat",
-            "zero_key": True,
-        })
+        providers.append(
+            {
+                "id": pid,
+                "name": meta.get("display_name", pid.upper()),
+                "default_model": meta.get("default_model", ""),
+                "provider_url": _strip_chat_completions_suffix(
+                    meta.get("endpoint", "")
+                ),
+                "type": "chat",
+                "zero_key": True,
+            }
+        )
     return providers
 
 
@@ -5360,7 +5364,12 @@ def get_system_preflight() -> Dict[str, Any]:
                 / "Ollama"
                 / "ollama.exe",
                 Path("C:/Program Files/Ollama/ollama.exe"),
-                Path.home() / "AppData" / "Local" / "Programs" / "Ollama" / "ollama.exe",
+                Path.home()
+                / "AppData"
+                / "Local"
+                / "Programs"
+                / "Ollama"
+                / "ollama.exe",
             ]
         else:
             cand_paths = [
@@ -5401,9 +5410,12 @@ def get_system_preflight() -> Dict[str, Any]:
     zero_key_providers = _collect_zero_key_chat_providers()
     default_zero_key = zero_key_providers[0] if zero_key_providers else None
     has_configured_cloud_chat = any(
-        (cm.get("model_type") or "chat").lower() == "chat" for cm in sanitized_configured
+        (cm.get("model_type") or "chat").lower() == "chat"
+        for cm in sanitized_configured
     )
-    has_cloud_chat = bool(internet_ok and (has_configured_cloud_chat or len(zero_key_providers) > 0))
+    has_cloud_chat = bool(
+        internet_ok and (has_configured_cloud_chat or len(zero_key_providers) > 0)
+    )
 
     # 5. Hardware telemetry & overall readiness
     hw = detect_system_hardware()

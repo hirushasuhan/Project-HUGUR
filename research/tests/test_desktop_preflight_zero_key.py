@@ -1,6 +1,5 @@
 """Unit and negative-control tests for instant chat reveal, OS-aware preflight, and zero-key cloud fallback."""
 
-import os
 import sys
 import unittest
 from pathlib import Path
@@ -42,9 +41,15 @@ class TestPreflightAndZeroKeyFallback(unittest.TestCase):
             mock.patch.object(bs, "is_ollama_running", return_value=False),
             mock.patch.object(bs, "_trigger_ollama_background_boot"),
             mock.patch.object(bs.shutil, "which", return_value=None),
-            mock.patch.object(bs, "get_all_installed_local_models", return_value=([], False)),
+            mock.patch.object(
+                bs, "get_all_installed_local_models", return_value=([], False)
+            ),
             mock.patch.object(bs, "load_recommended_catalog", return_value=[]),
-            mock.patch.object(bs, "detect_system_hardware", return_value={"cpu": "x86_64", "ram_total_gb": 16}),
+            mock.patch.object(
+                bs,
+                "detect_system_hardware",
+                return_value={"cpu": "x86_64", "ram_total_gb": 16},
+            ),
             mock.patch.object(bs, "get_configured_models", return_value=[]),
             mock.patch.object(bs, "is_internet_enabled", return_value=True),
         ):
@@ -54,7 +59,9 @@ class TestPreflightAndZeroKeyFallback(unittest.TestCase):
         self.assertTrue(data["ready"])
         self.assertFalse(data["local_ready"])
         self.assertEqual(data["os"]["system"], "linux")
-        self.assertEqual(data["ollama"]["download_url"], "https://ollama.com/download/linux")
+        self.assertEqual(
+            data["ollama"]["download_url"], "https://ollama.com/download/linux"
+        )
         self.assertIn("install.sh", data["ollama"]["install_command"])
 
         cloud = data["cloud"]
@@ -71,9 +78,15 @@ class TestPreflightAndZeroKeyFallback(unittest.TestCase):
             mock.patch.object(bs, "is_ollama_running", return_value=False),
             mock.patch.object(bs, "_trigger_ollama_background_boot"),
             mock.patch.object(bs.shutil, "which", return_value=None),
-            mock.patch.object(bs, "get_all_installed_local_models", return_value=([], False)),
+            mock.patch.object(
+                bs, "get_all_installed_local_models", return_value=([], False)
+            ),
             mock.patch.object(bs, "load_recommended_catalog", return_value=[]),
-            mock.patch.object(bs, "detect_system_hardware", return_value={"cpu": "x86_64", "ram_total_gb": 16}),
+            mock.patch.object(
+                bs,
+                "detect_system_hardware",
+                return_value={"cpu": "x86_64", "ram_total_gb": 16},
+            ),
             mock.patch.object(bs, "get_configured_models", return_value=[]),
             mock.patch.object(bs, "is_internet_enabled", return_value=False),
         ):
@@ -101,9 +114,15 @@ class TestPreflightAndZeroKeyFallback(unittest.TestCase):
             mock.patch.object(bs, "is_ollama_running", return_value=False),
             mock.patch.object(bs, "_trigger_ollama_background_boot"),
             mock.patch.object(bs.shutil, "which", return_value=None),
-            mock.patch.object(bs, "get_all_installed_local_models", return_value=([], False)),
+            mock.patch.object(
+                bs, "get_all_installed_local_models", return_value=([], False)
+            ),
             mock.patch.object(bs, "load_recommended_catalog", return_value=[]),
-            mock.patch.object(bs, "detect_system_hardware", return_value={"cpu": "x86_64", "ram_total_gb": 16}),
+            mock.patch.object(
+                bs,
+                "detect_system_hardware",
+                return_value={"cpu": "x86_64", "ram_total_gb": 16},
+            ),
             mock.patch.object(bs, "get_configured_models", return_value=configured),
             mock.patch.object(bs, "is_internet_enabled", return_value=True),
         ):
@@ -123,15 +142,32 @@ class TestPreflightAndZeroKeyFallback(unittest.TestCase):
         startup_block = app_js[dom_start:dom_end]
         reveal_idx = startup_block.index('invokeTauri("app_window_ready")')
         defer_idx = startup_block.index("hydrateDeferredStartupCatalogs")
-        self.assertGreater(defer_idx, reveal_idx, "hydrateDeferredStartupCatalogs must run after app_window_ready")
+        self.assertGreater(
+            defer_idx,
+            reveal_idx,
+            "hydrateDeferredStartupCatalogs must run after app_window_ready",
+        )
         self.assertNotIn("showPreflightModal(", startup_block)
 
         helper_start = app_js.index("function hydrateDeferredStartupCatalogs()")
         helper_end = app_js.index("\n}", helper_start)
         helper_block = app_js[helper_start:helper_end]
-        for deferred_fn in ("loadProjects()", "loadSkills()", "loadAgencyCatalog()", "loadMcpServers()"):
-            self.assertNotIn(deferred_fn, startup_block[:reveal_idx], f"{deferred_fn} must not block app_window_ready")
-            self.assertIn(deferred_fn, helper_block, f"{deferred_fn} must be deferred in hydrateDeferredStartupCatalogs")
+        for deferred_fn in (
+            "loadProjects()",
+            "loadSkills()",
+            "loadAgencyCatalog()",
+            "loadMcpServers()",
+        ):
+            self.assertNotIn(
+                deferred_fn,
+                startup_block[:reveal_idx],
+                f"{deferred_fn} must not block app_window_ready",
+            )
+            self.assertIn(
+                deferred_fn,
+                helper_block,
+                f"{deferred_fn} must be deferred in hydrateDeferredStartupCatalogs",
+            )
         for required_id in (
             'id="zero-key-setup-banner"',
             'id="btn-banner-setup-local"',
