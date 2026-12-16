@@ -91,24 +91,30 @@ def _is_allowed_provision_host(url: str) -> bool:
     return any(host == h or host.endswith("." + h) for h in ALLOWED_PROVISION_HOSTS)
 
 
-class _SafeProvisionRedirectHandler(urllib.request.HTTPRedirectHandler):
+class _SafeProvisionRedirectHandler(net_guard.GuardedRedirectHandler):
     """Validates redirect targets with net_guard and host allowlist while stripping tokens cross-origin."""
 
     max_redirections = 5
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        net_guard.validate_url(newurl, allow_private=False)
-        if not _is_allowed_provision_host(newurl):
-            raise net_guard.UrlRejected(f"Disallowed redirect host during model provision: {newurl}")
-        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is not None:
-            orig_host = (urllib.parse.urlsplit(req.full_url).hostname or "").lower()
-            next_host = (urllib.parse.urlsplit(newurl).hostname or "").lower()
-            if orig_host != next_host and not next_host.endswith("huggingface.co"):
-                for h_name, _ in list(new_req.header_items()):
-                    if h_name.lower() in ("authorization", "cookie"):
-                        new_req.remove_header(h_name)
-        return new_req
+    def __init__(self) -> None:
+        super().__init__(allow_private=False, max_redirections=5)
+
+    def _validate_target(self, url: str) -> None:
+        super()._validate_target(url)
+        if not _is_allowed_provision_host(url):
+            raise net_guard.UrlRejected(f"Disallowed redirect host during model provision: {url}")
+
+    def _should_strip_headers(
+        self,
+        orig_origin: Tuple[str, str, int],
+        next_origin: Tuple[str, str, int],
+    ) -> bool:
+        next_host = next_origin[1]
+        if next_origin[0] == "https" and (
+            next_host == "huggingface.co" or next_host.endswith(".huggingface.co")
+        ):
+            return False
+        return super()._should_strip_headers(orig_origin, next_origin)
 
 
 def _validated_open(url: str, headers: Optional[Dict[str, str]] = None, timeout: float = 30.0):

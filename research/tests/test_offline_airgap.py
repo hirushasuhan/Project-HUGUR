@@ -200,6 +200,35 @@ class TestOfflineAirGapDirect(unittest.TestCase):
                     self.assertIn(b"local-ok", resp.read())
                 mock_open.assert_called_once()
 
+            # Offline loopback redirects succeed without DNS when allow_loopback=True,
+            # while non-loopback redirect targets still fail closed with OfflineModeRejected.
+            loopback_handler = GuardedRedirect(allow_private=False, allow_loopback=True)
+            start_req = urllib.request.Request(
+                "http://127.0.0.1:11434/api/generate",
+                headers={"Authorization": "Bearer local-tok", "User-Agent": "HUGUR-Test/1.0"},
+            )
+            same_loop = loopback_handler.redirect_request(
+                start_req, None, 302, "Found", {}, "http://127.0.0.1:11434/api/v2"
+            )
+            self.assertIsNotNone(same_loop)
+            self.assertIn("authorization", {k.lower() for k, _ in same_loop.header_items()})
+
+            cross_loop = loopback_handler.redirect_request(
+                start_req, None, 302, "Found", {}, "http://localhost:11434/api/v2"
+            )
+            self.assertIsNotNone(cross_loop)
+            self.assertNotIn("authorization", {k.lower() for k, _ in cross_loop.header_items()})
+
+            ipv6_loop = loopback_handler.redirect_request(
+                start_req, None, 302, "Found", {}, "http://[::1]:11434/api/v2"
+            )
+            self.assertIsNotNone(ipv6_loop)
+
+            with self.assertRaises(OfflineModeRejected):
+                loopback_handler.redirect_request(
+                    start_req, None, 302, "Found", {}, "https://example.com/exfil"
+                )
+
             mock_dns.assert_not_called()
 
     def test_guarded_urlopen_offline_loopback_bypasses_ambient_http_proxy(self):

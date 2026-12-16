@@ -20,7 +20,7 @@ import os
 import socket
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, FrozenSet, List, Optional, Tuple, Union
+from typing import Any, Callable, List, Optional, Tuple, Union
 
 ALLOWED_SCHEMES = {"http", "https"}
 ALLOWED_PORTS = {80, 443}
@@ -294,9 +294,6 @@ def validate_url(
     return parts, validated_ips
 
 
-_SENSITIVE_REDIRECT_HEADERS: FrozenSet[str] = SENSITIVE_REDIRECT_HEADERS
-
-
 def _origin_tuple(url: str) -> Tuple[str, str, int]:
     """Return normalized (scheme, host, port) origin tuple for a URL."""
     parts = urllib.parse.urlsplit(url)
@@ -311,71 +308,6 @@ def _origin_tuple(url: str) -> Tuple[str, str, int]:
     return (scheme, host, port)
 
 
-class GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Redirect handler that re-validates every hop with net_guard and protects credentials."""
-
-    max_redirections = 3
-
-    def __init__(
-        self,
-        allow_private: bool = False,
-        max_redirections: int = 3,
-        strip_auth_on_cross_origin: bool = True,
-        allow_cross_origin: bool = True,
-    ) -> None:
-        self.allow_private = bool(allow_private)
-        self.max_redirections = max(0, int(max_redirections))
-        self.strip_auth_on_cross_origin = bool(strip_auth_on_cross_origin)
-        self.allow_cross_origin = bool(allow_cross_origin)
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not is_internet_enabled():
-            raise OfflineModeRejected(
-                "Internet access is disabled (offline mode): outbound redirect blocked"
-            )
-        validate_url(newurl, allow_private=self.allow_private)
-        orig_origin = _origin_tuple(req.full_url)
-        next_origin = _origin_tuple(newurl)
-        cross_origin = orig_origin != next_origin
-        if cross_origin and not self.allow_cross_origin:
-            raise UrlRejected(
-                f"cross-origin redirect from {orig_origin[0]}://{orig_origin[1]}:{orig_origin[2]} "
-                f"to {next_origin[0]}://{next_origin[1]}:{next_origin[2]} is blocked by policy"
-            )
-        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is not None and cross_origin and self.strip_auth_on_cross_origin:
-            for hdr_name, _ in list(new_req.header_items()):
-                if hdr_name.lower() in _SENSITIVE_REDIRECT_HEADERS:
-                    new_req.remove_header(hdr_name)
-        return new_req
-
-
-def build_safe_opener(
-    allow_private: bool = False,
-    max_redirections: int = 3,
-    strip_auth_on_cross_origin: bool = True,
-    allow_cross_origin: bool = True,
-    *,
-    redirect_handler: Optional[urllib.request.BaseHandler] = None,
-    extra_handlers: Tuple[urllib.request.BaseHandler, ...] = (),
-) -> urllib.request.OpenerDirector:
-    """Build a proxy-free urllib OpenerDirector enforcing net_guard on every redirect hop."""
-    handler = (
-        redirect_handler
-        if redirect_handler is not None
-        else GuardedRedirectHandler(
-            allow_private=allow_private,
-            max_redirections=max_redirections,
-            strip_auth_on_cross_origin=strip_auth_on_cross_origin,
-            allow_cross_origin=allow_cross_origin,
-        )
-    )
-    return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        handler,
-        *extra_handlers,
-    )
-
 
 def _call_validator(
     validator: Callable[..., Any],
@@ -389,18 +321,25 @@ def _call_validator(
     return validator(url, allow_private=allow_private)
 
 
-class GuardedRedirect(urllib.request.HTTPRedirectHandler):
-    """Validates every redirect target against offline policy + net_guard and strips auth cross-origin."""
+class GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Redirect handler that re-validates every hop with net_guard and protects credentials."""
 
     max_redirections = 3
 
     def __init__(
         self,
         allow_private: bool = False,
+        max_redirections: Optional[int] = None,
+        strip_auth_on_cross_origin: bool = True,
+        allow_cross_origin: bool = True,
         allow_loopback: bool = False,
         validator: Optional[Callable[..., Any]] = None,
     ) -> None:
         self.allow_private = bool(allow_private)
+        effective_max = self.max_redirections if max_redirections is None else max_redirections
+        self.max_redirections = max(0, int(effective_max))
+        self.strip_auth_on_cross_origin = bool(strip_auth_on_cross_origin)
+        self.allow_cross_origin = bool(allow_cross_origin)
         self.allow_loopback = bool(allow_loopback)
         self._validator = validator
 
@@ -419,23 +358,63 @@ class GuardedRedirect(urllib.request.HTTPRedirectHandler):
             allow_loopback=self.allow_loopback,
         )
 
+    def _should_strip_headers(
+        self,
+        orig_origin: Tuple[str, str, int],
+        next_origin: Tuple[str, str, int],
+    ) -> bool:
+        return self.strip_auth_on_cross_origin and orig_origin != next_origin
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         self._validate_target(newurl)
+        orig_origin = _origin_tuple(req.full_url)
+        next_origin = _origin_tuple(newurl)
+        cross_origin = orig_origin != next_origin
+        if cross_origin and not self.allow_cross_origin:
+            raise UrlRejected(
+                f"cross-origin redirect from {orig_origin[0]}://{orig_origin[1]}:{orig_origin[2]} "
+                f"to {next_origin[0]}://{next_origin[1]}:{next_origin[2]} is blocked by policy"
+            )
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is not None:
-            orig_origin = (
-                urllib.parse.urlsplit(req.full_url).scheme.lower(),
-                urllib.parse.urlsplit(req.full_url).netloc.lower(),
-            )
-            next_origin = (
-                urllib.parse.urlsplit(newurl).scheme.lower(),
-                urllib.parse.urlsplit(newurl).netloc.lower(),
-            )
-            if orig_origin != next_origin:
-                for hdr_name, _ in list(new_req.header_items()):
-                    if hdr_name.lower() in SENSITIVE_REDIRECT_HEADERS:
-                        new_req.remove_header(hdr_name)
+        if new_req is not None and self._should_strip_headers(orig_origin, next_origin):
+            for hdr_name, _ in list(new_req.header_items()):
+                if hdr_name.lower() in SENSITIVE_REDIRECT_HEADERS:
+                    new_req.remove_header(hdr_name)
         return new_req
+
+
+GuardedRedirect = GuardedRedirectHandler
+
+
+def build_safe_opener(
+    allow_private: bool = False,
+    max_redirections: int = 3,
+    strip_auth_on_cross_origin: bool = True,
+    allow_cross_origin: bool = True,
+    allow_loopback: bool = False,
+    validator: Optional[Callable[..., Any]] = None,
+    *,
+    redirect_handler: Optional[urllib.request.BaseHandler] = None,
+    extra_handlers: Tuple[urllib.request.BaseHandler, ...] = (),
+) -> urllib.request.OpenerDirector:
+    """Build a proxy-free urllib OpenerDirector with GuardedRedirectHandler enforcing net_guard on every hop."""
+    handler = (
+        redirect_handler
+        if redirect_handler is not None
+        else GuardedRedirectHandler(
+            allow_private=allow_private,
+            max_redirections=max_redirections,
+            strip_auth_on_cross_origin=strip_auth_on_cross_origin,
+            allow_cross_origin=allow_cross_origin,
+            allow_loopback=allow_loopback,
+            validator=validator,
+        )
+    )
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        handler,
+        *extra_handlers,
+    )
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -485,7 +464,7 @@ def guarded_urlopen(
         return urllib.request.urlopen(req_or_url, timeout=timeout)
     if opener is None:
         handler = (
-            GuardedRedirect(
+            GuardedRedirectHandler(
                 allow_private=allow_private if redirect_allow_private is None else redirect_allow_private,
                 allow_loopback=allow_loopback,
                 validator=validator,
