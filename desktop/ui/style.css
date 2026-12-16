@@ -6971,6 +6971,7 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
   gap: 16px;
 }
 
+.dev-header-title h1,
 .dev-header-title h2 {
   font-size: 20px;
   font-weight: 600;
