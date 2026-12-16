@@ -17400,6 +17400,11 @@ async function updateDeveloperServerConfig(updates) {
     });
     const data = await resp.json().catch(() => ({}));
     if (resp.status === 409 && data.port_conflict) {
+      _devApplyStatusToUI(data);
+      const portInputEl = document.getElementById("dev-port-input");
+      if (portInputEl && data.port) {
+        portInputEl.value = String(_devServerState.port);
+      }
       _devRenderPortConflict(data.error, data.suggested_port);
       showToast(data.error || "Port already in use.", "warning", "Port Conflict");
       return data;
@@ -17480,6 +17485,7 @@ function setupDeveloperLocalServer() {
           });
           const data = await resp.json().catch(() => ({}));
           if (resp.status === 409 && data.port_conflict) {
+            _devApplyStatusToUI(data);
             _devRenderPortConflict(data.error, data.suggested_port);
             showToast(data.error || "Port already in use.", "warning", "Port Conflict");
           } else if (resp.ok && data.running) {
