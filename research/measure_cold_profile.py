@@ -7,10 +7,10 @@ import json
 import os
 import statistics
 import time
-import urllib.request
 import urllib.error
-from hardware_telemetry import HardwareTelemetry
+import urllib.request
 
+from hardware_telemetry import HardwareTelemetry
 
 try:
     from research.service_manager import evict_ollama_model, fetch_ollama_ps
@@ -34,7 +34,9 @@ def get_loaded_models(base_url: str = "http://127.0.0.1:11434"):
         return []
 
 
-def run_cold_profiling(model_name: str, num_runs: int = 5, base_url: str = "http://127.0.0.1:11434"):
+def run_cold_profiling(
+    model_name: str, num_runs: int = 5, base_url: str = "http://127.0.0.1:11434"
+):
     telem = HardwareTelemetry()
     runs = []
 
@@ -57,7 +59,9 @@ def run_cold_profiling(model_name: str, num_runs: int = 5, base_url: str = "http
 
         # 3. Fire prompt and measure latency
         prompt = "Write a python function to compute the greatest common divisor of two integers."
-        req_data = json.dumps({"model": model_name, "prompt": prompt, "stream": False, "think": False}).encode("utf-8")
+        req_data = json.dumps(
+            {"model": model_name, "prompt": prompt, "stream": False, "think": False}
+        ).encode("utf-8")
         req = urllib.request.Request(
             f"{base_url}/api/generate",
             data=req_data,
@@ -67,7 +71,7 @@ def run_cold_profiling(model_name: str, num_runs: int = 5, base_url: str = "http
         t0 = time.time()
         try:
             with urllib.request.urlopen(req, timeout=45) as resp:
-                resp_json = json.loads(resp.read().decode("utf-8"))
+                json.loads(resp.read().decode("utf-8"))
         except Exception as e:
             print(f"Run {i} failed: {e}")
             continue
@@ -86,16 +90,20 @@ def run_cold_profiling(model_name: str, num_runs: int = 5, base_url: str = "http
                 footprint_mb = round((m.get("size", 0)) / (1024 * 1024), 1)
                 vram_mb = round((m.get("size_vram", 0)) / (1024 * 1024), 1)
 
-        runs.append({
-            "run": i,
-            "baseline_ram_mb": base_ram,
-            "active_ram_mb": active_ram,
-            "host_delta_mb": delta,
-            "latency_sec": latency,
-            "footprint_mb": footprint_mb,
-            "vram_mb": vram_mb,
-        })
-        print(f"  Run {i}: Baseline={base_ram:.1f}MB, Active={active_ram:.1f}MB -> Delta={delta:.1f}MB, Latency={latency:.2f}s, Footprint={footprint_mb:.1f}MB (VRAM={vram_mb:.1f}MB)")
+        runs.append(
+            {
+                "run": i,
+                "baseline_ram_mb": base_ram,
+                "active_ram_mb": active_ram,
+                "host_delta_mb": delta,
+                "latency_sec": latency,
+                "footprint_mb": footprint_mb,
+                "vram_mb": vram_mb,
+            }
+        )
+        print(
+            f"  Run {i}: Baseline={base_ram:.1f}MB, Active={active_ram:.1f}MB -> Delta={delta:.1f}MB, Latency={latency:.2f}s, Footprint={footprint_mb:.1f}MB (VRAM={vram_mb:.1f}MB)"
+        )
 
     # Clean up (unload)
     unload_model(model_name, base_url)
@@ -150,7 +158,12 @@ def measure_all_candidates():
             all_results[m] = res
         time.sleep(3.0)
 
-    out_file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "evidence", "cold_ram_measurements.json")
+    out_file = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "docs",
+        "evidence",
+        "cold_ram_measurements.json",
+    )
     with open(out_file, "w", encoding="utf-8") as f:
         json.dump(all_results, f, indent=2)
     print(f"\nAll measurements saved to {out_file}")
@@ -158,6 +171,7 @@ def measure_all_candidates():
 
 if __name__ == "__main__":
     import sys
+
     if len(sys.argv) > 1 and sys.argv[1] == "--all":
         measure_all_candidates()
     else:

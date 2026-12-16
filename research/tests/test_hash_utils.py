@@ -60,11 +60,27 @@ class TestHashUtils(unittest.TestCase):
         expected = hashlib.sha256(data).hexdigest()
 
         module_targets = [
-            ("packaging_build_payload", repo_root / "packaging" / "build_payload.py", "sha256_file"),
+            (
+                "packaging_build_payload",
+                repo_root / "packaging" / "build_payload.py",
+                "sha256_file",
+            ),
             ("tools_check_pins", repo_root / "tools" / "check_pins.py", "sha256_file"),
-            ("tools_check_n_plus_1", repo_root / "tools" / "check_n_plus_1.py", "sha256_file"),
-            ("tools_package_release", repo_root / "tools" / "package_release.py", "sha256_file"),
-            ("desktop_apply_pending_update", repo_root / "desktop" / "apply_pending_update.py", "_sha256_file"),
+            (
+                "tools_check_n_plus_1",
+                repo_root / "tools" / "check_n_plus_1.py",
+                "sha256_file",
+            ),
+            (
+                "tools_package_release",
+                repo_root / "tools" / "package_release.py",
+                "sha256_file",
+            ),
+            (
+                "desktop_apply_pending_update",
+                repo_root / "desktop" / "apply_pending_update.py",
+                "_sha256_file",
+            ),
         ]
         for mod_name, mod_path, fn_name in module_targets:
             spec = importlib.util.spec_from_file_location(mod_name, mod_path)
