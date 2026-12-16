@@ -13,10 +13,13 @@ Design & Architectural Foundations:
 
 from __future__ import annotations
 
+import concurrent.futures
 import os
 import re
+import threading
+import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from research.internet_service import (
@@ -304,6 +307,88 @@ def evaluate_entailment(
     return verdict, confidence, matched_citations[:2], notes
 
 
+_VERIFY_CLAIMS_MAX_WORKERS: int = 3
+_VERIFY_CLAIMS_BUDGET_SECONDS: float = 10.0
+_DEEP_FETCH_MIN_BUDGET_SECONDS: float = 0.75
+_SEARCH_WEB_TIMEOUT_SECONDS: float = 6.0
+_WIKIDATA_TIMEOUT_SECONDS: float = 4.0
+_OPENALEX_TIMEOUT_SECONDS: float = 4.0
+_FETCH_URL_TIMEOUT_SECONDS: float = 8.0
+
+_MONTHS_AND_DAYS = frozenset({
+    "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+})
+
+_OPENALEX_TRIGGER_KEYWORDS: Tuple[str, ...] = (
+    "algorithm", "quantum", "paper", "research", "neural",
+    "deep learning", "transformer", "physics", "biology", "attention",
+)
+
+
+@dataclass
+class _PreparedClaim:
+    """Sequential pre-extracted metadata for a single candidate claim."""
+    statement: str
+    entities: List[str]
+    keywords: List[str]
+    filtered_entities: List[str]
+    search_query: str
+
+
+class _SingleFlightCache:
+    """Thread-safe in-call deduplication cache with deadline-aware single-flight waiting."""
+
+    def __init__(self, stop_event: threading.Event) -> None:
+        self._cond = threading.Condition()
+        self._entries: Dict[str, List[Any]] = {}
+        self._stop_event = stop_event
+
+    def wake_all(self) -> None:
+        with self._cond:
+            self._cond.notify_all()
+
+    def get_or_fetch(
+        self,
+        key: str,
+        fetch_fn: Callable[[], List[Dict[str, str]]],
+        remaining_fn: Callable[[], float],
+    ) -> List[Dict[str, str]]:
+        with self._cond:
+            entry = self._entries.get(key)
+            if entry is None:
+                entry = [False, []]
+                self._entries[key] = entry
+                is_owner = True
+            else:
+                is_owner = False
+
+        if is_owner:
+            fetched: List[Dict[str, str]] = []
+            try:
+                res = fetch_fn()
+                if res:
+                    fetched = list(res)
+            except Exception:
+                fetched = []
+            with self._cond:
+                entry[1] = fetched
+                entry[0] = True
+                self._cond.notify_all()
+            return list(fetched)
+
+        with self._cond:
+            while not entry[0]:
+                if self._stop_event.is_set():
+                    return []
+                rem = remaining_fn()
+                if rem <= 0.0:
+                    return []
+                self._cond.wait(timeout=rem)
+            return list(entry[1])
+
+
 def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
     """Perform full fact-checking workflow on a block of text."""
     if not is_internet_enabled():
@@ -313,7 +398,9 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
     if not candidate_statements:
         return []
 
-    results: List[FactualClaim] = []
+    # Pass 1: Fast sequential preparation so pronoun referent inheritance
+    # (`last_known_subject_entities`) stays identical to serial execution.
+    prepared_claims: List[_PreparedClaim] = []
     last_known_subject_entities: List[str] = []
 
     for stmt in candidate_statements:
@@ -340,9 +427,7 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
                 last_known_subject_entities = entities
 
         # Construct focused search query: prefer named entities excluding months/days
-        months_days = {"january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
-        filtered_entities = [e for e in entities if e.lower() not in months_days]
-        search_query = ""
+        filtered_entities = [e for e in entities if e.lower() not in _MONTHS_AND_DAYS]
         if len(filtered_entities) >= 3:
             search_query = " ".join(filtered_entities[:3])
         elif filtered_entities:
@@ -355,39 +440,171 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
         if not search_query.strip():
             continue
 
-        success, _, evidence = search_web(search_query, max_results=4)
+        prepared_claims.append(_PreparedClaim(
+            statement=stmt,
+            entities=entities,
+            keywords=keywords,
+            filtered_entities=filtered_entities,
+            search_query=search_query,
+        ))
+
+    if not prepared_claims:
+        return []
+
+    # Pass 2: Bounded concurrent verification with shared single-flight caches
+    # and a monotonic wall-clock deadline.
+    budget = max(0.05, float(_VERIFY_CLAIMS_BUDGET_SECONDS))
+    deadline = time.monotonic() + budget
+    stop_event = threading.Event()
+    wikidata_cache = _SingleFlightCache(stop_event)
+    openalex_cache = _SingleFlightCache(stop_event)
+
+    def _remaining_budget() -> float:
+        if stop_event.is_set():
+            return 0.0
+        rem = deadline - time.monotonic()
+        return rem if rem > 0.0 else 0.0
+
+    def _fetch_wikidata_cached(entity: str) -> List[Dict[str, str]]:
+        key = entity.strip().lower()
+        if not key:
+            return []
+
+        def _call() -> List[Dict[str, str]]:
+            rem = _remaining_budget()
+            if rem <= 0.0:
+                return []
+            return search_wikidata_entities(
+                entity,
+                max_results=2,
+                timeout=min(_WIKIDATA_TIMEOUT_SECONDS, rem),
+            )
+
+        return wikidata_cache.get_or_fetch(key, _call, _remaining_budget)
+
+    def _fetch_openalex_cached(keyword_query: str) -> List[Dict[str, str]]:
+        key = keyword_query.strip().lower()
+        if not key:
+            return []
+
+        def _call() -> List[Dict[str, str]]:
+            rem = _remaining_budget()
+            if rem <= 0.0:
+                return []
+            return search_openalex_works(
+                keyword_query,
+                max_results=2,
+                timeout=min(_OPENALEX_TIMEOUT_SECONDS, rem),
+            )
+
+        return openalex_cache.get_or_fetch(key, _call, _remaining_budget)
+
+    def _verify_single_claim(prepared: _PreparedClaim) -> FactualClaim:
+        stmt = prepared.statement
+        entities = prepared.entities
+        keywords = prepared.keywords
+        filtered_entities = prepared.filtered_entities
+        search_query = prepared.search_query
+
+        success = False
+        evidence: List[Dict[str, str]] = []
+
+        rem = _remaining_budget()
+        if rem > 0.0:
+            success, _, raw_ev = search_web(
+                search_query,
+                max_results=4,
+                timeout=min(_SEARCH_WEB_TIMEOUT_SECONDS, rem),
+            )
+            evidence = list(raw_ev or [])
+
         # If no results, retry with multiple entities or top keywords
         if not success or not evidence:
             if len(entities) >= 2:
-                success, _, evidence = search_web(" ".join(entities[:2]), max_results=3)
+                rem = _remaining_budget()
+                if rem > 0.0:
+                    success, _, raw_ev = search_web(
+                        " ".join(entities[:2]),
+                        max_results=3,
+                        timeout=min(_SEARCH_WEB_TIMEOUT_SECONDS, rem),
+                    )
+                    evidence = list(raw_ev or [])
             if not success or not evidence:
                 fallback_q = " ".join(keywords[:3])
                 if fallback_q and fallback_q != search_query:
-                    success, _, evidence = search_web(fallback_q, max_results=3)
+                    rem = _remaining_budget()
+                    if rem > 0.0:
+                        success, _, raw_ev = search_web(
+                            fallback_q,
+                            max_results=3,
+                            timeout=min(_SEARCH_WEB_TIMEOUT_SECONDS, rem),
+                        )
+                        evidence = list(raw_ev or [])
 
-        evidence = list(evidence or [])
+        # Determine which supplemental lookups are still needed (skip providers
+        # already represented in search_web evidence).
+        existing_sources = {
+            (e.get("source") or "") for e in evidence if isinstance(e, dict)
+        }
+        has_wikidata = "Wikidata Knowledge Base" in existing_sources
+        has_openalex = "OpenAlex Scholarly Index" in existing_sources
 
-        # Proactively inject structured Wikidata knowledge for extracted entities
-        if filtered_entities:
+        supplemental_tasks: List[Callable[[], List[Dict[str, str]]]] = []
+        if not has_wikidata and filtered_entities:
             for ent in filtered_entities[:2]:
                 if len(ent) > 3:
-                    try:
-                        w_items = search_wikidata_entities(ent, max_results=2)
-                        for w in w_items:
-                            if not any(e.get("url") == w.get("url") for e in evidence):
-                                evidence.append(w)
-                    except Exception:
-                        pass
+                    supplemental_tasks.append(lambda e=ent: _fetch_wikidata_cached(e))
 
-        # If claim involves science, papers, or algorithms, inject OpenAlex scholarly papers
-        if any(k in stmt.lower() for k in ("algorithm", "quantum", "paper", "research", "neural", "deep learning", "transformer", "physics", "biology", "attention")):
-            try:
-                alex_items = search_openalex_works(" ".join(keywords[:3]), max_results=2)
-                for a in alex_items:
-                    if not any(e.get("url") == a.get("url") for e in evidence):
-                        evidence.append(a)
-            except Exception:
-                pass
+        if not has_openalex and any(k in stmt.lower() for k in _OPENALEX_TRIGGER_KEYWORDS):
+            kw_query = " ".join(keywords[:3])
+            if kw_query.strip():
+                supplemental_tasks.append(lambda q=kw_query: _fetch_openalex_cached(q))
+
+        if supplemental_tasks and _remaining_budget() > 0.0:
+            supplemental_batches: List[List[Dict[str, str]]] = []
+            if len(supplemental_tasks) == 1:
+                try:
+                    supplemental_batches.append(supplemental_tasks[0]())
+                except Exception:
+                    supplemental_batches.append([])
+            else:
+                sup_executor = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=len(supplemental_tasks)
+                )
+                sup_futures: List[concurrent.futures.Future[List[Dict[str, str]]]] = []
+                try:
+                    for task in supplemental_tasks:
+                        sup_futures.append(sup_executor.submit(task))
+
+                    sup_pending = set(sup_futures)
+                    while sup_pending:
+                        sup_rem = _remaining_budget()
+                        if sup_rem <= 0.0:
+                            break
+                        sup_done, sup_pending = concurrent.futures.wait(
+                            sup_pending,
+                            timeout=sup_rem,
+                            return_when=concurrent.futures.FIRST_COMPLETED,
+                        )
+                        if not sup_done:
+                            break
+                finally:
+                    for sf in sup_futures:
+                        if not sf.done():
+                            sf.cancel()
+                    sup_executor.shutdown(wait=False, cancel_futures=True)
+
+                for sf in sup_futures:
+                    if sf.done() and not sf.cancelled():
+                        try:
+                            supplemental_batches.append(sf.result() or [])
+                        except Exception:
+                            supplemental_batches.append([])
+
+            for batch in supplemental_batches:
+                for item in batch:
+                    if not any(e.get("url") == item.get("url") for e in evidence):
+                        evidence.append(item)
 
         if not evidence:
             verdict, conf, cites, notes = "UNVERIFIED", 0.25, [], "Web search returned no results."
@@ -396,24 +613,39 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
 
             # Deep Document Context Fallback:
             # If verdict is UNVERIFIED but candidate citation URLs exist, fetch full article snippet
-            # to verify full paragraph context rather than relying on short search snippets
-            if verdict == "UNVERIFIED" and cites and cites[0].get("url") and cites[0]["url"].startswith("http"):
+            # to verify full paragraph context rather than relying on short search snippets.
+            # Skip optional deep fetch when remaining budget is below the minimum threshold.
+            if (
+                verdict == "UNVERIFIED"
+                and cites
+                and cites[0].get("url")
+                and cites[0]["url"].startswith("http")
+                and _remaining_budget() >= _DEEP_FETCH_MIN_BUDGET_SECONDS
+            ):
                 top_url = cites[0]["url"]
                 try:
-                    ok_fetch, page_text = fetch_url_text(top_url, max_chars=1800)
-                    if ok_fetch and page_text and len(page_text) > 120:
-                        deep_evidence = [{
-                            "title": cites[0].get("title", "Full Source Text"),
-                            "url": top_url,
-                            "snippet": page_text,
-                            "source": cites[0].get("source", "Web Deep Fetch"),
-                        }]
-                        v_deep, c_deep, cites_deep, n_deep = evaluate_entailment(stmt, deep_evidence + evidence, entities=entities)
-                        if v_deep == "VERIFIED":
-                            verdict = v_deep
-                            conf = c_deep
-                            cites = cites_deep
-                            notes = f"Corroborated by deep page text from {cites[0].get('title', 'source')}."
+                    fetch_rem = _remaining_budget()
+                    if fetch_rem >= _DEEP_FETCH_MIN_BUDGET_SECONDS:
+                        ok_fetch, page_text = fetch_url_text(
+                            top_url,
+                            max_chars=1800,
+                            timeout=min(_FETCH_URL_TIMEOUT_SECONDS, fetch_rem),
+                        )
+                        if ok_fetch and page_text and len(page_text) > 120:
+                            deep_evidence = [{
+                                "title": cites[0].get("title", "Full Source Text"),
+                                "url": top_url,
+                                "snippet": page_text,
+                                "source": cites[0].get("source", "Web Deep Fetch"),
+                            }]
+                            v_deep, c_deep, cites_deep, n_deep = evaluate_entailment(
+                                stmt, deep_evidence + evidence, entities=entities
+                            )
+                            if v_deep == "VERIFIED":
+                                verdict = v_deep
+                                conf = c_deep
+                                cites = cites_deep
+                                notes = f"Corroborated by deep page text from {cites[0].get('title', 'source')}."
                 except Exception:
                     pass
 
@@ -423,7 +655,7 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
                 conf = min(0.99, round(conf + 0.05, 2))
                 notes = f"Cross-verified by multiple independent sources ({', '.join(sorted(distinct_sources))})."
 
-        results.append(FactualClaim(
+        return FactualClaim(
             statement=stmt,
             entities=entities,
             keywords=keywords,
@@ -431,6 +663,52 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
             confidence=conf,
             citations=cites,
             notes=notes,
+        )
+
+    max_workers = min(len(prepared_claims), _VERIFY_CLAIMS_MAX_WORKERS)
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
+    futures: List[concurrent.futures.Future[FactualClaim]] = []
+    try:
+        for prepared in prepared_claims:
+            futures.append(executor.submit(_verify_single_claim, prepared))
+
+        pending = set(futures)
+        while pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                break
+            done, pending = concurrent.futures.wait(
+                pending,
+                timeout=remaining,
+                return_when=concurrent.futures.FIRST_COMPLETED,
+            )
+            if not done:
+                break
+    finally:
+        stop_event.set()
+        wikidata_cache.wake_all()
+        openalex_cache.wake_all()
+        for fut in futures:
+            if not fut.done():
+                fut.cancel()
+        executor.shutdown(wait=False, cancel_futures=True)
+
+    results: List[FactualClaim] = []
+    for prepared, fut in zip(prepared_claims, futures):
+        if fut.done() and not fut.cancelled():
+            try:
+                results.append(fut.result())
+                continue
+            except Exception:
+                pass
+        results.append(FactualClaim(
+            statement=prepared.statement,
+            entities=prepared.entities,
+            keywords=prepared.keywords,
+            verdict="UNVERIFIED",
+            confidence=0.25,
+            citations=[],
+            notes="Verification timed out before web evidence completed.",
         ))
 
     return results
