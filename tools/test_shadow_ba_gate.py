@@ -36,7 +36,7 @@ class TestFindingBAGate(unittest.TestCase):
                 manifest_dir, commit, bin_hash, r_tree, c_tree
             )
             self.assertTrue(m_path.exists())
-            with open(m_path, "r", encoding="utf-8") as f:
+            with open(m_path, encoding="utf-8") as f:
                 data = json.load(f)
             self.assertEqual(data.get("research_tree_id"), r_tree)
             self.assertEqual(data.get("core_tree_id"), c_tree)

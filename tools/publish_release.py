@@ -52,8 +52,7 @@ def run_cmd(
         cwd=str(cwd),
         check=check,
         text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
     )
 
 

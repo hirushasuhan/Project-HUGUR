@@ -44,7 +44,7 @@ def get_machine_header() -> str:
         "=" * 80,
         "REAL OLLAMA DAEMON CRYPTOGRAPHIC DIGEST PROOF (Findings CT, CU, CW, CX, CY, DA)",
         "=" * 80,
-        f"Timestamp (UTC): {datetime.datetime.now(datetime.timezone.utc).isoformat()}",
+        f"Timestamp (UTC): {datetime.datetime.now(datetime.UTC).isoformat()}",
         f"Platform:        {platform.platform()}",
         f"Python Version:  {sys.version.splitlines()[0]}",
         f"Processor:       {platform.processor()}",

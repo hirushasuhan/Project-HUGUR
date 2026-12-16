@@ -159,7 +159,7 @@ def verify_portable_zip(zip_path: Path) -> Dict[str, Any]:
         if not manifest_path.is_file():
             raise PortableZipError("manifest.json missing from portable zip root")
 
-        with open(manifest_path, "r", encoding="utf-8") as f:
+        with open(manifest_path, encoding="utf-8") as f:
             manifest = json.load(f)
 
         files_map = manifest.get("files", {})

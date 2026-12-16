@@ -32,7 +32,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -1134,7 +1134,7 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
                 f"  Warning: Calibrated median ({med_delta:.1f} MB) is below plausibility floor (< 50% of card delta {cand.host_delta_mb:.1f} MB). Will fall back to conservative rule during routing."
             )
 
-        now_utc = datetime.now(timezone.utc)
+        now_utc = datetime.now(UTC)
         exp_utc = now_utc + timedelta(days=30)
         now_str = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
         exp_str = exp_utc.strftime("%Y-%m-%dT%H:%M:%SZ")

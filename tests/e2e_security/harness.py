@@ -623,7 +623,7 @@ class BridgeTestServer:
                     chunk = sock.recv(65536)
                 except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
                     break
-                except socket.timeout:
+                except TimeoutError:
                     if header_end != -1:
                         break
                     raise

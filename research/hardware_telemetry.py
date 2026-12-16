@@ -233,7 +233,7 @@ class HardwareTelemetry:
     @staticmethod
     def _linux_memory() -> Tuple[int, int, int]:
         info: Dict[str, int] = {}
-        with open("/proc/meminfo", "r", encoding="ascii") as f:
+        with open("/proc/meminfo", encoding="ascii") as f:
             for line in f:
                 key, _, rest = line.partition(":")
                 parts = rest.split()
@@ -268,7 +268,7 @@ class HardwareTelemetry:
                 i, k, u = to_int(idle), to_int(kern), to_int(user)
                 return i, k + u  # kernel time already includes idle time
             if self.is_linux:
-                with open("/proc/stat", "r", encoding="ascii") as f:
+                with open("/proc/stat", encoding="ascii") as f:
                     fields = [int(x) for x in f.readline().split()[1:9]]
                 return fields[3] + fields[4], sum(fields)  # idle + iowait, total
         except Exception:

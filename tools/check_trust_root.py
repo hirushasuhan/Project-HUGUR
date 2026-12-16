@@ -280,7 +280,7 @@ def parse_pr_labels(
     event_path = env_map.get("GITHUB_EVENT_PATH")
     if event_path:
         try:
-            with open(event_path, "r", encoding="utf-8") as f:
+            with open(event_path, encoding="utf-8") as f:
                 event = json.load(f)
             labels_obj = event.get("pull_request", {}).get("labels", [])
             if isinstance(labels_obj, list):

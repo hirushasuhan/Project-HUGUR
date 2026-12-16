@@ -224,14 +224,12 @@ def _topology_hash(nodes: Iterable[str], edges: Iterable[Tuple[str, str, str]]) 
     """Order-independent XOR SHA-256 fingerprint (matching `graphify/cluster.py`)."""
     acc = 0
     for nid in nodes:
-        h = int.from_bytes(
-            hashlib.sha256(f"N:{nid}".encode("utf-8")).digest()[:16], "big"
-        )
+        h = int.from_bytes(hashlib.sha256(f"N:{nid}".encode()).digest()[:16], "big")
         acc ^= h
     for u, v, rel in edges:
         a, b = (u, v) if u <= v else (v, u)
         h = int.from_bytes(
-            hashlib.sha256(f"E:{a}|{b}|{rel}".encode("utf-8")).digest()[:16], "big"
+            hashlib.sha256(f"E:{a}|{b}|{rel}".encode()).digest()[:16], "big"
         )
         acc ^= h
     return f"{acc:032x}"

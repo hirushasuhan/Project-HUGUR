@@ -676,9 +676,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         """
         import datetime
 
-        fake_time = datetime.datetime(
-            2026, 10, 28, 23, 45, 12, tzinfo=datetime.timezone.utc
-        )
+        fake_time = datetime.datetime(2026, 10, 28, 23, 45, 12, tzinfo=datetime.UTC)
         outputs: list[str] = []
         inputs = iter(["/time", "/exit"])
 
@@ -715,9 +713,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
         from pai import cmd_chat
 
-        fake_now = datetime.datetime(
-            2026, 10, 28, 14, 30, 0, tzinfo=datetime.timezone.utc
-        )
+        fake_now = datetime.datetime(2026, 10, 28, 14, 30, 0, tzinfo=datetime.UTC)
         captured_prompt: list[str] = []
 
         def mock_call_generate(model_name, prompt, **kwargs):

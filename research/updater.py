@@ -367,7 +367,7 @@ class Updater:
                         raise UpdateRejected(f"SHA-256 mismatch (tampered?): {rel}")
             except UpdateRejected:
                 raise
-            except (OSError, IOError):
+            except OSError:
                 raise UpdateRejected(f"listed file missing: {rel}")
 
         listed = set(files) | {MANIFEST, SIGNATURE}

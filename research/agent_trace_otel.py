@@ -145,7 +145,7 @@ class TraceCollector:
         eid = expect_id
         if not eid:
             canon = json.dumps(clean_spec, sort_keys=True, ensure_ascii=False)
-            eid = hashlib.sha256(f"{kind}:{canon}".encode("utf-8")).hexdigest()[:12]
+            eid = hashlib.sha256(f"{kind}:{canon}".encode()).hexdigest()[:12]
         return {
             "id": eid,
             "kind": kind,
@@ -218,9 +218,7 @@ class TraceCollector:
             else {},
         )
         record = clean.to_otel_record()
-        day_name = (
-            datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d") + ".jsonl"
-        )
+        day_name = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d") + ".jsonl"
         out_file = self.traces_dir / day_name
         line = json.dumps(record, ensure_ascii=False) + "\n"
         with _TRACE_WRITE_LOCK:

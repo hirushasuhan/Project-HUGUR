@@ -14,7 +14,7 @@ import json
 import os
 import sys
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -24,9 +24,7 @@ from router import ModelCandidate, ModelRouter, RouteDecision
 
 def _recent_calibrated_on(days_ago: int = 1) -> str:
     """Returns a recent UTC timestamp to prevent test fixtures from expiring after 30 days."""
-    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).strftime(
-        "%Y-%m-%dT%H:%M:%SZ"
-    )
+    return (datetime.now(UTC) - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class TestModelRouter(unittest.TestCase):
@@ -44,7 +42,7 @@ class TestModelRouter(unittest.TestCase):
             os.path.exists(self.golden_path),
             f"Missing golden vectors: {self.golden_path}",
         )
-        with open(self.golden_path, "r", encoding="utf-8") as f:
+        with open(self.golden_path, encoding="utf-8") as f:
             vectors = json.load(f)
 
         self.assertEqual(

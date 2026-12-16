@@ -1285,7 +1285,7 @@ class VerifyLoop:
         are deterministically appended as a non-droppable test function before freezing.
         """
         if user_tests_path and os.path.exists(user_tests_path):
-            with open(user_tests_path, "r", encoding="utf-8") as f:
+            with open(user_tests_path, encoding="utf-8") as f:
                 user_code = f.read()
             return self.freeze_tests(user_code, source="user")
 
@@ -1456,7 +1456,7 @@ class VerifyLoop:
                 f.write(frozen_suite.test_code)
 
             # 3. Read back and verify hash before running
-            with open(test_path, "r", encoding="utf-8") as f:
+            with open(test_path, encoding="utf-8") as f:
                 read_back = f.read()
             read_back_hash = hashlib.sha256(
                 read_back.strip().encode("utf-8")

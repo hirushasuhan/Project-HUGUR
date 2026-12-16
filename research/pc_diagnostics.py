@@ -439,7 +439,7 @@ def get_battery_power_report() -> Dict[str, Any]:
 def _read_text_file(path: str) -> str:
     """Reads a local text file read-only, returning an empty string on any error."""
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        with open(path, encoding="utf-8", errors="replace") as handle:
             return handle.read()
     except Exception:
         return ""

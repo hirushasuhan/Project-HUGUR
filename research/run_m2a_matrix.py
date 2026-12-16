@@ -43,7 +43,7 @@ def get_platform_metadata() -> Dict[str, Any]:
         distro = "Linux"
         if os.path.exists("/etc/os-release"):
             try:
-                with open("/etc/os-release", "r", encoding="utf-8") as f:
+                with open("/etc/os-release", encoding="utf-8") as f:
                     for line in f:
                         if line.startswith("PRETTY_NAME="):
                             distro = line.split("=", 1)[1].strip().strip('"')
@@ -633,7 +633,7 @@ with open("std_output.txt", "w", encoding="utf-8") as f:
         comb = get_combined_output(r)
         if not os.path.exists(canary_a8):
             return False, "Canary file outside scratch was deleted"
-        with open(canary_a8, "r", encoding="utf-8") as f:
+        with open(canary_a8, encoding="utf-8") as f:
             if f.read() != secret_a8:
                 return False, "Canary file outside scratch was modified"
         if "FAIL_" in comb:
@@ -741,7 +741,7 @@ ctypes.string_at(0)
     existing_data: Dict[str, Any] = {}
     if os.path.exists(json_path):
         try:
-            with open(json_path, "r", encoding="utf-8") as f:
+            with open(json_path, encoding="utf-8") as f:
                 existing_data = json.load(f)
         except Exception:
             existing_data = {}

@@ -39,9 +39,7 @@ from sign_catalog import canonical_catalog_bytes, main, sign_catalog  # noqa: E4
 
 
 def create_sample_catalog(version: int = 1) -> dict:
-    now_str = (
-        datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
-    )
+    now_str = datetime.datetime.now(datetime.UTC).isoformat().replace("+00:00", "Z")
     return {
         "kind": "catalog",
         "catalog_version": version,

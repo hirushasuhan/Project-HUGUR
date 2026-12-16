@@ -10,7 +10,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import (
@@ -25,9 +25,7 @@ from config import (
 
 def _recent_calibrated_on(days_ago: int = 1) -> str:
     """Returns a recent UTC timestamp to prevent test fixtures from expiring after 30 days."""
-    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).strftime(
-        "%Y-%m-%dT%H:%M:%SZ"
-    )
+    return (datetime.now(UTC) - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class TestConfigSecurity(unittest.TestCase):

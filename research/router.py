@@ -476,7 +476,7 @@ class ModelRouter:
         if not os.path.exists(self.profiles_path):
             return
 
-        with open(self.profiles_path, "r", encoding="utf-8") as f:
+        with open(self.profiles_path, encoding="utf-8") as f:
             data = json.load(f)
 
         profiles = data.get("profiles", {})

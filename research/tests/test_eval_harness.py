@@ -162,7 +162,7 @@ class TestEvalHarness(unittest.TestCase):
         # 1. Read all task prompts and extract each task's permitted Example assertions
         root = eval_harness.find_project_root()
         tasks_file = os.path.join(root, "research", "eval_sets", "coding_tasks.json")
-        with open(tasks_file, "r", encoding="utf-8") as f:
+        with open(tasks_file, encoding="utf-8") as f:
             tasks_data = json.load(f)
         public_text = " ".join(t["prompt"] for t in tasks_data)
         tasks_by_id = {t["id"]: t for t in tasks_data}
