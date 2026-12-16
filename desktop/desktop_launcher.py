@@ -42,37 +42,37 @@ if sys.stderr is None:
 try:
     try:
         from desktop.apply_pending_update import (
+            _read_legacy_version,
             check_and_apply_pending,
             get_pai_install_dir,
             prune_old_releases,
-            read_current_release,
             resolve_active_release_dir,
             rollback_release,
         )
     except ImportError:
         try:
             from apply_pending_update import (
+                _read_legacy_version,
                 check_and_apply_pending,
                 get_pai_install_dir,
                 prune_old_releases,
-                read_current_release,
                 resolve_active_release_dir,
                 rollback_release,
             )
         except ImportError:
             from research.apply_pending_update import (
+                _read_legacy_version,
                 check_and_apply_pending,
                 get_pai_install_dir,
                 prune_old_releases,
-                read_current_release,
                 resolve_active_release_dir,
                 rollback_release,
             )
     check_and_apply_pending()
 except Exception:
+    _read_legacy_version = None  # type: ignore[assignment]
     get_pai_install_dir = None  # type: ignore[assignment]
     prune_old_releases = None  # type: ignore[assignment]
-    read_current_release = None  # type: ignore[assignment]
     resolve_active_release_dir = None  # type: ignore[assignment]
     rollback_release = None  # type: ignore[assignment]
 
@@ -136,26 +136,30 @@ def resolve_ui_dir(pai_dir: Optional[Path] = None) -> Path:
 def resolve_active_version(pai_dir: Optional[Path] = None) -> str:
     """Resolve active version from releases/current.json first, falling back to legacy VERSION files."""
     root = _resolve_install_dir(pai_dir)
-    if callable(read_current_release):
-        cur = read_current_release(root)
-        if cur and cur.get("version"):
-            rel_dir = root / "releases" / cur["version"]
-            if rel_dir.is_dir():
-                return str(cur["version"])
+    if callable(resolve_active_release_dir):
+        rel_dir = resolve_active_release_dir(root)
+        if rel_dir is not None:
+            return rel_dir.name
 
-    for cand in (
-        root / "ui" / "VERSION",
-        root / "VERSION",
-        _CURR_DIR / "ui" / "VERSION",
-        _INSTALL_ROOT / "VERSION",
-    ):
-        if cand.is_file():
-            try:
-                v = cand.read_text(encoding="utf-8").strip()
-                if v:
-                    return v
-            except Exception:
-                pass
+    if callable(_read_legacy_version):
+        for base in (root, _CURR_DIR, _INSTALL_ROOT):
+            v = _read_legacy_version(base)
+            if v:
+                return v
+    else:
+        for cand in (
+            root / "ui" / "VERSION",
+            root / "VERSION",
+            _CURR_DIR / "ui" / "VERSION",
+            _INSTALL_ROOT / "VERSION",
+        ):
+            if cand.is_file():
+                try:
+                    v = cand.read_text(encoding="utf-8").strip()
+                    if v:
+                        return v
+                except Exception:
+                    pass
     return ""
 
 

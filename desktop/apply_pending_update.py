@@ -136,7 +136,7 @@ def is_safe_release_version(version: str) -> bool:
     return _is_valid_semver(cleaned)
 
 
-def get_pai_install_dir() -> Path:
+def get_pai_install_dir(fallback_to_repo_root: bool = True) -> Optional[Path]:
     """Resolve HUGUR / PAI installation root across Windows, macOS, and Linux."""
     for env_key in ("HUGUR_INSTALL_DIR", "PAI_INSTALL_DIR"):
         env_val = os.environ.get(env_key, "").strip()
@@ -166,6 +166,8 @@ def get_pai_install_dir() -> Path:
             if cand.is_dir():
                 return cand
 
+    if not fallback_to_repo_root:
+        return None
     return Path(__file__).resolve().parent.parent
 
 
@@ -270,10 +272,8 @@ def resolve_active_release_dir(pai_dir: Optional[Path] = None) -> Optional[Path]
     return None
 
 
-def _read_installed_version(pai_dir: Path) -> str:
-    cur = read_current_release(pai_dir)
-    if cur and cur.get("version"):
-        return str(cur["version"])
+def _read_legacy_version(pai_dir: Path) -> str:
+    """Read legacy VERSION file from ui/VERSION or VERSION under pai_dir."""
     for cand in (pai_dir / "ui" / "VERSION", pai_dir / "VERSION"):
         if cand.is_file():
             try:
@@ -283,6 +283,13 @@ def _read_installed_version(pai_dir: Path) -> str:
             except Exception:
                 pass
     return ""
+
+
+def _read_installed_version(pai_dir: Path) -> str:
+    cur = read_current_release(pai_dir)
+    if cur and cur.get("version"):
+        return str(cur["version"])
+    return _read_legacy_version(pai_dir)
 
 
 def _read_highest_seen(pai_dir: Path) -> str:

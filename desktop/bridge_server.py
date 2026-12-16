@@ -6108,29 +6108,82 @@ GITHUB_REPO_OWNER = "hirushasuhan"
 GITHUB_REPO_NAME = "Project-HUGUR"
 
 
-def _parse_semver_tuple(v: str) -> Tuple[int, int, int, str]:
-    cleaned = v.strip().lstrip("vV")
-    m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?", cleaned)
-    if not m:
-        return (0, 0, 0, "")
-    maj, minr, pat, pre = m.groups()
-    return (int(maj), int(minr), int(pat), pre or "")
+try:
+    from desktop.apply_pending_update import (
+        _MAX_UNCOMPRESSED_ZIP_BYTES as _MAX_UPDATE_ZIP_BYTES,
+    )
+    from desktop.apply_pending_update import (
+        _STRICT_SEMVER_RE as _STRICT_SEMVER_RE,
+    )
+    from desktop.apply_pending_update import (
+        _extract_zip_bounded as _extract_update_zip_bounded,
+    )
+    from desktop.apply_pending_update import (
+        _find_trust_root as _apu_find_trust_root,
+    )
+    from desktop.apply_pending_update import (
+        _is_valid_semver as _apu_is_valid_semver,
+    )
+    from desktop.apply_pending_update import (
+        _parse_semver as _parse_semver_tuple,
+    )
+    from desktop.apply_pending_update import (
+        _read_legacy_version as _apu_read_legacy_version,
+    )
+    from desktop.apply_pending_update import (
+        _semver_sort_key,
+    )
+    from desktop.apply_pending_update import (
+        _validate_zip_safety as _apu_validate_zip_safety,
+    )
+    from desktop.apply_pending_update import (
+        get_pai_install_dir as _apu_get_pai_install_dir,
+    )
+    from desktop.apply_pending_update import (
+        resolve_active_release_dir as _apu_resolve_active_release_dir,
+    )
+except ImportError:
+    from apply_pending_update import (
+        _MAX_UNCOMPRESSED_ZIP_BYTES as _MAX_UPDATE_ZIP_BYTES,
+    )
+    from apply_pending_update import (
+        _STRICT_SEMVER_RE as _STRICT_SEMVER_RE,
+    )
+    from apply_pending_update import (
+        _extract_zip_bounded as _extract_update_zip_bounded,
+    )
+    from apply_pending_update import (
+        _find_trust_root as _apu_find_trust_root,
+    )
+    from apply_pending_update import (
+        _is_valid_semver as _apu_is_valid_semver,
+    )
+    from apply_pending_update import (
+        _parse_semver as _parse_semver_tuple,
+    )
+    from apply_pending_update import (
+        _read_legacy_version as _apu_read_legacy_version,
+    )
+    from apply_pending_update import (
+        _semver_sort_key,
+    )
+    from apply_pending_update import (
+        _validate_zip_safety as _apu_validate_zip_safety,
+    )
+    from apply_pending_update import (
+        get_pai_install_dir as _apu_get_pai_install_dir,
+    )
+    from apply_pending_update import (
+        resolve_active_release_dir as _apu_resolve_active_release_dir,
+    )
 
 
-def _semver_sort_key(v: str) -> Tuple[int, int, int, int, Tuple[Tuple[int, Any], ...]]:
-    """SemVer 2.0.0 comparison key handling numeric prerelease parts (beta.10 > beta.3)."""
-    maj, minr, pat, pre = _parse_semver_tuple(v)
-    is_stable = 1 if not pre else 0
-    pre_parts: List[Tuple[int, Any]] = []
-    if pre:
-        for tok in re.split(r"[.-]", pre):
-            if not tok:
-                continue
-            if tok.isdigit():
-                pre_parts.append((0, int(tok)))
-            else:
-                pre_parts.append((1, tok.lower()))
-    return (maj, minr, pat, is_stable, tuple(pre_parts))
+def _strip_v_prefix(tag: str) -> str:
+    """Strip a single optional leading 'v' or 'V' prefix from a GitHub release tag."""
+    cleaned = str(tag or "").strip()
+    if len(cleaned) >= 2 and cleaned[0] in ("v", "V"):
+        return cleaned[1:]
+    return cleaned
 
 
 def _is_version_newer(remote_v: str, current_v: str) -> bool:
@@ -6148,32 +6201,7 @@ def _defang_release_text(text: str) -> str:
 
 
 def _resolve_install_root_for_releases() -> Optional[Path]:
-    for env_key in ("HUGUR_INSTALL_DIR", "PAI_INSTALL_DIR"):
-        env_val = os.environ.get(env_key, "").strip()
-        if env_val:
-            return Path(env_val)
-    local_app = os.environ.get("LOCALAPPDATA", "").strip()
-    if local_app:
-        for prog_name in ("HUGUR", "PAI"):
-            cand = Path(local_app) / "Programs" / prog_name
-            if cand.is_dir():
-                return cand
-    if sys.platform == "darwin":
-        app_support = Path.home() / "Library" / "Application Support"
-        for prog_name in ("HUGUR", "PAI"):
-            cand = app_support / prog_name
-            if cand.is_dir():
-                return cand
-    elif sys.platform != "win32":
-        xdg_data = Path(
-            os.environ.get("XDG_DATA_HOME", "").strip()
-            or (Path.home() / ".local" / "share")
-        )
-        for prog_name in ("HUGUR", "PAI"):
-            cand = xdg_data / prog_name
-            if cand.is_dir():
-                return cand
-    return None
+    return _apu_get_pai_install_dir(fallback_to_repo_root=False)
 
 
 def _resolve_active_release_dir_from_pointer() -> Optional[Path]:
@@ -6185,68 +6213,28 @@ def _resolve_active_release_dir_from_pointer() -> Optional[Path]:
     install_root = _resolve_install_root_for_releases()
     if install_root is None:
         return None
-    curr_json = install_root / "releases" / "current.json"
-    if not curr_json.is_file():
-        return None
-    try:
-        doc = json.loads(curr_json.read_text(encoding="utf-8"))
-        ver = str(doc.get("version") or "").strip() if isinstance(doc, dict) else ""
-        if ver and ".." not in ver and "/" not in ver and "\\" not in ver:
-            rel_dir = install_root / "releases" / ver
-            if rel_dir.is_dir() and not rel_dir.is_symlink():
-                return rel_dir
-    except Exception:
-        _log.debug(
-            "_resolve_active_release_dir_from_pointer suppressed exception",
-            exc_info=True,
-        )
-    return None
+    return _apu_resolve_active_release_dir(install_root)
 
 
 def get_pai_version() -> str:
     install_root = _resolve_install_root_for_releases()
     if install_root is not None:
-        curr_json = install_root / "releases" / "current.json"
-        if curr_json.is_file():
-            try:
-                doc = json.loads(curr_json.read_text(encoding="utf-8"))
-                ver = (
-                    str(doc.get("version") or "").strip()
-                    if isinstance(doc, dict)
-                    else ""
-                )
-                if ver and ".." not in ver and "/" not in ver and "\\" not in ver:
-                    rel_dir = install_root / "releases" / ver
-                    if rel_dir.is_dir():
-                        return ver
-            except Exception:
-                _log.debug(
-                    "get_pai_version current.json suppressed exception", exc_info=True
-                )
+        rel_dir = _apu_resolve_active_release_dir(install_root)
+        if rel_dir is not None:
+            return rel_dir.name
 
-    curr_dir = Path(__file__).resolve().parent
-    candidates = [curr_dir / "ui" / "VERSION", curr_dir / "VERSION"]
+    search_roots = [Path(__file__).resolve().parent]
     local_app = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app:
         for prog_name in ("HUGUR", "PAI"):
-            installed_root = Path(local_app) / "Programs" / prog_name
-            candidates.extend(
-                [installed_root / "ui" / "VERSION", installed_root / "VERSION"]
-            )
-    for base_v in candidates:
-        if base_v.is_file():
-            try:
-                v = base_v.read_text(encoding="utf-8").strip()
-                if v:
-                    return v
-            except Exception:
-                _log.debug(
-                    "get_pai_version (line 3362) suppressed exception", exc_info=True
-                )
+            search_roots.append(Path(local_app) / "Programs" / prog_name)
+    for root in search_roots:
+        v = _apu_read_legacy_version(root)
+        if v:
+            return v
     return PAI_CURRENT_VERSION
 
 
-_STRICT_SEMVER_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z")
 _TRUSTED_UPDATE_RELEASE_HOSTS = frozenset(
     {
         "github.com",
@@ -6254,15 +6242,14 @@ _TRUSTED_UPDATE_RELEASE_HOSTS = frozenset(
         "release-assets.githubusercontent.com",
     }
 )
-_MAX_UPDATE_ZIP_BYTES = 250 * 1024 * 1024
 
 
 def _validate_strict_semver(version: Any) -> str:
     """Validate that a release version string strictly matches SemVer without path/injection characters."""
     if (
         not isinstance(version, str)
-        or ".." in version
-        or not _STRICT_SEMVER_RE.fullmatch(version)
+        or len(version) > 128
+        or not _apu_is_valid_semver(version)
     ):
         raise ValueError(f"Invalid target_version: {version!r}")
     return version
@@ -6407,37 +6394,10 @@ class PAIUpdateManager:
         return Path(__file__).resolve().parent.parent
 
     def _find_trust_root(self, pai_dir: Path) -> Optional[Path]:
-        candidates = [
-            pai_dir / "research",
-            pai_dir,
-            Path(__file__).resolve().parent.parent / "research",
-            Path(__file__).resolve().parent.parent,
-        ]
-        for cand in candidates:
-            if (cand / "trust.json").is_file():
-                return cand
-        return None
+        return _apu_find_trust_root(pai_dir)
 
     def _validate_zip_safety(self, zf) -> None:
-        import stat as _stat
-
-        total_size = 0
-        for member in zf.namelist():
-            norm = member.replace("\\", "/")
-            if (
-                ".." in norm.split("/")
-                or norm.startswith("/")
-                or re.match(r"^[A-Za-z]:", norm)
-            ):
-                raise ValueError(f"Illegal traversal entry in update archive: {member}")
-            info = zf.getinfo(member)
-            if (info.external_attr >> 16) & _stat.S_IFLNK == _stat.S_IFLNK:
-                raise ValueError(f"Symlink rejected in update archive: {member}")
-            total_size += max(0, int(info.file_size))
-            if total_size > _MAX_UPDATE_ZIP_BYTES:
-                raise ValueError(
-                    f"Update archive exceeds uncompressed size cap ({total_size} > {_MAX_UPDATE_ZIP_BYTES})"
-                )
+        _apu_validate_zip_safety(zf)
 
     def _verify_staged_release_signature(
         self,
@@ -6472,15 +6432,6 @@ class PAIUpdateManager:
             from research.updater import Updater as _Updater
         except ImportError:
             from updater import Updater as _Updater
-
-        try:
-            from desktop.apply_pending_update import (
-                _extract_zip_bounded as _extract_update_zip_bounded,
-            )
-        except ImportError:
-            from apply_pending_update import (
-                _extract_zip_bounded as _extract_update_zip_bounded,
-            )
 
         updater = _Updater(str(trust_root), str(pai_dir), product="pai-desktop")
         with tempfile.TemporaryDirectory(prefix="pai_verify_") as verify_tmp:
@@ -6543,7 +6494,7 @@ class PAIUpdateManager:
             if not raw_tag or not re.fullmatch(r"[A-Za-z0-9vV._-]+", raw_tag):
                 continue
 
-            ver_tag = raw_tag.lstrip("vV")
+            ver_tag = _strip_v_prefix(raw_tag)
             is_pre = bool(
                 re.search(r"-(?:beta|alpha|rc|dev|preview)\b", ver_tag, re.IGNORECASE)
             )
@@ -6576,7 +6527,10 @@ class PAIUpdateManager:
             )
 
         results.sort(
-            key=lambda rel: _semver_sort_key(str(rel.get("tag_name", ""))), reverse=True
+            key=lambda rel: _semver_sort_key(
+                _strip_v_prefix(str(rel.get("tag_name", "")))
+            ),
+            reverse=True,
         )
         # Fetch expanded_assets HTML only for the top matching release
         if results:
@@ -6782,11 +6736,12 @@ class PAIUpdateManager:
             return info
 
         candidate_releases.sort(
-            key=lambda r: _semver_sort_key(str(r.get("tag_name", ""))), reverse=True
+            key=lambda r: _semver_sort_key(_strip_v_prefix(str(r.get("tag_name", "")))),
+            reverse=True,
         )
         target_release = candidate_releases[0]
-        raw_tag = target_release.get("tag_name", "").strip()
-        ver_tag = raw_tag.lstrip("vV")
+        raw_tag = str(target_release.get("tag_name", "")).strip()
+        ver_tag = _strip_v_prefix(raw_tag)
 
         is_newer = _is_version_newer(ver_tag, self.current_version)
 
