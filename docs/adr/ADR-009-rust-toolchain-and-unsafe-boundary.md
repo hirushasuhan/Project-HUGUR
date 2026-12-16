@@ -21,3 +21,19 @@
 
 ## If reversed
 Call the Python reader through IPC and keep the Rust crate free of `unsafe` code (slower, adds a process boundary and an extra trust edge).
+
+---
+
+## Amendment (2026-12-13) — In-Process Native Extension FFI Boundary (`core/pai_core_ext`)
+
+### Context
+* Calling `hugur-core --bridge` via `subprocess.run` per policy primitive (`is_secret_file`, `sanitize_header`, `scan_secret_content`, etc.) incurs OS process spawn and JSON IPC overhead (~3 ms/call).
+* Adding PyO3 or CPython-version-coupled bindings would introduce a large proc-macro dependency tree and require per-Python-version artifacts across MSVC, GNU, and Linux builds.
+
+### Decision
+1. **Isolated FFI crate (`core/pai_core_ext`):** A separate workspace member `cdylib` crate at `core/pai_core_ext/src/lib.rs` is authorized as a dedicated C-ABI FFI boundary alongside `core/src/win32.rs`.
+2. **Core library invariant preserved:** `core/src/` continues to enforce `#![deny(unsafe_code)]` everywhere outside `core/src/win32.rs`; the CI grep check over `core/src/` remains unchanged and green.
+3. **Zero new external dependencies:** `core/pai_core_ext/Cargo.toml` depends exclusively on `pai-core` (path dependency) and `serde_json` (already pinned in `core/Cargo.lock`), avoiding Python ABI coupling or new third-party crates.
+4. **FFI safety rules:** Every `unsafe` block in `core/pai_core_ext/src/lib.rs` carries a `// SAFETY:` comment stating pointer/slice/lifetime invariants; every `extern "C"` entrypoint wraps execution in `std::panic::catch_unwind` so Rust panics never unwind across FFI; heap buffers transfer ownership via `Box<[u8]>` and are released via `pai_ext_free_buffer`.
+5. **Kill-switch & fallback:** Setting `HUGUR_DISABLE_NATIVE_EXT=1` (or `PAI_DISABLE_NATIVE_EXT=1`) disables in-process loading and restores `--bridge` subprocess process isolation.
+
