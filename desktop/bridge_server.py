@@ -25,6 +25,7 @@ import os
 import platform
 import re
 import secrets
+import select
 import shutil
 import socket
 import subprocess
@@ -1322,6 +1323,59 @@ def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
 
 
 _MAX_STATUS_SSE_CLIENTS = 16
+_SSE_WAIT_SLICE_SEC = 0.5
+_SSE_FG_KEEPALIVE_SEC = 15.0
+_SSE_BG_KEEPALIVE_SEC = 25.0
+_SSE_PERIODIC_REFRESH_SEC = 20.0
+
+
+def _is_socket_closed(sock: Any) -> bool:
+    """Non-blocking EOF/error probe for a client socket without consuming buffered bytes."""
+    if sock is None:
+        return True
+    if not hasattr(sock, "fileno") or not hasattr(sock, "recv"):
+        return False
+    try:
+        if sock.fileno() < 0:
+            return True
+        readable, _, errored = select.select([sock], [], [sock], 0.0)
+    except (OSError, ValueError, TypeError):
+        return True
+    if errored:
+        return True
+    if not readable:
+        return False
+    prev_timeout = None
+    timeout_changed = False
+    try:
+        if hasattr(sock, "gettimeout") and hasattr(sock, "settimeout"):
+            prev_timeout = sock.gettimeout()
+            if prev_timeout != 0.0:
+                sock.settimeout(0.0)
+                timeout_changed = True
+        flags = socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0)
+        data = sock.recv(1, flags)
+        return data == b""
+    except (BlockingIOError, InterruptedError):
+        return False
+    except OSError as exc:
+        err_no = getattr(exc, "errno", None) or getattr(exc, "winerror", None)
+        if err_no in (
+            errno.EAGAIN,
+            errno.EWOULDBLOCK,
+            errno.EINTR,
+            10035,  # WSAEWOULDBLOCK on Windows
+        ):
+            return False
+        return True
+    except Exception:
+        return True
+    finally:
+        if timeout_changed:
+            try:
+                sock.settimeout(prev_timeout)
+            except OSError:
+                pass
 
 
 class BridgeEventBus:
@@ -1500,6 +1554,7 @@ class ChatJobManager:
                 "events": [],
                 "result": None,
                 "error": None,
+                "terminal_published": False,
                 "user_record": user_record
                 or {
                     "role": "user",
@@ -1520,23 +1575,27 @@ class ChatJobManager:
         terminal_payload: Optional[Dict[str, Any]] = None
         with self.lock:
             if task_id in self.jobs:
-                self.jobs[task_id].update(kwargs)
-                self.jobs[task_id]["updated_at"] = time.time()
-                st = self.jobs[task_id].get("status")
+                job = self.jobs[task_id]
+                job.update(kwargs)
+                job["updated_at"] = time.time()
+                st = job.get("status")
                 if "phase" in kwargs and st == "running":
-                    self.jobs[task_id]["events"].append(
+                    job["events"].append(
                         {
                             "type": "phase",
                             "data": {"phase": str(kwargs["phase"])},
                         }
                     )
-                if st in ("completed", "error", "aborted"):
+                if st in ("completed", "error", "aborted") and not job.get(
+                    "terminal_published"
+                ):
+                    job["terminal_published"] = True
                     terminal_payload = {
                         "task_id": task_id,
-                        "session_id": self.jobs[task_id].get("session_id", ""),
+                        "session_id": job.get("session_id", ""),
                         "status": st,
-                        "prompt": self.jobs[task_id].get("prompt", ""),
-                        "error": self.jobs[task_id].get("error"),
+                        "prompt": job.get("prompt", ""),
+                        "error": job.get("error"),
                     }
                 self.cond.notify_all()
         if terminal_payload is not None:
@@ -1545,7 +1604,6 @@ class ChatJobManager:
             )
 
     def emit_event(self, task_id: str, ev_type: str, data: Dict[str, Any]) -> None:
-        terminal_payload: Optional[Dict[str, Any]] = None
         with self.lock:
             job = self.jobs.get(task_id)
             if not job:
@@ -1563,19 +1621,7 @@ class ChatJobManager:
                 )
             job.setdefault("events", []).append({"type": ev_type, "data": data})
             job["updated_at"] = time.time()
-            if ev_type in ("done", "error", "aborted"):
-                terminal_payload = {
-                    "task_id": task_id,
-                    "session_id": job.get("session_id", ""),
-                    "status": "completed" if ev_type == "done" else ev_type,
-                    "prompt": job.get("prompt", ""),
-                    "error": data.get("error") if isinstance(data, dict) else None,
-                }
             self.cond.notify_all()
-        if terminal_payload is not None:
-            _bridge_event_bus.publish(
-                "chat_job", terminal_payload, background_eligible=True
-            )
 
     def get_job(self, task_id: str) -> Optional[Dict[str, Any]]:
         with self.lock:
@@ -1584,36 +1630,41 @@ class ChatJobManager:
                 return None
             out = dict(job)
             out.pop("events", None)
+            out.pop("terminal_published", None)
             return out
 
     def cancel_job(self, task_id: str) -> bool:
         cancelled_payload: Optional[Dict[str, Any]] = None
+        found = False
         with self.lock:
             if task_id in self.jobs:
-                self.jobs[task_id]["status"] = "aborted"
-                self.jobs[task_id]["phase"] = "Stopped by user"
-                self.jobs[task_id]["error"] = "Task stopped by user"
-                self.jobs[task_id]["updated_at"] = time.time()
-                self.jobs[task_id].setdefault("events", []).append(
+                found = True
+                job = self.jobs[task_id]
+                job["status"] = "aborted"
+                job["phase"] = "Stopped by user"
+                job["error"] = "Task stopped by user"
+                job["updated_at"] = time.time()
+                job.setdefault("events", []).append(
                     {
                         "type": "aborted",
                         "data": {"error": "Task stopped by user"},
                     }
                 )
-                cancelled_payload = {
-                    "task_id": task_id,
-                    "session_id": self.jobs[task_id].get("session_id", ""),
-                    "status": "aborted",
-                    "prompt": self.jobs[task_id].get("prompt", ""),
-                    "error": "Task stopped by user",
-                }
+                if not job.get("terminal_published"):
+                    job["terminal_published"] = True
+                    cancelled_payload = {
+                        "task_id": task_id,
+                        "session_id": job.get("session_id", ""),
+                        "status": "aborted",
+                        "prompt": job.get("prompt", ""),
+                        "error": "Task stopped by user",
+                    }
                 self.cond.notify_all()
         if cancelled_payload is not None:
             _bridge_event_bus.publish(
                 "chat_job", cancelled_payload, background_eligible=True
             )
-            return True
-        return False
+        return found
 
     def list_jobs(self) -> List[Dict[str, Any]]:
         with self.lock:
@@ -1623,6 +1674,7 @@ class ChatJobManager:
             ):
                 d = dict(j)
                 d.pop("events", None)
+                d.pop("terminal_published", None)
                 out.append(d)
             return out
 
@@ -11529,14 +11581,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.wfile.write(b": background-ready\n\n")
                 self.wfile.flush()
 
-            wait_timeout = 25.0 if is_background else 15.0
+            keepalive_interval = (
+                _SSE_BG_KEEPALIVE_SEC if is_background else _SSE_FG_KEEPALIVE_SEC
+            )
+            last_write_at = time.monotonic()
             while True:
+                if _is_socket_closed(self.connection):
+                    return
+
                 batch, cursor, closed = _bridge_event_bus.wait_for_events(
                     after_seq=cursor,
-                    timeout=wait_timeout,
+                    timeout=_SSE_WAIT_SLICE_SEC,
                     background_only=is_background,
                 )
                 if closed:
+                    return
+                if _is_socket_closed(self.connection):
                     return
 
                 wrote_any = False
@@ -11550,7 +11610,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     wrote_any = True
 
                 now = time.monotonic()
-                if not is_background and (now - last_periodic_refresh) >= 20.0:
+                if (
+                    not is_background
+                    and (now - last_periodic_refresh) >= _SSE_PERIODIC_REFRESH_SEC
+                ):
                     last_periodic_refresh = now
                     health_payload = self._build_status_payload()
                     h_json = json.dumps(
@@ -11587,9 +11650,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         self.wfile.flush()
                         wrote_any = True
 
-                if not wrote_any:
+                if wrote_any:
+                    last_write_at = time.monotonic()
+                elif (now - last_write_at) >= keepalive_interval:
                     self.wfile.write(b": keepalive\n\n")
                     self.wfile.flush()
+                    last_write_at = time.monotonic()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             _log.debug("_handle_events_stream client disconnected", exc_info=True)
             return
