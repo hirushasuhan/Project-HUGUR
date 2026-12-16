@@ -1,6 +1,7 @@
 //! Slice 3: Inter-Process Communication (IPC) Bridge for `pai-core`.
 //!
-//! Provides a stateless JSON-in/JSON-out bridge accessible via `--bridge` and `--json-bridge`.
+//! Provides a stateless JSON-in/JSON-out bridge accessible via `--bridge` and `--json-bridge`,
+//! and a persistent newline-delimited JSON (NDJSON) worker mode via `--bridge-stream`.
 //! Reads requests from stdin and writes responses to stdout.
 //! Enforces:
 //! - 16 MiB request size cap (fail-closed before parsing)
@@ -9,11 +10,11 @@
 //! - Mandatory fields on security primitives (no permissive defaulting)
 //! - Numeric range checks (e.g. positive bounded `max_line_length`)
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::{self, Read};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 
 use crate::ed25519;
 use crate::ingest::{
@@ -575,11 +576,34 @@ pub fn handle_raw_bridge_request(raw_json: &str) -> BridgeResponse {
     handle_typed_bridge_request(req)
 }
 
-pub fn run_bridge() -> Result<(), Box<dyn std::error::Error>> {
-    let stdin = io::stdin();
-    let mut stdin_lock = stdin.lock();
+fn should_dispatch_ndjson(input_str: &str, non_empty_lines: &[&str]) -> bool {
+    if non_empty_lines.len() <= 1 {
+        return false;
+    }
+    if !input_str.starts_with('{') {
+        return true;
+    }
+    // Preserve single pretty-printed JSON objects when the entire input parses as one valid JSON value.
+    if parse_strict_json(input_str, MAX_REQUEST_BYTES, 64, 100_000, None, true).is_ok() {
+        return false;
+    }
+    // Route multi-line batches to NDJSON whenever at least one line is a standalone JSON object,
+    // so mixed valid/malformed NDJSON records report per-line errors without blocking other lines.
+    non_empty_lines.iter().any(|line| {
+        line.starts_with('{')
+            && match parse_strict_json(line, MAX_REQUEST_BYTES, 64, 100_000, None, true) {
+                Ok(_) => true,
+                Err(err) => err.contains("Duplicate key"),
+            }
+    })
+}
+
+pub fn run_bridge_with_io<R: Read, W: Write>(
+    mut reader: R,
+    mut writer: W,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut input_bytes = Vec::new();
-    stdin_lock
+    reader
         .by_ref()
         .take((MAX_REQUEST_BYTES + 1) as u64)
         .read_to_end(&mut input_bytes)?;
@@ -589,7 +613,7 @@ pub fn run_bridge() -> Result<(), Box<dyn std::error::Error>> {
             "Request input exceeds maximum limit of 16 MiB",
             "RequestTooLarge",
         );
-        println!("{}", serde_json::to_string(&resp)?);
+        writeln!(writer, "{}", serde_json::to_string(&resp)?)?;
         return Ok(());
     }
 
@@ -600,7 +624,7 @@ pub fn run_bridge() -> Result<(), Box<dyn std::error::Error>> {
                 format!("Request input is not valid UTF-8: {}", e),
                 "InvalidEncoding",
             );
-            println!("{}", serde_json::to_string(&resp)?);
+            writeln!(writer, "{}", serde_json::to_string(&resp)?)?;
             return Ok(());
         }
     };
@@ -609,21 +633,109 @@ pub fn run_bridge() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    if input_str.starts_with('{') {
+    let non_empty_lines: Vec<&str> = input_str
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+
+    if !should_dispatch_ndjson(input_str, &non_empty_lines) {
         let resp = handle_raw_bridge_request(input_str);
-        println!("{}", serde_json::to_string(&resp)?);
+        writeln!(writer, "{}", serde_json::to_string(&resp)?)?;
         return Ok(());
     }
 
-    for line in input_str.lines() {
-        let l = line.trim();
-        if l.is_empty() {
-            continue;
-        }
-        let resp = handle_raw_bridge_request(l);
-        println!("{}", serde_json::to_string(&resp)?);
+    for line in non_empty_lines {
+        let resp = handle_raw_bridge_request(line);
+        writeln!(writer, "{}", serde_json::to_string(&resp)?)?;
     }
     Ok(())
+}
+
+pub fn run_bridge() -> Result<(), Box<dyn std::error::Error>> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    run_bridge_with_io(stdin.lock(), stdout.lock())
+}
+
+/// Processes newline-delimited JSON (NDJSON) bridge requests from `reader` and writes
+/// one compact JSON response line per request to `writer`, flushing immediately after each frame.
+/// Enforces a hard `MAX_REQUEST_BYTES` (16 MiB) per-frame cap and exits fail-closed if exceeded
+/// to prevent framing desynchronization.
+pub fn run_bridge_stream_io<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    loop {
+        buf.clear();
+        if buf.capacity() > 1024 * 1024 {
+            buf.shrink_to(64 * 1024);
+        }
+
+        let bytes_read = reader
+            .by_ref()
+            .take((MAX_REQUEST_BYTES + 2) as u64)
+            .read_until(b'\n', &mut buf)?;
+
+        if bytes_read == 0 {
+            break;
+        }
+
+        if buf.ends_with(b"\n") {
+            buf.pop();
+            if buf.ends_with(b"\r") {
+                buf.pop();
+            }
+        }
+
+        if buf.len() > MAX_REQUEST_BYTES {
+            let resp = BridgeResponse::err(
+                "Request input exceeds maximum limit of 16 MiB",
+                "RequestTooLarge",
+            );
+            let json_line = serde_json::to_string(&resp)?;
+            writer.write_all(json_line.as_bytes())?;
+            writer.write_all(b"\n")?;
+            writer.flush()?;
+            return Ok(());
+        }
+
+        let line_str = match std::str::from_utf8(&buf) {
+            Ok(s) => s.trim(),
+            Err(e) => {
+                let resp = BridgeResponse::err(
+                    format!("Request input is not valid UTF-8: {}", e),
+                    "InvalidEncoding",
+                );
+                let json_line = serde_json::to_string(&resp)?;
+                writer.write_all(json_line.as_bytes())?;
+                writer.write_all(b"\n")?;
+                writer.flush()?;
+                continue;
+            }
+        };
+
+        if line_str.is_empty() {
+            continue;
+        }
+
+        let resp = handle_raw_bridge_request(line_str);
+        let json_line = serde_json::to_string(&resp)?;
+        writer.write_all(json_line.as_bytes())?;
+        writer.write_all(b"\n")?;
+        writer.flush()?;
+    }
+    Ok(())
+}
+
+/// Persistent NDJSON stdio worker loop invoked via `--bridge-stream`.
+pub fn run_bridge_stream() -> Result<(), Box<dyn std::error::Error>> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut reader = BufReader::new(stdin.lock());
+    let mut writer = BufWriter::new(stdout.lock());
+    run_bridge_stream_io(&mut reader, &mut writer)
 }
 
 #[cfg(test)]
@@ -743,5 +855,184 @@ mod tests {
         let resp2 = handle_raw_bridge_request(req_small_order);
         assert_eq!(resp2.status, "error");
         assert_eq!(resp2.error_type, Some("InvalidTrustConfig".to_string()));
+    }
+
+    #[test]
+    fn test_run_bridge_with_io_multiline_ndjson_and_blank_lines() {
+        let input = concat!(
+            "{\"op\": \"handshake\"}\n",
+            "\n",
+            "   \n",
+            "{\"op\": \"is_secret_file\", \"path\": \".env\"}\n",
+            "{\"op\": \"is_secret_file\", \"path\": \"main.py\"}\n",
+        );
+        let mut out = Vec::new();
+        run_bridge_with_io(input.as_bytes(), &mut out).unwrap();
+        let output = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = output.lines().collect();
+        assert_eq!(
+            lines.len(),
+            3,
+            "expected 3 NDJSON responses, got: {}",
+            output
+        );
+
+        let r0: BridgeResponse = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(r0.status, "ok");
+        assert_eq!(r0.result.unwrap()["protocol_version"], 1);
+
+        let r1: BridgeResponse = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(r1.status, "ok");
+        assert_eq!(r1.result.unwrap(), serde_json::json!(true));
+
+        let r2: BridgeResponse = serde_json::from_str(lines[2]).unwrap();
+        assert_eq!(r2.status, "ok");
+        assert_eq!(r2.result.unwrap(), serde_json::json!(false));
+    }
+
+    #[test]
+    fn test_run_bridge_with_io_ndjson_per_line_error_isolation() {
+        let input = concat!(
+            "{\"op\": \"handshake\"}\n",
+            "{malformed json line\n",
+            "{\"op\": \"is_secret_file\", \"path\": \".env\"}\n",
+        );
+        let mut out = Vec::new();
+        run_bridge_with_io(input.as_bytes(), &mut out).unwrap();
+        let output = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = output.lines().collect();
+        assert_eq!(
+            lines.len(),
+            3,
+            "expected 3 NDJSON responses, got: {}",
+            output
+        );
+
+        let r0: BridgeResponse = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(r0.status, "ok");
+
+        let r1: BridgeResponse = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(r1.status, "error");
+        assert_eq!(r1.error_type, Some("JsonParseError".to_string()));
+
+        let r2: BridgeResponse = serde_json::from_str(lines[2]).unwrap();
+        assert_eq!(r2.status, "ok");
+        assert_eq!(r2.result.unwrap(), serde_json::json!(true));
+    }
+
+    #[test]
+    fn test_run_bridge_with_io_single_pretty_printed_json() {
+        let input = r#"{
+  "op": "is_secret_file",
+  "path": ".env"
+}"#;
+        let mut out = Vec::new();
+        run_bridge_with_io(input.as_bytes(), &mut out).unwrap();
+        let output = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = output.lines().collect();
+        assert_eq!(lines.len(), 1, "expected 1 response, got: {}", output);
+
+        let r0: BridgeResponse = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(r0.status, "ok");
+        assert_eq!(r0.result.unwrap(), serde_json::json!(true));
+    }
+
+    #[test]
+    fn test_run_bridge_with_io_request_too_large() {
+        let oversized = vec![b' '; MAX_REQUEST_BYTES + 1];
+        let mut out = Vec::new();
+        run_bridge_with_io(oversized.as_slice(), &mut out).unwrap();
+        let output = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = output.lines().collect();
+        assert_eq!(lines.len(), 1);
+
+        let r0: BridgeResponse = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(r0.status, "error");
+        assert_eq!(r0.error_type, Some("RequestTooLarge".to_string()));
+    }
+
+    #[test]
+    fn test_bridge_stream_multi_request_ndjson() {
+        let input = concat!(
+            "{\"op\":\"is_secret_file\",\"path\":\".env\"}\n",
+            "\n",
+            "{\"op\":\"is_secret_file\",\"path\":\"README.md\"}\r\n",
+            "{\"op\":\"sanitize_header\",\"header\":\"docs/guide.md\"}\n"
+        );
+        let mut reader = std::io::Cursor::new(input.as_bytes());
+        let mut out: Vec<u8> = Vec::new();
+        run_bridge_stream_io(&mut reader, &mut out).expect("stream should succeed");
+
+        let out_str = String::from_utf8(out).expect("valid utf8 output");
+        let lines: Vec<&str> = out_str.lines().collect();
+        assert_eq!(lines.len(), 3);
+
+        let r0: BridgeResponse = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(r0.status, "ok");
+        assert_eq!(r0.result, Some(Value::Bool(true)));
+
+        let r1: BridgeResponse = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(r1.status, "ok");
+        assert_eq!(r1.result, Some(Value::Bool(false)));
+
+        let r2: BridgeResponse = serde_json::from_str(lines[2]).unwrap();
+        assert_eq!(r2.status, "ok");
+        assert_eq!(r2.result, Some(Value::String("docs/guide.md".to_string())));
+    }
+
+    #[test]
+    fn test_bridge_stream_oversized_frame_fail_closed() {
+        // Frame exceeding 16 MiB followed by a valid frame; worker must reject the oversized frame
+        // and immediately exit without processing subsequent frames.
+        let mut input = vec![b'a'; MAX_REQUEST_BYTES + 16];
+        input.push(b'\n');
+        input.extend_from_slice(b"{\"op\":\"is_secret_file\",\"path\":\".env\"}\n");
+
+        let mut reader = std::io::Cursor::new(input);
+        let mut out: Vec<u8> = Vec::new();
+        run_bridge_stream_io(&mut reader, &mut out).expect("stream should return Ok after error");
+
+        let out_str = String::from_utf8(out).expect("valid utf8 output");
+        let lines: Vec<&str> = out_str.lines().collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "worker must exit fail-closed after oversized frame"
+        );
+
+        let resp: BridgeResponse = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(resp.status, "error");
+        assert_eq!(resp.error_type, Some("RequestTooLarge".to_string()));
+    }
+
+    #[test]
+    fn test_bridge_stream_invalid_utf8_handled() {
+        let mut input: Vec<u8> = Vec::new();
+        input.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        input.extend_from_slice(b"{\"op\":\"is_secret_file\",\"path\":\".env\"}\n");
+
+        let mut reader = std::io::Cursor::new(input);
+        let mut out: Vec<u8> = Vec::new();
+        run_bridge_stream_io(&mut reader, &mut out).expect("stream should succeed");
+
+        let out_str = String::from_utf8(out).expect("valid utf8 output");
+        let lines: Vec<&str> = out_str.lines().collect();
+        assert_eq!(lines.len(), 2);
+
+        let r0: BridgeResponse = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(r0.status, "error");
+        assert_eq!(r0.error_type, Some("InvalidEncoding".to_string()));
+
+        let r1: BridgeResponse = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(r1.status, "ok");
+        assert_eq!(r1.result, Some(Value::Bool(true)));
+    }
+
+    #[test]
+    fn test_bridge_stream_clean_eof_shutdown() {
+        let mut reader = std::io::Cursor::new(b"".as_slice());
+        let mut out: Vec<u8> = Vec::new();
+        run_bridge_stream_io(&mut reader, &mut out).expect("empty EOF should exit cleanly");
+        assert!(out.is_empty());
     }
 }
