@@ -6,7 +6,8 @@ Synthesizes Overmind (`modal_shared/serving/capacity.py`, `gpu_selector.py`,
 
 Security invariants (T52, T54):
 - Pure-Python GGUF binary header parser fails closed on symlinks, bad magic, `version > 3`,
-  `tensor_count > 32768`, `kv_count > 16384`, strings > 64 KiB, or > 8 MiB header scan.
+  `tensor_count > 32768`, `kv_count > 16384`, strings > 64 KiB, array nesting >= 8, or > 8 MiB header scan.
+- Runtime admission and architecture resolution fail closed on invalid GGUF files by default.
 - Canonical prefix sorting operates only within an active TopicBranch after secret screening.
 """
 
@@ -332,7 +333,12 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
     }
 
 
-def resolve_model_arch(model_name: str, gguf_path: Optional[Path] = None, weight_gb: float = 0.0) -> ModelArchSpec:
+def resolve_model_arch(
+    model_name: str,
+    gguf_path: Optional[Path] = None,
+    weight_gb: float = 0.0,
+    strict_gguf: bool = True,
+) -> ModelArchSpec:
     """Resolves exact architecture from GGUF binary header first, then curated table, then size heuristic."""
     if gguf_path is not None:
         meta = inspect_gguf_metadata(gguf_path)
@@ -349,6 +355,9 @@ def resolve_model_arch(model_name: str, gguf_path: Optional[Path] = None, weight
                 params_b=est_b,
                 source="gguf-header",
             )
+        if strict_gguf:
+            err = meta.get("error") or "Invalid GGUF header"
+            raise ValueError(f"GGUF validation failed (T52): {err}")
 
     low = (model_name or "").lower().replace(":", "-").replace("_", "-")
     for tokens, cfg in CURATED_MODEL_ARCHS:
@@ -407,8 +416,75 @@ def solve_optimal_runtime_profile(
     n_parallel: int = 1,
 ) -> Dict[str, Any]:
     """Solves Pareto-optimal runtime configuration (`ngl`, `n_ctx`, `kv_dtype`, `cache_ram_mb`, `fit_mode`)."""
+    prof = (profile or "auto_balanced").strip().lower()
+    if prof == "max_context":
+        kv_dtype = "q4_0"
+        candidate_ctxs = [32768, 16384, 8192, 4096]
+    elif prof == "max_speed":
+        kv_dtype = "q8_0"
+        candidate_ctxs = [8192, 4096, 2048]
+    elif prof == "qlora_training_guard":
+        kv_dtype = "q8_0"
+        candidate_ctxs = [4096, 2048]
+    else:
+        prof = "auto_balanced"
+        kv_dtype = "q8_0"
+        candidate_ctxs = [16384, 8192, 4096, 2048]
+
+    dwm_reserve_mb = 640.0 if sys_is_windows() else 256.0
+    try:
+        arch = resolve_model_arch(model_name, gguf_path=gguf_path, weight_gb=weight_gb, strict_gguf=True)
+    except ValueError as exc:
+        snap_err = hw_snapshot or {}
+        mem_err = snap_err.get("memory") or {}
+        cpu_err = snap_err.get("cpu") or {}
+        gpus_err = (snap_err.get("gpu") or {}).get("gpus") or []
+        primary_gpu_err = gpus_err[0] if gpus_err else None
+        raw_phys_err = mem_err.get("avail_phys_mb")
+        phys_err = max(0.0, float(raw_phys_err)) if raw_phys_err is not None else 0.0
+        commit_tot_err = mem_err.get("commit_total_mb")
+        commit_lim_err = mem_err.get("commit_limit_mb")
+        if commit_lim_err is not None and commit_tot_err is not None:
+            commit_free_err = max(0.0, float(commit_lim_err) - float(commit_tot_err))
+        else:
+            commit_free_err = phys_err * 1.25
+        effective_ram_err = max(0.0, min(phys_err, commit_free_err))
+        vram_free_err = 0.0
+        vram_source_err = "none"
+        if primary_gpu_err:
+            if primary_gpu_err.get("vram_free_mb") is not None:
+                vram_free_err = float(primary_gpu_err["vram_free_mb"])
+                vram_source_err = "live-free"
+            elif primary_gpu_err.get("vram_total_mb") is not None:
+                vram_free_err = float(primary_gpu_err["vram_total_mb"]) * 0.85
+                vram_source_err = "reported-total"
+        phys_cores_err = int(cpu_err.get("physical_cores") or max(2, (os.cpu_count() or 4) // 2))
+        n_threads_err = max(2, min(12, phys_cores_err))
+        return {
+            "model": model_name,
+            "profile": prof,
+            "arch": None,
+            "fit_mode": "INVALID_GGUF",
+            "allowed": False,
+            "n_gpu_layers": 0,
+            "offload_layers_actual": 0,
+            "recommended_ctx_size": 0,
+            "kv_dtype": kv_dtype,
+            "kv_cache_gb": 0.0,
+            "kv_on_gpu": False,
+            "gpu_weights_gb": 0.0,
+            "ram_weights_gb": 0.0,
+            "cache_ram_mb": 0,
+            "fit_target_mb": int(dwm_reserve_mb + 256),
+            "n_threads": n_threads_err,
+            "vram_free_mb": round(vram_free_err, 1),
+            "vram_source": vram_source_err,
+            "effective_ram_mb": round(effective_ram_err, 1),
+            "wddm_spillover_risk": False,
+            "advisory": f"INVALID_GGUF: {exc}",
+        }
+
     snap = hw_snapshot or hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=10)
-    arch = resolve_model_arch(model_name, gguf_path=gguf_path, weight_gb=weight_gb)
     mem = snap.get("memory") or {}
     cpu = snap.get("cpu") or {}
     gpus = (snap.get("gpu") or {}).get("gpus") or []
@@ -444,27 +520,11 @@ def solve_optimal_runtime_profile(
             vram_free_mb = float(primary_gpu["vram_total_mb"]) * 0.85
             vram_source = "reported-total"
 
-    prof = (profile or "auto_balanced").strip().lower()
-    if prof == "max_context":
-        kv_dtype = "q4_0"
-        candidate_ctxs = [32768, 16384, 8192, 4096]
-    elif prof == "max_speed":
-        kv_dtype = "q8_0"
-        candidate_ctxs = [8192, 4096, 2048]
-    elif prof == "qlora_training_guard":
-        kv_dtype = "q8_0"
-        candidate_ctxs = [4096, 2048]
-    else:
-        prof = "auto_balanced"
-        kv_dtype = "q8_0"
-        candidate_ctxs = [16384, 8192, 4096, 2048]
-
     if requested_ctx and requested_ctx >= 1024:
         candidate_ctxs = [min(arch.native_ctx, int(requested_ctx)), *[c for c in candidate_ctxs if c < int(requested_ctx)]]
     else:
         candidate_ctxs = [min(arch.native_ctx, c) for c in candidate_ctxs]
 
-    dwm_reserve_mb = 640.0 if sys_is_windows() else 256.0
     compute_scratch_mb = max(320.0, min(1024.0, weight_gb * 96.0))
     usable_vram_mb = max(0.0, vram_free_mb - dwm_reserve_mb - compute_scratch_mb)
     weight_mb = max(256.0, float(weight_gb) * 1024.0)

@@ -576,8 +576,13 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
             res_scalar = model_resource_manager.inspect_gguf_metadata(bad_scalar)
             self.assertFalse(res_scalar["valid"])
             self.assertIn("error", res_scalar)
-            # resolve_model_arch falls back cleanly instead of raising TypeError/ValueError
-            fallback_spec = model_resource_manager.resolve_model_arch("qwen3-8b", gguf_path=bad_scalar)
+            # resolve_model_arch fails closed by default on invalid GGUF
+            with self.assertRaises(ValueError):
+                model_resource_manager.resolve_model_arch("qwen3-8b", gguf_path=bad_scalar)
+            # Explicit strict_gguf=False allows heuristic/curated fallback
+            fallback_spec = model_resource_manager.resolve_model_arch(
+                "qwen3-8b", gguf_path=bad_scalar, strict_gguf=False
+            )
             self.assertEqual(fallback_spec.source, "curated-arch")
 
             # Negative control: non-numeric elements inside per-layer array fail closed
@@ -590,6 +595,97 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
             res_arr = model_resource_manager.inspect_gguf_metadata(bad_arr)
             self.assertFalse(res_arr["valid"])
             self.assertIn("error", res_arr)
+
+    def test_gguf_nested_array_depth_limit_and_fail_closed_admission(self):
+        def _wstr(s: str) -> bytes:
+            b = s.encode("utf-8")
+            return struct.pack("<Q", len(b)) + b
+
+        def _write_nested_array_gguf(path: Path, nesting_depth: int) -> None:
+            buf = bytearray(b"GGUF")
+            buf += struct.pack("<IQQ", 3, 0, 1)
+            buf += _wstr("ignored.nested")
+            buf += struct.pack("<I", 9)  # outer vtype = ARRAY
+            for _ in range(nesting_depth - 1):
+                buf += struct.pack("<IQ", 9, 1)  # elem_type = ARRAY, len = 1
+            buf += struct.pack("<IQ", 4, 1)  # innermost elem_type = UINT32, len = 1
+            buf += struct.pack("<I", 42)
+            path.write_bytes(bytes(buf))
+
+        ample_hw = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16000.0, "commit_total_mb": 4000.0, "commit_limit_mb": 32000.0},
+            "gpu": {"gpus": [{"name": "Test GPU 12GB", "vram_free_mb": 10500.0, "vram_total_mb": 12288.0}]},
+        }
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Depth-limit boundary: MAX_GGUF_ARRAY_DEPTH succeeds, MAX_GGUF_ARRAY_DEPTH + 1 fails closed
+            max_depth = model_resource_manager.MAX_GGUF_ARRAY_DEPTH
+            at_limit = Path(td) / "nested_at_limit.gguf"
+            _write_nested_array_gguf(at_limit, max_depth)
+            at_limit_res = model_resource_manager.inspect_gguf_metadata(at_limit)
+            self.assertTrue(at_limit_res["valid"], f"Expected depth={max_depth} to pass: {at_limit_res}")
+
+            over_limit = Path(td) / "nested_over_limit.gguf"
+            _write_nested_array_gguf(over_limit, max_depth + 1)
+            over_limit_res = model_resource_manager.inspect_gguf_metadata(over_limit)
+            self.assertFalse(over_limit_res["valid"])
+            self.assertIn("depth", over_limit_res["error"].lower())
+
+            # 2. Adversarial 1,200-level nested array returns valid: False without RecursionError
+            deep_bomb = Path(td) / "nested_1200.gguf"
+            _write_nested_array_gguf(deep_bomb, 1200)
+            deep_res = model_resource_manager.inspect_gguf_metadata(deep_bomb)
+            self.assertFalse(deep_res["valid"])
+            self.assertIn("depth", deep_res["error"].lower())
+
+            # 3. Unexpected RecursionError in parser is caught and returned as valid: False
+            valid_gguf = Path(td) / "valid_qwen3.gguf"
+            _build_minimal_gguf(valid_gguf, arch="qwen3", layers=36, kv_heads=8, key_len=128, ctx=40960)
+            with mock.patch.object(
+                model_resource_manager, "_skip_or_read_gguf_value", side_effect=RecursionError("simulated recursion")
+            ):
+                rec_res = model_resource_manager.inspect_gguf_metadata(valid_gguf)
+            self.assertFalse(rec_res["valid"])
+            self.assertIn("simulated recursion", rec_res["error"])
+
+            # 4. T52-rejected GGUF files fail closed in resolve_model_arch & solve_optimal_runtime_profile
+            kv_bomb = Path(td) / "kv_bomb.gguf"
+            kv_bomb.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 0xFFFFFFFF))
+            bad_magic = Path(td) / "bad_magic.gguf"
+            bad_magic.write_bytes(b"NOPE" + b"\x00" * 64)
+
+            for bad_path in (kv_bomb, bad_magic, deep_bomb, over_limit):
+                with self.assertRaises(ValueError):
+                    model_resource_manager.resolve_model_arch("qwen3-8b", gguf_path=bad_path)
+                with self.assertRaises(ValueError):
+                    model_resource_manager.resolve_model_arch("unknown-7b-model", gguf_path=bad_path)
+
+                solved = model_resource_manager.solve_optimal_runtime_profile(
+                    "qwen3-8b", weight_gb=4.8, hw_snapshot=ample_hw, gguf_path=bad_path
+                )
+                self.assertFalse(solved["allowed"], f"Expected denied profile for {bad_path.name}")
+                self.assertEqual(solved["fit_mode"], "INVALID_GGUF")
+                self.assertEqual(solved["n_gpu_layers"], 0)
+                self.assertIn("T52", solved["advisory"])
+
+            # 5. build_model_fit_matrix stays resilient across mixed valid, invalid, and name-only models
+            matrix = model_resource_manager.build_model_fit_matrix(
+                [
+                    {"name": "qwen3-valid", "size_gb": 4.8, "path": str(valid_gguf)},
+                    {"name": "qwen3-corrupt", "size_gb": 4.8, "path": str(kv_bomb)},
+                    {"name": "qwen3-8b", "size_gb": 4.8},
+                ],
+                hw_snapshot=ample_hw,
+            )
+            self.assertEqual(len(matrix), 3)
+            self.assertTrue(matrix[0]["allowed"])
+            self.assertEqual(matrix[0]["arch"]["source"], "gguf-header")
+            self.assertFalse(matrix[1]["allowed"])
+            self.assertEqual(matrix[1]["fit_mode"], "INVALID_GGUF")
+            self.assertEqual(matrix[1]["n_gpu_layers"], 0)
+            self.assertTrue(matrix[2]["allowed"])
+            self.assertEqual(matrix[2]["arch"]["source"], "curated-arch")
 
     def test_solver_zero_ram_fails_closed_and_tight_vram_avoids_full_gpu_overcommit(self):
         # 1. Zero free physical RAM must stay 0.0 MB and fail closed (not substitute 4096 MB)
@@ -882,8 +978,12 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
             self.assertFalse(res["valid"])
             self.assertIn("depth", res["error"].lower())
 
-            # resolve_model_arch falls back cleanly to curated spec on malformed GGUF
-            spec = model_resource_manager.resolve_model_arch("qwen3.5:4b", gguf_path=nested_path)
+            # resolve_model_arch fails closed by default on malformed GGUF; explicit strict_gguf=False allows fallback
+            with self.assertRaises(ValueError):
+                model_resource_manager.resolve_model_arch("qwen3.5:4b", gguf_path=nested_path)
+            spec = model_resource_manager.resolve_model_arch(
+                "qwen3.5:4b", gguf_path=nested_path, strict_gguf=False
+            )
             self.assertEqual(spec.source, "curated-arch")
 
             # Defense-in-depth negative control: unexpected RecursionError returns valid=False

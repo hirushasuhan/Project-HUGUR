@@ -995,6 +995,67 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
                 self.assertTrue(ok2)
                 self.assertNotIn("--no-kv-offload", captured_cmds[-1])
 
+    def test_gguf_fail_closed_runtime_admission_and_unmocked_llama_server_rejection(self) -> None:
+        import struct
+
+        def _wstr(s: str) -> bytes:
+            b = s.encode("utf-8")
+            return struct.pack("<Q", len(b)) + b
+
+        ample_sys_snap = {"avail_ram_mb": 16384.0, "budget": SimpleNamespace(compute_tier="HIGH")}
+        ample_deep_snap = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16384.0, "commit_total_mb": 4000.0, "commit_limit_mb": 32000.0},
+            "gpu": {"gpus": [{"name": "Test GPU 12GB", "vram_free_mb": 10500.0, "vram_total_mb": 12288.0}]},
+        }
+
+        with tempfile.TemporaryDirectory() as td:
+            kv_bomb = Path(td) / "kv_bomb.gguf"
+            kv_bomb.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 0xFFFFFFFF))
+
+            bad_magic = Path(td) / "bad_magic.gguf"
+            bad_magic.write_bytes(b"NOPE" + b"\x00" * 64)
+
+            nested_1200 = Path(td) / "nested_1200.gguf"
+            nbuf = bytearray(b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + _wstr("ignored.nested") + struct.pack("<I", 9))
+            for _ in range(1199):
+                nbuf += struct.pack("<IQ", 9, 1)
+            nbuf += struct.pack("<IQ", 4, 1) + struct.pack("<I", 1)
+            nested_1200.write_bytes(bytes(nbuf))
+
+            fake_bin = Path(td) / "llama-server"
+            fake_bin.write_bytes(b"BIN")
+
+            for bad_gguf in (kv_bomb, bad_magic, nested_1200):
+                for mode in ("1", "0"):
+                    # 1. check_runtime_admission rejects invalid GGUF in both KV-physics and legacy modes
+                    with patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": mode}), \
+                         patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=ample_sys_snap), \
+                         patch.object(local_sidecars.hardware_deep_probe, "get_deep_hardware_snapshot", return_value=ample_deep_snap), \
+                         patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=12288):
+                        adm = local_sidecars.check_runtime_admission("qwen3-8b", 4.8, gguf_path=bad_gguf)
+                        self.assertFalse(adm["allowed"], f"Expected rejection for {bad_gguf.name} in mode={mode}")
+                        self.assertEqual(adm["fit_mode"], "INVALID_GGUF")
+                        self.assertEqual(adm["recommended_gpu_layers"], 0)
+                        self.assertIn("T52", adm["reason"])
+
+                    # 2. Unmocked ensure_llama_server rejects invalid GGUF without calling subprocess.Popen
+                    sc = local_sidecars.SidecarRuntimeManager()
+                    with patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": mode}), \
+                         patch.object(sc, "is_llama_server_running", return_value=False), \
+                         patch.object(local_sidecars, "find_llama_server_binary", return_value=fake_bin), \
+                         patch.object(local_sidecars.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=ample_sys_snap), \
+                         patch.object(local_sidecars.hardware_deep_probe, "get_deep_hardware_snapshot", return_value=ample_deep_snap), \
+                         patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=12288), \
+                         patch.object(local_sidecars.subprocess, "Popen") as mock_popen:
+                        ok, reason = sc.ensure_llama_server(model_path=bad_gguf, timeout=5.0)
+                        self.assertFalse(ok, f"Expected launch rejection for {bad_gguf.name} in mode={mode}")
+                        self.assertIn("T52", reason)
+                        self.assertFalse(
+                            any(str(fake_bin) in str(c) for c in mock_popen.call_args_list),
+                            f"llama-server must not be spawned on invalid GGUF: {mock_popen.call_args_list}",
+                        )
+
     def test_assess_model_hardware_fit_hoisted_vs_direct_parity_all_modes(self) -> None:
         cases = [
             # (expected_mode, model_name, size_gb, avail_ram_mb, vram_mb)

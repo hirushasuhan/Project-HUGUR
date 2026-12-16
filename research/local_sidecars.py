@@ -408,6 +408,24 @@ def check_runtime_admission(
     snap = hardware_telemetry.HardwareTelemetry().get_system_snapshot()
     tier = snap["budget"].compute_tier
 
+    if gguf_path is not None:
+        meta = model_resource_manager.inspect_gguf_metadata(gguf_path)
+        if not meta.get("valid"):
+            err = meta.get("error") or "Invalid GGUF header"
+            raw_avail = snap.get("avail_ram_mb")
+            avail_ram_fallback = round(max(0.0, float(raw_avail)), 1) if raw_avail is not None else 0.0
+            return {
+                "allowed": False,
+                "tier": tier,
+                "fit_mode": "INVALID_GGUF",
+                "recommended_gpu_layers": 0,
+                "recommended_ctx_size": 0,
+                "kv_on_gpu": False,
+                "avail_ram_mb": avail_ram_fallback,
+                "vram_mb": _detect_nvidia_vram_mb(),
+                "reason": f"Admission blocked (T52 invalid GGUF): {err}",
+            }
+
     if os.environ.get("HUGUR_KV_PHYSICS_ADMISSION", "1") != "0":
         try:
             deep_snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=10)
