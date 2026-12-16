@@ -378,6 +378,8 @@ def open_native_folder_dialog(
 
 def is_ollama_port_open(host: str = "127.0.0.1", port: int = 11434, timeout: float = 0.5) -> bool:
     """Return True if TCP loopback port is currently accepting connections."""
+    if str(host).strip().lower() not in ("127.0.0.1", "::1", "localhost"):
+        return False
     try:
         with socket.create_connection((host, port), timeout=timeout):
             return True

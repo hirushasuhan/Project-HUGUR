@@ -84,6 +84,7 @@ APPROVED_SOCKET_MODULES: Dict[str, str] = {
     "research/sandbox_win32.py": "Win32 AppContainer sandbox boundary probe ephemeral loopback listener.",
     "research/terminal_executor.py": "Loopback TCP port readiness probe (_probe_tcp_open restricted to 127.0.0.1).",
     "desktop/bridge_server.py": "Ephemeral 127.0.0.1 port selection for local bridge HTTP server.",
+    "desktop/platform_ops.py": "Loopback-only TCP port release probe (is_ollama_port_open restricted to 127.0.0.1/::1/localhost).",
 }
 
 ALLOWLIST_BY_CATEGORY: Dict[str, Dict[str, str]] = {

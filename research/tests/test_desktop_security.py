@@ -1841,6 +1841,7 @@ const sandbox = {
     release_notes: `### What's New & Fixed\n- Upgrade **v1.5 -> v1.6** safely\n- ${canary}`,
   },
   updatePollingTimer: null,
+  _isSoftwareUpdateActive: false,
 };
 vm.runInNewContext(`${escMatch[0]}\n${modalMatch[0]}\nopenSoftwareUpdateModal();`, sandbox);
 process.stdout.write(elements['modal-release-notes-content'].innerHTML);
