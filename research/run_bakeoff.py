@@ -9,65 +9,32 @@ Measures: RAM Delta, Footprint, Latency, pass@1, Singlish score, Doc accuracy, T
 
 import json
 import os
-import re
 import sys
-import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
 from hardware_telemetry import HardwareBudget, HardwareTelemetry
-from reasoner import LocalLLMReasoner, TemplateReasoner
+from reasoner import LocalLLMReasoner
 
-
-def extract_python_code(raw_text: str) -> str:
-    """Extracts python code from markdown code fences or returns raw text."""
-    py_matches = re.findall(r"```(?:python|py)\s*\n?([\s\S]*?)```", raw_text, re.IGNORECASE)
-    if py_matches:
-        valid_blocks = [m.strip() for m in py_matches if m.strip()]
-        if valid_blocks:
-            return max(valid_blocks, key=len)
-
-    generic_matches = re.findall(r"```(?:\w+)?\s*\n?([\s\S]*?)```", raw_text)
-    for m in generic_matches:
-        cleaned = m.strip()
-        if cleaned and cleaned.lower() not in ("markdown", "python", "py"):
-            return cleaned
-
-    return raw_text.strip()
-
-
-def run_with_timeout(fn: Any, args: tuple = (), timeout: float = 2.0) -> Tuple[bool, Any]:
-    """Runs a callable in a worker thread with timeout to contain infinite loops."""
-    res_box = [False, None]
-
-    def target():
-        try:
-            res_box[1] = fn(*args)
-            res_box[0] = True
-        except Exception as e:
-            res_box[1] = e
-
-    t = threading.Thread(target=target)
-    t.daemon = True
-    t.start()
-    t.join(timeout=timeout)
-
-    if t.is_alive():
-        return False, TimeoutError(f"Execution exceeded timeout of {timeout}s")
-    if isinstance(res_box[1], Exception):
-        return False, res_box[1]
-    return res_box[0], res_box[1]
+if __package__:
+    from .code_extraction import extract_python_code
+else:
+    from code_extraction import extract_python_code
 
 
 from safe_code_runner import run_isolated_task_eval
 
 
-def evaluate_coding_task(code_str: str, entry_point: str, test_fns: List[Any], timeout_sec: float = 2.0) -> Tuple[bool, str]:
+def evaluate_coding_task(
+    code_str: str, entry_point: str, test_fns: List[Any], timeout_sec: float = 2.0
+) -> Tuple[bool, str]:
     """Evaluates untrusted model code against hidden unit tests in an isolated sandbox subprocess."""
     for idx, test_fn in enumerate(test_fns):
-        passed, msg = run_isolated_task_eval(code_str, entry_point, test_fn, timeout_sec=timeout_sec)
+        passed, msg = run_isolated_task_eval(
+            code_str, entry_point, test_fn, timeout_sec=timeout_sec
+        )
         if not passed:
             return False, f"Hidden test #{idx + 1} failed: {msg}"
     return True, "Passed all hidden tests"
@@ -80,21 +47,27 @@ def evaluate_model_bakeoff(
     think: Optional[bool] = None,
 ) -> Dict[str, Any]:
     think_label = f" (think={think})" if think is not None else ""
-    print(f"\n=======================================================")
+    print("\n=======================================================")
     print(f"BAKE-OFF EVALUATION: {model_name}{think_label}")
-    print(f"=======================================================")
+    print("=======================================================")
 
     root_dir = os.path.dirname(os.path.abspath(__file__))
     eval_dir = os.path.join(root_dir, "eval_sets")
 
     with open(os.path.join(eval_dir, "coding_tasks.json"), "r", encoding="utf-8") as f:
         coding_tasks = json.load(f)
-    with open(os.path.join(eval_dir, "singlish_prompts.json"), "r", encoding="utf-8") as f:
+    with open(
+        os.path.join(eval_dir, "singlish_prompts.json"), "r", encoding="utf-8"
+    ) as f:
         singlish_prompts = json.load(f)
-    with open(os.path.join(eval_dir, "doc_analysis_tasks.json"), "r", encoding="utf-8") as f:
+    with open(
+        os.path.join(eval_dir, "doc_analysis_tasks.json"), "r", encoding="utf-8"
+    ) as f:
         doc_tasks = json.load(f)
 
-    reasoner = LocalLLMReasoner(base_url=base_url, model=model_name, timeout=45.0, think=think)
+    reasoner = LocalLLMReasoner(
+        base_url=base_url, model=model_name, timeout=45.0, think=think
+    )
     telem = HardwareTelemetry()
 
     # Read initial RAM
@@ -115,7 +88,6 @@ def evaluate_model_bakeoff(
     code_passed = 0
     code_latencies = []
     has_thinking = False
-    has_truncation = False
     truncated_tasks = []
 
     sys_code = "You are an expert Python software engineer. Output ONLY valid Python code inside a ```python block. Do not add markdown wrappers or explanations."
@@ -130,14 +102,19 @@ def evaluate_model_bakeoff(
             resp = reasoner.reason(query=prompt, context=None, budget=budget)
             lat = round(time.time() - t0, 2)
             code_latencies.append(lat)
-            if getattr(reasoner, "last_thinking_detected", False) or "<think>" in resp or "</think>" in resp:
+            if (
+                getattr(reasoner, "last_thinking_detected", False)
+                or "<think>" in resp
+                or "</think>" in resp
+            ):
                 has_thinking = True
             if getattr(reasoner, "last_truncated", False) or "[TRUNCATED:" in resp:
-                has_truncation = True
                 if tid not in truncated_tasks:
                     truncated_tasks.append(tid)
             code = extract_python_code(resp)
-            passed, reason = evaluate_coding_task(code, entry, HIDDEN_TESTS.get(tid, []))
+            passed, reason = evaluate_coding_task(
+                code, entry, HIDDEN_TESTS.get(tid, [])
+            )
         except Exception as e:
             lat = round(time.time() - t0, 2)
             code_latencies.append(lat)
@@ -150,7 +127,9 @@ def evaluate_model_bakeoff(
         else:
             print(f"  [{tid}] {t['name']}: FAIL ({reason}) ({lat}s)")
 
-        coding_results.append({"id": tid, "passed": passed, "reason": reason, "latency": lat})
+        coding_results.append(
+            {"id": tid, "passed": passed, "reason": reason, "latency": lat}
+        )
 
     # 2. Evaluate Singlish / Sinhala Prompts (10)
     print("\n[Set 2: Singlish / Sinhala Prompts (10)]")
@@ -167,11 +146,14 @@ def evaluate_model_bakeoff(
             if getattr(reasoner, "last_thinking_detected", False) or "<think>" in resp:
                 has_thinking = True
             if getattr(reasoner, "last_truncated", False) or "[TRUNCATED:" in resp:
-                has_truncation = True
                 if sid not in truncated_tasks:
                     truncated_tasks.append(sid)
             # Automated keyword scoring as objective baseline
-            kw_matches = [kw for kw in s.get("expected_keywords", []) if kw.lower() in resp.lower()]
+            kw_matches = [
+                kw
+                for kw in s.get("expected_keywords", [])
+                if kw.lower() in resp.lower()
+            ]
             kw_ratio = len(kw_matches) / max(1, len(s.get("expected_keywords", [])))
             if kw_ratio >= 0.75:
                 score = 2
@@ -186,13 +168,17 @@ def evaluate_model_bakeoff(
             kw_matches = []
 
         singlish_total_score += score
-        print(f"  [{sid}] Score={score}/2 (Keywords: {len(kw_matches)}/{len(s.get('expected_keywords', []))}) ({lat}s)")
-        singlish_results.append({
-            "id": sid,
-            "score": score,
-            "response_sample": resp[:250],
-            "latency": lat,
-        })
+        print(
+            f"  [{sid}] Score={score}/2 (Keywords: {len(kw_matches)}/{len(s.get('expected_keywords', []))}) ({lat}s)"
+        )
+        singlish_results.append(
+            {
+                "id": sid,
+                "score": score,
+                "response_sample": resp[:250],
+                "latency": lat,
+            }
+        )
 
     # 3. Evaluate Document Analysis Tasks
     print(f"\n[Set 3: Document Analysis Tasks ({len(doc_tasks)})]")
@@ -210,7 +196,6 @@ def evaluate_model_bakeoff(
             if getattr(reasoner, "last_thinking_detected", False) or "<think>" in resp:
                 has_thinking = True
             if getattr(reasoner, "last_truncated", False) or "[TRUNCATED:" in resp:
-                has_truncation = True
                 if did not in truncated_tasks:
                     truncated_tasks.append(did)
             # Check if ground truth keywords are in the answer
@@ -227,12 +212,14 @@ def evaluate_model_bakeoff(
         else:
             print(f"  [{did}]: FAIL ({lat}s)")
 
-        doc_results.append({
-            "id": did,
-            "passed": match,
-            "response": resp[:200],
-            "latency": lat,
-        })
+        doc_results.append(
+            {
+                "id": did,
+                "passed": match,
+                "response": resp[:200],
+                "latency": lat,
+            }
+        )
 
     # Measure RAM drop and model footprint
     snap_after = telem.get_system_snapshot()
@@ -242,26 +229,36 @@ def evaluate_model_bakeoff(
     # Footprint via Ollama ps
     footprint_mb = 0.0
     try:
-        import urllib.request
-        with urllib.request.urlopen(f"{ollama_base}/api/ps", timeout=2) as r:
-            ps_data = json.loads(r.read().decode())
-            for m in ps_data.get("models", []):
-                if model_name.split(":")[0] in m.get("name", ""):
-                    footprint_mb = round((m.get("size", 0) or m.get("size_vram", 0)) / (1024 * 1024), 1)
+        try:
+            from research.service_manager import fetch_ollama_ps
+        except ImportError:
+            from service_manager import fetch_ollama_ps
+        ps_data = fetch_ollama_ps(ollama_base, timeout=2.0)
+        for m in ps_data.get("models", []):
+            if model_name.split(":")[0] in m.get("name", ""):
+                footprint_mb = round(
+                    (m.get("size", 0) or m.get("size_vram", 0)) / (1024 * 1024), 1
+                )
     except Exception:
         pass
 
     # Query Ollama version
     ollama_ver = "unknown"
     try:
-        import urllib.request
-        with urllib.request.urlopen(f"{ollama_base}/api/version", timeout=2) as r:
-            ollama_ver = json.loads(r.read().decode()).get("version", "unknown")
+        try:
+            from research.service_manager import fetch_ollama_version
+        except ImportError:
+            from service_manager import fetch_ollama_version
+        ollama_ver = fetch_ollama_version(ollama_base, timeout=2.0).get(
+            "version", "unknown"
+        )
     except Exception:
         pass
 
     # Load frozen eval hashes
-    hashes_file = os.path.join(os.path.dirname(root_dir), "docs", "evidence", "eval_sets_hashes.json")
+    hashes_file = os.path.join(
+        os.path.dirname(root_dir), "docs", "evidence", "eval_sets_hashes.json"
+    )
     eval_hashes = {}
     if os.path.exists(hashes_file):
         try:
@@ -283,7 +280,9 @@ def evaluate_model_bakeoff(
     standard_host_delta = model_prof.get("host_delta_mb", ram_delta)
     standard_footprint = model_prof.get("model_footprint_mb", footprint_mb)
 
-    avg_code_lat = round(sum(code_latencies) / len(code_latencies), 2) if code_latencies else 0.0
+    avg_code_lat = (
+        round(sum(code_latencies) / len(code_latencies), 2) if code_latencies else 0.0
+    )
 
     summary = {
         "model": model_name,
@@ -317,12 +316,20 @@ def evaluate_model_bakeoff(
     print(f"Singlish Score:       {summary['singlish_score']}", flush=True)
     print(f"Doc Analysis Score:   {summary['doc_analysis_score']}", flush=True)
     print(f"Avg Coding Latency:   {avg_code_lat}s", flush=True)
-    print(f"Host RAM Delta:       {standard_host_delta} MB (standardized median)", flush=True)
+    print(
+        f"Host RAM Delta:       {standard_host_delta} MB (standardized median)",
+        flush=True,
+    )
     print(f"Live Measured Delta:  {ram_delta} MB", flush=True)
     print(f"Footprint (RAM/VRAM): {standard_footprint} MB", flush=True)
     print(f"Thinking Mode:        {has_thinking}", flush=True)
-    print(f"Truncated Tasks:      {truncated_tasks if truncated_tasks else 'None'}", flush=True)
-    print(f"Low Confidence Flag:  {summary['run_metadata']['low_confidence']}", flush=True)
+    print(
+        f"Truncated Tasks:      {truncated_tasks if truncated_tasks else 'None'}",
+        flush=True,
+    )
+    print(
+        f"Low Confidence Flag:  {summary['run_metadata']['low_confidence']}", flush=True
+    )
     print("-----------------------------------------", flush=True)
 
     # Save to docs/evidence/m1_bakeoff_results.json
@@ -348,14 +355,11 @@ def evaluate_model_bakeoff(
 
 def unload_model(model_name: str, base_url: str = "http://127.0.0.1:11434"):
     try:
-        import urllib.request
-        req = urllib.request.Request(
-            f"{base_url}/api/generate",
-            data=json.dumps({"model": model_name, "keep_alive": 0}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            resp.read()
+        try:
+            from research.service_manager import evict_ollama_model
+        except ImportError:
+            from service_manager import evict_ollama_model
+        evict_ollama_model(model_name, endpoint=base_url, timeout=5.0)
     except Exception:
         pass
     time.sleep(1.0)
@@ -363,10 +367,17 @@ def unload_model(model_name: str, base_url: str = "http://127.0.0.1:11434"):
 
 if __name__ == "__main__":
     import argparse
+
     parser = argparse.ArgumentParser(description="M1 Bake-off Evaluation")
-    parser.add_argument("model", nargs="?", default="qwen2.5-coder:1.5b", help="Model name to evaluate")
-    parser.add_argument("--no-think", action="store_true", help="Disable thinking mode (think=False)")
-    parser.add_argument("--batch", action="store_true", help="Run batch evaluation over all models")
+    parser.add_argument(
+        "model", nargs="?", default="qwen2.5-coder:1.5b", help="Model name to evaluate"
+    )
+    parser.add_argument(
+        "--no-think", action="store_true", help="Disable thinking mode (think=False)"
+    )
+    parser.add_argument(
+        "--batch", action="store_true", help="Run batch evaluation over all models"
+    )
     args = parser.parse_args()
 
     think_opt = False if args.no_think else None
@@ -384,11 +395,14 @@ if __name__ == "__main__":
             time.sleep(2.0)
             try:
                 # Use think=False for reasoning models if specified or by default
-                m_think = False if (args.no_think or m in ("qwen3.5:4b", "gemma4:e2b")) else None
+                m_think = (
+                    False
+                    if (args.no_think or m in ("qwen3.5:4b", "gemma4:e2b"))
+                    else None
+                )
                 evaluate_model_bakeoff(m, think=m_think)
             except Exception as e:
                 print(f"Model {m} evaluation failed: {e}", flush=True)
             unload_model(m)
     else:
         evaluate_model_bakeoff(args.model, think=think_opt)
-

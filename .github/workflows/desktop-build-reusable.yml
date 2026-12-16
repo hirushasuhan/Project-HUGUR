@@ -1,0 +1,91 @@
+name: Desktop Build (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      build-profile:
+        description: 'Cargo build profile for desktop/src-tauri (debug or release)'
+        required: false
+        type: string
+        default: 'debug'
+      upload-artifacts:
+        description: 'Upload compiled desktop binaries as workflow artifacts'
+        required: false
+        type: boolean
+        default: false
+      artifact-name:
+        description: 'Name of the uploaded desktop artifact when upload-artifacts is true'
+        required: false
+        type: string
+        default: 'desktop-build-artifacts'
+
+jobs:
+  build-desktop:
+    name: Build Desktop Studio (${{ inputs.build-profile }})
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Validate build-profile input
+        shell: pwsh
+        env:
+          BUILD_PROFILE: ${{ inputs.build-profile }}
+        run: |
+          $profile = $env:BUILD_PROFILE
+          if ($profile -ne "debug" -and $profile -ne "release") {
+            Write-Error "Invalid build-profile '$profile'. Expected 'debug' or 'release'."
+            exit 1
+          }
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Tauri 2.0 Desktop Application (${{ inputs.build-profile }})
+        working-directory: desktop/src-tauri
+        shell: pwsh
+        env:
+          BUILD_PROFILE: ${{ inputs.build-profile }}
+        run: |
+          if ($env:BUILD_PROFILE -eq "release") {
+            cargo build --release
+          } else {
+            cargo build
+          }
+
+      - name: Build Desktop Win32 Helpers (Folder Picker & UIA Agent)
+        shell: pwsh
+        run: |
+          $fw = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
+          $csc = "$fw\csc.exe"
+          $wpf = "$fw\WPF"
+          if (-not (Test-Path $csc)) {
+            Write-Error "Required C# compiler not found at $csc"
+            exit 1
+          }
+          if (-not (Test-Path "desktop\bin\pai_folder_picker.cs")) {
+            Write-Error "Missing desktop\bin\pai_folder_picker.cs"
+            exit 1
+          }
+          & $csc /nologo /target:winexe /out:desktop\bin\pai_folder_picker.exe /r:System.Windows.Forms.dll,System.Drawing.dll desktop\bin\pai_folder_picker.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          if (-not (Test-Path "desktop\bin\pai_ui_agent.cs")) {
+            Write-Error "Missing desktop\bin\pai_ui_agent.cs"
+            exit 1
+          }
+          & $csc /nologo /target:exe /lib:$wpf /out:desktop\bin\pai_ui_agent.exe /r:UIAutomationClient.dll,UIAutomationTypes.dll,WindowsBase.dll,System.Drawing.dll,System.Windows.Forms.dll desktop\bin\pai_ui_agent.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Desktop Build Artifacts
+        if: ${{ inputs.upload-artifacts }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact-name }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            desktop/src-tauri/target/${{ inputs.build-profile }}/hugur-desktop.exe
+            desktop/bin/pai_folder_picker.exe
+            desktop/bin/pai_ui_agent.exe
