@@ -125,6 +125,180 @@ class TestOpenAILocalServer(unittest.TestCase):
         finally:
             blocker.close()
 
+    def test_bind_before_swap_success_commits_config_and_closes_old_listener(self):
+        port_a = self.port
+        port_b = _alloc_free_port()
+        while port_b == port_a:
+            port_b = _alloc_free_port()
+
+        start_res = self.srv.start(port=port_a)
+        self.assertTrue(start_res["success"])
+        self.assertTrue(start_res["running"])
+        orig_key = self.srv.api_key
+
+        with patch.object(
+            bridge_server, "get_all_installed_local_models", return_value=([], False)
+        ):
+            req_a = urllib.request.Request(
+                f"http://127.0.0.1:{port_a}/v1/models",
+                headers={"Authorization": f"Bearer {orig_key}"},
+            )
+            with urllib.request.urlopen(req_a, timeout=5) as resp_a:
+                self.assertEqual(resp_a.status, 200)
+
+            upd = self.srv.update_config(
+                {
+                    "port": port_b,
+                    "require_auth": False,
+                    "cors_enabled": True,
+                    "cors_allowed_origins": ["http://127.0.0.1:3000"],
+                    "auto_start": True,
+                    "rotate_key": True,
+                }
+            )
+            self.assertTrue(upd["success"])
+            self.assertTrue(upd["running"])
+            self.assertEqual(upd["port"], port_b)
+            self.assertEqual(upd["base_url"], f"http://127.0.0.1:{port_b}/v1")
+            self.assertFalse(upd["require_auth"])
+            self.assertTrue(upd["cors_enabled"])
+            self.assertTrue(upd["auto_start"])
+            self.assertNotEqual(upd["api_key"], orig_key)
+
+            # New port serves /v1/models immediately with committed require_auth=False
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{port_b}/v1/models", timeout=5
+            ) as resp_b:
+                self.assertEqual(resp_b.status, 200)
+
+        # Superseded listener on port_a is closed cleanly
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(("127.0.0.1", port_a))
+
+        # Disk config matches in-memory state identically
+        disk_cfg = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(disk_cfg["port"], self.srv.port)
+        self.assertEqual(disk_cfg["require_auth"], self.srv.require_auth)
+        self.assertEqual(disk_cfg["cors_enabled"], self.srv.cors_enabled)
+        self.assertEqual(
+            disk_cfg["cors_allowed_origins"], self.srv.cors_allowed_origins
+        )
+        self.assertEqual(disk_cfg["auto_start"], self.srv.auto_start)
+        self.assertEqual(disk_cfg["api_key"], self.srv.api_key)
+
+    def test_port_conflict_preserves_live_listener_and_rolls_back_config(self):
+        import errno as _errno
+
+        port_a = self.port
+        port_b = _alloc_free_port()
+        while port_b == port_a:
+            port_b = _alloc_free_port()
+
+        start_res = self.srv.start(port=port_a)
+        self.assertTrue(start_res["success"])
+        self.assertTrue(start_res["running"])
+        orig_key = self.srv.api_key
+        orig_disk = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            blocker.bind(("127.0.0.1", port_b))
+            blocker.listen(1)
+
+            with patch.object(
+                bridge_server,
+                "get_all_installed_local_models",
+                return_value=([], False),
+            ):
+                # 1. Direct start() on occupied port keeps original listener alive
+                res_start = self.srv.start(port=port_b)
+                self.assertFalse(res_start["success"])
+                self.assertTrue(res_start["running"])
+                self.assertTrue(res_start["port_conflict"])
+                self.assertEqual(res_start["port"], port_a)
+                self.assertEqual(res_start["base_url"], f"http://127.0.0.1:{port_a}/v1")
+                alt_port = res_start["suggested_port"]
+                self.assertIsInstance(alt_port, int)
+                self.assertNotEqual(alt_port, port_b)
+
+                # Original listener still serves /v1/models
+                req_a = urllib.request.Request(
+                    f"http://127.0.0.1:{port_a}/v1/models",
+                    headers={"Authorization": f"Bearer {orig_key}"},
+                )
+                with urllib.request.urlopen(req_a, timeout=5) as resp_a:
+                    self.assertEqual(resp_a.status, 200)
+
+                # 2. update_config() with occupied port + other edits rolls back atomically
+                res_upd = self.srv.update_config(
+                    {
+                        "port": port_b,
+                        "require_auth": False,
+                        "cors_enabled": True,
+                        "cors_allowed_origins": ["http://127.0.0.1:3000"],
+                        "auto_start": True,
+                        "rotate_key": True,
+                    }
+                )
+                self.assertFalse(res_upd["success"])
+                self.assertTrue(res_upd["running"])
+                self.assertTrue(res_upd["port_conflict"])
+                self.assertEqual(res_upd["port"], port_a)
+                self.assertTrue(res_upd["require_auth"])
+                self.assertFalse(res_upd["cors_enabled"])
+                self.assertFalse(res_upd["auto_start"])
+                self.assertEqual(res_upd["api_key"], orig_key)
+
+                # Memory and disk remain identical to pre-conflict state
+                disk_after = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(disk_after, orig_disk)
+                self.assertEqual(self.srv.port, disk_after["port"])
+                self.assertEqual(self.srv.require_auth, disk_after["require_auth"])
+                self.assertEqual(self.srv.cors_enabled, disk_after["cors_enabled"])
+                self.assertEqual(
+                    self.srv.cors_allowed_origins, disk_after["cors_allowed_origins"]
+                )
+                self.assertEqual(self.srv.auto_start, disk_after["auto_start"])
+                self.assertEqual(self.srv.api_key, disk_after["api_key"])
+
+                # Auth is still enforced with original key on port_a
+                with urllib.request.urlopen(req_a, timeout=5) as resp_a2:
+                    self.assertEqual(resp_a2.status, 200)
+                with self.assertRaises(urllib.error.HTTPError) as unauth_ctx:
+                    urllib.request.urlopen(
+                        f"http://127.0.0.1:{port_a}/v1/models", timeout=5
+                    )
+                self.assertEqual(unauth_ctx.exception.code, 401)
+
+                # 3. Non-EADDRINUSE OSError also preserves live listener and rolls back
+                perm_exc = OSError(_errno.EACCES, "Permission denied")
+                with patch.object(
+                    bridge_server, "_LoopbackOpenAIHTTPServer", side_effect=perm_exc
+                ):
+                    res_err = self.srv.update_config(
+                        {"port": port_b, "require_auth": False}
+                    )
+                self.assertFalse(res_err["success"])
+                self.assertTrue(res_err["running"])
+                self.assertFalse(res_err["port_conflict"])
+                self.assertEqual(res_err["port"], port_a)
+                self.assertTrue(self.srv.require_auth)
+
+                # 4. Retrying with suggested free port succeeds and commits atomically
+                res_retry = self.srv.update_config(
+                    {"port": alt_port, "cors_enabled": True}
+                )
+                self.assertTrue(res_retry["success"])
+                self.assertTrue(res_retry["running"])
+                self.assertEqual(res_retry["port"], alt_port)
+                self.assertTrue(res_retry["cors_enabled"])
+                disk_retry = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(disk_retry["port"], alt_port)
+                self.assertTrue(disk_retry["cors_enabled"])
+        finally:
+            blocker.close()
+
     def test_windows_disables_so_reuseaddr_for_port_conflict_detection(self):
         import os
 
@@ -1016,6 +1190,91 @@ class TestBridgeLocalServerControlEndpoints(unittest.TestCase):
                     stop_data = json.loads(sresp.read().decode("utf-8"))
                 self.assertFalse(stop_data["running"])
         finally:
+            iso_srv.stop()
+            tmp.cleanup()
+
+    def test_config_port_conflict_returns_409_with_live_running_status(self):
+        tmp = tempfile.TemporaryDirectory()
+        cfg_path = Path(tmp.name) / "local_server_config.json"
+        iso_srv = OpenAILocalServer(config_path=cfg_path)
+        port_a = _alloc_free_port()
+        port_b = _alloc_free_port()
+        while port_b == port_a:
+            port_b = _alloc_free_port()
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            blocker.bind(("127.0.0.1", port_b))
+            blocker.listen(1)
+            with (
+                patch.object(bridge_server, "_openai_local_server", iso_srv),
+                patch.object(
+                    bridge_server,
+                    "get_all_installed_local_models",
+                    return_value=([], False),
+                ),
+            ):
+                req_start = urllib.request.Request(
+                    f"{self.base_url}/api/local-server/start",
+                    data=json.dumps({"port": port_a}).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_start, timeout=5) as resp:
+                    start_data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(start_data["running"])
+                self.assertEqual(start_data["port"], port_a)
+
+                # /v1/models succeeds before conflict
+                mreq = urllib.request.Request(
+                    f"http://127.0.0.1:{port_a}/v1/models",
+                    headers={"Authorization": f"Bearer {start_data['api_key']}"},
+                )
+                with urllib.request.urlopen(mreq, timeout=5) as mresp:
+                    self.assertEqual(mresp.status, 200)
+
+                # POST /api/local-server/config with occupied port + config edits -> HTTP 409
+                req_cfg = urllib.request.Request(
+                    f"{self.base_url}/api/local-server/config",
+                    data=json.dumps(
+                        {
+                            "port": port_b,
+                            "require_auth": False,
+                            "cors_enabled": True,
+                        }
+                    ).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                    },
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req_cfg, timeout=5)
+                self.assertEqual(ctx.exception.code, 409)
+                body = json.loads(ctx.exception.read().decode("utf-8"))
+                self.assertFalse(body["success"])
+                self.assertTrue(body["port_conflict"])
+                self.assertTrue(body["running"])
+                self.assertEqual(body["port"], port_a)
+                self.assertEqual(body["base_url"], f"http://127.0.0.1:{port_a}/v1")
+                self.assertTrue(body["require_auth"])
+                self.assertFalse(body["cors_enabled"])
+                self.assertIsInstance(body["suggested_port"], int)
+
+                # /v1/models continues succeeding on port_a after HTTP 409
+                with urllib.request.urlopen(mreq, timeout=5) as mresp2:
+                    self.assertEqual(mresp2.status, 200)
+
+                # Disk config matches in-memory state
+                disk_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(disk_cfg["port"], port_a)
+                self.assertTrue(disk_cfg["require_auth"])
+                self.assertFalse(disk_cfg["cors_enabled"])
+        finally:
+            blocker.close()
             iso_srv.stop()
             tmp.cleanup()
 

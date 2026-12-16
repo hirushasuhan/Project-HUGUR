@@ -18200,6 +18200,111 @@ class OpenAILocalServer:
                 "log_count": len(self._logs),
             }
 
+    @staticmethod
+    def _stop_listener(
+        httpd: Optional[_LoopbackOpenAIHTTPServer],
+        thread: Optional[threading.Thread],
+    ) -> None:
+        if httpd is not None:
+            try:
+                httpd.shutdown()
+            except Exception:
+                _log.debug(
+                    "OpenAILocalServer._stop_listener: httpd.shutdown failed",
+                    exc_info=True,
+                )
+            try:
+                httpd.server_close()
+            except Exception:
+                _log.debug(
+                    "OpenAILocalServer._stop_listener: httpd.server_close failed",
+                    exc_info=True,
+                )
+        if (
+            thread is not None
+            and thread.is_alive()
+            and thread is not threading.current_thread()
+        ):
+            thread.join(timeout=2.0)
+
+    def _apply_staged_config(self, staged_config: Dict[str, Any]) -> None:
+        if "require_auth" in staged_config:
+            self.require_auth = bool(staged_config["require_auth"])
+        if "cors_enabled" in staged_config:
+            self.cors_enabled = bool(staged_config["cors_enabled"])
+        if "cors_allowed_origins" in staged_config:
+            self.cors_allowed_origins = list(staged_config["cors_allowed_origins"])
+        if "auto_start" in staged_config:
+            self.auto_start = bool(staged_config["auto_start"])
+        if "api_key" in staged_config:
+            self.api_key = str(staged_config["api_key"])
+
+    def _unlocked_start(
+        self,
+        target_port: int,
+        staged_config: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Bind target_port before stopping any active listener (caller holds self._lock)."""
+        if self.is_running and self._bound_port == target_port:
+            if staged_config is not None:
+                self._apply_staged_config(staged_config)
+                self._save_config()
+            self._last_error = ""
+            self._suggested_port = None
+            return self._unlocked_status()
+
+        try:
+            new_httpd = _LoopbackOpenAIHTTPServer(
+                (self.host, target_port), OpenAILocalHandler, self
+            )
+        except OSError as exc:
+            is_conflict = (
+                exc.errno in (errno.EADDRINUSE, 10048, 10013)
+                or getattr(exc, "winerror", None) in (10048, 10013)
+                or "address already in use" in str(exc).lower()
+            )
+            alt_port = _find_free_loopback_port(target_port) if is_conflict else None
+            err_msg = (
+                f"Port {target_port} is already in use on {self.host}. Switch to port {alt_port}?"
+                if is_conflict and alt_port
+                else f"Failed to bind {self.host}:{target_port}: {exc}"
+            )
+            self._last_error = err_msg
+            self._suggested_port = alt_port
+            status = self._unlocked_status()
+            status.update(
+                {
+                    "success": False,
+                    "port_conflict": is_conflict,
+                    "suggested_port": alt_port,
+                    "error": err_msg,
+                }
+            )
+            return status
+
+        old_httpd = self._httpd
+        old_thread = self._thread
+
+        if staged_config is not None:
+            self._apply_staged_config(staged_config)
+        self.port = target_port
+        self._bound_port = int(new_httpd.server_address[1])
+        self._httpd = new_httpd
+        self._last_error = ""
+        self._suggested_port = None
+        new_thread = threading.Thread(
+            target=new_httpd.serve_forever,
+            name=f"hugur-openai-loopback-{self._bound_port}",
+            daemon=True,
+        )
+        self._thread = new_thread
+        new_thread.start()
+        self._save_config()
+
+        # Close the superseded listener cleanly after swapping references
+        self._stop_listener(old_httpd, old_thread)
+        return self._unlocked_status()
+
     def start(self, port: Optional[Any] = None) -> Dict[str, Any]:
         with self._lock:
             target_port = self.port
@@ -18220,55 +18325,7 @@ class OpenAILocalServer:
                         "error": "Port must be a valid integer.",
                     }
 
-            if self.is_running:
-                if self._bound_port == target_port:
-                    self._last_error = ""
-                    self._suggested_port = None
-                    return self._unlocked_status()
-                self._unlocked_stop()
-
-            try:
-                httpd = _LoopbackOpenAIHTTPServer(
-                    (self.host, target_port), OpenAILocalHandler, self
-                )
-            except OSError as exc:
-                is_conflict = (
-                    exc.errno in (errno.EADDRINUSE, 10048, 10013)
-                    or getattr(exc, "winerror", None) in (10048, 10013)
-                    or "address already in use" in str(exc).lower()
-                )
-                alt_port = (
-                    _find_free_loopback_port(target_port) if is_conflict else None
-                )
-                err_msg = (
-                    f"Port {target_port} is already in use on {self.host}. Switch to port {alt_port}?"
-                    if is_conflict and alt_port
-                    else f"Failed to bind {self.host}:{target_port}: {exc}"
-                )
-                self._last_error = err_msg
-                self._suggested_port = alt_port
-                return {
-                    "success": False,
-                    "running": False,
-                    "port_conflict": is_conflict,
-                    "port": target_port,
-                    "suggested_port": alt_port,
-                    "error": err_msg,
-                }
-
-            self.port = target_port
-            self._bound_port = int(httpd.server_address[1])
-            self._httpd = httpd
-            self._last_error = ""
-            self._suggested_port = None
-            self._thread = threading.Thread(
-                target=httpd.serve_forever,
-                name=f"hugur-openai-loopback-{self._bound_port}",
-                daemon=True,
-            )
-            self._thread.start()
-            self._save_config()
-            return self._unlocked_status()
+            return self._unlocked_start(target_port)
 
     def _unlocked_stop(self) -> None:
         httpd = self._httpd
@@ -18276,27 +18333,7 @@ class OpenAILocalServer:
         self._httpd = None
         self._thread = None
         self._bound_port = None
-        if httpd is not None:
-            try:
-                httpd.shutdown()
-            except Exception:
-                _log.debug(
-                    "OpenAILocalServer._unlocked_stop: httpd.shutdown failed",
-                    exc_info=True,
-                )
-            try:
-                httpd.server_close()
-            except Exception:
-                _log.debug(
-                    "OpenAILocalServer._unlocked_stop: httpd.server_close failed",
-                    exc_info=True,
-                )
-        if (
-            thread is not None
-            and thread.is_alive()
-            and thread is not threading.current_thread()
-        ):
-            thread.join(timeout=2.0)
+        self._stop_listener(httpd, thread)
 
     def _unlocked_status(self) -> Dict[str, Any]:
         running = self.is_running
@@ -18326,11 +18363,10 @@ class OpenAILocalServer:
             return self._unlocked_status()
 
     def update_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
-        port_changed = False
-        new_port = self.port
-        was_running = False
         with self._lock:
             was_running = self.is_running
+            new_port = self.port
+            port_changed = False
             if (
                 "port" in updates
                 and updates["port"] is not None
@@ -18354,37 +18390,35 @@ class OpenAILocalServer:
                         "error": "Port must be a valid integer.",
                     }
 
+            staged_config: Dict[str, Any] = {}
             if "require_auth" in updates:
-                self.require_auth = bool(updates["require_auth"])
+                staged_config["require_auth"] = bool(updates["require_auth"])
             if "cors_enabled" in updates:
-                self.cors_enabled = bool(updates["cors_enabled"])
+                staged_config["cors_enabled"] = bool(updates["cors_enabled"])
             if "cors_allowed_origins" in updates and isinstance(
                 updates["cors_allowed_origins"], list
             ):
-                self.cors_allowed_origins = [
+                staged_config["cors_allowed_origins"] = [
                     str(o).strip()
                     for o in updates["cors_allowed_origins"]
                     if isinstance(o, str) and _parse_http_origin(o) is not None
                 ]
             if "auto_start" in updates:
-                self.auto_start = bool(updates["auto_start"])
+                staged_config["auto_start"] = bool(updates["auto_start"])
             if updates.get("rotate_key"):
-                self.api_key = _generate_local_openai_api_key()
+                staged_config["api_key"] = _generate_local_openai_api_key()
 
-            if not port_changed:
-                self._save_config()
-                return self._unlocked_status()
+            if was_running and port_changed:
+                # Bind-before-swap under the same lock; commit staged fields only on bind success
+                return self._unlocked_start(new_port, staged_config=staged_config)
 
-            if not was_running:
+            self._apply_staged_config(staged_config)
+            if port_changed:
                 self.port = new_port
                 self._last_error = ""
                 self._suggested_port = None
-                self._save_config()
-                return self._unlocked_status()
-
-        # Running and port changed: restart on new port
-        res = self.start(port=new_port)
-        return res
+            self._save_config()
+            return self._unlocked_status()
 
 
 _openai_local_server = _LazySingletonProxy(lambda: OpenAILocalServer())
