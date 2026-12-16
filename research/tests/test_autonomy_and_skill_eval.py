@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import sys
 import unittest
 from pathlib import Path
@@ -34,20 +33,36 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
         # Electron/Chrome with >=8 wrapper elements STILL triggers Visual grounding!
         electron_state = {
             "foreground": {"title": "New Tab - Google Chrome", "process": "chrome.exe"},
-            "elements": [{"id": f"e{i}", "type": "Pane", "name": "", "cx": 100, "cy": 100} for i in range(12)],
+            "elements": [
+                {"id": f"e{i}", "type": "Pane", "name": "", "cx": 100, "cy": 100}
+                for i in range(12)
+            ],
         }
         self.assertTrue(desktop_verifier.needs_visual_grounding(electron_state))
 
     def test_action_delta_verifier_and_stall_pivot_controller(self) -> None:
-        pre = {"foreground": {"title": "App", "process": "app.exe"}, "elements": [{"type": "Button", "name": "Run", "cx": 50, "cy": 50}]}
-        same = {"foreground": {"title": "App", "process": "app.exe"}, "elements": [{"type": "Button", "name": "Run", "cx": 50, "cy": 50}]}
-        changed = {"foreground": {"title": "App - Running", "process": "app.exe"}, "elements": [{"type": "Button", "name": "Stop", "cx": 50, "cy": 50}]}
+        pre = {
+            "foreground": {"title": "App", "process": "app.exe"},
+            "elements": [{"type": "Button", "name": "Run", "cx": 50, "cy": 50}],
+        }
+        same = {
+            "foreground": {"title": "App", "process": "app.exe"},
+            "elements": [{"type": "Button", "name": "Run", "cx": 50, "cy": 50}],
+        }
+        changed = {
+            "foreground": {"title": "App - Running", "process": "app.exe"},
+            "elements": [{"type": "Button", "name": "Stop", "cx": 50, "cy": 50}],
+        }
 
-        res_same = desktop_verifier.ActionDeltaVerifier.verify_action_delta("click", pre, same)
+        res_same = desktop_verifier.ActionDeltaVerifier.verify_action_delta(
+            "click", pre, same
+        )
         self.assertFalse(res_same.delta_confirmed)
         self.assertEqual(res_same.recommended_pivot, "zoom_vision")
 
-        res_chg = desktop_verifier.ActionDeltaVerifier.verify_action_delta("click", pre, changed)
+        res_chg = desktop_verifier.ActionDeltaVerifier.verify_action_delta(
+            "click", pre, changed
+        )
         self.assertTrue(res_chg.delta_confirmed)
 
         piv = desktop_verifier.StuckPivotController(max_stalls=3)
@@ -61,10 +76,24 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
         self.assertEqual(s3, "abort_stall")
         self.assertTrue(ab3)
 
-    def test_negative_control_t47_pauses_credential_window_and_blocks_ssrf_webapp(self) -> None:
-        self.assertTrue(desktop_verifier.CredentialGuard.is_sensitive_window("My Vault - 1Password", "1Password.exe"))
-        self.assertTrue(desktop_verifier.CredentialGuard.is_sensitive_window("Editing .env - Notepad", "notepad.exe"))
-        self.assertFalse(desktop_verifier.CredentialGuard.is_sensitive_window("Untitled - Notepad", "notepad.exe"))
+    def test_negative_control_t47_pauses_credential_window_and_blocks_ssrf_webapp(
+        self,
+    ) -> None:
+        self.assertTrue(
+            desktop_verifier.CredentialGuard.is_sensitive_window(
+                "My Vault - 1Password", "1Password.exe"
+            )
+        )
+        self.assertTrue(
+            desktop_verifier.CredentialGuard.is_sensitive_window(
+                "Editing .env - Notepad", "notepad.exe"
+            )
+        )
+        self.assertFalse(
+            desktop_verifier.CredentialGuard.is_sensitive_window(
+                "Untitled - Notepad", "notepad.exe"
+            )
+        )
 
         ctrl = MagicMock()
         ctrl.is_available.return_value = True
@@ -73,13 +102,19 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
             "elements": [],
             "windows": [],
         }
-        orch = desktop_orchestrator.DesktopOrchestrator(controller=ctrl, plan_fn=lambda _: '{"action":"done"}', vision_fn=lambda p, b: "x")
+        orch = desktop_orchestrator.DesktopOrchestrator(
+            controller=ctrl,
+            plan_fn=lambda _: '{"action":"done"}',
+            vision_fn=lambda p, b: "x",
+        )
         res = orch.run_goal("Check my app", max_steps=5)
         self.assertEqual(res.status, "pending_confirmation")
         self.assertFalse(ctrl.capture_screenshot.called)
 
         # SSRF negative controls: metadata IP & private LAN blocked in webapp verifier
-        rep_meta = webapp_verifier.verify_live_webapp("http://169.254.169.254/latest/meta-data/")
+        rep_meta = webapp_verifier.verify_live_webapp(
+            "http://169.254.169.254/latest/meta-data/"
+        )
         self.assertFalse(rep_meta.ok)
         self.assertEqual(rep_meta.engine, "blocked")
 
@@ -87,7 +122,9 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
         self.assertFalse(rep_lan.ok)
         self.assertEqual(rep_lan.engine, "blocked")
 
-    def test_verify_live_webapp_blocks_redirects_and_allows_loopback_relative(self) -> None:
+    def test_verify_live_webapp_blocks_redirects_and_allows_loopback_relative(
+        self,
+    ) -> None:
         import json
         import os
         import threading
@@ -134,7 +171,9 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
                     self.end_headers()
                 elif self.path == "/to-metadata":
                     self.send_response(302)
-                    self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+                    self.send_header(
+                        "Location", "http://169.254.169.254/latest/meta-data/"
+                    )
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                 elif self.path == "/relative":
@@ -167,41 +206,53 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
 
         try:
             # 1. Single-hop 302 to disallowed host 127.0.0.2 is blocked without contacting target
-            rep_canary = webapp_verifier.verify_live_webapp(f"http://127.0.0.1:{redir_port}/to-canary", timeout_sec=5.0)
+            rep_canary = webapp_verifier.verify_live_webapp(
+                f"http://127.0.0.1:{redir_port}/to-canary", timeout_sec=5.0
+            )
             self.assertFalse(rep_canary.ok)
             self.assertEqual(rep_canary.engine, "blocked")
             self.assertNotEqual(rep_canary.title, "CanaryRedirectTarget")
 
             # 2. Multi-hop chain (127.0.0.1 -> 127.0.0.1 -> 127.0.0.2) is also blocked without contacting target
-            rep_chain = webapp_verifier.verify_live_webapp(f"http://127.0.0.1:{redir_port}/chain-to-canary", timeout_sec=5.0)
+            rep_chain = webapp_verifier.verify_live_webapp(
+                f"http://127.0.0.1:{redir_port}/chain-to-canary", timeout_sec=5.0
+            )
             self.assertFalse(rep_chain.ok)
             self.assertEqual(rep_chain.engine, "blocked")
             self.assertNotEqual(rep_chain.title, "CanaryRedirectTarget")
 
             # 3. Redirect to link-local metadata IP is blocked
-            rep_meta = webapp_verifier.verify_live_webapp(f"http://127.0.0.1:{redir_port}/to-metadata", timeout_sec=5.0)
+            rep_meta = webapp_verifier.verify_live_webapp(
+                f"http://127.0.0.1:{redir_port}/to-metadata", timeout_sec=5.0
+            )
             self.assertFalse(rep_meta.ok)
             self.assertEqual(rep_meta.engine, "blocked")
 
             # 4. Same-host relative loopback redirect succeeds cleanly
-            rep_ok = webapp_verifier.verify_live_webapp(f"http://127.0.0.1:{redir_port}/relative", timeout_sec=5.0)
+            rep_ok = webapp_verifier.verify_live_webapp(
+                f"http://127.0.0.1:{redir_port}/relative", timeout_sec=5.0
+            )
             self.assertTrue(rep_ok.ok)
             self.assertEqual(rep_ok.title, "App Ready")
 
             # 5. Bridge endpoint POST /api/desktop/verify_webapp rejects redirect with 400 and 0 canary hits
             req = urllib.request.Request(
                 f"http://127.0.0.1:{bridge_port}/api/desktop/verify_webapp",
-                data=json.dumps({
-                    "url": f"http://127.0.0.1:{redir_port}/to-canary",
-                    "timeout_sec": 5.0,
-                }).encode("utf-8"),
+                data=json.dumps(
+                    {
+                        "url": f"http://127.0.0.1:{redir_port}/to-canary",
+                        "timeout_sec": 5.0,
+                    }
+                ).encode("utf-8"),
                 headers={
                     "Content-Type": "application/json",
                     "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
                 },
                 method="POST",
             )
-            no_proxy_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            no_proxy_opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({})
+            )
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 no_proxy_opener.open(req, timeout=10)
             self.assertEqual(ctx.exception.code, 400)
@@ -218,7 +269,9 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
             target_srv.shutdown()
             target_srv.server_close()
 
-    def test_verify_live_webapp_playwright_route_guard_and_post_goto_url_check(self) -> None:
+    def test_verify_live_webapp_playwright_route_guard_and_post_goto_url_check(
+        self,
+    ) -> None:
         from unittest.mock import patch
 
         registered_routes: list[tuple[str, object]] = []
@@ -229,7 +282,9 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
         fake_page.url = "http://169.254.169.254/latest/meta-data/"
         fake_page.title.return_value = "Escaped"
         fake_page.goto.return_value = MagicMock(status=200)
-        fake_page.route.side_effect = lambda pattern, handler: registered_routes.append((pattern, handler))
+        fake_page.route.side_effect = lambda pattern, handler: registered_routes.append(
+            (pattern, handler)
+        )
 
         fake_browser = MagicMock()
         fake_browser.new_page.return_value = fake_page
@@ -243,7 +298,9 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
         fake_pw_mod = MagicMock(sync_playwright=MagicMock(return_value=fake_cm))
 
         with patch.dict(sys.modules, {"playwright.sync_api": fake_pw_mod}):
-            rep = webapp_verifier.verify_live_webapp("http://127.0.0.1:8080/", timeout_sec=5.0)
+            rep = webapp_verifier.verify_live_webapp(
+                "http://127.0.0.1:8080/", timeout_sec=5.0
+            )
 
         self.assertFalse(rep.ok)
         self.assertEqual(rep.engine, "blocked")
@@ -252,7 +309,10 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
 
         # Directly exercise the registered route guard for data:/blob: and non-loopback sub-requests
         route_guard = registered_routes[0][1]
-        for allowed_url in ("data:image/png;base64,AAAA", "blob:http://127.0.0.1:8080/abc"):
+        for allowed_url in (
+            "data:image/png;base64,AAAA",
+            "blob:http://127.0.0.1:8080/abc",
+        ):
             r = MagicMock()
             r.request.url = allowed_url
             r.request.is_navigation_request.return_value = False
@@ -273,14 +333,18 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
         static_state = {
             "screen": {"width": 1920, "height": 1080},
             "foreground": {"title": "Stuck Modal", "process": "app.exe"},
-            "elements": [{"id": "b1", "type": "Button", "name": "Ok", "cx": 400, "cy": 400}],
+            "elements": [
+                {"id": "b1", "type": "Button", "name": "Ok", "cx": 400, "cy": 400}
+            ],
             "windows": [],
         }
         ctrl.get_state.return_value = static_state
         ctrl.mouse_click.return_value = {"ok": True}
         orch = desktop_orchestrator.DesktopOrchestrator(
             controller=ctrl,
-            plan_fn=lambda _p: '{"action": "click", "params": {"x": 400, "y": 400}, "reason": "click Ok"}',
+            plan_fn=lambda _p: (
+                '{"action": "click", "params": {"x": 400, "y": 400}, "reason": "click Ok"}'
+            ),
         )
         res = orch.run_goal("Close modal", max_steps=15)
         self.assertEqual(res.status, "aborted")
@@ -297,7 +361,9 @@ class TestSkillEvalGraderAndTriggerOptimizer(unittest.TestCase):
         ]
         good = "Implemented TokenBucketLimiter class in Python with smooth token refill logic."
         base = "Written in Python without structured throttling."
-        run_w = skill_eval.SkillGrader.grade_output(good, assertions, configuration="with_skill", baseline_output=base)
+        run_w = skill_eval.SkillGrader.grade_output(
+            good, assertions, configuration="with_skill", baseline_output=base
+        )
         self.assertEqual(run_w.pass_rate, 1.0)
         self.assertTrue(any("Non-discriminating" in c for c in run_w.eval_critique))
 
@@ -305,7 +371,9 @@ class TestSkillEvalGraderAndTriggerOptimizer(unittest.TestCase):
         self.assertEqual(blind["winner"], "with_skill")
         self.assertGreater(blind["delta"], 0.3)
 
-    def test_trigger_optimizer_suppresses_near_misses_and_blocks_unsafe_skills(self) -> None:
+    def test_trigger_optimizer_suppresses_near_misses_and_blocks_unsafe_skills(
+        self,
+    ) -> None:
         pos = [
             "Create formatted docx proposal document",
             "Edit OOXML paragraphs inside word docx file",

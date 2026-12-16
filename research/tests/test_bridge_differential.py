@@ -23,10 +23,11 @@ import _bootstrap  # noqa: F401
 import ingest
 import pai
 import pai_core_bridge
+import value_codec
+import verify_loop
 from pai_core_bridge import (
     call_core_bridge,
     decode_envelope_json,
-    defang_envelope_markers,
     extract_example_assertions,
     find_core_binary,
     get_ingest_limits,
@@ -34,15 +35,9 @@ from pai_core_bridge import (
     ingest_folder,
     is_junk_dir,
     is_secret_file,
-    sanitize_header,
-    sanitize_terminal_output,
     sanitize_text_content,
-    scan_secret_content,
     verify_verdict_frame,
-    wrap_untrusted_envelope,
 )
-import value_codec
-import verify_loop
 
 
 class TestBridgeDifferential(unittest.TestCase):
@@ -53,11 +48,15 @@ class TestBridgeDifferential(unittest.TestCase):
             bin_path = find_core_binary()
             pai_core_bridge.check_handshake(bin_path)
         except Exception as exc:
-            raise unittest.SkipTest(f"pai-core binary not available or incompatible for platform: {exc}")
+            raise unittest.SkipTest(
+                f"pai-core binary not available or incompatible for platform: {exc}"
+            )
 
     def test_default_wrappers_flag_off(self):
         """Tests that all wrappers work without error on default path (PAI_USE_RUST_CORE=False)."""
-        with pai_core_bridge.scoped_bridge_flags(use_rust_core=False, require_rust_core=False):
+        with pai_core_bridge.scoped_bridge_flags(
+            use_rust_core=False, require_rust_core=False
+        ):
             # 1. get_ingest_limits
             limits = get_ingest_limits()
             self.assertIsInstance(limits, dict)
@@ -88,7 +87,10 @@ class TestBridgeDifferential(unittest.TestCase):
             self.assertTrue(is_junk_dir("node_modules"))
 
             # 4. sanitize_text_content
-            self.assertEqual(sanitize_text_content("hello\r\nworld", max_line_length=100), "hello\nworld")
+            self.assertEqual(
+                sanitize_text_content("hello\r\nworld", max_line_length=100),
+                "hello\nworld",
+            )
 
             # 5. ingest_file and ingest_folder
             with tempfile.TemporaryDirectory(prefix="pai_bridge_ingest_test_") as tmp_d:
@@ -111,7 +113,9 @@ class TestBridgeDifferential(unittest.TestCase):
             limits = get_ingest_limits()
             self.assertIsInstance(limits, dict)
             self.assertIn("max_file_size_bytes", limits)
-            self.assertEqual(limits["max_file_size_bytes"], ingest.DEFAULT_MAX_FILE_SIZE)
+            self.assertEqual(
+                limits["max_file_size_bytes"], ingest.DEFAULT_MAX_FILE_SIZE
+            )
 
             # 2. verify_verdict_frame
             nonce = "test_nonce_123"
@@ -194,7 +198,9 @@ class TestBridgeDifferential(unittest.TestCase):
         # 5. Out of bounds max_line_length (Finding 5)
         with self.assertRaises(ValueError) as ctx:
             call_core_bridge("sanitize_text_content", text="hello", max_line_length=0)
-        self.assertIn("max_line_length must be between 1 and 1000000", str(ctx.exception))
+        self.assertIn(
+            "max_line_length must be between 1 and 1000000", str(ctx.exception)
+        )
 
         with self.assertRaises(ValueError) as ctx:
             call_core_bridge("sanitize_text_content", text="hello", max_line_length=-5)
@@ -255,7 +261,9 @@ class TestBridgeDifferential(unittest.TestCase):
         for tt in term_texts:
             py_res = ingest.sanitize_terminal_output(tt)
             rust_res = call_core_bridge("sanitize_terminal_output", text=tt)
-            self.assertEqual(py_res, rust_res, f"Mismatch for sanitize_terminal_output({tt})")
+            self.assertEqual(
+                py_res, rust_res, f"Mismatch for sanitize_terminal_output({tt})"
+            )
 
     def test_bridge_codec_differential(self):
         valid_envelopes = [
@@ -296,7 +304,10 @@ class TestBridgeDifferential(unittest.TestCase):
             ("Write `solve(x)`.\nExample:\n  solve(1) > (1)\n", "solve"),
             ("Write `solve(x)`.\nExample:\n  solve(1) > -(1)\n", "solve"),
             ("Write `solve(x)`.\nExample:\n  solve((1, 2)) > (1, 2)\n", "solve"),
-            ("Write `solve(x)`.\nExample:\n  solve(1) -> 1,\n  solve(2) -> 2 ,\n", "solve"),
+            (
+                "Write `solve(x)`.\nExample:\n  solve(1) -> 1,\n  solve(2) -> 2 ,\n",
+                "solve",
+            ),
             ("Write `solve(x)`.\nExample:\n  solve(1) -> 1,,\n", "solve"),
             ("Write `solve(x)`.\nExample:\n  solve('\\ud800') -> 1\n", "solve"),
             ("Write `solve(x)`.\nExample:\n  solve(rb'x') -> 1\n", "solve"),
@@ -325,7 +336,9 @@ class TestBridgeDifferential(unittest.TestCase):
         3. Clean end-to-end pass (exit code 0).
         """
         if sys.platform.startswith("linux") and shutil.which("bwrap") is None:
-            raise unittest.SkipTest("bwrap binary not found; sandbox execution unsupported in this Linux environment")
+            raise unittest.SkipTest(
+                "bwrap binary not found; sandbox execution unsupported in this Linux environment"
+            )
 
         class StubHandler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
@@ -333,7 +346,18 @@ class TestBridgeDifferential(unittest.TestCase):
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.end_headers()
-                    self.wfile.write(json.dumps({"models": [{"name": "qwen2.5-coder:7b", "digest": "sha256:stub123"}]}).encode("utf-8"))
+                    self.wfile.write(
+                        json.dumps(
+                            {
+                                "models": [
+                                    {
+                                        "name": "qwen2.5-coder:7b",
+                                        "digest": "sha256:stub123",
+                                    }
+                                ]
+                            }
+                        ).encode("utf-8")
+                    )
                 elif self.path == "/api/ps":
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
@@ -359,17 +383,14 @@ class TestBridgeDifferential(unittest.TestCase):
                             "```"
                         )
                     else:
-                        resp_text = (
-                            "```python\n"
-                            "def double(x):\n"
-                            "    return x * 2\n"
-                            "```"
-                        )
+                        resp_text = "```python\ndef double(x):\n    return x * 2\n```"
 
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.end_headers()
-                    self.wfile.write(json.dumps({"response": resp_text}).encode("utf-8"))
+                    self.wfile.write(
+                        json.dumps({"response": resp_text}).encode("utf-8")
+                    )
                 else:
                     self.send_response(404)
                     self.end_headers()
@@ -393,22 +414,40 @@ class TestBridgeDifferential(unittest.TestCase):
 
                 task_desc = "Write `double(x)` that returns twice x.\nExample:\n  double(2) -> 4\n  double(3) -> 6\n"
                 from unittest import mock
-                with mock.patch("sandbox.probe_system_boundary", return_value=(True, "OK")):
-                    rc = pai.main([
-                        "code",
-                        task_desc,
-                        "--out", tmp_dir,
-                        "--model", "test-model",
-                        "--temperature", "0.0",
-                        "--seed", "42",
-                        "--overwrite",
-                    ])
-                self.assertEqual(rc, 0, "Product path with PAI_USE_RUST_CORE=1 should pass against stub server")
+
+                with mock.patch(
+                    "sandbox.probe_system_boundary", return_value=(True, "OK")
+                ):
+                    rc = pai.main(
+                        [
+                            "code",
+                            task_desc,
+                            "--out",
+                            tmp_dir,
+                            "--model",
+                            "test-model",
+                            "--temperature",
+                            "0.0",
+                            "--seed",
+                            "42",
+                            "--overwrite",
+                        ]
+                    )
+                self.assertEqual(
+                    rc,
+                    0,
+                    "Product path with PAI_USE_RUST_CORE=1 should pass against stub server",
+                )
 
                 sol_path = os.path.join(tmp_dir, "solution.py")
-                self.assertTrue(os.path.exists(sol_path), "solution.py must be staged on success")
+                self.assertTrue(
+                    os.path.exists(sol_path), "solution.py must be staged on success"
+                )
                 tests_path = os.path.join(tmp_dir, "test_solution.py")
-                self.assertTrue(os.path.exists(tests_path), "test_solution.py must be staged on success")
+                self.assertTrue(
+                    os.path.exists(tests_path),
+                    "test_solution.py must be staged on success",
+                )
 
                 with open(tests_path, "r", encoding="utf-8") as f:
                     content = f.read()
@@ -478,7 +517,10 @@ class TestBridgeDifferential(unittest.TestCase):
                     exit_code=0,
                     res_status="ok",
                 )
-                self.assertTrue(res_match["passed"], f"Expected pass when hash matches (use_rust={use_rust})")
+                self.assertTrue(
+                    res_match["passed"],
+                    f"Expected pass when hash matches (use_rust={use_rust})",
+                )
                 self.assertEqual(res_match["status"], "PASS")
 
                 # 2. Mismatching hash -> FAIL / INTEGRITY_VIOLATION
@@ -491,7 +533,10 @@ class TestBridgeDifferential(unittest.TestCase):
                     exit_code=0,
                     res_status="ok",
                 )
-                self.assertFalse(res_mismatch["passed"], f"Expected fail when hash mismatches (use_rust={use_rust})")
+                self.assertFalse(
+                    res_mismatch["passed"],
+                    f"Expected fail when hash mismatches (use_rust={use_rust})",
+                )
                 self.assertEqual(res_mismatch["status"], "mutation_error")
                 self.assertEqual(res_mismatch["error_type"], "TestMutationError")
 
@@ -503,15 +548,25 @@ class TestBridgeDifferential(unittest.TestCase):
         try:
             with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
                 # Mock bridge returning a divergent assertion
-                with mock.patch("pai_core_bridge.call_core_bridge", return_value=["assert solve(1) == 999"]):
+                with mock.patch(
+                    "pai_core_bridge.call_core_bridge",
+                    return_value=["assert solve(1) == 999"],
+                ):
                     prompt = "Write `solve(x)`.\nExample:\n  solve(1) -> 2\n"
                     stmts = extract_example_assertions(prompt, entry_point="solve")
                     # Authoritative Python reference must be returned (not the divergent mock)
                     self.assertEqual(stmts, ["assert solve(1) == 2"])
                     # Discrepancy counter must be incremented
-                    self.assertGreaterEqual(pai_core_bridge.get_shadow_discrepancy_count(), 1)
+                    self.assertGreaterEqual(
+                        pai_core_bridge.get_shadow_discrepancy_count(), 1
+                    )
                     discrepancies = pai_core_bridge.get_shadow_discrepancies()
-                    self.assertTrue(any(d["op"] == "extract_example_assertions" for d in discrepancies))
+                    self.assertTrue(
+                        any(
+                            d["op"] == "extract_example_assertions"
+                            for d in discrepancies
+                        )
+                    )
         finally:
             pai_core_bridge.reset_shadow_discrepancies()
 
@@ -520,10 +575,16 @@ class TestBridgeDifferential(unittest.TestCase):
         from unittest import mock
 
         with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
-            with mock.patch("pai_core_bridge.find_core_binary", side_effect=pai_core_bridge.CoreBridgeUnavailableError("missing")):
+            with mock.patch(
+                "pai_core_bridge.find_core_binary",
+                side_effect=pai_core_bridge.CoreBridgeUnavailableError("missing"),
+            ):
                 # Extractor refuses
                 with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError):
-                    extract_example_assertions("Write `solve(x)`.\nExample:\n  solve(1) -> 2\n", entry_point="solve")
+                    extract_example_assertions(
+                        "Write `solve(x)`.\nExample:\n  solve(1) -> 2\n",
+                        entry_point="solve",
+                    )
                 # Verifier refuses
                 with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError):
                     verify_verdict_frame("stdout", "nonce", "key")
@@ -545,7 +606,9 @@ class TestBridgeDifferential(unittest.TestCase):
                 os.environ.pop(k, None)
             pai_core_bridge.PAI_USE_RUST_CORE = True
             pai_core_bridge.HUGUR_USE_RUST_CORE = True
-            with mock.patch("pai_core_bridge.is_core_binary_available", return_value=True):
+            with mock.patch(
+                "pai_core_bridge.is_core_binary_available", return_value=True
+            ):
                 self.assertTrue(pai_core_bridge.is_rust_core_enabled())
                 self.assertEqual(pai_core_bridge.get_bridge_mode(), "default-on")
 
@@ -567,9 +630,14 @@ class TestBridgeDifferential(unittest.TestCase):
             pai_core_bridge.PAI_USE_RUST_CORE = True
             pai_core_bridge.HUGUR_USE_RUST_CORE = True
             pai_core_bridge.reset_fallback_warning()
-            with mock.patch("pai_core_bridge.find_core_binary", side_effect=pai_core_bridge.CoreBridgeUnavailableError("missing")):
+            with mock.patch(
+                "pai_core_bridge.find_core_binary",
+                side_effect=pai_core_bridge.CoreBridgeUnavailableError("missing"),
+            ):
                 self.assertFalse(pai_core_bridge.is_rust_core_enabled())
-                self.assertEqual(pai_core_bridge.get_bridge_mode(), "binary-missing fallback")
+                self.assertEqual(
+                    pai_core_bridge.get_bridge_mode(), "binary-missing fallback"
+                )
                 # Extractor gracefully uses Python reference without raising
                 prompt = "Write `solve(x)`.\nExample:\n  solve(1) -> 2\n"
                 stmts = extract_example_assertions(prompt, entry_point="solve")
@@ -597,12 +665,18 @@ class TestBridgeDifferential(unittest.TestCase):
                     os.environ[strict_var] = "1"
                     with mock.patch(
                         "pai_core_bridge.find_core_binary",
-                        side_effect=pai_core_bridge.CoreBridgeUnavailableError("missing"),
+                        side_effect=pai_core_bridge.CoreBridgeUnavailableError(
+                            "missing"
+                        ),
                     ):
                         self.assertTrue(pai_core_bridge.is_rust_core_required())
                         self.assertTrue(pai_core_bridge.is_rust_core_enabled())
-                        self.assertEqual(pai_core_bridge.get_bridge_mode(), "required (fail-closed)")
-                        with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError):
+                        self.assertEqual(
+                            pai_core_bridge.get_bridge_mode(), "required (fail-closed)"
+                        )
+                        with self.assertRaises(
+                            pai_core_bridge.CoreBridgeUnavailableError
+                        ):
                             extract_example_assertions(
                                 "Write `solve(x)`.\nExample:\n  solve(1) -> 2\n",
                                 entry_point="solve",
@@ -613,7 +687,9 @@ class TestBridgeDifferential(unittest.TestCase):
         with pai_core_bridge.scoped_bridge_flags(fallback_python=True):
             self.assertTrue(pai_core_bridge.is_python_fallback_forced())
             self.assertFalse(pai_core_bridge.is_rust_core_enabled())
-            self.assertEqual(pai_core_bridge.get_bridge_mode(), "forced fallback (kill-switch)")
+            self.assertEqual(
+                pai_core_bridge.get_bridge_mode(), "forced fallback (kill-switch)"
+            )
 
     def test_shadow_mode_bridge_exception_handling(self):
         """Verifies that bridge exceptions in shadow mode record discrepancies and preserve Python assertions."""
@@ -622,11 +698,16 @@ class TestBridgeDifferential(unittest.TestCase):
         pai_core_bridge.reset_shadow_discrepancies()
         try:
             with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
-                with mock.patch("pai_core_bridge.call_core_bridge", side_effect=RuntimeError("simulated IPC failure")):
+                with mock.patch(
+                    "pai_core_bridge.call_core_bridge",
+                    side_effect=RuntimeError("simulated IPC failure"),
+                ):
                     prompt = "Write `solve(x)`.\nExample:\n  solve(1) -> 2\n"
                     stmts = extract_example_assertions(prompt, entry_point="solve")
                     self.assertEqual(stmts, ["assert solve(1) == 2"])
-                    self.assertGreaterEqual(pai_core_bridge.get_shadow_discrepancy_count(), 1)
+                    self.assertGreaterEqual(
+                        pai_core_bridge.get_shadow_discrepancy_count(), 1
+                    )
         finally:
             pai_core_bridge.reset_shadow_discrepancies()
 
@@ -639,7 +720,9 @@ class TestBridgeDifferential(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             doc_file = Path(td) / "test_doc.md"
-            doc_content = b"# Test Document\nTesting standalone telemetry content digest.\n"
+            doc_content = (
+                b"# Test Document\nTesting standalone telemetry content digest.\n"
+            )
             doc_file.write_bytes(doc_content)
             expected_digest = hashlib.sha256(doc_content).hexdigest()
 
@@ -653,7 +736,15 @@ class TestBridgeDifferential(unittest.TestCase):
             env.pop("PAI_TELEMETRY_SOURCE", None)
 
             # Invoke pai docs via clean subprocess without any driver shim
-            cmd = [sys.executable, "pai.py", "docs", str(doc_file), "--json", "--model-timeout", "2"]
+            cmd = [
+                sys.executable,
+                "pai.py",
+                "docs",
+                str(doc_file),
+                "--json",
+                "--model-timeout",
+                "2",
+            ]
             subprocess.run(
                 cmd,
                 cwd=str(repo_root),
@@ -663,23 +754,37 @@ class TestBridgeDifferential(unittest.TestCase):
                 timeout=20,
             )
 
-            self.assertTrue(shadow_log.exists(), "Expected shadow log to be created by standalone pai docs")
+            self.assertTrue(
+                shadow_log.exists(),
+                "Expected shadow log to be created by standalone pai docs",
+            )
             records = [
                 json.loads(line)
                 for line in shadow_log.read_text(encoding="utf-8").splitlines()
                 if line.strip()
             ]
             ingest_records = [r for r in records if r.get("op") == "ingest_file"]
-            self.assertTrue(len(ingest_records) >= 1, "Expected at least one ingest_file comparison record")
+            self.assertTrue(
+                len(ingest_records) >= 1,
+                "Expected at least one ingest_file comparison record",
+            )
 
             record = ingest_records[0]
-            self.assertIsNotNone(record.get("content_digest"), "content_digest must not be null in standalone pai docs")
-            self.assertEqual(record.get("content_digest"), expected_digest, "content_digest must match file SHA-256")
-            self.assertEqual(record.get("source"), "cli", "telemetry source must be 'cli'")
+            self.assertIsNotNone(
+                record.get("content_digest"),
+                "content_digest must not be null in standalone pai docs",
+            )
+            self.assertEqual(
+                record.get("content_digest"),
+                expected_digest,
+                "content_digest must match file SHA-256",
+            )
+            self.assertEqual(
+                record.get("source"), "cli", "telemetry source must be 'cli'"
+            )
 
     def test_standalone_subprocess_analyze_content_digest_deterministic(self):
         """Verifies that standalone pai analyze records non-null and deterministic ingest_folder content_digest (Finding BC)."""
-        import hashlib
         from pathlib import Path
 
         repo_root = Path(__file__).resolve().parent.parent
@@ -687,7 +792,9 @@ class TestBridgeDifferential(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             folder = Path(td) / "project_folder"
             folder.mkdir()
-            (folder / "file_a.txt").write_text("Hello from module A\n", encoding="utf-8")
+            (folder / "file_a.txt").write_text(
+                "Hello from module A\n", encoding="utf-8"
+            )
             (folder / "file_b.md").write_text("# Module B Docs\n", encoding="utf-8")
 
             shadow_log_1 = Path(td) / "log_1.jsonl"
@@ -702,38 +809,81 @@ class TestBridgeDifferential(unittest.TestCase):
             # Run 1
             env_1 = env_base.copy()
             env_1["PAI_SHADOW_LOG"] = str(shadow_log_1)
-            cmd = [sys.executable, "pai.py", "analyze", str(folder), "--json", "--model-timeout", "2"]
-            subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, env=env_1, timeout=20)
+            cmd = [
+                sys.executable,
+                "pai.py",
+                "analyze",
+                str(folder),
+                "--json",
+                "--model-timeout",
+                "2",
+            ]
+            subprocess.run(
+                cmd,
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                env=env_1,
+                timeout=20,
+            )
 
             # Run 2
             env_2 = env_base.copy()
             env_2["PAI_SHADOW_LOG"] = str(shadow_log_2)
-            subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, env=env_2, timeout=20)
+            subprocess.run(
+                cmd,
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                env=env_2,
+                timeout=20,
+            )
 
-            self.assertTrue(shadow_log_1.exists(), "Expected shadow log 1 to be created")
-            self.assertTrue(shadow_log_2.exists(), "Expected shadow log 2 to be created")
+            self.assertTrue(
+                shadow_log_1.exists(), "Expected shadow log 1 to be created"
+            )
+            self.assertTrue(
+                shadow_log_2.exists(), "Expected shadow log 2 to be created"
+            )
 
-            records_1 = [json.loads(ln) for ln in shadow_log_1.read_text(encoding="utf-8").splitlines() if ln.strip()]
-            records_2 = [json.loads(ln) for ln in shadow_log_2.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            records_1 = [
+                json.loads(ln)
+                for ln in shadow_log_1.read_text(encoding="utf-8").splitlines()
+                if ln.strip()
+            ]
+            records_2 = [
+                json.loads(ln)
+                for ln in shadow_log_2.read_text(encoding="utf-8").splitlines()
+                if ln.strip()
+            ]
 
             folder_recs_1 = [r for r in records_1 if r.get("op") == "ingest_folder"]
             folder_recs_2 = [r for r in records_2 if r.get("op") == "ingest_folder"]
 
-            self.assertTrue(len(folder_recs_1) >= 1, "Expected ingest_folder record in run 1")
-            self.assertTrue(len(folder_recs_2) >= 1, "Expected ingest_folder record in run 2")
+            self.assertTrue(
+                len(folder_recs_1) >= 1, "Expected ingest_folder record in run 1"
+            )
+            self.assertTrue(
+                len(folder_recs_2) >= 1, "Expected ingest_folder record in run 2"
+            )
 
             d1 = folder_recs_1[0].get("content_digest")
             d2 = folder_recs_2[0].get("content_digest")
 
             self.assertIsNotNone(d1, "ingest_folder content_digest must not be null")
             self.assertEqual(len(d1), 64, "content_digest must be 64-hex SHA-256")
-            self.assertEqual(d1, d2, "ingest_folder content_digest must be deterministic across runs")
-            self.assertEqual(folder_recs_1[0].get("source"), "cli", "telemetry source must be 'cli'")
+            self.assertEqual(
+                d1, d2, "ingest_folder content_digest must be deterministic across runs"
+            )
+            self.assertEqual(
+                folder_recs_1[0].get("source"), "cli", "telemetry source must be 'cli'"
+            )
 
     def test_direct_verify_verdict_frame_content_digest_not_null(self):
         """Verifies that direct verify_verdict_frame call records non-null content_digest matching input frame (Finding BC)."""
         import hashlib
         from pathlib import Path
+
         from verify_loop import format_authenticated_verdict_frame
 
         with tempfile.TemporaryDirectory() as td:
@@ -772,14 +922,33 @@ class TestBridgeDifferential(unittest.TestCase):
                     )
                     self.assertTrue(res["passed"])
 
-                    self.assertTrue(shadow_log.exists(), "Expected shadow log for verify_verdict_frame")
-                    records = [json.loads(ln) for ln in shadow_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
-                    verify_records = [r for r in records if r.get("op") == "verify_verdict_frame"]
-                    self.assertTrue(len(verify_records) >= 1, "Expected verify_verdict_frame comparison record")
+                    self.assertTrue(
+                        shadow_log.exists(),
+                        "Expected shadow log for verify_verdict_frame",
+                    )
+                    records = [
+                        json.loads(ln)
+                        for ln in shadow_log.read_text(encoding="utf-8").splitlines()
+                        if ln.strip()
+                    ]
+                    verify_records = [
+                        r for r in records if r.get("op") == "verify_verdict_frame"
+                    ]
+                    self.assertTrue(
+                        len(verify_records) >= 1,
+                        "Expected verify_verdict_frame comparison record",
+                    )
 
                     rec = verify_records[0]
-                    self.assertIsNotNone(rec.get("content_digest"), "verify_verdict_frame content_digest must not be null")
-                    self.assertEqual(rec.get("content_digest"), expected_digest, "content_digest must match stdout frame SHA-256")
+                    self.assertIsNotNone(
+                        rec.get("content_digest"),
+                        "verify_verdict_frame content_digest must not be null",
+                    )
+                    self.assertEqual(
+                        rec.get("content_digest"),
+                        expected_digest,
+                        "content_digest must match stdout frame SHA-256",
+                    )
             finally:
                 if old_log is not None:
                     os.environ["PAI_SHADOW_LOG"] = old_log
@@ -789,28 +958,43 @@ class TestBridgeDifferential(unittest.TestCase):
     def test_discrepancy_policy_ingest_file_returns_python_and_logs(self):
         """Verifies that on shadow discrepancy in ingest_file, Python reference result is returned and discrepancy is logged."""
         from unittest import mock
+
         from ingest import IngestionRejection
 
         pai_core_bridge.reset_shadow_discrepancies()
         try:
-            with pai_core_bridge.scoped_bridge_flags(use_rust_core=True, shadow_compare=True):
-                with tempfile.NamedTemporaryFile("w", delete=False, suffix=".txt") as tf:
+            with pai_core_bridge.scoped_bridge_flags(
+                use_rust_core=True, shadow_compare=True
+            ):
+                with tempfile.NamedTemporaryFile(
+                    "w", delete=False, suffix=".txt"
+                ) as tf:
                     tf.write("Benign file content\n")
                     tf_path = tf.name
 
                 try:
                     # Monkeypatch py_ingest_file to return a secret rejection (mismatch against Rust's accepted item)
-                    mock_rej = IngestionRejection(path=tf_path, reason_code="SECRET_FILE", message="Mock secret rejection")
-                    with mock.patch("pai_core_bridge.py_ingest_file", return_value=(None, mock_rej)):
+                    mock_rej = IngestionRejection(
+                        path=tf_path,
+                        reason_code="SECRET_FILE",
+                        message="Mock secret rejection",
+                    )
+                    with mock.patch(
+                        "pai_core_bridge.py_ingest_file", return_value=(None, mock_rej)
+                    ):
                         item, rej = pai_core_bridge.ingest_file(tf_path)
 
                     # Python reference result must be returned on discrepancy!
-                    self.assertIsNone(item, "Expected Python rejection on mismatch (item=None)")
+                    self.assertIsNone(
+                        item, "Expected Python rejection on mismatch (item=None)"
+                    )
                     self.assertIsNotNone(rej, "Expected Python rejection on mismatch")
                     self.assertEqual(rej.reason_code, "SECRET_FILE")
 
                     # Discrepancy must be recorded
-                    self.assertGreaterEqual(pai_core_bridge.get_shadow_discrepancy_count(), 1)
+                    self.assertGreaterEqual(
+                        pai_core_bridge.get_shadow_discrepancy_count(), 1
+                    )
                     discs = pai_core_bridge.get_shadow_discrepancies()
                     self.assertTrue(any(d.get("op") == "ingest_file" for d in discs))
                 finally:
@@ -823,11 +1007,14 @@ class TestBridgeDifferential(unittest.TestCase):
         """Verifies that on shadow discrepancy in ingest_folder, Python reference report is returned."""
         from pathlib import Path
         from unittest import mock
+
         from ingest import IngestionReport
 
         pai_core_bridge.reset_shadow_discrepancies()
         try:
-            with pai_core_bridge.scoped_bridge_flags(use_rust_core=True, shadow_compare=True):
+            with pai_core_bridge.scoped_bridge_flags(
+                use_rust_core=True, shadow_compare=True
+            ):
                 with tempfile.TemporaryDirectory() as td:
                     p = Path(td) / "sample.txt"
                     p.write_text("sample", encoding="utf-8")
@@ -842,38 +1029,99 @@ class TestBridgeDifferential(unittest.TestCase):
                         rejection_counts={},
                         rejections_capped=False,
                     )
-                    with mock.patch("pai_core_bridge.py_ingest_folder", return_value=mock_report):
+                    with mock.patch(
+                        "pai_core_bridge.py_ingest_folder", return_value=mock_report
+                    ):
                         rep = pai_core_bridge.ingest_folder(td)
 
                     # Authoritative Python reference report returned
                     self.assertEqual(rep.total_files, 999)
-                    self.assertGreaterEqual(pai_core_bridge.get_shadow_discrepancy_count(), 1)
+                    self.assertGreaterEqual(
+                        pai_core_bridge.get_shadow_discrepancy_count(), 1
+                    )
         finally:
             pai_core_bridge.reset_shadow_discrepancies()
 
     def test_discrepancy_policy_deny_wins_ops(self):
         """Verifies that for accept/deny ops (verify_ed25519, verify_verdict_frame), deny wins on mismatch."""
         from unittest import mock
+
         from verify_loop import format_authenticated_verdict_frame
 
         pai_core_bridge.reset_shadow_discrepancies()
         try:
-            with pai_core_bridge.scoped_bridge_flags(use_rust_core=True, shadow_compare=True):
+            with pai_core_bridge.scoped_bridge_flags(
+                use_rust_core=True, shadow_compare=True
+            ):
                 # 1. verify_ed25519: Python denies (returns False), Rust accepts (returns True) -> deny wins (False)
-                with mock.patch("ed25519_ref.verify", return_value=False), \
-                     mock.patch("pai_core_bridge.call_core_bridge", return_value=True):
-                    res = pai_core_bridge.verify_ed25519(b"\x00" * 32, b"msg", b"\x00" * 64)
-                    self.assertFalse(res, "deny-wins: verify_ed25519 must return False when Python denies")
-                    self.assertGreaterEqual(pai_core_bridge.get_shadow_discrepancy_count(), 1)
+                with (
+                    mock.patch("ed25519_ref.verify", return_value=False),
+                    mock.patch("pai_core_bridge.call_core_bridge", return_value=True),
+                ):
+                    res = pai_core_bridge.verify_ed25519(
+                        b"\x00" * 32, b"msg", b"\x00" * 64
+                    )
+                    self.assertFalse(
+                        res,
+                        "deny-wins: verify_ed25519 must return False when Python denies",
+                    )
+                    self.assertGreaterEqual(
+                        pai_core_bridge.get_shadow_discrepancy_count(), 1
+                    )
 
                 # 2. verify_verdict_frame: Rust accepts (passed=True), Python denies (passed=False) -> deny wins
-                fake_stdout = format_authenticated_verdict_frame({"status": "PASS", "passed": 1, "failed": 0, "errors": 0, "discovered": 1, "executed": 1, "failures": [], "executed_test_ids": ["t"], "test_hash": "a" * 64}, "k")
-                mock_rust_res = {"passed": True, "status": "PASS", "error_type": None, "discovered": 1, "executed": 1, "failed": 0, "errors": 0}
-                mock_py_res = {"passed": False, "status": "INTEGRITY_VIOLATION", "error_type": "TamperedSignature", "discovered": 0, "executed": 0, "failed": 0, "errors": 1}
-                with mock.patch("pai_core_bridge.py_verify_verdict_frame", return_value=mock_py_res), \
-                     mock.patch("pai_core_bridge.call_core_bridge", return_value=mock_rust_res):
-                    res_vf = pai_core_bridge.verify_verdict_frame(fake_stdout, "n", "k", expected_test_ids=("t",), expected_test_hash="a" * 64)
-                    self.assertFalse(res_vf["passed"], "deny-wins: verify_verdict_frame must fail-closed on mismatch")
+                fake_stdout = format_authenticated_verdict_frame(
+                    {
+                        "status": "PASS",
+                        "passed": 1,
+                        "failed": 0,
+                        "errors": 0,
+                        "discovered": 1,
+                        "executed": 1,
+                        "failures": [],
+                        "executed_test_ids": ["t"],
+                        "test_hash": "a" * 64,
+                    },
+                    "k",
+                )
+                mock_rust_res = {
+                    "passed": True,
+                    "status": "PASS",
+                    "error_type": None,
+                    "discovered": 1,
+                    "executed": 1,
+                    "failed": 0,
+                    "errors": 0,
+                }
+                mock_py_res = {
+                    "passed": False,
+                    "status": "INTEGRITY_VIOLATION",
+                    "error_type": "TamperedSignature",
+                    "discovered": 0,
+                    "executed": 0,
+                    "failed": 0,
+                    "errors": 1,
+                }
+                with (
+                    mock.patch(
+                        "pai_core_bridge.py_verify_verdict_frame",
+                        return_value=mock_py_res,
+                    ),
+                    mock.patch(
+                        "pai_core_bridge.call_core_bridge", return_value=mock_rust_res
+                    ),
+                ):
+                    res_vf = pai_core_bridge.verify_verdict_frame(
+                        fake_stdout,
+                        "n",
+                        "k",
+                        expected_test_ids=("t",),
+                        expected_test_hash="a" * 64,
+                    )
+                    self.assertFalse(
+                        res_vf["passed"],
+                        "deny-wins: verify_verdict_frame must fail-closed on mismatch",
+                    )
                     self.assertEqual(res_vf["status"], "INTEGRITY_VIOLATION")
         finally:
             pai_core_bridge.reset_shadow_discrepancies()
@@ -895,30 +1143,47 @@ class TestBridgeDifferential(unittest.TestCase):
 
         output = captured_stderr.getvalue()
         warning_count = output.count("WARNING: Shadow evaluation discrepancy detected")
-        self.assertEqual(warning_count, 1, f"Expected warning to be emitted exactly once, got {warning_count}")
+        self.assertEqual(
+            warning_count,
+            1,
+            f"Expected warning to be emitted exactly once, got {warning_count}",
+        )
         self.assertIn("op 'op1'", output)
 
     def test_discrepancy_policy_shadow_compare_off_returns_rust(self):
         """Verifies that when PAI_SHADOW_COMPARE=0, no shadow comparison occurs and Rust result is returned."""
         from unittest import mock
+
         from ingest import IngestionRejection
 
         pai_core_bridge.reset_shadow_discrepancies()
         try:
-            with pai_core_bridge.scoped_bridge_flags(use_rust_core=True, shadow_compare=False):
-                with tempfile.NamedTemporaryFile("w", delete=False, suffix=".txt") as tf:
+            with pai_core_bridge.scoped_bridge_flags(
+                use_rust_core=True, shadow_compare=False
+            ):
+                with tempfile.NamedTemporaryFile(
+                    "w", delete=False, suffix=".txt"
+                ) as tf:
                     tf.write("Benign content\n")
                     tf_path = tf.name
 
                 try:
                     # If py_ingest_file were called, it would reject
-                    mock_rej = IngestionRejection(path=tf_path, reason_code="SECRET_FILE", message="Mock secret")
-                    with mock.patch("pai_core_bridge.py_ingest_file", return_value=(None, mock_rej)):
+                    mock_rej = IngestionRejection(
+                        path=tf_path, reason_code="SECRET_FILE", message="Mock secret"
+                    )
+                    with mock.patch(
+                        "pai_core_bridge.py_ingest_file", return_value=(None, mock_rej)
+                    ):
                         item, rej = pai_core_bridge.ingest_file(tf_path)
 
                     # Shadow compare is OFF -> Rust result returned (accepted item, no rejection)
-                    self.assertIsNotNone(item, "Expected Rust result when PAI_SHADOW_COMPARE=0")
-                    self.assertIsNone(rej, "Expected no rejection when PAI_SHADOW_COMPARE=0")
+                    self.assertIsNotNone(
+                        item, "Expected Rust result when PAI_SHADOW_COMPARE=0"
+                    )
+                    self.assertIsNone(
+                        rej, "Expected no rejection when PAI_SHADOW_COMPARE=0"
+                    )
                     self.assertEqual(pai_core_bridge.get_shadow_discrepancy_count(), 0)
                 finally:
                     if os.path.exists(tf_path):
@@ -928,8 +1193,8 @@ class TestBridgeDifferential(unittest.TestCase):
 
     def test_find_core_binary_disallows_path_by_default_and_allows_with_opt_in(self):
         """Verifies Finding BE: PATH resolution is blocked by default and allowed only with PAI_CORE_ALLOW_PATH=1."""
-        from unittest import mock
         from pathlib import Path
+        from unittest import mock
 
         pai_core_bridge.reset_core_binary_cache()
         old_allow = os.environ.get("PAI_CORE_ALLOW_PATH")
@@ -944,7 +1209,9 @@ class TestBridgeDifferential(unittest.TestCase):
                 with mock.patch("shutil.which", return_value="/usr/local/bin/pai-core"):
                     with mock.patch("os.access", return_value=True):
                         # 1. Default: PATH is disallowed -> raises CoreBridgeUnavailableError
-                        with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError) as ctx:
+                        with self.assertRaises(
+                            pai_core_bridge.CoreBridgeUnavailableError
+                        ) as ctx:
                             pai_core_bridge.find_core_binary()
                         self.assertIn("Could not find compatible", str(ctx.exception))
                         self.assertNotIn("or on PATH", str(ctx.exception))
@@ -952,7 +1219,10 @@ class TestBridgeDifferential(unittest.TestCase):
                         # 2. Opt-in with PAI_CORE_ALLOW_PATH=1 -> finds PATH binary
                         pai_core_bridge.reset_core_binary_cache()
                         os.environ["PAI_CORE_ALLOW_PATH"] = "1"
-                        with mock.patch("pai_core_bridge.check_handshake", return_value={"status": "ok"}):
+                        with mock.patch(
+                            "pai_core_bridge.check_handshake",
+                            return_value={"status": "ok"},
+                        ):
                             found = pai_core_bridge.find_core_binary()
                             self.assertEqual(found, "/usr/local/bin/pai-core")
         finally:
@@ -983,7 +1253,9 @@ class TestBridgeDifferential(unittest.TestCase):
 
             # 2. Mismatching pinned hash raises CoreBridgeUnavailableError
             pai_core_bridge.reset_core_binary_cache()
-            os.environ["PAI_CORE_SHA256"] = "0000000000000000000000000000000000000000000000000000000000000000"
+            os.environ["PAI_CORE_SHA256"] = (
+                "0000000000000000000000000000000000000000000000000000000000000000"
+            )
             with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError) as ctx:
                 pai_core_bridge.find_core_binary()
             self.assertIn("failed pinned SHA-256 check", str(ctx.exception))
@@ -996,8 +1268,8 @@ class TestBridgeDifferential(unittest.TestCase):
 
     def test_negative_binary_lookup_cached_per_process(self):
         """Verifies Finding BE: negative lookup failures are cached in _CORE_BIN_NOT_FOUND."""
-        from unittest import mock
         from pathlib import Path
+        from unittest import mock
 
         pai_core_bridge.reset_core_binary_cache()
         old_allow = os.environ.get("PAI_CORE_ALLOW_PATH")
@@ -1023,9 +1295,10 @@ class TestBridgeDifferential(unittest.TestCase):
     def test_verify_release_metadata_mismatch_fails_closed(self):
         """Verifies Finding BF: verify_release raises UpdateRejected when metadata mismatches."""
         from unittest import mock
-        from updater import Updater, UpdateRejected, VerifiedRelease
 
         import ed25519_ref
+        from updater import Updater, UpdateRejected, VerifiedRelease
+
         pub_hex = ed25519_ref.secret_to_public(bytes(range(32))).hex()
         with tempfile.TemporaryDirectory() as td:
             trust_dir = os.path.join(td, "trust")
@@ -1033,9 +1306,19 @@ class TestBridgeDifferential(unittest.TestCase):
             os.makedirs(trust_dir)
             os.makedirs(install_dir)
             with open(os.path.join(trust_dir, "trust.json"), "w") as f:
-                json.dump({"keys": [{"id": "key1", "public_hex": pub_hex, "revoked": False}], "constitution_sha256": "00" * 32}, f)
+                json.dump(
+                    {
+                        "keys": [
+                            {"id": "key1", "public_hex": pub_hex, "revoked": False}
+                        ],
+                        "constitution_sha256": "00" * 32,
+                    },
+                    f,
+                )
             updater = Updater(trust_dir, install_dir)
-            mock_py = VerifiedRelease(version="1.0.0", key_id="key1", files=["a.txt"], manifest={})
+            mock_py = VerifiedRelease(
+                version="1.0.0", key_id="key1", files=["a.txt"], manifest={}
+            )
             mock_rust = {
                 "version": "1.0.1",  # version mismatch!
                 "key_id": "key1",
@@ -1044,13 +1327,23 @@ class TestBridgeDifferential(unittest.TestCase):
             }
 
             with mock.patch("pai_core_bridge.verify_release", return_value=mock_rust):
-                with mock.patch.object(updater, "_verify_release_py", return_value=mock_py):
-                    with mock.patch("pai_core_bridge.is_rust_core_enabled", return_value=True):
-                        with mock.patch("pai_core_bridge.is_shadow_compare_enabled", return_value=True):
+                with mock.patch.object(
+                    updater, "_verify_release_py", return_value=mock_py
+                ):
+                    with mock.patch(
+                        "pai_core_bridge.is_rust_core_enabled", return_value=True
+                    ):
+                        with mock.patch(
+                            "pai_core_bridge.is_shadow_compare_enabled",
+                            return_value=True,
+                        ):
                             with tempfile.TemporaryDirectory() as rel_dir:
                                 with self.assertRaises(UpdateRejected) as ctx:
                                     updater.verify_release(rel_dir)
-                                self.assertIn("Release metadata mismatch between implementations", str(ctx.exception))
+                                self.assertIn(
+                                    "Release metadata mismatch between implementations",
+                                    str(ctx.exception),
+                                )
 
     def test_scan_secret_content_mismatch_stricter_detection_wins(self):
         """Verifies Recommended: when one implementation detects a secret, that detection wins."""
@@ -1058,28 +1351,42 @@ class TestBridgeDifferential(unittest.TestCase):
 
         pai_core_bridge.reset_shadow_discrepancies()
         try:
-            with pai_core_bridge.scoped_bridge_flags(use_rust_core=True, shadow_compare=True):
+            with pai_core_bridge.scoped_bridge_flags(
+                use_rust_core=True, shadow_compare=True
+            ):
                 # Case 1: Python detects secret, Rust does not -> Python secret returned
                 with mock.patch("pai_core_bridge.call_core_bridge", return_value=None):
-                    with mock.patch("pai_core_bridge.py_scan_secret_content", return_value="AWS Secret Access Key"):
+                    with mock.patch(
+                        "pai_core_bridge.py_scan_secret_content",
+                        return_value="AWS Secret Access Key",
+                    ):
                         res = pai_core_bridge.scan_secret_content("some content")
                         self.assertEqual(res, "AWS Secret Access Key")
-                        self.assertGreater(pai_core_bridge.get_shadow_discrepancy_count(), 0)
+                        self.assertGreater(
+                            pai_core_bridge.get_shadow_discrepancy_count(), 0
+                        )
 
                 # Case 2: Rust detects secret, Python does not -> Rust secret returned
                 pai_core_bridge.reset_shadow_discrepancies()
-                with mock.patch("pai_core_bridge.call_core_bridge", return_value="Private Key"):
-                    with mock.patch("pai_core_bridge.py_scan_secret_content", return_value=None):
+                with mock.patch(
+                    "pai_core_bridge.call_core_bridge", return_value="Private Key"
+                ):
+                    with mock.patch(
+                        "pai_core_bridge.py_scan_secret_content", return_value=None
+                    ):
                         res = pai_core_bridge.scan_secret_content("some content")
                         self.assertEqual(res, "Private Key")
-                        self.assertGreater(pai_core_bridge.get_shadow_discrepancy_count(), 0)
+                        self.assertGreater(
+                            pai_core_bridge.get_shadow_discrepancy_count(), 0
+                        )
         finally:
             pai_core_bridge.reset_shadow_discrepancies()
 
     def test_ingest_file_mismatch_rejection_wins(self):
         """Verifies Recommended: when one side rejects a file and the other accepts, rejection wins."""
         from unittest import mock
-        from ingest import IngestedItem, IngestionRejection
+
+        from ingest import IngestionRejection
 
         pai_core_bridge.reset_shadow_discrepancies()
 
@@ -1088,7 +1395,9 @@ class TestBridgeDifferential(unittest.TestCase):
             tf_path = tf.name
 
         try:
-            with pai_core_bridge.scoped_bridge_flags(use_rust_core=True, shadow_compare=True):
+            with pai_core_bridge.scoped_bridge_flags(
+                use_rust_core=True, shadow_compare=True
+            ):
                 # Rust accepts, Python rejects -> rejection returned
                 mock_rust_res = {
                     "item": {
@@ -1101,15 +1410,24 @@ class TestBridgeDifferential(unittest.TestCase):
                     },
                     "rejection": None,
                 }
-                mock_py_rej = IngestionRejection(path=tf_path, reason_code="SECRET_FILE", message="Discovered secret")
+                mock_py_rej = IngestionRejection(
+                    path=tf_path, reason_code="SECRET_FILE", message="Discovered secret"
+                )
 
-                with mock.patch("pai_core_bridge.call_core_bridge", return_value=mock_rust_res):
-                    with mock.patch("pai_core_bridge.py_ingest_file", return_value=(None, mock_py_rej)):
+                with mock.patch(
+                    "pai_core_bridge.call_core_bridge", return_value=mock_rust_res
+                ):
+                    with mock.patch(
+                        "pai_core_bridge.py_ingest_file",
+                        return_value=(None, mock_py_rej),
+                    ):
                         item, rej = pai_core_bridge.ingest_file(tf_path)
                         self.assertIsNone(item)
                         self.assertIsNotNone(rej)
                         self.assertEqual(rej.reason_code, "SECRET_FILE")
-                        self.assertGreater(pai_core_bridge.get_shadow_discrepancy_count(), 0)
+                        self.assertGreater(
+                            pai_core_bridge.get_shadow_discrepancy_count(), 0
+                        )
         finally:
             if os.path.exists(tf_path):
                 os.remove(tf_path)
@@ -1123,12 +1441,24 @@ class TestBridgeDifferential(unittest.TestCase):
 
         prompt = "Write `solve(x)`.\nExample:\n  solve(1) -> 2\n"
         try:
-            with pai_core_bridge.scoped_bridge_flags(use_rust_core=True, shadow_compare=True):
-                with mock.patch("pai_core_bridge.call_core_bridge", return_value=["assert solve(1) == 999"]):
-                    with mock.patch("pai_core_bridge.py_extract_example_assertions", return_value=["assert solve(1) == 2"]):
-                        res = pai_core_bridge.extract_example_assertions(prompt, entry_point="solve")
+            with pai_core_bridge.scoped_bridge_flags(
+                use_rust_core=True, shadow_compare=True
+            ):
+                with mock.patch(
+                    "pai_core_bridge.call_core_bridge",
+                    return_value=["assert solve(1) == 999"],
+                ):
+                    with mock.patch(
+                        "pai_core_bridge.py_extract_example_assertions",
+                        return_value=["assert solve(1) == 2"],
+                    ):
+                        res = pai_core_bridge.extract_example_assertions(
+                            prompt, entry_point="solve"
+                        )
                         self.assertEqual(res, ["assert solve(1) == 2"])
-                        self.assertGreater(pai_core_bridge.get_shadow_discrepancy_count(), 0)
+                        self.assertGreater(
+                            pai_core_bridge.get_shadow_discrepancy_count(), 0
+                        )
         finally:
             pai_core_bridge.reset_shadow_discrepancies()
 
@@ -1175,11 +1505,15 @@ class TestBridgeDifferential(unittest.TestCase):
                 raise RuntimeError("simulated test error")
 
         for name, expected in before_attrs.items():
-            self.assertEqual(getattr(pai_core_bridge, name), expected, f"Attribute {name} drifted")
+            self.assertEqual(
+                getattr(pai_core_bridge, name), expected, f"Attribute {name} drifted"
+            )
         for name, expected in before_env.items():
             self.assertEqual(os.environ.get(name), expected, f"Env {name} drifted")
 
-    def test_strict_require_rust_core_precedence_consistent_between_enabled_and_mode(self):
+    def test_strict_require_rust_core_precedence_consistent_between_enabled_and_mode(
+        self,
+    ):
         """Verifies is_rust_core_enabled() and get_bridge_mode() never silently fall back when required."""
         with pai_core_bridge.scoped_bridge_flags(
             use_rust_core=False,
@@ -1188,7 +1522,9 @@ class TestBridgeDifferential(unittest.TestCase):
         ):
             self.assertTrue(pai_core_bridge.is_rust_core_required())
             self.assertTrue(pai_core_bridge.is_rust_core_enabled())
-            self.assertEqual(pai_core_bridge.get_bridge_mode(), "required (fail-closed)")
+            self.assertEqual(
+                pai_core_bridge.get_bridge_mode(), "required (fail-closed)"
+            )
 
         # Kill switch still overrides strict requirement
         with pai_core_bridge.scoped_bridge_flags(
@@ -1198,7 +1534,9 @@ class TestBridgeDifferential(unittest.TestCase):
         ):
             self.assertTrue(pai_core_bridge.is_python_fallback_forced())
             self.assertFalse(pai_core_bridge.is_rust_core_enabled())
-            self.assertEqual(pai_core_bridge.get_bridge_mode(), "forced fallback (kill-switch)")
+            self.assertEqual(
+                pai_core_bridge.get_bridge_mode(), "forced fallback (kill-switch)"
+            )
 
     def test_bridge_multiline_ndjson_and_pretty_printed_json(self):
         """Verifies pai-core --bridge handles multi-line NDJSON batches, blank lines, per-line errors, and pretty-printed JSON."""
@@ -1207,8 +1545,8 @@ class TestBridgeDifferential(unittest.TestCase):
         # 1. Multi-line NDJSON batch with blank lines and one malformed record
         ndjson_payload = (
             '{"op": "handshake"}\n'
-            '\n'
-            '{malformed json\n'
+            "\n"
+            "{malformed json\n"
             '{"op": "is_secret_file", "path": ".env"}\n'
         ).encode("utf-8")
         proc = subprocess.run(
@@ -1219,9 +1557,15 @@ class TestBridgeDifferential(unittest.TestCase):
             check=False,
             timeout=10,
         )
-        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
-        out_lines = [line for line in proc.stdout.decode("utf-8").splitlines() if line.strip()]
-        self.assertEqual(len(out_lines), 3, f"Expected 3 NDJSON responses, got: {out_lines}")
+        self.assertEqual(
+            proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace")
+        )
+        out_lines = [
+            line for line in proc.stdout.decode("utf-8").splitlines() if line.strip()
+        ]
+        self.assertEqual(
+            len(out_lines), 3, f"Expected 3 NDJSON responses, got: {out_lines}"
+        )
 
         r0 = json.loads(out_lines[0])
         self.assertEqual(r0["status"], "ok")
@@ -1236,7 +1580,9 @@ class TestBridgeDifferential(unittest.TestCase):
         self.assertIs(r2["result"], True)
 
         # 2. Single pretty-printed JSON object
-        pretty_payload = json.dumps({"op": "is_secret_file", "path": ".env"}, indent=2).encode("utf-8")
+        pretty_payload = json.dumps(
+            {"op": "is_secret_file", "path": ".env"}, indent=2
+        ).encode("utf-8")
         proc_pretty = subprocess.run(
             [binary, "--bridge"],
             input=pretty_payload,
@@ -1245,9 +1591,19 @@ class TestBridgeDifferential(unittest.TestCase):
             check=False,
             timeout=10,
         )
-        self.assertEqual(proc_pretty.returncode, 0, proc_pretty.stderr.decode("utf-8", errors="replace"))
-        pretty_lines = [line for line in proc_pretty.stdout.decode("utf-8").splitlines() if line.strip()]
-        self.assertEqual(len(pretty_lines), 1, f"Expected 1 response, got: {pretty_lines}")
+        self.assertEqual(
+            proc_pretty.returncode,
+            0,
+            proc_pretty.stderr.decode("utf-8", errors="replace"),
+        )
+        pretty_lines = [
+            line
+            for line in proc_pretty.stdout.decode("utf-8").splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(
+            len(pretty_lines), 1, f"Expected 1 response, got: {pretty_lines}"
+        )
         rp = json.loads(pretty_lines[0])
         self.assertEqual(rp["status"], "ok")
         self.assertIs(rp["result"], True)
@@ -1287,7 +1643,10 @@ class TestBridgeDifferential(unittest.TestCase):
 
             pai_core_bridge.reset_core_binary_cache()
             self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
-            self.assertIsNotNone(proc1.poll(), "Worker process must be terminated and reaped on cache reset")
+            self.assertIsNotNone(
+                proc1.poll(),
+                "Worker process must be terminated and reaped on cache reset",
+            )
 
             # Subsequent call spawns a fresh worker
             self.assertFalse(call_core_bridge("is_secret_file", path="README.md"))
@@ -1328,7 +1687,9 @@ class TestBridgeDifferential(unittest.TestCase):
                     call_core_bridge("is_secret_file", path=".env")
 
             self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
-            self.assertIsNotNone(proc2.poll(), "Timed-out worker process must be terminated and reaped")
+            self.assertIsNotNone(
+                proc2.poll(), "Timed-out worker process must be terminated and reaped"
+            )
 
             # Subsequent call recovers cleanly
             self.assertFalse(call_core_bridge("is_secret_file", path="README.md"))
@@ -1348,7 +1709,12 @@ class TestBridgeDifferential(unittest.TestCase):
 
             old_env = {
                 k: os.environ.get(k)
-                for k in ("HUGUR_CORE_BIN", "PAI_CORE_BIN", "HUGUR_CORE_SHA256", "PAI_CORE_SHA256")
+                for k in (
+                    "HUGUR_CORE_BIN",
+                    "PAI_CORE_BIN",
+                    "HUGUR_CORE_SHA256",
+                    "PAI_CORE_SHA256",
+                )
             }
             try:
                 os.environ["HUGUR_CORE_BIN"] = bin_copy
@@ -1375,7 +1741,9 @@ class TestBridgeDifferential(unittest.TestCase):
                             raise
                         time.sleep(0.05)
 
-                with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError) as ctx:
+                with self.assertRaises(
+                    pai_core_bridge.CoreBridgeUnavailableError
+                ) as ctx:
                     pai_core_bridge.find_core_binary()
                 self.assertIn("failed pinned SHA-256 check", str(ctx.exception))
             finally:
@@ -1391,7 +1759,9 @@ class TestBridgeDifferential(unittest.TestCase):
         from unittest import mock
 
         with (
-            pai_core_bridge.scoped_bridge_flags(use_rust_core=True, fallback_python=False),
+            pai_core_bridge.scoped_bridge_flags(
+                use_rust_core=True, fallback_python=False
+            ),
             mock.patch.dict(os.environ, {"PAI_DISABLE_NATIVE_EXT": "1"}),
         ):
             pai_core_bridge.reset_core_binary_cache()
@@ -1404,7 +1774,9 @@ class TestBridgeDifferential(unittest.TestCase):
             with self.assertRaises(pai_core_bridge.BridgeProtocolError):
                 call_core_bridge("is_secret_file", path=".env")
             self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
-            self.assertIsNotNone(proc1.poll(), "Worker must be killed on stray queue residue")
+            self.assertIsNotNone(
+                proc1.poll(), "Worker must be killed on stray queue residue"
+            )
 
             # Next call spawns a clean worker and returns True (no 1-frame desync)
             self.assertTrue(pai_core_bridge.is_secret_file(".env"))
@@ -1415,7 +1787,10 @@ class TestBridgeDifferential(unittest.TestCase):
                 ((b"   \t\r", None), pai_core_bridge.BridgeProtocolError),
                 ((b"{not-valid-json", None), pai_core_bridge.BridgeProtocolError),
                 ((b"[1, 2, 3]", None), TypeError),
-                ((b'{"status":"bogus","result":false}', None), pai_core_bridge.BridgeProtocolError),
+                (
+                    (b'{"status":"bogus","result":false}', None),
+                    pai_core_bridge.BridgeProtocolError,
+                ),
             ]
             for injected, expected_exc in anomalies:
                 proc_before = pai_core_bridge._BRIDGE_WORKER._proc
@@ -1437,7 +1812,9 @@ class TestBridgeDifferential(unittest.TestCase):
                         call_core_bridge("is_secret_file", path=".env")
 
                 self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
-                self.assertIsNotNone(proc_before.poll(), f"Worker must be killed on anomaly {injected!r}")
+                self.assertIsNotNone(
+                    proc_before.poll(), f"Worker must be killed on anomaly {injected!r}"
+                )
                 self.assertTrue(pai_core_bridge.is_secret_file(".env"))
 
     def test_stalled_worker_large_payload_times_out_and_shutdown_does_not_block(self):
@@ -1462,9 +1839,13 @@ class TestBridgeDifferential(unittest.TestCase):
                 orig_popen = subprocess.Popen
 
                 def sleeping_popen(cmd, **kwargs):
-                    return orig_popen([sys.executable, "-c", "import time; time.sleep(30)"], **kwargs)
+                    return orig_popen(
+                        [sys.executable, "-c", "import time; time.sleep(30)"], **kwargs
+                    )
 
-                with mock.patch.object(pai_core_bridge.subprocess, "Popen", side_effect=sleeping_popen):
+                with mock.patch.object(
+                    pai_core_bridge.subprocess, "Popen", side_effect=sleeping_popen
+                ):
                     with pai_core_bridge._BRIDGE_WORKER._lock:
                         pai_core_bridge._BRIDGE_WORKER._spawn_locked(binary)
                 proc = pai_core_bridge._BRIDGE_WORKER._proc
@@ -1477,13 +1858,21 @@ class TestBridgeDifferential(unittest.TestCase):
                         binary, req_bytes, op="sanitize_text_content", timeout=0.2
                     )
                 elapsed = time.monotonic() - t0
-                self.assertLess(elapsed, 1.0, f"Stalled write timeout took too long: {elapsed:.3f}s")
+                self.assertLess(
+                    elapsed, 1.0, f"Stalled write timeout took too long: {elapsed:.3f}s"
+                )
                 self.assertIsNone(pai_core_bridge.get_bridge_worker_pid())
-                self.assertIsNotNone(proc.poll(), "Stalled worker must be killed and reaped on timeout")
+                self.assertIsNotNone(
+                    proc.poll(), "Stalled worker must be killed and reaped on timeout"
+                )
 
                 t_shut = time.monotonic()
                 pai_core_bridge._shutdown_bridge_worker()
-                self.assertLess(time.monotonic() - t_shut, 0.5, "_shutdown_bridge_worker must not block")
+                self.assertLess(
+                    time.monotonic() - t_shut,
+                    0.5,
+                    "_shutdown_bridge_worker must not block",
+                )
 
                 # Subsequent call recovers cleanly with a fresh worker
                 self.assertTrue(call_core_bridge("is_secret_file", path=".env"))
@@ -1505,7 +1894,9 @@ class TestBridgeDifferential(unittest.TestCase):
             pid_before = pai_core_bridge.get_bridge_worker_pid()
             self.assertIsNotNone(pid_before)
 
-            valid_pk = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+            valid_pk = (
+                "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+            )
             valid_sig = (
                 "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
                 "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
@@ -1550,7 +1941,12 @@ class TestBridgeDifferential(unittest.TestCase):
 
             old_env = {
                 k: os.environ.get(k)
-                for k in ("HUGUR_CORE_BIN", "PAI_CORE_BIN", "HUGUR_CORE_SHA256", "PAI_CORE_SHA256")
+                for k in (
+                    "HUGUR_CORE_BIN",
+                    "PAI_CORE_BIN",
+                    "HUGUR_CORE_SHA256",
+                    "PAI_CORE_SHA256",
+                )
             }
             try:
                 os.environ["HUGUR_CORE_BIN"] = bin_copy
@@ -1571,14 +1967,18 @@ class TestBridgeDifferential(unittest.TestCase):
                 with open(tmp_replacement, "wb") as f:
                     f.write(tampered_bytes)
                 os.chmod(tmp_replacement, 0o755)
-                os.utime(tmp_replacement, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+                os.utime(
+                    tmp_replacement, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns)
+                )
                 os.replace(tmp_replacement, bin_copy)
 
                 new_stat = os.stat(bin_copy)
                 self.assertEqual(new_stat.st_size, orig_stat.st_size)
                 self.assertEqual(new_stat.st_mtime_ns, orig_stat.st_mtime_ns)
 
-                with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError) as ctx:
+                with self.assertRaises(
+                    pai_core_bridge.CoreBridgeUnavailableError
+                ) as ctx:
                     pai_core_bridge._verify_pinned_binary_hash(bin_copy)
                 self.assertIn("failed pinned SHA-256 check", str(ctx.exception))
             finally:
@@ -1606,12 +2006,16 @@ class TestBridgeDifferential(unittest.TestCase):
             return orig_open(file, *args, **kwargs)
 
         try:
-            with tempfile.TemporaryDirectory(prefix="pai_probe_cache_test_") as tmp_home:
+            with tempfile.TemporaryDirectory(
+                prefix="pai_probe_cache_test_"
+            ) as tmp_home:
                 pai_core_bridge._invalidate_discrepancy_log_path_cache()
                 with mock.patch.object(Path, "home", return_value=Path(tmp_home)):
                     with mock.patch("builtins.open", side_effect=counting_open):
                         for _ in range(100):
-                            pai_core_bridge.record_shadow_comparison("test_probe_cache_op")
+                            pai_core_bridge.record_shadow_comparison(
+                                "test_probe_cache_op"
+                            )
                 self.assertLessEqual(probe_opens, 1)
                 self.assertEqual(probe_opens, 1)
         finally:

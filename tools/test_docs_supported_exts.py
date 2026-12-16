@@ -6,13 +6,13 @@ Condition 1: Ensures no drift between `tools/run_shadow_workload.py` valid exten
 and `cmd_docs` in `research/pai.py` without modifying research/ or core/.
 """
 
+import sys
 import unittest
 from pathlib import Path
-import sys
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "tools"))
-import run_shadow_workload as rsw
+import run_shadow_workload as rsw  # noqa: E402
 
 
 class TestDocsSupportedExtensions(unittest.TestCase):
@@ -25,7 +25,16 @@ class TestDocsSupportedExtensions(unittest.TestCase):
             f"Driver docs extensions ({exts}) drift from expected cmd_docs supported formats ({expected})",
         )
         # Ensure code extensions are rejected by the docs target filter
-        for invalid in [".py", ".rs", ".json", ".toml", ".yml", ".yaml", ".properties", ".docx"]:
+        for invalid in [
+            ".py",
+            ".rs",
+            ".json",
+            ".toml",
+            ".yml",
+            ".yaml",
+            ".properties",
+            ".docx",
+        ]:
             self.assertNotIn(invalid, exts)
 
 

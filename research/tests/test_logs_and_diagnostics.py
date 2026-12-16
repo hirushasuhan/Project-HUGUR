@@ -1,4 +1,4 @@
-"""Unit and negative-control tests for runtime logging, SSE streaming, and redacted diagnostics bundle (T56)."""
+"""Unit and negative-control tests for runtime logging, SSE streaming, and redacted diagnostics bundle (T64)."""
 
 from __future__ import annotations
 
@@ -18,10 +18,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 try:
-    import _bootstrap
+    import _bootstrap  # noqa: F401
 except ImportError:
     try:
-        import tests._bootstrap
+        import tests._bootstrap  # noqa: F401
     except ImportError:
         pass
 
@@ -32,12 +32,12 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import desktop.bridge_server as bridge_server
-from desktop.bridge_server import (
-    PAIBridgeHandler,
-    PAI_BRIDGE_TOKEN,
+import desktop.bridge_server as bridge_server  # noqa: E402
+from desktop.bridge_server import (  # noqa: E402
     _LOG_RING_BUFFER_MAX,
     _MAX_LOG_STREAM_CLIENTS,
+    PAI_BRIDGE_TOKEN,
+    PAIBridgeHandler,
     _bridge_log_store,
     append_log,
     redact_diagnostics_text,
@@ -78,7 +78,9 @@ class TestLogsAndDiagnosticsBundle(unittest.TestCase):
             req = urllib.request.Request(f"{self.base_url}{route}")
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(req, timeout=5)
-            self.assertEqual(ctx.exception.code, 403, f"Expected 403 for unauthenticated {route}")
+            self.assertEqual(
+                ctx.exception.code, 403, f"Expected 403 for unauthenticated {route}"
+            )
 
     def test_invalid_token_rejected_403(self):
         for route in ("/api/logs", "/api/logs/stream", "/api/diagnostics/bundle"):
@@ -88,7 +90,9 @@ class TestLogsAndDiagnosticsBundle(unittest.TestCase):
             )
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(req, timeout=5)
-            self.assertEqual(ctx.exception.code, 403, f"Expected 403 for invalid token on {route}")
+            self.assertEqual(
+                ctx.exception.code, 403, f"Expected 403 for invalid token on {route}"
+            )
 
     # --- Persistence when stdout/stderr are None (pythonw.exe simulation) ---
 
@@ -115,7 +119,12 @@ class TestLogsAndDiagnosticsBundle(unittest.TestCase):
             data = json.loads(resp.read().decode("utf-8"))
         self.assertTrue(data["success"])
         self.assertEqual(data["log_file"], "~/.pai/logs/bridge.log")
-        self.assertTrue(any(marker in e["message"] and e["source"] == "llama-sidecar" for e in data["entries"]))
+        self.assertTrue(
+            any(
+                marker in e["message"] and e["source"] == "llama-sidecar"
+                for e in data["entries"]
+            )
+        )
 
     def test_logs_query_filters_by_level_source_q_and_limit(self):
         tag = f"filter-tag-{time.time_ns()}"
@@ -175,16 +184,24 @@ class TestLogsAndDiagnosticsBundle(unittest.TestCase):
 
         t = threading.Thread(target=_reader, daemon=True)
         t.start()
-        self.assertTrue(connected_evt.wait(timeout=3.0), "SSE stream did not connect in time")
+        self.assertTrue(
+            connected_evt.wait(timeout=3.0), "SSE stream did not connect in time"
+        )
         time.sleep(0.05)
         append_log(f"streaming live {live_tag}", level="ERROR", source="mcp-server")
         t.join(timeout=3.0)
-        self.assertFalse(t.is_alive(), "SSE reader thread did not terminate after receiving live event")
+        self.assertFalse(
+            t.is_alive(),
+            "SSE reader thread did not terminate after receiving live event",
+        )
         self.assertTrue(any(live_tag in e.get("message", "") for e in received))
 
         # Wait briefly for server handler finally block to unsubscribe
         deadline = time.monotonic() + 2.0
-        while _bridge_log_store.active_subscriber_count() > 0 and time.monotonic() < deadline:
+        while (
+            _bridge_log_store.active_subscriber_count() > 0
+            and time.monotonic() < deadline
+        ):
             time.sleep(0.05)
         self.assertEqual(_bridge_log_store.active_subscriber_count(), 0)
 
@@ -213,7 +230,9 @@ class TestLogsAndDiagnosticsBundle(unittest.TestCase):
         # Construct dummy secrets dynamically at runtime so repo secret scanner stays clean at rest
         fake_openai = "".join(["sk", "-", "live", "SecretKeyValue1234567890"])
         fake_hf = "".join(["hf", "_", "AbCdEfGhIjKlMnOpQrStUvWx"])
-        fake_bearer = "".join(["Bearer ", "eyJhbGciOiJIUzI1NiJ9.dummyPayloadTokenValue"])
+        fake_bearer = "".join(
+            ["Bearer ", "eyJhbGciOiJIUzI1NiJ9.dummyPayloadTokenValue"]
+        )
         home_sample = str(Path.home() / "Documents" / "private_project")
 
         append_log(
@@ -223,12 +242,14 @@ class TestLogsAndDiagnosticsBundle(unittest.TestCase):
         )
 
         # Also verify value redactor strips chat prompt keys
-        scrubbed_obj = redact_diagnostics_value({
-            "api_key": fake_openai,
-            "prompt": "Secret user chat prompt contents",
-            "messages": [{"role": "user", "content": "Private message"}],
-            "nested_path": home_sample,
-        })
+        scrubbed_obj = redact_diagnostics_value(
+            {
+                "api_key": fake_openai,
+                "prompt": "Secret user chat prompt contents",
+                "messages": [{"role": "user", "content": "Private message"}],
+                "nested_path": home_sample,
+            }
+        )
         self.assertEqual(scrubbed_obj["api_key"], "[REDACTED]")
         self.assertEqual(scrubbed_obj["prompt"], "[REDACTED]")
         self.assertEqual(scrubbed_obj["messages"], "[REDACTED]")
@@ -242,20 +263,44 @@ class TestLogsAndDiagnosticsBundle(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=10) as resp:
             self.assertEqual(resp.status, 200)
             self.assertEqual(resp.headers.get("Content-Type"), "application/zip")
-            self.assertIn("hugur-diagnostics-", resp.headers.get("Content-Disposition", ""))
+            self.assertIn(
+                "hugur-diagnostics-", resp.headers.get("Content-Disposition", "")
+            )
             zip_bytes = resp.read()
 
         with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
             names = set(zf.namelist())
-            self.assertTrue({"doctor.json", "sidecars.json", "traces.json", "bridge.log", "metadata.json"}.issubset(names))
+            self.assertTrue(
+                {
+                    "doctor.json",
+                    "sidecars.json",
+                    "traces.json",
+                    "bridge.log",
+                    "metadata.json",
+                }.issubset(names)
+            )
 
-            for member in ("doctor.json", "sidecars.json", "traces.json", "bridge.log", "metadata.json"):
+            for member in (
+                "doctor.json",
+                "sidecars.json",
+                "traces.json",
+                "bridge.log",
+                "metadata.json",
+            ):
                 content = zf.read(member).decode("utf-8")
-                self.assertNotIn(PAI_BRIDGE_TOKEN, content, f"Bridge token leaked in {member}")
+                self.assertNotIn(
+                    PAI_BRIDGE_TOKEN, content, f"Bridge token leaked in {member}"
+                )
                 self.assertNotIn(fake_openai, content, f"OpenAI key leaked in {member}")
                 self.assertNotIn(fake_hf, content, f"HF token leaked in {member}")
-                self.assertNotIn("dummyPayloadTokenValue", content, f"Bearer token leaked in {member}")
-                self.assertNotIn(str(Path.home()), content, f"OS home path leaked in {member}")
+                self.assertNotIn(
+                    "dummyPayloadTokenValue",
+                    content,
+                    f"Bearer token leaked in {member}",
+                )
+                self.assertNotIn(
+                    str(Path.home()), content, f"OS home path leaked in {member}"
+                )
 
             # Ensure valid JSON payloads
             doctor_json = json.loads(zf.read("doctor.json").decode("utf-8"))
@@ -267,10 +312,14 @@ class TestLogsAndDiagnosticsBundle(unittest.TestCase):
 
     def test_redact_diagnostics_text_strips_windows_and_posix_home_paths(self):
         win_path = "".join(["C:", "\\Users\\", "alice_dev", "\\.pai\\logs\\bridge.log"])
-        win_escaped = "".join(["C:", "\\\\Users\\\\", "dave_dev", "\\\\.pai\\\\logs\\\\bridge.log"])
+        win_escaped = "".join(
+            ["C:", "\\\\Users\\\\", "dave_dev", "\\\\.pai\\\\logs\\\\bridge.log"]
+        )
         mac_path = "".join(["/Users/", "bob_dev", "/workspace/app.py"])
         lin_path = "".join(["/home/", "carol_dev", "/.pai/config.json"])
-        out = redact_diagnostics_text(f"{win_path} | {win_escaped} | {mac_path} | {lin_path}")
+        out = redact_diagnostics_text(
+            f"{win_path} | {win_escaped} | {mac_path} | {lin_path}"
+        )
         self.assertNotIn("alice_dev", out)
         self.assertNotIn("dave_dev", out)
         self.assertNotIn("bob_dev", out)
