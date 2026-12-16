@@ -366,7 +366,7 @@
 
   function _renderFallback(containerEl, opts) {
     if (!containerEl) return;
-    containerEl.innerHTML = `<pre class="hugur-openui-source-pre"></pre>`;
+    containerEl.innerHTML = `<pre class="hugur-openui-source-pre a11y-scroll-region" tabindex="0" role="region" aria-label="OpenUI fallback source"></pre>`;
     const pre = containerEl.querySelector("pre");
     if (pre) pre.textContent = stripScriptsMarker((opts && opts.response) || "");
   }

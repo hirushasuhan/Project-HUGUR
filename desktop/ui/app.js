@@ -8582,7 +8582,10 @@ function renderTeamMessages(messages) {
 
 function renderDeliverableTab(tab) {
   if (tab === "plan") {
-    let html = `<pre>${escapeHtml(currentDeliverables.plan || "No WBS plan generated yet.")}</pre>`;
+    let html = renderScrollableCodeRegion(
+      escapeHtml(currentDeliverables.plan || "No WBS plan generated yet."),
+      { label: "WBS plan deliverable" }
+    );
     const crit = currentDeliverables.critical_files || [];
     if (crit.length > 0) {
       html = `<div class="mb-3"><h4>Critical Files for Implementation (${crit.length}):</h4><ul>` +
@@ -8592,7 +8595,10 @@ function renderDeliverableTab(tab) {
     teamDeliverableView.innerHTML = html;
   } else if (tab === "explore") {
     const cites = currentDeliverables.citations || [];
-    let html = `<div class="mb-3"><strong>Scout Findings:</strong><pre>${escapeHtml(currentDeliverables.explorer_findings || "No codebase citations scouted.")}</pre></div>`;
+    let html = `<div class="mb-3"><strong>Scout Findings:</strong>${renderScrollableCodeRegion(
+      escapeHtml(currentDeliverables.explorer_findings || "No codebase citations scouted."),
+      { label: "Scout findings deliverable" }
+    )}</div>`;
     if (cites.length > 0) {
       html += `<h4>Matching Code Citations (${cites.length}):</h4><ul class="citation-list">`;
       cites.forEach(c => {
@@ -8602,7 +8608,10 @@ function renderDeliverableTab(tab) {
     }
     teamDeliverableView.innerHTML = html;
   } else if (tab === "specialist") {
-    teamDeliverableView.innerHTML = `<pre>${escapeHtml(currentDeliverables.specialist || "No specialist assets generated.")}</pre>`;
+    teamDeliverableView.innerHTML = renderScrollableCodeRegion(
+      escapeHtml(currentDeliverables.specialist || "No specialist assets generated."),
+      { label: "Specialist assets deliverable" }
+    );
   } else if (tab === "code") {
     const files = currentDeliverables.code || {};
     const keys = Object.keys(files);
@@ -8613,11 +8622,17 @@ function renderDeliverableTab(tab) {
     let html = "";
     keys.forEach((f) => {
       html += `<h4>File: <code>${escapeHtml(f)}</code></h4>`;
-      html += `<pre><code>${escapeHtml(files[f])}</code></pre>`;
+      html += renderScrollableCodeRegion(escapeHtml(files[f]), {
+        label: `Synthesized code (${f})`,
+        wrapInCode: true,
+      });
     });
     teamDeliverableView.innerHTML = html;
   } else if (tab === "qa") {
-    teamDeliverableView.innerHTML = `<pre>${escapeHtml(currentDeliverables.qa || "No QA verdict available.")}</pre>`;
+    teamDeliverableView.innerHTML = renderScrollableCodeRegion(
+      escapeHtml(currentDeliverables.qa || "No QA verdict available."),
+      { label: "QA verdict deliverable" }
+    );
   } else if (tab === "debug") {
     const dReport = currentDeliverables.debug_report || {};
     const hyps = dReport.hypotheses || [];
@@ -8630,15 +8645,28 @@ function renderDeliverableTab(tab) {
       html += `<div class="mb-3" style="color:var(--accent-color);"><strong>Confirmed Root Cause:</strong> ${escapeHtml(dReport.confirmed_root_cause)}</div>`;
     }
     if (hyps.length > 0) {
-      html += `<h4>Hypothesis Evaluation Table:</h4><table class="data-table mb-3"><thead><tr><th>ID</th><th>Falsifiable Hypothesis</th><th>Status</th></tr></thead><tbody>`;
-      hyps.forEach(h => {
+      const hypHeadingId = "deliverable-hypothesis-heading";
+      html += `<h4 id="${hypHeadingId}">Hypothesis Evaluation Table:</h4>`;
+      const hypRows = hyps.map((h) => {
         const badgeColor = h.status === "CONFIRMED" ? "color:#4ade80;" : "color:#f87171;";
-        html += `<tr><td><strong>${escapeHtml(h.id)}</strong></td><td>${escapeHtml(h.hypothesis)}</td><td style="${badgeColor}"><strong>${escapeHtml(h.status)}</strong></td></tr>`;
+        return `<tr><td><strong>${escapeHtml(h.id)}</strong></td><td>${escapeHtml(h.hypothesis)}</td><td style="${badgeColor}"><strong>${escapeHtml(h.status)}</strong></td></tr>`;
       });
-      html += `</tbody></table>`;
+      html += renderAccessibleTable(
+        ["ID", "Falsifiable Hypothesis", "Status"],
+        hypRows,
+        {
+          wrapperClass: "md-table-wrap mb-3",
+          tableClass: "data-table",
+          caption: "Hypothesis Evaluation Table",
+          ariaLabelledBy: hypHeadingId,
+        }
+      );
     }
     if (dReport.fix) {
-      html += `<h4>Verified Fix (Instrumentations Cleaned):</h4><pre><code>${escapeHtml(dReport.fix)}</code></pre>`;
+      html += `<h4>Verified Fix (Instrumentations Cleaned):</h4>${renderScrollableCodeRegion(
+        escapeHtml(dReport.fix),
+        { label: "Verified fix code", wrapInCode: true }
+      )}`;
     }
     teamDeliverableView.innerHTML = html;
   }
@@ -15493,6 +15521,50 @@ function escapeHtml(text) {
     .replace(/'/g, "&#039;");
 }
 
+function renderScrollableCodeRegion(contentHtml, options = {}) {
+  const {
+    label = "Scrollable code block",
+    preClass = "",
+    codeClass = "",
+    wrapInCode = false,
+  } = options || {};
+  const normalizedLabel = String(label || "Scrollable code block").trim() || "Scrollable code block";
+  const classes = ["a11y-scroll-region"];
+  if (preClass) {
+    for (const cls of String(preClass).trim().split(/\s+/)) {
+      if (cls && !classes.includes(cls)) classes.push(cls);
+    }
+  }
+  const inner = wrapInCode
+    ? `<code${codeClass ? ` class="${escapeHtml(codeClass)}"` : ""}>${contentHtml}</code>`
+    : contentHtml;
+  return `<pre class="${escapeHtml(classes.join(" "))}" tabindex="0" role="region" aria-label="${escapeHtml(normalizedLabel)}">${inner}</pre>`;
+}
+
+function renderAccessibleTable(headersHtml, rowsHtml, options = {}) {
+  const {
+    wrapperClass = "md-table-wrap",
+    tableClass = "md-table",
+    caption = "Data table",
+    ariaLabel = "",
+    ariaLabelledBy = "",
+  } = options || {};
+  const safeCaption = String(caption || "Data table").trim() || "Data table";
+  const wrapClasses = ["a11y-scroll-region"];
+  if (wrapperClass) {
+    for (const cls of String(wrapperClass).trim().split(/\s+/)) {
+      if (cls && !wrapClasses.includes(cls)) wrapClasses.push(cls);
+    }
+  }
+  const regionNameAttr = ariaLabelledBy
+    ? `aria-labelledby="${escapeHtml(String(ariaLabelledBy).trim())}"`
+    : `aria-label="${escapeHtml(String(ariaLabel || safeCaption).trim())}"`;
+  const thead = `<thead><tr>${(Array.isArray(headersHtml) ? headersHtml : []).map((h) => `<th scope="col">${h}</th>`).join("")}</tr></thead>`;
+  const tbody = `<tbody>${(Array.isArray(rowsHtml) ? rowsHtml : []).join("")}</tbody>`;
+  const tableClassAttr = tableClass ? ` class="${escapeHtml(String(tableClass).trim())}"` : "";
+  return `<div class="${escapeHtml(wrapClasses.join(" "))}" tabindex="0" role="region" ${regionNameAttr}><table${tableClassAttr}><caption class="sr-only">${escapeHtml(safeCaption)}</caption>${thead}${tbody}</table></div>`;
+}
+
 function _visPctClass(pct, invertHighGood = false) {
   const n = Number(pct) || 0;
   if (invertHighGood) return n >= 65 ? "good" : (n >= 35 ? "warn" : "crit");
@@ -15666,17 +15738,21 @@ function renderRichVisualCard(v) {
     const ok = Number(v.exit_code ?? (v.success ? 0 : 1)) === 0;
     const outText = String(v.stdout || v.output || "").trim();
     const errText = String(v.stderr || "").trim();
+    const shellName = String(v.shell || "TERMINAL").toUpperCase();
     return `
       <div class="hugur-visual-card">
         <div class="vis-card-head">
           <div>
-            <div class="vis-card-title">${SVG_ICONS.dev} ${escapeHtml(String(v.shell || "TERMINAL").toUpperCase())} Task</div>
+            <div class="vis-card-title">${SVG_ICONS.dev} ${escapeHtml(shellName)} Task</div>
             <div class="vis-card-sub font-mono-target">${escapeHtml(v.command || "")}</div>
           </div>
           <span class="vis-pill ${ok ? "good" : "crit"}">EXIT ${escapeHtml(String(v.exit_code ?? (ok ? 0 : 1)))} &bull; ${Number(v.duration_ms || 0)}ms</span>
         </div>
         ${v.cwd ? `<div class="text-xs text-muted mb-2">Directory: <code>${escapeHtml(v.cwd)}</code></div>` : ""}
-        <pre class="vis-terminal-out font-mono-target">${escapeHtml(outText || errText || "(No terminal output)")}</pre>
+        ${renderScrollableCodeRegion(escapeHtml(outText || errText || "(No terminal output)"), {
+          preClass: "vis-terminal-out font-mono-target",
+          label: `${shellName} task output`,
+        })}
       </div>
     `;
   }
@@ -15703,7 +15779,10 @@ function renderRichVisualCard(v) {
           </div>
         </div>
         ${v.cwd ? `<div class="text-xs text-muted mb-2">Directory: <code>${escapeHtml(v.cwd)}</code></div>` : ""}
-        <pre class="vis-terminal-out font-mono-target">${escapeHtml(String(v.stdout || "Dev server started in background."))}</pre>
+        ${renderScrollableCodeRegion(escapeHtml(String(v.stdout || "Dev server started in background.")), {
+          preClass: "vis-terminal-out font-mono-target",
+          label: "Dev server terminal output",
+        })}
       </div>
     `;
   }
@@ -15787,7 +15866,13 @@ function formatMarkdown(text) {
   // Extract fenced code blocks before escaping/block parsing
   const codeBlocks = [];
   const withPlaceholders = String(text).replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
-    const language = escapeHtml((lang || "code").trim());
+    const rawLang = (lang || "").trim();
+    const language = escapeHtml(rawLang || "code");
+    const codeRegion = renderScrollableCodeRegion(escapeHtml(code.trim()), {
+      label: rawLang ? `Code block (${rawLang})` : "Code block",
+      wrapInCode: true,
+      codeClass: `language-${rawLang || "code"} font-mono-target`,
+    });
     const idx = codeBlocks.length;
     codeBlocks.push(`
       <div class="code-block-wrapper">
@@ -15798,7 +15883,7 @@ function formatMarkdown(text) {
             <span>Copy</span>
           </button>
         </div>
-        <pre><code class="language-${language} font-mono-target">${escapeHtml(code.trim())}</code></pre>
+        ${codeRegion}
       </div>
     `);
     return `\n__CODE_BLOCK_${idx}__\n`;
@@ -15833,8 +15918,8 @@ function formatMarkdown(text) {
         rows.push(_splitTableCells(lines[i]));
         i++;
       }
-      const thead = `<thead><tr>${headers.map((h) => `<th>${_applyInlineMd(h)}</th>`).join("")}</tr></thead>`;
-      const tbody = `<tbody>${rows.map((r) => `<tr>${r.map((c, cIdx) => {
+      const headerCells = headers.map((h) => _applyInlineMd(h));
+      const bodyRows = rows.map((r) => `<tr>${r.map((c, cIdx) => {
         const hdr = String(headers[cIdx] || "").toLowerCase();
         const plainCell = String(c || "").replace(/<[^>]+>/g, "").trim();
         const pctOnly = plainCell.match(/^(\d{1,3}(?:\.\d+)?)%$/);
@@ -15843,8 +15928,13 @@ function formatMarkdown(text) {
           return `<td>${_renderColorProgressBar(parseFloat(pctOnly[1]), inv)}</td>`;
         }
         return `<td>${_applyInlineMd(c)}</td>`;
-      }).join("")}</tr>`).join("")}</tbody>`;
-      out.push(`<div class="md-table-wrap"><table class="md-table">${thead}${tbody}</table></div>`);
+      }).join("")}</tr>`);
+      out.push(renderAccessibleTable(headerCells, bodyRows, {
+        wrapperClass: "md-table-wrap",
+        tableClass: "md-table",
+        caption: "Chat data table",
+        ariaLabel: "Chat data table",
+      }));
       continue;
     }
 
