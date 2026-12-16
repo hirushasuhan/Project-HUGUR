@@ -27,33 +27,54 @@ _WIN32_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 _WIN32_CREATE_NEW_PROCESS_GROUP = 0x00000200
 _MAX_U32 = 4294967295
 
-try:
-    from research.subprocess_win32 import no_window_kwargs
-except ImportError:
+_no_window_kwargs_impl: Optional[Any] = None
+
+
+def _resolve_no_window_kwargs() -> Any:
+    """Lazily resolve canonical `no_window_kwargs` without eagerly importing `research`."""
+    global _no_window_kwargs_impl
+    if _no_window_kwargs_impl is not None:
+        return _no_window_kwargs_impl
     try:
-        from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
+        from research.subprocess_win32 import no_window_kwargs as _impl
     except ImportError:
-        # Standalone fallback when apply_pending_update.py runs outside the repo tree.
-        def no_window_kwargs(
-            kwargs: Optional[Dict[str, Any]] = None,
-        ) -> Dict[str, Any]:
-            out: Dict[str, Any] = dict(kwargs or {})
-            if sys.platform != "win32":
-                return out
-            flags = int(out.get("creationflags") or 0)
-            if flags & getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010):
-                return out
-            out["creationflags"] = flags | getattr(
-                subprocess, "CREATE_NO_WINDOW", 0x08000000
+        try:
+            from subprocess_win32 import (  # type: ignore[no-redef]
+                no_window_kwargs as _impl,
             )
-            if "startupinfo" not in out or out["startupinfo"] is None:
-                startupinfo_cls = getattr(subprocess, "STARTUPINFO", None)
-                if startupinfo_cls is not None:
-                    si = startupinfo_cls()
-                    si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
-                    si.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
-                    out["startupinfo"] = si
-            return out
+        except ImportError:
+            # Standalone fallback when apply_pending_update.py runs outside the repo tree.
+            def no_window_kwargs(
+                kwargs: Optional[Dict[str, Any]] = None,
+            ) -> Dict[str, Any]:
+                out: Dict[str, Any] = dict(kwargs or {})
+                if sys.platform != "win32":
+                    return out
+                flags = int(out.get("creationflags") or 0)
+                if flags & getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010):
+                    return out
+                out["creationflags"] = flags | getattr(
+                    subprocess, "CREATE_NO_WINDOW", 0x08000000
+                )
+                if "startupinfo" not in out or out["startupinfo"] is None:
+                    startupinfo_cls = getattr(subprocess, "STARTUPINFO", None)
+                    if startupinfo_cls is not None:
+                        si = startupinfo_cls()
+                        si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
+                        si.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+                        out["startupinfo"] = si
+                return out
+
+            _impl = no_window_kwargs
+    _no_window_kwargs_impl = _impl
+    return _impl
+
+
+def no_window_kwargs(
+    kwargs: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Delegate lazily to `research.subprocess_win32.no_window_kwargs` (with standalone fallback)."""
+    return _resolve_no_window_kwargs()(kwargs)
 
 
 _PRERELEASE_IDENT_RE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
