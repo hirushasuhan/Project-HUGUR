@@ -19,10 +19,14 @@ blocks secret files via `ingest.is_secret_file()`, and bounds graph payload size
 from __future__ import annotations
 
 import ast
+import concurrent.futures
 import hashlib
 import json
+import multiprocessing
 import os
+import pickle
 import re
+import stat
 import threading
 import time
 import uuid
@@ -41,6 +45,22 @@ else:
 
 DEFAULT_MAX_GRAPH_BYTES = 64 * 1024 * 1024
 HARD_MAX_GRAPH_BYTES = 512 * 1024 * 1024
+_STAT_CACHE_SAFETY_WINDOW_NS = 2_000_000_000
+_PARALLEL_PYTHON_THRESHOLD = 24
+_MAX_PARSE_WORKERS = 4
+_POP_SCOPE = object()
+_LEAF_NODE_TYPES = frozenset({
+    ast.Constant, ast.Name, ast.Load, ast.Store, ast.Del,
+    ast.Add, ast.Sub, ast.Mult, ast.MatMult, ast.Div, ast.Mod, ast.Pow,
+    ast.LShift, ast.RShift, ast.BitOr, ast.BitXor, ast.BitAnd, ast.FloorDiv,
+    ast.Invert, ast.Not, ast.UAdd, ast.USub,
+    ast.And, ast.Or,
+    ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Is, ast.IsNot, ast.In, ast.NotIn,
+    ast.Pass, ast.Break, ast.Continue, ast.Global, ast.Nonlocal, ast.alias,
+})
+_TRY_STAR_TYPE = getattr(ast, "TryStar", None)
+_MATCH_TYPE = getattr(ast, "Match", None)
+_MATCH_CASE_TYPE = getattr(ast, "match_case", None)
 _EXCLUDED_DIRS = frozenset({
     ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
     "target", ".pai", ".hugur", ".idea", ".vscode", "coverage", ".pytest_cache",
@@ -79,11 +99,11 @@ def _max_graph_bytes_limit() -> int:
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    raw = json.dumps(payload, indent=2, ensure_ascii=False)
-    if len(raw.encode("utf-8")) > _max_graph_bytes_limit():
+    raw_bytes = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    if len(raw_bytes) > _max_graph_bytes_limit():
         raise ValueError("Graph payload exceeds configured max graph byte limit.")
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    tmp.write_text(raw, encoding="utf-8")
+    tmp.write_bytes(raw_bytes)
     os.replace(tmp, path)
 
 
@@ -98,6 +118,581 @@ def _topology_hash(nodes: Iterable[str], edges: Iterable[Tuple[str, str, str]]) 
         h = int.from_bytes(hashlib.sha256(f"E:{a}|{b}|{rel}".encode("utf-8")).digest()[:16], "big")
         acc ^= h
     return f"{acc:032x}"
+
+
+def _extract_generic_file_text(rel_path: str, text: str, lang: str = "text") -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    file_nid = f"file::{rel_path}"
+    nodes: List[Dict[str, Any]] = [{
+        "id": file_nid,
+        "label": Path(rel_path).name,
+        "kind": "doc" if rel_path.endswith(".md") else "file",
+        "source_file": rel_path,
+        "line": 1,
+        "lang": lang,
+    }]
+    edges: List[Dict[str, Any]] = []
+    if rel_path.endswith(".md"):
+        for m in _MD_HEADING_RE.finditer(text[:24000]):
+            title = m.group(2).strip()[:80]
+            if not title:
+                continue
+            sec_nid = f"{rel_path}#{re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')}"
+            line_no = text[: m.start()].count("\n") + 1
+            nodes.append({
+                "id": sec_nid,
+                "label": title,
+                "kind": "doc_section",
+                "source_file": rel_path,
+                "line": line_no,
+                "lang": "markdown",
+            })
+            edges.append({"source": file_nid, "target": sec_nid, "relation": "contains_doc", "confidence": "EXTRACTED"})
+    else:
+        for m in _GENERIC_FN_RE.finditer(text[:48000]):
+            name = m.group(1)
+            if name.lower() in _BUILTIN_NOISE_LABELS:
+                continue
+            line_no = text[: m.start()].count("\n") + 1
+            sym_nid = f"{rel_path}::{name}"
+            nodes.append({
+                "id": sym_nid,
+                "label": name,
+                "kind": "symbol",
+                "source_file": rel_path,
+                "line": line_no,
+                "lang": lang,
+            })
+            edges.append({"source": file_nid, "target": sym_nid, "relation": "defines", "confidence": "EXTRACTED"})
+        for m in _GENERIC_IMPORT_RE.finditer(text[:24000]):
+            mod = m.group(1) or m.group(2) or m.group(3)
+            if mod:
+                edges.append({
+                    "source": file_nid,
+                    "target": f"mod::{mod}",
+                    "target_name": mod,
+                    "relation": "imports",
+                    "confidence": "EXTRACTED",
+                })
+    return nodes, edges
+
+
+def _extract_python_file_ast(rel_path: str, text: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    file_nid = f"file::{rel_path}"
+    nodes: List[Dict[str, Any]] = [{
+        "id": file_nid,
+        "label": Path(rel_path).name,
+        "kind": "file",
+        "source_file": rel_path,
+        "line": 1,
+        "lang": "python",
+    }]
+    edges: List[Dict[str, Any]] = []
+    try:
+        tree = ast.parse(text, filename=rel_path)
+    except SyntaxError:
+        return _extract_generic_file_text(rel_path, text, lang="python")
+
+    scope_stack: List[str] = []
+    seen_calls: Set[Tuple[str, str]] = set()
+    stack: List[Any] = list(reversed(tree.body))
+
+    stack_pop = stack.pop
+    stack_append = stack.append
+    nodes_append = nodes.append
+    edges_append = edges.append
+    seen_add = seen_calls.add
+    leaf_types = _LEAF_NODE_TYPES
+    pop_sentinel = _POP_SCOPE
+    noise = _BUILTIN_NOISE_LABELS
+
+    class_type = ast.ClassDef
+    fn_type = ast.FunctionDef
+    async_fn_type = ast.AsyncFunctionDef
+    call_type = ast.Call
+    name_type = ast.Name
+    attr_type = ast.Attribute
+    import_type = ast.Import
+    import_from_type = ast.ImportFrom
+    expr_type = ast.Expr
+    assign_type = ast.Assign
+    aug_assign_type = ast.AugAssign
+    ann_assign_type = ast.AnnAssign
+    return_type = ast.Return
+    subscript_type = ast.Subscript
+    binop_type = ast.BinOp
+    unaryop_type = ast.UnaryOp
+    boolop_type = ast.BoolOp
+    compare_type = ast.Compare
+    if_type = ast.If
+    ifexp_type = ast.IfExp
+    for_type = ast.For
+    async_for_type = ast.AsyncFor
+    while_type = ast.While
+    with_type = ast.With
+    async_with_type = ast.AsyncWith
+    withitem_type = ast.withitem
+    try_type = ast.Try
+    try_star_type = _TRY_STAR_TYPE
+    except_handler_type = ast.ExceptHandler
+    match_type = _MATCH_TYPE
+    match_case_type = _MATCH_CASE_TYPE
+    list_type = ast.List
+    tuple_type = ast.Tuple
+    set_type = ast.Set
+    dict_type = ast.Dict
+    keyword_type = ast.keyword
+    arg_type = ast.arg
+    arguments_type = ast.arguments
+    joined_str_type = ast.JoinedStr
+    formatted_val_type = ast.FormattedValue
+    listcomp_type = ast.ListComp
+    setcomp_type = ast.SetComp
+    genexp_type = ast.GeneratorExp
+    dictcomp_type = ast.DictComp
+    comprehension_type = ast.comprehension
+    lambda_type = ast.Lambda
+    raise_type = ast.Raise
+    assert_type = ast.Assert
+    await_type = ast.Await
+    yield_type = ast.Yield
+    yield_from_type = ast.YieldFrom
+    starred_type = ast.Starred
+    slice_type = ast.Slice
+    named_expr_type = ast.NamedExpr
+    delete_type = ast.Delete
+    ast_base = ast.AST
+
+    while stack:
+        node = stack_pop()
+        if node is pop_sentinel:
+            scope_stack.pop()
+            continue
+        ntype = type(node)
+        if ntype in leaf_types:
+            continue
+
+        if ntype is fn_type or ntype is async_fn_type:
+            sym_nid = f"{rel_path}::{node.name}"
+            nodes_append({
+                "id": sym_nid,
+                "label": node.name,
+                "kind": "function",
+                "source_file": rel_path,
+                "line": int(getattr(node, "lineno", 1) or 1),
+                "lang": "python",
+            })
+            edges_append({"source": file_nid, "target": sym_nid, "relation": "defines", "confidence": "EXTRACTED"})
+            scope_stack.append(sym_nid)
+            stack_append(pop_sentinel)
+            type_params = getattr(node, "type_params", None)
+            if type_params:
+                for tp in reversed(type_params):
+                    if type(tp) not in leaf_types:
+                        stack_append(tp)
+            ret = node.returns
+            if ret is not None and type(ret) not in leaf_types:
+                stack_append(ret)
+            for dec in reversed(node.decorator_list):
+                if type(dec) not in leaf_types:
+                    stack_append(dec)
+            for stmt in reversed(node.body):
+                if type(stmt) not in leaf_types:
+                    stack_append(stmt)
+            if node.args is not None:
+                stack_append(node.args)
+            continue
+
+        if ntype is class_type:
+            sym_nid = f"{rel_path}::{node.name}"
+            nodes_append({
+                "id": sym_nid,
+                "label": node.name,
+                "kind": "class",
+                "source_file": rel_path,
+                "line": int(getattr(node, "lineno", 1) or 1),
+                "lang": "python",
+            })
+            edges_append({"source": file_nid, "target": sym_nid, "relation": "defines", "confidence": "EXTRACTED"})
+            scope_stack.append(sym_nid)
+            stack_append(pop_sentinel)
+            type_params = getattr(node, "type_params", None)
+            if type_params:
+                for tp in reversed(type_params):
+                    if type(tp) not in leaf_types:
+                        stack_append(tp)
+            for dec in reversed(node.decorator_list):
+                if type(dec) not in leaf_types:
+                    stack_append(dec)
+            for stmt in reversed(node.body):
+                if type(stmt) not in leaf_types:
+                    stack_append(stmt)
+            for kw in reversed(node.keywords):
+                stack_append(kw)
+            for base in reversed(node.bases):
+                if type(base) not in leaf_types:
+                    stack_append(base)
+            continue
+
+        if ntype is import_type:
+            for alias in node.names:
+                edges_append({
+                    "source": file_nid,
+                    "target": f"mod::{alias.name}",
+                    "target_name": alias.name,
+                    "relation": "imports",
+                    "confidence": "EXTRACTED",
+                })
+            continue
+
+        if ntype is import_from_type:
+            if node.module:
+                edges_append({
+                    "source": file_nid,
+                    "target": f"mod::{node.module}",
+                    "target_name": node.module,
+                    "relation": "imports",
+                    "confidence": "EXTRACTED",
+                })
+            continue
+
+        if not scope_stack:
+            # Module level: traverse only statement suites (body, handlers, orelse, finalbody, cases).
+            if ntype is if_type or ntype is for_type or ntype is async_for_type or ntype is while_type:
+                for stmt in reversed(node.orelse):
+                    if type(stmt) not in leaf_types:
+                        stack_append(stmt)
+                for stmt in reversed(node.body):
+                    if type(stmt) not in leaf_types:
+                        stack_append(stmt)
+            elif ntype is with_type or ntype is async_with_type or ntype is except_handler_type or ntype is match_case_type:
+                for stmt in reversed(node.body):
+                    if type(stmt) not in leaf_types:
+                        stack_append(stmt)
+            elif ntype is try_type or ntype is try_star_type:
+                for stmt in reversed(node.finalbody):
+                    if type(stmt) not in leaf_types:
+                        stack_append(stmt)
+                for stmt in reversed(node.orelse):
+                    if type(stmt) not in leaf_types:
+                        stack_append(stmt)
+                for h in reversed(node.handlers):
+                    stack_append(h)
+                for stmt in reversed(node.body):
+                    if type(stmt) not in leaf_types:
+                        stack_append(stmt)
+            elif ntype is match_type:
+                for mc in reversed(node.cases):
+                    stack_append(mc)
+            continue
+
+        # In-scope traversal with direct AST attribute dispatch
+        if ntype is call_type:
+            func = node.func
+            ftype = type(func)
+            callee = func.id if ftype is name_type else (func.attr if ftype is attr_type else "")
+            if callee and len(callee) >= 2:
+                callee_low = callee.lower()
+                if callee_low not in noise:
+                    for enclosing_sym_nid in scope_stack:
+                        call_key = (enclosing_sym_nid, callee_low)
+                        if call_key not in seen_calls:
+                            seen_add(call_key)
+                            edges_append({
+                                "source": enclosing_sym_nid,
+                                "target": f"sym::{callee}",
+                                "target_name": callee,
+                                "relation": "calls",
+                                "confidence": "EXTRACTED",
+                            })
+            for kw in reversed(node.keywords):
+                val = kw.value
+                if type(val) not in leaf_types:
+                    stack_append(val)
+            for a in reversed(node.args):
+                if type(a) not in leaf_types:
+                    stack_append(a)
+            if ftype not in leaf_types:
+                stack_append(func)
+            continue
+
+        if ntype is attr_type or ntype is expr_type or ntype is keyword_type or ntype is await_type or ntype is yield_from_type or ntype is starred_type:
+            val = node.value
+            if type(val) not in leaf_types:
+                stack_append(val)
+        elif ntype is return_type or ntype is yield_type:
+            val = node.value
+            if val is not None and type(val) not in leaf_types:
+                stack_append(val)
+        elif ntype is arg_type:
+            ann = node.annotation
+            if ann is not None and type(ann) not in leaf_types:
+                stack_append(ann)
+        elif ntype is assign_type:
+            val = node.value
+            if type(val) not in leaf_types:
+                stack_append(val)
+            for t in reversed(node.targets):
+                if type(t) not in leaf_types:
+                    stack_append(t)
+        elif ntype is subscript_type:
+            sl = node.slice
+            if type(sl) not in leaf_types:
+                stack_append(sl)
+            val = node.value
+            if type(val) not in leaf_types:
+                stack_append(val)
+        elif ntype is binop_type:
+            right = node.right
+            if type(right) not in leaf_types:
+                stack_append(right)
+            left = node.left
+            if type(left) not in leaf_types:
+                stack_append(left)
+        elif ntype is compare_type:
+            for c in reversed(node.comparators):
+                if type(c) not in leaf_types:
+                    stack_append(c)
+            left = node.left
+            if type(left) not in leaf_types:
+                stack_append(left)
+        elif ntype is if_type or ntype is while_type:
+            for stmt in reversed(node.orelse):
+                if type(stmt) not in leaf_types:
+                    stack_append(stmt)
+            for stmt in reversed(node.body):
+                if type(stmt) not in leaf_types:
+                    stack_append(stmt)
+            test = node.test
+            if type(test) not in leaf_types:
+                stack_append(test)
+        elif ntype is list_type or ntype is tuple_type or ntype is set_type:
+            for elt in reversed(node.elts):
+                if type(elt) not in leaf_types:
+                    stack_append(elt)
+        elif ntype is dict_type:
+            for v in reversed(node.values):
+                if type(v) not in leaf_types:
+                    stack_append(v)
+            for k in reversed(node.keys):
+                if k is not None and type(k) not in leaf_types:
+                    stack_append(k)
+        elif ntype is boolop_type or ntype is joined_str_type:
+            for v in reversed(node.values):
+                if type(v) not in leaf_types:
+                    stack_append(v)
+        elif ntype is unaryop_type:
+            op = node.operand
+            if type(op) not in leaf_types:
+                stack_append(op)
+        elif ntype is formatted_val_type:
+            fs = node.format_spec
+            if fs is not None and type(fs) not in leaf_types:
+                stack_append(fs)
+            val = node.value
+            if type(val) not in leaf_types:
+                stack_append(val)
+        elif ntype is ann_assign_type:
+            val = node.value
+            if val is not None and type(val) not in leaf_types:
+                stack_append(val)
+            ann = node.annotation
+            if type(ann) not in leaf_types:
+                stack_append(ann)
+            tgt = node.target
+            if type(tgt) not in leaf_types:
+                stack_append(tgt)
+        elif ntype is aug_assign_type or ntype is named_expr_type:
+            val = node.value
+            if type(val) not in leaf_types:
+                stack_append(val)
+            tgt = node.target
+            if type(tgt) not in leaf_types:
+                stack_append(tgt)
+        elif ntype is ifexp_type:
+            oe = node.orelse
+            if type(oe) not in leaf_types:
+                stack_append(oe)
+            bd = node.body
+            if type(bd) not in leaf_types:
+                stack_append(bd)
+            test = node.test
+            if type(test) not in leaf_types:
+                stack_append(test)
+        elif ntype is for_type or ntype is async_for_type:
+            for stmt in reversed(node.orelse):
+                if type(stmt) not in leaf_types:
+                    stack_append(stmt)
+            for stmt in reversed(node.body):
+                if type(stmt) not in leaf_types:
+                    stack_append(stmt)
+            it = node.iter
+            if type(it) not in leaf_types:
+                stack_append(it)
+            tgt = node.target
+            if type(tgt) not in leaf_types:
+                stack_append(tgt)
+        elif ntype is with_type or ntype is async_with_type:
+            for stmt in reversed(node.body):
+                if type(stmt) not in leaf_types:
+                    stack_append(stmt)
+            for item in reversed(node.items):
+                stack_append(item)
+        elif ntype is withitem_type:
+            ov = node.optional_vars
+            if ov is not None and type(ov) not in leaf_types:
+                stack_append(ov)
+            ce = node.context_expr
+            if type(ce) not in leaf_types:
+                stack_append(ce)
+        elif ntype is try_type or ntype is try_star_type:
+            for stmt in reversed(node.finalbody):
+                if type(stmt) not in leaf_types:
+                    stack_append(stmt)
+            for stmt in reversed(node.orelse):
+                if type(stmt) not in leaf_types:
+                    stack_append(stmt)
+            for h in reversed(node.handlers):
+                stack_append(h)
+            for stmt in reversed(node.body):
+                if type(stmt) not in leaf_types:
+                    stack_append(stmt)
+        elif ntype is except_handler_type:
+            for stmt in reversed(node.body):
+                if type(stmt) not in leaf_types:
+                    stack_append(stmt)
+            et = node.type
+            if et is not None and type(et) not in leaf_types:
+                stack_append(et)
+        elif ntype is arguments_type:
+            for d in reversed(node.defaults):
+                if type(d) not in leaf_types:
+                    stack_append(d)
+            kwarg = node.kwarg
+            if kwarg is not None and kwarg.annotation is not None and type(kwarg.annotation) not in leaf_types:
+                stack_append(kwarg.annotation)
+            for kd in reversed(node.kw_defaults):
+                if kd is not None and type(kd) not in leaf_types:
+                    stack_append(kd)
+            for a in reversed(node.kwonlyargs):
+                ann = a.annotation
+                if ann is not None and type(ann) not in leaf_types:
+                    stack_append(ann)
+            vararg = node.vararg
+            if vararg is not None and vararg.annotation is not None and type(vararg.annotation) not in leaf_types:
+                stack_append(vararg.annotation)
+            for a in reversed(node.args):
+                ann = a.annotation
+                if ann is not None and type(ann) not in leaf_types:
+                    stack_append(ann)
+            for a in reversed(node.posonlyargs):
+                ann = a.annotation
+                if ann is not None and type(ann) not in leaf_types:
+                    stack_append(ann)
+        elif ntype is listcomp_type or ntype is setcomp_type or ntype is genexp_type:
+            for gen in reversed(node.generators):
+                stack_append(gen)
+            elt = node.elt
+            if type(elt) not in leaf_types:
+                stack_append(elt)
+        elif ntype is dictcomp_type:
+            for gen in reversed(node.generators):
+                stack_append(gen)
+            val = node.value
+            if type(val) not in leaf_types:
+                stack_append(val)
+            key = node.key
+            if type(key) not in leaf_types:
+                stack_append(key)
+        elif ntype is comprehension_type:
+            for cond in reversed(node.ifs):
+                if type(cond) not in leaf_types:
+                    stack_append(cond)
+            it = node.iter
+            if type(it) not in leaf_types:
+                stack_append(it)
+            tgt = node.target
+            if type(tgt) not in leaf_types:
+                stack_append(tgt)
+        elif ntype is lambda_type:
+            bd = node.body
+            if type(bd) not in leaf_types:
+                stack_append(bd)
+            if node.args is not None:
+                stack_append(node.args)
+        elif ntype is raise_type:
+            cause = node.cause
+            if cause is not None and type(cause) not in leaf_types:
+                stack_append(cause)
+            exc = node.exc
+            if exc is not None and type(exc) not in leaf_types:
+                stack_append(exc)
+        elif ntype is assert_type:
+            msg = node.msg
+            if msg is not None and type(msg) not in leaf_types:
+                stack_append(msg)
+            test = node.test
+            if type(test) not in leaf_types:
+                stack_append(test)
+        elif ntype is slice_type:
+            st_node = node.step
+            if st_node is not None and type(st_node) not in leaf_types:
+                stack_append(st_node)
+            up = node.upper
+            if up is not None and type(up) not in leaf_types:
+                stack_append(up)
+            lo = node.lower
+            if lo is not None and type(lo) not in leaf_types:
+                stack_append(lo)
+        elif ntype is delete_type:
+            for t in reversed(node.targets):
+                if type(t) not in leaf_types:
+                    stack_append(t)
+        else:
+            # Generic fallback for rare AST nodes (Match, TypeAlias, TypeVar, etc.)
+            for field_name in reversed(node._fields):
+                field_val = getattr(node, field_name, None)
+                if field_val is None:
+                    continue
+                if isinstance(field_val, ast_base):
+                    if type(field_val) not in leaf_types:
+                        stack_append(field_val)
+                elif isinstance(field_val, list):
+                    for item in reversed(field_val):
+                        if isinstance(item, ast_base) and type(item) not in leaf_types:
+                            stack_append(item)
+
+    return nodes, edges
+
+
+def _extract_python_batch_worker(
+    batch: Sequence[Tuple[int, str, str]],
+) -> List[Tuple[int, List[Dict[str, Any]], List[Dict[str, Any]]]]:
+    """Top-level picklable worker for bounded ProcessPoolExecutor extraction."""
+    out: List[Tuple[int, List[Dict[str, Any]], List[Dict[str, Any]]]] = []
+    for idx, rel_path, text in batch:
+        f_nodes, f_edges = _extract_python_file_ast(rel_path, text)
+        out.append((idx, f_nodes, f_edges))
+    return out
+
+
+def _partition_python_tasks(
+    tasks: Sequence[Tuple[str, str, int, int, str]],
+    num_chunks: int,
+) -> List[List[Tuple[int, str, str]]]:
+    """Load-balances Python parse tasks into chunks by text length."""
+    bucket_count = max(1, min(num_chunks, len(tasks)))
+    buckets: List[List[Tuple[int, str, str]]] = [[] for _ in range(bucket_count)]
+    weights = [0] * bucket_count
+    indexed = sorted(
+        ((idx, rel_path, text) for idx, (rel_path, text, _m, _s, _d) in enumerate(tasks)),
+        key=lambda item: len(item[2]),
+        reverse=True,
+    )
+    for item in indexed:
+        target_bucket = min(range(bucket_count), key=weights.__getitem__)
+        buckets[target_bucket].append(item)
+        weights[target_bucket] += len(item[2])
+    return [b for b in buckets if b]
 
 
 @dataclass
@@ -151,6 +746,8 @@ class WorkspaceGraphBridge:
         self.adj_out: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
         self.adj_in: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
         self.communities: Dict[str, int] = {}
+        self._file_cache: Dict[str, Any] = {}
+        self._file_cache_loaded: bool = False
         self._load_existing()
 
     def _safe_rel_path(self, candidate: Path) -> Optional[str]:
@@ -168,123 +765,10 @@ class WorkspaceGraphBridge:
         return rel
 
     def _extract_python_file(self, rel_path: str, text: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        file_nid = f"file::{rel_path}"
-        nodes: List[Dict[str, Any]] = [{
-            "id": file_nid,
-            "label": Path(rel_path).name,
-            "kind": "file",
-            "source_file": rel_path,
-            "line": 1,
-            "lang": "python",
-        }]
-        edges: List[Dict[str, Any]] = []
-        try:
-            tree = ast.parse(text, filename=rel_path)
-        except SyntaxError:
-            return self._extract_generic_file(rel_path, text, lang="python")
-
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                sym_nid = f"{rel_path}::{node.name}"
-                nodes.append({
-                    "id": sym_nid,
-                    "label": node.name,
-                    "kind": "class" if isinstance(node, ast.ClassDef) else "function",
-                    "source_file": rel_path,
-                    "line": int(getattr(node, "lineno", 1) or 1),
-                    "lang": "python",
-                })
-                edges.append({"source": file_nid, "target": sym_nid, "relation": "defines", "confidence": "EXTRACTED"})
-
-                # Walk function/class calls inside body
-                for sub in ast.walk(node):
-                    if isinstance(sub, ast.Call):
-                        callee = ""
-                        if isinstance(sub.func, ast.Name):
-                            callee = sub.func.id
-                        elif isinstance(sub.func, ast.Attribute):
-                            callee = sub.func.attr
-                        if callee and callee.lower() not in _BUILTIN_NOISE_LABELS and len(callee) >= 2:
-                            edges.append({
-                                "source": sym_nid,
-                                "target": f"sym::{callee}",
-                                "target_name": callee,
-                                "relation": "calls",
-                                "confidence": "EXTRACTED",
-                            })
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    edges.append({
-                        "source": file_nid,
-                        "target": f"mod::{alias.name}",
-                        "target_name": alias.name,
-                        "relation": "imports",
-                        "confidence": "EXTRACTED",
-                    })
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                edges.append({
-                    "source": file_nid,
-                    "target": f"mod::{node.module}",
-                    "target_name": node.module,
-                    "relation": "imports",
-                    "confidence": "EXTRACTED",
-                })
-        return nodes, edges
+        return _extract_python_file_ast(rel_path, text)
 
     def _extract_generic_file(self, rel_path: str, text: str, lang: str = "text") -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        file_nid = f"file::{rel_path}"
-        nodes: List[Dict[str, Any]] = [{
-            "id": file_nid,
-            "label": Path(rel_path).name,
-            "kind": "doc" if rel_path.endswith(".md") else "file",
-            "source_file": rel_path,
-            "line": 1,
-            "lang": lang,
-        }]
-        edges: List[Dict[str, Any]] = []
-        if rel_path.endswith(".md"):
-            for m in _MD_HEADING_RE.finditer(text[:24000]):
-                title = m.group(2).strip()[:80]
-                if not title:
-                    continue
-                sec_nid = f"{rel_path}#{re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')}"
-                line_no = text[: m.start()].count("\n") + 1
-                nodes.append({
-                    "id": sec_nid,
-                    "label": title,
-                    "kind": "doc_section",
-                    "source_file": rel_path,
-                    "line": line_no,
-                    "lang": "markdown",
-                })
-                edges.append({"source": file_nid, "target": sec_nid, "relation": "contains_doc", "confidence": "EXTRACTED"})
-        else:
-            for m in _GENERIC_FN_RE.finditer(text[:48000]):
-                name = m.group(1)
-                if name.lower() in _BUILTIN_NOISE_LABELS:
-                    continue
-                line_no = text[: m.start()].count("\n") + 1
-                sym_nid = f"{rel_path}::{name}"
-                nodes.append({
-                    "id": sym_nid,
-                    "label": name,
-                    "kind": "symbol",
-                    "source_file": rel_path,
-                    "line": line_no,
-                    "lang": lang,
-                })
-                edges.append({"source": file_nid, "target": sym_nid, "relation": "defines", "confidence": "EXTRACTED"})
-            for m in _GENERIC_IMPORT_RE.finditer(text[:24000]):
-                mod = m.group(1) or m.group(2) or m.group(3)
-                if mod:
-                    edges.append({
-                        "source": file_nid,
-                        "target": f"mod::{mod}",
-                        "target_name": mod,
-                        "relation": "imports",
-                        "confidence": "EXTRACTED",
-                    })
-        return nodes, edges
+        return _extract_generic_file_text(rel_path, text, lang=lang)
 
     def ensure_index(self, incremental: bool = True, max_files: int = 1200) -> GraphBuildReport:
         """Builds or incrementally updates AST + doc graph with SHA-256 cache."""
@@ -293,16 +777,24 @@ class WorkspaceGraphBridge:
             raise FileNotFoundError(f"Workspace path not found: {self.root}")
 
         file_cache: Dict[str, Any] = {}
-        if incremental and self.cache_path.is_file() and not ingest._is_symlink_or_reparse(str(self.cache_path)):
-            try:
-                file_cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
-            except Exception:
-                file_cache = {}
+        if incremental:
+            with self._lock:
+                if not self._file_cache_loaded:
+                    if self.cache_path.is_file() and not ingest._is_symlink_or_reparse(str(self.cache_path)):
+                        try:
+                            loaded = json.loads(self.cache_path.read_text(encoding="utf-8"))
+                            self._file_cache = loaded if isinstance(loaded, dict) else {}
+                        except Exception:
+                            self._file_cache = {}
+                    else:
+                        self._file_cache = {}
+                    self._file_cache_loaded = True
+                file_cache = dict(self._file_cache)
 
         new_cache: Dict[str, Any] = {}
-        all_nodes: Dict[str, Dict[str, Any]] = {}
-        raw_edges: List[Dict[str, Any]] = []
+        pending_py_tasks: List[Tuple[str, str, int, int, str]] = []
         parsed_cnt = cached_cnt = skipped_cnt = seen_files = 0
+        now_ns = time.time_ns()
 
         for walk_root, dirs, files in os.walk(self.root, followlinks=False):
             dirs[:] = [
@@ -316,41 +808,160 @@ class WorkspaceGraphBridge:
                 if seen_files >= max_files:
                     break
                 p = Path(walk_root) / fname
+                suffix = p.suffix.lower()
+                if suffix not in _CODE_EXTS:
+                    skipped_cnt += 1
+                    continue
                 rel = self._safe_rel_path(p)
-                if not rel or p.suffix.lower() not in _CODE_EXTS or not p.is_file():
+                if not rel:
                     skipped_cnt += 1
                     continue
                 try:
-                    raw_bytes = p.read_bytes()
-                    if b"\x00" in raw_bytes or len(raw_bytes) > 512_000:
-                        skipped_cnt += 1
-                        continue
-                    text = raw_bytes.decode("utf-8", errors="replace")
-                    if ingest.scan_secret_content(text, file_path=rel) is not None:
-                        skipped_cnt += 1
-                        continue
+                    st = os.lstat(p)
                 except OSError:
+                    skipped_cnt += 1
+                    continue
+                if not stat.S_ISREG(st.st_mode) or st.st_size > 512_000:
+                    skipped_cnt += 1
+                    continue
+
+                cached = file_cache.get(rel) if incremental else None
+                if (
+                    incremental
+                    and isinstance(cached, dict)
+                    and cached.get("secret_clean") is True
+                    and cached.get("mtime_ns") == st.st_mtime_ns
+                    and cached.get("size") == st.st_size
+                    and (now_ns - st.st_mtime_ns) >= _STAT_CACHE_SAFETY_WINDOW_NS
+                    and isinstance(cached.get("sha256"), str)
+                ):
+                    seen_files += 1
+                    cached_cnt += 1
+                    new_cache[rel] = cached
+                    continue
+
+                try:
+                    raw_bytes = p.read_bytes()
+                except OSError:
+                    skipped_cnt += 1
+                    continue
+                if b"\x00" in raw_bytes or len(raw_bytes) > 512_000:
+                    skipped_cnt += 1
+                    continue
+
+                digest = hashlib.sha256(raw_bytes).hexdigest()
+                if (
+                    incremental
+                    and isinstance(cached, dict)
+                    and cached.get("secret_clean") is True
+                    and cached.get("sha256") == digest
+                ):
+                    seen_files += 1
+                    cached_cnt += 1
+                    new_cache[rel] = {
+                        "mtime_ns": st.st_mtime_ns,
+                        "size": st.st_size,
+                        "sha256": digest,
+                        "secret_clean": True,
+                        "nodes": cached.get("nodes") or [],
+                        "edges": cached.get("edges") or [],
+                    }
+                    continue
+
+                text = raw_bytes.decode("utf-8", errors="replace")
+                if ingest.scan_secret_content(text, file_path=rel) is not None:
                     skipped_cnt += 1
                     continue
 
                 seen_files += 1
-                digest = hashlib.sha256(raw_bytes).hexdigest()
-                cached = file_cache.get(rel)
-                if incremental and isinstance(cached, dict) and cached.get("sha256") == digest:
-                    f_nodes = cached.get("nodes") or []
-                    f_edges = cached.get("edges") or []
-                    cached_cnt += 1
+                if suffix == ".py":
+                    # Reserve deterministic walk-order slot before batched extraction.
+                    new_cache[rel] = None
+                    pending_py_tasks.append((rel, text, st.st_mtime_ns, st.st_size, digest))
                 else:
-                    if p.suffix.lower() == ".py":
-                        f_nodes, f_edges = self._extract_python_file(rel, text)
-                    else:
-                        f_nodes, f_edges = self._extract_generic_file(rel, text, lang=p.suffix.lstrip("."))
+                    f_nodes, f_edges = self._extract_generic_file(rel, text, lang=suffix.lstrip("."))
                     parsed_cnt += 1
+                    new_cache[rel] = {
+                        "mtime_ns": st.st_mtime_ns,
+                        "size": st.st_size,
+                        "sha256": digest,
+                        "secret_clean": True,
+                        "nodes": f_nodes,
+                        "edges": f_edges,
+                    }
 
-                new_cache[rel] = {"sha256": digest, "nodes": f_nodes, "edges": f_edges}
-                for nd in f_nodes:
-                    all_nodes[nd["id"]] = nd
-                raw_edges.extend(f_edges)
+        if pending_py_tasks:
+            py_results: Optional[List[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]] = None
+            worker_count = min(_MAX_PARSE_WORKERS, os.cpu_count() or 1)
+            is_daemon = bool(getattr(multiprocessing.current_process(), "daemon", False))
+            if len(pending_py_tasks) >= _PARALLEL_PYTHON_THRESHOLD and worker_count > 1 and not is_daemon:
+                chunks = _partition_python_tasks(pending_py_tasks, worker_count * 2)
+                try:
+                    ordered_results: List[Optional[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]] = [
+                        None
+                    ] * len(pending_py_tasks)
+                    with concurrent.futures.ProcessPoolExecutor(max_workers=worker_count) as pool:
+                        for chunk_out in pool.map(_extract_python_batch_worker, chunks):
+                            for idx, f_nodes, f_edges in chunk_out:
+                                ordered_results[idx] = (f_nodes, f_edges)
+                    py_results = [res for res in ordered_results if res is not None]
+                    if len(py_results) != len(pending_py_tasks):
+                        py_results = None
+                except (
+                    OSError,
+                    RuntimeError,
+                    EOFError,
+                    ImportError,
+                    ValueError,
+                    pickle.PicklingError,
+                    concurrent.futures.BrokenExecutor,
+                ):
+                    py_results = None
+
+            if py_results is None:
+                py_results = [
+                    self._extract_python_file(rel, text)
+                    for rel, text, _mtime_ns, _size, _digest in pending_py_tasks
+                ]
+
+            for (rel, _text, mtime_ns, size, digest), (f_nodes, f_edges) in zip(pending_py_tasks, py_results):
+                parsed_cnt += 1
+                new_cache[rel] = {
+                    "mtime_ns": mtime_ns,
+                    "size": size,
+                    "sha256": digest,
+                    "secret_clean": True,
+                    "nodes": f_nodes,
+                    "edges": f_edges,
+                }
+
+        if incremental and parsed_cnt == 0 and new_cache.keys() == file_cache.keys():
+            with self._lock:
+                if self.nodes:
+                    self._file_cache = new_cache
+                    self._file_cache_loaded = True
+                    total_nodes = len(self.nodes)
+                    total_edges = len(self.edges)
+                    total_communities = len(set(self.communities.values()))
+                    dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                    return GraphBuildReport(
+                        workspace=str(self.root),
+                        total_nodes=total_nodes,
+                        total_edges=total_edges,
+                        total_communities=total_communities,
+                        parsed_files=0,
+                        cached_files=cached_cnt,
+                        skipped_files=skipped_cnt,
+                        build_ms=dt_ms,
+                        graph_path=str(self.graph_path),
+                    )
+
+        all_nodes: Dict[str, Dict[str, Any]] = {}
+        raw_edges: List[Dict[str, Any]] = []
+        for entry in new_cache.values():
+            for nd in entry.get("nodes") or ():
+                all_nodes[nd["id"]] = nd
+            raw_edges.extend(entry.get("edges") or ())
 
         # Resolve symbolic call/import targets to real concrete AST nodes when unique/matched
         by_label: Dict[str, List[str]] = defaultdict(list)
@@ -409,6 +1020,8 @@ class WorkspaceGraphBridge:
         with self._lock:
             self.nodes = all_nodes
             self.edges = resolved_edges
+            self._file_cache = new_cache
+            self._file_cache_loaded = True
             self._rebuild_adjacency()
             self.communities = self._compute_or_load_communities()
             self._save_graph_files(new_cache)

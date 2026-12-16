@@ -28,96 +28,223 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-release:
-    name: Build & Publish Release
+  build-desktop:
+    name: Build Desktop Studio & Win32 Helpers
+    uses: ./.github/workflows/desktop-build-reusable.yml
+    with:
+      build-profile: release
+      upload-artifacts: true
+      artifact-name: release-desktop-binaries
+
+  verify:
+    name: Pre-Release Verification Gates
     runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
     env:
       PYTHONIOENCODING: utf-8
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
+      - name: Install Python dependencies (hash-verified)
+        working-directory: research
+        run: |
+          pip install --require-hashes -r requirements-ci.txt
+
       - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Rust Test Suite & Release Core Build
+        working-directory: core
+        run: |
+          cargo test
+          cargo build --release
+
+      - name: Verify Unsafe Isolation (win32.rs only per ADR-009)
+        run: |
+          python tools/check_unsafe_isolation.py
+
+      - name: Conformance Drift Check
+        run: |
+          python research/conformance.py
+          git diff --exit-code research/conformance
+
+      - name: Differential Integration Test Suites (Rust Core vs Python Reference)
+        run: |
+          python tools/ci_gate_runner.py differential
+
+      - name: Secret Leak Scan
+        run: |
+          python tools/check_secrets.py
+
+  build-and-release:
+    name: Build & Publish Release
+    needs: [verify, build-desktop]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      PYTHONIOENCODING: utf-8
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: desktop/openui_bundle/package-lock.json
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Determine Version & Channel
         id: vars
+        shell: python
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+          INPUT_RELEASE_TITLE: ${{ github.event.inputs.release_title }}
+          INPUT_RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          python -c "
-          import os, re
-          event_name = '${{ github.event_name }}'
+          import os
+          import re
+          import secrets
+
+          def validate_single_line(value: str, name: str) -> str:
+              if '\r' in value or '\n' in value:
+                  raise ValueError(f'{name} must not contain CR or LF characters')
+              return value
+
+          event_name = os.environ.get('EVENT_NAME', '')
           if event_name == 'workflow_dispatch':
-              ver = '${{ github.event.inputs.version }}'.strip().lstrip('vV')
-              chan = '${{ github.event.inputs.channel }}'.strip()
-              title = '${{ github.event.inputs.release_title }}'.strip() or f'HUGUR AI v{ver}'
-              notes = '''${{ github.event.inputs.release_notes }}'''.strip() or f'Automated release of HUGUR AI (formerly PAI) v{ver}.'
+              ver = os.environ.get('INPUT_VERSION', '').strip().lstrip('vV')
+              chan = os.environ.get('INPUT_CHANNEL', '').strip()
+              title = os.environ.get('INPUT_RELEASE_TITLE', '').strip() or f'HUGUR AI v{ver}'
+              notes = os.environ.get('INPUT_RELEASE_NOTES', '').strip() or f'Automated release of HUGUR AI (formerly PAI) v{ver}.'
           else:
-              tag = '${{ github.ref_name }}'.strip()
+              tag = os.environ.get('REF_NAME', '').strip()
               ver = tag.lstrip('vV')
               chan = 'beta' if re.search(r'(beta|rc|preview|alpha)', ver, re.I) else 'stable'
               title = f'HUGUR AI v{ver}'
               notes = f'Automated release of HUGUR AI (formerly PAI) v{ver}.'
-          is_pre = 'true' if (chan == 'beta' or bool(re.search(r'(beta|rc|preview|alpha)', ver, re.I))) else 'false'
+
+          ver = validate_single_line(ver, 'VERSION')
+          chan = validate_single_line(chan, 'CHANNEL')
+          is_pre = validate_single_line(
+              'true' if (chan == 'beta' or bool(re.search(r'(beta|rc|preview|alpha)', ver, re.I))) else 'false',
+              'IS_PRERELEASE',
+          )
+          tag_out = validate_single_line(f'v{ver}', 'TAG')
+
           gh_out = os.environ.get('GITHUB_OUTPUT')
           if gh_out:
-              with open(gh_out, 'a', encoding='utf-8') as f:
+              with open(gh_out, 'a', encoding='utf-8', newline='\n') as f:
                   f.write(f'VERSION={ver}\n')
                   f.write(f'CHANNEL={chan}\n')
                   f.write(f'IS_PRERELEASE={is_pre}\n')
-                  f.write(f'TITLE={title}\n')
-                  f.write(f'NOTES={notes}\n')
-                  f.write(f'TAG=v{ver}\n')
-          print(f'Configured Release: Version={ver}, Channel={chan}, IsPrerelease={is_pre}, Tag=v{ver}')
-          "
+                  f.write(f'TAG={tag_out}\n')
+                  for key, value in (('TITLE', title), ('NOTES', notes)):
+                      delimiter = f'EOF_{secrets.token_hex(16)}'
+                      while delimiter in value:
+                          delimiter = f'EOF_{secrets.token_hex(16)}'
+                      f.write(f'{key}<<{delimiter}\n{value}\n{delimiter}\n')
 
-      - name: Build Rust Policy Core Binary
+          print(f'Configured Release: Version={ver}, Channel={chan}, IsPrerelease={is_pre}, Tag={tag_out}')
+
+      - name: Build OpenUI Bundle & Spec
+        working-directory: desktop/openui_bundle
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Rust Policy Core & Native Launcher Binaries
         working-directory: core
         run: |
-          cargo build --release
+          cargo build --release --bin pai-core --bin hugur-core --bin pai-launcher
+          if (-not (Test-Path "target\release\pai-launcher.exe")) {
+            Write-Error "FATAL: core/target/release/pai-launcher.exe was not produced"
+            exit 1
+          }
 
-      - name: Build Tauri 2.0 Desktop Application
-        working-directory: desktop/src-tauri
-        run: |
-          cargo build --release
+      - name: Download Built Desktop Studio & Win32 Helpers
+        uses: actions/download-artifact@v8
+        with:
+          name: release-desktop-binaries
+          path: desktop
 
-      - name: Build Desktop Win32 Helpers (Folder Picker & UIA Agent)
+      - name: Verify Downloaded Desktop Binaries
+        shell: pwsh
         run: |
-          $fw = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
-          $csc = "$fw\csc.exe"
-          $wpf = "$fw\WPF"
-          if (Test-Path $csc) {
-            if (Test-Path "desktop\bin\pai_folder_picker.cs") {
-              & $csc /nologo /target:winexe /out:desktop\bin\pai_folder_picker.exe /r:System.Windows.Forms.dll,System.Drawing.dll desktop\bin\pai_folder_picker.cs
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-            if (Test-Path "desktop\bin\pai_ui_agent.cs") {
-              & $csc /nologo /target:exe /lib:$wpf /out:desktop\bin\pai_ui_agent.exe /r:UIAutomationClient.dll,UIAutomationTypes.dll,WindowsBase.dll,System.Drawing.dll,System.Windows.Forms.dll desktop\bin\pai_ui_agent.cs
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $required = @(
+            "desktop\src-tauri\target\release\hugur-desktop.exe",
+            "desktop\bin\pai_folder_picker.exe",
+            "desktop\bin\pai_ui_agent.exe"
+          )
+          foreach ($bin in $required) {
+            if (-not (Test-Path $bin)) {
+              Write-Error "Missing expected desktop release binary: $bin"
+              exit 1
             }
           }
 
-      - name: Package Desktop Standalone & Payload
+      - name: Verify Rust Toolchain on PATH (Native CLI Launcher)
         run: |
-          python tools/package_release.py --version "${{ steps.vars.outputs.VERSION }}" --channel "${{ steps.vars.outputs.CHANNEL }}" --output-dir dist
+          python -c "from packaging.build_launcher import find_cargo_toolchain; cargo, rustc = find_cargo_toolchain(); print(f'Verified Rust toolchain on PATH: {cargo} / {rustc}')"
+
+      - name: Verify Trust Root Parity
+        run: |
+          python tools/check_trust_root.py
+
+      - name: Verify Release Version Alignment
+        env:
+          RELEASE_VERSION: ${{ steps.vars.outputs.VERSION }}
+        run: |
+          python tools/check_release_version.py --version $env:RELEASE_VERSION
+
+      - name: Package Desktop Standalone & Payload
+        env:
+          RELEASE_VERSION: ${{ steps.vars.outputs.VERSION }}
+          RELEASE_CHANNEL: ${{ steps.vars.outputs.CHANNEL }}
+        run: |
+          python tools/package_release.py --version $env:RELEASE_VERSION --channel $env:RELEASE_CHANNEL --output-dir dist
+
+      - name: Verify Release Archives & Checksums
+        run: |
+          python tools/verify_release_archive.py --version "${{ steps.vars.outputs.VERSION }}" --dist-dir dist
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        timeout-minutes: 10
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ steps.vars.outputs.TAG }}
           name: ${{ steps.vars.outputs.TITLE }}
           body: ${{ steps.vars.outputs.NOTES }}
-          draft: false
+          draft: true
           prerelease: ${{ steps.vars.outputs.IS_PRERELEASE == 'true' }}
           files: |
             dist/pai-payload-${{ steps.vars.outputs.VERSION }}-win-x64.zip

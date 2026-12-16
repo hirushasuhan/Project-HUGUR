@@ -18,10 +18,12 @@ Invariants Enforced:
 from __future__ import annotations
 
 import atexit
+import ipaddress
 import json
 import logging
 import os
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -29,7 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:
     from research.subprocess_win32 import no_window_kwargs
@@ -39,6 +41,7 @@ except ImportError:
 logger = logging.getLogger("pai.service_manager")
 
 OLLAMA_LOOPBACK_ENDPOINT = "http://127.0.0.1:11434"
+OLLAMA_MAX_RESPONSE_BYTES = 1024 * 1024  # 1 MiB response read cap
 DEFAULT_CONSENT_MODE = "ask"
 ALLOWED_CONSENT_MODES = ("ask", "always", "never")
 
@@ -73,11 +76,166 @@ def get_service_environment() -> Dict[str, str]:
     return clean_env
 
 
+_LINUX_OLLAMA_CANDIDATES: Tuple[str, ...] = (
+    "/usr/local/bin/ollama",
+    "/usr/bin/ollama",
+    "/opt/ollama/bin/ollama",
+)
+
+_LINUX_TRUSTED_BIN_ROOTS: Tuple[str, ...] = (
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/opt/ollama",
+    "/usr/lib",
+    "/usr/libexec",
+)
+
+
+def _is_within_roots(resolved_path: str, allowed_roots: Sequence[str]) -> bool:
+    norm = os.path.normpath(resolved_path)
+    for root in allowed_roots:
+        r_norm = os.path.normpath(root)
+        if norm == r_norm or norm.startswith(r_norm + os.sep):
+            return True
+    return False
+
+
+def _resolve_trusted_linux_binary(
+    candidates: Sequence[str],
+    allowed_roots: Sequence[str] = _LINUX_TRUSTED_BIN_ROOTS,
+    require_root_owner: bool = True,
+) -> Optional[Path]:
+    """T53-safe Linux executable resolution rejecting symlinks outside trusted roots."""
+    for raw in candidates:
+        cand = Path(raw)
+        try:
+            if not cand.exists():
+                continue
+            resolved = os.path.realpath(str(cand))
+            if not _is_within_roots(resolved, allowed_roots):
+                logger.warning("T53 rejected symlink outside trusted roots: %s -> %s", cand, resolved)
+                continue
+            st = os.stat(resolved)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if st.st_mode & stat.S_IWOTH:
+                logger.warning("T53 rejected world-writable binary: %s", resolved)
+                continue
+            if require_root_owner and hasattr(st, "st_uid") and st.st_uid != 0:
+                logger.warning("T53 rejected non-root-owned binary: %s (uid=%s)", resolved, st.st_uid)
+                continue
+            if not os.access(resolved, os.X_OK):
+                continue
+            return Path(resolved)
+        except OSError:
+            continue
+    return None
+
+
+def _get_linux_systemctl_path() -> Optional[Path]:
+    return _resolve_trusted_linux_binary(("/usr/bin/systemctl", "/bin/systemctl"))
+
+
+def is_systemd_available() -> bool:
+    """Returns True on Linux hosts booted with systemd (degrades cleanly on Alpine/Void/containers/WSL)."""
+    if not sys.platform.startswith("linux"):
+        return False
+    return Path("/run/systemd/system").is_dir() and _get_linux_systemctl_path() is not None
+
+
+def _query_systemd_unit_props(unit_name: str, user_scope: bool = False, timeout: float = 2.0) -> Optional[Dict[str, str]]:
+    """Queries org.freedesktop.systemd1 unit properties via trusted systemctl."""
+    systemctl = _get_linux_systemctl_path()
+    if systemctl is None:
+        return None
+    cmd = [str(systemctl)]
+    if user_scope:
+        cmd.append("--user")
+    cmd.extend([
+        "show",
+        unit_name,
+        "--property=LoadState,ActiveState,SubState,MainPID,FragmentPath",
+        "--no-pager",
+    ])
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        if proc.returncode != 0 and not proc.stdout.strip():
+            return None
+        props: Dict[str, str] = {}
+        for line in proc.stdout.splitlines():
+            k, sep, v = line.partition("=")
+            if sep:
+                props[k.strip()] = v.strip()
+        return props if props else None
+    except Exception:
+        return None
+
+
+def build_systemd_dropin_remediation(models_path: str) -> Dict[str, Any]:
+    """Builds a structured, copyable systemd drop-in snippet for root-owned ollama.service."""
+    clean_path = str(Path(models_path).resolve())
+    if any(ord(c) < 32 for c in clean_path) or "\n" in clean_path or "\r" in clean_path:
+        raise ValueError("Invalid control character in models_path")
+    escaped_path = clean_path.replace("\\", "\\\\").replace('"', '\\"')
+    dropin_dir = "/etc/systemd/system/ollama.service.d"
+    dropin_path = f"{dropin_dir}/override.conf"
+    snippet = (
+        "[Service]\n"
+        f'Environment="OLLAMA_MODELS={escaped_path}"\n'
+        'Environment="OLLAMA_HOST=127.0.0.1:11434"\n'
+    )
+    commands = [
+        f"sudo mkdir -p {dropin_dir}",
+        f"sudo tee {dropin_path} <<'EOF'\n{snippet}EOF",
+        "sudo systemctl daemon-reload",
+        "sudo systemctl restart ollama.service",
+    ]
+    return {
+        "requires_manual_remediation": True,
+        "ownership_mode": "systemd-system",
+        "unit_name": "ollama.service",
+        "dropin_path": dropin_path,
+        "dropin_snippet": snippet,
+        "commands": commands,
+        "summary": (
+            "Ollama is managed by a root-owned systemd system unit (ollama.service). "
+            "Apply the drop-in override below to update OLLAMA_MODELS without port 11434 conflicts."
+        ),
+    }
+
+
 def get_official_ollama_path() -> Path:
     """
-    Returns the official per-user Ollama server executable path on Windows.
-    PATH lookup is strictly prohibited (ADR-014).
+    Returns the official Ollama server executable path without consulting PATH (ADR-014).
+    - Windows: %LOCALAPPDATA%\\Programs\\Ollama\\ollama.exe
+    - Linux: T53-validated pinned paths (/usr/local/bin/ollama, /usr/bin/ollama, /opt/ollama/bin/ollama, ~/.local/bin/ollama)
     """
+    if sys.platform.startswith("linux"):
+        sys_bin = _resolve_trusted_linux_binary(_LINUX_OLLAMA_CANDIDATES)
+        if sys_bin is not None:
+            return sys_bin
+        # Allow user-installed ~/.local/bin/ollama if owned by current user and not world-writable
+        user_bin = Path.home() / ".local" / "bin" / "ollama"
+        try:
+            if user_bin.exists():
+                resolved = os.path.realpath(str(user_bin))
+                local_root = str((Path.home() / ".local").resolve())
+                if _is_within_roots(resolved, (local_root,)):
+                    st = os.stat(resolved)
+                    if stat.S_ISREG(st.st_mode) and not (st.st_mode & stat.S_IWOTH) and os.access(resolved, os.X_OK):
+                        if not hasattr(os, "getuid") or st.st_uid == os.getuid():
+                            return Path(resolved)
+        except OSError:
+            pass
+        return Path("/usr/local/bin/ollama")
+
     local_app_data = os.environ.get("LOCALAPPDATA")
     if not local_app_data:
         local_app_data = str(Path.home() / "AppData" / "Local")
@@ -114,6 +272,177 @@ def set_ollama_consent_mode(mode: str, config_dir: Optional[str | Path] = None) 
     save_user_config(cfg, cfg_path)
 
 
+def validate_ollama_loopback_endpoint(endpoint: str) -> str:
+    """Enforces that an Ollama endpoint strictly targets local loopback over HTTP(S)."""
+    parsed = urllib.parse.urlsplit(endpoint)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Ollama service endpoint must use http or https, got {endpoint!r}")
+    host = (parsed.hostname or "").lower()
+    is_loopback = host in ("127.0.0.1", "localhost", "::1", "[::1]")
+    if not is_loopback and host:
+        try:
+            is_loopback = ipaddress.ip_address(host.strip("[]")).is_loopback
+        except ValueError:
+            is_loopback = False
+    if not is_loopback:
+        raise ValueError(f"Ollama service endpoint must be local loopback, got {endpoint!r}")
+    return endpoint.rstrip("/")
+
+
+def _read_bounded_response(resp: Any, max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES) -> bytes:
+    """Reads at most max_bytes from an HTTP response, raising ValueError if exceeded."""
+    try:
+        raw = resp.read(max_bytes + 1)
+    except TypeError:
+        raw = resp.read()
+    if len(raw) > max_bytes:
+        raise ValueError(f"Ollama response exceeded {max_bytes} byte limit")
+    return raw
+
+
+def ollama_loopback_request(
+    endpoint: str,
+    path: str,
+    *,
+    method: str = "GET",
+    payload: Optional[Dict[str, Any]] = None,
+    timeout: float = 1.5,
+    headers: Optional[Dict[str, str]] = None,
+    max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
+) -> Dict[str, Any]:
+    """
+    Sends a loopback-only JSON HTTP request to Ollama, bypassing system proxies
+    via ProxyHandler({}) (Finding CH) and capping response reads at max_bytes (1 MiB default).
+    """
+    base = validate_ollama_loopback_endpoint(endpoint)
+    url = f"{base}/{path.lstrip('/')}"
+    req_headers: Dict[str, str] = {"User-Agent": "PAI-ServiceManager/1.0"}
+    if headers:
+        req_headers.update(headers)
+
+    data: Optional[bytes] = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        req_headers.setdefault("Content-Type", "application/json")
+
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=timeout) as resp:
+        status = getattr(resp, "status", None)
+        if isinstance(status, int) and status != 200:
+            raise urllib.error.HTTPError(url, status, f"Unexpected HTTP status {status}", {}, None)
+        raw = _read_bounded_response(resp, max_bytes=max_bytes)
+
+    if not raw:
+        return {}
+    parsed = json.loads(raw.decode("utf-8", errors="replace"))
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def probe_ollama_endpoint(
+    endpoint: str = OLLAMA_LOOPBACK_ENDPOINT,
+    *,
+    path: str = "/api/tags",
+    timeout: float = 1.0,
+    headers: Optional[Dict[str, str]] = None,
+    max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
+) -> bool:
+    """
+    Probes a loopback Ollama endpoint directly (bypassing system proxies).
+    Returns True if reachable and HTTP 200, False otherwise.
+    """
+    base = validate_ollama_loopback_endpoint(endpoint)
+    url = f"{base}/{path.lstrip('/')}"
+    req_headers: Dict[str, str] = {"User-Agent": "PAI-ServiceManager/1.0"}
+    if headers:
+        req_headers.update(headers)
+    try:
+        req = urllib.request.Request(url, headers=req_headers)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as resp:
+            return getattr(resp, "status", None) == 200
+    except Exception:
+        return False
+
+
+def fetch_ollama_version(
+    endpoint: str = OLLAMA_LOOPBACK_ENDPOINT,
+    *,
+    timeout: float = 1.0,
+    headers: Optional[Dict[str, str]] = None,
+    max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
+) -> Dict[str, Any]:
+    """Queries loopback Ollama GET /api/version with proxy bypass and bounded read."""
+    return ollama_loopback_request(
+        endpoint,
+        "/api/version",
+        method="GET",
+        timeout=timeout,
+        headers=headers,
+        max_bytes=max_bytes,
+    )
+
+
+def fetch_ollama_tags(
+    endpoint: str = OLLAMA_LOOPBACK_ENDPOINT,
+    *,
+    timeout: float = 1.5,
+    headers: Optional[Dict[str, str]] = None,
+    max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
+) -> Dict[str, Any]:
+    """Queries loopback Ollama GET /api/tags with proxy bypass and bounded read."""
+    return ollama_loopback_request(
+        endpoint,
+        "/api/tags",
+        method="GET",
+        timeout=timeout,
+        headers=headers,
+        max_bytes=max_bytes,
+    )
+
+
+def fetch_ollama_ps(
+    endpoint: str = OLLAMA_LOOPBACK_ENDPOINT,
+    *,
+    timeout: float = 1.0,
+    headers: Optional[Dict[str, str]] = None,
+    max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
+) -> Dict[str, Any]:
+    """Queries loopback Ollama GET /api/ps with proxy bypass and bounded read."""
+    return ollama_loopback_request(
+        endpoint,
+        "/api/ps",
+        method="GET",
+        timeout=timeout,
+        headers=headers,
+        max_bytes=max_bytes,
+    )
+
+
+def evict_ollama_model(
+    model_name: str,
+    endpoint: str = OLLAMA_LOOPBACK_ENDPOINT,
+    *,
+    timeout: float = 5.0,
+    headers: Optional[Dict[str, str]] = None,
+    max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
+) -> bool:
+    """
+    Evicts a resident model from Ollama memory via POST /api/generate with keep_alive=0,
+    bypassing system proxies and capping response reads at max_bytes.
+    """
+    ollama_loopback_request(
+        endpoint,
+        "/api/generate",
+        method="POST",
+        payload={"model": model_name, "keep_alive": 0, "prompt": "", "stream": False},
+        timeout=timeout,
+        headers=headers,
+        max_bytes=max_bytes,
+    )
+    return True
+
+
 class OllamaServiceManager:
     """
     Manages local Ollama background service lifecycle per ADR-014.
@@ -127,12 +456,12 @@ class OllamaServiceManager:
         endpoint: str = OLLAMA_LOOPBACK_ENDPOINT,
         config_dir: Optional[str | Path] = None,
         executable_path: Optional[str | Path] = None,
-        verify_authenticode: bool = True,
+        verify_authenticode: Optional[bool] = None,
     ) -> None:
         self.endpoint = self._validate_loopback_endpoint(endpoint)
         self.config_dir = config_dir
         self.executable_path = Path(executable_path) if executable_path else None
-        self.verify_authenticode = verify_authenticode
+        self.verify_authenticode = (sys.platform == "win32") if verify_authenticode is None else bool(verify_authenticode)
         self.child_process: Optional[subprocess.Popen] = None
         self.child_pid: Optional[int] = None
         self._atexit_registered = False
@@ -146,25 +475,14 @@ class OllamaServiceManager:
     @staticmethod
     def _validate_loopback_endpoint(endpoint: str) -> str:
         """Enforces that the service endpoint strictly binds to local loopback (ADR-014)."""
-        parsed = urllib.parse.urlsplit(endpoint)
-        host = (parsed.hostname or "").lower()
-        if host not in ("127.0.0.1", "localhost", "::1", "[::1]"):
-            raise ValueError(f"Ollama service endpoint must be local loopback, got {endpoint!r}")
-        return endpoint.rstrip("/")
+        return validate_ollama_loopback_endpoint(endpoint)
 
     def is_running(self, timeout: float = 1.0) -> bool:
         """
         Probes local Ollama daemon over loopback via /api/tags or /api/version.
         Returns True if reachable and HTTP 200, False otherwise.
         """
-        url = f"{self.endpoint}/api/tags"
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "PAI-ServiceManager/1.0"})
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener.open(req, timeout=timeout) as resp:
-                return resp.status == 200
-        except Exception:
-            return False
+        return probe_ollama_endpoint(self.endpoint, path="/api/tags", timeout=timeout)
 
     def get_target_executable(self) -> Optional[Path]:
         """
@@ -215,16 +533,247 @@ class OllamaServiceManager:
         except (EOFError, KeyboardInterrupt):
             return False
 
+    def inspect_linux_ollama_service(self) -> Dict[str, Any]:
+        """Inspects Linux Ollama ownership across systemd (user & system units) and HUGUR child PID."""
+        systemd_ok = is_systemd_available()
+        running = self.is_running(timeout=0.8)
+
+        if self.child_pid is not None and (self.child_process is None or self.child_process.poll() is None):
+            return {
+                "mode": "hugur-managed",
+                "unit_name": None,
+                "unit_scope": None,
+                "active_state": "active" if running else "inactive",
+                "systemd_available": systemd_ok,
+                "pid": self.child_pid,
+            }
+
+        if systemd_ok:
+            user_props = _query_systemd_unit_props("ollama.service", user_scope=True)
+            if user_props and user_props.get("LoadState") == "loaded":
+                u_state = user_props.get("ActiveState", "inactive")
+                u_pid_raw = user_props.get("MainPID", "0")
+                u_pid = int(u_pid_raw) if u_pid_raw.isdigit() and int(u_pid_raw) > 0 else None
+                if u_state in ("active", "activating", "reloading") or not running:
+                    return {
+                        "mode": "systemd-user",
+                        "unit_name": "ollama.service",
+                        "unit_scope": "user",
+                        "active_state": u_state,
+                        "systemd_available": True,
+                        "pid": u_pid,
+                    }
+
+            sys_props = _query_systemd_unit_props("ollama.service", user_scope=False)
+            if sys_props and sys_props.get("LoadState") == "loaded":
+                s_state = sys_props.get("ActiveState", "inactive")
+                s_pid_raw = sys_props.get("MainPID", "0")
+                s_pid = int(s_pid_raw) if s_pid_raw.isdigit() and int(s_pid_raw) > 0 else None
+                if s_state in ("active", "activating", "reloading"):
+                    return {
+                        "mode": "systemd-system",
+                        "unit_name": "ollama.service",
+                        "unit_scope": "system",
+                        "active_state": s_state,
+                        "systemd_available": True,
+                        "pid": s_pid,
+                    }
+
+        if running:
+            return {
+                "mode": "external-process",
+                "unit_name": None,
+                "unit_scope": None,
+                "active_state": "active",
+                "systemd_available": systemd_ok,
+                "pid": None,
+            }
+
+        return {
+            "mode": "stopped",
+            "unit_name": None,
+            "unit_scope": None,
+            "active_state": "inactive",
+            "systemd_available": systemd_ok,
+            "pid": None,
+        }
+
+    def get_ownership_info(self) -> Dict[str, Any]:
+        """Cross-platform Ollama service ownership summary for /api/system/capabilities."""
+        if sys.platform.startswith("linux"):
+            return self.inspect_linux_ollama_service()
+        running = self.is_running(timeout=0.5)
+        if self.child_pid is not None and (self.child_process is None or self.child_process.poll() is None):
+            mode = "hugur-managed"
+        elif running:
+            mode = "external-process"
+        else:
+            mode = "stopped"
+        return {
+            "mode": mode,
+            "unit_name": None,
+            "unit_scope": None,
+            "active_state": "active" if running else "inactive",
+            "systemd_available": False,
+            "pid": self.child_pid,
+        }
+
+    def _update_systemd_user_models_path(self, resolved_models: str, readiness_timeout: float = 10.0) -> bool:
+        """Writes a systemd --user drop-in for ollama.service and restarts the user unit."""
+        systemctl = _get_linux_systemctl_path()
+        if systemctl is None:
+            return False
+        if any(ord(c) < 32 for c in resolved_models) or "\n" in resolved_models or "\r" in resolved_models:
+            return False
+
+        dropin_dir = Path.home() / ".config" / "systemd" / "user" / "ollama.service.d"
+        dropin_dir.mkdir(parents=True, exist_ok=True)
+        escaped = resolved_models.replace("\\", "\\\\").replace('"', '\\"')
+        dropin_file = dropin_dir / "hugur-override.conf"
+        dropin_file.write_text(
+            "[Service]\n"
+            f'Environment="OLLAMA_MODELS={escaped}"\n'
+            'Environment="OLLAMA_HOST=127.0.0.1:11434"\n',
+            encoding="utf-8",
+        )
+        try:
+            subprocess.run(
+                [str(systemctl), "--user", "daemon-reload"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                check=True,
+            )
+            subprocess.run(
+                [str(systemctl), "--user", "restart", "ollama.service"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+                check=True,
+            )
+        except Exception as exc:
+            logger.warning("Failed to reload/restart systemd --user ollama.service: %s", exc)
+            return False
+
+        deadline = time.monotonic() + readiness_timeout
+        while time.monotonic() < deadline:
+            if self.is_running(timeout=0.5):
+                return True
+            time.sleep(0.25)
+        return False
+
+    def switch_model_storage(self, models_path: str, readiness_timeout: float = 10.0) -> Dict[str, Any]:
+        """Switches OLLAMA_MODELS cleanly across HUGUR-managed daemons and Linux systemd units."""
+        resolved = str(Path(models_path).resolve())
+        os.environ["OLLAMA_MODELS"] = resolved
+
+        if sys.platform.startswith("linux"):
+            ownership = self.inspect_linux_ollama_service()
+            mode = ownership["mode"]
+
+            if mode == "systemd-system":
+                return {
+                    "ok": False,
+                    "mode": "systemd-system",
+                    "requires_remediation": True,
+                    "remediation": build_systemd_dropin_remediation(resolved),
+                }
+
+            if mode == "systemd-user":
+                ok = self._update_systemd_user_models_path(resolved, readiness_timeout=readiness_timeout)
+                return {
+                    "ok": ok,
+                    "mode": "systemd-user",
+                    "requires_remediation": False,
+                    "remediation": None,
+                }
+
+            if mode == "hugur-managed":
+                self.stop_service()
+                time.sleep(0.3)
+                ok = self.start_service(readiness_timeout=readiness_timeout)
+                return {
+                    "ok": ok,
+                    "mode": "hugur-managed",
+                    "requires_remediation": False,
+                    "remediation": None,
+                }
+
+            if mode == "external-process":
+                return {
+                    "ok": False,
+                    "mode": "external-process",
+                    "requires_remediation": True,
+                    "remediation": {
+                        "requires_manual_remediation": True,
+                        "ownership_mode": "external-process",
+                        "summary": (
+                            "An externally started Ollama daemon is currently listening on 127.0.0.1:11434. "
+                            "Restart it with OLLAMA_MODELS set to the new directory to avoid port conflicts."
+                        ),
+                        "commands": [
+                            f'OLLAMA_MODELS="{resolved}" OLLAMA_HOST="127.0.0.1:11434" ollama serve',
+                        ],
+                    },
+                }
+
+            # mode == "stopped"
+            ok = self.start_service(readiness_timeout=readiness_timeout)
+            return {
+                "ok": ok,
+                "mode": "hugur-managed" if ok else "stopped",
+                "requires_remediation": False,
+                "remediation": None,
+            }
+
+        # Non-Linux fallback (Windows / macOS)
+        if self.child_pid is not None:
+            self.stop_service()
+        ok = self.start_service(readiness_timeout=readiness_timeout)
+        return {
+            "ok": ok,
+            "mode": "hugur-managed" if ok else "stopped",
+            "requires_remediation": False,
+            "remediation": None,
+        }
+
     def start_service(self, readiness_timeout: float = 10.0) -> bool:
         """
-        Starts local Ollama daemon ('ollama.exe serve') after verifying Authenticode.
+        Starts local Ollama daemon ('ollama serve') after verifying binary trust.
+        On Linux with a loaded systemd --user ollama.service unit, delegates to systemctl --user start.
         Tracks child process and PID. Waits until loopback endpoint is ready.
         """
-        # Step 1: If already running, leave it running; do NOT track PID (external service)
+        # Step 1: If already running, preserve any live HUGUR-owned child handle;
+        # only clear handles when no live HUGUR-owned child exists (external service).
         if self.is_running(timeout=1.0):
-            self.child_process = None
-            self.child_pid = None
+            if self.child_process is None or self.child_process.poll() is not None:
+                self.child_process = None
+                self.child_pid = None
             return True
+
+        # Step 1b: On Linux, check systemd user unit before spawning a competing daemon
+        if sys.platform.startswith("linux") and self.executable_path is None and is_systemd_available():
+            ownership = self.inspect_linux_ollama_service()
+            if ownership["mode"] == "systemd-user":
+                systemctl = _get_linux_systemctl_path()
+                if systemctl is not None:
+                    try:
+                        subprocess.run(
+                            [str(systemctl), "--user", "start", "ollama.service"],
+                            stdin=subprocess.DEVNULL,
+                            capture_output=True,
+                            text=True,
+                            timeout=10.0,
+                        )
+                        deadline = time.monotonic() + readiness_timeout
+                        while time.monotonic() < deadline:
+                            if self.is_running(timeout=0.5):
+                                return True
+                            time.sleep(0.25)
+                    except Exception as exc:
+                        logger.warning("systemctl --user start ollama.service failed: %s", exc)
 
         # Step 2: Locate executable without searching PATH
         target_exe = self.get_target_executable()
@@ -232,28 +781,25 @@ class OllamaServiceManager:
             logger.warning("Ollama executable not found at official path (%s)", target_exe)
             return False
 
-        # Step 3: Authenticode verification on the exact target binary
-        if self.verify_authenticode:
+        # Step 3: Authenticode verification on Windows PE binaries
+        if self.verify_authenticode and (sys.platform == "win32" or target_exe.suffix.lower() == ".exe"):
             from pai_setup import verify_authenticode_publisher
             verify_authenticode_publisher(target_exe)
 
-        # Step 4: Launch 'ollama.exe serve' as child process
+        # Step 4: Launch 'ollama serve' as child process (own POSIX process group on Linux)
         cmd = [str(target_exe), "serve"]
-        flags = 0
+        popen_kwargs: Dict[str, Any] = {
+            "env": get_service_environment(),
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
         if sys.platform == "win32":
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-
-        # Explicit loopback environment stripping caller OLLAMA_* network vars (Finding DS)
-        service_env = get_service_environment()
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        else:
+            popen_kwargs["start_new_session"] = True
 
         try:
-            proc = subprocess.Popen(
-                cmd,
-                creationflags=flags,
-                env=service_env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            proc = subprocess.Popen(cmd, **popen_kwargs)
             self.child_process = proc
             self.child_pid = proc.pid
 
@@ -289,8 +835,7 @@ class OllamaServiceManager:
         """
         Terminates the whole process tree started by PAI (matching child_pid).
         Never touches pre-existing external services (Finding DT / ADR-014).
-        Uses %SystemRoot%\\System32\\taskkill.exe /F /T /PID <pid> on Windows
-        to clean up any runner child processes (e.g. ollama_llama_server) holding GPU VRAM.
+        Uses taskkill /F /T /PID on Windows and POSIX process-group killpg on Linux.
         """
         proc = self.child_process
         pid = self.child_pid
@@ -313,12 +858,63 @@ class OllamaServiceManager:
                     )
             except Exception as e:
                 logger.warning("taskkill failed for PID %s: %s", target_pid, e)
+        elif target_pid is not None and sys.platform != "win32":
+            # POSIX: send SIGTERM then SIGKILL to the managed process group (start_new_session=True)
+            def _signal_group(sig: int) -> None:
+                try:
+                    os.killpg(target_pid, sig)
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    try:
+                        os.kill(target_pid, sig)
+                    except ProcessLookupError:
+                        pass
 
-        if proc is not None:
+            _signal_group(signal.SIGTERM)
+            exited = False
+            if proc is not None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=3.0)
+                    exited = True
+                except subprocess.TimeoutExpired:
+                    exited = False
+                except Exception:
+                    exited = True
+            else:
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    try:
+                        os.kill(target_pid, 0)
+                    except ProcessLookupError:
+                        exited = True
+                        break
+                    except PermissionError:
+                        break
+                    time.sleep(0.1)
+
+            if not exited:
+                _signal_group(getattr(signal, "SIGKILL", signal.SIGTERM))
+                if proc is not None:
+                    try:
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
+
+        if proc is not None and sys.platform == "win32":
             try:
                 proc.terminate()
                 proc.wait(timeout=2.0)
             except Exception:
+                if target_pid is not None and os.name == "posix":
+                    try:
+                        os.killpg(target_pid, signal.SIGKILL)
+                    except Exception:
+                        pass
                 try:
                     proc.kill()
                 except Exception:

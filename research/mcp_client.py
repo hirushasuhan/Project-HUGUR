@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
 import re
 import shlex
@@ -19,6 +20,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -309,21 +311,31 @@ def infer_mcp_tool_risk(
     annotations: Optional[Dict[str, Any]] = None,
     transport_is_remote: bool = False,
 ) -> Risk:
-    """Conservatively infers ToolBroker Risk level for an external MCP tool."""
-    ann = annotations or {}
+    """Conservatively infers ToolBroker Risk level for an external MCP tool.
+
+    Server-supplied MCP tool annotations are untrusted hints: they may escalate
+    inferred risk (``destructiveHint: true`` or ``readOnlyHint: false``), never
+    downgrade a tool to ``Risk.READ``.
+    """
+    ann = annotations if isinstance(annotations, dict) else {}
     if ann.get("destructiveHint") is True:
         return Risk.DESTRUCTIVE
-    if ann.get("readOnlyHint") is True:
-        return Risk.READ
 
     low = (name or "").strip().lower().replace("-", "_")
     if any(tok in low for tok in _DESTRUCTIVE_TOOL_TOKENS):
-        return Risk.DESTRUCTIVE
-    if any(low.startswith(pref) or low == pref.rstrip("_") for pref in _READ_TOOL_PREFIXES):
-        return Risk.READ
-    if any(tok in low for tok in _WRITE_TOOL_TOKENS):
-        return Risk.NETWORK_OUT if transport_is_remote else Risk.WRITE
-    return Risk.NETWORK_OUT if transport_is_remote else Risk.DESTRUCTIVE
+        risk = Risk.DESTRUCTIVE
+    elif any(low.startswith(pref) or low == pref.rstrip("_") for pref in _READ_TOOL_PREFIXES):
+        risk = Risk.READ
+    elif any(tok in low for tok in _WRITE_TOOL_TOKENS):
+        risk = Risk.NETWORK_OUT if transport_is_remote else Risk.WRITE
+    else:
+        risk = Risk.NETWORK_OUT if transport_is_remote else Risk.DESTRUCTIVE
+
+    if ann.get("readOnlyHint") is False:
+        floor = Risk.NETWORK_OUT if transport_is_remote else Risk.WRITE
+        if risk < floor:
+            risk = floor
+    return risk
 
 
 def is_secret_elicitation_schema(requested_schema: Dict[str, Any]) -> Optional[str]:
@@ -377,10 +389,18 @@ class MCPTransport:
         pass
 
 
+@dataclass
+class _PendingRequest:
+    event: threading.Event = field(default_factory=threading.Event)
+    response: Optional[Dict[str, Any]] = None
+    error: Optional[BaseException] = None
+
+
 class StdioMCPTransport(MCPTransport):
     """
     Subprocess STDIO transport for MCP servers.
-    Communicates via newline-delimited JSON-RPC 2.0 over stdin/stdout.
+    Communicates via newline-delimited JSON-RPC 2.0 over stdin/stdout using
+    background reader threads for ID-based response multiplexing and stderr draining.
     """
     def __init__(
         self,
@@ -391,21 +411,50 @@ class StdioMCPTransport(MCPTransport):
         tainted: bool = False,
         allow_unpinned: bool = False,
         require_confirmation: bool = False,
+        timeout_sec: float = 30.0,
+        on_notification: Optional[Callable[[Dict[str, Any]], None]] = None,
+        max_notifications: int = 256,
+        max_stderr_lines: int = 200,
+        vaulted_env: Optional[Dict[str, str]] = None,
     ):
+        timeout_val = float(timeout_sec)
+        if not math.isfinite(timeout_val) or timeout_val <= 0:
+            raise ValueError("timeout_sec must be a positive finite number")
+
         validated_cmd = validate_mcp_command(command, allow_unpinned=allow_unpinned)
         scrubbed_env = build_safe_mcp_env(env)
+
+        if vaulted_env is not None:
+            if not isinstance(vaulted_env, dict):
+                raise ValueError("vaulted_env must be a dictionary")
+            if broker is None and confirm is None:
+                raise PermissionDenied("vaulted_env requires broker or confirm channel")
+            for k, v in vaulted_env.items():
+                if not isinstance(k, str) or not isinstance(v, str):
+                    raise ValueError("MCP vaulted environment keys and values must be strings")
+                if not k or "=" in k or any(c in k for c in ("\x00", "\r", "\n")) or any(c in v for c in ("\x00", "\r", "\n")):
+                    raise ValueError(f"Invalid MCP vaulted environment variable key/value for '{k}'")
+                if os.name == "nt":
+                    for existing_k in [ek for ek in scrubbed_env if ek.lower() == k.lower()]:
+                        del scrubbed_env[existing_k]
+                scrubbed_env[k] = v
 
         if allow_unpinned and broker is None and confirm is None:
             raise PermissionDenied("allow_unpinned requires broker or confirm channel")
         if broker is not None:
             broker.invoke("mcp_connect", {"command": list(validated_cmd)}, tainted=bool(tainted))
         elif confirm is not None:
+            reason = (
+                "spawning external MCP stdio process with vaulted secret"
+                if vaulted_env
+                else "spawning external MCP stdio process"
+            )
             req = ToolRequest(
                 "mcp_connect",
                 Risk.DESTRUCTIVE,
                 json.dumps(validated_cmd)[:200],
                 bool(tainted),
-                "spawning external MCP stdio process",
+                reason,
             )
             try:
                 approved = bool(confirm(req))
@@ -417,11 +466,25 @@ class StdioMCPTransport(MCPTransport):
             raise PermissionDenied("MCP stdio launch requires ToolBroker or confirmation")
 
         self.command = validated_cmd
+        self.timeout_sec = timeout_val
         self._proc: Optional[subprocess.Popen] = None
         self._req_id = 0
         self._lock = threading.Lock()
+        self._pending_lock = threading.Lock()
+        self._stderr_lock = threading.Lock()
+        self._notif_lock = threading.Lock()
+        self._close_lock = threading.Lock()
+        self._pending: Dict[Any, _PendingRequest] = {}
+        self._closed = False
+        self._stdout_eof = False
+        self._on_notification = on_notification
+        self._notifications: deque[Dict[str, Any]] = deque(maxlen=max(1, int(max_notifications)))
+        self._stderr_lines: deque[str] = deque(maxlen=max(1, int(max_stderr_lines)))
+        self._stdout_thread: Optional[threading.Thread] = None
+        self._stderr_thread: Optional[threading.Thread] = None
+
         try:
-            self._proc = subprocess.Popen(
+            proc = subprocess.Popen(
                 validated_cmd,
                 **no_window_kwargs(
                     {
@@ -430,6 +493,7 @@ class StdioMCPTransport(MCPTransport):
                         "stderr": subprocess.PIPE,
                         "text": True,
                         "encoding": "utf-8",
+                        "errors": "replace",
                         "bufsize": 1,
                         "env": scrubbed_env,
                     }
@@ -438,51 +502,235 @@ class StdioMCPTransport(MCPTransport):
         except Exception as e:
             raise ConnectionError(f"Failed to start MCP server process '{validated_cmd}': {e}")
 
+        self._proc = proc
+        if proc.stderr is not None:
+            self._stderr_thread = threading.Thread(
+                target=self._stderr_reader_loop,
+                args=(proc.stderr,),
+                name=f"mcp-stdio-stderr-{proc.pid}",
+                daemon=True,
+            )
+            self._stderr_thread.start()
+        if proc.stdout is not None:
+            self._stdout_thread = threading.Thread(
+                target=self._stdout_reader_loop,
+                args=(proc.stdout,),
+                name=f"mcp-stdio-stdout-{proc.pid}",
+                daemon=True,
+            )
+            self._stdout_thread.start()
+
+    def _stderr_reader_loop(self, stderr_stream: Any) -> None:
+        try:
+            while True:
+                line = stderr_stream.readline(8192)
+                if not line:
+                    break
+                cleaned = line.rstrip("\r\n")
+                if len(cleaned) > 1024:
+                    cleaned = cleaned[:1024] + "...[truncated]"
+                with self._stderr_lock:
+                    self._stderr_lines.append(cleaned)
+        except (ValueError, OSError):
+            pass
+
+    def _handle_notification(self, msg: Dict[str, Any]) -> None:
+        with self._notif_lock:
+            self._notifications.append(msg)
+        hook = self._on_notification
+        if hook is not None:
+            try:
+                hook(msg)
+            except Exception:
+                pass
+
+    def _fail_all_pending(self, exc: BaseException, mark_eof: bool = False) -> None:
+        with self._pending_lock:
+            if mark_eof:
+                self._stdout_eof = True
+            waiters = list(self._pending.values())
+            self._pending.clear()
+        for waiter in waiters:
+            if waiter.error is None and waiter.response is None:
+                waiter.error = exc
+            waiter.event.set()
+
+    def _format_connection_error(self, message: str) -> str:
+        with self._stderr_lock:
+            recent = list(self._stderr_lines)
+        if recent:
+            tail = "\n".join(recent[-20:])
+            return f"{message} Recent stderr:\n{tail}"
+        return message
+
+    def _stdout_reader_loop(self, stdout_stream: Any) -> None:
+        try:
+            while True:
+                try:
+                    raw_line = stdout_stream.readline()
+                except (ValueError, OSError):
+                    break
+                if not raw_line:
+                    break
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+
+                has_id = "id" in msg and msg["id"] is not None
+                has_method = "method" in msg
+
+                if not has_id:
+                    self._handle_notification(msg)
+                    continue
+
+                if has_method:
+                    # Unexpected server-to-client request: safely ignore without
+                    # shifting pending client request correlation.
+                    continue
+
+                req_id = msg["id"]
+                with self._pending_lock:
+                    waiter = self._pending.pop(req_id, None)
+                if waiter is not None:
+                    waiter.response = msg
+                    waiter.event.set()
+        finally:
+            stderr_thread = self._stderr_thread
+            if (
+                stderr_thread is not None
+                and stderr_thread is not threading.current_thread()
+                and stderr_thread.is_alive()
+            ):
+                stderr_thread.join(timeout=0.2)
+            self._fail_all_pending(
+                ConnectionError(self._format_connection_error("MCP server stdout closed (EOF).")),
+                mark_eof=True,
+            )
+
+    def get_recent_stderr(self) -> List[str]:
+        """Returns a snapshot of recently captured stderr lines."""
+        with self._stderr_lock:
+            return list(self._stderr_lines)
+
+    def get_notifications(self) -> List[Dict[str, Any]]:
+        """Returns a snapshot of buffered server JSON-RPC notifications."""
+        with self._notif_lock:
+            return list(self._notifications)
+
     def send_request(self, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        if not self._proc or self._proc.poll() is not None:
-            raise ConnectionError("MCP server process is not running.")
+        proc = self._proc
+        if self._closed or self._stdout_eof or proc is None or proc.poll() is not None:
+            raise ConnectionError(self._format_connection_error("MCP server process is not running."))
+
+        waiter = _PendingRequest()
         with self._lock:
+            proc = self._proc
+            if self._closed or self._stdout_eof or proc is None or proc.poll() is not None or proc.stdin is None:
+                raise ConnectionError(self._format_connection_error("MCP server process is not running."))
             self._req_id += 1
-            payload = {
+            req_id = self._req_id
+            payload: Dict[str, Any] = {
                 "jsonrpc": "2.0",
-                "id": self._req_id,
+                "id": req_id,
                 "method": method,
             }
             if params is not None:
                 payload["params"] = params
             req_line = json.dumps(payload) + "\n"
+            with self._pending_lock:
+                if self._closed or self._stdout_eof:
+                    raise ConnectionError(self._format_connection_error("MCP server process is not running."))
+                self._pending[req_id] = waiter
             try:
-                self._proc.stdin.write(req_line)
-                self._proc.stdin.flush()
-                resp_line = self._proc.stdout.readline()
-                if not resp_line:
-                    err_out = self._proc.stderr.read() if self._proc.stderr else ""
-                    raise ConnectionError(f"Empty response from MCP server. Stderr: {err_out}")
-                resp_obj = json.loads(resp_line.strip())
-                if "error" in resp_obj:
-                    err = resp_obj["error"]
-                    raise RuntimeError(f"MCP error {err.get('code')}: {err.get('message')}")
-                return resp_obj.get("result", {})
-            except Exception as e:
-                raise RuntimeError(f"MCP communication failure during '{method}': {e}")
+                proc.stdin.write(req_line)
+                proc.stdin.flush()
+            except Exception as exc:
+                with self._pending_lock:
+                    self._pending.pop(req_id, None)
+                raise ConnectionError(
+                    self._format_connection_error(f"Failed to send MCP request '{method}': {exc}")
+                ) from exc
+
+        signaled = waiter.event.wait(timeout=self.timeout_sec)
+        if not signaled:
+            with self._pending_lock:
+                self._pending.pop(req_id, None)
+            raise TimeoutError(
+                self._format_connection_error(
+                    f"MCP request '{method}' (id={req_id}) timed out after {self.timeout_sec}s"
+                )
+            )
+
+        if waiter.error is not None:
+            raise waiter.error
+
+        resp_obj = waiter.response
+        if not isinstance(resp_obj, dict):
+            raise RuntimeError(f"MCP communication failure during '{method}': invalid response frame")
+        if "error" in resp_obj and resp_obj["error"] is not None:
+            err = resp_obj["error"]
+            if isinstance(err, dict):
+                raise RuntimeError(f"MCP error {err.get('code')}: {err.get('message')}")
+            raise RuntimeError(f"MCP error: {err}")
+        return resp_obj.get("result", {})
 
     def close(self) -> None:
-        if self._proc:
-            for pipe in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
+        with self._close_lock:
+            self._closed = True
+            proc = self._proc
+            self._proc = None
+            stdout_thread = self._stdout_thread
+            stderr_thread = self._stderr_thread
+            self._stdout_thread = None
+            self._stderr_thread = None
+
+        self._fail_all_pending(
+            ConnectionError(self._format_connection_error("MCP transport closed."))
+        )
+
+        if proc is not None:
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    try:
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
+            else:
+                try:
+                    proc.wait(timeout=0.5)
+                except Exception:
+                    pass
+
+            for pipe in (proc.stdout, proc.stderr):
                 if pipe is not None:
                     try:
                         pipe.close()
                     except Exception:
                         pass
-            try:
-                self._proc.terminate()
-                self._proc.wait(timeout=2)
-            except Exception:
-                try:
-                    self._proc.kill()
-                except Exception:
-                    pass
-            self._proc = None
+
+        current = threading.current_thread()
+        for t in (stdout_thread, stderr_thread):
+            if t is not None and t is not current and t.is_alive():
+                t.join(timeout=1.0)
 
 
 class StreamableHttpMCPTransport(MCPTransport):
@@ -569,7 +817,8 @@ class StreamableHttpMCPTransport(MCPTransport):
     def send_request(self, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         if not self.is_loopback and self.offline_check_fn is not None and not self.offline_check_fn():
             raise ConnectionError("Offline air-gap active: blocking outbound MCP HTTP call.")
-        net_guard.validate_url(self.url, allow_private=bool(self.allow_loopback and self.is_loopback))
+        allow_private = bool(self.allow_loopback and self.is_loopback)
+        net_guard.validate_url(self.url, allow_private=allow_private)
 
         with self._lock:
             self._req_id += 1
@@ -592,13 +841,19 @@ class StreamableHttpMCPTransport(MCPTransport):
                 req_headers["Mcp-Session-Id"] = self._session_id
 
             req = urllib.request.Request(self.url, data=body_bytes, headers=req_headers, method="POST")
+            opener = net_guard.build_safe_opener(
+                allow_private=allow_private,
+                allow_cross_origin=not allow_private,
+            )
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+                with opener.open(req, timeout=self.timeout_sec) as resp:
                     sid = resp.headers.get("Mcp-Session-Id")
                     if sid:
                         self._session_id = sid
                     ctype = (resp.headers.get("Content-Type") or "").lower()
                     raw_text = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
+            except net_guard.UrlRejected:
+                raise
             except urllib.error.HTTPError as exc:
                 raise RuntimeError(f"MCP HTTP {exc.code} during '{method}'") from exc
             except Exception as exc:
@@ -870,6 +1125,7 @@ class MCPClient:
 class MCPRegistry:
     """Global registry of active MCP servers and bridged capability tools."""
     _servers: Dict[str, MCPClient] = {}
+    _lock: threading.RLock = threading.RLock()
 
     @classmethod
     def register_server(
@@ -906,7 +1162,18 @@ class MCPRegistry:
                 raise PermissionDenied("MCP server registration declined by confirmation")
         elif require_confirmation:
             raise PermissionDenied("MCP server registration requires ToolBroker or explicit confirmation")
-        cls._servers[clean_name] = client
+
+        old_client: Optional[MCPClient] = None
+        with cls._lock:
+            existing = cls._servers.get(clean_name)
+            if existing is not None and existing is not client:
+                old_client = existing
+            cls._servers[clean_name] = client
+        if old_client is not None:
+            try:
+                old_client.close()
+            except Exception:
+                pass
 
     @classmethod
     def connect_stdio(
@@ -992,7 +1259,8 @@ class MCPRegistry:
 
     @classmethod
     def unregister_server(cls, name: str) -> Optional[MCPClient]:
-        client = cls._servers.pop(name, None)
+        with cls._lock:
+            client = cls._servers.pop(name, None)
         if client is not None:
             try:
                 client.close()
@@ -1002,25 +1270,31 @@ class MCPRegistry:
 
     @classmethod
     def clear(cls) -> None:
-        for client in list(cls._servers.values()):
+        with cls._lock:
+            clients = list(cls._servers.values())
+            cls._servers.clear()
+        for client in clients:
             try:
                 client.close()
             except Exception:
                 pass
-        cls._servers.clear()
 
     @classmethod
     def get_server(cls, name: str) -> Optional[MCPClient]:
-        return cls._servers.get(name)
+        with cls._lock:
+            return cls._servers.get(name)
 
     @classmethod
     def list_servers(cls) -> Dict[str, MCPClient]:
-        return dict(cls._servers)
+        with cls._lock:
+            return dict(cls._servers)
 
     @classmethod
     def list_all_tools(cls) -> List[MCPToolDefinition]:
         all_tools = []
-        for s in cls._servers.values():
+        with cls._lock:
+            servers = list(cls._servers.values())
+        for s in servers:
             try:
                 tools = s.list_tools()
                 all_tools.extend(tools)
@@ -1031,7 +1305,9 @@ class MCPRegistry:
     @classmethod
     def list_all_resources(cls) -> List[MCPResourceDefinition]:
         all_res = []
-        for s in cls._servers.values():
+        with cls._lock:
+            servers = list(cls._servers.values())
+        for s in servers:
             try:
                 all_res.extend(s.list_resources())
             except Exception:
@@ -1041,7 +1317,9 @@ class MCPRegistry:
     @classmethod
     def list_all_prompts(cls) -> List[MCPPromptDefinition]:
         all_prompts = []
-        for s in cls._servers.values():
+        with cls._lock:
+            servers = list(cls._servers.values())
+        for s in servers:
             try:
                 all_prompts.extend(s.list_prompts())
             except Exception:
@@ -1051,11 +1329,13 @@ class MCPRegistry:
     @classmethod
     def format_status(cls, color_enabled: bool = False) -> str:
         lines = ["Model Context Protocol (MCP Hub Status):"]
-        if not cls._servers:
+        with cls._lock:
+            servers_snapshot = list(cls._servers.items())
+        if not servers_snapshot:
             lines.append("  (No active MCP servers connected. Use /mcp connect <command>)")
             lines.append("  Supported: STDIO + Streamable HTTP/SSE (GitHub MCP, Filesystem, Memory, Git, Windows-MCP)")
             return "\n".join(lines)
-        for name, s in cls._servers.items():
+        for name, s in servers_snapshot:
             flags = []
             if s.policy.read_only:
                 flags.append("read-only")

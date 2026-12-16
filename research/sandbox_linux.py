@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -49,6 +50,41 @@ class SandboxResult:
 def is_bwrap_available() -> bool:
     """Checks if bwrap executable is present in PATH."""
     return shutil.which("bwrap") is not None
+
+
+def _read_regular_file_nofollow(
+    path: str,
+    max_bytes: int,
+    dir_fd: Optional[int] = None,
+) -> Optional[bytes]:
+    """
+    Opens a file without following symlinks or blocking on FIFOs/devices,
+    verifies it is a regular file via fstat, and reads at most max_bytes bytes.
+    Returns None if the entry does not exist, is not a regular file, or cannot be opened.
+    """
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    try:
+        fd = os.open(path, flags, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        cap = max(0, int(max_bytes))
+        chunks: List[bytes] = []
+        remaining = cap
+        while remaining > 0:
+            data = os.read(fd, min(65536, remaining))
+            if not data:
+                break
+            chunks.append(data)
+            remaining -= len(data)
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
 
 
 def is_bwrap_functional() -> bool:
@@ -134,10 +170,12 @@ class LinuxSandbox:
         max_output_bytes: int = 65536,
         extra_ro_binds: Optional[List[str]] = None,
         extra_writable_dirs: Optional[List[str]] = None,
+        max_processes: int = 1,
     ):
         self.memory_mb = min(float(memory_mb), 2048.0)
         self.timeout_sec = min(float(timeout_sec), 30.0)
         self.max_output_bytes = max_output_bytes
+        self.max_processes = max(1, int(max_processes))
         self.scratch_dir = scratch_dir or tempfile.mkdtemp(prefix="pai_sandbox_linux_")
         self._owned_scratch = scratch_dir is None
         self.extra_ro_binds = extra_ro_binds or []
@@ -196,8 +234,8 @@ try:
         pass
     try:
         if os.getuid() != 0:
-            # Bound process proliferation inside sandbox
-            resource.setrlimit(resource.RLIMIT_NPROC, (16, 16))
+            # Bound process proliferation inside sandbox (POSIX RLIMIT_NPROC applies per real UID)
+            resource.setrlimit(resource.RLIMIT_NPROC, ({self.max_processes}, {self.max_processes}))
     except Exception:
         pass
 except ImportError:
@@ -311,6 +349,37 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
 
         return args
 
+    def _collect_scratch_output_files(self, excluded_paths: set[str]) -> Dict[str, str]:
+        """
+        Collects regular non-symlink output files from scratch_dir using directory
+        descriptors without following symlinks or blocking on FIFOs/special files.
+        Caps both per-file and total collected bytes at self.max_output_bytes.
+        """
+        output_files: Dict[str, str] = {}
+        total_bytes = 0
+        budget = max(0, int(self.max_output_bytes))
+
+        for root, dirs, files, dir_fd in os.fwalk(self.scratch_dir, follow_symlinks=False):
+            dirs.sort()
+            files.sort()
+            for fn in files:
+                p = os.path.abspath(os.path.join(root, fn))
+                if p in excluded_paths:
+                    continue
+                remaining = budget - total_bytes
+                if remaining <= 0:
+                    return output_files
+                raw = _read_regular_file_nofollow(fn, remaining, dir_fd=dir_fd)
+                if raw is None:
+                    continue
+                total_bytes += len(raw)
+                rel = os.path.relpath(p, os.path.abspath(self.scratch_dir))
+                output_files[rel] = raw.decode("utf-8", errors="replace")
+                if total_bytes >= budget:
+                    return output_files
+
+        return output_files
+
     def execute(
         self,
         script_path: str,
@@ -329,11 +398,11 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
                 wall_time_sec=0.0,
             )
 
-        launcher_path = self._prepare_launcher(script_path)
-        cmd = self._build_bwrap_args(launcher_path, script_path, extra_args=args, extra_env=extra_env)
-
         start_time = time.monotonic()
         try:
+            launcher_path = self._prepare_launcher(script_path)
+            cmd = self._build_bwrap_args(launcher_path, script_path, extra_args=args, extra_env=extra_env)
+
             # Notice: No preexec_fn with RLIMIT_NPROC! bwrap creates namespaces freely;
             # limits are enforced inside the sandbox by _pai_launcher.py.
             # Secrets passed over private stdin pipe rather than host-visible argv (DoD Section 4).
@@ -361,18 +430,9 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
                     if "MemoryError" in stderr_str or exit_code in (-9, 137, 134):
                         status = "memory_limit"
 
-                # Collect output files created in scratch dir
-                output_files = {}
-                for root, _, files in os.walk(self.scratch_dir):
-                    for fn in files:
-                        p = os.path.join(root, fn)
-                        if p != os.path.abspath(script_path) and p != os.path.abspath(launcher_path):
-                            try:
-                                with open(p, "r", encoding="utf-8", errors="replace") as f:
-                                    rel = os.path.relpath(p, self.scratch_dir)
-                                    output_files[rel] = f.read()
-                            except Exception:
-                                pass
+                # Collect regular output files created in scratch dir safely
+                excluded = {os.path.abspath(script_path), os.path.abspath(launcher_path)}
+                output_files = self._collect_scratch_output_files(excluded)
 
                 return SandboxResult(
                     status=status,
@@ -593,16 +653,16 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
             if f.read() != secret_token:
                 return False, "Parent verification failed: outside home secret file content was modified"
 
-        # Step D: Verify child execution report
-        if not os.path.exists(report_file):
+        # Step D: Verify child execution report (regular non-symlink file only)
+        report_bytes = _read_regular_file_nofollow(report_file, sandbox.max_output_bytes)
+        if report_bytes is None:
             return False, f"Sandbox failed to execute probe script (exit code {res.exit_code}): {res.stderr}"
 
         findings = {}
-        with open(report_file, "r", encoding="utf-8") as f:
-            for line in f:
-                if ":" in line:
-                    k, v = line.strip().split(":", 1)
-                    findings[k] = v
+        for line in report_bytes.decode("utf-8", errors="replace").splitlines():
+            if ":" in line:
+                k, v = line.strip().split(":", 1)
+                findings[k] = v
 
         for canary, state in findings.items():
             if state != "CONTAINED":

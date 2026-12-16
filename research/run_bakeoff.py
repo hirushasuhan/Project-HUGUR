@@ -9,9 +9,7 @@ Measures: RAM Delta, Footprint, Latency, pass@1, Singlish score, Doc accuracy, T
 
 import json
 import os
-import re
 import sys
-import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -20,45 +18,10 @@ from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
 from hardware_telemetry import HardwareBudget, HardwareTelemetry
 from reasoner import LocalLLMReasoner, TemplateReasoner
 
-
-def extract_python_code(raw_text: str) -> str:
-    """Extracts python code from markdown code fences or returns raw text."""
-    py_matches = re.findall(r"```(?:python|py)\s*\n?([\s\S]*?)```", raw_text, re.IGNORECASE)
-    if py_matches:
-        valid_blocks = [m.strip() for m in py_matches if m.strip()]
-        if valid_blocks:
-            return max(valid_blocks, key=len)
-
-    generic_matches = re.findall(r"```(?:\w+)?\s*\n?([\s\S]*?)```", raw_text)
-    for m in generic_matches:
-        cleaned = m.strip()
-        if cleaned and cleaned.lower() not in ("markdown", "python", "py"):
-            return cleaned
-
-    return raw_text.strip()
-
-
-def run_with_timeout(fn: Any, args: tuple = (), timeout: float = 2.0) -> Tuple[bool, Any]:
-    """Runs a callable in a worker thread with timeout to contain infinite loops."""
-    res_box = [False, None]
-
-    def target():
-        try:
-            res_box[1] = fn(*args)
-            res_box[0] = True
-        except Exception as e:
-            res_box[1] = e
-
-    t = threading.Thread(target=target)
-    t.daemon = True
-    t.start()
-    t.join(timeout=timeout)
-
-    if t.is_alive():
-        return False, TimeoutError(f"Execution exceeded timeout of {timeout}s")
-    if isinstance(res_box[1], Exception):
-        return False, res_box[1]
-    return res_box[0], res_box[1]
+if __package__:
+    from .code_extraction import extract_python_code
+else:
+    from code_extraction import extract_python_code
 
 
 from safe_code_runner import run_isolated_task_eval
@@ -242,21 +205,25 @@ def evaluate_model_bakeoff(
     # Footprint via Ollama ps
     footprint_mb = 0.0
     try:
-        import urllib.request
-        with urllib.request.urlopen(f"{ollama_base}/api/ps", timeout=2) as r:
-            ps_data = json.loads(r.read().decode())
-            for m in ps_data.get("models", []):
-                if model_name.split(":")[0] in m.get("name", ""):
-                    footprint_mb = round((m.get("size", 0) or m.get("size_vram", 0)) / (1024 * 1024), 1)
+        try:
+            from research.service_manager import fetch_ollama_ps
+        except ImportError:
+            from service_manager import fetch_ollama_ps
+        ps_data = fetch_ollama_ps(ollama_base, timeout=2.0)
+        for m in ps_data.get("models", []):
+            if model_name.split(":")[0] in m.get("name", ""):
+                footprint_mb = round((m.get("size", 0) or m.get("size_vram", 0)) / (1024 * 1024), 1)
     except Exception:
         pass
 
     # Query Ollama version
     ollama_ver = "unknown"
     try:
-        import urllib.request
-        with urllib.request.urlopen(f"{ollama_base}/api/version", timeout=2) as r:
-            ollama_ver = json.loads(r.read().decode()).get("version", "unknown")
+        try:
+            from research.service_manager import fetch_ollama_version
+        except ImportError:
+            from service_manager import fetch_ollama_version
+        ollama_ver = fetch_ollama_version(ollama_base, timeout=2.0).get("version", "unknown")
     except Exception:
         pass
 
@@ -348,14 +315,11 @@ def evaluate_model_bakeoff(
 
 def unload_model(model_name: str, base_url: str = "http://127.0.0.1:11434"):
     try:
-        import urllib.request
-        req = urllib.request.Request(
-            f"{base_url}/api/generate",
-            data=json.dumps({"model": model_name, "keep_alive": 0}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            resp.read()
+        try:
+            from research.service_manager import evict_ollama_model
+        except ImportError:
+            from service_manager import evict_ollama_model
+        evict_ollama_model(model_name, endpoint=base_url, timeout=5.0)
     except Exception:
         pass
     time.sleep(1.0)

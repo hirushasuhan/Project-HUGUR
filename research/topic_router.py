@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 if __package__ == "research":
+    from research import ingest
     from research.conversation_dag import ConversationDAG, TopicBranch
     from research.thinking_engine import (
         CoreferenceResolution,
@@ -28,6 +29,7 @@ if __package__ == "research":
         resolve_conversational_coreference,
     )
 else:
+    import ingest
     from conversation_dag import ConversationDAG, TopicBranch
     from thinking_engine import (
         CoreferenceResolution,
@@ -270,6 +272,45 @@ class TopicRoutingDecision:
     reason: str = ""
 
 
+def _safe_spawn_branch(
+    dag: ConversationDAG,
+    *,
+    label: str,
+    fallback_label: str,
+    domain: str = "general_knowledge",
+    parent_topic_id: Optional[str] = None,
+    uses_workspace: bool = False,
+    centroid_terms: Optional[Sequence[str]] = None,
+    source_text: Optional[str] = None,
+) -> TopicBranch:
+    """Spawns a branch for internal routing, falling back to a static label on T48 secret hits."""
+    if source_text and ingest.scan_secret_content(source_text):
+        return dag.spawn_branch(
+            label=fallback_label,
+            domain=domain,
+            parent_topic_id=parent_topic_id,
+            uses_workspace=uses_workspace,
+            centroid_terms=[],
+        )
+    safe_terms = [t for t in (centroid_terms or ()) if not ingest.scan_secret_content(str(t))]
+    try:
+        return dag.spawn_branch(
+            label=label or fallback_label,
+            domain=domain,
+            parent_topic_id=parent_topic_id,
+            uses_workspace=uses_workspace,
+            centroid_terms=safe_terms,
+        )
+    except ValueError:
+        return dag.spawn_branch(
+            label=fallback_label,
+            domain=domain,
+            parent_topic_id=parent_topic_id,
+            uses_workspace=uses_workspace,
+            centroid_terms=[],
+        )
+
+
 def build_dag_from_legacy_history(
     history: Sequence[Dict[str, Any]],
     session_id: str = "legacy",
@@ -307,10 +348,13 @@ def build_dag_from_legacy_history(
         active = dag.get_active_branch()
         if active is None:
             dom = infer_query_domain(msg["content"])
-            b = dag.spawn_branch(
+            b = _safe_spawn_branch(
+                dag,
                 label=(msg["content"][:54] or "Topic"),
+                fallback_label="Topic",
                 domain=dom,
                 uses_workspace=bool(_EXPLICIT_WORKSPACE_RE.search(msg["content"]) or dom == "software_dev"),
+                source_text=msg["content"],
             )
             try:
                 dag.append_turn(b.topic_id, "user", msg["content"])
@@ -325,11 +369,14 @@ def build_dag_from_legacy_history(
         standalone_shift = bool(_EXPLICIT_STANDALONE_SHIFT_RE.search(msg["content"])) and not has_pronoun
         if sim < 0.18 and not has_pronoun or (standalone_shift and sim < 0.28):
             dom = infer_query_domain(msg["content"])
-            b = dag.spawn_branch(
+            b = _safe_spawn_branch(
+                dag,
                 label=(msg["content"][:54] or "Side Topic"),
+                fallback_label="Side Topic",
                 domain=dom,
                 parent_topic_id=active.topic_id,
                 uses_workspace=bool(_EXPLICIT_WORKSPACE_RE.search(msg["content"])),
+                source_text=msg["content"],
             )
             try:
                 dag.append_turn(b.topic_id, "user", msg["content"])
@@ -347,6 +394,58 @@ def build_dag_from_legacy_history(
 class SemanticTopicRouter:
     """Routes each incoming query cleanly onto the matching or isolated ConversationDAG branch."""
 
+    def route_explicit(
+        self,
+        query: str,
+        *,
+        dag: Optional[ConversationDAG] = None,
+        parent_turn_id: Optional[str] = None,
+        topic_id: Optional[str] = None,
+        history: Optional[Sequence[Dict[str, str]]] = None,
+        has_project: bool = False,
+        graph_symbols: Optional[Sequence[str]] = None,
+    ) -> TopicRoutingDecision:
+        """Builds a validated TopicRoutingDecision for explicit parent_turn_id / topic_id continuations."""
+        clean_q = (query or "").strip()
+        explicit_tid = str(topic_id or "").strip()
+        explicit_pid = str(parent_turn_id).strip() if parent_turn_id is not None else ""
+
+        target_tid = ""
+        if dag is not None:
+            if explicit_tid and explicit_tid in dag.branches:
+                target_tid = explicit_tid
+            elif explicit_pid and explicit_pid in dag.turns:
+                target_tid = dag.turns[explicit_pid].topic_id
+            else:
+                target_tid = dag.active_topic_id or ""
+        else:
+            target_tid = explicit_tid
+
+        target_branch = dag.branches.get(target_tid) if (dag is not None and target_tid) else None
+        isolated_hist = [m for m in (history or ()) if isinstance(m, dict)]
+        coref = resolve_conversational_coreference(isolated_hist, clean_q)
+        uses_ws = should_attach_workspace(
+            clean_q,
+            "same_topic",
+            has_project=has_project,
+            graph_symbols=graph_symbols,
+            branch_uses_workspace=bool(target_branch.uses_workspace) if target_branch else False,
+        )
+        return TopicRoutingDecision(
+            decision="same_topic",
+            target_topic_id=target_tid,
+            target_topic_label=target_branch.label if target_branch else "Main Conversation",
+            similarity_active=1.0,
+            best_dormant_id=None,
+            similarity_dormant=0.0,
+            attach_workspace=uses_ws,
+            attach_project_skills=uses_ws,
+            coref=coref,
+            isolated_history=isolated_hist,
+            aligned_search_query=coref.resolved_search_query or clean_q,
+            reason="Explicit DAG parent_turn_id / topic_id branch continuation.",
+        )
+
     def route(
         self,
         query: str,
@@ -357,7 +456,13 @@ class SemanticTopicRouter:
         graph_symbols: Optional[Sequence[str]] = None,
     ) -> Tuple[TopicRoutingDecision, ConversationDAG]:
         clean_q = (query or "").strip()
-        working_dag = dag if (dag is not None and dag.branches) else build_dag_from_legacy_history(legacy_history or [])
+        if dag is not None:
+            if dag.branches or not legacy_history:
+                working_dag = dag
+            else:
+                working_dag = build_dag_from_legacy_history(legacy_history, session_id=dag.session_id)
+        else:
+            working_dag = build_dag_from_legacy_history(legacy_history or [])
 
         active = working_dag.get_active_branch()
         if active is None:
@@ -365,11 +470,14 @@ class SemanticTopicRouter:
             uses_ws = should_attach_workspace(
                 clean_q, "same_topic", has_project=has_project, graph_symbols=graph_symbols, branch_uses_workspace=(dom == "software_dev")
             )
-            branch = working_dag.spawn_branch(
+            branch = _safe_spawn_branch(
+                working_dag,
                 label=clean_q[:54] or "New Chat",
+                fallback_label="New Chat",
                 domain=dom,
                 uses_workspace=uses_ws,
                 centroid_terms=_extract_topic_salience_terms(clean_q, max_terms=6),
+                source_text=clean_q,
             )
             coref_empty = resolve_conversational_coreference([], clean_q)
             return (
@@ -472,6 +580,13 @@ class SemanticTopicRouter:
                             recalled_hist.append({"role": r, "content": c})
             if not recalled_hist:
                 recalled_hist = active_hist
+            uses_ws = should_attach_workspace(
+                clean_q,
+                "same_topic",
+                has_project=has_project,
+                graph_symbols=graph_symbols,
+                branch_uses_workspace=active.uses_workspace,
+            )
             return (
                 TopicRoutingDecision(
                     decision="same_topic",
@@ -480,8 +595,8 @@ class SemanticTopicRouter:
                     similarity_active=max(sim_active, 0.5),
                     best_dormant_id=best_dormant.topic_id if best_dormant else None,
                     similarity_dormant=best_dormant_sim,
-                    attach_workspace=bool(active.uses_workspace or _EXPLICIT_WORKSPACE_RE.search(clean_q)),
-                    attach_project_skills=bool(active.uses_workspace),
+                    attach_workspace=uses_ws,
+                    attach_project_skills=uses_ws,
                     coref=coref_active,
                     isolated_history=recalled_hist[-16:],
                     aligned_search_query=clean_q,
@@ -525,12 +640,15 @@ class SemanticTopicRouter:
             uses_ws = should_attach_workspace(
                 clean_q, "isolated_side_branch", has_project=has_project, graph_symbols=graph_symbols, branch_uses_workspace=False
             )
-            side_branch = working_dag.spawn_branch(
+            side_branch = _safe_spawn_branch(
+                working_dag,
                 label=clean_q[:54] or "Side Question",
+                fallback_label="Side Question",
                 domain=new_dom,
                 parent_topic_id=active.topic_id,
                 uses_workspace=uses_ws,
                 centroid_terms=_extract_topic_salience_terms(clean_q, max_terms=6),
+                source_text=clean_q,
             )
             clean_coref = CoreferenceResolution(
                 needs_resolution=False,

@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -84,6 +85,21 @@ except ModuleNotFoundError:
         TicketBoard = None  # type: ignore
 
 
+_DEFAULT_SKILL_DISTILLER_LOCK = threading.Lock()
+_DEFAULT_SKILL_DISTILLER: Optional[Any] = None
+
+
+def _get_default_skill_distiller() -> Optional[Any]:
+    """Returns a shared default SkillDistiller so PluginBundleManager caches stay warm across team runs."""
+    global _DEFAULT_SKILL_DISTILLER
+    if SkillDistiller is None:
+        return None
+    with _DEFAULT_SKILL_DISTILLER_LOCK:
+        if _DEFAULT_SKILL_DISTILLER is None or not isinstance(_DEFAULT_SKILL_DISTILLER, SkillDistiller):
+            _DEFAULT_SKILL_DISTILLER = SkillDistiller()
+        return _DEFAULT_SKILL_DISTILLER
+
+
 def _is_internet_allowed_safely() -> bool:
     """Return current internet toggle cleanly (fail-closed False on error)."""
     try:
@@ -114,9 +130,9 @@ def _has_usable_cloud_models() -> bool:
             from research.cloud_ai import CLOUD_PROVIDERS, has_usable_cloud_keys, load_cloud_config
         except ModuleNotFoundError:
             from cloud_ai import CLOUD_PROVIDERS, has_usable_cloud_keys, load_cloud_config
-        if has_usable_cloud_keys():
-            return True
         cfg = load_cloud_config() or {}
+        if has_usable_cloud_keys(cfg=cfg):
+            return True
         if cfg.get("configured_models"):
             return True
         return any(bool(meta.get("zero_key", False)) for meta in CLOUD_PROVIDERS.values())
@@ -218,18 +234,6 @@ def get_role_agent_card(role: str) -> Dict[str, Any]:
     """Returns least-privilege Agent Card capability policy for a multi-agent role."""
     key = (role or "").strip().lower()
     return dict(AGENT_CAPABILITY_CARDS.get(key, AGENT_CAPABILITY_CARDS["qa_engineer"]))
-
-
-def make_role_mcp_broker(
-    role: str,
-    confirm: Optional[Callable[[ToolRequest], bool]] = None,
-    max_calls: Optional[int] = 25,
-) -> ToolBroker:
-    """Constructs a role-scoped ToolBroker enforcing least-privilege MCP access."""
-    card = get_role_agent_card(role)
-    tools = [Tool("mcp_call_tool", card["max_risk"], lambda server="", tool="", arguments=None: True)]
-    grants = [Grant("mcp_call_tool", max_calls=max_calls)]
-    return ToolBroker(tools=tools, grants=grants, confirm=confirm)
 
 
 def _contains_untrusted_marker(text: Optional[str]) -> bool:
@@ -418,20 +422,15 @@ def discover_available_models(base_url: str = "http://127.0.0.1:11434") -> List[
     except Exception:
         pass
     try:
-        target = base_url.rstrip("/") + "/api/tags"
-        req = urllib.request.Request(target)
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
-            try:
-                raw = resp.read(_MAX_DISCOVERY_BYTES + 1)
-            except TypeError:
-                raw = resp.read()
-            if len(raw) > _MAX_DISCOVERY_BYTES:
-                return discovered
-            data = json.loads(raw.decode("utf-8"))
-            for m in data.get("models", []):
-                if m.get("name") and str(m.get("name")) not in discovered:
-                    discovered.append(str(m.get("name")))
-            return discovered
+        try:
+            from research.service_manager import fetch_ollama_tags
+        except ImportError:
+            from service_manager import fetch_ollama_tags
+        data = fetch_ollama_tags(base_url, timeout=2.5, max_bytes=_MAX_DISCOVERY_BYTES)
+        for m in data.get("models", []):
+            if m.get("name") and str(m.get("name")) not in discovered:
+                discovered.append(str(m.get("name")))
+        return discovered
     except Exception:
         return discovered
 
@@ -2441,7 +2440,9 @@ class MultiAgentTeam:
         effective_skills_ctx = learned_skills_context
         if not effective_skills_ctx and SkillDistiller is not None:
             try:
-                effective_skills_ctx, _ = SkillDistiller().build_skills_context(query=task_prompt, max_chars=1400)
+                distiller = _get_default_skill_distiller()
+                if distiller is not None:
+                    effective_skills_ctx, _ = distiller.build_skills_context(query=task_prompt, max_chars=1400)
             except Exception:
                 effective_skills_ctx = ""
         if summoned_ctx_xml:
@@ -3200,13 +3201,14 @@ class MultiAgentTeam:
 
         if SkillDistiller is not None and results["code_updates"] and not self._service_offline:
             try:
-                learned = SkillDistiller().learn_from_sprint(
+                distiller = _get_default_skill_distiller()
+                learned = distiller.learn_from_sprint(
                     task_prompt=task_prompt,
                     code_updates=results["code_updates"],
                     qa_verdict=qa_out,
                     plan=plan_out,
                     workspace_dir=str(active_project_dir or ""),
-                )
+                ) if distiller is not None else None
                 if learned is not None:
                     results["learned_skill"] = {
                         "skill_id": learned.skill_id,
