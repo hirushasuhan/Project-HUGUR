@@ -28,20 +28,17 @@ _WIN32_CREATE_NEW_PROCESS_GROUP = 0x00000200
 _MAX_U32 = 4294967295
 
 
-def no_window_kwargs(
-    kwargs: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """Lazily delegate to ``research.subprocess_win32.no_window_kwargs``.
-
-    Deferred import keeps cold startup of ``desktop.bridge_server`` free of
-    eager ``research.*`` imports while retaining a standalone fallback when
-    ``apply_pending_update.py`` runs outside the repository tree.
-    """
+def no_window_kwargs(kwargs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Lazily delegate to ``research.subprocess_win32.no_window_kwargs``."""
     try:
-        from research.subprocess_win32 import no_window_kwargs as _impl
+        from research.subprocess_win32 import no_window_kwargs as _no_window_kwargs
+
+        return _no_window_kwargs(kwargs)
     except ImportError:
         try:
-            from subprocess_win32 import no_window_kwargs as _impl  # type: ignore[no-redef]
+            from subprocess_win32 import no_window_kwargs as _no_window_kwargs  # type: ignore[no-redef]
+
+            return _no_window_kwargs(kwargs)
         except ImportError:
             # Standalone fallback when apply_pending_update.py runs outside the repo tree.
             def no_window_kwargs(
@@ -65,8 +62,7 @@ def no_window_kwargs(
                         out["startupinfo"] = si
                 return out
 
-            _impl = no_window_kwargs
-    return _impl(kwargs)
+            return no_window_kwargs(kwargs)
 
 
 _PRERELEASE_IDENT_RE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
