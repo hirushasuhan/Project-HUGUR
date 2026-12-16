@@ -642,11 +642,17 @@ class PluginBundleManager:
 
     def _invalidate_bundle_dir(self, target_dir: Path) -> None:
         target_strs = {str(target_dir)}
-        parent_strs = {str(target_dir.parent)}
+        parent_strs = {
+            str(target_dir.parent),
+            os.path.normcase(os.path.abspath(os.fspath(target_dir.parent))),
+        }
         try:
             resolved = target_dir.resolve()
             target_strs.add(str(resolved))
             parent_strs.add(str(resolved.parent))
+            parent_strs.add(
+                os.path.normcase(os.path.abspath(os.fspath(resolved.parent)))
+            )
         except Exception:
             pass
         with self._cache_lock:
@@ -668,7 +674,7 @@ class PluginBundleManager:
 
     def _list_cached_subpaths(self, parent_dir: Path) -> Optional[Tuple[Path, ...]]:
         """Lists sorted child paths of a skills directory using lstat validation (0 scandir on warm hits)."""
-        parent_str = str(parent_dir)
+        parent_str = os.path.normcase(os.path.abspath(os.fspath(parent_dir)))
         try:
             st = os.lstat(parent_dir)
         except OSError:
@@ -750,7 +756,10 @@ class PluginBundleManager:
 
         for entry in entries:
             try:
-                est = entry.stat(follow_symlinks=False)
+                # Use os.lstat rather than entry.stat(follow_symlinks=False): on Windows,
+                # DirEntry.stat(follow_symlinks=False) returns st_ino=0 from WIN32_FIND_DATA,
+                # whereas _is_bundle_entry_fresh() uses os.lstat() which returns the real NTFS index.
+                est = os.lstat(entry.path)
             except OSError:
                 continue
             name = entry.name
@@ -783,7 +792,7 @@ class PluginBundleManager:
                 with os.scandir(sub_path) as it:
                     for entry in sorted(it, key=lambda e: e.name):
                         try:
-                            est = entry.stat(follow_symlinks=False)
+                            est = os.lstat(entry.path)
                         except OSError:
                             continue
                         entry_sig = (

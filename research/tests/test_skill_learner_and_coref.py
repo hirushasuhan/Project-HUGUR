@@ -1529,6 +1529,106 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
                 any(i.get("id") == "ext_disk_01" for i in instincts_after_disk)
             )
 
+    def test_warm_bundle_cache_hits_when_direntry_stat_returns_zero_inode(
+        self,
+    ) -> None:
+        """Regression test for Windows: DirEntry.stat(follow_symlinks=False) has st_ino=0 while os.lstat returns NTFS file index."""
+        import os
+        from unittest import mock
+
+        real_scandir = os.scandir
+
+        class _ZeroInodeDirEntry:
+            def __init__(self, inner) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+            def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+                st = self._inner.stat(follow_symlinks=follow_symlinks)
+                if not follow_symlinks:
+                    return os.stat_result(
+                        (
+                            st.st_mode,
+                            0,
+                            0,
+                            0,
+                            st.st_uid,
+                            st.st_gid,
+                            st.st_size,
+                            st.st_atime,
+                            st.st_mtime,
+                            st.st_ctime,
+                        )
+                    )
+                return st
+
+        class _ZeroInodeScandir:
+            def __init__(self, path) -> None:
+                self._cm = real_scandir(path)
+                self._it = self._cm
+
+            def __enter__(self):
+                self._it = self._cm.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                return self._cm.__exit__(*exc)
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                return _ZeroInodeDirEntry(next(self._it))
+
+            def close(self) -> None:
+                self._cm.close()
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            pm = plugin_manager.PluginBundleManager(
+                plugins_json_path=td_p / "plugins.json",
+                bundles_dir=td_p / "plugins",
+            )
+            ws = td_p / "ws_win_inode"
+            ws.mkdir(parents=True, exist_ok=True)
+            ok_ws, _ = pm.save_workspace_skill(
+                ws,
+                {
+                    "slug": "win-inode-check",
+                    "name": "Win Inode Check",
+                    "description": "Verify Windows DirEntry st_ino parity.",
+                    "tags": ["windows", "inode", "cache"],
+                    "skill_prompt": "# Win Inode\nAlways match os.lstat signatures.",
+                },
+            )
+            self.assertTrue(ok_ws)
+
+            with mock.patch(
+                "os.scandir", side_effect=lambda p=".": _ZeroInodeScandir(p)
+            ):
+                selected1 = pm.select_active_skills(
+                    query="windows inode cache", project_path=str(ws)
+                )
+            self.assertTrue(selected1)
+
+            with (
+                mock.patch.object(
+                    os, "scandir", side_effect=os.scandir
+                ) as mock_scandir,
+                mock.patch.object(
+                    Path, "read_text", autospec=True, side_effect=Path.read_text
+                ) as mock_read_text,
+            ):
+                selected2 = pm.select_active_skills(
+                    query="windows inode cache", project_path=str(ws)
+                )
+
+            self.assertEqual(mock_scandir.call_count, 0)
+            self.assertEqual(mock_read_text.call_count, 0)
+            self.assertEqual(selected1, selected2)
+
 
 if __name__ == "__main__":
     unittest.main()

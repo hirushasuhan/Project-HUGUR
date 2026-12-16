@@ -626,7 +626,10 @@ def _scan_workspace_tree_scandir(
             ):
                 continue
             try:
-                st = de.stat(follow_symlinks=False)
+                # Use os.lstat rather than de.stat(follow_symlinks=False): on Windows,
+                # DirEntry.stat(follow_symlinks=False) reads WIN32_FIND_DATA with st_ino=0,
+                # whereas warm-turn validation via os.lstat() returns the real NTFS file index.
+                st = os.lstat(p_str)
                 if _stat_is_symlink_or_reparse(st) or not stat.S_ISREG(st.st_mode):
                     continue
                 cache_key = os.path.normcase(os.path.abspath(p_str))
