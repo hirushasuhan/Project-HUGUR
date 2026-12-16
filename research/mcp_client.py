@@ -7,6 +7,7 @@ GitHub MCP Toolsets / Read-Only / Lockdown Mode, and Capability Broker firewalli
 
 from __future__ import annotations
 
+import concurrent.futures
 import ipaddress
 import json
 import math
@@ -1070,6 +1071,9 @@ class MCPClient:
         self.available_tools: Dict[str, MCPToolDefinition] = {}
         self.available_resources: Dict[str, MCPResourceDefinition] = {}
         self.available_prompts: Dict[str, MCPPromptDefinition] = {}
+        self._tools_loaded: bool = False
+        self._resources_loaded: bool = False
+        self._prompts_loaded: bool = False
         self.is_initialized = False
 
     def initialize(self) -> Dict[str, Any]:
@@ -1137,7 +1141,7 @@ class MCPClient:
             seen_cursors.add(next_c)
             cursor = next_c
 
-        self.available_tools.clear()
+        new_tools: Dict[str, MCPToolDefinition] = {}
         is_remote = (
             isinstance(self.transport, StreamableHttpMCPTransport)
             and not self.transport.is_loopback
@@ -1163,8 +1167,10 @@ class MCPClient:
             )
             if apply_policy and not self._tool_permitted_by_policy(tool_def):
                 continue
-            self.available_tools[tool_def.name] = tool_def
+            new_tools[tool_def.name] = tool_def
             tool_list.append(tool_def)
+        self.available_tools = new_tools
+        self._tools_loaded = True
         return tool_list
 
     def list_resources(self) -> List[MCPResourceDefinition]:
@@ -1176,7 +1182,7 @@ class MCPClient:
         except Exception:
             return []
         out: List[MCPResourceDefinition] = []
-        self.available_resources.clear()
+        new_resources: Dict[str, MCPResourceDefinition] = {}
         for r in res.get("resources", []):
             rdef = MCPResourceDefinition(
                 uri=str(r.get("uri", "")),
@@ -1186,8 +1192,10 @@ class MCPClient:
                 server_name=self.name,
             )
             if rdef.uri:
-                self.available_resources[rdef.uri] = rdef
+                new_resources[rdef.uri] = rdef
                 out.append(rdef)
+        self.available_resources = new_resources
+        self._resources_loaded = True
         return out
 
     def read_resource(self, uri: str) -> Tuple[str, bool]:
@@ -1218,7 +1226,7 @@ class MCPClient:
         except Exception:
             return []
         out: List[MCPPromptDefinition] = []
-        self.available_prompts.clear()
+        new_prompts: Dict[str, MCPPromptDefinition] = {}
         for p in res.get("prompts", []):
             pdef = MCPPromptDefinition(
                 name=str(p.get("name", "")),
@@ -1227,8 +1235,10 @@ class MCPClient:
                 server_name=self.name,
             )
             if pdef.name:
-                self.available_prompts[pdef.name] = pdef
+                new_prompts[pdef.name] = pdef
                 out.append(pdef)
+        self.available_prompts = new_prompts
+        self._prompts_loaded = True
         return out
 
     def get_prompt(
@@ -1515,42 +1525,114 @@ class MCPRegistry:
         with cls._lock:
             return dict(cls._servers)
 
-    @classmethod
-    def list_all_tools(cls) -> List[MCPToolDefinition]:
-        all_tools = []
-        with cls._lock:
-            servers = list(cls._servers.values())
-        for s in servers:
-            try:
-                tools = s.list_tools()
-                all_tools.extend(tools)
-            except Exception:
-                pass
-        return all_tools
+    MAX_REFRESH_WORKERS: int = 8
+    DEFAULT_REFRESH_TIMEOUT_SEC: float = 5.0
 
     @classmethod
-    def list_all_resources(cls) -> List[MCPResourceDefinition]:
-        all_res = []
+    def _collect_from_servers(
+        cls,
+        cache_attr: str,
+        loaded_attr: str,
+        fetch_fn: Callable[[MCPClient], List[Any]],
+        refresh: bool = False,
+        timeout_sec: Optional[float] = None,
+    ) -> List[Any]:
         with cls._lock:
             servers = list(cls._servers.values())
-        for s in servers:
+        if not servers:
+            return []
+
+        results_by_idx: Dict[int, List[Any]] = {}
+        to_fetch: List[Tuple[int, MCPClient]] = []
+        for idx, srv in enumerate(servers):
+            if not refresh and bool(getattr(srv, loaded_attr, False)):
+                cached = getattr(srv, cache_attr, None)
+                results_by_idx[idx] = (
+                    list(cached.values()) if isinstance(cached, dict) else []
+                )
+            else:
+                to_fetch.append((idx, srv))
+
+        if to_fetch:
+            effective_timeout = (
+                cls.DEFAULT_REFRESH_TIMEOUT_SEC
+                if timeout_sec is None
+                else max(0.01, float(timeout_sec))
+            )
+            max_workers = max(1, min(cls.MAX_REFRESH_WORKERS, len(to_fetch)))
+            pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=max_workers,
+                thread_name_prefix="mcp-refresh",
+            )
             try:
-                all_res.extend(s.list_resources())
-            except Exception:
-                pass
-        return all_res
+                future_to_idx: Dict[concurrent.futures.Future, int] = {
+                    pool.submit(fetch_fn, srv): idx for idx, srv in to_fetch
+                }
+                done, not_done = concurrent.futures.wait(
+                    future_to_idx.keys(),
+                    timeout=effective_timeout,
+                )
+                for fut in done:
+                    idx = future_to_idx[fut]
+                    try:
+                        items = fut.result()
+                        if items:
+                            results_by_idx[idx] = list(items)
+                    except Exception:
+                        pass
+                for fut in not_done:
+                    fut.cancel()
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
+
+        collected: List[Any] = []
+        for idx in range(len(servers)):
+            items = results_by_idx.get(idx)
+            if items:
+                collected.extend(items)
+        return collected
 
     @classmethod
-    def list_all_prompts(cls) -> List[MCPPromptDefinition]:
-        all_prompts = []
-        with cls._lock:
-            servers = list(cls._servers.values())
-        for s in servers:
-            try:
-                all_prompts.extend(s.list_prompts())
-            except Exception:
-                pass
-        return all_prompts
+    def list_all_tools(
+        cls,
+        refresh: bool = False,
+        timeout_sec: Optional[float] = None,
+    ) -> List[MCPToolDefinition]:
+        return cls._collect_from_servers(
+            cache_attr="available_tools",
+            loaded_attr="_tools_loaded",
+            fetch_fn=lambda s: s.list_tools(apply_policy=True),
+            refresh=refresh,
+            timeout_sec=timeout_sec,
+        )
+
+    @classmethod
+    def list_all_resources(
+        cls,
+        refresh: bool = False,
+        timeout_sec: Optional[float] = None,
+    ) -> List[MCPResourceDefinition]:
+        return cls._collect_from_servers(
+            cache_attr="available_resources",
+            loaded_attr="_resources_loaded",
+            fetch_fn=lambda s: s.list_resources(),
+            refresh=refresh,
+            timeout_sec=timeout_sec,
+        )
+
+    @classmethod
+    def list_all_prompts(
+        cls,
+        refresh: bool = False,
+        timeout_sec: Optional[float] = None,
+    ) -> List[MCPPromptDefinition]:
+        return cls._collect_from_servers(
+            cache_attr="available_prompts",
+            loaded_attr="_prompts_loaded",
+            fetch_fn=lambda s: s.list_prompts(),
+            refresh=refresh,
+            timeout_sec=timeout_sec,
+        )
 
     @classmethod
     def format_status(cls, color_enabled: bool = False) -> str:
