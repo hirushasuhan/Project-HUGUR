@@ -236,18 +236,6 @@ def get_role_agent_card(role: str) -> Dict[str, Any]:
     return dict(AGENT_CAPABILITY_CARDS.get(key, AGENT_CAPABILITY_CARDS["qa_engineer"]))
 
 
-def make_role_mcp_broker(
-    role: str,
-    confirm: Optional[Callable[[ToolRequest], bool]] = None,
-    max_calls: Optional[int] = 25,
-) -> ToolBroker:
-    """Constructs a role-scoped ToolBroker enforcing least-privilege MCP access."""
-    card = get_role_agent_card(role)
-    tools = [Tool("mcp_call_tool", card["max_risk"], lambda server="", tool="", arguments=None: True)]
-    grants = [Grant("mcp_call_tool", max_calls=max_calls)]
-    return ToolBroker(tools=tools, grants=grants, confirm=confirm)
-
-
 def _contains_untrusted_marker(text: Optional[str]) -> bool:
     if not text:
         return False

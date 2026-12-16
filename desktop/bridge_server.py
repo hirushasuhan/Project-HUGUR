@@ -3065,14 +3065,7 @@ def load_plugins_list(project_path: str = "", include_external: bool = False) ->
     return all_plugins
 
 
-def save_custom_plugin(plugin: Dict[str, Any]) -> bool:
-    ok, _scan = _plugin_mgr.save_plugin(plugin)
-    return ok
-
-
 _DESKTOP_CONFIG_LOCK = threading.Lock()
-
-
 def get_pai_config_path() -> Path:
     return _pai_state_dir() / "desktop_config.json"
 

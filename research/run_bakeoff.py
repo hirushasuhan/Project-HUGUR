@@ -10,7 +10,6 @@ Measures: RAM Delta, Footprint, Latency, pass@1, Singlish score, Doc accuracy, T
 import json
 import os
 import sys
-import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -23,29 +22,6 @@ if __package__:
     from .code_extraction import extract_python_code
 else:
     from code_extraction import extract_python_code
-
-
-def run_with_timeout(fn: Any, args: tuple = (), timeout: float = 2.0) -> Tuple[bool, Any]:
-    """Runs a callable in a worker thread with timeout to contain infinite loops."""
-    res_box = [False, None]
-
-    def target():
-        try:
-            res_box[1] = fn(*args)
-            res_box[0] = True
-        except Exception as e:
-            res_box[1] = e
-
-    t = threading.Thread(target=target)
-    t.daemon = True
-    t.start()
-    t.join(timeout=timeout)
-
-    if t.is_alive():
-        return False, TimeoutError(f"Execution exceeded timeout of {timeout}s")
-    if isinstance(res_box[1], Exception):
-        return False, res_box[1]
-    return res_box[0], res_box[1]
 
 
 from safe_code_runner import run_isolated_task_eval

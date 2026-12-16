@@ -4,7 +4,6 @@
 mod release_slots;
 
 use std::io::{BufRead, BufReader, Read};
-use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -422,15 +421,6 @@ fn set_startup_progress(app: tauri::AppHandle, stage: String, percent: u8) {
 #[tauri::command]
 fn app_window_ready(app: tauri::AppHandle) {
     reveal_main_and_close_splash(&app);
-}
-
-#[allow(dead_code)]
-fn is_bridge_running_on_port(port: u16) -> bool {
-    TcpStream::connect_timeout(
-        &format!("127.0.0.1:{}", port).parse().unwrap(),
-        Duration::from_millis(400),
-    )
-    .is_ok()
 }
 
 fn resolve_python_path() -> PathBuf {
@@ -858,7 +848,6 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
 
     #[test]
     fn test_generate_token_format_and_uniqueness() {
@@ -960,15 +949,6 @@ mod tests {
             matches!(file_name, "pythonw.exe" | "python.exe" | "python3"),
             "unexpected python executable name: {file_name}"
         );
-    }
-
-    #[test]
-    fn is_bridge_running_on_port_detects_bound_and_unbound_ports() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral loopback port");
-        let port = listener.local_addr().expect("local addr").port();
-        assert!(is_bridge_running_on_port(port));
-        drop(listener);
-        assert!(!is_bridge_running_on_port(port));
     }
 
     #[test]
