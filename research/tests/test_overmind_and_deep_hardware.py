@@ -98,7 +98,10 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
         for _ in range(3):
             snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=10)
             gc.collect()
-        self.assertEqual(snap["schema_version"], 2)
+        self.assertEqual(snap["schema_version"], 3)
+        self.assertIn("vram_spillover_risk", snap)
+        self.assertIn("wddm_spillover_risk", snap)
+        self.assertEqual(snap["vram_spillover_risk"], snap["wddm_spillover_risk"])
         self.assertIn("cpu", snap)
         self.assertIn("memory", snap)
         self.assertIn("gpu", snap)
@@ -576,8 +579,13 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
             res_scalar = model_resource_manager.inspect_gguf_metadata(bad_scalar)
             self.assertFalse(res_scalar["valid"])
             self.assertIn("error", res_scalar)
-            # resolve_model_arch falls back cleanly instead of raising TypeError/ValueError
-            fallback_spec = model_resource_manager.resolve_model_arch("qwen3-8b", gguf_path=bad_scalar)
+            # resolve_model_arch fails closed by default on invalid GGUF
+            with self.assertRaises(ValueError):
+                model_resource_manager.resolve_model_arch("qwen3-8b", gguf_path=bad_scalar)
+            # Explicit strict_gguf=False allows heuristic/curated fallback
+            fallback_spec = model_resource_manager.resolve_model_arch(
+                "qwen3-8b", gguf_path=bad_scalar, strict_gguf=False
+            )
             self.assertEqual(fallback_spec.source, "curated-arch")
 
             # Negative control: non-numeric elements inside per-layer array fail closed
@@ -590,6 +598,97 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
             res_arr = model_resource_manager.inspect_gguf_metadata(bad_arr)
             self.assertFalse(res_arr["valid"])
             self.assertIn("error", res_arr)
+
+    def test_gguf_nested_array_depth_limit_and_fail_closed_admission(self):
+        def _wstr(s: str) -> bytes:
+            b = s.encode("utf-8")
+            return struct.pack("<Q", len(b)) + b
+
+        def _write_nested_array_gguf(path: Path, nesting_depth: int) -> None:
+            buf = bytearray(b"GGUF")
+            buf += struct.pack("<IQQ", 3, 0, 1)
+            buf += _wstr("ignored.nested")
+            buf += struct.pack("<I", 9)  # outer vtype = ARRAY
+            for _ in range(nesting_depth - 1):
+                buf += struct.pack("<IQ", 9, 1)  # elem_type = ARRAY, len = 1
+            buf += struct.pack("<IQ", 4, 1)  # innermost elem_type = UINT32, len = 1
+            buf += struct.pack("<I", 42)
+            path.write_bytes(bytes(buf))
+
+        ample_hw = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {"avail_phys_mb": 16000.0, "commit_total_mb": 4000.0, "commit_limit_mb": 32000.0},
+            "gpu": {"gpus": [{"name": "Test GPU 12GB", "vram_free_mb": 10500.0, "vram_total_mb": 12288.0}]},
+        }
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Depth-limit boundary: MAX_GGUF_ARRAY_DEPTH succeeds, MAX_GGUF_ARRAY_DEPTH + 1 fails closed
+            max_depth = model_resource_manager.MAX_GGUF_ARRAY_DEPTH
+            at_limit = Path(td) / "nested_at_limit.gguf"
+            _write_nested_array_gguf(at_limit, max_depth)
+            at_limit_res = model_resource_manager.inspect_gguf_metadata(at_limit)
+            self.assertTrue(at_limit_res["valid"], f"Expected depth={max_depth} to pass: {at_limit_res}")
+
+            over_limit = Path(td) / "nested_over_limit.gguf"
+            _write_nested_array_gguf(over_limit, max_depth + 1)
+            over_limit_res = model_resource_manager.inspect_gguf_metadata(over_limit)
+            self.assertFalse(over_limit_res["valid"])
+            self.assertIn("depth", over_limit_res["error"].lower())
+
+            # 2. Adversarial 1,200-level nested array returns valid: False without RecursionError
+            deep_bomb = Path(td) / "nested_1200.gguf"
+            _write_nested_array_gguf(deep_bomb, 1200)
+            deep_res = model_resource_manager.inspect_gguf_metadata(deep_bomb)
+            self.assertFalse(deep_res["valid"])
+            self.assertIn("depth", deep_res["error"].lower())
+
+            # 3. Unexpected RecursionError in parser is caught and returned as valid: False
+            valid_gguf = Path(td) / "valid_qwen3.gguf"
+            _build_minimal_gguf(valid_gguf, arch="qwen3", layers=36, kv_heads=8, key_len=128, ctx=40960)
+            with mock.patch.object(
+                model_resource_manager, "_skip_or_read_gguf_value", side_effect=RecursionError("simulated recursion")
+            ):
+                rec_res = model_resource_manager.inspect_gguf_metadata(valid_gguf)
+            self.assertFalse(rec_res["valid"])
+            self.assertIn("simulated recursion", rec_res["error"])
+
+            # 4. T52-rejected GGUF files fail closed in resolve_model_arch & solve_optimal_runtime_profile
+            kv_bomb = Path(td) / "kv_bomb.gguf"
+            kv_bomb.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 0xFFFFFFFF))
+            bad_magic = Path(td) / "bad_magic.gguf"
+            bad_magic.write_bytes(b"NOPE" + b"\x00" * 64)
+
+            for bad_path in (kv_bomb, bad_magic, deep_bomb, over_limit):
+                with self.assertRaises(ValueError):
+                    model_resource_manager.resolve_model_arch("qwen3-8b", gguf_path=bad_path)
+                with self.assertRaises(ValueError):
+                    model_resource_manager.resolve_model_arch("unknown-7b-model", gguf_path=bad_path)
+
+                solved = model_resource_manager.solve_optimal_runtime_profile(
+                    "qwen3-8b", weight_gb=4.8, hw_snapshot=ample_hw, gguf_path=bad_path
+                )
+                self.assertFalse(solved["allowed"], f"Expected denied profile for {bad_path.name}")
+                self.assertEqual(solved["fit_mode"], "INVALID_GGUF")
+                self.assertEqual(solved["n_gpu_layers"], 0)
+                self.assertIn("T52", solved["advisory"])
+
+            # 5. build_model_fit_matrix stays resilient across mixed valid, invalid, and name-only models
+            matrix = model_resource_manager.build_model_fit_matrix(
+                [
+                    {"name": "qwen3-valid", "size_gb": 4.8, "path": str(valid_gguf)},
+                    {"name": "qwen3-corrupt", "size_gb": 4.8, "path": str(kv_bomb)},
+                    {"name": "qwen3-8b", "size_gb": 4.8},
+                ],
+                hw_snapshot=ample_hw,
+            )
+            self.assertEqual(len(matrix), 3)
+            self.assertTrue(matrix[0]["allowed"])
+            self.assertEqual(matrix[0]["arch"]["source"], "gguf-header")
+            self.assertFalse(matrix[1]["allowed"])
+            self.assertEqual(matrix[1]["fit_mode"], "INVALID_GGUF")
+            self.assertEqual(matrix[1]["n_gpu_layers"], 0)
+            self.assertTrue(matrix[2]["allowed"])
+            self.assertEqual(matrix[2]["arch"]["source"], "curated-arch")
 
     def test_solver_zero_ram_fails_closed_and_tight_vram_avoids_full_gpu_overcommit(self):
         # 1. Zero free physical RAM must stay 0.0 MB and fail closed (not substitute 4096 MB)
@@ -679,6 +778,265 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
         )
         self.assertEqual(cascade["sections"]["user_query"], "Keep my question intact")
         self.assertTrue(any(s.startswith("stage") for s in cascade["stages_applied"]))
+
+    def test_linux_memory_commit_overcommit_modes_and_advisories(self):
+        fake_meminfo = (
+            "MemTotal:       32768000 kB\n"
+            "MemFree:         4096000 kB\n"
+            "MemAvailable:   20971520 kB\n"
+            "Cached:          4194304 kB\n"
+            "SwapTotal:       4194304 kB\n"
+            "SwapFree:        4194304 kB\n"
+            "CommitLimit:    16777216 kB\n"
+            "Committed_AS:   18432000 kB\n"
+        )
+
+        def _make_fake_path(overcommit_content: str | Exception):
+            class _FakePath:
+                def __init__(self, raw: str | Path):
+                    self._raw = str(raw).replace("\\", "/")
+
+                def read_text(self, *args, **kwargs) -> str:
+                    if self._raw == "/proc/meminfo":
+                        return fake_meminfo
+                    if self._raw == "/proc/sys/vm/overcommit_memory":
+                        if isinstance(overcommit_content, Exception):
+                            raise overcommit_content
+                        return overcommit_content
+                    raise FileNotFoundError(self._raw)
+
+            return _FakePath
+
+        with mock.patch.object(hardware_deep_probe.sys, "platform", "linux"):
+            for raw_val, expected_mode, expected_enforced in (
+                ("0\n", 0, False),
+                ("1\n", 1, False),
+                ("2\n", 2, True),
+                (OSError("permission denied"), 0, False),
+            ):
+                with mock.patch.object(hardware_deep_probe, "Path", _make_fake_path(raw_val)):
+                    mem = hardware_deep_probe.read_memory_commit_info()
+                self.assertTrue(mem["available"])
+                self.assertEqual(mem["source"], "linux-procfs")
+                self.assertEqual(mem["overcommit_mode"], expected_mode)
+                self.assertEqual(mem["commit_enforced"], expected_enforced)
+                self.assertEqual(mem["avail_phys_mb"], 20480.0)
+                self.assertEqual(mem["commit_limit_mb"], 16384.0)
+                self.assertEqual(mem["commit_total_mb"], 18000.0)
+                self.assertGreater(mem["commit_pct"], 100.0)
+                self.assertEqual(mem["page_avail_mb"], 4096.0)
+
+        fake_budget = hardware_telemetry.HardwareBudget(
+            compute_tier="HIGH",
+            max_context_bytes=8 * 1024 * 1024,
+            allow_speculation=True,
+            thread_pool_limit=4,
+            throttle_warning=None,
+            reasons=[],
+            avail_ram_mb=20480.0,
+        )
+        fake_base = {"platform": "Linux", "cpu_load_pct": 10.0, "battery": None, "budget": fake_budget}
+        fake_static = {
+            "os": "Linux-test",
+            "cpu_name": "Test CPU",
+            "physical_cores": 8,
+            "logical_cores": 16,
+            "cpu_max_mhz": 3600,
+            "l2_cache_kb": None,
+            "l3_cache_kb": None,
+            "isa": {"sse2": True, "sse3": True, "avx": True, "avx2": True, "avx512f": False},
+            "dxgi_adapters": [],
+            "vulkan_present": False,
+        }
+        fake_gpu = {"available": True, "source": "linux-nvml", "gpus": [{"name": "Test GPU", "vram_free_mb": 11000.0}]}
+
+        with mock.patch.object(hardware_deep_probe.hardware_telemetry.HardwareTelemetry, "get_system_snapshot", return_value=fake_base), \
+             mock.patch.object(hardware_deep_probe, "_query_static_host_metadata", return_value=fake_static), \
+             mock.patch.object(hardware_deep_probe, "probe_gpus", return_value=fake_gpu), \
+             mock.patch.object(hardware_deep_probe, "_read_storage_stats", return_value={"drive": "/", "total_gb": 500.0, "used_gb": 100.0, "free_gb": 400.0}):
+            # Linux overcommit_mode=0 with commit_pct >= 88% emits NO Windows Commit Charge advisory
+            linux_oc0 = {
+                "available": True,
+                "source": "linux-procfs",
+                "avail_phys_mb": 20480.0,
+                "memory_load_pct": 36.0,
+                "page_avail_mb": 4096.0,
+                "commit_total_mb": 18000.0,
+                "commit_limit_mb": 16384.0,
+                "commit_pct": 109.9,
+                "overcommit_mode": 0,
+                "commit_enforced": False,
+            }
+            with mock.patch.object(hardware_deep_probe, "read_memory_commit_info", return_value=linux_oc0):
+                snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=1)
+            self.assertEqual(snap["advisories"], [])
+
+            # Linux overcommit_mode=2 with commit_pct >= 88% emits Linux commit-limit advisory (not Windows)
+            linux_oc2 = dict(linux_oc0, overcommit_mode=2, commit_enforced=True, commit_pct=94.5)
+            with mock.patch.object(hardware_deep_probe, "read_memory_commit_info", return_value=linux_oc2):
+                snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=1)
+            self.assertTrue(any("Linux Commit Limit high" in a for a in snap["advisories"]))
+            self.assertFalse(any("Windows Commit Charge" in a for a in snap["advisories"]))
+
+            # Linux overcommit_mode=0 with high memory_load_pct and low swap emits Linux memory-pressure advisory
+            linux_pressure = dict(linux_oc0, memory_load_pct=93.5, page_avail_mb=256.0)
+            with mock.patch.object(hardware_deep_probe, "read_memory_commit_info", return_value=linux_pressure):
+                snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=1)
+            self.assertTrue(any("Linux memory pressure high" in a for a in snap["advisories"]))
+            self.assertFalse(any("Windows Commit Charge" in a for a in snap["advisories"]))
+
+            # Windows snapshot and legacy snapshot without source emit Windows Commit Charge advisory
+            for win_mem in (
+                {"source": "win32-kernel32+psapi", "commit_pct": 92.0, "commit_enforced": True},
+                {"commit_pct": 92.0},
+            ):
+                with mock.patch.object(hardware_deep_probe, "read_memory_commit_info", return_value=win_mem):
+                    snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=1)
+                self.assertTrue(any("Windows Commit Charge high" in a for a in snap["advisories"]))
+
+    def test_solver_os_aware_linux_overcommit_and_windows_commit_clamping(self):
+        # Linux linux-procfs with overcommit_mode=0 admits model using MemAvailable (not Collapsed Committed_AS)
+        linux_oc0_hw = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {
+                "source": "linux-procfs",
+                "avail_phys_mb": 20480.0,
+                "page_avail_mb": 8192.0,
+                "commit_total_mb": 18000.0,
+                "commit_limit_mb": 16384.0,
+                "overcommit_mode": 0,
+            },
+            "gpu": {"gpus": [{"name": "RTX 3060 12GB", "vram_free_mb": 11000.0, "vram_total_mb": 12288.0}]},
+        }
+        solved_oc0 = model_resource_manager.solve_optimal_runtime_profile(
+            "qwen3.5:4b", weight_gb=2.8, hw_snapshot=linux_oc0_hw
+        )
+        self.assertEqual(solved_oc0["fit_mode"], "GPU_FULL")
+        self.assertTrue(solved_oc0["allowed"])
+        self.assertEqual(solved_oc0["effective_ram_mb"], 20480.0)
+
+        # Linux linux-procfs with overcommit_mode=2 (commit_enforced=True) clamps to 0.0 and blocks
+        linux_oc2_hw = {
+            "cpu": {"physical_cores": 8, "logical_cores": 16},
+            "memory": {
+                "source": "linux-procfs",
+                "avail_phys_mb": 20480.0,
+                "page_avail_mb": 8192.0,
+                "commit_total_mb": 18000.0,
+                "commit_limit_mb": 16384.0,
+                "overcommit_mode": 2,
+                "commit_enforced": True,
+            },
+            "gpu": {"gpus": [{"name": "RTX 3060 12GB", "vram_free_mb": 11000.0, "vram_total_mb": 12288.0}]},
+        }
+        solved_oc2 = model_resource_manager.solve_optimal_runtime_profile(
+            "qwen3.5:4b", weight_gb=2.8, hw_snapshot=linux_oc2_hw
+        )
+        self.assertEqual(solved_oc2["effective_ram_mb"], 0.0)
+        self.assertEqual(solved_oc2["fit_mode"], "LOW_HEADROOM_WARN")
+        self.assertFalse(solved_oc2["allowed"])
+
+        # Windows snapshot and legacy snapshot without source continue clamping by commit_limit - commit_total
+        for mem_payload in (
+            {
+                "source": "win32-kernel32+psapi",
+                "avail_phys_mb": 20480.0,
+                "commit_total_mb": 18000.0,
+                "commit_limit_mb": 16384.0,
+                "commit_enforced": True,
+            },
+            {
+                "avail_phys_mb": 20480.0,
+                "commit_total_mb": 18000.0,
+                "commit_limit_mb": 16384.0,
+            },
+        ):
+            hw = {
+                "cpu": {"physical_cores": 8, "logical_cores": 16},
+                "memory": mem_payload,
+                "gpu": {"gpus": [{"name": "RTX 3060 12GB", "vram_free_mb": 11000.0, "vram_total_mb": 12288.0}]},
+            }
+            res = model_resource_manager.solve_optimal_runtime_profile("qwen3.5:4b", weight_gb=2.8, hw_snapshot=hw)
+            self.assertEqual(res["effective_ram_mb"], 0.0)
+            self.assertEqual(res["fit_mode"], "LOW_HEADROOM_WARN")
+            self.assertFalse(res["allowed"])
+
+    def test_gguf_nested_array_depth_cap_and_recursion_error_guard(self):
+        def _wstr(s: str) -> bytes:
+            b = s.encode("utf-8")
+            return struct.pack("<Q", len(b)) + b
+
+        with tempfile.TemporaryDirectory() as td:
+            # Negative control: 1,200 nested ARRAY headers must fail closed without RecursionError
+            nested_path = Path(td) / "nested_arrays_bomb.gguf"
+            buf = bytearray(b"GGUF")
+            buf += struct.pack("<IQQ", 3, 0, 1)
+            buf += _wstr("evil.nested") + struct.pack("<I", 9)
+            for _ in range(1200):
+                buf += struct.pack("<IQ", 9, 1)
+            buf += struct.pack("<IQ", 4, 1) + struct.pack("<I", 42)
+            nested_path.write_bytes(bytes(buf))
+
+            res = model_resource_manager.inspect_gguf_metadata(nested_path)
+            self.assertFalse(res["valid"])
+            self.assertIn("depth", res["error"].lower())
+
+            # resolve_model_arch fails closed by default on malformed GGUF; explicit strict_gguf=False allows fallback
+            with self.assertRaises(ValueError):
+                model_resource_manager.resolve_model_arch("qwen3.5:4b", gguf_path=nested_path)
+            spec = model_resource_manager.resolve_model_arch(
+                "qwen3.5:4b", gguf_path=nested_path, strict_gguf=False
+            )
+            self.assertEqual(spec.source, "curated-arch")
+
+            # Defense-in-depth negative control: unexpected RecursionError returns valid=False
+            valid_path = Path(td) / "valid.gguf"
+            _build_minimal_gguf(valid_path, arch="qwen3", layers=32, kv_heads=8, key_len=128, ctx=32768)
+            with mock.patch.object(
+                model_resource_manager,
+                "_skip_or_read_gguf_value",
+                side_effect=RecursionError("simulated recursion"),
+            ):
+                rec_res = model_resource_manager.inspect_gguf_metadata(valid_path)
+            self.assertFalse(rec_res["valid"])
+            self.assertIn("simulated recursion", rec_res["error"])
+
+    def test_linux_cpu_isa_flags_token_parsing(self):
+        def _run_with_cpuinfo(cpuinfo_text: str) -> dict[str, bool]:
+            class _FakeCpuInfoPath:
+                def __init__(self, _raw: str | Path):
+                    pass
+
+                def read_text(self, *args, **kwargs) -> str:
+                    return cpuinfo_text
+
+            with mock.patch.object(hardware_deep_probe.sys, "platform", "linux"), \
+                 mock.patch.object(hardware_deep_probe, "Path", _FakeCpuInfoPath):
+                return hardware_deep_probe._query_cpu_isa_flags()
+
+        # pni maps to sse3; avx2 does NOT trigger avx substring false positive
+        res_pni_avx2 = _run_with_cpuinfo(
+            "processor\t: 0\n"
+            "model name\t: Intel(R) Core(TM) avx avx512f\n"
+            "flags\t\t: fpu vme de pse tsc sse sse2 pni ssse3 avx2\n"
+        )
+        self.assertTrue(res_pni_avx2["sse2"])
+        self.assertTrue(res_pni_avx2["sse3"])
+        self.assertFalse(res_pni_avx2["avx"])
+        self.assertTrue(res_pni_avx2["avx2"])
+        self.assertFalse(res_pni_avx2["avx512f"])
+
+        # Non-flags lines such as model name must be ignored
+        res_non_flags = _run_with_cpuinfo(
+            "processor\t: 0\n"
+            "model name\t: Fake CPU sse2 sse3 pni avx avx2 avx512f\n"
+            "bugs\t\t: sse2 pni avx2\n"
+            "flags\t\t: fpu sse\n"
+        )
+        self.assertEqual(
+            res_non_flags,
+            {"sse2": False, "sse3": False, "avx": False, "avx2": False, "avx512f": False},
+        )
 
 
 class TestOvermindTraceChassisReplayAndEvals(unittest.TestCase):
@@ -920,7 +1278,7 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
         code_doc, doc = self._req("/api/doctor")
         self.assertEqual(code_doc, 200)
         self.assertLessEqual(doc["ram"]["available_gb"], doc["ram"]["total_gb"])
-        self.assertEqual(doc["deep_hardware"]["schema_version"], 2)
+        self.assertEqual(doc["deep_hardware"]["schema_version"], 3)
 
         code_hw, hw = self._req("/api/hardware/deep_status")
         self.assertEqual(code_hw, 200)

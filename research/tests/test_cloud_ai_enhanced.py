@@ -351,5 +351,359 @@ class TestEnhancedCloudAI(unittest.TestCase):
             self.assertEqual(task.model_name, "nvidia/nemotron-3-super-120b-a12b:free")
 
 
+class TestCloudConfigStatCacheAndReuse(unittest.TestCase):
+    """Tests for stat-validated cloud config caching, invalidation, and config reuse."""
+
+    @staticmethod
+    def _invalidate_all_cloud_caches():
+        cloud_ai._invalidate_cloud_config_cache()
+        r_cloud = sys.modules.get("research.cloud_ai")
+        if r_cloud is not None and r_cloud is not cloud_ai and hasattr(r_cloud, "_invalidate_cloud_config_cache"):
+            r_cloud._invalidate_cloud_config_cache()
+
+    def setUp(self):
+        import tempfile
+        self._tmp_dir = tempfile.TemporaryDirectory()
+        self._orig_cfg_dir = os.environ.get("PAI_CONFIG_DIR")
+        os.environ["PAI_CONFIG_DIR"] = self._tmp_dir.name
+        self._invalidate_all_cloud_caches()
+        QuotaLedger._instance = QuotaLedger(persistent=False)
+
+    def tearDown(self):
+        self._invalidate_all_cloud_caches()
+        if self._orig_cfg_dir is None:
+            os.environ.pop("PAI_CONFIG_DIR", None)
+        else:
+            os.environ["PAI_CONFIG_DIR"] = self._orig_cfg_dir
+        self._tmp_dir.cleanup()
+
+    @staticmethod
+    def _build_multi_key_config(num_keys: int = 20):
+        providers = ["gemini", "groq", "cerebras", "nvidia", "openrouter"]
+        keys = {p: [] for p in providers}
+        for i in range(num_keys):
+            prov = providers[i % len(providers)]
+            # Construct synthetic test key dynamically to keep secret scanners clean
+            keys[prov].append("".join(["hugur-test-", prov, "-", str(i), "-val"]))
+        return {
+            "active_provider": "gemini",
+            "active_model": "gemini-2.5-flash",
+            "keys": keys,
+            "custom_endpoint": "",
+            "configured_models": [],
+            "key_rotation_strategy": "round-robin",
+        }
+
+    def test_cache_invalidation_on_save_external_edit_delete_and_env_switch(self):
+        import tempfile
+        from pathlib import Path
+
+        k1 = "".join(["hugur-key-", "alpha-1"])
+        k2 = "".join(["hugur-key-", "beta-2"])
+        k3 = "".join(["hugur-key-", "gamma-3"])
+        k_other = "".join(["hugur-key-", "other-dir-4"])
+
+        # 1. Initial save & load populates cache
+        cloud_ai.save_cloud_config({"active_provider": "groq", "keys": {"groq": [k1]}, "configured_models": []})
+        first = cloud_ai.load_cloud_config()
+        self.assertEqual(first["keys"]["groq"], [k1])
+
+        # 2. save_cloud_config invalidates cache immediately
+        cloud_ai.save_cloud_config({"active_provider": "groq", "keys": {"groq": [k2]}, "configured_models": []})
+        second = cloud_ai.load_cloud_config()
+        self.assertEqual(second["keys"]["groq"], [k2])
+
+        # 3. External disk overwrite invalidates cache via stat change
+        cfg_path = cloud_ai.get_cloud_credentials_path()
+        external_payload = json.dumps({
+            "active_provider": "gemini",
+            "keys": {"gemini": [k3, k1]},
+            "configured_models": [],
+        })
+        cfg_path.write_text(external_payload, encoding="utf-8")
+        # Bump mtime explicitly in case filesystem mtime granularity matches the previous write
+        st = cfg_path.stat()
+        os.utime(cfg_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+        third = cloud_ai.load_cloud_config()
+        self.assertEqual(third["keys"].get("gemini"), [k3, k1])
+        self.assertNotIn("groq", third["keys"])
+
+        # 4. PAI_CONFIG_DIR switch returns the new directory's config
+        with tempfile.TemporaryDirectory() as other_dir:
+            other_cfg = Path(other_dir) / "cloud_ai.json"
+            other_cfg.write_text(
+                json.dumps({"active_provider": "nvidia", "keys": {"nvidia": [k_other]}, "configured_models": []}),
+                encoding="utf-8",
+            )
+            os.environ["PAI_CONFIG_DIR"] = other_dir
+            switched = cloud_ai.load_cloud_config()
+            self.assertEqual(switched["keys"].get("nvidia"), [k_other])
+            self.assertNotIn("gemini", switched["keys"])
+            os.environ["PAI_CONFIG_DIR"] = self._tmp_dir.name
+
+        # 5. File deletion invalidates cache and returns default empty config
+        cfg_path.unlink()
+        deleted = cloud_ai.load_cloud_config()
+        self.assertEqual(deleted["keys"], {})
+        self.assertEqual(deleted["active_provider"], "")
+
+    def test_mutation_isolation_deepcopy(self):
+        k1 = "".join(["hugur-iso-", "key-1"])
+        cloud_ai.save_cloud_config({
+            "active_provider": "groq",
+            "active_model": "llama-3.3-70b-versatile",
+            "keys": {"groq": [k1]},
+            "configured_models": [{"model_name": "m1", "api_key": k1}],
+        })
+
+        # Cold load -> mutate returned dict
+        cfg1 = cloud_ai.load_cloud_config()
+        cfg1["active_provider"] = "mutated"
+        cfg1["keys"]["groq"].append("injected-key")
+        cfg1["configured_models"][0]["model_name"] = "tampered"
+
+        # Warm hit -> must be untouched, and mutating again must not affect subsequent hits
+        cfg2 = cloud_ai.load_cloud_config()
+        self.assertEqual(cfg2["active_provider"], "groq")
+        self.assertEqual(cfg2["keys"]["groq"], [k1])
+        self.assertEqual(cfg2["configured_models"][0]["model_name"], "m1")
+
+        cfg2["keys"]["groq"].clear()
+        cfg3 = cloud_ai.load_cloud_config()
+        self.assertEqual(cfg3["keys"]["groq"], [k1])
+
+    def test_cold_and_warm_load_regression_guard(self):
+        from pathlib import Path
+        import multi_agent
+
+        repo_root = os.path.dirname(os.path.dirname(TEST_DIR))
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from desktop import bridge_server
+
+        num_keys = 20
+        cloud_ai.save_cloud_config(self._build_multi_key_config(num_keys))
+
+        orig_read_text = Path.read_text
+        orig_load = cloud_ai.load_cloud_config
+        orig_unprotect = cloud_ai.unprotect_secret
+
+        def _measure_cloud_ai_call(fn):
+            cloud_ai._invalidate_cloud_config_cache()
+            counts = {"load_calls": 0, "disk_reads": 0, "unprotect_calls": 0}
+
+            def _counting_read_text(self_path, *args, **kwargs):
+                if self_path.name == "cloud_ai.json":
+                    counts["disk_reads"] += 1
+                return orig_read_text(self_path, *args, **kwargs)
+
+            def _counting_load():
+                counts["load_calls"] += 1
+                return orig_load()
+
+            def _counting_unprotect(blob):
+                counts["unprotect_calls"] += 1
+                return orig_unprotect(blob)
+
+            with patch.object(Path, "read_text", _counting_read_text), \
+                 patch.object(cloud_ai, "load_cloud_config", side_effect=_counting_load), \
+                 patch.object(cloud_ai, "unprotect_secret", side_effect=_counting_unprotect):
+                fn()
+                cold = dict(counts)
+                counts["load_calls"] = 0
+                counts["disk_reads"] = 0
+                counts["unprotect_calls"] = 0
+                fn()
+                warm = dict(counts)
+            return cold, warm
+
+        for label, fn in [
+            ("list_available_cloud_models", cloud_ai.list_available_cloud_models),
+            ("has_usable_cloud_keys", cloud_ai.has_usable_cloud_keys),
+            ("_resolve_candidate_chain", lambda: cloud_ai._resolve_candidate_chain("auto")),
+            ("format_cloud_status", cloud_ai.format_cloud_status),
+        ]:
+            cold, warm = _measure_cloud_ai_call(fn)
+            self.assertLessEqual(cold["load_calls"], 1, f"{label} cold load_calls={cold['load_calls']}")
+            self.assertEqual(cold["disk_reads"], 1, f"{label} cold disk_reads={cold['disk_reads']}")
+            self.assertLessEqual(cold["unprotect_calls"], num_keys, f"{label} cold unprotect={cold['unprotect_calls']}")
+            self.assertEqual(warm["disk_reads"], 0, f"{label} warm disk_reads={warm['disk_reads']}")
+            self.assertEqual(warm["unprotect_calls"], 0, f"{label} warm unprotect={warm['unprotect_calls']}")
+
+        # Verify _handle_get_cloud_config and _has_usable_cloud_models via bridge_server's cloud_ai module
+        bridge_cloud = bridge_server._cloud_ai_mod
+        bridge_cloud._invalidate_cloud_config_cache()
+        orig_bridge_load = bridge_cloud.load_cloud_config
+        orig_bridge_unprotect = bridge_cloud.unprotect_secret
+
+        counts = {"load_calls": 0, "disk_reads": 0, "unprotect_calls": 0}
+
+        def _counting_read_text(self_path, *args, **kwargs):
+            if self_path.name == "cloud_ai.json":
+                counts["disk_reads"] += 1
+            return orig_read_text(self_path, *args, **kwargs)
+
+        def _counting_bridge_load():
+            counts["load_calls"] += 1
+            return orig_bridge_load()
+
+        def _counting_bridge_unprotect(blob):
+            counts["unprotect_calls"] += 1
+            return orig_bridge_unprotect(blob)
+
+        sent_payloads = []
+        fake_handler = MagicMock()
+        fake_handler._send_json = lambda payload: sent_payloads.append(payload)
+
+        with patch.object(Path, "read_text", _counting_read_text), \
+             patch.object(bridge_cloud, "load_cloud_config", side_effect=_counting_bridge_load), \
+             patch.object(bridge_server, "load_cloud_config", side_effect=_counting_bridge_load), \
+             patch.object(bridge_cloud, "unprotect_secret", side_effect=_counting_bridge_unprotect):
+            bridge_server.PAIBridgeHandler._handle_get_cloud_config(fake_handler)
+            self.assertEqual(counts["load_calls"], 1)
+            self.assertEqual(counts["disk_reads"], 1)
+            self.assertEqual(counts["unprotect_calls"], num_keys)
+            self.assertEqual(len(sent_payloads), 1)
+            self.assertIn("providers", sent_payloads[0])
+
+            # Warm _has_usable_cloud_models check
+            counts["disk_reads"] = 0
+            counts["unprotect_calls"] = 0
+            self.assertTrue(multi_agent._has_usable_cloud_models())
+            self.assertEqual(counts["disk_reads"], 0)
+            self.assertEqual(counts["unprotect_calls"], 0)
+
+    def test_concurrent_startup_pair_single_cold_read(self):
+        import threading
+        from pathlib import Path
+
+        repo_root = os.path.dirname(os.path.dirname(TEST_DIR))
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from desktop import bridge_server
+
+        bridge_cloud = bridge_server._cloud_ai_mod
+        num_keys = 20
+        bridge_cloud.save_cloud_config(self._build_multi_key_config(num_keys))
+        bridge_cloud._invalidate_cloud_config_cache()
+
+        orig_read_text = Path.read_text
+        orig_unprotect = bridge_cloud.unprotect_secret
+        counts = {"disk_reads": 0, "unprotect_calls": 0}
+        count_lock = threading.Lock()
+
+        def _counting_read_text(self_path, *args, **kwargs):
+            if self_path.name == "cloud_ai.json":
+                with count_lock:
+                    counts["disk_reads"] += 1
+            return orig_read_text(self_path, *args, **kwargs)
+
+        def _counting_unprotect(blob):
+            with count_lock:
+                counts["unprotect_calls"] += 1
+            return orig_unprotect(blob)
+
+        barrier = threading.Barrier(2)
+        payloads = {}
+        errors = []
+
+        def _run_models():
+            try:
+                handler = MagicMock()
+                handler._send_json = lambda p: payloads.__setitem__("models", p)
+                barrier.wait(timeout=5)
+                bridge_server.PAIBridgeHandler._handle_get_models(handler)
+            except Exception as exc:
+                errors.append(exc)
+
+        def _run_config():
+            try:
+                handler = MagicMock()
+                handler._send_json = lambda p: payloads.__setitem__("config", p)
+                barrier.wait(timeout=5)
+                bridge_server.PAIBridgeHandler._handle_get_cloud_config(handler)
+            except Exception as exc:
+                errors.append(exc)
+
+        with patch.object(Path, "read_text", _counting_read_text), \
+             patch.object(bridge_cloud, "unprotect_secret", side_effect=_counting_unprotect), \
+             patch.object(bridge_server, "is_internet_enabled", return_value=True), \
+             patch.object(bridge_server, "get_all_installed_local_models", return_value=([], False)), \
+             patch.object(bridge_server, "get_current_model", return_value="gemini-2.5-flash"):
+            t1 = threading.Thread(target=_run_models)
+            t2 = threading.Thread(target=_run_config)
+            t1.start()
+            t2.start()
+            t1.join(timeout=10)
+            t2.join(timeout=10)
+
+            self.assertEqual(errors, [])
+            self.assertIn("models", payloads)
+            self.assertIn("config", payloads)
+            self.assertEqual(counts["disk_reads"], 1)
+            self.assertEqual(counts["unprotect_calls"], num_keys)
+
+            # Steady-state routing checks must perform 0 disk reads and 0 decryptions
+            counts["disk_reads"] = 0
+            counts["unprotect_calls"] = 0
+            self.assertTrue(bridge_server.has_usable_cloud_keys())
+            self.assertTrue(bridge_server.is_cloud_model("gemini-2.5-flash"))
+            self.assertTrue(bridge_server._can_route_model_via_cloud("auto"))
+            self.assertEqual(counts["disk_reads"], 0)
+            self.assertEqual(counts["unprotect_calls"], 0)
+
+    def test_windows_migration_caches_migrated_state(self):
+        from pathlib import Path
+
+        legacy_key = "".join(["hugur-win-", "legacy-1"])
+        cfg_path = cloud_ai.get_cloud_credentials_path()
+        cfg_path.write_text(
+            json.dumps({
+                "active_provider": "gemini",
+                "keys": {"gemini": [legacy_key]},
+                "configured_models": [],
+            }),
+            encoding="utf-8",
+        )
+        cloud_ai._invalidate_cloud_config_cache()
+
+        orig_read_text = Path.read_text
+        counts = {"disk_reads": 0, "unprotect_calls": 0}
+
+        def _counting_read_text(self_path, *args, **kwargs):
+            if self_path.name == "cloud_ai.json":
+                counts["disk_reads"] += 1
+            return orig_read_text(self_path, *args, **kwargs)
+
+        def _fake_protect(s):
+            return f"dpapi:enc:{s}"
+
+        def _fake_unprotect(s):
+            counts["unprotect_calls"] += 1
+            if s.startswith("dpapi:enc:"):
+                return s[len("dpapi:enc:"):]
+            return s
+
+        with patch.object(sys, "platform", "win32"), \
+             patch.object(Path, "read_text", _counting_read_text), \
+             patch.object(cloud_ai, "protect_secret", side_effect=_fake_protect), \
+             patch.object(cloud_ai, "unprotect_secret", side_effect=_fake_unprotect):
+            first = cloud_ai.load_cloud_config()
+            self.assertEqual(first["keys"]["gemini"], [legacy_key])
+            self.assertEqual(counts["disk_reads"], 1)
+            self.assertEqual(counts["unprotect_calls"], 1)
+            # Verify on-disk migration occurred
+            raw_disk = orig_read_text(cfg_path, encoding="utf-8")
+            self.assertIn("dpapi:enc:", raw_disk)
+
+            # Second load must hit the post-migration cache with 0 disk reads / 0 decryptions
+            counts["disk_reads"] = 0
+            counts["unprotect_calls"] = 0
+            second = cloud_ai.load_cloud_config()
+            self.assertEqual(second["keys"]["gemini"], [legacy_key])
+            self.assertEqual(counts["disk_reads"], 0)
+            self.assertEqual(counts["unprotect_calls"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
