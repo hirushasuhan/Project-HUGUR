@@ -2,6 +2,8 @@
 //! Reads golden vector files and validates that Rust implementations
 //! match the Python specification with 0 discrepancies.
 
+#![forbid(unsafe_code)]
+
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
