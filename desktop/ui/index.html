@@ -395,18 +395,21 @@
                   <span class="slash-popup-title">Available Slash Commands</span>
                   <span class="slash-popup-hint">Tab / Enter to select &bull; Esc to dismiss</span>
                 </div>
-                <div id="slash-commands-list" class="slash-popup-list"></div>
+                <div id="slash-commands-list" class="slash-popup-list" role="listbox" aria-label="Available slash commands"></div>
               </div>
 
               <!-- Floating @Agent Mentions Popup -->
               <div id="mention-agents-popup" class="slash-commands-popup mention-agents-popup hidden">
                 <div class="slash-popup-header">
                   <span class="slash-popup-title" id="mention-popup-title">Specialist Agency Agents (@mention)</span>
-                  <span class="slash-popup-hint">Tab / Enter to insert &bull; Esc to dismiss</span>
+                  <span class="slash-popup-hint">Up/Down navigate &bull; Tab filter &bull; Enter insert &bull; Esc close</span>
                 </div>
-                <div id="mention-division-pills" class="mention-division-pills"></div>
-                <div id="mention-agents-list" class="slash-popup-list"></div>
+                <div id="mention-division-pills" class="mention-division-pills" role="group" aria-label="Filter agents by division"></div>
+                <div id="mention-agents-list" class="slash-popup-list" role="listbox" aria-label="Specialist agency agents"></div>
               </div>
+
+              <!-- Screen-reader live region for autocomplete match counts and empty notices -->
+              <div id="chat-autocomplete-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
               <!-- Interactive Question & Terminal Permission Dock (Anchored above Chat Bar) -->
               <div id="chat-interactive-dock" class="chat-interactive-dock hidden" role="dialog" aria-label="Interactive Action Prompt">
@@ -461,6 +464,10 @@
                 <textarea
                   id="chat-input"
                   class="chat-textarea"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-haspopup="listbox"
+                  aria-expanded="false"
                   placeholder="Ask anything, type @ for 280+ specialist agents, or / for commands (/mail, /team, /image, /help)..."
                   rows="1"
                 ></textarea>
