@@ -35,10 +35,14 @@ def _extract_js_function(source: str, func_name: str) -> str:
             start = idx + 1
             break
     else:
-        raise AssertionError(f"Could not find JS function {func_name} in desktop/ui/app.js")
+        raise AssertionError(
+            f"Could not find JS function {func_name} in desktop/ui/app.js"
+        )
     end = source.find("\n}", start)
     if end == -1:
-        raise AssertionError(f"Could not find closing brace for JS function {func_name}")
+        raise AssertionError(
+            f"Could not find closing brace for JS function {func_name}"
+        )
     return source[start : end + 2]
 
 
@@ -277,7 +281,9 @@ class TestMultimodalAttachments(unittest.TestCase):
             bridge_server.is_model_vision_capable("gemma3:1b", allow_ollama_probe=False)
         )
         self.assertTrue(
-            bridge_server.is_model_vision_capable("gemma3:12b", allow_ollama_probe=False)
+            bridge_server.is_model_vision_capable(
+                "gemma3:12b", allow_ollama_probe=False
+            )
         )
 
         xlsx_bytes = _make_xlsx_bytes(sheet_count=5)
@@ -337,7 +343,9 @@ class TestMultimodalAttachments(unittest.TestCase):
 
     def test_negative_control_svg_script_and_filename_dom_injection(self):
         # 1. Backend must never classify SVG payloads as raster images
-        svg_payload = b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>'
+        svg_payload = (
+            b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>'
+        )
         with mock.patch.object(
             bridge_server, "is_vision_model_installed", return_value=True
         ):
@@ -671,7 +679,9 @@ console.log(JSON.stringify(ctx.__out));
             mock.patch.object(
                 urllib.request,
                 "urlopen",
-                side_effect=AssertionError("Unexpected outbound HTTP egress while offline"),
+                side_effect=AssertionError(
+                    "Unexpected outbound HTTP egress while offline"
+                ),
             ) as mock_urlopen,
             mock.patch.object(
                 socket,

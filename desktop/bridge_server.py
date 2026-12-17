@@ -5572,9 +5572,7 @@ def parse_uploaded_file_content(
 
         # 4. PDF Documents (.pdf) — structured parser first, stdlib stream regex fallback
         elif ext == "pdf":
-            page_count = max(
-                1, len(re.findall(rb"/Type\s*/Page\b", raw_bytes))
-            )
+            page_count = max(1, len(re.findall(rb"/Type\s*/Page\b", raw_bytes)))
             structured_text = _extract_pdf_text_structured(raw_bytes)
             if structured_text is not None:
                 text = structured_text
@@ -12350,9 +12348,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
             "vision_ready": is_vision_model_installed(),
-            "active_model_vision": model_supports_vision(
-                active_m, probe_ollama=False
-            ),
+            "active_model_vision": model_supports_vision(active_m, probe_ollama=False),
             "active_context_window": active_ctx,
             "status": "ready",
         }
