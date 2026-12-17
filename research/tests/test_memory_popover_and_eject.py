@@ -50,6 +50,16 @@ class TestLiveVramTelemetryAndModelEject(unittest.TestCase):
         fake_proc = SimpleNamespace(returncode=0, stdout=csv_out, stderr="")
         with (
             patch.object(
+                local_sidecars.hardware_deep_probe,
+                "_query_gpus_via_nvml",
+                return_value=None,
+            ),
+            patch.object(
+                local_sidecars.hardware_deep_probe,
+                "_query_gpus_via_nvidia_smi",
+                return_value=None,
+            ),
+            patch.object(
                 local_sidecars, "_find_nvidia_smi_binary", return_value=fake_smi
             ),
             patch.object(
@@ -73,7 +83,19 @@ class TestLiveVramTelemetryAndModelEject(unittest.TestCase):
             self.assertFalse(mock_run.call_args.kwargs.get("shell", False))
 
     def test_detect_nvidia_vram_stats_handles_na_and_missing_binary(self) -> None:
-        with patch.object(local_sidecars, "_find_nvidia_smi_binary", return_value=None):
+        with (
+            patch.object(
+                local_sidecars.hardware_deep_probe,
+                "_query_gpus_via_nvml",
+                return_value=None,
+            ),
+            patch.object(
+                local_sidecars.hardware_deep_probe,
+                "_query_gpus_via_nvidia_smi",
+                return_value=None,
+            ),
+            patch.object(local_sidecars, "_find_nvidia_smi_binary", return_value=None),
+        ):
             self.assertIsNone(local_sidecars._detect_nvidia_vram_stats())
             self.assertIsNone(local_sidecars._detect_nvidia_vram_mb())
 
@@ -81,6 +103,11 @@ class TestLiveVramTelemetryAndModelEject(unittest.TestCase):
             returncode=0, stdout="[N/A], [N/A], 6144\n", stderr=""
         )
         with (
+            patch.object(
+                local_sidecars.hardware_deep_probe,
+                "_query_gpus_via_nvml",
+                return_value=None,
+            ),
             patch.object(
                 local_sidecars,
                 "_find_nvidia_smi_binary",

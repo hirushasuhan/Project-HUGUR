@@ -834,7 +834,7 @@ def _detect_nvidia_vram_stats() -> Optional[Dict[str, Optional[int]]]:
             capture_output=True,
             text=True,
             timeout=2.0,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            **no_window_kwargs(),
         )
         if proc.returncode == 0 and proc.stdout.strip():
             best: Optional[Dict[str, Optional[int]]] = None
