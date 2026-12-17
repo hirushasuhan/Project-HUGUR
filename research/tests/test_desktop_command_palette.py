@@ -275,6 +275,7 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
             "Ctrl+N",
             "Ctrl+/",
             "Ctrl+B",
+            "Ctrl+Shift+D",
             "Ctrl+Shift+L",
             "Ctrl+1..7",
             "Enter",
@@ -453,11 +454,11 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
         sidebar_after = page.locator("#app-sidebar").get_attribute("class") or ""
         self.assertNotEqual("collapsed" in sidebar_before, "collapsed" in sidebar_after)
 
-        # Ctrl+Shift+L toggles light/dark theme
+        # Ctrl+Shift+D toggles light/dark theme (Ctrl+Shift+L is Developer Logs)
         is_light_before = "light-theme" in (
             page.locator("body").get_attribute("class") or ""
         )
-        page.keyboard.press("Control+Shift+L")
+        page.keyboard.press("Control+Shift+D")
         is_light_after = "light-theme" in (
             page.locator("body").get_attribute("class") or ""
         )
