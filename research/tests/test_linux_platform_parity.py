@@ -19,6 +19,7 @@ Covers:
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import signal
@@ -29,7 +30,7 @@ import threading
 import unittest
 import urllib.request
 from http.server import ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest import mock
 
 _TESTS_DIR = Path(__file__).resolve().parent
@@ -39,7 +40,7 @@ for _p in (str(_TESTS_DIR), str(_RESEARCH_DIR), str(_ROOT_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from desktop import bridge_server, platform_ops  # noqa: E402
+from desktop import bridge_server, linux_portal, platform_ops  # noqa: E402
 from research import hardware_deep_probe, memory_optimizer, service_manager  # noqa: E402
 
 
@@ -69,18 +70,27 @@ class TestLinuxFolderDialogsAndStorageRoot(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.object(platform_ops.sys, "platform", "linux"):
                 with mock.patch.dict(os.environ, {"DISPLAY": ":0"}, clear=True):
-                    with mock.patch.object(
-                        platform_ops,
-                        "_resolve_linux_dialog_binary",
-                        side_effect=lambda name: (
-                            "/usr/bin/zenity" if name == "zenity" else None
+                    with (
+                        mock.patch.object(
+                            linux_portal,
+                            "_open_folder_via_xdg_portal",
+                            return_value=(None, "unavailable"),
+                        ),
+                        mock.patch.object(
+                            linux_portal,
+                            "_resolve_trusted_linux_binary",
+                            side_effect=lambda name, **kwargs: (
+                                PurePosixPath("/usr/bin/zenity")
+                                if name == "zenity"
+                                else None
+                            ),
                         ),
                     ):
                         ok_proc = mock.MagicMock(
                             returncode=0, stdout=f"{td}\n", stderr=""
                         )
                         with mock.patch.object(
-                            platform_ops.subprocess, "run", return_value=ok_proc
+                            linux_portal.subprocess, "run", return_value=ok_proc
                         ) as mock_run:
                             res = platform_ops.open_native_folder_dialog(
                                 "Select Workspace", td
@@ -95,7 +105,7 @@ class TestLinuxFolderDialogsAndStorageRoot(unittest.TestCase):
 
                         cancel_proc = mock.MagicMock(returncode=1, stdout="", stderr="")
                         with mock.patch.object(
-                            platform_ops.subprocess, "run", return_value=cancel_proc
+                            linux_portal.subprocess, "run", return_value=cancel_proc
                         ):
                             res_cancel = platform_ops.open_native_folder_dialog(
                                 "Select Workspace"
@@ -110,39 +120,165 @@ class TestLinuxFolderDialogsAndStorageRoot(unittest.TestCase):
                 with mock.patch.dict(
                     os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=True
                 ):
-                    # kdialog fallback when zenity is absent
                     with mock.patch.object(
-                        platform_ops,
-                        "_resolve_linux_dialog_binary",
-                        side_effect=lambda name: (
-                            "/usr/bin/kdialog" if name == "kdialog" else None
-                        ),
+                        linux_portal,
+                        "_open_folder_via_xdg_portal",
+                        return_value=(None, "unavailable"),
                     ):
-                        ok_proc = mock.MagicMock(
-                            returncode=0, stdout=f"{td}\n", stderr=""
-                        )
+                        # kdialog fallback when zenity is absent
                         with mock.patch.object(
-                            platform_ops.subprocess, "run", return_value=ok_proc
-                        ) as mock_run:
-                            res = platform_ops.open_native_folder_dialog("Pick Dir", td)
-                        self.assertEqual(res.path, os.path.normpath(td))
-                        self.assertIn(
-                            "--getexistingdirectory", mock_run.call_args[0][0]
-                        )
-
-                    # tkinter fallback when both zenity and kdialog are absent
-                    with mock.patch.object(
-                        platform_ops, "_resolve_linux_dialog_binary", return_value=None
-                    ):
-                        with mock.patch.object(
-                            platform_ops,
-                            "_run_tkinter_folder_dialog",
-                            return_value=platform_ops.FolderDialogResult(path=td),
+                            linux_portal,
+                            "_resolve_trusted_linux_binary",
+                            side_effect=lambda name, **kwargs: (
+                                PurePosixPath("/usr/bin/kdialog")
+                                if name == "kdialog"
+                                else None
+                            ),
                         ):
-                            res_tk = platform_ops.open_native_folder_dialog(
-                                "Pick Dir", td
+                            ok_proc = mock.MagicMock(
+                                returncode=0, stdout=f"{td}\n", stderr=""
                             )
-                        self.assertEqual(res_tk.path, td)
+                            with mock.patch.object(
+                                linux_portal.subprocess, "run", return_value=ok_proc
+                            ) as mock_run:
+                                res = platform_ops.open_native_folder_dialog(
+                                    "Pick Dir", td
+                                )
+                            self.assertEqual(res.path, os.path.normpath(td))
+                            self.assertIn(
+                                "--getexistingdirectory", mock_run.call_args[0][0]
+                            )
+
+                        # tkinter fallback when both zenity and kdialog are absent
+                        with mock.patch.object(
+                            linux_portal,
+                            "_resolve_trusted_linux_binary",
+                            return_value=None,
+                        ):
+                            with mock.patch.object(
+                                linux_portal,
+                                "_open_folder_via_tkinter",
+                                return_value=(td, "ok"),
+                            ):
+                                res_tk = platform_ops.open_native_folder_dialog(
+                                    "Pick Dir", td
+                                )
+                            self.assertEqual(res_tk.path, os.path.normpath(td))
+
+    def test_live_linux_http_select_folder_and_image_save_as_invoke_portal(self):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        valid_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+        b64_png = base64.b64encode(valid_png).decode("ascii")
+        try:
+
+            def _post_json(endpoint: str, payload: dict) -> dict:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{endpoint}",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5.0) as r:
+                    return json.loads(r.read().decode("utf-8"))
+
+            with (
+                tempfile.TemporaryDirectory() as td,
+                mock.patch.object(platform_ops.sys, "platform", "linux"),
+                mock.patch.dict(
+                    os.environ, {"WAYLAND_DISPLAY": "wayland-0"}, clear=False
+                ),
+            ):
+                # 1. /api/utils/select_folder routes live Linux requests to open_portal_folder_dialog
+                with mock.patch.object(
+                    linux_portal,
+                    "open_portal_folder_dialog",
+                    return_value=(td, "ok"),
+                ) as mock_portal:
+                    ok_resp = _post_json(
+                        "/api/utils/select_folder", {"title": "Pick Workspace"}
+                    )
+                    self.assertTrue(ok_resp["success"])
+                    self.assertEqual(ok_resp["path"], os.path.normpath(td))
+                    mock_portal.assert_called_once()
+
+                with mock.patch.object(
+                    linux_portal,
+                    "open_portal_folder_dialog",
+                    return_value=(None, "cancelled"),
+                ) as mock_portal_cancel:
+                    cancel_resp = _post_json(
+                        "/api/utils/select_folder", {"title": "Pick Workspace"}
+                    )
+                    self.assertFalse(cancel_resp["success"])
+                    self.assertTrue(cancel_resp["cancelled"])
+                    mock_portal_cancel.assert_called_once()
+
+                with mock.patch.object(
+                    linux_portal,
+                    "open_portal_folder_dialog",
+                    return_value=(None, "unavailable"),
+                ) as mock_portal_unavail:
+                    unavail_resp = _post_json(
+                        "/api/utils/select_folder", {"title": "Pick Workspace"}
+                    )
+                    self.assertFalse(unavail_resp["success"])
+                    self.assertFalse(unavail_resp["cancelled"])
+                    self.assertEqual(unavail_resp["error_code"], "dialog_unavailable")
+                    mock_portal_unavail.assert_called_once()
+
+                # 2. /api/image/save_as routes live Linux requests to open_portal_folder_dialog
+                with mock.patch.object(
+                    linux_portal,
+                    "open_portal_folder_dialog",
+                    return_value=(td, "ok"),
+                ) as mock_portal_img:
+                    save_resp = _post_json(
+                        "/api/image/save_as",
+                        {
+                            "data_url": f"data:image/png;base64,{b64_png}",
+                            "filename": "portal_test.png",
+                        },
+                    )
+                    self.assertTrue(save_resp["success"])
+                    saved = Path(save_resp["saved_path"])
+                    self.assertEqual(saved.parent.resolve(), Path(td).resolve())
+                    self.assertEqual(saved.read_bytes(), valid_png)
+                    mock_portal_img.assert_called_once()
+
+                with mock.patch.object(
+                    linux_portal,
+                    "open_portal_folder_dialog",
+                    return_value=(None, "cancelled"),
+                ) as mock_portal_img_cancel:
+                    save_cancel = _post_json(
+                        "/api/image/save_as",
+                        {
+                            "data_url": f"data:image/png;base64,{b64_png}",
+                            "filename": "cancel_portal.png",
+                        },
+                    )
+                    self.assertFalse(save_cancel["success"])
+                    self.assertTrue(save_cancel["cancelled"])
+                    mock_portal_img_cancel.assert_called_once()
+
+                # 3. Direct bridge_server.open_native_folder_dialog delegates via platform_ops to linux_portal
+                with mock.patch.object(
+                    linux_portal,
+                    "open_portal_folder_dialog",
+                    return_value=(td, "ok"),
+                ) as mock_portal_direct:
+                    picked = bridge_server.open_native_folder_dialog("Direct Pick")
+                    self.assertEqual(picked, os.path.normpath(td))
+                    mock_portal_direct.assert_called_once()
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
     def test_select_folder_http_endpoint_headless_and_selected(self):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
