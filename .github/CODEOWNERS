@@ -1,9 +1,144 @@
-# Code Owners for trust-root and CI governance files.
+# Code Owners for HUGUR AI (PAI) security boundaries, trust-root, and CI governance.
 # Changes to these files require explicit review from the repository owner
-# (see AGENTS.md and docs/CONSTITUTION.md).
+# (see AGENTS.md, docs/CONSTITUTION.md, and tools/check_codeowners_parity.py).
 
+# --- Domain 7: Trust-Root, Threat-Model Docs & Merge-Gate Governance ---
 /docs/CONSTITUTION.md @hirushasuhan
+/docs/TRUST_BOUNDARY_DIAGRAM.md @hirushasuhan
+/docs/STRIDE_THREAT_MODEL.md @hirushasuhan
+/docs/THREAT_MODEL.md @hirushasuhan
 /research/trust.json @hirushasuhan
 /.github/CODEOWNERS @hirushasuhan
 /.github/workflows/ @hirushasuhan
+/.github/rulesets/ @hirushasuhan
+/.github/rulesets/master-ci-gate.json @hirushasuhan
 /tools/check_trust_root.py @hirushasuhan
+/tools/check_threat_model_sync.py @hirushasuhan
+/tools/check_codeowners_parity.py @hirushasuhan
+/tools/check_unsafe_isolation.py @hirushasuhan
+/tools/check_secrets.py @hirushasuhan
+/tools/check_pins.py @hirushasuhan
+/tools/check_n_plus_1.py @hirushasuhan
+/tools/ci_gate_runner.py @hirushasuhan
+
+# --- Domain 1: Win32 & Linux Sandboxing and Execution Guards ---
+/research/sandbox.py @hirushasuhan
+/research/sandbox_win32.py @hirushasuhan
+/research/sandbox_linux.py @hirushasuhan
+/research/sandbox_policy.py @hirushasuhan
+/research/subprocess_win32.py @hirushasuhan
+/research/ast_guard.py @hirushasuhan
+/research/ast_chassis_verifier.py @hirushasuhan
+/research/safe_code_runner.py @hirushasuhan
+/research/verify_loop.py @hirushasuhan
+/research/eval_harness.py @hirushasuhan
+/research/code_synthesizer.py @hirushasuhan
+/research/sandbox_smoke_test.py @hirushasuhan
+/research/run_m2a_matrix.py @hirushasuhan
+
+# --- Domain 2: Ed25519 Verification, Updater & Release Packaging ---
+/research/ed25519_ref.py @hirushasuhan
+/research/updater.py @hirushasuhan
+/research/apply_pending_update.py @hirushasuhan
+/research/sign_release.py @hirushasuhan
+/desktop/apply_pending_update.py @hirushasuhan
+/packaging/ @hirushasuhan
+/tools/package_release.py @hirushasuhan
+/tools/verify_release_archive.py @hirushasuhan
+/tools/sign_catalog.py @hirushasuhan
+/tools/update_installed_desktop_pai.py @hirushasuhan
+/tools/create_desktop_shortcut.py @hirushasuhan
+
+# --- Domain 3: Air-Gap Isolation, Network Guards & Ingestion ---
+/research/net_guard.py @hirushasuhan
+/research/outbound_policy.py @hirushasuhan
+/research/raw_http.py @hirushasuhan
+/research/internet_service.py @hirushasuhan
+/research/network_pipeline.py @hirushasuhan
+/research/cloud_ai.py @hirushasuhan
+/research/data_verifier.py @hirushasuhan
+/research/ingest.py @hirushasuhan
+/research/graphql_agent.py @hirushasuhan
+/research/github_tools.py @hirushasuhan
+/research/fact_checker.py @hirushasuhan
+/research/quota_engine.py @hirushasuhan
+
+# --- Domain 4: GGUF KV-Cache Memory Sizing & Local Sidecar Lifecycle ---
+/research/model_resource_manager.py @hirushasuhan
+/research/memory_optimizer.py @hirushasuhan
+/research/memory_probe.py @hirushasuhan
+/research/model_family_spec.py @hirushasuhan
+/research/model_profiles.json @hirushasuhan
+/research/service_manager.py @hirushasuhan
+/research/local_sidecars.py @hirushasuhan
+/research/sidecar_installer.py @hirushasuhan
+/research/hardware_telemetry.py @hirushasuhan
+/research/hardware_deep_probe.py @hirushasuhan
+
+# --- Domain 5: Rust Policy Core, pai_core_ext & Cross-Language Conformance ---
+/core/ @hirushasuhan
+/research/pai_core_bridge.py @hirushasuhan
+/research/pai_core_ext.py @hirushasuhan
+/research/conformance.py @hirushasuhan
+/research/conformance/ @hirushasuhan
+
+# --- Domain 6: Tauri Desktop Shell, Capabilities, UI & Bridge Server ---
+/desktop/bridge_server.py @hirushasuhan
+/desktop/desktop_launcher.py @hirushasuhan
+/desktop/src-tauri/ @hirushasuhan
+/desktop/src-tauri/tauri.conf.json @hirushasuhan
+/desktop/src-tauri/gen/schemas/capabilities.json @hirushasuhan
+/desktop/scripts/validate_tauri_config.py @hirushasuhan
+/desktop/ui/ @hirushasuhan
+/desktop/bin/ @hirushasuhan
+/desktop/openui_bundle/ @hirushasuhan
+
+# --- Threat-Model Triggered Surfaces: CLI & Agent Commands ---
+/research/hugur.py @hirushasuhan
+/research/pai.py @hirushasuhan
+/research/shell.py @hirushasuhan
+/research/main.py @hirushasuhan
+/research/agent_core.py @hirushasuhan
+/research/router.py @hirushasuhan
+/research/reasoner.py @hirushasuhan
+/research/reasoning_engine.py @hirushasuhan
+/research/council.py @hirushasuhan
+/research/multi_agent.py @hirushasuhan
+
+# --- Threat-Model Triggered Surfaces: Tools, MCP & Automation ---
+/research/mcp_client.py @hirushasuhan
+/research/mcp_hub.py @hirushasuhan
+/research/mcp_apps_host.py @hirushasuhan
+/research/windows_mcp_server.py @hirushasuhan
+/research/crash_reasoning_mcp.py @hirushasuhan
+/research/capabilities.py @hirushasuhan
+/research/automation.py @hirushasuhan
+/research/antigravity_driver.py @hirushasuhan
+/research/openui_tools.py @hirushasuhan
+/research/openui_catalog.py @hirushasuhan
+/research/openui_spec.json @hirushasuhan
+/research/pc_diagnostics.py @hirushasuhan
+/research/terminal_executor.py @hirushasuhan
+/research/plugin_manager.py @hirushasuhan
+/research/skill_learner.py @hirushasuhan
+/research/agency_registry.py @hirushasuhan
+/research/agency_agents_catalog.json @hirushasuhan
+/research/ecc_skills_catalog.json @hirushasuhan
+/research/ecc_commands_catalog.json @hirushasuhan
+/research/desktop_control.py @hirushasuhan
+/research/desktop_orchestrator.py @hirushasuhan
+/research/desktop_verifier.py @hirushasuhan
+/research/webapp_verifier.py @hirushasuhan
+
+# --- Threat-Model Triggered Surfaces: Local Storage & Secrets ---
+/research/auto_memory.py @hirushasuhan
+/research/cowork.py @hirushasuhan
+/research/config.py @hirushasuhan
+/research/credential_store.py @hirushasuhan
+/research/secure_buffer.py @hirushasuhan
+/research/local_knowledge.py @hirushasuhan
+/research/thought_graph.py @hirushasuhan
+/research/office_control_plane.py @hirushasuhan
+/research/conversation_dag.py @hirushasuhan
+/research/memory_reflector.py @hirushasuhan
+/research/finetune_studio.py @hirushasuhan
