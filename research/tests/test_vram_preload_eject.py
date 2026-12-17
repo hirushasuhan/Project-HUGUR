@@ -34,14 +34,24 @@ class _FakeHTTPResp:
 
 
 class TestLiveVramPreloadAndEject(unittest.TestCase):
-    def test_detect_nvidia_vram_stats_parses_total_used_free_and_picks_largest_gpu(self) -> None:
+    def test_detect_nvidia_vram_stats_parses_total_used_free_and_picks_largest_gpu(
+        self,
+    ) -> None:
         fake_stdout = "4096, 512, 3584\n8192, 4915, 3277\n"
-        with patch.object(local_sidecars, "_find_nvidia_smi_binary", return_value=Path("/usr/bin/nvidia-smi")), \
-             patch.object(
-                 local_sidecars.subprocess,
-                 "run",
-                 return_value=SimpleNamespace(returncode=0, stdout=fake_stdout, stderr=""),
-             ) as mock_run:
+        with (
+            patch.object(
+                local_sidecars,
+                "_find_nvidia_smi_binary",
+                return_value=Path("/usr/bin/nvidia-smi"),
+            ),
+            patch.object(
+                local_sidecars.subprocess,
+                "run",
+                return_value=SimpleNamespace(
+                    returncode=0, stdout=fake_stdout, stderr=""
+                ),
+            ) as mock_run,
+        ):
             stats = local_sidecars._detect_nvidia_vram_stats()
             self.assertEqual(
                 stats,
@@ -52,7 +62,9 @@ class TestLiveVramPreloadAndEject(unittest.TestCase):
             _, kwargs = mock_run.call_args
             self.assertFalse(kwargs.get("shell", False))
 
-    def test_memory_status_falls_back_to_ollama_ps_size_vram_when_no_nvidia(self) -> None:
+    def test_memory_status_falls_back_to_ollama_ps_size_vram_when_no_nvidia(
+        self,
+    ) -> None:
         ps_data = {
             "models": [
                 {
@@ -70,27 +82,45 @@ class TestLiveVramPreloadAndEject(unittest.TestCase):
         }
 
         mgr = local_sidecars.SidecarRuntimeManager()
-        with patch.object(local_sidecars, "_detect_nvidia_vram_stats", return_value=None), \
-             patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=None), \
-             patch.object(mgr, "is_llama_server_running", return_value=False), \
-             patch.object(memory_optimizer, "fetch_ollama_ps", return_value=ps_data):
+        with (
+            patch.object(
+                local_sidecars, "_detect_nvidia_vram_stats", return_value=None
+            ),
+            patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=None),
+            patch.object(mgr, "is_llama_server_running", return_value=False),
+            patch.object(memory_optimizer, "fetch_ollama_ps", return_value=ps_data),
+        ):
             st = memory_optimizer.get_memory_optimizer_status(sidecar_mgr=mgr)
             self.assertIsNone(st["vram_total_mb"])
             self.assertIsNone(st["vram_free_mb"])
             self.assertEqual(st["vram_source"], "ollama_ps")
             self.assertAlmostEqual(st["vram_used_mb"], 6144.0, delta=2.0)
-            self.assertEqual(st["ollama_loaded_models"], ["qwen2.5-coder:14b", "llama3.2:3b"])
+            self.assertEqual(
+                st["ollama_loaded_models"], ["qwen2.5-coder:14b", "llama3.2:3b"]
+            )
             self.assertEqual(len(st["ollama_loaded_details"]), 2)
-            self.assertEqual(st["ollama_loaded_details"][0]["name"], "qwen2.5-coder:14b")
-            self.assertAlmostEqual(st["ollama_loaded_details"][0]["size_vram_mb"], 4915.2, delta=1.0)
-            self.assertIn("Ollama (qwen2.5-coder:14b, llama3.2:3b)", st["active_engines"])
+            self.assertEqual(
+                st["ollama_loaded_details"][0]["name"], "qwen2.5-coder:14b"
+            )
+            self.assertAlmostEqual(
+                st["ollama_loaded_details"][0]["size_vram_mb"], 4915.2, delta=1.0
+            )
+            self.assertIn(
+                "Ollama (qwen2.5-coder:14b, llama3.2:3b)", st["active_engines"]
+            )
 
     def test_memory_status_degrades_cleanly_without_gpu_or_ollama(self) -> None:
         mgr = local_sidecars.SidecarRuntimeManager()
-        with patch.object(local_sidecars, "_detect_nvidia_vram_stats", return_value=None), \
-             patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=None), \
-             patch.object(mgr, "is_llama_server_running", return_value=False), \
-             patch.object(memory_optimizer, "list_loaded_ollama_models_detailed", return_value=[]):
+        with (
+            patch.object(
+                local_sidecars, "_detect_nvidia_vram_stats", return_value=None
+            ),
+            patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=None),
+            patch.object(mgr, "is_llama_server_running", return_value=False),
+            patch.object(
+                memory_optimizer, "list_loaded_ollama_models_detailed", return_value=[]
+            ),
+        ):
             st = memory_optimizer.get_memory_optimizer_status(sidecar_mgr=mgr)
             self.assertIsNone(st["vram_total_mb"])
             self.assertIsNone(st["vram_free_mb"])
@@ -105,23 +135,34 @@ class TestLiveVramPreloadAndEject(unittest.TestCase):
         def _fake_evict(model_name, **kwargs):
             evicted_calls.append((model_name, kwargs))
 
-        with patch.object(
-            memory_optimizer,
-            "list_loaded_ollama_models",
-            return_value=["qwen2.5-coder:14b", "llama3.2:latest"],
-        ), patch.object(memory_optimizer, "evict_ollama_model", side_effect=_fake_evict):
-            evicted = memory_optimizer.evict_ollama_loaded_models(target_model="llama3.2")
+        with (
+            patch.object(
+                memory_optimizer,
+                "list_loaded_ollama_models",
+                return_value=["qwen2.5-coder:14b", "llama3.2:latest"],
+            ),
+            patch.object(
+                memory_optimizer, "evict_ollama_model", side_effect=_fake_evict
+            ),
+        ):
+            evicted = memory_optimizer.evict_ollama_loaded_models(
+                target_model="llama3.2"
+            )
             self.assertEqual(evicted, ["llama3.2:latest"])
             self.assertEqual(len(evicted_calls), 1)
             self.assertEqual(evicted_calls[0][0], "llama3.2:latest")
 
-    def test_bridge_endpoints_memory_status_preload_and_eject_with_negative_controls(self) -> None:
+    def test_bridge_endpoints_memory_status_preload_and_eject_with_negative_controls(
+        self,
+    ) -> None:
         repo_root = str(Path(__file__).resolve().parent.parent.parent)
         if repo_root not in sys.path:
             sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
-        server = bridge_server.ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+        server = bridge_server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), bridge_server.PAIBridgeHandler
+        )
         port = server.server_address[1]
         t = threading.Thread(target=server.serve_forever, daemon=True)
         t.start()
@@ -155,16 +196,55 @@ class TestLiveVramPreloadAndEject(unittest.TestCase):
 
             bs_mem = bridge_server.memory_optimizer
             bs_sidecars = bs_mem.local_sidecars
-            with patch.object(bridge_server, "_get_active_sidecar_manager", return_value=fake_mgr), \
-                 patch.object(bridge_server, "_preload_local_model_worker", side_effect=_fake_preload_worker), \
-                 patch.object(fake_mgr, "is_llama_server_running", return_value=True), \
-                 patch.object(fake_mgr, "stop_llama_server", side_effect=lambda: llama_stopped.append(True)), \
-                 patch.object(bs_sidecars, "_detect_nvidia_vram_stats", return_value={"vram_total_mb": 8192, "vram_used_mb": 4915, "vram_free_mb": 3277}), \
-                 patch.object(bs_mem, "list_loaded_ollama_models_detailed", return_value=[{"name": "qwen2.5-coder:14b", "size_mb": 9000.0, "size_vram_mb": 4915.0}]), \
-                 patch.object(bs_mem, "evict_ollama_loaded_models", side_effect=lambda target_model=None: [target_model] if target_model else ["qwen2.5-coder:14b"]):
-
+            with (
+                patch.object(
+                    bridge_server, "_get_active_sidecar_manager", return_value=fake_mgr
+                ),
+                patch.object(
+                    bridge_server,
+                    "_preload_local_model_worker",
+                    side_effect=_fake_preload_worker,
+                ),
+                patch.object(fake_mgr, "is_llama_server_running", return_value=True),
+                patch.object(
+                    fake_mgr,
+                    "stop_llama_server",
+                    side_effect=lambda: llama_stopped.append(True),
+                ),
+                patch.object(
+                    bs_sidecars,
+                    "_detect_nvidia_vram_stats",
+                    return_value={
+                        "vram_total_mb": 8192,
+                        "vram_used_mb": 4915,
+                        "vram_free_mb": 3277,
+                    },
+                ),
+                patch.object(
+                    bs_mem,
+                    "list_loaded_ollama_models_detailed",
+                    return_value=[
+                        {
+                            "name": "qwen2.5-coder:14b",
+                            "size_mb": 9000.0,
+                            "size_vram_mb": 4915.0,
+                        }
+                    ],
+                ),
+                patch.object(
+                    bs_mem,
+                    "evict_ollama_loaded_models",
+                    side_effect=lambda target_model=None: (
+                        [target_model] if target_model else ["qwen2.5-coder:14b"]
+                    ),
+                ),
+            ):
                 # 1. Switch local model with preload=True exposes loading_model in /api/system/memory_status
-                st, body = _req("POST", "/api/models/switch", {"model": "qwen2.5-coder:14b", "preload": True})
+                st, body = _req(
+                    "POST",
+                    "/api/models/switch",
+                    {"model": "qwen2.5-coder:14b", "preload": True},
+                )
                 self.assertEqual(st, 200)
                 self.assertTrue(body["success"])
                 self.assertTrue(body["preloading"])
@@ -176,8 +256,12 @@ class TestLiveVramPreloadAndEject(unittest.TestCase):
                 self.assertEqual(mem_body["vram_total_mb"], 8192)
                 self.assertEqual(mem_body["vram_used_mb"], 4915)
                 self.assertEqual(mem_body["vram_free_mb"], 3277)
-                self.assertEqual(mem_body["ollama_loaded_models"], ["qwen2.5-coder:14b"])
-                self.assertEqual(mem_body["ollama_loaded_details"][0]["size_vram_mb"], 4915.0)
+                self.assertEqual(
+                    mem_body["ollama_loaded_models"], ["qwen2.5-coder:14b"]
+                )
+                self.assertEqual(
+                    mem_body["ollama_loaded_details"][0]["size_vram_mb"], 4915.0
+                )
 
                 # Release preload worker and confirm loading_model clears
                 preload_gate.set()
@@ -187,7 +271,9 @@ class TestLiveVramPreloadAndEject(unittest.TestCase):
                 self.assertIsNone(mem_body2["loading_model"])
 
                 # 2. Targeted eject unloads only the requested model and does NOT stop llama.cpp
-                st_ej, ej_body = _req("POST", "/api/models/eject", {"model": "qwen2.5-coder:14b"})
+                st_ej, ej_body = _req(
+                    "POST", "/api/models/eject", {"model": "qwen2.5-coder:14b"}
+                )
                 self.assertEqual(st_ej, 200)
                 self.assertTrue(ej_body["success"])
                 self.assertEqual(ej_body["evicted_models"], ["qwen2.5-coder:14b"])
@@ -203,13 +289,17 @@ class TestLiveVramPreloadAndEject(unittest.TestCase):
                 self.assertEqual(llama_stopped, [True])
 
                 # 4. Negative control: virtual preset does not preload
-                st_virt, virt_body = _req("POST", "/api/models/switch", {"model": "auto", "preload": True})
+                st_virt, virt_body = _req(
+                    "POST", "/api/models/switch", {"model": "auto", "preload": True}
+                )
                 self.assertEqual(st_virt, 200)
                 self.assertFalse(virt_body["preloading"])
                 self.assertIsNone(virt_body["loading_model"])
 
                 # 5. Negative controls: control chars / oversized model name rejected with 400
-                st_bad1, _ = _req("POST", "/api/models/switch", {"model": "bad\x00model"})
+                st_bad1, _ = _req(
+                    "POST", "/api/models/switch", {"model": "bad\x00model"}
+                )
                 self.assertEqual(st_bad1, 400)
                 st_bad2, _ = _req("POST", "/api/models/eject", {"model": "x" * 250})
                 self.assertEqual(st_bad2, 400)

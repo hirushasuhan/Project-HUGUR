@@ -654,8 +654,13 @@ def _find_nvidia_smi_binary() -> Optional[Path]:
     """Locates nvidia-smi safely without shell invocation."""
     if sys.platform == "win32":
         smi_candidates = [
-            Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
-            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe",
+            Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            / "System32"
+            / "nvidia-smi.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+            / "NVIDIA Corporation"
+            / "NVSMI"
+            / "nvidia-smi.exe",
         ]
         return next((p for p in smi_candidates if p.is_file()), None)
     found = shutil.which("nvidia-smi")
@@ -673,7 +678,11 @@ def _detect_nvidia_vram_stats() -> Optional[Dict[str, int]]:
         return None
     try:
         proc = subprocess.run(
-            [str(smi), "--query-gpu=memory.total,memory.used,memory.free", "--format=csv,noheader,nounits"],
+            [
+                str(smi),
+                "--query-gpu=memory.total,memory.used,memory.free",
+                "--format=csv,noheader,nounits",
+            ],
             capture_output=True,
             text=True,
             timeout=2.0,

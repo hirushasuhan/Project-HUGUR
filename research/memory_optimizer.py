@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from research import local_sidecars, memory_probe
@@ -158,14 +158,16 @@ def list_loaded_ollama_models_detailed(timeout: float = 1.2) -> List[Dict[str, A
                 continue
             size_bytes = max(0, int(m.get("size") or 0))
             size_vram_bytes = max(0, int(m.get("size_vram") or 0))
-            out.append({
-                "name": name,
-                "size_bytes": size_bytes,
-                "size_vram_bytes": size_vram_bytes,
-                "size_mb": round(size_bytes / (1024 * 1024), 1),
-                "size_vram_mb": round(size_vram_bytes / (1024 * 1024), 1),
-                "expires_at": str(m.get("expires_at") or ""),
-            })
+            out.append(
+                {
+                    "name": name,
+                    "size_bytes": size_bytes,
+                    "size_vram_bytes": size_vram_bytes,
+                    "size_mb": round(size_bytes / (1024 * 1024), 1),
+                    "size_vram_mb": round(size_vram_bytes / (1024 * 1024), 1),
+                    "expires_at": str(m.get("expires_at") or ""),
+                }
+            )
         return out
     except Exception:
         return []
@@ -394,6 +396,7 @@ def get_memory_optimizer_status(
     """Returns live RAM, VRAM (nvidia-smi or Ollama /api/ps fallback), active resident engines, and optional heavy-app advisory."""
     ram = get_host_ram_stats()
     mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
+
     def _probe_vram_snapshot() -> Tuple[Optional[Dict[str, int]], Optional[int]]:
         stats = local_sidecars._detect_nvidia_vram_stats()
         if isinstance(stats, dict) and stats.get("vram_total_mb"):
@@ -403,11 +406,27 @@ def get_memory_optimizer_status(
     def _probe_ollama_loaded() -> Tuple[List[str], List[Dict[str, Any]]]:
         if list_loaded_ollama_models is _DEFAULT_LIST_LOADED_OLLAMA_MODELS:
             details = list_loaded_ollama_models_detailed(timeout=0.5)
-            names = [m["name"] for m in details if isinstance(m, dict) and m.get("name")]
+            names = [
+                m["name"] for m in details if isinstance(m, dict) and m.get("name")
+            ]
             return names, details
         names_raw = list_loaded_ollama_models(timeout=0.5)
-        names = [str(n).strip() for n in (names_raw if isinstance(names_raw, list) else []) if str(n).strip()]
-        details = [{"name": n, "size_bytes": 0, "size_vram_bytes": 0, "size_mb": 0.0, "size_vram_mb": 0.0, "expires_at": ""} for n in names]
+        names = [
+            str(n).strip()
+            for n in (names_raw if isinstance(names_raw, list) else [])
+            if str(n).strip()
+        ]
+        details = [
+            {
+                "name": n,
+                "size_bytes": 0,
+                "size_vram_bytes": 0,
+                "size_mb": 0.0,
+                "size_vram_mb": 0.0,
+                "expires_at": "",
+            }
+            for n in names
+        ]
         return names, details
 
     max_workers = 4 if include_top_apps else 3
@@ -425,12 +444,18 @@ def get_memory_optimizer_status(
         )
         vram_stats, fallback_total = _safe_future_result(f_vram, (None, None))
         llama_up = bool(_safe_future_result(f_llama, False))
-        ollama_loaded_names, ollama_loaded_details = _safe_future_result(f_ollama, ([], []))
+        ollama_loaded_names, ollama_loaded_details = _safe_future_result(
+            f_ollama, ([], [])
+        )
         top_apps_raw = _safe_future_result(f_apps, []) if f_apps is not None else []
         top_apps = list(top_apps_raw) if isinstance(top_apps_raw, list) else []
 
     ollama_vram_used_mb = round(
-        sum(float(m.get("size_vram_mb") or 0.0) for m in ollama_loaded_details if isinstance(m, dict)),
+        sum(
+            float(m.get("size_vram_mb") or 0.0)
+            for m in ollama_loaded_details
+            if isinstance(m, dict)
+        ),
         1,
     )
 
@@ -442,7 +467,9 @@ def get_memory_optimizer_status(
     if isinstance(vram_stats, dict) and vram_stats.get("vram_total_mb"):
         vram_total_mb = int(vram_stats["vram_total_mb"])
         vram_used_mb = int(vram_stats.get("vram_used_mb") or 0)
-        vram_free_mb = int(vram_stats.get("vram_free_mb") or max(0, vram_total_mb - vram_used_mb))
+        vram_free_mb = int(
+            vram_stats.get("vram_free_mb") or max(0, vram_total_mb - vram_used_mb)
+        )
         vram_source = "nvidia-smi"
     else:
         if fallback_total:
@@ -451,7 +478,9 @@ def get_memory_optimizer_status(
             vram_used_mb = ollama_vram_used_mb
             vram_source = "ollama_ps"
             if vram_total_mb is not None:
-                vram_free_mb = round(max(0.0, float(vram_total_mb) - ollama_vram_used_mb), 1)
+                vram_free_mb = round(
+                    max(0.0, float(vram_total_mb) - ollama_vram_used_mb), 1
+                )
         elif vram_total_mb is not None:
             vram_used_mb = 0
             vram_free_mb = vram_total_mb

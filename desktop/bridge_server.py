@@ -2969,7 +2969,10 @@ def _get_loading_model() -> Optional[str]:
     """Returns the model name currently warming into VRAM/RAM, or None."""
     global _LOADING_MODEL_NAME, _LOADING_MODEL_STARTED_AT
     with _MODEL_PRELOAD_LOCK:
-        if _LOADING_MODEL_NAME and (time.time() - _LOADING_MODEL_STARTED_AT) > _LOADING_MODEL_TTL_SEC:
+        if (
+            _LOADING_MODEL_NAME
+            and (time.time() - _LOADING_MODEL_STARTED_AT) > _LOADING_MODEL_TTL_SEC
+        ):
             _LOADING_MODEL_NAME = None
             _LOADING_MODEL_STARTED_AT = 0.0
         return _LOADING_MODEL_NAME
@@ -2999,24 +3002,33 @@ def _resolve_local_model_runtime(
                 p = Path(str(entry.get("path") or ""))
                 return "llama.cpp", p if p.is_file() else None
     except Exception as exc:
-        append_log(f"[Preload] Failed to inspect installed GGUF models for '{clean}': {exc}")
+        append_log(
+            f"[Preload] Failed to inspect installed GGUF models for '{clean}': {exc}"
+        )
     if "ternary-bonsai" in clean.lower() or clean.lower().endswith(".gguf"):
         return "llama.cpp", None
     return "ollama", None
 
 
-def _preload_local_model_worker(model_name: str, runtime: str, gguf_path: Optional[Path]) -> None:
+def _preload_local_model_worker(
+    model_name: str, runtime: str, gguf_path: Optional[Path]
+) -> None:
     """Background worker that warms local model weights into VRAM/RAM."""
     try:
         if runtime == "llama.cpp":
             mgr = _get_active_sidecar_manager()
             mgr.ensure_llama_server(model_path=gguf_path, timeout=90.0)
         elif runtime == "ollama":
-            payload = json.dumps({"model": model_name, "prompt": "", "stream": False}).encode("utf-8")
+            payload = json.dumps(
+                {"model": model_name, "prompt": "", "stream": False}
+            ).encode("utf-8")
             req = urllib.request.Request(
                 "http://127.0.0.1:11434/api/generate",
                 data=payload,
-                headers={"Content-Type": "application/json", "User-Agent": "HUGUR-Preload/1.0"},
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": "HUGUR-Preload/1.0",
+                },
                 method="POST",
             )
             with net_guard.guarded_urlopen(req, timeout=120.0, allow_loopback=True):
@@ -3059,21 +3071,33 @@ def _eject_local_models(
     if clean:
         runtime, _ = _resolve_local_model_runtime(clean, sidecar_mgr=mgr)
         if runtime == "llama.cpp":
-            if mgr.is_llama_server_running(timeout=0.4) or getattr(mgr, "_llama_proc", None) is not None:
+            if (
+                mgr.is_llama_server_running(timeout=0.4)
+                or getattr(mgr, "_llama_proc", None) is not None
+            ):
                 mgr.stop_llama_server()
                 stopped_llama = True
         else:
-            evicted_ollama = memory_optimizer.evict_ollama_loaded_models(target_model=clean)
-        if _get_loading_model() and memory_optimizer._model_names_match(_get_loading_model() or "", clean):
+            evicted_ollama = memory_optimizer.evict_ollama_loaded_models(
+                target_model=clean
+            )
+        if _get_loading_model() and memory_optimizer._model_names_match(
+            _get_loading_model() or "", clean
+        ):
             _clear_loading_model()
     else:
         evicted_ollama = memory_optimizer.evict_ollama_loaded_models()
-        if mgr.is_llama_server_running(timeout=0.4) or getattr(mgr, "_llama_proc", None) is not None:
+        if (
+            mgr.is_llama_server_running(timeout=0.4)
+            or getattr(mgr, "_llama_proc", None) is not None
+        ):
             mgr.stop_llama_server()
             stopped_llama = True
         _clear_loading_model()
 
-    mem_status = memory_optimizer.get_memory_optimizer_status(sidecar_mgr=mgr, include_top_apps=False)
+    mem_status = memory_optimizer.get_memory_optimizer_status(
+        sidecar_mgr=mgr, include_top_apps=False
+    )
     mem_status["loading_model"] = _get_loading_model()
     return {
         "evicted_models": evicted_ollama,
@@ -9585,7 +9609,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             m = str(body.get("model") or "").strip()
             preload = bool(body.get("preload", False))
             if not m:
-                self._send_json({"success": False, "error": "Model name required"}, status=400)
+                self._send_json(
+                    {"success": False, "error": "Model name required"}, status=400
+                )
             else:
                 ok_m, err_m = _validate_model_name_param(m)
                 if not ok_m:
@@ -9593,12 +9619,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 else:
                     set_current_model(m)
                     preloading = _start_async_model_preload(m) if preload else False
-                    self._send_json({
-                        "success": True,
-                        "active_model": m,
-                        "preloading": preloading,
-                        "loading_model": _get_loading_model(),
-                    })
+                    self._send_json(
+                        {
+                            "success": True,
+                            "active_model": m,
+                            "preloading": preloading,
+                            "loading_model": _get_loading_model(),
+                        }
+                    )
         # 3b. Model Eject (1-click VRAM unload for a named model or all resident local models)
         elif path == "/api/models/eject":
             m = str(body.get("model") or "").strip()
