@@ -1992,12 +1992,47 @@ function switchTab(tab) {
 }
 
 // 2. Chat System with Native AI Team & Slash Commands Integration
+let serverVisionReady = false;
+let serverContextWindow = 16384;
+let attachmentInspectorCollapsed = false;
+const attachmentThumbCache = new Map();
+
+const _VISION_MODEL_REGEX = /(llava|moondream|vision|bakllava|gemma-?3(?!:1b\b)|qwen2\.?5-?vl|qwen2-?vl|qwen3-?vl|qwen-vl|minicpm-v|pixtral|mistral-small-?3\.1|internvl|phi-?3\.5-vision|granite3\.2-vision|llama-?3\.2-.*vision|llama-?4|smolvlm|paligemma|deepseek-vl|kimi-vl|gemini-|gpt-4o|gpt-4-turbo|gpt-4\.1|gpt-4\.5|gpt-5|claude-3|claude-4|claude-sonnet|claude-opus|claude-haiku|grok-2-vision)/i;
+
+function isModelNameVisionCapable(modelName) {
+  const name = String(modelName || "").trim();
+  if (!name) return false;
+  return _VISION_MODEL_REGEX.test(name);
+}
+
 function hasVisionModelInstalled() {
-  if (!availableModels || !Array.isArray(availableModels) || availableModels.length === 0) return false;
-  return availableModels.some((m) => {
-    const name = (typeof m === "string" ? m : (m.name || "")).toLowerCase();
-    return name.includes("llava") || name.includes("moondream") || name.includes("vision") || name.includes("bakllava");
-  });
+  if (serverVisionReady) return true;
+  if (Array.isArray(availableModels) && availableModels.some((m) => {
+    if (m && typeof m === "object" && typeof m.supports_vision === "boolean") {
+      return m.supports_vision;
+    }
+    const name = typeof m === "string" ? m : (m?.name || "");
+    return isModelNameVisionCapable(name);
+  })) {
+    return true;
+  }
+  if (typeof activeModel === "string" && isModelNameVisionCapable(activeModel)) {
+    return true;
+  }
+  if (headerModelSelect && headerModelSelect.options) {
+    const opts = Array.from(headerModelSelect.options);
+    if (opts.some((o) => o.value && isModelNameVisionCapable(o.value))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getActiveContextWindowTokens() {
+  if (serverContextWindow && Number(serverContextWindow) >= 2048) {
+    return Number(serverContextWindow);
+  }
+  return 16384;
 }
 
 function updateAttachmentCapabilities() {
@@ -2006,14 +2041,17 @@ function updateAttachmentCapabilities() {
     if (hasVision) {
       chatFileInput.accept = ".txt,.md,.pdf,.doc,.docx,.xls,.xlsx,.csv,.json,.py,.js,.ts,.html,.css,.xml,.yaml,.yml,.log,.png,.jpg,.jpeg,.webp,.gif,.bmp";
       if (btnAttachFile) {
-        btnAttachFile.title = "Attach documents, code, or images for visual inspection (.png, .jpg, .pdf, .docx, .py, etc.)";
+        btnAttachFile.title = "Attach images, documents, spreadsheets, PDFs, or code files (or paste with Ctrl+V)";
       }
     } else {
       chatFileInput.accept = ".txt,.md,.pdf,.doc,.docx,.xls,.xlsx,.csv,.json,.py,.js,.ts,.html,.css,.xml,.yaml,.yml,.log";
       if (btnAttachFile) {
-        btnAttachFile.title = "Attach documents & code (Install LLaVA 7B or Moondream 2 to enable image inspection)";
+        btnAttachFile.title = "Attach documents & code (Install a vision model like gemma3:12b, qwen2.5vl, or configure a cloud vision key to enable image inspection)";
       }
     }
+  }
+  if (typeof renderChatAttachmentsTray === "function" && Array.isArray(currentChatAttachments) && currentChatAttachments.length > 0) {
+    renderChatAttachmentsTray();
   }
 }
 
@@ -2052,10 +2090,10 @@ function updateChatPlaceholderForActiveModel() {
     }
   } else {
     if (imgBanner) imgBanner.classList.add("hidden");
-    if (m.includes("llava") || m.includes("moondream") || m.includes("vision")) {
-      chatInput.placeholder = "Ask a question, type @ for specialist agents, or attach an image...";
+    if (isModelNameVisionCapable(activeModel) || hasVisionModelInstalled()) {
+      chatInput.placeholder = "Ask anything, paste images (Ctrl+V), or drop large files to auto-chunk...";
     } else {
-      chatInput.placeholder = "Ask anything, type @ for curated specialist agents, or / for commands (/wifi, /github, /ps, /doctor)...";
+      chatInput.placeholder = "Ask anything, drop large files to auto-chunk, or type @ / for agents and commands...";
     }
   }
 }
@@ -2990,6 +3028,80 @@ function formatBytes(bytes) {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
 }
 
+function formatTokensCompact(tokens) {
+  const n = Number(tokens) || 0;
+  if (n >= 1000) {
+    const k = n / 1000;
+    return (k >= 10 ? k.toFixed(0) : k.toFixed(1)) + "k";
+  }
+  return String(n);
+}
+
+function stripAttachmentForStorage(att) {
+  if (!att || typeof att !== "object") return att;
+  return {
+    attachment_id: att.attachment_id || "",
+    session_id: att.session_id || activeSessionId || "default_session",
+    name: att.name || att.filename || "document",
+    type: att.type || "file",
+    mime_type: att.mime_type || "",
+    size: att.size || 0,
+    size_str: att.size_str || formatBytes(att.size || 0),
+    char_count: att.char_count || 0,
+    token_estimate: att.token_estimate || 0,
+    page_count: att.page_count || 0,
+    sheet_count: att.sheet_count || 0,
+    chunk_count: att.chunk_count || 0,
+    fit_mode: att.fit_mode || att.recommended_fit_mode || "inline",
+    recommended_fit_mode: att.recommended_fit_mode || att.fit_mode || "inline",
+    exceeds_window: Boolean(att.exceeds_window),
+    context_window: att.context_window || getActiveContextWindowTokens(),
+    thumbnail_url: att.thumbnail_url || "",
+    preview_url: att.preview_url || "",
+    preview: att.preview || "",
+    source: att.source || "picker",
+    vault_saved: Boolean(att.vault_saved || att.attachment_id),
+  };
+}
+
+async function loadAttachmentThumbnailIntoElement(att, imgEl) {
+  if (!att || !imgEl || !att.thumbnail_url) return;
+  const cacheKey = att.attachment_id || att.thumbnail_url;
+  if (attachmentThumbCache.has(cacheKey)) {
+    imgEl.src = attachmentThumbCache.get(cacheKey);
+    return;
+  }
+  try {
+    const url = att.thumbnail_url.startsWith("http") ? att.thumbnail_url : `${API_BASE}${att.thumbnail_url}`;
+    const res = await fetch(url);
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const dataUrl = await new Promise((resolve) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(typeof fr.result === "string" ? fr.result : "");
+      fr.onerror = () => resolve("");
+      fr.readAsDataURL(blob);
+    });
+    if (dataUrl) {
+      attachmentThumbCache.set(cacheKey, dataUrl);
+      imgEl.src = dataUrl;
+    }
+  } catch (_) {}
+}
+
+function hydrateAttachmentThumbnailsInContainer(container, attachments) {
+  if (!container || !Array.isArray(attachments) || attachments.length === 0) return;
+  const byId = new Map();
+  attachments.forEach((a) => {
+    if (a && a.attachment_id && a.thumbnail_url) byId.set(a.attachment_id, a);
+  });
+  container.querySelectorAll("img[data-att-thumb-id]").forEach((imgEl) => {
+    const aid = imgEl.getAttribute("data-att-thumb-id");
+    const att = byId.get(aid);
+    if (att) loadAttachmentThumbnailIntoElement(att, imgEl);
+  });
+}
+
 function renderChatAttachmentsTray() {
   if (!chatAttachmentsTray) return;
   if (!currentChatAttachments || currentChatAttachments.length === 0) {
@@ -2998,37 +3110,154 @@ function renderChatAttachmentsTray() {
     return;
   }
   chatAttachmentsTray.classList.remove("hidden");
-  chatAttachmentsTray.innerHTML = currentChatAttachments.map((att, idx) => `
-    <div class="chat-attachment-chip" title="${escapeHtml(att.name)} (${att.size_str}, ${att.char_count || 0} characters parsed)">
-      <svg class="att-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-      <span class="att-name">${escapeHtml(att.name)}</span>
-      <span class="att-size">${att.size_str}</span>
-      <button type="button" class="att-remove" data-action="remove-chat-attachment" data-att-idx="${idx}" title="Remove attachment">&times;</button>
-    </div>
-  `).join("");
+
+  const ctxWin = getActiveContextWindowTokens();
+  const visionReady = hasVisionModelInstalled();
+  let effectiveContextTokens = 0;
+  currentChatAttachments.forEach((att) => {
+    const tok = Number(att.token_estimate) || 0;
+    if (att.type !== "image" && (att.fit_mode || "inline") === "auto_chunk") {
+      // Auto-chunk injects top-k excerpts (~1.6k tokens) instead of the entire file
+      effectiveContextTokens += Math.min(tok, Math.max(1200, Math.round(ctxWin * 0.12)));
+    } else {
+      effectiveContextTokens += tok;
+    }
+  });
+  const pct = Math.min(100, Math.round((effectiveContextTokens / Math.max(1, ctxWin)) * 100));
+  const overCtx = effectiveContextTokens > ctxWin;
+  const hasImages = currentChatAttachments.some((a) => a.type === "image");
+
+  const rowsHtml = currentChatAttachments.map((att, idx) => {
+    const isImg = att.type === "image";
+    const tok = Number(att.token_estimate) || 0;
+    const tokStr = tok >= 1000 ? `${(tok / 1000).toFixed(1)}k tok` : `${tok} tok`;
+    const isPasted = att.source === "pasted";
+    const fitMode = att.fit_mode || att.recommended_fit_mode || "inline";
+    const isAutoChunk = fitMode === "auto_chunk";
+    const showModeToggle = !isImg && (att.exceeds_window || tok > Math.round(ctxWin * 0.4) || isAutoChunk);
+
+    let subMetaHtml = "";
+    if (isImg) {
+      subMetaHtml = `${escapeHtml(att.size_str || formatBytes(att.size))} &middot; Full-res cached &middot; ${tokStr}`;
+    } else {
+      const parts = [];
+      if (att.page_count > 0) parts.push(`${att.page_count} page${att.page_count === 1 ? "" : "s"}`);
+      else if (att.sheet_count > 0) parts.push(`${att.sheet_count} sheet${att.sheet_count === 1 ? "" : "s"}`);
+      else parts.push(escapeHtml(att.size_str || formatBytes(att.size)));
+      parts.push(tokStr);
+      if (att.exceeds_window || tok > ctxWin) {
+        parts.push(`<span class="aid-exceeds">Exceeds window</span>`);
+      }
+      subMetaHtml = parts.join(" &middot; ");
+    }
+
+    const thumbHtml = isImg
+      ? `<div class="aid-thumb-box"><img alt="${escapeHtml(att.name)}" data-att-thumb-id="${escapeHtml(att.attachment_id || "")}" src="" /></div>`
+      : `<div class="aid-thumb-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg></div>`;
+
+    const modeToggleHtml = showModeToggle ? `
+      <div class="aid-mode-toggle" role="group" aria-label="Context fit mode for ${escapeHtml(att.name)}">
+        <button type="button" class="aid-mode-btn ${isAutoChunk ? "active" : ""}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="auto_chunk">Auto-Chunk</button>
+        <button type="button" class="aid-mode-btn ${!isAutoChunk ? "active" : ""}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="inline">Inline</button>
+      </div>
+    ` : "";
+
+    return `
+      <div class="aid-row" data-attachment-id="${escapeHtml(att.attachment_id || "")}">
+        <div class="aid-row-main">
+          ${thumbHtml}
+          <div class="aid-meta">
+            <div class="aid-name-row">
+              <span class="aid-filename" title="${escapeHtml(att.name)}">${escapeHtml(att.name)}</span>
+              ${isPasted ? `<span class="aid-source-badge">Pasted</span>` : ""}
+            </div>
+            <div class="aid-submeta">${subMetaHtml}</div>
+          </div>
+        </div>
+        <div class="aid-row-actions">
+          ${modeToggleHtml}
+          <button type="button" class="aid-remove-btn" data-action="remove-chat-attachment" data-att-idx="${idx}" aria-label="Remove ${escapeHtml(att.name)}" title="Remove attachment">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"></path></svg>
+          </button>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  const visionLabel = visionReady
+    ? `<span class="aid-vision-pill"><span class="aid-status-dot"></span><span>Vision Ready</span></span>`
+    : (hasImages
+      ? `<span class="aid-vision-pill"><span class="aid-status-dot warn"></span><span>No Vision Model</span></span>`
+      : `<span class="aid-vision-pill"><span class="aid-status-dot warn"></span><span>Text Only</span></span>`);
+
+  chatAttachmentsTray.innerHTML = `
+    <section class="attachment-inspector-dock ${attachmentInspectorCollapsed ? "collapsed" : ""}" id="attachment-inspector-dock">
+      <div class="aid-header">
+        <div class="aid-header-left">
+          <span class="aid-title">Attachments (${currentChatAttachments.length}) &middot; Saved to Local Vault</span>
+          ${visionLabel}
+        </div>
+        <div class="aid-header-right">
+          <div class="aid-ctx-meter" title="Estimated prompt attachment tokens vs active model context window">
+            <span>Context ${formatTokensCompact(effectiveContextTokens)} / ${formatTokensCompact(ctxWin)}</span>
+            <div class="aid-ctx-bar"><div class="aid-ctx-fill ${overCtx ? "over" : ""}" style="width: ${pct}%;"></div></div>
+          </div>
+          <button type="button" class="aid-collapse-btn" data-action="toggle-attachment-inspector-dock" aria-label="Toggle Attachment Inspector" title="Collapse or expand attachment inspector">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 15l-6-6-6 6"></path></svg>
+          </button>
+        </div>
+      </div>
+      <div class="aid-rows" id="aid-rows">${rowsHtml}</div>
+    </section>
+  `;
+
+  hydrateAttachmentThumbnailsInContainer(chatAttachmentsTray, currentChatAttachments);
 }
 
-function removeChatAttachment(idx) {
-  if (idx >= 0 && idx < currentChatAttachments.length) {
-    currentChatAttachments.splice(idx, 1);
+function toggleAttachmentInspectorDock() {
+  attachmentInspectorCollapsed = !attachmentInspectorCollapsed;
+  renderChatAttachmentsTray();
+}
+
+function setChatAttachmentFitMode(idx, mode) {
+  if (idx >= 0 && idx < currentChatAttachments.length && (mode === "auto_chunk" || mode === "inline")) {
+    currentChatAttachments[idx].fit_mode = mode;
     renderChatAttachmentsTray();
   }
 }
 
-async function parseAndAddAttachment(file) {
+function removeChatAttachment(idx) {
+  if (idx >= 0 && idx < currentChatAttachments.length) {
+    const removed = currentChatAttachments.splice(idx, 1)[0];
+    renderChatAttachmentsTray();
+    if (removed && removed.attachment_id) {
+      fetch(`${API_BASE}/api/chat/attachments/delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: removed.session_id || activeSessionId || "default_session",
+          attachment_id: removed.attachment_id,
+        }),
+      }).catch(() => {});
+    }
+  }
+}
+
+async function parseAndAddAttachment(file, source = "picker") {
   if (!file) return;
-  const ext = (file.name || "").split('.').pop().toLowerCase();
-  const isImageFile = ["png", "jpg", "jpeg", "webp", "gif", "bmp"].includes(ext);
+  const rawName = file.name || (file.type && file.type.startsWith("image/") ? `pasted-image-${Date.now()}.${(file.type.split("/")[1] || "png").replace("jpeg", "jpg")}` : `attachment-${Date.now()}.txt`);
+  const ext = rawName.split(".").pop().toLowerCase();
+  const isImageFile = ["png", "jpg", "jpeg", "webp", "gif", "bmp"].includes(ext) || (file.type && file.type.startsWith("image/"));
   if (isImageFile && !hasVisionModelInstalled()) {
     showToast(
-      "Image attachment disabled: Please install LLaVA 7B or Moondream 2 from Local Models to attach images.",
+      "Image attachment disabled: Install a local vision model (e.g. gemma3:12b, qwen2.5vl, llama3.2-vision, llava) or configure a cloud vision API key to attach images.",
       "warning",
       "Vision Model Required"
     );
     return;
   }
   if (file.size > 50 * 1024 * 1024) {
-    showToast(`File ${file.name} is too large (> 50MB)`, "warning");
+    showToast(`File ${rawName} is too large (> 50MB)`, "warning");
     return;
   }
   return new Promise((resolve) => {
@@ -3042,34 +3271,58 @@ async function parseAndAddAttachment(file) {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            name: file.name,
+            name: rawName,
             size: file.size,
+            mime_type: file.type || "",
+            session_id: activeSessionId || "default_session",
+            model: activeModel || "",
+            source: source,
             base64: base64Data
           })
         });
         const data = await res.json();
         if (data.success) {
-          currentChatAttachments.push({
-            name: data.filename || file.name,
+          if (data.context_window) {
+            serverContextWindow = Number(data.context_window) || serverContextWindow;
+          }
+          const attObj = stripAttachmentForStorage({
+            attachment_id: data.attachment_id || "",
+            session_id: data.session_id || activeSessionId || "default_session",
+            name: data.filename || rawName,
             type: data.type || "file",
+            mime_type: data.mime_type || file.type || "",
             size: data.size || file.size,
             size_str: formatBytes(data.size || file.size),
             char_count: data.char_count || 0,
-            content: data.content || "",
-            preview: data.preview || ""
+            token_estimate: data.token_estimate || 0,
+            page_count: data.page_count || 0,
+            sheet_count: data.sheet_count || 0,
+            chunk_count: data.chunk_count || 0,
+            fit_mode: data.fit_mode || data.recommended_fit_mode || "inline",
+            recommended_fit_mode: data.recommended_fit_mode || data.fit_mode || "inline",
+            exceeds_window: Boolean(data.exceeds_window),
+            context_window: data.context_window || getActiveContextWindowTokens(),
+            thumbnail_url: data.thumbnail_url || "",
+            preview_url: data.preview_url || "",
+            preview: data.preview || "",
+            source: data.source || source,
+            vault_saved: Boolean(data.vault_saved || data.attachment_id),
           });
+          currentChatAttachments.push(attObj);
+          attachmentInspectorCollapsed = false;
           renderChatAttachmentsTray();
-          showToast(`Attached: ${file.name} (${formatBytes(file.size)})`, "success");
+          const modeNote = attObj.fit_mode === "auto_chunk" ? " · Auto-Chunk" : "";
+          showToast(`Saved to vault: ${attObj.name} (${attObj.size_str}${modeNote})`, "success");
         } else {
-          showToast(`Failed to parse ${file.name}: ${data.error || "Unknown error"}`, "error");
+          showToast(`Failed to attach ${rawName}: ${data.error || "Unknown error"}`, "error");
         }
       } catch (err) {
-        showToast(`Error parsing ${file.name}: ${err.message}`, "error");
+        showToast(`Error attaching ${rawName}: ${err.message}`, "error");
       }
       resolve();
     };
     reader.onerror = () => {
-      showToast(`Could not read ${file.name}`, "error");
+      showToast(`Could not read ${rawName}`, "error");
       resolve();
     };
     reader.readAsDataURL(file);
@@ -3987,6 +4240,13 @@ function deleteChatSession(id, e) {
   e?.stopPropagation();
   chatSessions = chatSessions.filter(s => s.id !== id);
   saveChatSessions();
+  if (id) {
+    fetch(`${API_BASE}/api/chat/attachments/delete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: id, confirm: true }),
+    }).catch(() => {});
+  }
   if (activeSessionId === id) {
     if (chatSessions.length > 0) {
       activeSessionId = chatSessions[0].id;
@@ -4003,13 +4263,32 @@ function deleteChatSession(id, e) {
 function clearAllChatSessions() {
   chatSessions = [];
   saveChatSessions();
+  fetch(`${API_BASE}/api/chat/attachments/delete`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ clear_all: true, confirm: true }),
+  }).catch(() => {});
   createNewChatSession();
   showToast("All chat history cleared", "info");
 }
 
 function saveChatSessions() {
   try {
-    localStorage.setItem("pai_chat_sessions", JSON.stringify(chatSessions));
+    // Persist only lightweight attachment_id references and metadata (never raw content or image_base64)
+    const sanitizedSessions = (chatSessions || []).map((ses) => {
+      if (!ses || !Array.isArray(ses.messages)) return ses;
+      return {
+        ...ses,
+        messages: ses.messages.map((m) => {
+          if (!m || !Array.isArray(m.attachments) || m.attachments.length === 0) return m;
+          return {
+            ...m,
+            attachments: m.attachments.map((att) => stripAttachmentForStorage(att)),
+          };
+        }),
+      };
+    });
+    localStorage.setItem("pai_chat_sessions", JSON.stringify(sanitizedSessions));
     if (activeSessionId) {
       localStorage.setItem("pai_active_chat_session_id", activeSessionId);
     }
@@ -4206,7 +4485,32 @@ function setupChat() {
       chatDropOverlay.classList.add("hidden");
       if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
         for (const file of e.dataTransfer.files) {
-          await parseAndAddAttachment(file);
+          await parseAndAddAttachment(file, "dropped");
+        }
+      }
+    });
+
+    // Clipboard Paste Support for Screenshots & Files (Ctrl+V)
+    chatContainer.addEventListener("paste", async (e) => {
+      const cd = e.clipboardData;
+      if (!cd) return;
+      const pastedFiles = [];
+      if (cd.items && cd.items.length > 0) {
+        for (const item of Array.from(cd.items)) {
+          if (item.kind === "file") {
+            const f = item.getAsFile();
+            if (f) pastedFiles.push(f);
+          }
+        }
+      } else if (cd.files && cd.files.length > 0) {
+        for (const f of Array.from(cd.files)) {
+          pastedFiles.push(f);
+        }
+      }
+      if (pastedFiles.length > 0) {
+        e.preventDefault();
+        for (const f of pastedFiles) {
+          await parseAndAddAttachment(f, "pasted");
         }
       }
     });
@@ -5450,12 +5754,20 @@ function renderAttachmentsHtml(attachments = []) {
   if (!attachments || attachments.length === 0) return "";
   return `
     <div class="msg-attachments-row">
-      ${attachments.map(att => `
-        <span class="msg-att-badge" title="${escapeHtml(att.name)} (${att.size_str || formatBytes(att.size)})">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-          <span>${escapeHtml(att.name)}</span>
-        </span>
-      `).join("")}
+      ${attachments.map((att) => {
+        const isImg = att.type === "image";
+        const modeTag = (!isImg && att.fit_mode === "auto_chunk") ? `<span class="msg-att-mode-tag">&middot; Auto-Chunk</span>` : "";
+        const iconOrThumb = (isImg && att.thumbnail_url && att.attachment_id)
+          ? `<img class="msg-att-thumb" alt="${escapeHtml(att.name)}" data-att-thumb-id="${escapeHtml(att.attachment_id)}" src="" />`
+          : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>`;
+        return `
+          <span class="msg-att-badge" title="${escapeHtml(att.name)} (${att.size_str || formatBytes(att.size)})">
+            ${iconOrThumb}
+            <span>${escapeHtml(att.name)}</span>
+            ${modeTag}
+          </span>
+        `;
+      }).join("")}
     </div>
   `;
 }
@@ -5535,6 +5847,7 @@ function appendUserMessage(text, attachments = [], turnMeta = null) {
     </div>
   `;
   bindUserMessageActions(msg, text, attachments, turnMeta);
+  hydrateAttachmentThumbnailsInContainer(msg, attachments);
   messagesList.appendChild(msg);
   messagesList.scrollTop = messagesList.scrollHeight;
   return msg;
@@ -5660,6 +5973,7 @@ function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = []) {
     </div>
   `;
   bindUserMessageActions(userMsgEl, newPrompt, attachments);
+  hydrateAttachmentThumbnailsInContainer(userMsgEl, attachments);
 
   // 2. Visually hide/clear downstream nodes for the new branch view while generating
   let nextEl = userMsgEl.nextElementSibling;
@@ -10645,6 +10959,10 @@ async function loadInstalledModels() {
     const data = await fetchSystemPreflight();
     if (data.models) {
       availableModels = data.models.installed || [];
+      serverVisionReady = Boolean(data.models.vision_ready);
+      if (data.models.active_context_window) {
+        serverContextWindow = Number(data.models.active_context_window) || serverContextWindow;
+      }
       renderInstalledModels(availableModels);
       populateModelSelectors(availableModels);
       renderRecommendedModels(data.models.recommended || []);
@@ -16126,6 +16444,22 @@ document.addEventListener("click", (e) => {
     if (!Number.isNaN(idx)) {
       removeChatAttachment(idx);
     }
+    return;
+  }
+
+  const fitModeBtn = e.target.closest("[data-action='set-chat-attachment-fit-mode']");
+  if (fitModeBtn) {
+    const idx = Number(fitModeBtn.dataset.attIdx);
+    const mode = fitModeBtn.dataset.fitMode;
+    if (!Number.isNaN(idx) && mode) {
+      setChatAttachmentFitMode(idx, mode);
+    }
+    return;
+  }
+
+  const toggleDockBtn = e.target.closest("[data-action='toggle-attachment-inspector-dock']");
+  if (toggleDockBtn) {
+    toggleAttachmentInspectorDock();
     return;
   }
 
