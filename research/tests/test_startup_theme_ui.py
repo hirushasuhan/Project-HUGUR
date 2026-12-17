@@ -136,7 +136,9 @@ class TestStartupShellMonochromeAndBoundary(unittest.TestCase):
             'id="splash-progress-fill"',
             'id="splash-pct"',
         ):
-            self.assertIn(required_id, html, f"Missing required splash DOM node {required_id}")
+            self.assertIn(
+                required_id, html, f"Missing required splash DOM node {required_id}"
+            )
 
     def test_splash_html_csp_boundary_no_inline_scripts_or_handlers(self):
         html = SPLASH_HTML.read_text(encoding="utf-8")
@@ -160,7 +162,11 @@ class TestIndexStartupOverlayAndThemeBootstrap(unittest.TestCase):
         self.assertIn('<body class="dark-theme', html)
 
         overlay_start = html.find('id="startup-resource-overlay"')
-        self.assertNotEqual(overlay_start, -1, "Missing #startup-resource-overlay in desktop/ui/index.html")
+        self.assertNotEqual(
+            overlay_start,
+            -1,
+            "Missing #startup-resource-overlay in desktop/ui/index.html",
+        )
         overlay_snippet = html[overlay_start : overlay_start + 700]
 
         self.assertIn("background:var(--bg-base, #000000);", overlay_snippet)
@@ -183,16 +189,20 @@ class TestDarkLightThemeTokensAndComponents(unittest.TestCase):
     def test_style_css_dark_and_light_surface_hover_tokens(self):
         css = STYLE_CSS.read_text(encoding="utf-8")
 
-        dark_block = extract_css_rule_block(css, ':root,\n:root[data-theme="dark"],\nbody.dark-theme')
+        dark_block = extract_css_rule_block(
+            css, ':root,\n:root[data-theme="dark"],\nbody.dark-theme'
+        )
         if not dark_block:
-            dark_block = extract_css_rule_block(css, 'body.dark-theme {')
+            dark_block = extract_css_rule_block(css, "body.dark-theme {")
         self.assertIn("--bg-surface-hover: #121212;", dark_block)
         self.assertIn("--bg-base:", dark_block)
         self.assertIn("--text-primary:", dark_block)
 
-        light_block = extract_css_rule_block(css, ':root[data-theme="light"],\nbody.light-theme')
+        light_block = extract_css_rule_block(
+            css, ':root[data-theme="light"],\nbody.light-theme'
+        )
         if not light_block:
-            light_block = extract_css_rule_block(css, 'body.light-theme {')
+            light_block = extract_css_rule_block(css, "body.light-theme {")
         self.assertIn("--bg-surface-hover: #f5f5f5;", light_block)
         self.assertIn("--bg-base:", light_block)
         self.assertIn("--text-primary:", light_block)
@@ -224,9 +234,13 @@ class TestDarkLightThemeTokensAndComponents(unittest.TestCase):
         self.assertIn("color: var(--accent-amber);", mcp_native)
 
         dock_start = css.find(".chat-interactive-dock {")
-        self.assertNotEqual(dock_start, -1, "Missing .chat-interactive-dock rule in style.css")
+        self.assertNotEqual(
+            dock_start, -1, "Missing .chat-interactive-dock rule in style.css"
+        )
         dock_end = css.find(".cid-option-num {", dock_start)
-        self.assertNotEqual(dock_end, -1, "Missing .cid-option-num anchor after .chat-interactive-dock")
+        self.assertNotEqual(
+            dock_end, -1, "Missing .cid-option-num anchor after .chat-interactive-dock"
+        )
         dock_section = css[dock_start:dock_end]
 
         self.assertEqual(
@@ -243,11 +257,13 @@ class TestDarkLightThemeTokensAndComponents(unittest.TestCase):
     def test_openui_theme_css_dark_and_light_token_binding(self):
         css = OPENUI_THEME_CSS.read_text(encoding="utf-8")
 
-        dark_block = extract_css_rule_block(css, 'body.dark-theme .hugur-openui-root')
-        light_block = extract_css_rule_block(css, 'body.light-theme .hugur-openui-root')
+        dark_block = extract_css_rule_block(css, "body.dark-theme .hugur-openui-root")
+        light_block = extract_css_rule_block(css, "body.light-theme .hugur-openui-root")
 
         for label, block in (("dark", dark_block), ("light", light_block)):
-            self.assertTrue(block, f"Missing OpenUI {label} theme block in openui_theme.css")
+            self.assertTrue(
+                block, f"Missing OpenUI {label} theme block in openui_theme.css"
+            )
             for required_binding in (
                 "--openui-background: var(--bg-base);",
                 "--openui-text-neutral-primary: var(--text-primary);",
@@ -268,7 +284,11 @@ class TestDarkLightThemeTokensAndComponents(unittest.TestCase):
             ".hugur-openui-root .openui-form {",
         ):
             block = extract_css_rule_block(css, selector)
-            self.assertIn("border-radius: var(--radius-lg)", block, f"{selector} must use var(--radius-lg)")
+            self.assertIn(
+                "border-radius: var(--radius-lg)",
+                block,
+                f"{selector} must use var(--radius-lg)",
+            )
 
 
 class TestStartupThemeNegativeControls(unittest.TestCase):
@@ -276,17 +296,31 @@ class TestStartupThemeNegativeControls(unittest.TestCase):
 
     def test_negative_controls_detect_palette_and_boundary_regressions(self):
         self.assertEqual(
-            find_forbidden_tokens(".splash-subtitle { color: #38bdf8; }", FORBIDDEN_LEGACY_SPLASH_COLORS),
+            find_forbidden_tokens(
+                ".splash-subtitle { color: #38bdf8; }", FORBIDDEN_LEGACY_SPLASH_COLORS
+            ),
             ["#38bdf8"],
         )
         self.assertEqual(
-            find_forbidden_tokens(".cid-badge { color: #0284c7; }", FORBIDDEN_LEGACY_DOCK_COLORS),
+            find_forbidden_tokens(
+                ".cid-badge { color: #0284c7; }", FORBIDDEN_LEGACY_DOCK_COLORS
+            ),
             ["#0284c7"],
         )
-        self.assertFalse(has_initial_dark_theme_attr('<!DOCTYPE html><html lang="en"><body></body></html>'))
-        self.assertTrue(has_inline_script_or_handler('<img src="x" onerror="alert(1)">'))
-        self.assertTrue(has_inline_script_or_handler("<script>window.__TAURI__ = 1;</script>"))
-        self.assertFalse(has_inline_script_or_handler('<script src="splash.js"></script>'))
+        self.assertFalse(
+            has_initial_dark_theme_attr(
+                '<!DOCTYPE html><html lang="en"><body></body></html>'
+            )
+        )
+        self.assertTrue(
+            has_inline_script_or_handler('<img src="x" onerror="alert(1)">')
+        )
+        self.assertTrue(
+            has_inline_script_or_handler("<script>window.__TAURI__ = 1;</script>")
+        )
+        self.assertFalse(
+            has_inline_script_or_handler('<script src="splash.js"></script>')
+        )
 
 
 if __name__ == "__main__":
