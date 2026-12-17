@@ -582,6 +582,206 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
                 [str(linux_bin)],
             )
 
+    def test_resolve_relaunch_command_negative_controls_invalid_and_missing_targets(
+        self,
+    ):
+        """Negative controls: missing, empty, or directory launch targets are ignored and empty installs return None."""
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "HUGUR"
+            pai_dir.mkdir(parents=True)
+
+            missing_exe = pai_dir / "does-not-exist"
+            plain_dir = pai_dir / "not-a-binary"
+            plain_dir.mkdir()
+            app_dir = pai_dir / "Fake.app"
+            app_dir.mkdir()
+
+            orig_is_dir = Path.is_dir
+
+            def _is_dir_no_system_app(path_obj: Path) -> bool:
+                if path_obj == Path("/Applications/HUGUR Studio.app"):
+                    return False
+                return orig_is_dir(path_obj)
+
+            with patch.object(Path, "is_dir", _is_dir_no_system_app):
+                for plat in ("linux", "win32", "darwin"):
+                    # Empty install with no launch_exe returns None
+                    self.assertIsNone(
+                        apu._resolve_relaunch_command(pai_dir, platform_name=plat)
+                    )
+                    # Missing file target returns None when no fallback exists
+                    self.assertIsNone(
+                        apu._resolve_relaunch_command(
+                            pai_dir, launch_exe=str(missing_exe), platform_name=plat
+                        )
+                    )
+                    # Non-.app directory target is rejected on all platforms
+                    self.assertIsNone(
+                        apu._resolve_relaunch_command(
+                            pai_dir, launch_exe=str(plain_dir), platform_name=plat
+                        )
+                    )
+                    # Empty string launch_exe is ignored
+                    self.assertIsNone(
+                        apu._resolve_relaunch_command(
+                            pai_dir, launch_exe="", platform_name=plat
+                        )
+                    )
+
+                # .app directory target is rejected on non-macOS platforms
+                for non_mac in ("linux", "win32"):
+                    self.assertIsNone(
+                        apu._resolve_relaunch_command(
+                            pai_dir, launch_exe=str(app_dir), platform_name=non_mac
+                        )
+                    )
+
+                # Invalid/missing launch_exe falls back to active release-slot desktop_launcher.py over legacy root
+                legacy_launcher = pai_dir / "desktop" / "desktop_launcher.py"
+                legacy_launcher.parent.mkdir(parents=True)
+                legacy_launcher.write_text("# legacy\n", encoding="utf-8")
+
+                slot_dir = pai_dir / "releases" / "1.6.1"
+                slot_launcher = slot_dir / "desktop" / "desktop_launcher.py"
+                slot_launcher.parent.mkdir(parents=True)
+                slot_launcher.write_text("# active slot\n", encoding="utf-8")
+                (pai_dir / "releases" / "current.json").write_text(
+                    json.dumps({"version": "1.6.1", "previous": None}),
+                    encoding="utf-8",
+                )
+
+                cmd_from_missing = apu._resolve_relaunch_command(
+                    pai_dir, launch_exe=str(missing_exe), platform_name="linux"
+                )
+                self.assertEqual(cmd_from_missing, [sys.executable, str(slot_launcher)])
+
+                cmd_from_dir = apu._resolve_relaunch_command(
+                    pai_dir, launch_exe=str(plain_dir), platform_name="win32"
+                )
+                self.assertEqual(cmd_from_dir, [sys.executable, str(slot_launcher)])
+
+    def test_apply_and_restart_negative_controls_missing_target_and_malformed_pending(
+        self,
+    ):
+        """Negative controls: apply_and_restart skips Popen when no valid launch target exists and tolerates malformed metadata."""
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "HUGUR"
+            pai_dir.mkdir(parents=True)
+            invalid_dir_target = pai_dir / "not-an-exe"
+            invalid_dir_target.mkdir()
+
+            # 1. Missing/directory launch_exe with no fallback binary or launcher -> no Popen
+            for bad_target in (
+                str(pai_dir / "missing-hugur-bin"),
+                str(invalid_dir_target),
+                "   ",
+            ):
+                for apply_result in (True, False):
+                    (pai_dir / "pending_update.json").write_text(
+                        json.dumps(
+                            {
+                                "app_pid": "not-an-int",
+                                "bridge_pid": -5,
+                                "launch_exe": bad_target,
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                    with (
+                        patch.dict(os.environ, {"HUGUR_INSTALL_DIR": str(pai_dir)}),
+                        patch.object(apu.sys, "platform", "linux"),
+                        patch.object(
+                            apu, "check_and_apply_pending", return_value=apply_result
+                        ),
+                        patch.object(apu, "_terminate_pid") as mock_term,
+                        patch.object(apu.subprocess, "Popen") as mock_popen,
+                    ):
+                        applied = apu.apply_and_restart(grace_seconds=0)
+
+                    self.assertEqual(applied, apply_result)
+                    self.assertFalse(mock_popen.called)
+                    # Non-int app_pid coerced to None before _terminate_pid
+                    self.assertEqual(mock_term.call_args_list[0].args, (None,))
+                    self.assertEqual(mock_term.call_args_list[1].args, (-5,))
+
+            # 2. Malformed pending_update.json does not crash and skips Popen when no target exists
+            (pai_dir / "pending_update.json").write_text(
+                "{corrupt json", encoding="utf-8"
+            )
+            with (
+                patch.dict(os.environ, {"HUGUR_INSTALL_DIR": str(pai_dir)}),
+                patch.object(apu.sys, "platform", "linux"),
+                patch.object(apu, "check_and_apply_pending", return_value=False),
+                patch.object(apu.subprocess, "Popen") as mock_popen,
+            ):
+                self.assertFalse(apu.apply_and_restart(grace_seconds=0))
+            self.assertFalse(mock_popen.called)
+
+    def test_terminate_pid_negative_controls_and_posix_sigkill_fallback(self):
+        """Negative controls: _terminate_pid ignores self/init/invalid PIDs and escalates stuck POSIX PIDs to SIGKILL."""
+        # 1. Self, init, non-positive, boolean, and non-int PIDs are never signaled
+        invalid_pids = [None, 0, 1, -10, os.getpid(), True, False, "9999"]
+        with (
+            patch.object(apu.sys, "platform", "linux"),
+            patch.object(apu.os, "kill") as mock_kill,
+        ):
+            for bad_pid in invalid_pids:
+                apu._terminate_pid(bad_pid)  # type: ignore[arg-type]
+        self.assertFalse(mock_kill.called)
+
+        with (
+            patch.object(apu.sys, "platform", "win32"),
+            patch.object(apu.subprocess, "run") as mock_run,
+        ):
+            for bad_pid in invalid_pids:
+                apu._terminate_pid(bad_pid)  # type: ignore[arg-type]
+        self.assertFalse(mock_run.called)
+
+        # 2. POSIX clean exit sends SIGTERM only (no SIGKILL)
+        kill_calls = []
+        with (
+            patch.object(apu.sys, "platform", "linux"),
+            patch.object(
+                apu.os, "kill", side_effect=lambda p, s: kill_calls.append((p, s))
+            ),
+            patch.object(apu, "_is_pid_running", return_value=False),
+            patch.object(apu.time, "sleep"),
+        ):
+            apu._terminate_pid(4242, timeout=0.5)
+        self.assertEqual(kill_calls, [(4242, signal.SIGTERM)])
+
+        # 3. POSIX stuck process escalates from SIGTERM to SIGKILL after deadline
+        stuck_calls = []
+        monotonic_vals = iter([0.0, 0.2, 5.0])
+        sigkill = getattr(signal, "SIGKILL", 9)
+        with (
+            patch.object(apu.sys, "platform", "linux"),
+            patch.object(apu.signal, "SIGKILL", sigkill, create=True),
+            patch.object(
+                apu.os, "kill", side_effect=lambda p, s: stuck_calls.append((p, s))
+            ),
+            patch.object(apu, "_is_pid_running", return_value=True),
+            patch.object(
+                apu.time, "monotonic", side_effect=lambda: next(monotonic_vals, 10.0)
+            ),
+            patch.object(apu.time, "sleep"),
+        ):
+            apu._terminate_pid(5252, timeout=0.5)
+        self.assertEqual(stuck_calls, [(5252, signal.SIGTERM), (5252, sigkill)])
+
+        # 4. Windows taskkill OSError and POSIX PermissionError fail safely without raising
+        with (
+            patch.object(apu.sys, "platform", "win32"),
+            patch.object(apu.subprocess, "run", side_effect=OSError("access denied")),
+        ):
+            apu._terminate_pid(6262)
+
+        with (
+            patch.object(apu.sys, "platform", "linux"),
+            patch.object(apu.os, "kill", side_effect=PermissionError("not permitted")),
+        ):
+            apu._terminate_pid(6262)
+
     @unittest.skipIf(os.name == "nt", "POSIX live process teardown test")
     def test_apply_and_restart_stops_recorded_pids_and_relaunches_on_posix(self):
         with tempfile.TemporaryDirectory() as td:
