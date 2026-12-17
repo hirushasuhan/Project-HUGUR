@@ -27,6 +27,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
     from research import ingest
+    from research.atomic_io import atomic_write_json
     from research.plugin_manager import (
         PluginBundleManager,
         PluginScanner,
@@ -35,6 +36,7 @@ if __package__ == "research":
     )
 else:
     import ingest
+    from atomic_io import atomic_write_json
     from plugin_manager import (
         PluginBundleManager,
         PluginScanner,
@@ -1737,13 +1739,12 @@ class SkillDistiller:
 
     def _save_instincts(self, items: List[Dict[str, Any]]) -> None:
         p = self._instincts_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps({"version": 2, "instincts": items[-200:]}, indent=2),
-            encoding="utf-8",
+        atomic_write_json(
+            p,
+            {"version": 2, "instincts": items[-200:]},
+            indent=2,
+            ensure_ascii=True,
         )
-        tmp.replace(p)
 
     def record_instinct(
         self,
