@@ -23,10 +23,14 @@ import base64
 import binascii
 import ctypes
 import os
-import secrets
 import sys
 from ctypes import wintypes
 from pathlib import Path
+
+if __package__:
+    from .atomic_io import atomic_write_text
+else:
+    from atomic_io import atomic_write_text
 
 DPAPI_PREFIX = "dpapi:"
 CRYPTPROTECT_UI_FORBIDDEN = 0x01
@@ -233,23 +237,4 @@ def harden_secret_file(path: Path) -> None:
 
 def write_secret_file(path: Path, text: str) -> None:
     """Atomically write secret content with owner-only (0o600 on POSIX) mode."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-    fd = os.open(str(tmp_path), flags, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if os.name != "nt":
-            os.chmod(str(tmp_path), 0o600)
-        os.replace(str(tmp_path), str(path))
-        if os.name != "nt":
-            os.chmod(str(path), 0o600)
-    except Exception:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+    atomic_write_text(path, text, mode=0o600)
