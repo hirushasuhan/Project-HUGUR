@@ -317,6 +317,7 @@ function buildSandbox({ localStorage, indexedDB }) {
     initDocumentsDrawer: () => {},
     resetActiveDagState: () => {},
     renderChatHistorySidebar: () => {},
+    syncSendButtonForActiveSession: () => {},
     loadSessionMessages(session) {
       loadedSessions.push({
         id: session.id,
