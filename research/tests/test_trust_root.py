@@ -82,7 +82,11 @@ class TestLiveTrustRootParity(unittest.TestCase):
             "research/trust.json",
             ".github/CODEOWNERS",
             ".github/workflows/",
+            ".github/rulesets/",
+            ".github/rulesets/master-ci-gate.json",
             "tools/check_trust_root.py",
+            "tools/check_threat_model_sync.py",
+            "tools/check_codeowners_parity.py",
         )
         for path in required_paths:
             self.assertIn(path, entries, f"Missing CODEOWNERS rule for {path}")
@@ -178,6 +182,9 @@ class TestTrustRootNegativeControls(unittest.TestCase):
             "docs/CONSTITUTION.md",
             "research/trust.json",
             ".github/CODEOWNERS",
+            ".github/rulesets/master-ci-gate.json",
+            "tools/check_threat_model_sync.py",
+            "tools/check_codeowners_parity.py",
         ):
             passed, lines = check_trust_root.check_pr_diff_guard(
                 changed_files=["README.md", protected],
