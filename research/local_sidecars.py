@@ -907,19 +907,61 @@ def assess_model_hardware_fit(
     )
 
 
+_GGUF_QUANT_RE = re.compile(
+    r"(?:^|[-_.])((?:IQ[1-4]_(?:XXS|XS|S|M|NL)|Q[2-8]_(?:K_(?:XS|S|M|L|XL)|[01]|K)|TQ[12]_0|PTQ1_0|MXFP4|BF16|F16|F32))(?:$|[-_.])",
+    re.IGNORECASE,
+)
+
+
+def parse_gguf_quantization(filename: str) -> str:
+    """Extracts canonical GGUF quantization label (e.g. Q4_K_M, Q8_0, IQ4_XS) from a filename."""
+    stem = Path(str(filename or "")).stem
+    m = _GGUF_QUANT_RE.search(stem)
+    if m:
+        return m.group(1).upper()
+    return "GGUF"
+
+
+def _iter_safe_gguf_files(root_dir: Path, max_depth: int = 1) -> List[Path]:
+    """Iterates non-symlink .gguf files under root_dir up to max_depth without traversing symlinked directories."""
+    found: List[Path] = []
+    if not root_dir.is_dir() or ingest._is_symlink_or_reparse(str(root_dir)):
+        return found
+
+    def _walk(cur: Path, depth: int) -> None:
+        try:
+            entries = sorted(cur.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            return
+        for entry in entries:
+            if ingest._is_symlink_or_reparse(str(entry)):
+                continue
+            if entry.is_file() and entry.suffix.lower() == ".gguf":
+                found.append(entry)
+            elif entry.is_dir() and depth < max_depth:
+                _walk(entry, depth + 1)
+
+    _walk(root_dir, 1)
+    return found
+
+
 class SidecarRuntimeManager:
-    """Manages local llama.cpp (Ternary Bonsai 2.5) and stable-diffusion.cpp processes & models."""
+    """Manages local llama.cpp (Ternary Bonsai 2.5 + GGUF) and stable-diffusion.cpp processes & models."""
 
     def __init__(
         self,
         llama_endpoint: str = LLAMA_SIDECAR_ENDPOINT,
         storage_root: Optional[str | Path] = None,
         extra_roots: Optional[List[str | Path]] = None,
+        external_gguf_roots: Optional[List[str | Path]] = None,
     ) -> None:
         self.llama_endpoint = _validate_loopback_url(llama_endpoint)
         self.storage_root = Path(str(storage_root)) if storage_root else None
         self.extra_roots: List[Path] = [
             Path(str(r)) for r in (extra_roots or []) if str(r or "").strip()
+        ]
+        self.external_gguf_roots: List[Path] = [
+            Path(str(r)) for r in (external_gguf_roots or []) if str(r or "").strip()
         ]
         self._llama_lock = threading.RLock()
         self._llama_proc: Optional[subprocess.Popen] = None
@@ -1179,6 +1221,11 @@ class SidecarRuntimeManager:
         fallback = _get_pai_home() / "models" / "gguf"
         if fallback not in dirs and fallback.is_dir():
             dirs.append(fallback)
+        for ext_root in self.external_gguf_roots:
+            if not ext_root.is_dir() or ingest._is_symlink_or_reparse(str(ext_root)):
+                continue
+            if ext_root not in dirs:
+                dirs.append(ext_root)
         return dirs
 
     def _image_search_dirs(self) -> List[Path]:
@@ -1193,36 +1240,74 @@ class SidecarRuntimeManager:
         return dirs
 
     def list_installed_gguf_models(self) -> List[Dict[str, Any]]:
-        """Scans configured model storage & fallback ~/.pai/models/gguf for GGUF weights."""
+        """Scans configured model storage, ~/.pai/models/gguf, and external GGUF roots for GGUF weights."""
         out: List[Dict[str, Any]] = []
         seen: set[str] = set()
         meta_by_file = {m["filename"].lower(): m for m in BONSAI_MODEL_CATALOG}
-        for gdir in self._gguf_search_dirs():
-            if not gdir.is_dir():
+        ext_norm_set: set[str] = set()
+        for ext_r in self.external_gguf_roots:
+            try:
+                if ext_r.is_dir() and not ingest._is_symlink_or_reparse(str(ext_r)):
+                    ext_norm_set.add(os.path.normcase(str(ext_r.resolve())))
+            except OSError:
                 continue
-            for f in sorted(gdir.glob("*.gguf")):
+
+        for gdir in self._gguf_search_dirs():
+            if not gdir.is_dir() or ingest._is_symlink_or_reparse(str(gdir)):
+                continue
+            try:
+                is_external = os.path.normcase(str(gdir.resolve())) in ext_norm_set
+            except OSError:
+                is_external = False
+            max_depth = 3 if is_external else 1
+            for f in _iter_safe_gguf_files(gdir, max_depth=max_depth):
                 if ingest._is_symlink_or_reparse(str(f)):
+                    continue
+                gguf_meta = model_resource_manager.inspect_gguf_metadata(f)
+                if is_external and not gguf_meta.get("valid"):
                     continue
                 meta = meta_by_file.get(f.name.lower())
                 name = meta["name"] if meta else f.stem.lower()
                 if name in seen:
                     continue
                 seen.add(name)
-                size_gb = round(f.stat().st_size / (1024**3), 2)
-                out.append(
-                    {
-                        "name": name,
-                        "path": str(f),
-                        "size_gb": size_gb,
-                        "runtime": meta.get("runtime", "llama.cpp")
-                        if meta
-                        else "llama.cpp",
-                        "model_type": "text",
-                        "category": "Coding & Agentic Reasoning (Ternary 27B)",
-                        "mmproj_path": "",
-                        "external": False,
-                    }
+                try:
+                    raw_bytes = f.stat().st_size
+                except OSError:
+                    continue
+                size_gb = round(raw_bytes / (1024**3), 2)
+                file_size_gb = (
+                    float(gguf_meta["file_size_gb"])
+                    if gguf_meta.get("valid")
+                    else round(raw_bytes / (1024**3), 3)
                 )
+                entry: Dict[str, Any] = {
+                    "name": name,
+                    "path": str(f),
+                    "size_gb": size_gb,
+                    "file_size_gb": file_size_gb,
+                    "runtime": meta.get("runtime", "llama.cpp")
+                    if meta
+                    else "llama.cpp",
+                    "model_type": "text",
+                    "quantization": parse_gguf_quantization(f.name),
+                    "is_external": is_external,
+                    "external": is_external,
+                    "source_root": str(gdir),
+                    "mmproj_path": "",
+                    "category": (
+                        meta.get("category", "Coding & Agentic Reasoning (Ternary 27B)")
+                        if meta
+                        else (
+                            "Imported Local GGUF" if is_external else "Local GGUF Model"
+                        )
+                    ),
+                }
+                if gguf_meta.get("valid"):
+                    entry["arch"] = str(gguf_meta.get("arch") or "llama")
+                    entry["native_ctx"] = int(gguf_meta.get("native_ctx") or 8192)
+                    entry["gguf_name"] = str(gguf_meta.get("name") or f.stem)
+                out.append(entry)
         # Merge externally indexed GGUF models from ~/.pai/gguf_index.json
         try:
             if __package__:
@@ -1236,7 +1321,7 @@ class SidecarRuntimeManager:
                     continue
                 if ingest._is_symlink_or_reparse(ipath):
                     continue
-                if iname.lower() in seen:
+                if iname.lower() in seen or iname in seen:
                     continue
                 seen.add(iname.lower())
                 out.append(
@@ -1254,11 +1339,13 @@ class SidecarRuntimeManager:
                         "quantization": im.get("quantization") or "GGUF",
                         "mmproj_path": str(im.get("mmproj_path") or ""),
                         "watch_folder": str(im.get("watch_folder") or ""),
+                        "source_root": str(im.get("watch_folder") or ""),
+                        "is_external": True,
                         "external": True,
                     }
                 )
-        except Exception:
-            pass
+        except Exception as _exc:
+            _log.debug("Skipping LocalGGUFIndexer merge: %s", _exc)
         return out
 
     def list_installed_local_image_models(self) -> List[Dict[str, Any]]:
@@ -1445,7 +1532,7 @@ class SidecarRuntimeManager:
                     if bin_path is None:
                         return False, (
                             f"llama-server executable not found for {'PrismML ternary' if is_ternary else 'llama.cpp'}. "
-                            "Click Install Model on ternary-bonsai-2.5-27b-q2_0 (or ptq1_0) to auto-provision."
+                            "Install a GGUF model from Model Manager to auto-provision llama-server."
                         )
 
                     if not target_gguf.is_file() or ingest._is_symlink_or_reparse(
