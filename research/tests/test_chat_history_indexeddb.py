@@ -68,7 +68,7 @@ const switchDeleteSaveBlock = extractBlock(
 );
 
 const saveTurnBlock = extractBlock(
-  "function saveTurnToSessionById(sessionId, userRecord, assistantRecord) {",
+  "function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options = {}) {",
   "function isSessionGenerating(sessionId) {"
 );
 
@@ -283,6 +283,8 @@ function buildSandbox({ localStorage, indexedDB }) {
     Array,
     Object,
     Error,
+    API_BASE: "http://127.0.0.1:0",
+    fetch: () => Promise.resolve({ ok: true }),
     localStorage,
     indexedDB,
     window: {
@@ -303,7 +305,7 @@ function buildSandbox({ localStorage, indexedDB }) {
     btnClearAllHistory: null,
     currentChatTitle: { textContent: "" },
     chatInput: { focus: () => {} },
-    messagesList: { innerHTML: "" },
+    messagesList: { innerHTML: "", setAttribute: () => {} },
     chatSessions: [],
     activeSessionId: null,
     chatHistory: [],
