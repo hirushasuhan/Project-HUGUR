@@ -3740,6 +3740,7 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
       </div>
     `;
     setSendButtonState("idle");
+    updateComposerContextBar(null);
     return;
   }
 
@@ -3789,6 +3790,8 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
             summoned_agents: localMeta.summoned_agents,
             learned_skill: localMeta.learned_skill,
             openui_state: localMeta.openui_state || null,
+            inference_telemetry: localMeta.inference_telemetry || null,
+            context_telemetry: localMeta.context_telemetry || null,
             sessionMsgRef: localMeta,
             turnMeta,
           }
@@ -3798,6 +3801,7 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
     }
   });
 
+  syncComposerContextBarFromMessages(hydratedSession?.messages || []);
   setSendButtonState("idle");
   const scrollContainer = document.getElementById("messages-scroll");
   if (scrollContainer) {
@@ -4178,6 +4182,7 @@ function loadSessionMessages(session) {
       </div>
     `;
     setSendButtonState("idle");
+    updateComposerContextBar(null);
     fetchAndHydrateSessionDag(session.id);
     return;
   }
@@ -4212,6 +4217,8 @@ function loadSessionMessages(session) {
             summoned_agents: item.summoned_agents,
             learned_skill: item.learned_skill,
             openui_state: item.openui_state || null,
+            inference_telemetry: item.inference_telemetry || null,
+            context_telemetry: item.context_telemetry || null,
             sessionMsgRef: item,
             turnMeta,
           });
@@ -4220,6 +4227,7 @@ function loadSessionMessages(session) {
       }
     });
   }
+  syncComposerContextBarFromMessages(session.messages || []);
 
   if (ongoingJob) {
     appendAssistantPlaceholder(ongoingJob.botMsgId, ongoingJob.isTeam);
@@ -5013,6 +5021,8 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         summoned_agents: data.summoned_agents || [],
         learned_skill: data.learned_skill || null,
         workflow_worthy: !!data.workflow_worthy,
+        inference_telemetry: data.inference_telemetry || null,
+        context_telemetry: data.context_telemetry || null,
         userPrompt: promptToSend,
         turn_id: data.assistant_turn_id || undefined,
         parent_turn_id: data.user_turn_id || undefined,
@@ -5046,6 +5056,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
           thought_graph_mermaid: data.thought_graph_mermaid,
           context_budget: data.context_budget,
           context_telemetry: data.context_telemetry,
+          inference_telemetry: data.inference_telemetry || null,
           visual_data: data.visual_data || null,
           sessionMsgRef: assistantMsgRecord,
         });
@@ -5436,6 +5447,8 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     workflow_worthy: !!res.workflow_worthy,
     openui_profile: res.openui_profile || "off",
     openui_state: null,
+    inference_telemetry: res.inference_telemetry || null,
+    context_telemetry: res.context_telemetry || null,
     turn_id: res.assistant_turn_id || undefined,
     parent_turn_id: res.user_turn_id || undefined,
     timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
@@ -5489,6 +5502,7 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
             thought_graph_mermaid: res.thought_graph_mermaid,
             context_budget: res.context_budget,
             context_telemetry: res.context_telemetry,
+            inference_telemetry: res.inference_telemetry || null,
             visual_data: res.visual_data || null,
             openui_state: assistantMsgRecord.openui_state,
             sessionMsgRef: assistantMsgRecord,
@@ -6335,6 +6349,228 @@ function isResponseWorkflowWorthy(text, userPrompt = "", extra = {}) {
   return hasToolTrace || hasCodeFence || hasSteps || (hasCli && (hasBuildOrFix || aTxt.length >= 180));
 }
 
+let composerContextBarEventsBound = false;
+
+function formatInferenceTelemetry(telemetry) {
+  if (!telemetry || typeof telemetry !== "object") return null;
+  const parts = [];
+  const tps = Number(telemetry.tokens_per_sec);
+  if (Number.isFinite(tps) && tps > 0) {
+    parts.push(`${tps.toFixed(1)} tok/s`);
+  }
+  const ttftMs = Number(telemetry.ttft_ms);
+  if (Number.isFinite(ttftMs) && ttftMs > 0) {
+    parts.push(`${(ttftMs / 1000).toFixed(2)}s TTFT`);
+  }
+  const compTok = Number(telemetry.completion_tokens);
+  if (Number.isFinite(compTok) && compTok > 0) {
+    parts.push(`${Math.round(compTok).toLocaleString()} tok`);
+  }
+  const totalMs = Number(telemetry.total_duration_ms);
+  if (parts.length === 0 && Number.isFinite(totalMs) && totalMs > 0) {
+    parts.push(`${(totalMs / 1000).toFixed(2)}s`);
+  }
+  if (parts.length === 0) return null;
+
+  const tipParts = [];
+  const promptTok = Number(telemetry.prompt_tokens);
+  if (Number.isFinite(promptTok) && promptTok >= 0 && telemetry.prompt_tokens !== null && telemetry.prompt_tokens !== undefined) {
+    tipParts.push(`Prompt: ${Math.round(promptTok).toLocaleString()} tok`);
+  }
+  const loadMs = Number(telemetry.load_duration_ms);
+  if (Number.isFinite(loadMs) && loadMs > 0) {
+    tipParts.push(`Load: ${(loadMs / 1000).toFixed(2)}s`);
+  }
+  if (Number.isFinite(totalMs) && totalMs > 0) {
+    tipParts.push(`Total: ${(totalMs / 1000).toFixed(2)}s`);
+  }
+  if (telemetry.engine && telemetry.engine !== "unknown") {
+    tipParts.push(`Engine: ${telemetry.engine}`);
+  }
+  if (telemetry.model) {
+    tipParts.push(`Model: ${telemetry.model}`);
+  }
+  return {
+    text: parts.join(" · "),
+    tooltip: tipParts.length > 0 ? tipParts.join(" · ") : parts.join(" · "),
+  };
+}
+
+function formatContextSectionLabel(rawKey) {
+  const cleaned = String(rawKey || "section")
+    .replace(/[_-]+/g, " ")
+    .trim();
+  if (!cleaned) return "Section";
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+function setComposerContextPopoverOpen(open) {
+  const bar = document.getElementById("composer-context-bar");
+  const popover = document.getElementById("composer-context-popover");
+  const btnSummary = document.getElementById("btn-composer-context-summary");
+  const btnToggle = document.getElementById("btn-composer-context-breakdown");
+  if (!bar || !popover) return;
+  const shouldOpen = !!open;
+  popover.classList.toggle("hidden", !shouldOpen);
+  bar.classList.toggle("popover-open", shouldOpen);
+  if (btnSummary) btnSummary.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
+  if (btnToggle) btnToggle.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
+}
+
+function initComposerContextBarEvents() {
+  if (composerContextBarEventsBound) return;
+  const bar = document.getElementById("composer-context-bar");
+  const btnSummary = document.getElementById("btn-composer-context-summary");
+  const btnToggle = document.getElementById("btn-composer-context-breakdown");
+  if (!bar) return;
+  composerContextBarEventsBound = true;
+
+  const toggleHandler = (e) => {
+    e.stopPropagation();
+    const popover = document.getElementById("composer-context-popover");
+    if (!popover) return;
+    setComposerContextPopoverOpen(popover.classList.contains("hidden"));
+  };
+  if (btnSummary) btnSummary.addEventListener("click", toggleHandler);
+  if (btnToggle) btnToggle.addEventListener("click", toggleHandler);
+
+  document.addEventListener("click", (e) => {
+    const popover = document.getElementById("composer-context-popover");
+    if (!popover || popover.classList.contains("hidden")) return;
+    if (!bar.contains(e.target)) {
+      setComposerContextPopoverOpen(false);
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      setComposerContextPopoverOpen(false);
+    }
+  });
+}
+
+function updateComposerContextBar(ctxTelemetry) {
+  initComposerContextBarEvents();
+  const bar = document.getElementById("composer-context-bar");
+  if (!bar) return;
+
+  if (!ctxTelemetry || typeof ctxTelemetry !== "object") {
+    bar.classList.add("hidden");
+    setComposerContextPopoverOpen(false);
+    return;
+  }
+
+  const numCtx = Number(ctxTelemetry.num_ctx);
+  if (!Number.isFinite(numCtx) || numCtx <= 0) {
+    bar.classList.add("hidden");
+    setComposerContextPopoverOpen(false);
+    return;
+  }
+
+  const usedRaw = Number(ctxTelemetry.total_tokens_est);
+  const used = Number.isFinite(usedRaw) && usedRaw >= 0 ? Math.round(usedRaw) : 0;
+  const utilRaw = Number(ctxTelemetry.utilization_pct);
+  const pct = Number.isFinite(utilRaw) && utilRaw >= 0
+    ? Math.min(100, utilRaw)
+    : Math.min(100, (used / numCtx) * 100);
+  const pctRounded = Math.round(pct);
+  const level = pct >= 90 ? "critical" : (pct >= 75 ? "warning" : "normal");
+
+  bar.setAttribute("data-level", level);
+  bar.classList.remove("hidden");
+
+  const modeRaw = String(ctxTelemetry.context_mode || "").trim();
+  const modeLabel = modeRaw ? `${modeRaw.charAt(0).toUpperCase()}${modeRaw.slice(1)} mode` : "";
+  const summaryParts = [
+    `Context ${used.toLocaleString()} / ${Math.round(numCtx).toLocaleString()} tok`,
+    `${pctRounded}%`,
+  ];
+  if (modeLabel) summaryParts.push(modeLabel);
+
+  const summaryEl = document.getElementById("composer-context-summary");
+  if (summaryEl) summaryEl.textContent = summaryParts.join(" · ");
+
+  const fillEl = document.getElementById("composer-context-fill");
+  if (fillEl) fillEl.style.width = `${pct.toFixed(1)}%`;
+
+  const trackEl = document.getElementById("composer-context-track");
+  if (trackEl) trackEl.setAttribute("aria-valuenow", String(pctRounded));
+
+  const metaEl = document.getElementById("composer-context-popover-meta");
+  if (metaEl) {
+    const metaBits = [`${used.toLocaleString()} / ${Math.round(numCtx).toLocaleString()} tok`];
+    if (ctxTelemetry.tier) metaBits.push(String(ctxTelemetry.tier));
+    metaEl.textContent = metaBits.join(" · ");
+  }
+
+  const sectionsEl = document.getElementById("composer-context-sections");
+  if (sectionsEl) {
+    sectionsEl.innerHTML = "";
+    const sections = (ctxTelemetry.sections && typeof ctxTelemetry.sections === "object")
+      ? Object.entries(ctxTelemetry.sections)
+        .filter(([, v]) => Number.isFinite(Number(v)) && Number(v) > 0)
+        .sort((a, b) => Number(b[1]) - Number(a[1]))
+      : [];
+    if (sections.length === 0) {
+      const emptyRow = document.createElement("div");
+      emptyRow.className = "composer-context-section-row";
+      const emptyName = document.createElement("span");
+      emptyName.className = "composer-context-section-name";
+      emptyName.textContent = "No section breakdown recorded";
+      emptyRow.appendChild(emptyName);
+      sectionsEl.appendChild(emptyRow);
+    } else {
+      sections.forEach(([key, val]) => {
+        const tokCount = Math.round(Number(val));
+        const sharePct = numCtx > 0 ? Math.round((tokCount / numCtx) * 100) : 0;
+        const row = document.createElement("div");
+        row.className = "composer-context-section-row";
+        const nameEl = document.createElement("span");
+        nameEl.className = "composer-context-section-name";
+        nameEl.textContent = formatContextSectionLabel(key);
+        const valEl = document.createElement("span");
+        valEl.className = "composer-context-section-val";
+        valEl.textContent = `${tokCount.toLocaleString()} tok (${sharePct}%)`;
+        row.appendChild(nameEl);
+        row.appendChild(valEl);
+        sectionsEl.appendChild(row);
+      });
+    }
+  }
+
+  const footerEl = document.getElementById("composer-context-footer");
+  if (footerEl) {
+    footerEl.innerHTML = "";
+    const compacted = Number(ctxTelemetry.compacted_turns);
+    const compactedCount = Number.isFinite(compacted) && compacted >= 0 ? Math.round(compacted) : 0;
+    const leftSpan = document.createElement("span");
+    leftSpan.textContent = `Compacted turns: ${compactedCount}`;
+    footerEl.appendChild(leftSpan);
+
+    const saved = Number(ctxTelemetry.saved_tokens_est);
+    if (Number.isFinite(saved) && saved > 0) {
+      const rightSpan = document.createElement("span");
+      rightSpan.textContent = `Saved: ${Math.round(saved).toLocaleString()} tok`;
+      footerEl.appendChild(rightSpan);
+    }
+  }
+}
+
+function syncComposerContextBarFromMessages(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    updateComposerContextBar(null);
+    return;
+  }
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m && m.role === "assistant" && m.context_telemetry && typeof m.context_telemetry === "object") {
+      updateComposerContextBar(m.context_telemetry);
+      return;
+    }
+  }
+  updateComposerContextBar(null);
+}
+
 function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "", thinking = "", extra = {}) {
   const msg = document.getElementById(id);
   if (!msg) return;
@@ -6690,6 +6926,10 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
   }
   const versionSwitcherHtml = renderVersionSwitcherHtml(turnMeta);
   const showSaveSkillBtn = !!(promptForRetry && isResponseWorkflowWorthy(text, promptForRetry, extra));
+  const telemetryView = formatInferenceTelemetry(extra && extra.inference_telemetry);
+  const telemetryHtml = telemetryView
+    ? `<span class="msg-footer-telemetry" title="${escapeHtml(telemetryView.tooltip)}">${escapeHtml(telemetryView.text)}</span>`
+    : "";
   html += `
     <div class="msg-footer-actions">
       ${versionSwitcherHtml}
@@ -6723,10 +6963,15 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
           </button>
         ` : ""}
       </div>
+      ${telemetryHtml}
     </div>
   `;
 
   body.innerHTML = html;
+
+  if (extra && extra.context_telemetry && typeof extra.context_telemetry === "object") {
+    updateComposerContextBar(extra.context_telemetry);
+  }
 
   if (usesHybridOpenUI) {
     const hybridHost = body.querySelector(".msg-hybrid-content");

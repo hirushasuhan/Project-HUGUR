@@ -23,6 +23,7 @@ import io
 import json
 import logging
 import logging.handlers
+import math
 import os
 import platform
 import queue
@@ -5915,6 +5916,7 @@ def _execute_local_ollama_query(
     timeout: float = 150.0,
     on_token: Optional[Any] = None,
     abort_fn: Optional[Any] = None,
+    metrics_out: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, str]:
     """Execute inference against local Ollama server on 127.0.0.1:11434 or llama.cpp sidecar for Ternary Bonsai GGUF."""
     low_m = (model_name or "").strip().lower()
@@ -5931,6 +5933,7 @@ def _execute_local_ollama_query(
             timeout=timeout,
             on_token=on_token,
             abort_fn=abort_fn,
+            metrics_out=metrics_out,
         )
     # Pre-inference swapper: evict resident llama.cpp / unrelated Ollama models before booting new Ollama model
     try:
@@ -5963,17 +5966,31 @@ def _execute_local_ollama_query(
         payload["images"] = images
     req_data = json.dumps(payload).encode("utf-8")
 
+    _OLLAMA_METRIC_KEYS = (
+        "eval_count",
+        "eval_duration",
+        "prompt_eval_count",
+        "prompt_eval_duration",
+        "load_duration",
+        "total_duration",
+    )
+
     for attempt in range(2):
+        if isinstance(metrics_out, dict):
+            metrics_out.clear()
         req = urllib.request.Request(
             ollama_url,
             data=req_data,
             headers={"Content-Type": "application/json"},
             method="POST",
         )
+        t_start = time.monotonic()
+        first_token_ts: Optional[float] = None
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 if use_stream and hasattr(resp, "readline"):
                     chunks: List[str] = []
+                    done_obj: Dict[str, Any] = {}
                     while True:
                         if callable(abort_fn) and abort_fn():
                             return False, "Generation cancelled by user"
@@ -5986,9 +6003,15 @@ def _execute_local_ollama_query(
                         try:
                             obj = json.loads(ln)
                         except Exception:
+                            _log.debug(
+                                "_execute_local_ollama_query stream line JSON parse failed",
+                                exc_info=True,
+                            )
                             continue
                         tok = obj.get("response") or ""
                         if tok:
+                            if first_token_ts is None:
+                                first_token_ts = time.monotonic()
                             chunks.append(tok)
                             try:
                                 on_token(tok)
@@ -5998,9 +6021,34 @@ def _execute_local_ollama_query(
                                     exc_info=True,
                                 )
                         if obj.get("done"):
+                            done_obj = obj
                             break
+                    if isinstance(metrics_out, dict):
+                        metrics_out["engine"] = "ollama"
+                        metrics_out["model"] = model_name
+                        metrics_out["streamed"] = True
+                        metrics_out["wall_elapsed_ms"] = round(
+                            (time.monotonic() - t_start) * 1000.0, 2
+                        )
+                        if first_token_ts is not None:
+                            metrics_out["ttft_ms"] = round(
+                                (first_token_ts - t_start) * 1000.0, 2
+                            )
+                        for mk in _OLLAMA_METRIC_KEYS:
+                            if mk in done_obj and done_obj[mk] is not None:
+                                metrics_out[mk] = done_obj[mk]
                     return True, "".join(chunks)
                 d = json.loads(resp.read().decode("utf-8"))
+                if isinstance(metrics_out, dict):
+                    metrics_out["engine"] = "ollama"
+                    metrics_out["model"] = model_name
+                    metrics_out["streamed"] = False
+                    metrics_out["wall_elapsed_ms"] = round(
+                        (time.monotonic() - t_start) * 1000.0, 2
+                    )
+                    for mk in _OLLAMA_METRIC_KEYS:
+                        if mk in d and d[mk] is not None:
+                            metrics_out[mk] = d[mk]
                 return True, d.get("response", "")
         except urllib.error.HTTPError as exc:
             err_detail = ""
@@ -6878,8 +6926,11 @@ def _execute_local_with_failover(
     on_reset: Optional[Any] = None,
     abort_fn: Optional[Any] = None,
     virtual_route: bool = True,
+    metrics_out: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, str, str]:
     """Run local inference and seamlessly fail over to fitting models on RAM/VRAM headroom blocks."""
+    if isinstance(metrics_out, dict):
+        metrics_out.clear()
     ok, res = _execute_local_ollama_query(
         primary_model,
         prompt,
@@ -6889,6 +6940,7 @@ def _execute_local_with_failover(
         timeout=timeout,
         on_token=on_token,
         abort_fn=abort_fn,
+        metrics_out=metrics_out,
     )
     if ok:
         return True, res, primary_model
@@ -6931,6 +6983,8 @@ def _execute_local_with_failover(
                         "_execute_local_with_failover (line 3221) suppressed exception",
                         exc_info=True,
                     )
+            if isinstance(metrics_out, dict):
+                metrics_out.clear()
             ok_fb, res_fb = _execute_local_ollama_query(
                 cand,
                 prompt,
@@ -6940,6 +6994,7 @@ def _execute_local_with_failover(
                 timeout=timeout,
                 on_token=on_token,
                 abort_fn=abort_fn,
+                metrics_out=metrics_out,
             )
             if ok_fb:
                 label = (
@@ -6956,6 +7011,148 @@ def _execute_local_with_failover(
             "Close heavy background apps, pick a smaller local model (such as `qwen3.5:4b` or `llama3.2:3b`), or enable Cloud AI."
         )
     return False, res, primary_model
+
+
+def _safe_pos_float(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num <= 0.0:
+        return None
+    return num
+
+
+def _safe_nonneg_int(val: Any) -> Optional[int]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = int(val)
+    except (TypeError, ValueError):
+        return None
+    return num if num >= 0 else None
+
+
+def _normalize_inference_telemetry(
+    raw_metrics: Optional[Dict[str, Any]],
+    *,
+    fallback_elapsed_ms: Optional[float] = None,
+    model: str = "",
+    engine: str = "",
+) -> Optional[Dict[str, Any]]:
+    """Normalize raw Ollama/llama.cpp timing metrics into a consistent inference_telemetry payload."""
+    raw = raw_metrics if isinstance(raw_metrics, dict) else {}
+    resolved_engine = str(raw.get("engine") or engine or "").strip()
+    resolved_model = str(raw.get("model") or model or "").strip()
+
+    tokens_per_sec: Optional[float] = None
+    ttft_ms: Optional[float] = None
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    load_duration_ms: Optional[float] = None
+    total_duration_ms: Optional[float] = None
+
+    wall_ms = _safe_pos_float(raw.get("wall_elapsed_ms"))
+    fb_ms = _safe_pos_float(fallback_elapsed_ms)
+
+    if resolved_engine == "ollama" or any(
+        k in raw for k in ("eval_count", "eval_duration", "total_duration")
+    ):
+        resolved_engine = resolved_engine or "ollama"
+        eval_count = _safe_nonneg_int(raw.get("eval_count"))
+        prompt_eval_count = _safe_nonneg_int(raw.get("prompt_eval_count"))
+        eval_dur_ns = _safe_pos_float(raw.get("eval_duration"))
+        prompt_dur_ns = _safe_pos_float(raw.get("prompt_eval_duration"))
+        load_dur_ns = _safe_pos_float(raw.get("load_duration"))
+        total_dur_ns = _safe_pos_float(raw.get("total_duration"))
+
+        if eval_count is not None and eval_count > 0:
+            completion_tokens = eval_count
+        if prompt_eval_count is not None:
+            prompt_tokens = prompt_eval_count
+        if completion_tokens is not None and eval_dur_ns is not None:
+            tps = completion_tokens / (eval_dur_ns / 1e9)
+            if math.isfinite(tps) and tps > 0.0:
+                tokens_per_sec = round(tps, 1)
+        if load_dur_ns is not None:
+            load_duration_ms = round(load_dur_ns / 1e6, 1)
+        if total_dur_ns is not None:
+            total_duration_ms = round(total_dur_ns / 1e6, 1)
+        elif wall_ms is not None:
+            total_duration_ms = round(wall_ms, 1)
+
+        raw_ttft = _safe_pos_float(raw.get("ttft_ms"))
+        if raw_ttft is not None:
+            ttft_ms = round(raw_ttft, 1)
+        elif prompt_dur_ns is not None or load_dur_ns is not None:
+            ttft_ms = round(((prompt_dur_ns or 0.0) + (load_dur_ns or 0.0)) / 1e6, 1)
+
+    elif resolved_engine == "llama.cpp" or "timings" in raw or "usage" in raw:
+        resolved_engine = resolved_engine or "llama.cpp"
+        timings = raw.get("timings") if isinstance(raw.get("timings"), dict) else {}
+        usage = raw.get("usage") if isinstance(raw.get("usage"), dict) else {}
+
+        u_comp = _safe_nonneg_int(usage.get("completion_tokens"))
+        t_pred = _safe_nonneg_int(timings.get("predicted_n"))
+        comp_tok = (
+            u_comp
+            if (u_comp is not None and u_comp > 0)
+            else (t_pred if (t_pred is not None and t_pred > 0) else None)
+        )
+        completion_tokens = comp_tok
+
+        u_prompt = _safe_nonneg_int(usage.get("prompt_tokens"))
+        t_prompt = _safe_nonneg_int(timings.get("prompt_n"))
+        prompt_tokens = u_prompt if u_prompt is not None else t_prompt
+
+        tps_direct = _safe_pos_float(timings.get("predicted_per_second"))
+        pred_ms = _safe_pos_float(timings.get("predicted_ms"))
+        prompt_ms = _safe_pos_float(timings.get("prompt_ms"))
+        if tps_direct is not None:
+            tokens_per_sec = round(tps_direct, 1)
+        elif completion_tokens is not None and pred_ms is not None:
+            tps_calc = completion_tokens / (pred_ms / 1000.0)
+            if math.isfinite(tps_calc) and tps_calc > 0.0:
+                tokens_per_sec = round(tps_calc, 1)
+
+        raw_ttft = _safe_pos_float(raw.get("ttft_ms"))
+        if raw_ttft is not None:
+            ttft_ms = round(raw_ttft, 1)
+        elif prompt_ms is not None:
+            ttft_ms = round(prompt_ms, 1)
+
+        if wall_ms is not None:
+            total_duration_ms = round(wall_ms, 1)
+        elif prompt_ms is not None or pred_ms is not None:
+            total_duration_ms = round((prompt_ms or 0.0) + (pred_ms or 0.0), 1)
+
+    if total_duration_ms is None:
+        if wall_ms is not None:
+            total_duration_ms = round(wall_ms, 1)
+        elif fb_ms is not None:
+            total_duration_ms = round(fb_ms, 1)
+
+    if (
+        tokens_per_sec is None
+        and ttft_ms is None
+        and completion_tokens is None
+        and prompt_tokens is None
+        and total_duration_ms is None
+    ):
+        return None
+
+    return {
+        "tokens_per_sec": tokens_per_sec,
+        "ttft_ms": ttft_ms,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "load_duration_ms": load_duration_ms,
+        "total_duration_ms": total_duration_ms,
+        "engine": resolved_engine or "unknown",
+        "model": resolved_model,
+    }
 
 
 def run_local_model_fusion(
@@ -17222,6 +17419,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         stream_cb = _on_stream_token if task_id else None
         reset_cb = _reset_stream_state if task_id else None
         abort_cb = _is_job_aborted if task_id else None
+        turn_t0 = time.monotonic()
+        local_metrics: Dict[str, Any] = {}
 
         def _invoke_active_llm(
             sys_p: str, usr_p: str, allow_stream: bool = False
@@ -17241,6 +17440,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     on_reset=rcb,
                     abort_fn=abort_cb,
                     virtual_route=False,
+                    metrics_out=local_metrics,
                 )
                 return ok_d, rep_d
             if can_use_cloud and (is_cloud_model(model) or is_virtual):
@@ -17269,6 +17469,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     on_reset=rcb,
                     abort_fn=abort_cb,
                     virtual_route=True,
+                    metrics_out=local_metrics,
                 )
                 return ok_v, rep_v
             return False, ""
@@ -17456,6 +17657,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 on_reset=reset_cb,
                 abort_fn=abort_cb,
                 virtual_route=False,
+                metrics_out=local_metrics,
             )
             if ok_l:
                 reply_text = res_l
@@ -17542,6 +17744,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             on_reset=reset_cb,
                             abort_fn=abort_cb,
                             virtual_route=True,
+                            metrics_out=local_metrics,
                         )
                         if ok_l:
                             reply_text = res_l
@@ -17593,6 +17796,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         on_reset=reset_cb,
                         abort_fn=abort_cb,
                         virtual_route=True,
+                        metrics_out=local_metrics,
                     )
                     actual_model_used = f"{used_fb} (offline fallback)"
                     if ok_l:
@@ -17644,6 +17848,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             on_reset=reset_cb,
                             abort_fn=abort_cb,
                             virtual_route=True,
+                            metrics_out=local_metrics,
                         )
                         actual_model_used = f"{used_fb} (local fallback)"
                         if ok_l:
@@ -17680,6 +17885,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 on_reset=reset_cb,
                 abort_fn=abort_cb,
                 virtual_route=False,
+                metrics_out=local_metrics,
             )
             if ok_l:
                 reply_text = res_l
@@ -18151,6 +18357,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     exc_info=True,
                 )
 
+        fallback_elapsed_ms = (
+            round((time.monotonic() - turn_t0) * 1000.0, 1)
+            if "turn_t0" in locals()
+            else None
+        )
+        inferred_engine = (
+            "cloud" if (not local_metrics and is_cloud_model(actual_model_used)) else ""
+        )
+        inference_telemetry = _normalize_inference_telemetry(
+            local_metrics if "local_metrics" in locals() else None,
+            fallback_elapsed_ms=fallback_elapsed_ms,
+            model=actual_model_used,
+            engine=inferred_engine,
+        )
+
         return {
             "success": True,
             "response": reply_text,
@@ -18165,6 +18386,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "context_telemetry": _safe_asdict(ctx_telemetry)
             if "ctx_telemetry" in locals()
             else None,
+            "inference_telemetry": inference_telemetry,
             "context_mode": context_mode_eval.mode
             if "context_mode_eval" in locals()
             else "chat",
@@ -18504,6 +18726,8 @@ def _persist_chat_turn_and_enrich(
         "workspace_attached": bool(_tr_meta.get("attach_workspace", False)),
         "model": res.get("model", fallback_model),
         "openui_profile": res.get("openui_profile", "off"),
+        "inference_telemetry": res.get("inference_telemetry"),
+        "context_telemetry": res.get("context_telemetry"),
         "timestamp": time.strftime("%I:%M %p"),
     }
     dag_parent = body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
