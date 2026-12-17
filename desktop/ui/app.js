@@ -16586,57 +16586,187 @@ function applySystemCapabilitiesToUI(caps) {
   }
 }
 
-async function loadDoctorTelemetry() {
-  try {
-    const res = await fetch(`${API_BASE}/api/doctor`);
-    const data = await res.json();
-    const hw = data.hardware || {};
-    if (data.platform_os) {
-      applyPlatformOsCopy(data.platform_os);
+function renderInlineFitMatrix(matrixRows, deepSnap, isWinPlatform) {
+  const snap = deepSnap || {};
+  const tierBadge = document.getElementById("hw-compute-tier-badge");
+  const tier = (snap.budget && snap.budget.compute_tier) || "BALANCED";
+  if (tierBadge) {
+    const spillRisk = snap.vram_spillover_risk != null ? snap.vram_spillover_risk : snap.wddm_spillover_risk;
+    const spillTag = spillRisk ? (isWinPlatform ? " | WDDM SPILL" : " | VRAM SPILL") : "";
+    tierBadge.textContent = `TIER: ${tier}${spillTag}`;
+    tierBadge.className = "badge " + (tier === "COMPRESSED" ? "badge-unverified" : "badge-info");
+  }
+  const advEl = document.getElementById("hw-inline-advisory");
+  if (advEl) {
+    const advs = Array.isArray(snap.advisories) ? snap.advisories : [];
+    if (advs.length > 0) {
+      advEl.textContent = advs.join(" | ");
+      advEl.classList.remove("hidden");
+      advEl.classList.add("warn");
+    } else {
+      advEl.classList.add("hidden");
     }
-    const isWinPlatform = _detectedPlatformOs === "windows" || String(data.platform_os || "").toLowerCase() === "windows";
+  }
+  const listEl = document.getElementById("hw-fit-matrix-list");
+  if (!listEl) return;
+  listEl.replaceChildren();
+  const rows = Array.isArray(matrixRows) ? matrixRows : [];
+  if (rows.length === 0) {
+    const emptyMsg = document.createElement("div");
+    emptyMsg.className = "hw-fit-meta";
+    emptyMsg.textContent = "No local GGUF/Ollama models found for KV-cache sizing.";
+    listEl.appendChild(emptyMsg);
+    return;
+  }
+  rows.slice(0, 6).forEach((m) => {
+    const row = document.createElement("div");
+    row.className = "hw-fit-row";
+    const top = document.createElement("div");
+    top.className = "hw-fit-row-top";
+    const titleEl = document.createElement("strong");
+    titleEl.textContent = m.model || m.model_id || m.name || "model";
+    const badgeEl = document.createElement("span");
+    badgeEl.className = "badge " + (m.fit_mode === "GPU_FULL" ? "badge-verified" : m.fit_mode === "LOW_HEADROOM_WARN" ? "badge-contradicted" : "badge-unverified");
+    badgeEl.textContent = m.fit_mode || "UNKNOWN";
+    top.appendChild(titleEl);
+    top.appendChild(badgeEl);
+    const metaEl = document.createElement("div");
+    metaEl.className = "hw-fit-meta";
+    metaEl.textContent = `ctx=${m.recommended_ctx_size ?? "?"} · kv=${m.kv_dtype || "q8_0"} (${m.kv_cache_gb ?? "?"} GB) · layers=${m.n_gpu_layers ?? "?"} · cache_ram=${m.cache_ram_mb ?? 0} MB`;
+    row.appendChild(top);
+    row.appendChild(metaEl);
+    listEl.appendChild(row);
+  });
+}
 
-    const elPlatform = document.getElementById("doc-platform");
-    if (elPlatform) {
-      elPlatform.textContent = hw.os || data.platform || window.__HUGUR_CAPABILITIES__?.os_family || "Unknown OS";
+function applyDoctorHardwareTelemetry(data, options) {
+  if (!data || typeof data !== "object") return;
+  const opts = options || {};
+  const hw = data.hardware || {};
+  const deep = data.deep_hardware || {};
+  const deepCpu = deep.cpu || {};
+  const deepMem = deep.memory || {};
+  if (data.platform_os && typeof applyPlatformOsCopy === "function") {
+    applyPlatformOsCopy(data.platform_os);
+  }
+  const detectedOs = typeof _detectedPlatformOs !== "undefined" ? _detectedPlatformOs : "";
+  const isWinPlatform =
+    detectedOs === "windows" ||
+    String(data.platform_os || "").toLowerCase() === "windows" ||
+    String(deep.os_backend || "").toLowerCase() === "win32";
+
+  const elPlatform = document.getElementById("doc-platform");
+  const platformText = hw.os || data.platform || deep.os || (typeof window !== "undefined" && window.__HUGUR_CAPABILITIES__?.os_family);
+  if (elPlatform && (platformText || data.hardware)) {
+    elPlatform.textContent = platformText || "Unknown OS";
+  }
+
+  const elCpu = document.getElementById("doc-cpu");
+  if (elCpu) {
+    const cpuName = hw.cpu || deepCpu.name;
+    const isaOn = Object.keys(deepCpu.isa || {}).filter((k) => deepCpu.isa[k]).join(",");
+    elCpu.textContent = cpuName
+      ? `${cpuName} (${deepCpu.physical_cores || hw.cores || "?"}C/${deepCpu.logical_cores || hw.threads || "?"}T${isaOn ? ", " + isaOn.toUpperCase() : ""})`
+      : "Multi-Core CPU";
+  }
+
+  const elGpu = document.getElementById("doc-gpu");
+  if (elGpu) {
+    if (Array.isArray(hw.gpus) && hw.gpus.length > 0) {
+      elGpu.textContent = hw.gpus.join(", ");
+    } else if (deep.gpu && Array.isArray(deep.gpu.gpus) && deep.gpu.gpus.length > 0) {
+      elGpu.textContent = deep.gpu.gpus
+        .map((g) => (g.vram_total_mb ? `${g.name || "Graphics Adapter"} (${(g.vram_total_mb / 1024).toFixed(1)} GB VRAM)` : g.name || "Graphics Adapter"))
+        .join(", ");
+    } else if (data.hardware) {
+      elGpu.textContent = "Graphics Controller";
     }
+  }
 
-    const elCpu = document.getElementById("doc-cpu");
-    const deep = data.deep_hardware || {};
-    const deepCpu = deep.cpu || {};
-    if (elCpu) {
-      const isaOn = Object.keys(deepCpu.isa || {}).filter((k) => deepCpu.isa[k]).join(",");
-      elCpu.textContent = hw.cpu
-        ? `${hw.cpu} (${deepCpu.physical_cores || hw.cores}C/${deepCpu.logical_cores || hw.threads}T${isaOn ? ", " + isaOn.toUpperCase() : ""})`
-        : "Multi-Core CPU";
-    }
-
-    const elGpu = document.getElementById("doc-gpu");
-    if (elGpu) {
-      elGpu.textContent = Array.isArray(hw.gpus) && hw.gpus.length > 0 ? hw.gpus.join(", ") : "Graphics Controller";
-    }
-
-    const elRam = document.getElementById("doc-ram");
-    const ramObj = data.ram || {};
-    if (elRam) {
-      const avGb = ramObj.available_gb != null ? `${ramObj.available_gb} GB Free` : "";
-      const comPct = ramObj.commit_pct != null ? ` | Commit ${ramObj.commit_pct}%` : "";
-      elRam.textContent = hw.ram_total_gb ? `${hw.ram_total_gb} GB Total (${avGb}${comPct})` : (ramObj.total_gb ? `${ramObj.total_gb} GB` : "16 GB");
-    }
-
-    const elVram = document.getElementById("doc-vram");
-    if (elVram) {
-      const gpus = (deep.gpu && deep.gpu.gpus) || [];
-      const g0 = gpus[0] || {};
-      if (g0.vram_free_mb != null && g0.vram_total_mb != null) {
-        const tempStr = g0.temp_c != null ? `, ${g0.temp_c}°C` : "";
-        const spillRisk = deep.vram_spillover_risk != null ? deep.vram_spillover_risk : deep.wddm_spillover_risk;
-        const spill = spillRisk ? (isWinPlatform ? " [WDDM Spill Risk]" : " [VRAM Spill Risk]") : "";
-        elVram.textContent = `${g0.vram_free_mb} / ${g0.vram_total_mb} MB Free${tempStr}${spill}`;
-      } else {
-        elVram.textContent = g0.name ? `${g0.name} (Shared/Vulkan)` : "Shared Graphics";
+  const elRam = document.getElementById("doc-ram");
+  const ramObj = data.ram || (deepMem.total_phys_mb != null
+    ? {
+        total_gb: Math.round((deepMem.total_phys_mb / 1024) * 100) / 100,
+        available_gb: deepMem.avail_phys_mb != null ? Math.round((deepMem.avail_phys_mb / 1024) * 100) / 100 : null,
+        commit_pct: deepMem.commit_pct,
       }
+    : {});
+  if (elRam) {
+    const avGb = ramObj.available_gb != null ? `${ramObj.available_gb} GB Free` : "";
+    const comPct = ramObj.commit_pct != null ? ` | Commit ${ramObj.commit_pct}%` : "";
+    const totalGb = hw.ram_total_gb || ramObj.total_gb;
+    if (totalGb) {
+      elRam.textContent = `${totalGb} GB Total (${avGb}${comPct})`;
+    } else if (data.ram || data.hardware) {
+      elRam.textContent = "16 GB";
     }
+  }
+
+  const elVram = document.getElementById("doc-vram");
+  if (elVram && deep.gpu) {
+    const gpus = (deep.gpu && deep.gpu.gpus) || [];
+    const g0 = gpus[0] || {};
+    if (g0.vram_free_mb != null && g0.vram_total_mb != null) {
+      const tempStr = g0.temp_c != null ? `, ${g0.temp_c}°C` : "";
+      const spillRisk = deep.vram_spillover_risk != null ? deep.vram_spillover_risk : deep.wddm_spillover_risk;
+      const spill = spillRisk ? (isWinPlatform ? " [WDDM Spill Risk]" : " [VRAM Spill Risk]") : "";
+      elVram.textContent = `${g0.vram_free_mb} / ${g0.vram_total_mb} MB Free${tempStr}${spill}`;
+    } else {
+      elVram.textContent = g0.name ? `${g0.name} (Shared/Vulkan)` : "Shared Graphics";
+    }
+  }
+
+  const inlineProfSel = document.getElementById("setting-hw-profile");
+  if (inlineProfSel && !opts.keepProfile && data.profile) {
+    inlineProfSel.value = data.profile;
+    if (typeof _activeHwProfile !== "undefined") {
+      _activeHwProfile = data.profile;
+      _hwProfileInitialized = true;
+    }
+    if (typeof syncHardwareProfileSelects === "function") {
+      syncHardwareProfileSelects(data.profile);
+    }
+  }
+
+  if (Array.isArray(data.fit_matrix)) {
+    if (typeof applyFitMatrixRows === "function") {
+      applyFitMatrixRows(data.fit_matrix);
+    }
+    renderInlineFitMatrix(data.fit_matrix, deep, isWinPlatform);
+  }
+
+  const elStorage = document.getElementById("doc-storage");
+  const storageObj = hw.storage || deep.storage;
+  if (elStorage) {
+    if (storageObj && storageObj.free_gb != null && storageObj.total_gb != null) {
+      elStorage.textContent = `${storageObj.free_gb} GB Free / ${storageObj.total_gb} GB Total (${storageObj.drive})`;
+    } else if (data.hardware) {
+      elStorage.textContent = "Disk Storage Ready";
+    }
+  }
+
+  const elModel = document.getElementById("doc-model");
+  if (elModel && (data.active_model || data.hardware)) {
+    elModel.textContent = data.active_model || (typeof activeModel !== "undefined" ? activeModel : "");
+  }
+
+  const elPython = document.getElementById("doc-python");
+  if (elPython && (data.python_version || data.hardware)) {
+    elPython.textContent = data.python_version || "3.14";
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.applyDoctorHardwareTelemetry = applyDoctorHardwareTelemetry;
+}
+
+async function loadDoctorTelemetry(opts) {
+  try {
+    const freshParam = opts && opts.fresh ? "&fresh=1" : "";
+    const res = await fetch(`${API_BASE}/api/doctor?include_fit_matrix=1${freshParam}`);
+    const data = await res.json();
+    const deep = data.deep_hardware || {};
+    applyDoctorHardwareTelemetry(data);
 
     refreshRuntimeDiagnosticsSummary();
 
@@ -16649,17 +16779,16 @@ async function loadDoctorTelemetry() {
           try {
             const profSelEl = document.getElementById("setting-hw-profile");
             const activeProf = (profSelEl && profSelEl.value) || "auto_balanced";
-            const [deepRes, fitRes] = await Promise.all([
-              fetch(`${API_BASE}/api/hardware/deep_status`),
-              fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(activeProf)}`),
-            ]);
+            const deepRes = await fetch(
+              `${API_BASE}/api/hardware/deep_status?include_fit_matrix=1&profile=${encodeURIComponent(activeProf)}`
+            );
             const deepData = await deepRes.json();
-            const fitData = await fitRes.json();
+            applyDoctorHardwareTelemetry(deepData);
             const payload = {
               ...(deepData.deep_hardware || deep || {}),
               profile: deepData.profile || activeProf,
               sidecar_slots: (deepData.sidecar_telemetry && deepData.sidecar_telemetry.slots) || [],
-              fit_matrix: fitData.matrix || [],
+              fit_matrix: deepData.fit_matrix || [],
             };
             await window.HugurMcpAppHost.openPane("ui://hugur/hardware-resource-inspector", payload);
           } catch (err) {
@@ -16669,76 +16798,27 @@ async function loadDoctorTelemetry() {
       });
     }
 
-    // Inline Hardware & Context Resource Manager Controls
-    const renderInlineFitMatrix = (matrixRows, deepSnap) => {
-      const tierBadge = document.getElementById("hw-compute-tier-badge");
-      const tier = (deepSnap.budget && deepSnap.budget.compute_tier) || "BALANCED";
-      if (tierBadge) {
-        const spillRisk = deepSnap.vram_spillover_risk != null ? deepSnap.vram_spillover_risk : deepSnap.wddm_spillover_risk;
-        const spillTag = spillRisk ? (isWinPlatform ? " | WDDM SPILL" : " | VRAM SPILL") : "";
-        tierBadge.textContent = `TIER: ${tier}${spillTag}`;
-        tierBadge.className = "badge " + (tier === "COMPRESSED" ? "badge-unverified" : "badge-info");
-      }
-      const advEl = document.getElementById("hw-inline-advisory");
-      if (advEl) {
-        const advs = Array.isArray(deepSnap.advisories) ? deepSnap.advisories : [];
-        if (advs.length > 0) {
-          advEl.textContent = advs.join(" | ");
-          advEl.classList.remove("hidden");
-          advEl.classList.add("warn");
-        } else {
-          advEl.classList.add("hidden");
-        }
-      }
-      const listEl = document.getElementById("hw-fit-matrix-list");
-      if (!listEl) return;
-      listEl.replaceChildren();
-      const rows = Array.isArray(matrixRows) ? matrixRows : [];
-      if (rows.length === 0) {
-        const emptyMsg = document.createElement("div");
-        emptyMsg.className = "hw-fit-meta";
-        emptyMsg.textContent = "No local GGUF/Ollama models found for KV-cache sizing.";
-        listEl.appendChild(emptyMsg);
-        return;
-      }
-      rows.slice(0, 6).forEach((m) => {
-        const row = document.createElement("div");
-        row.className = "hw-fit-row";
-        const top = document.createElement("div");
-        top.className = "hw-fit-row-top";
-        const titleEl = document.createElement("strong");
-        titleEl.textContent = m.model || m.model_id || m.name || "model";
-        const badgeEl = document.createElement("span");
-        badgeEl.className = "badge " + (m.fit_mode === "GPU_FULL" ? "badge-verified" : m.fit_mode === "LOW_HEADROOM_WARN" ? "badge-contradicted" : "badge-unverified");
-        badgeEl.textContent = m.fit_mode || "UNKNOWN";
-        top.appendChild(titleEl);
-        top.appendChild(badgeEl);
-        const metaEl = document.createElement("div");
-        metaEl.className = "hw-fit-meta";
-        metaEl.textContent = `ctx=${m.recommended_ctx_size ?? "?"} · kv=${m.kv_dtype || "q8_0"} (${m.kv_cache_gb ?? "?"} GB) · layers=${m.n_gpu_layers ?? "?"} · cache_ram=${m.cache_ram_mb ?? 0} MB`;
-        row.appendChild(top);
-        row.appendChild(metaEl);
-        listEl.appendChild(row);
-      });
-    };
-
     const inlineProfSel = document.getElementById("setting-hw-profile");
     const refreshInlineMatrix = async (profOverride) => {
       try {
-        const prof = profOverride || (inlineProfSel && inlineProfSel.value) || _activeHwProfile || "auto_balanced";
-        const [dRes, mRes] = await Promise.all([
-          fetch(`${API_BASE}/api/hardware/deep_status`),
-          fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(prof)}`),
-        ]);
+        const prof =
+          profOverride ||
+          (inlineProfSel && inlineProfSel.value) ||
+          (typeof _activeHwProfile !== "undefined" ? _activeHwProfile : "") ||
+          "auto_balanced";
+        const dRes = await fetch(
+          `${API_BASE}/api/hardware/deep_status?include_fit_matrix=1&profile=${encodeURIComponent(prof)}`
+        );
         const dJson = await dRes.json();
-        const mJson = await mRes.json();
         const resolvedProf = profOverride || dJson.profile || prof;
-        _activeHwProfile = resolvedProf;
-        _hwProfileInitialized = true;
-        syncHardwareProfileSelects(resolvedProf);
-        const rows = Array.isArray(mJson.matrix) ? mJson.matrix : [];
-        applyFitMatrixRows(rows);
-        renderInlineFitMatrix(rows, dJson.deep_hardware || deep || {});
+        if (typeof _activeHwProfile !== "undefined") {
+          _activeHwProfile = resolvedProf;
+          _hwProfileInitialized = true;
+        }
+        if (typeof syncHardwareProfileSelects === "function") {
+          syncHardwareProfileSelects(resolvedProf);
+        }
+        applyDoctorHardwareTelemetry(dJson, { keepProfile: Boolean(profOverride) });
       } catch (_) {}
     };
     window.__refreshSettingsInlineMatrix = refreshInlineMatrix;
@@ -16762,23 +16842,6 @@ async function loadDoctorTelemetry() {
         });
       });
     }
-
-    refreshInlineMatrix();
-
-    const elStorage = document.getElementById("doc-storage");
-    if (elStorage) {
-      if (hw.storage) {
-        elStorage.textContent = `${hw.storage.free_gb} GB Free / ${hw.storage.total_gb} GB Total (${hw.storage.drive})`;
-      } else {
-        elStorage.textContent = "Disk Storage Ready";
-      }
-    }
-
-    const elModel = document.getElementById("doc-model");
-    if (elModel) elModel.textContent = data.active_model || activeModel;
-
-    const elPython = document.getElementById("doc-python");
-    if (elPython) elPython.textContent = data.python_version || "3.14";
   } catch (err) {
     console.error("Telemetry error:", err);
   }
@@ -17303,7 +17366,7 @@ function setupSettings() {
   });
 
   document.getElementById("btn-refresh-diagnostics")?.addEventListener("click", () => {
-    loadDoctorTelemetry();
+    loadDoctorTelemetry({ fresh: true });
     showToast("System diagnostics refreshed!", "info");
   });
 
@@ -20701,7 +20764,7 @@ async function runSharedMemoryOptimization({
       refreshModelFitMatrix(_activeHwProfile),
     ]);
     if (refreshSettings && typeof loadDoctorTelemetry === "function") {
-      await loadDoctorTelemetry();
+      await loadDoctorTelemetry({ fresh: true });
     } else if (typeof window.__refreshSettingsInlineMatrix === "function") {
       await window.__refreshSettingsInlineMatrix(_activeHwProfile);
     }
