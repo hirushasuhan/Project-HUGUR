@@ -870,6 +870,7 @@ def _create_thread_pool(max_workers: int, thread_name_prefix: str) -> Any:
 
 
 workspace_guard = _LazyModuleProxy("workspace_guard", loader=_import_desktop_module)
+_atomic_io_mod = _LazyModuleProxy("atomic_io")
 _subprocess_win32_mod = _LazyModuleProxy("subprocess_win32")
 no_window_kwargs = _LazySymbolProxy(_subprocess_win32_mod, "no_window_kwargs")
 _cloud_ai_mod = _LazyModuleProxy("cloud_ai")
@@ -2064,24 +2065,7 @@ class ChatJobManager:
     @staticmethod
     def _atomic_write_json(target: Path, payload: Dict[str, Any]) -> None:
         """Atomically writes JSON to a dot-prefixed temp file in target.parent and replaces target."""
-        raw_json = json.dumps(payload, indent=2, ensure_ascii=False)
-        tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
-        try:
-            tmp.write_text(raw_json, encoding="utf-8")
-            for attempt in range(4):
-                try:
-                    os.replace(tmp, target)
-                    return
-                except PermissionError:
-                    if attempt == 3:
-                        raise
-                    time.sleep(0.02 * (attempt + 1))
-        except Exception:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise
+        _atomic_io_mod.atomic_write_json(target, payload, indent=2, ensure_ascii=False)
 
     def register_job(
         self,
@@ -4952,43 +4936,18 @@ def _load_desktop_config() -> Dict[str, Any]:
 def _save_desktop_config(updates: Dict[str, Any]) -> bool:
     """Atomically merge and persist updates into desktop_config.json using os.replace."""
     cfg_path = get_pai_config_path()
-    tmp_path: Optional[str] = None
     with _DESKTOP_CONFIG_LOCK:
         try:
-            cfg_path.parent.mkdir(parents=True, exist_ok=True)
             data = _load_desktop_config()
             data.update(updates)
-            fd, tmp_path = tempfile.mkstemp(
-                prefix=".desktop_config_",
-                suffix=".tmp",
-                dir=str(cfg_path.parent),
+            _atomic_io_mod.atomic_write_json(
+                cfg_path, data, indent=2, ensure_ascii=True
             )
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
-                    json.dump(data, tmp_file, indent=2)
-                    tmp_file.flush()
-                    os.fsync(tmp_file.fileno())
-            except Exception:
-                _log.debug(
-                    "_save_desktop_config failed while writing temp file", exc_info=True
-                )
-                raise
-            os.replace(tmp_path, cfg_path)
-            tmp_path = None
             return True
         except Exception:
             _log.debug(
                 "_save_desktop_config failed to persist %s", cfg_path, exc_info=True
             )
-            if tmp_path:
-                try:
-                    os.unlink(tmp_path)
-                except Exception:
-                    _log.debug(
-                        "_save_desktop_config failed to clean up temp file %s",
-                        tmp_path,
-                        exc_info=True,
-                    )
             return False
 
 
@@ -20546,7 +20505,6 @@ class OpenAILocalServer:
 
     def _save_config(self) -> None:
         try:
-            self._config_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
                 "port": self.port,
                 "require_auth": self.require_auth,
@@ -20555,14 +20513,13 @@ class OpenAILocalServer:
                 "cors_allowed_origins": list(self.cors_allowed_origins),
                 "auto_start": self.auto_start,
             }
-            tmp_path = self._config_path.with_suffix(".json.tmp")
-            tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-            try:
-                if os.name != "nt":
-                    os.chmod(tmp_path, 0o600)
-            except OSError:
-                pass
-            os.replace(tmp_path, self._config_path)
+            _atomic_io_mod.atomic_write_json(
+                self._config_path,
+                payload,
+                indent=2,
+                ensure_ascii=True,
+                mode=0o600,
+            )
         except Exception:
             _log.warning("OpenAILocalServer._save_config failed", exc_info=True)
 
