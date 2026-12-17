@@ -15,9 +15,8 @@ from __future__ import annotations
 
 import json
 import math
-import os
+import os  # noqa: F401
 import re
-import tempfile
 import threading
 import time
 import uuid
@@ -28,8 +27,10 @@ from typing import Any, Dict, List, Optional, Sequence, Set
 
 try:
     from research import ingest
+    from research.atomic_io import atomic_write_json
 except ModuleNotFoundError:
     import ingest
+    from atomic_io import atomic_write_json
 
 
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9_]{2,}")
@@ -354,27 +355,13 @@ class ThoughtGraph:
                 raise ValueError(
                     "Refusing to write ThoughtGraph through symlink/reparse point"
                 )
-            payload = json.dumps(self.to_dict(), indent=2, ensure_ascii=False)
-            tmp_path: Optional[str] = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    encoding="utf-8",
-                    dir=str(self.storage_dir),
-                    prefix=f".{safe_id}.",
-                    suffix=".tmp",
-                    delete=False,
-                ) as tmp_file:
-                    tmp_path = tmp_file.name
-                    tmp_file.write(payload)
-                os.replace(tmp_path, str(target))
-            except Exception:
-                if tmp_path:
-                    try:
-                        os.unlink(tmp_path)
-                    except OSError:
-                        pass
-                raise
+            atomic_write_json(
+                target,
+                self.to_dict(),
+                indent=2,
+                ensure_ascii=False,
+                reject_symlinks=True,
+            )
             return target
 
     @classmethod
