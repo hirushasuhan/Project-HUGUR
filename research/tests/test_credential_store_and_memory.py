@@ -291,6 +291,281 @@ class TestAutoMemorySecretAndInjectionGuards(unittest.TestCase):
             parsed = json.loads(feedback_file.read_text(encoding="utf-8"))
             self.assertIsInstance(parsed, dict)
 
+    def test_auto_memory_warm_cache_zero_reads_fresh_nonces_and_disk_invalidation(
+        self,
+    ) -> None:
+        self.mgr.save("user", "role", "Systems engineer")
+        self.mgr.save("project", "stack", "Python and Rust")
+
+        # Cold turn populates stat-validated cache.
+        ctx1 = self.mgr.format_context_for_prompt()
+        self.assertIn("Systems engineer", ctx1)
+        self.assertIn("Python and Rust", ctx1)
+
+        # Warm turn must do 0 Path.read_text and 0 scan_secret_content calls with a fresh nonce.
+        with (
+            patch.object(
+                Path, "read_text", side_effect=Path.read_text
+            ) as mock_read_text,
+            patch.object(
+                auto_memory,
+                "scan_secret_content",
+                side_effect=auto_memory.scan_secret_content,
+            ) as mock_scan,
+        ):
+            ctx2 = self.mgr.format_context_for_prompt()
+
+        self.assertEqual(mock_read_text.call_count, 0)
+        self.assertEqual(mock_scan.call_count, 0)
+        nonce1 = ctx1.splitlines()[0]
+        nonce2 = ctx2.splitlines()[0]
+        self.assertNotEqual(nonce1, nonce2)
+        self.assertEqual(ctx1.splitlines()[1:-1], ctx2.splitlines()[1:-1])
+
+        # Mutating returned MemoryEntry objects must not mutate cached entries.
+        listed = self.mgr.list_all("user")["user"]
+        listed[0].content = "MUTATED_BY_CALLER"
+        listed[0].tags.append("mutated")
+        fresh_listed = self.mgr.list_all("user")["user"]
+        self.assertEqual(fresh_listed[0].content, "Systems engineer")
+        self.assertEqual(fresh_listed[0].tags, [])
+
+        # Direct disk write to project.json must invalidate cache immediately.
+        proj_path = Path(self.tmp_dir) / "project.json"
+        proj_path.write_text(
+            json.dumps(
+                {
+                    "direct_key": {
+                        "key": "direct_key",
+                        "mem_type": "project",
+                        "content": "Updated directly on disk",
+                        "source": "user",
+                        "tags": [],
+                        "created_at": 2.0,
+                        "updated_at": 2.0,
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        st = os.stat(proj_path)
+        os.utime(proj_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+
+        ctx3 = self.mgr.format_context_for_prompt()
+        self.assertIn("Updated directly on disk", ctx3)
+        self.assertNotIn("Python and Rust", ctx3)
+
+        # Explicit delete and clear invalidate cache immediately.
+        self.assertTrue(self.mgr.delete("user", "role"))
+        self.assertIsNone(self.mgr.get("user", "role"))
+        self.mgr.clear("project")
+        self.assertEqual(self.mgr.format_context_for_prompt(), "")
+
+    def test_stylometry_load_profile_warm_cache_zero_reads_and_invalidation(
+        self,
+    ) -> None:
+        import stylometry
+
+        analyzer = stylometry.StylometryAnalyzer()
+        vp_path = Path(self.tmp_dir) / "voice_profile.json"
+        prof1 = analyzer.analyze_samples(
+            [
+                "Keep technical explanations concise, direct, and grounded in measured data."
+            ],
+            user_id="tester_v1",
+        )
+        analyzer.save_profile(prof1, dest_path=vp_path)
+
+        # Cold load reads from disk.
+        loaded1 = analyzer.load_profile(vp_path)
+        self.assertIsNotNone(loaded1)
+        self.assertEqual(loaded1.user_id, "tester_v1")
+
+        # Warm load must do 0 Path.read_text calls.
+        with patch.object(
+            Path, "read_text", side_effect=Path.read_text
+        ) as mock_read_text:
+            loaded2 = analyzer.load_profile(vp_path)
+        self.assertEqual(mock_read_text.call_count, 0)
+        self.assertIsNotNone(loaded2)
+        self.assertEqual(loaded2.user_id, "tester_v1")
+
+        # Mutating returned profile must not corrupt cached copy.
+        loaded2.guidelines.append("CORRUPTED")
+        loaded3 = analyzer.load_profile(vp_path)
+        self.assertNotIn("CORRUPTED", loaded3.guidelines)
+
+        # save_profile invalidates cache immediately.
+        prof2 = analyzer.analyze_samples(
+            [
+                "Write structured engineering notes with concrete metrics and clear next steps."
+            ],
+            user_id="tester_v2",
+        )
+        analyzer.save_profile(prof2, dest_path=vp_path)
+        loaded4 = analyzer.load_profile(vp_path)
+        self.assertIsNotNone(loaded4)
+        self.assertEqual(loaded4.user_id, "tester_v2")
+
+        # delete_profile invalidates cache immediately.
+        self.assertTrue(analyzer.delete_profile(vp_path))
+        self.assertIsNone(analyzer.load_profile(vp_path))
+
+    def test_auto_memory_negative_controls_external_edit_failed_write_and_symlink(
+        self,
+    ) -> None:
+        self.mgr.save("project", "db", "Postgres 16")
+        self.assertEqual(self.mgr.get("project", "db").content, "Postgres 16")
+        self.assertIn("project", self.mgr._type_cache)
+
+        proj_path = Path(self.tmp_dir) / "project.json"
+        original_raw = proj_path.read_text(encoding="utf-8")
+
+        # Negative control 1: Failed atomic write (os.replace raises PermissionError)
+        # must propagate, preserve previous file, leave no .tmp files, and invalidate cache.
+        with patch.object(
+            auto_memory.os, "replace", side_effect=PermissionError("locked")
+        ):
+            with self.assertRaises(PermissionError):
+                self.mgr.save("project", "db", "Should Not Persist")
+
+        self.assertNotIn("project", self.mgr._type_cache)
+        self.assertEqual(list(Path(self.tmp_dir).glob("*.tmp")), [])
+        self.assertEqual(proj_path.read_text(encoding="utf-8"), original_raw)
+        self.assertEqual(self.mgr.get("project", "db").content, "Postgres 16")
+
+        # Negative control 2: Failed delete write must also invalidate cache and preserve file.
+        with patch.object(auto_memory.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.mgr.delete("project", "db")
+        self.assertNotIn("project", self.mgr._type_cache)
+        self.assertEqual(list(Path(self.tmp_dir).glob("*.tmp")), [])
+        self.assertEqual(self.mgr.get("project", "db").content, "Postgres 16")
+
+        # Negative control 3: External corrupt edit invalidates cached entries immediately.
+        proj_path.write_text("{corrupt-json", encoding="utf-8")
+        st = os.lstat(proj_path)
+        os.utime(proj_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+        self.assertIsNone(self.mgr.get("project", "db"))
+        self.assertEqual(self.mgr.format_context_for_prompt(), "")
+
+        # Negative control 4: External valid edit after corruption reloads immediately.
+        proj_path.write_text(
+            json.dumps(
+                {
+                    "db": {
+                        "key": "db",
+                        "mem_type": "project",
+                        "content": "SQLite 3 external",
+                        "source": "user",
+                        "tags": [],
+                        "created_at": 3.0,
+                        "updated_at": 3.0,
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        st2 = os.lstat(proj_path)
+        os.utime(proj_path, ns=(st2.st_atime_ns, st2.st_mtime_ns + 2_000_000_000))
+        self.assertEqual(self.mgr.get("project", "db").content, "SQLite 3 external")
+
+        # Negative control 5: Symlinked memory file is ignored on read and rejected on write.
+        outside_target = Path(self.tmp_dir) / "outside_secret.json"
+        outside_payload = json.dumps(
+            {
+                "db": {
+                    "key": "db",
+                    "mem_type": "project",
+                    "content": "LEAKED_VIA_SYMLINK",
+                    "source": "user",
+                    "tags": [],
+                    "created_at": 4.0,
+                    "updated_at": 4.0,
+                }
+            }
+        )
+        outside_target.write_text(outside_payload, encoding="utf-8")
+        proj_path.unlink()
+        try:
+            os.symlink(str(outside_target), str(proj_path))
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            self.assertIsNone(self.mgr.get("project", "db"))
+            with self.assertRaises(ValueError):
+                self.mgr.save("project", "db", "Overwrite Attempt")
+            self.assertEqual(
+                outside_target.read_text(encoding="utf-8"), outside_payload
+            )
+
+    def test_stylometry_negative_controls_external_edit_failed_write_and_symlink(
+        self,
+    ) -> None:
+        import stylometry
+
+        analyzer = stylometry.StylometryAnalyzer()
+        vp_path = Path(self.tmp_dir) / "voice_neg.json"
+        prof1 = analyzer.analyze_samples(
+            ["Concise engineering prose with verifiable metrics."],
+            user_id="orig_user",
+        )
+        analyzer.save_profile(prof1, dest_path=vp_path)
+        loaded1 = analyzer.load_profile(vp_path)
+        self.assertIsNotNone(loaded1)
+        self.assertEqual(loaded1.user_id, "orig_user")
+        original_raw = vp_path.read_text(encoding="utf-8")
+
+        # Negative control 1: Failed atomic write preserves on-disk file, cleans .tmp, invalidates cache.
+        prof2 = analyzer.analyze_samples(
+            ["Replacement style that should fail to persist."],
+            user_id="failed_user",
+        )
+        with patch.object(
+            stylometry.os, "replace", side_effect=PermissionError("locked")
+        ):
+            with self.assertRaises(PermissionError):
+                analyzer.save_profile(prof2, dest_path=vp_path)
+
+        cache_key = stylometry._voice_profile_cache_key(vp_path)
+        self.assertNotIn(cache_key, stylometry._VOICE_PROFILE_CACHE)
+        self.assertEqual(list(Path(self.tmp_dir).glob("*.tmp")), [])
+        self.assertEqual(vp_path.read_text(encoding="utf-8"), original_raw)
+        loaded_after_fail = analyzer.load_profile(vp_path)
+        self.assertIsNotNone(loaded_after_fail)
+        self.assertEqual(loaded_after_fail.user_id, "orig_user")
+
+        # Negative control 2: External corrupt edit invalidates cached profile.
+        vp_path.write_text("{not-valid-json", encoding="utf-8")
+        st = os.lstat(vp_path)
+        os.utime(vp_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+        self.assertIsNone(analyzer.load_profile(vp_path))
+        self.assertNotIn(cache_key, stylometry._VOICE_PROFILE_CACHE)
+
+        # Negative control 3: External valid edit is picked up immediately.
+        ext_data = json.loads(original_raw)
+        ext_data["user_id"] = "external_editor"
+        vp_path.write_text(json.dumps(ext_data, indent=2), encoding="utf-8")
+        st2 = os.lstat(vp_path)
+        os.utime(vp_path, ns=(st2.st_atime_ns, st2.st_mtime_ns + 2_000_000_000))
+        loaded_ext = analyzer.load_profile(vp_path)
+        self.assertIsNotNone(loaded_ext)
+        self.assertEqual(loaded_ext.user_id, "external_editor")
+
+        # Negative control 4: Symlinked voice profile is ignored on load and rejected on save.
+        outside_vp = Path(self.tmp_dir) / "outside_voice.json"
+        outside_vp.write_text(original_raw, encoding="utf-8")
+        vp_path.unlink()
+        try:
+            os.symlink(str(outside_vp), str(vp_path))
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            self.assertIsNone(analyzer.load_profile(vp_path))
+            with self.assertRaises(ValueError):
+                analyzer.save_profile(prof2, dest_path=vp_path)
+            self.assertEqual(outside_vp.read_text(encoding="utf-8"), original_raw)
+
 
 class TestCredentialStore(unittest.TestCase):
     def test_dpapi_roundtrip_and_fail_closed_corruption(self) -> None:
