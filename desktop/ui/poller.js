@@ -10,11 +10,23 @@
 
   const activePollers = new Set();
   let visibilityListenersBound = false;
+  let useDocumentListeners = true;
+  let boundDomListenerCount = 0;
   let wasHidden = false;
 
   function isDocumentHidden() {
     try {
       return Boolean(typeof document !== "undefined" && document && document.hidden === true);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  let isHiddenFn = isDocumentHidden;
+
+  function getHiddenState() {
+    try {
+      return Boolean(isHiddenFn());
     } catch (_) {
       return false;
     }
@@ -37,7 +49,7 @@
   }
 
   function handleVisibilityChange() {
-    if (isDocumentHidden()) {
+    if (getHiddenState()) {
       notifyHidden();
     } else {
       notifyVisible();
@@ -45,21 +57,63 @@
   }
 
   function handleWindowFocus() {
-    if (!isDocumentHidden() && wasHidden) {
+    if (!getHiddenState() && wasHidden) {
       notifyVisible();
     }
   }
 
+  function detachVisibilityListeners() {
+    if (!visibilityListenersBound) return;
+    visibilityListenersBound = false;
+    if (typeof document !== "undefined" && document && typeof document.removeEventListener === "function") {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    }
+    if (typeof global !== "undefined" && global && typeof global.removeEventListener === "function") {
+      global.removeEventListener("focus", handleWindowFocus);
+    }
+    boundDomListenerCount = 0;
+  }
+
   function ensureVisibilityListeners() {
-    if (visibilityListenersBound) return;
+    wasHidden = getHiddenState();
+    if (!useDocumentListeners || visibilityListenersBound) return;
     visibilityListenersBound = true;
-    wasHidden = isDocumentHidden();
+    boundDomListenerCount = 0;
 
     if (typeof document !== "undefined" && document && typeof document.addEventListener === "function") {
       document.addEventListener("visibilitychange", handleVisibilityChange);
+      boundDomListenerCount += 1;
     }
     if (typeof global !== "undefined" && global && typeof global.addEventListener === "function") {
       global.addEventListener("focus", handleWindowFocus);
+      boundDomListenerCount += 1;
+    }
+  }
+
+  function configureVisibility(opts) {
+    const cfg = opts || {};
+    if (typeof cfg.isHidden === "function") {
+      isHiddenFn = cfg.isHidden;
+    } else if (cfg.isHidden === null) {
+      isHiddenFn = isDocumentHidden;
+    }
+    if (typeof cfg.useDocumentListeners === "boolean") {
+      useDocumentListeners = cfg.useDocumentListeners;
+      if (!useDocumentListeners) {
+        detachVisibilityListeners();
+      } else if (activePollers.size > 0) {
+        ensureVisibilityListeners();
+      }
+    }
+    wasHidden = getHiddenState();
+  }
+
+  function notifyVisibilityChange(hidden) {
+    const isNowHidden = typeof hidden === "boolean" ? hidden : getHiddenState();
+    if (isNowHidden) {
+      notifyHidden();
+    } else {
+      notifyVisible();
     }
   }
 
@@ -112,7 +166,7 @@
       clearPendingTimer();
       if (!active) return;
 
-      const hidden = isDocumentHidden();
+      const hidden = getHiddenState();
       if (hidden) {
         if (hiddenIntervalMs !== null) {
           pausedWhileHidden = false;
@@ -140,7 +194,7 @@
       if (!active || inFlight) return;
       clearPendingTimer();
 
-      const hidden = isDocumentHidden();
+      const hidden = getHiddenState();
       if (hidden && hiddenIntervalMs === null && reason !== "manual") {
         pausedWhileHidden = true;
         throttledWhileHidden = false;
@@ -204,7 +258,7 @@
         activePollers.add(registryEntry);
 
         if (immediate) {
-          if (!isDocumentHidden() || hiddenIntervalMs !== null) {
+          if (!getHiddenState() || hiddenIntervalMs !== null) {
             trigger("initial");
           } else {
             pausedWhileHidden = true;
@@ -243,6 +297,11 @@
 
   const api = {
     createManagedPoller,
+    configureVisibility,
+    notifyVisibilityChange,
+    getBoundDomListenerCount() {
+      return boundDomListenerCount;
+    },
     getActivePollerCount() {
       return activePollers.size;
     },

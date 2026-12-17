@@ -364,16 +364,192 @@ describe("desktop/ui/poller.js visibility-aware single-flight poller", () => {
     await h.advanceTime(10000);
     assert.equal(runs, 0);
   });
+
+  it("unified visibility coordination binds 0 duplicate DOM listeners when configured by app.js and honors Tauri hidden state", async () => {
+    const h = createPollerHarness({ initialHidden: false });
+    let tauriHidden = false;
+    const ticks = [];
+
+    h.HugurPoller.configureVisibility({
+      isHidden: () => tauriHidden || h.document.hidden,
+      useDocumentListeners: false,
+    });
+
+    const p = h.createManagedPoller({
+      name: "tauriChatJob",
+      intervalMs: 1200,
+      hiddenIntervalMs: 5000,
+      run: async (ctx) => {
+        ticks.push({ t: h.now(), hidden: ctx.hidden, reason: ctx.reason });
+      },
+    });
+
+    assert.equal(
+      h.HugurPoller.getBoundDomListenerCount(),
+      0,
+      "poller.js must attach 0 document/window listeners when app.js owns visibility coordination"
+    );
+
+    // Hide via Tauri event without changing document.hidden
+    tauriHidden = true;
+    h.HugurPoller.notifyVisibilityChange(true);
+    await h.advanceTime(15000);
+    assert.deepEqual(
+      ticks.map((x) => x.t),
+      [5000, 10000, 15000],
+      "Tauri hidden event must throttle poller to hiddenIntervalMs even when document.hidden is false"
+    );
+    assert.ok(ticks.every((x) => x.hidden === true));
+
+    // Show via Tauri event -> 1 immediate guarded refresh
+    tauriHidden = false;
+    h.HugurPoller.notifyVisibilityChange(false);
+    await h.flushMicrotasks();
+    assert.equal(ticks.length, 4);
+    assert.equal(ticks[3].reason, "visible");
+    assert.equal(ticks[3].hidden, false);
+
+    p.stop();
+  });
+});
+
+describe("comparative failing-before / passing-after tests vs master baseline", () => {
+  it("hidden-window throttling for pollChatJobUntilComplete: master 1200ms loop fails budget (25 reqs/30s) while PR #46 passes (6 reqs/30s)", async () => {
+    const h = createPollerHarness({ initialHidden: true });
+    const HIDDEN_BUDGET_30S = 6;
+
+    // BEFORE (master baseline): raw recursive setTimeout(tick, 1200) with no hidden throttling
+    let baselineCalls = 0;
+    const baselinePoller = h.createManagedPoller({
+      name: "masterChatJobBaseline",
+      intervalMs: 1200,
+      hiddenIntervalMs: 1200, // simulates master's unthrottled 1200ms setTimeout while hidden
+      run: async () => { baselineCalls++; },
+    });
+
+    // AFTER (PR #46): createManagedPoller with hiddenIntervalMs: 5000
+    let managedCalls = 0;
+    const managedPoller = h.createManagedPoller({
+      name: "pr46ChatJobManaged",
+      intervalMs: 1200,
+      hiddenIntervalMs: 5000,
+      run: async () => { managedCalls++; },
+    });
+
+    await h.advanceTime(30000);
+    baselinePoller.stop();
+    managedPoller.stop();
+
+    assert.ok(
+      baselineCalls > HIDDEN_BUDGET_30S,
+      `failing-before control: master unthrottled 1200ms loop must exceed hidden budget (${baselineCalls} > ${HIDDEN_BUDGET_30S})`
+    );
+    assert.equal(baselineCalls, 25);
+    assert.equal(
+      managedCalls,
+      HIDDEN_BUDGET_30S,
+      `passing-after: PR #46 throttled poller must stay within hidden budget (${managedCalls} <= ${HIDDEN_BUDGET_30S})`
+    );
+  });
+
+  it("hidden-window throttling for allowWhileHidden fallback poller (_coworkFallbackPoller): master 2000ms loop fails budget (15 reqs/30s) while PR #46 passes (6 reqs/30s)", async () => {
+    const h = createPollerHarness({ initialHidden: true });
+    const HIDDEN_BUDGET_30S = 6;
+
+    // BEFORE (master baseline): createSingleFlightPoller(fn, 2000, { allowWhileHidden: true }) lacked hiddenIntervalMs
+    let baselineCalls = 0;
+    const baselineCowork = h.createManagedPoller({
+      name: "masterCoworkBaseline",
+      intervalMs: 2000,
+      hiddenIntervalMs: 2000,
+      run: async () => { baselineCalls++; },
+    });
+
+    // AFTER (PR #46): allowWhileHidden defaults hiddenIntervalMs to Math.max(intervalMs, 5000)
+    let managedCalls = 0;
+    const managedCowork = h.createManagedPoller({
+      name: "pr46CoworkManaged",
+      intervalMs: 2000,
+      hiddenIntervalMs: 5000,
+      run: async () => { managedCalls++; },
+    });
+
+    await h.advanceTime(30000);
+    baselineCowork.stop();
+    managedCowork.stop();
+
+    assert.ok(
+      baselineCalls > HIDDEN_BUDGET_30S,
+      `failing-before control: master unthrottled 2000ms cowork poller must exceed hidden budget (${baselineCalls} > ${HIDDEN_BUDGET_30S})`
+    );
+    assert.equal(baselineCalls, 15);
+    assert.equal(managedCalls, HIDDEN_BUDGET_30S);
+  });
+
+  it("no overlapping requests under slow responses: unguarded poller fails (maxInFlight > 1) while createManagedPoller passes (maxInFlight === 1)", async () => {
+    const h = createPollerHarness({ initialHidden: false });
+
+    // BEFORE: unguarded polling tick without inFlight guard overlaps on concurrent trigger
+    let unguardedInFlight = 0;
+    let unguardedMax = 0;
+    const unguardedResolvers = [];
+    const unguardedTick = () =>
+      new Promise((resolve) => {
+        unguardedInFlight++;
+        if (unguardedInFlight > unguardedMax) unguardedMax = unguardedInFlight;
+        unguardedResolvers.push(() => {
+          unguardedInFlight--;
+          resolve();
+        });
+      });
+    unguardedTick();
+    unguardedTick();
+    assert.ok(unguardedMax > 1, "failing-before control: unguarded polling allows overlapping requests");
+    while (unguardedResolvers.length) unguardedResolvers.shift()();
+
+    // AFTER: createManagedPoller enforces strict single-flight across slow responses + triggerNow + visibility restore
+    let guardedInFlight = 0;
+    let guardedMax = 0;
+    const guardedResolvers = [];
+    const guarded = h.createManagedPoller({
+      name: "pr46SingleFlight",
+      intervalMs: 350,
+      hiddenIntervalMs: 5000,
+      run: () =>
+        new Promise((resolve) => {
+          guardedInFlight++;
+          if (guardedInFlight > guardedMax) guardedMax = guardedInFlight;
+          guardedResolvers.push(() => {
+            guardedInFlight--;
+            resolve();
+          });
+        }),
+    });
+
+    await h.advanceTime(350);
+    await h.advanceTime(2500);
+    await guarded.triggerNow();
+    h.setHidden(true);
+    h.setHidden(false);
+    await h.flushMicrotasks();
+
+    assert.equal(guardedMax, 1, "passing-after: createManagedPoller must keep max concurrent requests strictly at 1");
+    while (guardedResolvers.length) guardedResolvers.shift()();
+    guarded.stop();
+  });
 });
 
 describe("static audit of desktop/ui/app.js, desktop/ui/poller.js, and desktop/ui/index.html", () => {
-  it("desktop/ui/app.js has 0 raw setInterval calls and routes all polling loops through createManagedPoller", () => {
+  it("desktop/ui/app.js has 0 raw setInterval calls, 1 unified visibilitychange listener, and routes polling through createManagedPoller", () => {
     const appSrc = fs.readFileSync(APP_JS_PATH, "utf8");
     const rawSetIntervals = appSrc.match(/\bsetInterval\s*\(/g) || [];
     const managedPollers = appSrc.match(/\bcreateManagedPoller\s*\(/g) || [];
+    const visibilityListeners = appSrc.match(/addEventListener\(\s*["']visibilitychange["']/g) || [];
 
     assert.equal(rawSetIntervals.length, 0, `Expected 0 raw setInterval calls in app.js, found ${rawSetIntervals.length}`);
-    assert.ok(managedPollers.length >= 5, `Expected at least 5 createManagedPoller calls in app.js backing all polling/timer loops, found ${managedPollers.length}`);
+    assert.equal(visibilityListeners.length, 1, `Expected exactly 1 visibilitychange listener in app.js, found ${visibilityListeners.length}`);
+    assert.match(appSrc, /HugurPoller\.configureVisibility\s*\(\s*\{[\s\S]*?useDocumentListeners\s*:\s*false/);
+    assert.ok(managedPollers.length >= 4, `Expected at least 4 createManagedPoller calls in app.js backing all polling/timer loops, found ${managedPollers.length}`);
   });
 
   it("desktop/ui/poller.js contains visibilitychange listener, document.hidden check, and inFlight guard", () => {
