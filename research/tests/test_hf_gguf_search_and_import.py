@@ -433,7 +433,7 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             # 1. Start with model_a
             ok1, _ = mgr.ensure_llama_server(model_path=model_a)
             self.assertTrue(ok1)
-            self.assertEqual(mgr._active_gguf_path, model_a.resolve())
+            self.assertEqual(mgr._loaded_model_path, model_a.resolve())
             self.assertEqual(len(launched_models), 1)
 
             # 2. Request same model_a again -> no restart
@@ -444,7 +444,7 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             # 3. Switch to model_b -> stops old process and launches model_b
             ok3, _ = mgr.ensure_llama_server(model_path=model_b)
             self.assertTrue(ok3)
-            self.assertEqual(mgr._active_gguf_path, model_b.resolve())
+            self.assertEqual(mgr._loaded_model_path, model_b.resolve())
             self.assertEqual(len(launched_models), 2)
             self.assertEqual(Path(launched_models[1]).resolve(), model_b.resolve())
 

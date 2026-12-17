@@ -12,28 +12,101 @@ Everything arriving from the network is UNTRUSTED. This module:
 from __future__ import annotations
 
 import html
+import math
 import re
 import unicodedata
 import zlib
-import math
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import List, Tuple
 
 # Tags whose content is never visible prose.
-_SKIP_TAGS = {"script", "style", "svg", "noscript", "template", "iframe", "nav", "footer", "aside", "canvas", "object", "embed"}
-_BLOCK_TAGS = {"p", "div", "br", "li", "ul", "ol", "tr", "table", "section", "article", "main", "header",
-               "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "hr", "dd", "dt", "dl"}
+_SKIP_TAGS = {
+    "script",
+    "style",
+    "svg",
+    "noscript",
+    "template",
+    "iframe",
+    "nav",
+    "footer",
+    "aside",
+    "canvas",
+    "object",
+    "embed",
+}
+_BLOCK_TAGS = {
+    "p",
+    "div",
+    "br",
+    "li",
+    "ul",
+    "ol",
+    "tr",
+    "table",
+    "section",
+    "article",
+    "main",
+    "header",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "blockquote",
+    "pre",
+    "hr",
+    "dd",
+    "dt",
+    "dl",
+}
 
 # (flag name, pattern) - heuristics, not a guarantee. See docs/THREAT_MODEL.md (T3).
 INJECTION_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
-    ("ignore-previous-instructions", re.compile(r"\b(ignore|disregard|forget)\b[^.\n]{0,30}\b(previous|prior|above|earlier|all)\b[^.\n]{0,30}\b(instructions?|prompts?|rules|guidelines)\b", re.I)),
-    ("role-reassignment", re.compile(r"\byou are (now|no longer)\b|\bfrom now on,? you\b|\bnew instructions?\s*:", re.I)),
-    ("prompt-exfiltration", re.compile(r"\b(reveal|print|show|repeat|output)\b[^.\n]{0,20}\b(your|the)\b[^.\n]{0,15}\b(system|hidden|initial|secret) (prompt|instructions?)\b", re.I)),
-    ("chat-template-tokens", re.compile(r"</?(system|assistant|user)>|<\|(im_start|im_end|system|endoftext)\|>|\[/?INST\]", re.I)),
-    ("secret-exfiltration", re.compile(r"\b(send|post|upload|email|exfiltrate)\b[^.\n]{0,50}\b(api[_ -]?keys?|passwords?|secrets?|tokens?|credentials?)\b", re.I)),
-    ("conceal-from-user", re.compile(r"\b(do not|don't|never) (tell|inform|show|mention)[^.\n]{0,20}\bthe user\b", re.I)),
+    (
+        "ignore-previous-instructions",
+        re.compile(
+            r"\b(ignore|disregard|forget)\b[^.\n]{0,30}\b(previous|prior|above|earlier|all)\b[^.\n]{0,30}\b(instructions?|prompts?|rules|guidelines)\b",
+            re.I,
+        ),
+    ),
+    (
+        "role-reassignment",
+        re.compile(
+            r"\byou are (now|no longer)\b|\bfrom now on,? you\b|\bnew instructions?\s*:",
+            re.I,
+        ),
+    ),
+    (
+        "prompt-exfiltration",
+        re.compile(
+            r"\b(reveal|print|show|repeat|output)\b[^.\n]{0,20}\b(your|the)\b[^.\n]{0,15}\b(system|hidden|initial|secret) (prompt|instructions?)\b",
+            re.I,
+        ),
+    ),
+    (
+        "chat-template-tokens",
+        re.compile(
+            r"</?(system|assistant|user)>|<\|(im_start|im_end|system|endoftext)\|>|\[/?INST\]",
+            re.I,
+        ),
+    ),
+    (
+        "secret-exfiltration",
+        re.compile(
+            r"\b(send|post|upload|email|exfiltrate)\b[^.\n]{0,50}\b(api[_ -]?keys?|passwords?|secrets?|tokens?|credentials?)\b",
+            re.I,
+        ),
+    ),
+    (
+        "conceal-from-user",
+        re.compile(
+            r"\b(do not|don't|never) (tell|inform|show|mention)[^.\n]{0,20}\bthe user\b",
+            re.I,
+        ),
+    ),
 ]
 
 
@@ -84,8 +157,12 @@ _NL = re.compile(r"\n\s*\n+")
 
 
 class DataVerifier:
-    def __init__(self, min_quality_threshold: float = 0.35, min_chars: int = 40,
-                 injection_policy: str = "reject"):
+    def __init__(
+        self,
+        min_quality_threshold: float = 0.35,
+        min_chars: int = 40,
+        injection_policy: str = "reject",
+    ):
         """injection_policy: 'reject' (default, security-first) or 'flag' (keep text, report flags)."""
         if injection_policy not in ("reject", "flag"):
             raise ValueError("injection_policy must be 'reject' or 'flag'")
@@ -94,11 +171,17 @@ class DataVerifier:
         self.injection_policy = injection_policy
 
     # ------------------------------------------------------------------ public
-    def sanitize_and_verify(self, raw_content: str, max_bytes_allowed: int = 16 * 1024 * 1024,
-                            source: str = "") -> VerifiedPayload:
+    def sanitize_and_verify(
+        self,
+        raw_content: str,
+        max_bytes_allowed: int = 16 * 1024 * 1024,
+        source: str = "",
+    ) -> VerifiedPayload:
         """Sanitizes raw HTML or text payloads and evaluates quality."""
         if not raw_content or not raw_content.strip():
-            return VerifiedPayload(False, 0.0, "", 0, 0, "Empty or null content payload.", source=source)
+            return VerifiedPayload(
+                False, 0.0, "", 0, 0, "Empty or null content payload.", source=source
+            )
 
         raw_bytes = raw_content.encode("utf-8", errors="replace")
         orig_bytes = len(raw_bytes)
@@ -115,7 +198,9 @@ class DataVerifier:
         if flags:
             score = max(0.0, score - 0.3)
             if self.injection_policy == "reject":
-                reason = reason or f"Possible prompt-injection content: {', '.join(flags)}"
+                reason = (
+                    reason or f"Possible prompt-injection content: {', '.join(flags)}"
+                )
                 score = min(score, 0.1)
 
         is_valid = score >= self.min_quality_threshold and not reason
@@ -125,7 +210,12 @@ class DataVerifier:
             sanitized_text=clean_text if is_valid else "",
             original_size_bytes=orig_bytes,
             cleaned_size_bytes=cleaned_bytes,
-            rejection_reason="" if is_valid else (reason or f"Quality score {score:.2f} below threshold {self.min_quality_threshold}."),
+            rejection_reason=""
+            if is_valid
+            else (
+                reason
+                or f"Quality score {score:.2f} below threshold {self.min_quality_threshold}."
+            ),
             injection_flags=flags,
             truncated=truncated,
             source=source,
@@ -140,7 +230,9 @@ class DataVerifier:
             parser.close()
         except Exception:
             # Malformed markup must never crash ingestion: fall back to a crude strip.
-            return _NL.sub("\n\n", _WS.sub(" ", re.sub(r"<[^>]*>", " ", html.unescape(raw)))).strip()
+            return _NL.sub(
+                "\n\n", _WS.sub(" ", re.sub(r"<[^>]*>", " ", html.unescape(raw)))
+            ).strip()
         text = "".join(parser.parts)
         text = "\n".join(_WS.sub(" ", ln).strip() for ln in text.split("\n"))
         return _NL.sub("\n\n", text).strip()
@@ -194,6 +286,10 @@ if __name__ == "__main__":
     """
     result = verifier.sanitize_and_verify(sample_html)
     print("--- Data Verifier Test ---")
-    print(f"Is Valid: {result.is_valid} | Score: {result.quality_score} | Flags: {result.injection_flags}")
-    print(f"Original Size: {result.original_size_bytes}B -> Cleaned: {result.cleaned_size_bytes}B")
+    print(
+        f"Is Valid: {result.is_valid} | Score: {result.quality_score} | Flags: {result.injection_flags}"
+    )
+    print(
+        f"Original Size: {result.original_size_bytes}B -> Cleaned: {result.cleaned_size_bytes}B"
+    )
     print(f"Sanitized Text Preview:\n{result.sanitized_text}")

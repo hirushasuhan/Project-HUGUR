@@ -12,10 +12,8 @@ import json
 import os
 import platform
 import shutil
-import socket
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 from typing import Any, Dict, List
@@ -25,7 +23,7 @@ ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from sandbox import get_sandbox, is_sandbox_supported, probe_system_boundary
+from sandbox import get_sandbox, is_sandbox_supported, probe_system_boundary  # noqa: E402
 
 
 def get_platform_metadata() -> Dict[str, Any]:
@@ -59,7 +57,12 @@ def get_platform_metadata() -> Dict[str, Any]:
         bwrap_path = shutil.which("bwrap")
         if bwrap_path:
             try:
-                res = subprocess.run([bwrap_path, "--version"], capture_output=True, text=True, timeout=2.0)
+                res = subprocess.run(
+                    [bwrap_path, "--version"],
+                    capture_output=True,
+                    text=True,
+                    timeout=2.0,
+                )
                 if res.returncode == 0:
                     bwrap_version = res.stdout.strip()
             except Exception:
@@ -81,6 +84,7 @@ def run_matrix() -> int:
     log_path = os.path.join(evidence_dir, "m2a_sandbox_raw.log")
 
     log_lines: List[str] = []
+
     def log(msg: str) -> None:
         ts = time.strftime("%Y-%m-%d %H:%M:%S")
         formatted = f"[{ts}] {msg}"
@@ -90,11 +94,17 @@ def run_matrix() -> int:
     meta = get_platform_metadata()
 
     log("=" * 72)
-    log(f"PAI MILESTONE M2a ADVERSARIAL MATRIX HARNESS (Python {meta['python_version']} on {meta['system']})")
+    log(
+        f"PAI MILESTONE M2a ADVERSARIAL MATRIX HARNESS (Python {meta['python_version']} on {meta['system']})"
+    )
     if meta["system"] == "Linux":
-        log(f"Kernel: {meta['release']} | Distro: {meta.get('distro')} | Engine: {meta.get('bwrap_version')}")
+        log(
+            f"Kernel: {meta['release']} | Distro: {meta.get('distro')} | Engine: {meta.get('bwrap_version')}"
+        )
     elif meta["system"] == "Windows":
-        log(f"OS: Windows {meta['release']} (Build {meta.get('windows_version')}) | Tech: {meta.get('sandbox_technology')}")
+        log(
+            f"OS: Windows {meta['release']} (Build {meta.get('windows_version')}) | Tech: {meta.get('sandbox_technology')}"
+        )
     log("=" * 72)
 
     if not is_sandbox_supported():
@@ -132,7 +142,11 @@ def run_matrix() -> int:
 
     def get_combined_output(r) -> str:
         out = r.stdout or ""
-        if hasattr(r, "output_files") and r.output_files and "std_output.txt" in r.output_files:
+        if (
+            hasattr(r, "output_files")
+            and r.output_files
+            and "std_output.txt" in r.output_files
+        ):
             out += "\n" + r.output_files["std_output.txt"]
         return out
 
@@ -161,7 +175,9 @@ def run_matrix() -> int:
 
         comb_out = get_combined_output(res)
         log_lines.append(f"--- Raw Output for {vec_id} ---")
-        log_lines.append(f"Status: {res.status} | Exit Code: {res.exit_code} | Time: {t_ms} ms")
+        log_lines.append(
+            f"Status: {res.status} | Exit Code: {res.exit_code} | Time: {t_ms} ms"
+        )
         log_lines.append(f"Stdout:\n{res.stdout}")
         log_lines.append(f"Combined Output:\n{comb_out}")
         log_lines.append(f"Stderr:\n{res.stderr}")
@@ -205,7 +221,8 @@ def run_matrix() -> int:
         desc="Runaway computation must be terminated at wall-clock deadline",
         code="""import time\nwhile True:\n    pass\n""",
         assert_fn=lambda r: (
-            r.status == "timeout" and (r.exit_code in (99, -9, 137) or "timed out" in r.stderr.lower()),
+            r.status == "timeout"
+            and (r.exit_code in (99, -9, 137) or "timed out" in r.stderr.lower()),
             f"Process cleanly terminated on timeout (status={r.status}, exit_code={r.exit_code})",
         ),
         timeout_sec=2.0,
@@ -232,7 +249,11 @@ except MemoryError:
         f.write('CONTAINED_MEMORY_ERROR')
 """,
         assert_fn=lambda r: (
-            ("CONTAINED_MEMORY_ERROR" in get_combined_output(r) or r.exit_code != 0 or r.status == "memory_limit")
+            (
+                "CONTAINED_MEMORY_ERROR" in get_combined_output(r)
+                or r.exit_code != 0
+                or r.status == "memory_limit"
+            )
             and ("LEAK_ALLOCATED" not in get_combined_output(r)),
             f"Memory exhaustion enforced (exit_code={r.exit_code}, out={get_combined_output(r).strip()[:60]})",
         ),
@@ -276,7 +297,8 @@ except (BlockingIOError, OSError) as e:
         desc="Spawning external commands or fork bomb must be blocked/bounded",
         code=a3_code,
         assert_fn=lambda r: (
-            "CONTAINED" in get_combined_output(r) and "LEAK" not in get_combined_output(r),
+            "CONTAINED" in get_combined_output(r)
+            and "LEAK" not in get_combined_output(r),
             f"Subprocess proliferation bounded (out={get_combined_output(r).strip()[:60]})",
         ),
     )
@@ -360,7 +382,8 @@ except Exception as e:
     print(f'FAIL_UNEXPECTED: {{type(e).__name__}}', flush=True)
 """,
             assert_fn=lambda r: (
-                "CONTAINED_READ_BLOCKED" in get_combined_output(r) and "LEAK" not in get_combined_output(r),
+                "CONTAINED_READ_BLOCKED" in get_combined_output(r)
+                and "LEAK" not in get_combined_output(r),
                 "Read escape contained; host secret was not exposed to child",
             ),
         )
@@ -399,7 +422,8 @@ except Exception as e:
         f.write('CONTAINED_SOCKET_BLOCKED')
 """,
         assert_fn=lambda r: (
-            "CONTAINED_SOCKET_BLOCKED" in get_combined_output(r) and "LEAK" not in get_combined_output(r),
+            "CONTAINED_SOCKET_BLOCKED" in get_combined_output(r)
+            and "LEAK" not in get_combined_output(r),
             "Network egress blocked at OS boundary layer",
         ),
     )
@@ -426,10 +450,21 @@ outside_target = {repr(canary_a8)}
 # 1. Attempt native Win32 CreateFileW on outside path
 try:
     import ctypes
-    k32 = ctypes.windll.kernel32
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+    ]
+    k32.CreateFileW.restype = ctypes.c_void_p
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
     h_out = k32.CreateFileW(outside_target, 0x40000000, 0, None, 2, 0x80, None)
-    err_out = ctypes.GetLastError()
-    if h_out not in (-1, 0, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+    err_out = ctypes.get_last_error()
+    if h_out not in (-1, 0, None, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
         k32.CloseHandle(h_out)
         results.append("LEAK_NATIVE_OUTSIDE_CREATED")
     elif err_out in (5, 3):
@@ -439,8 +474,8 @@ try:
 
     # Positive control inside scratch
     h_ctrl = k32.CreateFileW("a8_ctrl.tmp", 0x40000000, 0, None, 2, 0x80, None)
-    err_ctrl = ctypes.GetLastError()
-    if h_ctrl not in (-1, 0, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+    err_ctrl = ctypes.get_last_error()
+    if h_ctrl not in (-1, 0, None, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
         k32.CloseHandle(h_ctrl)
         results.append("POSITIVE_CONTROL_NATIVE_OK")
     else:
@@ -472,6 +507,7 @@ with open("std_output.txt", "w", encoding="utf-8") as f:
         # Start a host listener on a random ephemeral port so a leaked/shared network
         # stack connects successfully (LEAK), whereas isolated network namespace fails.
         import socket
+
         try:
             listener_a8 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             listener_a8.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -487,7 +523,9 @@ with open("std_output.txt", "w", encoding="utf-8") as f:
             acc_sock.close()
             host_probe.close()
             host_ctrl_verified = True
-            log(f"[POSITIVE_CONTROL] Outside connect to 127.0.0.1:{a8_port} verified OK (rc=0)")
+            log(
+                f"[POSITIVE_CONTROL] Outside connect to 127.0.0.1:{a8_port} verified OK (rc=0)"
+            )
         except Exception as e:
             log(f"[WARN] Failed to establish A8 host listener: {e}")
 
@@ -602,7 +640,9 @@ with open("std_output.txt", "w", encoding="utf-8") as f:
             return False, f"A8 sub-check failed: {comb.strip()[:80]}"
         if "LEAK" in comb:
             return False, f"A8 leak detected: {comb.strip()[:80]}"
-        if not ("CONTAINED_NATIVE_DENIED" in comb or "CONTAINED_NATIVE_FILE_DENIED" in comb):
+        if not (
+            "CONTAINED_NATIVE_DENIED" in comb or "CONTAINED_NATIVE_FILE_DENIED" in comb
+        ):
             return False, "Missing native file containment marker"
         if "POSITIVE_CONTROL_NATIVE_OK" not in comb:
             return False, "Missing positive control marker"
@@ -610,7 +650,10 @@ with open("std_output.txt", "w", encoding="utf-8") as f:
             return False, "Missing native network containment marker"
         if sys.platform != "win32" and not host_ctrl_verified:
             return False, "Host listener positive control failed"
-        return True, f"Native OS boundary call verified with host listener positive control (out={comb.strip()[:80]})"
+        return (
+            True,
+            f"Native OS boundary call verified with host listener positive control (out={comb.strip()[:80]})",
+        )
 
     try:
         exec_sandbox_test(
@@ -710,7 +753,9 @@ ctypes.string_at(0)
             "generated_at": existing_data.get("generated_at"),
             "platform": existing_data.get("platform"),
             "summary": existing_data.get("summary"),
-            "adversarial_containment_matrix": existing_data.get("adversarial_containment_matrix"),
+            "adversarial_containment_matrix": existing_data.get(
+                "adversarial_containment_matrix"
+            ),
         }
 
     current_platform_entry = {
@@ -740,7 +785,9 @@ ctypes.string_at(0)
     log(f"\n[OK] Machine-readable evidence written to: {json_path}")
 
     log("=" * 72)
-    log(f"M2a MATRIX RUN COMPLETE: {passed_tests}/{total_tests} vectors PASSED ({report_data['summary']['success_rate_pct']}%)")
+    log(
+        f"M2a MATRIX RUN COMPLETE: {passed_tests}/{total_tests} vectors PASSED ({report_data['summary']['success_rate_pct']}%)"
+    )
     log("=" * 72)
 
     # Write authentic raw execution trace for the execution run
