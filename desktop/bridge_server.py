@@ -9441,10 +9441,26 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 }
             )
         elif path == "/api/mcp/resources":
-            res_list = [asdict(r) for r in mcp_client.MCPRegistry.list_all_resources()]
+            do_refresh = query_params.get("refresh", ["0"])[0].strip().lower() in (
+                "1",
+                "true",
+                "yes",
+            )
+            res_list = [
+                asdict(r)
+                for r in mcp_client.MCPRegistry.list_all_resources(refresh=do_refresh)
+            ]
             self._send_json({"success": True, "resources": res_list})
         elif path == "/api/mcp/prompts":
-            prompts = [asdict(p) for p in mcp_client.MCPRegistry.list_all_prompts()]
+            do_refresh = query_params.get("refresh", ["0"])[0].strip().lower() in (
+                "1",
+                "true",
+                "yes",
+            )
+            prompts = [
+                asdict(p)
+                for p in mcp_client.MCPRegistry.list_all_prompts(refresh=do_refresh)
+            ]
             proj_q = query_params.get("project_path", [""])[0].strip()
             plugin_cmds = _plugin_mgr.collect_plugin_slash_commands(project_path=proj_q)
             self._send_json(

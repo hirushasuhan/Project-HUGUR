@@ -728,7 +728,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     loadSkills(),
     loadAgencyCatalog(),
     loadMcpServers(),
-    syncDynamicMcpPromptsToSlashCommands(),
   ]);
   await Promise.race([startupTasks, new Promise((r) => setTimeout(r, 3000))]);
 
@@ -8155,7 +8154,6 @@ async function activateProject(folderPath) {
         loadProjectFiles(activeProjectPath);
       }
       loadSkills();
-      syncDynamicMcpPromptsToSlashCommands();
       if (!activeProjectPath) {
         showToast("Switched to Global mode (no active project)", "info");
         fileTreeContainer.innerHTML = `
@@ -9867,14 +9865,29 @@ const PLUGIN_PRESETS = {
   }
 };
 
+let _mcpPromptsSyncInFlight = null;
+
 async function syncDynamicMcpPromptsToSlashCommands() {
-  try {
-    const pq = encodeURIComponent(activeProjectPath || "");
-    const res = await fetch(`${API_BASE}/api/mcp/prompts?project_path=${pq}`);
-    const data = await res.json();
-    if (!data || !data.success) return;
-    refreshSkillSlashCommands(data.plugin_commands || [], data.prompts || []);
-  } catch (_) {}
+  if (_mcpPromptsSyncInFlight) {
+    return _mcpPromptsSyncInFlight;
+  }
+  const run = (async () => {
+    try {
+      const pq = encodeURIComponent(activeProjectPath || "");
+      const res = await fetch(`${API_BASE}/api/mcp/prompts?project_path=${pq}`);
+      const data = await res.json();
+      if (!data || !data.success) return;
+      refreshSkillSlashCommands(data.plugin_commands || [], data.prompts || []);
+    } catch (_) {
+      // Non-fatal slash-command sync failure; next trigger will retry.
+    } finally {
+      if (_mcpPromptsSyncInFlight === run) {
+        _mcpPromptsSyncInFlight = null;
+      }
+    }
+  })();
+  _mcpPromptsSyncInFlight = run;
+  return run;
 }
 
 function setupSkills() {
@@ -11312,7 +11325,6 @@ function initSkillDistillModal() {
         }
         closeModal();
         loadSkills();
-        syncDynamicMcpPromptsToSlashCommands();
       } else {
         const detail = d.scan?.findings?.length ? `\n\nFindings:\n- ${d.scan.findings.join("\n- ")}` : "";
         await showPaiAlert({
