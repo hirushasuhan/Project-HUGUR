@@ -893,7 +893,7 @@ function createSingleFlightPoller(fn, intervalMs, opts = {}) {
 }
 
 const _healthFallbackPoller = createSingleFlightPoller(() => checkServerHealth(), 5000);
-const _memoryFallbackPoller = createSingleFlightPoller(() => refreshMemoryOptimizerPill(false), 20000);
+const _memoryFallbackPoller = createSingleFlightPoller(() => pollHeaderMemoryStatus(), 20000);
 const _officeFallbackPoller = createSingleFlightPoller(async () => {
   if (!_activeOfficeSubscription) {
     _officeFallbackPoller.stop();
@@ -12568,18 +12568,146 @@ function resumeActiveDownload() {
   }
 }
 
+function getNavigableCustomModelItems() {
+  const modelsCol = document.getElementById("cmd-models-col") || document.getElementById("custom-model-menu");
+  if (!modelsCol) return [];
+  const items = [];
+  modelsCol.querySelectorAll(".cmd-option, .cmd-provider-row").forEach((el) => {
+    const sub = el.closest(".cmd-submenu");
+    if (sub) {
+      const provItem = sub.closest(".cmd-provider-item");
+      if (!provItem || !provItem.classList.contains("is-open")) return;
+    }
+    items.push(el);
+  });
+  return items;
+}
+
+function focusCustomModelItem(targetEl) {
+  if (!targetEl || typeof targetEl.focus !== "function") return;
+  const modelsCol = document.getElementById("cmd-models-col") || document.getElementById("custom-model-menu");
+  if (modelsCol) {
+    modelsCol.querySelectorAll(".cmd-option.is-kb-focused, .cmd-provider-row.is-kb-focused").forEach((el) => {
+      el.classList.remove("is-kb-focused");
+    });
+  }
+  targetEl.classList.add("is-kb-focused");
+  targetEl.focus();
+}
+
+function focusInitialCustomModelItem(preferLast = false) {
+  const items = getNavigableCustomModelItems();
+  if (items.length === 0) return;
+  if (preferLast) {
+    focusCustomModelItem(items[items.length - 1]);
+    return;
+  }
+  const activeOpt = items.find((el) => el.classList.contains("cmd-option") && el.classList.contains("is-active"));
+  focusCustomModelItem(activeOpt || items[0]);
+}
+
+function activateCustomModelOption(optEl) {
+  if (!optEl) return;
+  if (optEl.classList.contains("is-offline-disabled") || optEl.getAttribute("aria-disabled") === "true") {
+    showToast("Cloud model is disabled in complete Offline Air-Gap mode. Enable Internet to use this model.", "warning", "Offline Mode");
+    return;
+  }
+  const val = optEl.getAttribute("data-value");
+  if (val) {
+    selectCustomModel(val);
+  }
+}
+
 function setupCustomModelDropdown() {
   const trigger = document.getElementById("custom-model-trigger");
   const menu = document.getElementById("custom-model-menu");
   if (!trigger || !menu) return;
+  if (trigger._boundCustomModelDropdown) return;
+  trigger._boundCustomModelDropdown = true;
+
+  const isMenuClosed = () =>
+    menu.classList.contains("hidden") ||
+    menu.hasAttribute("hidden") ||
+    (typeof getComputedStyle === "function" && getComputedStyle(menu).display === "none");
 
   trigger.addEventListener("click", (e) => {
     e.stopPropagation();
-    const isClosed = menu.classList.contains("hidden") || menu.hasAttribute("hidden") || getComputedStyle(menu).display === "none";
-    if (isClosed) {
+    if (isMenuClosed()) {
       openCustomModelMenu();
     } else {
       closeCustomModelMenu();
+    }
+  });
+
+  trigger.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (isMenuClosed()) {
+        openCustomModelMenu();
+      }
+      focusInitialCustomModelItem(e.key === "ArrowUp");
+    } else if (e.key === "Enter" || e.key === " ") {
+      if (isMenuClosed()) {
+        e.preventDefault();
+        e.stopPropagation();
+        openCustomModelMenu();
+        focusInitialCustomModelItem(false);
+      }
+    } else if (e.key === "Escape" && !isMenuClosed()) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCustomModelMenu({ restoreFocus: true });
+    }
+  });
+
+  menu.addEventListener("keydown", (e) => {
+    if (isMenuClosed()) return;
+    const tag = e.target && e.target.tagName ? String(e.target.tagName).toUpperCase() : "";
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCustomModelMenu({ restoreFocus: true });
+      return;
+    }
+    // Let native select/button in the memory column handle its own keys
+    if (tag === "SELECT" || tag === "BUTTON" || tag === "INPUT") {
+      return;
+    }
+    const items = getNavigableCustomModelItems();
+    if (items.length === 0) return;
+    const currentIdx = items.indexOf(document.activeElement);
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      const nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
+      focusCustomModelItem(items[nextIdx]);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      const prevIdx = currentIdx <= 0 ? items.length - 1 : currentIdx - 1;
+      focusCustomModelItem(items[prevIdx]);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      focusCustomModelItem(items[0]);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      focusCustomModelItem(items[items.length - 1]);
+    } else if (e.key === "Enter" || e.key === " ") {
+      const focused = document.activeElement;
+      if (focused && focused.classList && focused.classList.contains("cmd-option")) {
+        e.preventDefault();
+        e.stopPropagation();
+        activateCustomModelOption(focused);
+      } else if (focused && focused.classList && focused.classList.contains("cmd-provider-row")) {
+        e.preventDefault();
+        e.stopPropagation();
+        focused.click();
+        const provItem = focused.closest(".cmd-provider-item");
+        if (provItem && provItem.classList.contains("is-open")) {
+          const firstSubOpt = provItem.querySelector(".cmd-submenu .cmd-option");
+          if (firstSubOpt) focusCustomModelItem(firstSubOpt);
+        }
+      }
     }
   });
 
@@ -12590,8 +12718,8 @@ function setupCustomModelDropdown() {
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      closeCustomModelMenu();
+    if (e.key === "Escape" && !isMenuClosed()) {
+      closeCustomModelMenu({ restoreFocus: true });
     }
   });
 }
@@ -12611,23 +12739,50 @@ function positionProviderSubmenu(provItem) {
   sub.style.top = `${topPos}px`;
 }
 
+function positionUnifiedPopover() {
+  const dropdown = document.getElementById("custom-model-dropdown");
+  const trigger = document.getElementById("custom-model-trigger");
+  const menu = document.getElementById("custom-model-menu");
+  if (!dropdown || !trigger || !menu) return;
+
+  const sidebar = document.querySelector(".sidebar, .app-sidebar");
+  const sidebarRight = sidebar ? Math.ceil(sidebar.getBoundingClientRect().right) : 0;
+  const minLeft = sidebarRight > 0 ? sidebarRight + 8 : 12;
+  const maxAllowedW = Math.max(300, window.innerWidth - minLeft - 12);
+  const popW = Math.min(620, maxAllowedW);
+
+  const dropRect = dropdown.getBoundingClientRect();
+  const desiredViewportLeft = Math.max(minLeft, Math.min(dropRect.left, window.innerWidth - popW - 12));
+  const relLeft = Math.round(desiredViewportLeft - dropRect.left);
+
+  const trigRect = trigger.getBoundingClientRect();
+  const availH = Math.max(260, Math.floor(window.innerHeight - trigRect.bottom - 18));
+
+  menu.style.width = `${popW}px`;
+  menu.style.left = `${relLeft}px`;
+  menu.style.maxHeight = `${availH}px`;
+}
+
 function openCustomModelMenu() {
   const trigger = document.getElementById("custom-model-trigger");
   const menu = document.getElementById("custom-model-menu");
   if (!menu || !trigger) return;
-  const trigRect = trigger.getBoundingClientRect();
-  const availH = Math.max(220, Math.floor(window.innerHeight - trigRect.bottom - 18));
-  menu.style.maxHeight = `${availH}px`;
+  positionUnifiedPopover();
   menu.classList.remove("hidden");
   menu.removeAttribute("hidden");
   trigger.classList.add("is-open");
   trigger.setAttribute("aria-expanded", "true");
+
+  // Refresh live memory status (with top external apps) and model fit matrix on open
+  refreshMemoryOptimizerPill(true);
+  refreshModelFitMatrix();
 }
 
-function closeCustomModelMenu() {
+function closeCustomModelMenu(options = {}) {
   const trigger = document.getElementById("custom-model-trigger");
   const menu = document.getElementById("custom-model-menu");
   if (!menu || !trigger) return;
+  const wasOpen = !menu.classList.contains("hidden") && !menu.hasAttribute("hidden");
   menu.classList.add("hidden");
   menu.setAttribute("hidden", "");
   trigger.classList.remove("is-open");
@@ -12635,7 +12790,15 @@ function closeCustomModelMenu() {
   menu.querySelectorAll(".cmd-provider-item.is-open, .cmd-provider-item.is-hovered").forEach((item) => {
     item.classList.remove("is-open");
     item.classList.remove("is-hovered");
+    const row = item.querySelector(".cmd-provider-row");
+    if (row) row.setAttribute("aria-expanded", "false");
   });
+  menu.querySelectorAll(".cmd-option.is-kb-focused, .cmd-provider-row.is-kb-focused").forEach((el) => {
+    el.classList.remove("is-kb-focused");
+  });
+  if (options && options.restoreFocus && wasOpen && typeof trigger.focus === "function") {
+    trigger.focus();
+  }
 }
 
 const MODEL_TIER_KEYWORDS = {
@@ -12753,11 +12916,8 @@ function getModelCategoryBadge(modelName) {
 }
 
 function updateTriggerLabel(labelText) {
-  const lbl = document.getElementById("cmd-trigger-text");
-  if (lbl) {
-    lbl.textContent = labelText;
-    lbl.setAttribute("title", labelText);
-  }
+  _activeTriggerLabel = labelText || "Auto (Balanced Routing)";
+  updateUnifiedHeaderTrigger();
 }
 
 function selectCustomModel(modelValue) {
@@ -12801,7 +12961,19 @@ function populateModelSelectors(models) {
   let activeDisplayLabel = "";
 
   const menuEl = document.getElementById("custom-model-menu");
-  if (menuEl) menuEl.innerHTML = "";
+  const modelsColEl = document.getElementById("cmd-models-col") || menuEl;
+  const menuWasOpen = Boolean(menuEl && !menuEl.classList.contains("hidden") && !menuEl.hasAttribute("hidden"));
+  let focusedOptionValue = null;
+  let focusedProviderId = null;
+  if (menuWasOpen && modelsColEl && document.activeElement && modelsColEl.contains(document.activeElement)) {
+    if (document.activeElement.classList && document.activeElement.classList.contains("cmd-option")) {
+      focusedOptionValue = document.activeElement.getAttribute("data-value");
+    } else if (document.activeElement.classList && document.activeElement.classList.contains("cmd-provider-row")) {
+      const prov = document.activeElement.closest(".cmd-provider-item");
+      focusedProviderId = prov ? prov.getAttribute("data-provider-id") : null;
+    }
+  }
+  if (modelsColEl) modelsColEl.innerHTML = "";
 
   // 1. Intelligent Strategy Presets (Auto / Fast / Smart / Fusion)
   const grpStrategies = document.createElement("optgroup");
@@ -12828,7 +13000,7 @@ function populateModelSelectors(models) {
     grpStrategies.appendChild(opt);
 
     stratHtml += `
-      <div class="cmd-option ${isAct ? 'is-active' : ''}" data-value="${escapeHtml(vm.value)}">
+      <div class="cmd-option ${isAct ? 'is-active' : ''}" role="option" tabindex="-1" aria-selected="${isAct ? 'true' : 'false'}" data-value="${escapeHtml(vm.value)}">
         <div class="cmd-opt-main">
           <span class="cmd-opt-name">${escapeHtml(vm.label)}</span>
         </div>
@@ -12873,7 +13045,7 @@ function populateModelSelectors(models) {
         grpProv.appendChild(opt);
 
         subItemsHtml += `
-          <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" data-value="${escapeHtml(mName)}" title="${escapeHtml(mName)}" ${isOffline ? 'style="opacity: 0.4; pointer-events: none;" title="Offline Mode: Cloud model disabled"' : ''}>
+          <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" role="option" tabindex="-1" aria-selected="${isAct ? 'true' : 'false'}" ${isOffline ? 'aria-disabled="true"' : ''} data-value="${escapeHtml(mName)}" title="${escapeHtml(isOffline ? 'Offline Mode: Cloud model disabled' : mName)}" ${isOffline ? 'style="opacity: 0.4; pointer-events: none;"' : ''}>
             <div class="cmd-opt-main">
               <span class="cmd-opt-name">${escapeHtml(mName)}</span>
               <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}${isOffline ? ' (Offline)' : ''}</span>
@@ -12892,7 +13064,7 @@ function populateModelSelectors(models) {
           : "● Connected";
       cloudHtml += `
         <div class="cmd-provider-item ${provHasActiveModel ? 'has-active-child' : ''}" data-provider-id="${escapeHtml(prov.id)}" ${isOffline ? 'style="opacity: 0.55;"' : ''}>
-          <div class="cmd-provider-row">
+          <div class="cmd-provider-row" role="button" tabindex="0" aria-expanded="false">
             <div class="cmd-provider-left">
               <span class="cmd-provider-bullet"></span>
               <span class="cmd-provider-title">${escapeHtml(provTitle)}</span>
@@ -12941,7 +13113,7 @@ function populateModelSelectors(models) {
       grpCloud.appendChild(opt);
 
       customSubHtml += `
-        <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" data-value="${escapeHtml(cm.model_name)}" ${isOffline ? 'style="opacity: 0.4; pointer-events: none;" title="Offline Mode: Custom endpoint disabled"' : ''}>
+        <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" role="option" tabindex="-1" aria-selected="${isAct ? 'true' : 'false'}" ${isOffline ? 'aria-disabled="true"' : ''} data-value="${escapeHtml(cm.model_name)}" ${isOffline ? 'style="opacity: 0.4; pointer-events: none;" title="Offline Mode: Custom endpoint disabled"' : ''}>
           <div class="cmd-opt-main">
             <span class="cmd-opt-name">${escapeHtml(cm.model_name)}</span>
             <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}${isOffline ? ' (Offline)' : ''}</span>
@@ -12954,7 +13126,7 @@ function populateModelSelectors(models) {
 
     cloudHtml += `
       <div class="cmd-provider-item" data-provider-id="custom" ${isOffline ? 'style="opacity: 0.55;"' : ''}>
-        <div class="cmd-provider-row">
+        <div class="cmd-provider-row" role="button" tabindex="0" aria-expanded="false">
           <div class="cmd-provider-left">
             <span class="cmd-provider-bullet custom"></span>
             <span class="cmd-provider-title">Custom Endpoints</span>
@@ -12975,7 +13147,7 @@ function populateModelSelectors(models) {
     `;
   }
 
-  // 4. Local Installed Models (Ollama)
+  // 4. Local Installed Models (Ollama) — enriched with live VRAM fit & context size
   let localHtml = "";
   if (models && models.length > 0) {
     const grpLocal = document.createElement("optgroup");
@@ -12986,43 +13158,60 @@ function populateModelSelectors(models) {
       const opt = document.createElement("option");
       opt.value = m.name;
       const badge = getModelCategoryBadge(m.name);
-      opt.textContent = `${m.name} (${badge.label} Tier)`;
+      const fitInfo = _latestFitMatrixByModel[m.name] || null;
+      const fitFmt = fitInfo ? formatFitModeInfo(fitInfo.fit_mode) : null;
+      opt.textContent = fitFmt ? `${m.name} (${fitFmt.label})` : `${m.name} (${badge.label} Tier)`;
       const isAct = ((m.name === currentVal || m.is_active) && !hasSelected);
       if (isAct) {
         opt.selected = true;
         activeModel = m.name;
         hasSelected = true;
-        activeDisplayLabel = `${m.name} (Local)`;
+        activeDisplayLabel = m.name;
       }
       grpLocal.appendChild(opt);
 
+      const subMeta = fitInfo
+        ? `${formatCtxTokens(fitInfo.recommended_ctx_size)} ctx · KV ${Number(fitInfo.kv_cache_gb || 0).toFixed(1)} GB`
+        : `${badge.label} Tier`;
+      const rightBadgeHtml = fitFmt
+        ? `<span class="cmd-fit-badge ${fitFmt.cssClass}" title="${escapeHtml(fitInfo.advisory || fitFmt.label)}">${escapeHtml(fitFmt.label)}</span>`
+        : `<span class="cmd-fit-badge">${escapeHtml(badge.label)}</span>`;
+
       localHtml += `
-        <div class="cmd-option ${isAct ? 'is-active' : ''}" data-value="${escapeHtml(m.name)}">
-          <div class="cmd-opt-main">
-            <span class="cmd-opt-name">${escapeHtml(m.name)}</span>
-            <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}</span>
+        <div class="cmd-option is-local-model ${isAct ? 'is-active' : ''}" role="option" tabindex="-1" aria-selected="${isAct ? 'true' : 'false'}" data-value="${escapeHtml(m.name)}">
+          <div class="cmd-local-left">
+            <span class="cmd-local-check-slot">
+              ${isAct ? '<svg class="cmd-check-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
+            </span>
+            <div class="cmd-local-meta">
+              <span class="cmd-opt-name">${escapeHtml(m.name)}</span>
+              <span class="cmd-opt-sub">${escapeHtml(subMeta)}</span>
+            </div>
           </div>
-          ${isAct ? '<svg class="cmd-check-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
+          ${rightBadgeHtml}
         </div>
       `;
     });
     localHtml += `</div>`;
     headerModelSelect.appendChild(grpLocal);
+  } else {
+    localHtml = `<div class="cmd-group"><div class="cmd-group-title">Local Installed Models (Ollama)</div><div class="cmd-empty-local-hint" id="cmd-no-local-models-hint">No local models installed — using Auto routing fallback.</div></div>`;
   }
 
-  // Assemble full custom menu HTML
-  if (menuEl) {
-    let fullMenuHtml = stratHtml;
-    if (cloudHtml) {
-      fullMenuHtml += `<div class="cmd-divider"></div><div class="cmd-group"><div class="cmd-group-title">Cloud AI Providers (Hover / Click for Models)</div>${cloudHtml}</div>`;
-    }
+  // Assemble left column of unified popover (Local Models first, then Routing Strategies & Cloud Providers)
+  if (modelsColEl) {
+    let fullMenuHtml = "";
     if (localHtml) {
-      fullMenuHtml += `<div class="cmd-divider"></div>${localHtml}`;
+      fullMenuHtml += `${localHtml}<div class="cmd-divider"></div>`;
     }
-    menuEl.innerHTML = fullMenuHtml;
+    fullMenuHtml += stratHtml;
+    if (cloudHtml) {
+      fullMenuHtml += `<div class="cmd-divider"></div><div class="cmd-group"><div class="cmd-group-title">Cloud AI Providers (Hover / Click)</div>${cloudHtml}</div>`;
+    }
+    modelsColEl.innerHTML = fullMenuHtml;
 
     // Provider flyout interaction: click-to-pin & hover grace period
-    menuEl.querySelectorAll(".cmd-provider-item").forEach((provItem) => {
+    modelsColEl.querySelectorAll(".cmd-provider-item").forEach((provItem) => {
       let leaveTimer = null;
       provItem.addEventListener("mouseenter", () => {
         if (leaveTimer) {
@@ -13039,58 +13228,69 @@ function populateModelSelectors(models) {
       });
     });
 
-    if (!menuEl.dataset.scrollBound) {
-      menuEl.dataset.scrollBound = "1";
-      menuEl.addEventListener("scroll", () => {
-        const activeSub = menuEl.querySelector(".cmd-provider-item.is-hovered, .cmd-provider-item.is-open");
+    if (!modelsColEl.dataset.scrollBound) {
+      modelsColEl.dataset.scrollBound = "1";
+      modelsColEl.addEventListener("scroll", () => {
+        const activeSub = modelsColEl.querySelector(".cmd-provider-item.is-hovered, .cmd-provider-item.is-open");
         if (activeSub) positionProviderSubmenu(activeSub);
       }, { passive: true });
       window.addEventListener("resize", () => {
-        if (!menuEl.classList.contains("hidden") && !menuEl.hasAttribute("hidden")) {
-          const trig = document.getElementById("custom-model-trigger");
-          if (trig) {
-            const tr = trig.getBoundingClientRect();
-            menuEl.style.maxHeight = `${Math.max(220, Math.floor(window.innerHeight - tr.bottom - 18))}px`;
-          }
-          const activeSub = menuEl.querySelector(".cmd-provider-item.is-hovered, .cmd-provider-item.is-open");
+        if (menuEl && !menuEl.classList.contains("hidden") && !menuEl.hasAttribute("hidden")) {
+          positionUnifiedPopover();
+          const activeSub = modelsColEl.querySelector(".cmd-provider-item.is-hovered, .cmd-provider-item.is-open");
           if (activeSub) positionProviderSubmenu(activeSub);
         }
       });
     }
 
     // Click on provider row toggles/pins submenu open
-    menuEl.querySelectorAll(".cmd-provider-row").forEach((pRow) => {
+    modelsColEl.querySelectorAll(".cmd-provider-row").forEach((pRow) => {
       pRow.addEventListener("click", (e) => {
         e.stopPropagation();
         const item = pRow.closest(".cmd-provider-item");
         if (!item) return;
         const isOpen = item.classList.contains("is-open");
-        menuEl.querySelectorAll(".cmd-provider-item.is-open").forEach((other) => {
+        modelsColEl.querySelectorAll(".cmd-provider-item.is-open").forEach((other) => {
           if (other !== item) other.classList.remove("is-open");
         });
         if (isOpen) {
           item.classList.remove("is-open");
+          pRow.setAttribute("aria-expanded", "false");
         } else {
           item.classList.add("is-open");
+          pRow.setAttribute("aria-expanded", "true");
           positionProviderSubmenu(item);
         }
       });
     });
 
     // Attach click events on all .cmd-option items
-    menuEl.querySelectorAll(".cmd-option").forEach((optEl) => {
+    modelsColEl.querySelectorAll(".cmd-option").forEach((optEl) => {
       optEl.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (optEl.classList.contains("is-offline-disabled")) {
-          showToast("Cloud model is disabled in complete Offline Air-Gap mode. Enable Internet to use this model.", "warning", "Offline Mode");
-          return;
-        }
-        const val = optEl.getAttribute("data-value");
-        if (val) {
-          selectCustomModel(val);
-        }
+        activateCustomModelOption(optEl);
       });
     });
+
+    if (menuWasOpen && (focusedOptionValue || focusedProviderId)) {
+      let restoreEl = null;
+      if (focusedOptionValue) {
+        modelsColEl.querySelectorAll(".cmd-option").forEach((el) => {
+          if (!restoreEl && el.getAttribute("data-value") === focusedOptionValue) {
+            restoreEl = el;
+          }
+        });
+      } else if (focusedProviderId) {
+        modelsColEl.querySelectorAll(".cmd-provider-item").forEach((item) => {
+          if (!restoreEl && item.getAttribute("data-provider-id") === focusedProviderId) {
+            restoreEl = item.querySelector(".cmd-provider-row");
+          }
+        });
+      }
+      if (restoreEl) {
+        focusCustomModelItem(restoreEl);
+      }
+    }
   }
 
   // If nothing selected, choose first available model option
@@ -15557,7 +15757,7 @@ async function loadDoctorTelemetry() {
         const top = document.createElement("div");
         top.className = "hw-fit-row-top";
         const titleEl = document.createElement("strong");
-        titleEl.textContent = m.model_id || m.name || "model";
+        titleEl.textContent = m.model || m.model_id || m.name || "model";
         const badgeEl = document.createElement("span");
         badgeEl.className = "badge " + (m.fit_mode === "GPU_FULL" ? "badge-verified" : m.fit_mode === "LOW_HEADROOM_WARN" ? "badge-contradicted" : "badge-unverified");
         badgeEl.textContent = m.fit_mode || "UNKNOWN";
@@ -15575,37 +15775,28 @@ async function loadDoctorTelemetry() {
     const inlineProfSel = document.getElementById("setting-hw-profile");
     const refreshInlineMatrix = async (profOverride) => {
       try {
-        const prof = profOverride || (inlineProfSel && inlineProfSel.value) || "auto_balanced";
+        const prof = profOverride || (inlineProfSel && inlineProfSel.value) || _activeHwProfile || "auto_balanced";
         const [dRes, mRes] = await Promise.all([
           fetch(`${API_BASE}/api/hardware/deep_status`),
           fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(prof)}`),
         ]);
         const dJson = await dRes.json();
         const mJson = await mRes.json();
-        if (inlineProfSel && !profOverride && dJson.profile) {
-          inlineProfSel.value = dJson.profile;
-        }
-        renderInlineFitMatrix(mJson.matrix || [], dJson.deep_hardware || deep || {});
+        const resolvedProf = profOverride || dJson.profile || prof;
+        _activeHwProfile = resolvedProf;
+        _hwProfileInitialized = true;
+        syncHardwareProfileSelects(resolvedProf);
+        const rows = Array.isArray(mJson.matrix) ? mJson.matrix : [];
+        applyFitMatrixRows(rows);
+        renderInlineFitMatrix(rows, dJson.deep_hardware || deep || {});
       } catch (_) {}
     };
+    window.__refreshSettingsInlineMatrix = refreshInlineMatrix;
 
     if (inlineProfSel && !inlineProfSel._boundHwProf) {
       inlineProfSel._boundHwProf = true;
       inlineProfSel.addEventListener("change", async () => {
-        const nextProf = inlineProfSel.value;
-        try {
-          const r = await fetch(`${API_BASE}/api/hardware/tune_profile`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ profile: nextProf }),
-          });
-          const j = await r.json();
-          if (!r.ok || !j.success) throw new Error(j.error || "Profile update failed");
-          await refreshInlineMatrix(nextProf);
-          showToast(`KV & Context Profile set to ${nextProf}`, "success");
-        } catch (err) {
-          showToast(`Could not save profile: ${err.message}`, "error");
-        }
+        await applyHardwareResourceProfile(inlineProfSel.value, "settings");
       });
     }
 
@@ -15613,24 +15804,12 @@ async function loadDoctorTelemetry() {
     if (btnReclaimInline && !btnReclaimInline._boundReclaim) {
       btnReclaimInline._boundReclaim = true;
       btnReclaimInline.addEventListener("click", async () => {
-        btnReclaimInline.disabled = true;
-        btnReclaimInline.textContent = "Reclaiming...";
-        try {
-          const r = await fetch(`${API_BASE}/api/mcp_apps/call`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name: "reclaim_idle_memory", arguments: {}, confirm: true }),
-          });
-          const j = await r.json();
-          if (!r.ok || !j.success) throw new Error(j.error || "Reclaim failed");
-          showToast("Reclaimed idle local VRAM/RAM cleanly.", "success");
-          await loadDoctorTelemetry();
-        } catch (err) {
-          showToast(`Reclaim failed: ${err.message}`, "error");
-        } finally {
-          btnReclaimInline.disabled = false;
-          btnReclaimInline.textContent = "Reclaim Idle VRAM / RAM";
-        }
+        await runSharedMemoryOptimization({
+          triggerBtn: btnReclaimInline,
+          idleLabel: "Reclaim Idle VRAM / RAM",
+          busyLabel: "Reclaiming...",
+          refreshSettings: true,
+        });
       });
     }
 
@@ -19156,166 +19335,385 @@ async function loadCoworkData() {
 }
 
 // =========================================================================
-// Pre-Inference RAM & VRAM Memory Optimizer UI
+// Unified Header Model, VRAM Fit & Memory Optimizer Controller
 // =========================================================================
-let _memOptTimer = null;
+let _latestMemoryStatus = null;
+let _latestFitMatrixList = [];
+let _latestFitMatrixByModel = {};
+let _activeHwProfile = "auto_balanced";
+let _hwProfileInitialized = false;
+let _activeTriggerLabel = "Auto (Balanced Routing)";
+
+function formatFitModeInfo(fitMode) {
+  const mode = String(fitMode || "").toUpperCase();
+  if (mode === "GPU_FULL") return { label: "GPU Full", cssClass: "fit-gpu" };
+  if (mode === "HYBRID_GPU_RAM_OFFLOAD") return { label: "Hybrid Split", cssClass: "fit-hybrid" };
+  if (mode === "CPU_RAM_ONLY") return { label: "CPU Only", cssClass: "fit-hybrid" };
+  if (mode === "LOW_HEADROOM_WARN") return { label: "Low Headroom", cssClass: "fit-warn" };
+  return { label: fitMode || "Unknown", cssClass: "" };
+}
+
+function formatCtxTokens(ctxSize) {
+  const n = Number(ctxSize || 0);
+  if (!n || Number.isNaN(n)) return "?";
+  if (n >= 1024) return `${Math.round(n / 1024)}k`;
+  return String(n);
+}
+
+function syncHardwareProfileSelects(profileVal) {
+  if (!profileVal) return;
+  const popSel = document.getElementById("popover-hw-profile");
+  if (popSel && popSel.value !== profileVal) popSel.value = profileVal;
+  const setSel = document.getElementById("setting-hw-profile");
+  if (setSel && setSel.value !== profileVal) setSel.value = profileVal;
+}
+
+function applyFitMatrixRows(rows) {
+  _latestFitMatrixList = Array.isArray(rows) ? rows : [];
+  const nextMap = {};
+  _latestFitMatrixList.forEach((row) => {
+    const key = row && (row.model || row.model_id || row.name);
+    if (key) nextMap[key] = row;
+  });
+  _latestFitMatrixByModel = nextMap;
+  updateUnifiedHeaderTrigger();
+  if (Array.isArray(availableModels) && availableModels.length > 0) {
+    populateModelSelectors(availableModels);
+  }
+  if (_latestMemoryStatus) {
+    renderUnifiedMemoryPane(_latestMemoryStatus);
+  }
+}
+
+function updateUnifiedHeaderTrigger() {
+  const trigger = document.getElementById("custom-model-trigger");
+  const lblEl = document.getElementById("cmd-trigger-text");
+  const fitSep = document.getElementById("cmd-trigger-fit-sep");
+  const fitEl = document.getElementById("cmd-trigger-fit");
+  const memEl = document.getElementById("cmd-trigger-mem");
+
+  const displayName = _activeTriggerLabel || activeModel || "Auto (Balanced Routing)";
+  if (lblEl) {
+    lblEl.textContent = displayName;
+    lblEl.setAttribute("title", displayName);
+  }
+
+  const activeFit = _latestFitMatrixByModel[activeModel] || null;
+  if (fitEl && fitSep) {
+    if (activeFit) {
+      const fmt = formatFitModeInfo(activeFit.fit_mode);
+      fitEl.textContent = fmt.label;
+      fitEl.className = `cmd-trigger-fit ${fmt.cssClass}`;
+      fitEl.classList.remove("hidden");
+      fitSep.classList.remove("hidden");
+    } else {
+      fitEl.textContent = "";
+      fitEl.classList.add("hidden");
+      fitSep.classList.add("hidden");
+    }
+  }
+
+  if (memEl && _latestMemoryStatus) {
+    const availMb = Number(_latestMemoryStatus.avail_ram_mb || 0);
+    const availGb = (availMb / 1024).toFixed(1);
+    const vramStr = _latestMemoryStatus.vram_mb
+      ? `${(Number(_latestMemoryStatus.vram_mb) / 1024).toFixed(1)}G VRAM`
+      : "CPU";
+    memEl.textContent = `${availGb}G RAM · ${vramStr}`;
+    if (trigger) {
+      trigger.classList.toggle("mem-low", availMb < 1500);
+    }
+  }
+}
+
+function renderUnifiedMemoryPane(data) {
+  if (!data) return;
+  const ramValEl = document.getElementById("popover-mem-ram-val");
+  const ramBadgeEl = document.getElementById("popover-mem-ram-badge");
+  const vramValEl = document.getElementById("popover-mem-vram-val");
+  const vramBadgeEl = document.getElementById("popover-mem-vram-badge");
+  const enginesValEl = document.getElementById("popover-mem-engines-val");
+  const appsWrapEl = document.getElementById("popover-mem-apps-wrap");
+  const appsListEl = document.getElementById("popover-mem-apps-list");
+  const advEl = document.getElementById("popover-mem-advisory");
+
+  const availMb = Number(data.avail_ram_mb || 0);
+  const totalGb = (Number(data.total_ram_mb || 0) / 1024).toFixed(1);
+  const availGb = (availMb / 1024).toFixed(1);
+  const ramState = availMb >= 2048 ? { text: "Healthy", cls: "healthy" } : (availMb >= 1024 ? { text: "Tight", cls: "warning" } : { text: "Critical", cls: "error" });
+
+  if (ramValEl) ramValEl.textContent = `${availGb} GB free / ${totalGb} GB`;
+  if (ramBadgeEl) {
+    ramBadgeEl.textContent = ramState.text;
+    ramBadgeEl.className = `cmd-mem-badge ${ramState.cls}`;
+  }
+
+  const totalVramMb = Number(data.vram_mb || 0);
+  const sampleFit = _latestFitMatrixList.length > 0 ? _latestFitMatrixList[0] : null;
+  const freeVramMb = sampleFit && sampleFit.vram_free_mb != null ? Number(sampleFit.vram_free_mb) : null;
+  if (vramValEl) {
+    if (totalVramMb > 0 && freeVramMb != null && freeVramMb >= 0) {
+      vramValEl.textContent = `${(freeVramMb / 1024).toFixed(1)} GB free / ${(totalVramMb / 1024).toFixed(1)} GB`;
+    } else if (totalVramMb > 0) {
+      vramValEl.textContent = `${(totalVramMb / 1024).toFixed(1)} GB dedicated`;
+    } else {
+      vramValEl.textContent = "Shared / CPU (Vulkan)";
+    }
+  }
+  if (vramBadgeEl) {
+    const vramTight = totalVramMb > 0 && freeVramMb != null && freeVramMb < 1024;
+    vramBadgeEl.textContent = totalVramMb > 0 ? (vramTight ? "Tight" : "Ready") : "CPU";
+    vramBadgeEl.className = `cmd-mem-badge ${vramTight ? "warning" : "healthy"}`;
+  }
+
+  if (enginesValEl) {
+    const engines = Array.isArray(data.active_engines) ? data.active_engines : [];
+    enginesValEl.textContent = engines.length > 0 ? engines.join(", ") : "Idle (none resident)";
+  }
+
+  const topApps = Array.isArray(data.top_external_apps) ? data.top_external_apps : [];
+  if (appsWrapEl && appsListEl) {
+    if (topApps.length > 0) {
+      appsWrapEl.classList.remove("hidden");
+      appsListEl.textContent = topApps
+        .map((a) => `${String(a.name || "app")}: ${Number(a.ram_mb || 0).toFixed(0)} MB`)
+        .join(" | ");
+    } else {
+      appsWrapEl.classList.add("hidden");
+      appsListEl.textContent = "";
+    }
+  }
+
+  syncHardwareProfileSelects(_activeHwProfile);
+
+  if (advEl) {
+    if (data.freed_mb && Number(data.freed_mb) > 0) {
+      const actionsTxt = Array.isArray(data.actions) && data.actions.length ? ` · ${data.actions.join(" · ")}` : "";
+      advEl.textContent = `Reclaimed ${data.freed_mb} MB RAM${actionsTxt}`;
+      advEl.className = `cmd-mem-advisory${availMb < 1500 ? " warn" : ""}`;
+    } else if (data.advisory) {
+      advEl.textContent = data.advisory;
+      advEl.className = "cmd-mem-advisory warn";
+    } else if (availMb > 0 && availMb < 1500) {
+      advEl.textContent = "Low free RAM detected. Click Optimize & Free Memory before loading large models.";
+      advEl.className = "cmd-mem-advisory warn";
+    } else {
+      advEl.textContent = "";
+      advEl.className = "cmd-mem-advisory hidden";
+    }
+  }
+}
 
 function applyMemoryStatusPayload(data) {
   if (!data || !data.success) return null;
-  const pill = document.getElementById("header-memory-pill");
-  const pillText = document.getElementById("header-memory-text");
-  const availGb = (Number(data.avail_ram_mb || 0) / 1024).toFixed(1);
-  const vramGb = data.vram_mb ? `${(Number(data.vram_mb) / 1024).toFixed(1)}G` : "CPU";
-  if (pillText) pillText.textContent = `RAM ${availGb}G · ${vramGb}`;
-  if (pill) {
-    pill.classList.toggle("mem-low", Number(data.avail_ram_mb || 0) < 1500);
+  _latestMemoryStatus = data;
+  updateUnifiedHeaderTrigger();
+  renderUnifiedMemoryPane(data);
+  // Coexistence hook: if a legacy or workbench #header-memory-pill is mounted, keep it in sync
+  const legacyPill = document.getElementById("header-memory-pill");
+  const legacyPillText = document.getElementById("header-memory-text");
+  if (legacyPill || legacyPillText) {
+    const availMb = Number(data.avail_ram_mb || 0);
+    const availGb = (availMb / 1024).toFixed(1);
+    const vramGb = data.vram_mb ? `${(Number(data.vram_mb) / 1024).toFixed(1)}G` : "CPU";
+    if (legacyPillText) legacyPillText.textContent = `RAM ${availGb}G · ${vramGb}`;
+    if (legacyPill) legacyPill.classList.toggle("mem-low", availMb < 1500);
+  }
+  if (typeof window.__hugurOnMemoryStatus === "function") {
+    try {
+      window.__hugurOnMemoryStatus(data);
+    } catch (_) {}
   }
   return data;
+}
+
+function renderUnifiedMemoryUnavailable() {
+  const ramValEl = document.getElementById("popover-mem-ram-val");
+  const ramBadgeEl = document.getElementById("popover-mem-ram-badge");
+  const vramValEl = document.getElementById("popover-mem-vram-val");
+  const vramBadgeEl = document.getElementById("popover-mem-vram-badge");
+  const memEl = document.getElementById("cmd-trigger-mem");
+  if (ramValEl && ramValEl.textContent === "Checking RAM...") {
+    ramValEl.textContent = "Unavailable (bridge offline)";
+  }
+  if (ramBadgeEl && ramBadgeEl.textContent === "--") {
+    ramBadgeEl.textContent = "Offline";
+    ramBadgeEl.className = "cmd-mem-badge warning";
+  }
+  if (vramValEl && vramValEl.textContent === "Checking VRAM...") {
+    vramValEl.textContent = "Unavailable";
+  }
+  if (vramBadgeEl && vramBadgeEl.textContent === "--") {
+    vramBadgeEl.textContent = "--";
+    vramBadgeEl.className = "cmd-mem-badge";
+  }
+  if (memEl && !_latestMemoryStatus) {
+    memEl.textContent = "RAM --";
+  }
+}
+
+async function pollHeaderMemoryStatus() {
+  return refreshMemoryOptimizerPill(false);
+}
+
+async function refreshModelFitMatrix(profileOverride = null) {
+  try {
+    let prof = profileOverride || _activeHwProfile || "auto_balanced";
+    if (!profileOverride && !_hwProfileInitialized) {
+      try {
+        const dRes = await fetch(`${API_BASE}/api/hardware/deep_status`);
+        const dJson = await dRes.json();
+        if (dJson && dJson.profile) {
+          prof = dJson.profile;
+          _activeHwProfile = prof;
+        }
+      } catch (_) {}
+      _hwProfileInitialized = true;
+      syncHardwareProfileSelects(prof);
+    }
+    const res = await fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(prof)}`);
+    const data = await res.json();
+    if (!data || !data.success) return null;
+    if (data.profile) {
+      _activeHwProfile = data.profile;
+      syncHardwareProfileSelects(data.profile);
+    }
+    applyFitMatrixRows(data.matrix || []);
+    return data;
+  } catch (_) {
+    return null;
+  }
 }
 
 async function refreshMemoryOptimizerPill(includeApps = false) {
   try {
     const res = await fetch(`${API_BASE}/api/system/memory_status${includeApps ? "?apps=1" : ""}`);
     const data = await res.json();
-    return applyMemoryStatusPayload(data);
+    const applied = applyMemoryStatusPayload(data);
+    if (!applied && !_latestMemoryStatus) {
+      renderUnifiedMemoryUnavailable();
+    }
+    return applied;
   } catch (_) {
+    if (!_latestMemoryStatus) {
+      renderUnifiedMemoryUnavailable();
+    }
     return null;
   }
 }
 
-function renderMemoryOptimizerModalState(data) {
-  const metricsEl = document.getElementById("mem-opt-metrics");
-  const advEl = document.getElementById("mem-opt-advisory");
-  const appsWrap = document.getElementById("mem-opt-apps-wrap");
-  const appsList = document.getElementById("mem-opt-apps-list");
-  if (!data) return;
-
-  const availMb = Number(data.avail_ram_mb || 0);
-  const totalGb = (Number(data.total_ram_mb || 0) / 1024).toFixed(1);
-  const availGb = (availMb / 1024).toFixed(2);
-  const vramTxt = data.vram_mb ? `${data.vram_mb} MB` : "Not detected (CPU/Vulkan)";
-  const enginesTxt = (data.active_engines && data.active_engines.length)
-    ? data.active_engines.join(", ")
-    : "Idle (no heavy local engine resident)";
-
-  if (metricsEl) {
-    metricsEl.innerHTML = `
-      <div class="preflight-item">
-        <div class="preflight-item-info">
-          <span class="preflight-item-title">System RAM Available</span>
-          <span class="preflight-item-detail">${escapeHtml(availGb)} GB free / ${escapeHtml(totalGb)} GB total</span>
-        </div>
-        <span class="preflight-badge ${availMb >= 2048 ? "healthy" : (availMb >= 1024 ? "warning" : "error")}">
-          ${availMb >= 2048 ? "Healthy" : (availMb >= 1024 ? "Tight" : "Critical")}
-        </span>
-      </div>
-      <div class="preflight-item">
-        <div class="preflight-item-info">
-          <span class="preflight-item-title">GPU Dedicated VRAM</span>
-          <span class="preflight-item-detail">${escapeHtml(vramTxt)}</span>
-        </div>
-        <span class="preflight-badge healthy">Ready</span>
-      </div>
-      <div class="preflight-item">
-        <div class="preflight-item-info">
-          <span class="preflight-item-title">Resident AI Engines</span>
-          <span class="preflight-item-detail">${escapeHtml(enginesTxt)}</span>
-        </div>
-        <span class="preflight-badge ${data.active_engines && data.active_engines.length ? "warning" : "healthy"}">
-          ${data.active_engines && data.active_engines.length ? "Active" : "Free"}
-        </span>
-      </div>
-    `;
-  }
-
-  if (advEl) {
-    if (data.freed_mb && Number(data.freed_mb) > 0) {
-      advEl.textContent = `Reclaimed ${data.freed_mb} MB system memory. ${(data.actions || []).join(" · ")}`;
-      advEl.className = availMb >= 1500 ? "storage-hint-ok mb-3" : "storage-hint-warn mb-3";
-    } else if (data.advisory) {
-      advEl.textContent = data.advisory;
-      advEl.className = "storage-hint-warn mb-3";
-    } else {
-      advEl.textContent = availMb >= 1800
-        ? "Memory headroom is ready for Ternary Bonsai 2.5 (27B) or FLUX.1-schnell (low-VRAM streaming)."
-        : "Low uncompressed RAM detected. Click 'Optimize & Free Memory Now' before launching 27B or FLUX.";
-      advEl.className = availMb >= 1800 ? "storage-hint-ok mb-3" : "storage-hint-warn mb-3";
+async function applyHardwareResourceProfile(nextProf, source = "popover") {
+  if (!nextProf) return;
+  try {
+    const r = await fetch(`${API_BASE}/api/hardware/tune_profile`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile: nextProf }),
+    });
+    const j = await r.json();
+    if (!r.ok || !j.success) throw new Error(j.error || "Profile update failed");
+    _activeHwProfile = j.profile || nextProf;
+    _hwProfileInitialized = true;
+    syncHardwareProfileSelects(_activeHwProfile);
+    await refreshModelFitMatrix(_activeHwProfile);
+    if (typeof window.__refreshSettingsInlineMatrix === "function") {
+      await window.__refreshSettingsInlineMatrix(_activeHwProfile);
     }
-  }
-
-  const topApps = Array.isArray(data.top_external_apps) ? data.top_external_apps : [];
-  if (appsWrap && appsList) {
-    if (topApps.length > 0) {
-      appsWrap.classList.remove("hidden");
-      appsList.innerHTML = topApps
-        .map((a) => `${escapeHtml(String(a.name || "app"))}: ${Number(a.ram_mb || 0).toFixed(0)} MB`)
-        .join(" &nbsp;|&nbsp; ");
-    } else {
-      appsWrap.classList.add("hidden");
-    }
+    showToast(`KV & Context Profile set to ${_activeHwProfile}`, "success");
+  } catch (err) {
+    syncHardwareProfileSelects(_activeHwProfile);
+    showToast(`Could not save profile: ${err.message}`, "error");
   }
 }
 
-async function openMemoryOptimizerModal() {
-  const modal = document.getElementById("memory-optimizer-modal");
-  if (!modal) return;
-  modal.classList.remove("hidden");
-  modal.style.display = "flex";
-  const data = await refreshMemoryOptimizerPill(true);
-  if (data) renderMemoryOptimizerModalState(data);
-}
+async function runSharedMemoryOptimization({
+  triggerBtn = null,
+  idleLabel = "Optimize & Free Memory",
+  busyLabel = "Optimizing RAM & VRAM...",
+  refreshSettings = false,
+} = {}) {
+  const popBtn = document.getElementById("btn-popover-optimize-mem");
+  const setBtn = document.getElementById("btn-reclaim-hw-mem");
+  if (popBtn) popBtn.disabled = true;
+  if (setBtn) setBtn.disabled = true;
+  if (triggerBtn) triggerBtn.textContent = busyLabel;
 
-function closeMemoryOptimizerModal() {
-  const modal = document.getElementById("memory-optimizer-modal");
-  if (!modal) return;
-  modal.classList.add("hidden");
-  modal.style.display = "none";
+  try {
+    const res = await fetch(`${API_BASE}/api/system/optimize_memory`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ stop_all_engines: true }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data || !data.success) {
+      throw new Error((data && data.error) || "Memory optimization failed");
+    }
+    _latestMemoryStatus = data;
+    updateUnifiedHeaderTrigger();
+    renderUnifiedMemoryPane(data);
+    await Promise.allSettled([
+      refreshMemoryOptimizerPill(true),
+      refreshModelFitMatrix(_activeHwProfile),
+    ]);
+    if (refreshSettings && typeof loadDoctorTelemetry === "function") {
+      await loadDoctorTelemetry();
+    } else if (typeof window.__refreshSettingsInlineMatrix === "function") {
+      await window.__refreshSettingsInlineMatrix(_activeHwProfile);
+    }
+    showToast(
+      Number(data.freed_mb || 0) > 0
+        ? `Freed ${data.freed_mb} MB RAM (${(Number(data.avail_ram_mb || 0) / 1024).toFixed(2)} GB available).`
+        : `Engines cleared & working sets trimmed (${(Number(data.avail_ram_mb || 0) / 1024).toFixed(2)} GB available).`,
+      "success",
+      "Memory Optimized"
+    );
+    return data;
+  } catch (err) {
+    showToast(`Memory optimization error: ${err.message}`, "error");
+    return null;
+  } finally {
+    if (popBtn) {
+      popBtn.disabled = false;
+      popBtn.textContent = "Optimize & Free Memory";
+    }
+    if (setBtn) {
+      setBtn.disabled = false;
+      setBtn.textContent = "Reclaim Idle VRAM / RAM";
+    }
+    if (triggerBtn && triggerBtn !== popBtn && triggerBtn !== setBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = idleLabel;
+    }
+  }
 }
 
 function setupMemoryOptimizer() {
-  const pill = document.getElementById("header-memory-pill");
-  const btnModelsOpt = document.getElementById("btn-models-optimize-ram");
-  const btnClose = document.getElementById("btn-close-mem-opt");
-  const btnCancel = document.getElementById("btn-cancel-mem-opt");
-  const btnRun = document.getElementById("btn-run-mem-opt");
+  const popProfileSel = document.getElementById("popover-hw-profile");
+  const popOptBtn = document.getElementById("btn-popover-optimize-mem");
 
-  if (pill) pill.addEventListener("click", openMemoryOptimizerModal);
-  if (btnModelsOpt) btnModelsOpt.addEventListener("click", openMemoryOptimizerModal);
-  if (btnClose) btnClose.addEventListener("click", closeMemoryOptimizerModal);
-  if (btnCancel) btnCancel.addEventListener("click", closeMemoryOptimizerModal);
-
-  if (btnRun) {
-    btnRun.addEventListener("click", async () => {
-      btnRun.disabled = true;
-      btnRun.textContent = "Optimizing RAM & VRAM...";
-      try {
-        const res = await fetch(`${API_BASE}/api/system/optimize_memory`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ stop_all_engines: true }),
-        });
-        const data = await res.json();
-        if (data && data.success) {
-          renderMemoryOptimizerModalState(data);
-          await refreshMemoryOptimizerPill(false);
-          showToast(
-            data.freed_mb > 0
-              ? `Freed ${data.freed_mb} MB RAM (${(Number(data.avail_ram_mb || 0) / 1024).toFixed(2)} GB available).`
-              : `Engines cleared & working sets trimmed (${(Number(data.avail_ram_mb || 0) / 1024).toFixed(2)} GB available).`,
-            "success",
-            "Memory Optimized"
-          );
-        }
-      } catch (err) {
-        showToast(`Memory optimization error: ${err.message}`, "error");
-      } finally {
-        btnRun.disabled = false;
-        btnRun.textContent = "Optimize & Free Memory Now";
-      }
+  if (popProfileSel && !popProfileSel._boundHwProf) {
+    popProfileSel._boundHwProf = true;
+    popProfileSel.addEventListener("change", async (e) => {
+      e.stopPropagation();
+      await applyHardwareResourceProfile(popProfileSel.value, "popover");
     });
   }
 
-  refreshMemoryOptimizerPill(false);
+  if (popOptBtn && !popOptBtn._boundOpt) {
+    popOptBtn._boundOpt = true;
+    popOptBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await runSharedMemoryOptimization({
+        triggerBtn: popOptBtn,
+        idleLabel: "Optimize & Free Memory",
+        busyLabel: "Optimizing RAM & VRAM...",
+        refreshSettings: false,
+      });
+    });
+  }
+
+  // Initial memory status is fetched once during DOMContentLoaded startupTasks and polled via _memoryFallbackPoller
+  refreshModelFitMatrix();
 }
 
 // ============================================================================
