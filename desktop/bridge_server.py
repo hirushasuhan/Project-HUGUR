@@ -474,24 +474,36 @@ score_query_complexity = _LazySymbolProxy(
 
 try:
     from desktop.attachment_vault import (
-        AttachmentVault,
         IMAGE_EXTENSIONS as _VAULT_IMAGE_EXTENSIONS,
-        MAX_ATTACHMENT_FILE_BYTES as _VAULT_MAX_FILE_BYTES,
+    )
+    from desktop.attachment_vault import (
         VaultSecurityError,
-        estimate_tokens as _vault_estimate_tokens,
         get_attachment_vault,
+    )
+    from desktop.attachment_vault import (
+        estimate_tokens as _vault_estimate_tokens,
+    )
+    from desktop.attachment_vault import (
         parse_document_full as _vault_parse_document_full,
+    )
+    from desktop.attachment_vault import (
         verify_mime_and_magic as _vault_verify_mime,
     )
 except ImportError:
     from attachment_vault import (  # type: ignore
-        AttachmentVault,
         IMAGE_EXTENSIONS as _VAULT_IMAGE_EXTENSIONS,
-        MAX_ATTACHMENT_FILE_BYTES as _VAULT_MAX_FILE_BYTES,
+    )
+    from attachment_vault import (  # type: ignore
         VaultSecurityError,
-        estimate_tokens as _vault_estimate_tokens,
         get_attachment_vault,
+    )
+    from attachment_vault import (  # type: ignore
+        estimate_tokens as _vault_estimate_tokens,
+    )
+    from attachment_vault import (  # type: ignore
         parse_document_full as _vault_parse_document_full,
+    )
+    from attachment_vault import (  # type: ignore
         verify_mime_and_magic as _vault_verify_mime,
     )
 
@@ -3420,7 +3432,10 @@ def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optiona
         req = urllib.request.Request(
             "http://127.0.0.1:11434/api/show",
             data=payload,
-            headers={"Content-Type": "application/json", "User-Agent": "HUGUR-Desktop/1.5"},
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "HUGUR-Desktop/1.5",
+            },
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -3433,7 +3448,11 @@ def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optiona
         model_info = info.get("model_info")
         if isinstance(model_info, dict):
             has_vis = any(
-                ("vision" in str(k).lower() or "projector" in str(k).lower() or "mmproj" in str(k).lower())
+                (
+                    "vision" in str(k).lower()
+                    or "projector" in str(k).lower()
+                    or "mmproj" in str(k).lower()
+                )
                 for k in model_info.keys()
             )
             if has_vis:
@@ -3442,7 +3461,9 @@ def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optiona
         details = info.get("details")
         if isinstance(details, dict):
             fams = details.get("families") or []
-            if isinstance(fams, list) and any(str(f).lower() in ("clip", "mllama", "qwen2vl", "gemma3") for f in fams):
+            if isinstance(fams, list) and any(
+                str(f).lower() in ("clip", "mllama", "qwen2vl", "gemma3") for f in fams
+            ):
                 _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
                 return True
         _OLLAMA_VISION_CAP_CACHE[cache_key] = (False, now)
@@ -3451,7 +3472,9 @@ def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optiona
         return None
 
 
-def is_model_vision_capable(model_name: str, *, allow_ollama_probe: bool = True) -> bool:
+def is_model_vision_capable(
+    model_name: str, *, allow_ollama_probe: bool = True
+) -> bool:
     """Return True if ``model_name`` supports multimodal vision via dynamic Ollama inspection or expanded registry."""
     clean = str(model_name or "").strip()
     low = clean.lower()
@@ -3479,7 +3502,9 @@ def is_vision_model_installed() -> bool:
     if is_internet_enabled() and has_usable_cloud_keys():
         try:
             for cm in list_available_cloud_models():
-                if cm.get("has_key") and is_model_vision_capable(cm.get("id") or cm.get("name") or "", allow_ollama_probe=False):
+                if cm.get("has_key") and is_model_vision_capable(
+                    cm.get("id") or cm.get("name") or "", allow_ollama_probe=False
+                ):
                     return True
         except Exception as exc:
             append_log(f"[Vision] Cloud model vision capability probe skipped: {exc}")
@@ -5236,7 +5261,12 @@ def parse_uploaded_file_content(
             try:
                 _ext_v, verified_mime = _vault_verify_mime(filename, raw_bytes)
             except VaultSecurityError as exc:
-                return {"success": False, "filename": filename, "error": str(exc), "code": "INVALID_MIME"}
+                return {
+                    "success": False,
+                    "filename": filename,
+                    "error": str(exc),
+                    "code": "INVALID_MIME",
+                }
             b64_img = base64.b64encode(raw_bytes).decode("ascii")
             return {
                 "success": True,
@@ -5245,7 +5275,9 @@ def parse_uploaded_file_content(
                 "mime_type": verified_mime,
                 "size": len(raw_bytes),
                 "char_count": len(b64_img),
-                "token_estimate": _vault_estimate_tokens("", is_image=True, byte_size=len(raw_bytes)),
+                "token_estimate": _vault_estimate_tokens(
+                    "", is_image=True, byte_size=len(raw_bytes)
+                ),
                 "content": f"[ATTACHED IMAGE: {filename} (Multimodal visual data)]",
                 "image_base64": b64_img,
                 "preview": f"[Attached Image: {filename} - {round(len(raw_bytes) / 1024, 1)} KB]",
@@ -5309,7 +5341,9 @@ def get_system_preflight() -> Dict[str, Any]:
 
     # 3. Recommended models catalog & vision capability metadata
     for m in models_list:
-        m["supports_vision"] = is_model_vision_capable(m.get("name", ""), allow_ollama_probe=ollama_online)
+        m["supports_vision"] = is_model_vision_capable(
+            m.get("name", ""), allow_ollama_probe=ollama_online
+        )
     installed_names = {m["name"].lower() for m in models_list}
     recommended_models = load_recommended_catalog(installed_names)
     active_m = get_current_model()
@@ -8143,7 +8177,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
-    def _read_json_body(self, max_bytes: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    def _read_json_body(
+        self, max_bytes: Optional[int] = None
+    ) -> Optional[Dict[str, Any]]:
         """Read and parse JSON object body with FINDING-12 body size cap.
 
         Returns ``{}`` when ``Content-Length`` is missing or ``0``.
@@ -8990,7 +9026,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": True, "jobs": _chat_job_manager.list_jobs()})
         elif path.startswith("/api/chat/attachments/"):
             # Authenticated loopback endpoints for cached attachment thumbnails & previews
-            parts = [p for p in path[len("/api/chat/attachments/"):].split("/") if p]
+            parts = [p for p in path[len("/api/chat/attachments/") :].split("/") if p]
             if len(parts) == 3 and parts[2] in ("thumbnail", "preview"):
                 sess_id, att_id, kind = parts
                 vault = get_attachment_vault()
@@ -8998,7 +9034,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     if kind == "thumbnail":
                         thumb = vault.load_thumbnail_bytes(sess_id, att_id)
                         if not thumb:
-                            self._send_json({"success": False, "error": "Attachment thumbnail not found"}, status=404)
+                            self._send_json(
+                                {
+                                    "success": False,
+                                    "error": "Attachment thumbnail not found",
+                                },
+                                status=404,
+                            )
                             return
                         img_bytes, mime_t = thumb
                         self.send_response(200)
@@ -9012,10 +9054,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     else:
                         meta = vault.get_metadata(sess_id, att_id)
                         if not meta:
-                            self._send_json({"success": False, "error": "Attachment not found"}, status=404)
+                            self._send_json(
+                                {"success": False, "error": "Attachment not found"},
+                                status=404,
+                            )
                             return
                         safe_meta = {
-                            k: v for k, v in meta.items()
+                            k: v
+                            for k, v in meta.items()
                             if k not in ("original_file", "thumb_file")
                         }
                         self._send_json({"success": True, "attachment": safe_meta})
@@ -9023,7 +9069,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 except VaultSecurityError as exc:
                     self._send_json({"success": False, "error": str(exc)}, status=400)
                     return
-            self._send_json({"success": False, "error": "Invalid attachment endpoint"}, status=404)
+            self._send_json(
+                {"success": False, "error": "Invalid attachment endpoint"}, status=404
+            )
         # 15. Software Updates
         elif path == "/api/update/check":
             channel = query_params.get("channel", ["stable"])[0]
@@ -9320,7 +9368,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
         # Allow up to 72 MiB JSON body for /api/chat/parse_file (50 MiB raw file base64-encoded),
         # while keeping _MAX_REQUEST_BODY (16 MiB) for all other endpoints (FINDING-12).
-        body_limit = 72 * 1024 * 1024 if path == "/api/chat/parse_file" else _MAX_REQUEST_BODY
+        body_limit = (
+            72 * 1024 * 1024 if path == "/api/chat/parse_file" else _MAX_REQUEST_BODY
+        )
         body = self._read_json_body(max_bytes=body_limit)
         if body is None:
             return
@@ -9370,16 +9420,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
             ext = os.path.splitext(fname)[1].lower().lstrip(".")
             if ext in _VAULT_IMAGE_EXTENSIONS and not is_vision_model_installed():
-                self._send_json({
-                    "success": False,
-                    "filename": fname,
-                    "error": (
-                        "Image attachment disabled: No Vision Model is currently available. "
-                        "Install a local vision model (e.g. gemma3:12b, qwen2.5vl, llama3.2-vision, llava) "
-                        "or configure a cloud vision API key before attaching images."
-                    ),
-                    "code": "VISION_MODEL_REQUIRED",
-                }, status=400)
+                self._send_json(
+                    {
+                        "success": False,
+                        "filename": fname,
+                        "error": (
+                            "Image attachment disabled: No Vision Model is currently available. "
+                            "Install a local vision model (e.g. gemma3:12b, qwen2.5vl, llama3.2-vision, llava) "
+                            "or configure a cloud vision API key before attaching images."
+                        ),
+                        "code": "VISION_MODEL_REQUIRED",
+                    },
+                    status=400,
+                )
                 return
 
             try:
@@ -9401,33 +9454,44 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     context_window=active_ctx,
                     source=source,
                 )
-                self._send_json({
-                    "success": True,
-                    "attachment_id": meta["attachment_id"],
-                    "session_id": meta["session_id"],
-                    "filename": meta["filename"],
-                    "type": meta["type"],
-                    "mime_type": meta["mime_type"],
-                    "size": meta["size"],
-                    "char_count": meta["char_count"],
-                    "token_estimate": meta["token_estimate"],
-                    "page_count": meta["page_count"],
-                    "sheet_count": meta["sheet_count"],
-                    "chunk_count": meta["chunk_count"],
-                    "fit_mode": meta["fit_mode"],
-                    "recommended_fit_mode": meta["recommended_fit_mode"],
-                    "exceeds_window": meta["exceeds_window"],
-                    "context_window": meta["context_window"],
-                    "thumbnail_url": meta["thumbnail_url"],
-                    "preview_url": meta["preview_url"],
-                    "preview": meta["preview"],
-                    "source": meta["source"],
-                    "vault_saved": True,
-                })
+                self._send_json(
+                    {
+                        "success": True,
+                        "attachment_id": meta["attachment_id"],
+                        "session_id": meta["session_id"],
+                        "filename": meta["filename"],
+                        "type": meta["type"],
+                        "mime_type": meta["mime_type"],
+                        "size": meta["size"],
+                        "char_count": meta["char_count"],
+                        "token_estimate": meta["token_estimate"],
+                        "page_count": meta["page_count"],
+                        "sheet_count": meta["sheet_count"],
+                        "chunk_count": meta["chunk_count"],
+                        "fit_mode": meta["fit_mode"],
+                        "recommended_fit_mode": meta["recommended_fit_mode"],
+                        "exceeds_window": meta["exceeds_window"],
+                        "context_window": meta["context_window"],
+                        "thumbnail_url": meta["thumbnail_url"],
+                        "preview_url": meta["preview_url"],
+                        "preview": meta["preview"],
+                        "source": meta["source"],
+                        "vault_saved": True,
+                    }
+                )
             except VaultSecurityError as exc:
-                self._send_json({"success": False, "filename": fname, "error": str(exc)}, status=400)
+                self._send_json(
+                    {"success": False, "filename": fname, "error": str(exc)}, status=400
+                )
             except Exception as exc:
-                self._send_json({"success": False, "filename": fname, "error": f"Failed to persist attachment: {exc}"}, status=500)
+                self._send_json(
+                    {
+                        "success": False,
+                        "filename": fname,
+                        "error": f"Failed to persist attachment: {exc}",
+                    },
+                    status=500,
+                )
         # 1c. Delete / Cleanup Vault Attachments (single attachment, session, or clear all)
         elif path == "/api/chat/attachments/delete":
             vault = get_attachment_vault()
@@ -9438,17 +9502,27 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             try:
                 if clear_all:
                     removed = vault.clear_all_sessions(
-                        keep_session_ids=keep_ids if isinstance(keep_ids, list) else None
+                        keep_session_ids=keep_ids
+                        if isinstance(keep_ids, list)
+                        else None
                     )
                     self._send_json({"success": True, "removed_sessions": removed})
                 elif session_id and attachment_id:
-                    deleted = vault.delete_attachment(str(session_id), str(attachment_id))
+                    deleted = vault.delete_attachment(
+                        str(session_id), str(attachment_id)
+                    )
                     self._send_json({"success": True, "deleted": deleted})
                 elif session_id:
                     removed = vault.delete_session(str(session_id))
                     self._send_json({"success": True, "removed_attachments": removed})
                 else:
-                    self._send_json({"success": False, "error": "Specify session_id, attachment_id, or clear_all"}, status=400)
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": "Specify session_id, attachment_id, or clear_all",
+                        },
+                        status=400,
+                    )
             except VaultSecurityError as exc:
                 self._send_json({"success": False, "error": str(exc)}, status=400)
         # 2. Local Model Pull (Download)
@@ -12007,7 +12081,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
             "vision_ready": is_vision_model_installed(),
-            "active_model_vision": is_model_vision_capable(active_m, allow_ollama_probe=False),
+            "active_model_vision": is_model_vision_capable(
+                active_m, allow_ollama_probe=False
+            ),
             "active_context_window": active_ctx,
             "status": "ready",
         }
@@ -12199,14 +12275,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
     def _handle_get_models(self) -> None:
         local_models, ollama_online = get_all_installed_local_models()
         for m in local_models:
-            m["supports_vision"] = is_model_vision_capable(m.get("name", ""), allow_ollama_probe=ollama_online)
+            m["supports_vision"] = is_model_vision_capable(
+                m.get("name", ""), allow_ollama_probe=ollama_online
+            )
         # Return only cloud models that have active API keys configured
         cloud_models = [cm for cm in list_available_cloud_models() if cm.get("has_key")]
         for cm in cloud_models:
-            cm["supports_vision"] = is_model_vision_capable(cm.get("id") or cm.get("name") or "", allow_ollama_probe=False)
+            cm["supports_vision"] = is_model_vision_capable(
+                cm.get("id") or cm.get("name") or "", allow_ollama_probe=False
+            )
         active_m = get_current_model()
         vision_ready = any(m.get("supports_vision") for m in local_models) or (
-            is_internet_enabled() and any(cm.get("supports_vision") for cm in cloud_models)
+            is_internet_enabled()
+            and any(cm.get("supports_vision") for cm in cloud_models)
         )
         try:
             active_ctx = _get_adaptive_budget(
@@ -14494,7 +14575,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 att_id = att.get("attachment_id") or ""
                 att_sid = str(att.get("session_id") or req_session_id)
                 b64_img = att.get("image_base64")
-                if not b64_img and att_id and (a_type == "image" or a_type in _VAULT_IMAGE_EXTENSIONS):
+                if (
+                    not b64_img
+                    and att_id
+                    and (a_type == "image" or a_type in _VAULT_IMAGE_EXTENSIONS)
+                ):
                     loaded = vault.load_image_base64(att_sid, att_id)
                     if loaded:
                         b64_img = loaded[0]
@@ -14504,15 +14589,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         f"[ATTACHED IMAGE: {a_name}] (Full-resolution visual inspection data attached)"
                     )
                 else:
-                    pending_doc_attachments.append({
-                        "attachment_id": att_id,
-                        "session_id": att_sid,
-                        "name": a_name,
-                        "type": a_type,
-                        "fit_mode": str(att.get("fit_mode") or att.get("recommended_fit_mode") or "").lower(),
-                        "token_estimate": int(att.get("token_estimate") or 0),
-                        "content": (att.get("content") or "").strip(),
-                    })
+                    pending_doc_attachments.append(
+                        {
+                            "attachment_id": att_id,
+                            "session_id": att_sid,
+                            "name": a_name,
+                            "type": a_type,
+                            "fit_mode": str(
+                                att.get("fit_mode")
+                                or att.get("recommended_fit_mode")
+                                or ""
+                            ).lower(),
+                            "token_estimate": int(att.get("token_estimate") or 0),
+                            "content": (att.get("content") or "").strip(),
+                        }
+                    )
         attachment_retrieval_query = raw_prompt
 
         # Resolve ECC workflow slash commands (/tdd, /code-review, /build-fix, /plan, etc.)
@@ -15746,7 +15837,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 d_toks = d_att["token_estimate"]
                 if d_toks <= 0:
                     if d_att["attachment_id"]:
-                        d_meta = vault.get_metadata(d_att["session_id"], d_att["attachment_id"])
+                        d_meta = vault.get_metadata(
+                            d_att["session_id"], d_att["attachment_id"]
+                        )
                         if d_meta:
                             d_toks = int(d_meta.get("token_estimate") or 0)
                     elif d_att["content"]:
@@ -15755,7 +15848,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 total_doc_tokens += d_toks
 
             doc_budget_total = max(1500, int(ctx_size * 0.55))
-            per_doc_budget = max(1000, doc_budget_total // max(1, len(pending_doc_attachments)))
+            per_doc_budget = max(
+                1000, doc_budget_total // max(1, len(pending_doc_attachments))
+            )
             exceeds_window_total = total_doc_tokens > ctx_size
 
             for d_att in pending_doc_attachments:
@@ -15779,7 +15874,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     if chunks:
                         chunk_texts = []
                         for ch in chunks:
-                            sec_lbl = ch.get("section") or f"Chunk {ch.get('chunk_id', 0) + 1}"
+                            sec_lbl = (
+                                ch.get("section")
+                                or f"Chunk {ch.get('chunk_id', 0) + 1}"
+                            )
                             chunk_texts.append(f"[{sec_lbl}]\n{ch.get('text', '')}")
                         resolved_att_blocks.append(
                             f"[ATTACHED DOCUMENT (Auto-Chunk Retrieved {len(chunks)} relevant passages): {a_name} (Format: {a_type})]\n"
@@ -15791,7 +15889,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 # Inline mode (or small document fitting within context budget)
                 a_content = ""
                 if att_id:
-                    a_content = (vault.load_document_text(att_sid, att_id) or "").strip()
+                    a_content = (
+                        vault.load_document_text(att_sid, att_id) or ""
+                    ).strip()
                 if not a_content:
                     a_content = d_att["content"]
                 if a_content:
@@ -16229,7 +16329,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not used_cloud and not reply_text:
                 # If no cloud keys or cloud failed/throttled or offline: engage Local Model Intelligence Algorithm
                 if installed_names:
-                    if req_model_lower == "fusion" and len(installed_names) >= 2 and not images_for_ollama:
+                    if (
+                        req_model_lower == "fusion"
+                        and len(installed_names) >= 2
+                        and not images_for_ollama
+                    ):
                         fast_m = resolve_local_virtual_model(
                             "auto:fast", installed_names
                         )

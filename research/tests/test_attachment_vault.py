@@ -45,18 +45,16 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-from desktop.attachment_vault import (
+import desktop.bridge_server as bridge_server  # noqa: E402
+from desktop.attachment_vault import (  # noqa: E402
     AttachmentVault,
     VaultSecurityError,
     parse_document_full,
 )
-import desktop.bridge_server as bridge_server
-from desktop.bridge_server import (
-    PAIBridgeHandler,
+from desktop.bridge_server import (  # noqa: E402
     PAI_BRIDGE_TOKEN,
+    PAIBridgeHandler,
     is_model_vision_capable,
-    is_vision_model_installed,
-    parse_uploaded_file_content,
 )
 
 
@@ -64,6 +62,7 @@ def _make_valid_png_bytes(width: int = 8, height: int = 8) -> bytes:
     """Create a valid minimal PNG image in memory."""
     try:
         from PIL import Image  # type: ignore
+
         img = Image.new("RGB", (width, height), color=(30, 144, 255))
         buf = io.BytesIO()
         img.save(buf, format="PNG")
@@ -131,14 +130,16 @@ def _make_large_pdf_bytes(num_pages: int = 35) -> bytes:
                 "The recovery time objective is APPENDIX_B_RTO_42_MINUTES with local vault replay."
             )
         else:
-            page_text = (
-                f"Page {p} architecture specification notes. "
-                + ("Telemetry and local inference subsystem details for workstation stability. " * 22)
+            page_text = f"Page {p} architecture specification notes. " + (
+                "Telemetry and local inference subsystem details for workstation stability. "
+                * 22
             )
         stream_body = f"BT /F1 12 Tf ({page_text}) Tj ET".encode("utf-8")
         compressed = zlib.compress(stream_body)
         chunks.append(
-            f"{p} 0 obj\n<< /Type /Page /Length {len(compressed)} /Filter /FlateDecode >>\nstream\n".encode("ascii")
+            f"{p} 0 obj\n<< /Type /Page /Length {len(compressed)} /Filter /FlateDecode >>\nstream\n".encode(
+                "ascii"
+            )
             + compressed
             + b"\nendstream\nendobj\n"
         )
@@ -162,7 +163,9 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
 
     def test_save_and_load_image_and_thumbnail(self):
         png_bytes = _make_valid_png_bytes(64, 48)
-        meta = self.vault.save_attachment("session_abc", "screenshot.png", png_bytes, source="pasted")
+        meta = self.vault.save_attachment(
+            "session_abc", "screenshot.png", png_bytes, source="pasted"
+        )
         self.assertTrue(meta["vault_saved"])
         self.assertEqual(meta["type"], "image")
         self.assertEqual(meta["source"], "pasted")
@@ -186,7 +189,9 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
                 self.vault.save_attachment(bad_sid, "img.png", png_bytes)
 
         self.assertIsNone(self.vault.get_metadata("session_abc", "../../etc/passwd"))
-        self.assertIsNone(self.vault.load_thumbnail_bytes("session_abc", "not-a-valid-uuid"))
+        self.assertIsNone(
+            self.vault.load_thumbnail_bytes("session_abc", "not-a-valid-uuid")
+        )
 
     def test_negative_control_symlink_in_vault_and_out_of_vault_rejected(self):
         """Symlinks targeting another in-vault session/attachment or outside the vault must be rejected before resolve()."""
@@ -194,9 +199,13 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
         from types import SimpleNamespace
 
         png_bytes = _make_valid_png_bytes(16, 16)
-        victim_meta = self.vault.save_attachment("session_victim", "secret.png", png_bytes)
+        victim_meta = self.vault.save_attachment(
+            "session_victim", "secret.png", png_bytes
+        )
         victim_aid = victim_meta["attachment_id"]
-        victim_doc = self.vault.save_attachment("session_victim", "notes.txt", b"TOP_SECRET_VICTIM_NOTE")
+        victim_doc = self.vault.save_attachment(
+            "session_victim", "notes.txt", b"TOP_SECRET_VICTIM_NOTE"
+        )
         victim_doc_aid = victim_doc["attachment_id"]
 
         vault_root = self.vault._ensure_root()
@@ -213,7 +222,9 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
             # 2. Session directory symlink targeting OUTSIDE the vault
             out_vault_session_link = vault_root / "session_escape"
             # 3. Attachment directory symlink inside a real session targeting another in-vault attachment
-            attacker_session_dir = self.vault._safe_session_dir("session_attacker", create=True)
+            attacker_session_dir = self.vault._safe_session_dir(
+                "session_attacker", create=True
+            )
             in_vault_att_aid = "a" * 32
             in_vault_att_link = attacker_session_dir / in_vault_att_aid
             # 4. Attachment directory symlink targeting OUTSIDE the vault
@@ -222,7 +233,9 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
 
             symlinks_created = False
             try:
-                in_vault_session_link.symlink_to(victim_session_dir, target_is_directory=True)
+                in_vault_session_link.symlink_to(
+                    victim_session_dir, target_is_directory=True
+                )
                 out_vault_session_link.symlink_to(outside_dir, target_is_directory=True)
                 in_vault_att_link.symlink_to(victim_att_dir, target_is_directory=True)
                 out_vault_att_link.symlink_to(outside_dir, target_is_directory=True)
@@ -236,14 +249,20 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
                 with self.assertRaises(VaultSecurityError):
                     self.vault._safe_session_dir("session_alias", create=False)
                 with self.assertRaises(VaultSecurityError):
-                    self.vault._safe_attachment_dir("session_alias", victim_aid, create=False)
+                    self.vault._safe_attachment_dir(
+                        "session_alias", victim_aid, create=False
+                    )
                 with self.assertRaises(VaultSecurityError):
                     self.vault.save_attachment("session_alias", "new.txt", b"hello")
                 with self.assertRaises(VaultSecurityError):
                     self.vault.load_document_text("session_alias", victim_doc_aid)
                 self.assertIsNone(self.vault.get_metadata("session_alias", victim_aid))
-                self.assertIsNone(self.vault.load_image_base64("session_alias", victim_aid))
-                self.assertIsNone(self.vault.load_thumbnail_bytes("session_alias", victim_aid))
+                self.assertIsNone(
+                    self.vault.load_image_base64("session_alias", victim_aid)
+                )
+                self.assertIsNone(
+                    self.vault.load_thumbnail_bytes("session_alias", victim_aid)
+                )
                 self.assertEqual(self.vault.delete_session("session_alias"), 0)
                 self.assertTrue(victim_session_dir.is_dir())
 
@@ -257,29 +276,57 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
 
                 # Attachment-level in-vault symlink must NOT cross attachment identity
                 with self.assertRaises(VaultSecurityError):
-                    self.vault._safe_attachment_dir("session_attacker", in_vault_att_aid, create=False)
-                self.assertIsNone(self.vault.get_metadata("session_attacker", in_vault_att_aid))
-                self.assertIsNone(self.vault.load_image_base64("session_attacker", in_vault_att_aid))
-                self.assertIsNone(self.vault.load_thumbnail_bytes("session_attacker", in_vault_att_aid))
-                self.assertFalse(self.vault.delete_attachment("session_attacker", in_vault_att_aid))
+                    self.vault._safe_attachment_dir(
+                        "session_attacker", in_vault_att_aid, create=False
+                    )
+                self.assertIsNone(
+                    self.vault.get_metadata("session_attacker", in_vault_att_aid)
+                )
+                self.assertIsNone(
+                    self.vault.load_image_base64("session_attacker", in_vault_att_aid)
+                )
+                self.assertIsNone(
+                    self.vault.load_thumbnail_bytes(
+                        "session_attacker", in_vault_att_aid
+                    )
+                )
+                self.assertFalse(
+                    self.vault.delete_attachment("session_attacker", in_vault_att_aid)
+                )
                 self.assertTrue(victim_att_dir.is_dir())
 
                 # Attachment-level out-of-vault symlink must be rejected
                 with self.assertRaises(VaultSecurityError):
-                    self.vault._safe_attachment_dir("session_attacker", out_vault_att_aid, create=False)
-                self.assertIsNone(self.vault.get_metadata("session_attacker", out_vault_att_aid))
+                    self.vault._safe_attachment_dir(
+                        "session_attacker", out_vault_att_aid, create=False
+                    )
+                self.assertIsNone(
+                    self.vault.get_metadata("session_attacker", out_vault_att_aid)
+                )
 
                 # File-level symlinks inside a real attachment dir (in-vault and out-of-vault) must be rejected
-                real_doc_meta = self.vault.save_attachment("session_attacker", "real.txt", b"normal text")
+                real_doc_meta = self.vault.save_attachment(
+                    "session_attacker", "real.txt", b"normal text"
+                )
                 real_doc_dir = attacker_session_dir / real_doc_meta["attachment_id"]
                 parsed_txt = real_doc_dir / "parsed.txt"
                 parsed_txt.unlink()
-                parsed_txt.symlink_to(victim_session_dir / victim_doc_aid / "parsed.txt")
-                self.assertIsNone(self.vault.load_document_text("session_attacker", real_doc_meta["attachment_id"]))
+                parsed_txt.symlink_to(
+                    victim_session_dir / victim_doc_aid / "parsed.txt"
+                )
+                self.assertIsNone(
+                    self.vault.load_document_text(
+                        "session_attacker", real_doc_meta["attachment_id"]
+                    )
+                )
 
                 parsed_txt.unlink()
                 parsed_txt.symlink_to(outside_file)
-                self.assertIsNone(self.vault.load_document_text("session_attacker", real_doc_meta["attachment_id"]))
+                self.assertIsNone(
+                    self.vault.load_document_text(
+                        "session_attacker", real_doc_meta["attachment_id"]
+                    )
+                )
             else:
                 # Exercise the pre-resolution lstat guard directly via mocked symlink mode
                 real_lstat = os.lstat
@@ -289,11 +336,15 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
                         return SimpleNamespace(st_mode=stat_mod.S_IFLNK | 0o777)
                     return real_lstat(p)
 
-                with patch("desktop.attachment_vault.os.lstat", side_effect=_fake_symlink_lstat):
+                with patch(
+                    "desktop.attachment_vault.os.lstat", side_effect=_fake_symlink_lstat
+                ):
                     with self.assertRaises(VaultSecurityError):
                         self.vault._safe_session_dir("session_alias", create=False)
                     with self.assertRaises(VaultSecurityError):
-                        self.vault._safe_attachment_dir("session_attacker", in_vault_att_aid, create=False)
+                        self.vault._safe_attachment_dir(
+                            "session_attacker", in_vault_att_aid, create=False
+                        )
 
     def test_negative_control_windows_reparse_point_junction_rejected(self):
         """Windows directory junctions / reparse points (FILE_ATTRIBUTE_REPARSE_POINT) must be rejected before resolve()."""
@@ -303,30 +354,42 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
         # Create real directories so Path.resolve() would otherwise succeed silently
         ses_dir = self.vault._safe_session_dir("session_junction", create=True)
         att_aid = "c" * 32
-        att_dir = self.vault._safe_attachment_dir("session_junction", att_aid, create=True)
-        (att_dir / "meta.json").write_text(json.dumps({"attachment_id": att_aid}), encoding="utf-8")
+        att_dir = self.vault._safe_attachment_dir(
+            "session_junction", att_aid, create=True
+        )
+        (att_dir / "meta.json").write_text(
+            json.dumps({"attachment_id": att_aid}), encoding="utf-8"
+        )
 
         real_lstat = os.lstat
         reparse_flag = getattr(stat_mod, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
         def _fake_session_reparse(p):
             if Path(p) == ses_dir:
-                return SimpleNamespace(st_mode=stat_mod.S_IFDIR | 0o755, st_file_attributes=reparse_flag)
+                return SimpleNamespace(
+                    st_mode=stat_mod.S_IFDIR | 0o755, st_file_attributes=reparse_flag
+                )
             return real_lstat(p)
 
-        with patch("desktop.attachment_vault.os.lstat", side_effect=_fake_session_reparse):
+        with patch(
+            "desktop.attachment_vault.os.lstat", side_effect=_fake_session_reparse
+        ):
             with self.assertRaises(VaultSecurityError):
                 self.vault._safe_session_dir("session_junction", create=False)
             self.assertIsNone(self.vault.get_metadata("session_junction", att_aid))
 
         def _fake_att_reparse(p):
             if Path(p) == att_dir:
-                return SimpleNamespace(st_mode=stat_mod.S_IFDIR | 0o755, st_file_attributes=reparse_flag)
+                return SimpleNamespace(
+                    st_mode=stat_mod.S_IFDIR | 0o755, st_file_attributes=reparse_flag
+                )
             return real_lstat(p)
 
         with patch("desktop.attachment_vault.os.lstat", side_effect=_fake_att_reparse):
             with self.assertRaises(VaultSecurityError):
-                self.vault._safe_attachment_dir("session_junction", att_aid, create=False)
+                self.vault._safe_attachment_dir(
+                    "session_junction", att_aid, create=False
+                )
             self.assertIsNone(self.vault.get_metadata("session_junction", att_aid))
 
     def test_negative_control_mime_spoofing_rejected(self):
@@ -334,9 +397,13 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
         with self.assertRaises(VaultSecurityError):
             self.vault.save_attachment("session_1", "fake.png", b"NOT_A_REAL_PNG_FILE")
         with self.assertRaises(VaultSecurityError):
-            self.vault.save_attachment("session_1", "evil.txt", b"MZ\x90\x00binary_exe_payload")
+            self.vault.save_attachment(
+                "session_1", "evil.txt", b"MZ\x90\x00binary_exe_payload"
+            )
         with self.assertRaises(VaultSecurityError):
-            self.vault.save_attachment("session_1", "fake.pdf", b"hello world not a pdf")
+            self.vault.save_attachment(
+                "session_1", "fake.pdf", b"hello world not a pdf"
+            )
         with self.assertRaises(VaultSecurityError):
             self.vault.save_attachment("session_1", "fake.xlsx", b"not a zip workbook")
 
@@ -359,7 +426,9 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
         self.assertEqual(parsed["sheet_count"], 12)
         self.assertIn("UNIQUE_SHEET9_REVENUE_TARGET_987654", parsed["text"])
 
-        meta = self.vault.save_attachment("s_xlsx", "financials.xlsx", xlsx_bytes, context_window=4096)
+        meta = self.vault.save_attachment(
+            "s_xlsx", "financials.xlsx", xlsx_bytes, context_window=4096
+        )
         self.assertEqual(meta["sheet_count"], 12)
         self.assertEqual(meta["recommended_fit_mode"], "auto_chunk")
 
@@ -370,7 +439,9 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
             token_budget=1500,
             top_k=4,
         )
-        self.assertTrue(any("UNIQUE_SHEET9_REVENUE_TARGET_987654" in c["text"] for c in chunks))
+        self.assertTrue(
+            any("UNIQUE_SHEET9_REVENUE_TARGET_987654" in c["text"] for c in chunks)
+        )
 
     def test_large_pdf_exceeds_40k_and_retrieves_appendix_b_offline(self):
         pdf_bytes = _make_large_pdf_bytes(num_pages=35)
@@ -379,7 +450,9 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
         self.assertEqual(parsed["page_count"], 35)
         self.assertIn("APPENDIX_B_RTO_42_MINUTES", parsed["text"])
 
-        meta = self.vault.save_attachment("s_pdf", "architecture-spec.pdf", pdf_bytes, context_window=8192)
+        meta = self.vault.save_attachment(
+            "s_pdf", "architecture-spec.pdf", pdf_bytes, context_window=8192
+        )
         self.assertEqual(meta["recommended_fit_mode"], "auto_chunk")
         self.assertTrue(meta["exceeds_window"])
 
@@ -396,12 +469,16 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
         png_bytes = _make_valid_png_bytes()
         m1 = self.vault.save_attachment("sess_del_1", "a.png", png_bytes)
         m2 = self.vault.save_attachment("sess_del_2", "b.png", png_bytes)
-        self.assertTrue((Path(self.tmp.name) / "sess_del_1" / m1["attachment_id"]).is_dir())
+        self.assertTrue(
+            (Path(self.tmp.name) / "sess_del_1" / m1["attachment_id"]).is_dir()
+        )
 
         removed = self.vault.delete_session("sess_del_1")
         self.assertEqual(removed, 1)
         self.assertFalse((Path(self.tmp.name) / "sess_del_1").exists())
-        self.assertTrue((Path(self.tmp.name) / "sess_del_2" / m2["attachment_id"]).is_dir())
+        self.assertTrue(
+            (Path(self.tmp.name) / "sess_del_2" / m2["attachment_id"]).is_dir()
+        )
 
         cleared = self.vault.clear_all_sessions()
         self.assertGreaterEqual(cleared, 1)
@@ -430,37 +507,64 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
     def test_expanded_vision_registry_and_dynamic_ollama_probe(self):
         # Expanded local & cloud vision models (previously blocked by 4-substring gate)
         self.assertTrue(is_model_vision_capable("gemma3:12b", allow_ollama_probe=False))
-        self.assertTrue(is_model_vision_capable("qwen2.5vl:7b", allow_ollama_probe=False))
-        self.assertTrue(is_model_vision_capable("llama3.2-vision:11b", allow_ollama_probe=False))
-        self.assertTrue(is_model_vision_capable("minicpm-v:8b", allow_ollama_probe=False))
+        self.assertTrue(
+            is_model_vision_capable("qwen2.5vl:7b", allow_ollama_probe=False)
+        )
+        self.assertTrue(
+            is_model_vision_capable("llama3.2-vision:11b", allow_ollama_probe=False)
+        )
+        self.assertTrue(
+            is_model_vision_capable("minicpm-v:8b", allow_ollama_probe=False)
+        )
         self.assertFalse(is_model_vision_capable("gemma3:1b", allow_ollama_probe=False))
-        self.assertFalse(is_model_vision_capable("qwen2.5-coder:7b", allow_ollama_probe=False))
+        self.assertFalse(
+            is_model_vision_capable("qwen2.5-coder:7b", allow_ollama_probe=False)
+        )
 
         with patch.object(bridge_server, "is_cloud_model", return_value=True):
-            self.assertTrue(is_model_vision_capable("gemini-2.5-flash", allow_ollama_probe=False))
+            self.assertTrue(
+                is_model_vision_capable("gemini-2.5-flash", allow_ollama_probe=False)
+            )
             self.assertTrue(is_model_vision_capable("gpt-4o", allow_ollama_probe=False))
-            self.assertTrue(is_model_vision_capable("claude-3-5-sonnet", allow_ollama_probe=False))
+            self.assertTrue(
+                is_model_vision_capable("claude-3-5-sonnet", allow_ollama_probe=False)
+            )
 
         # Dynamic Ollama /api/show capability probe for a custom model tag
         bridge_server._OLLAMA_VISION_CAP_CACHE.clear()
-        with patch.object(bridge_server, "_probe_ollama_model_vision", return_value=True):
-            self.assertTrue(is_model_vision_capable("custom-internal-model:latest", allow_ollama_probe=True))
+        with patch.object(
+            bridge_server, "_probe_ollama_model_vision", return_value=True
+        ):
+            self.assertTrue(
+                is_model_vision_capable(
+                    "custom-internal-model:latest", allow_ollama_probe=True
+                )
+            )
 
     def test_authenticated_parse_thumbnail_preview_and_delete_endpoints(self):
         png_bytes = _make_valid_png_bytes(32, 32)
-        payload = json.dumps({
-            "name": "dashboard.png",
-            "session_id": "http_sess_1",
-            "source": "pasted",
-            "base64": base64.b64encode(png_bytes).decode("ascii"),
-        }).encode("utf-8")
+        payload = json.dumps(
+            {
+                "name": "dashboard.png",
+                "session_id": "http_sess_1",
+                "source": "pasted",
+                "base64": base64.b64encode(png_bytes).decode("ascii"),
+            }
+        ).encode("utf-8")
 
-        with patch.object(bridge_server, "get_attachment_vault", return_value=self.vault), \
-             patch.object(bridge_server, "is_vision_model_installed", return_value=True):
+        with (
+            patch.object(
+                bridge_server, "get_attachment_vault", return_value=self.vault
+            ),
+            patch.object(bridge_server, "is_vision_model_installed", return_value=True),
+        ):
             req = urllib.request.Request(
                 f"{self.base_url}/api/chat/parse_file",
                 data=payload,
-                headers={"Content-Type": "application/json", "X-PAI-Token": PAI_BRIDGE_TOKEN},
+                headers={
+                    "Content-Type": "application/json",
+                    "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                },
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
@@ -501,7 +605,10 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
             del_req = urllib.request.Request(
                 f"{self.base_url}/api/chat/attachments/delete",
                 data=json.dumps({"session_id": "http_sess_1"}).encode("utf-8"),
-                headers={"Content-Type": "application/json", "X-PAI-Token": PAI_BRIDGE_TOKEN},
+                headers={
+                    "Content-Type": "application/json",
+                    "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                },
                 method="POST",
             )
             with urllib.request.urlopen(del_req, timeout=15) as resp:
@@ -512,7 +619,9 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
 
     def test_chat_pipeline_resolves_attachment_id_for_local_and_cloud_vision(self):
         png_bytes = _make_valid_png_bytes(16, 16)
-        meta = self.vault.save_attachment("pipe_sess", "ui_compare.png", png_bytes, source="pasted")
+        meta = self.vault.save_attachment(
+            "pipe_sess", "ui_compare.png", png_bytes, source="pasted"
+        )
         expected_b64 = base64.b64encode(png_bytes).decode("ascii")
 
         # Lightweight attachment reference (no image_base64 sent by frontend!)
@@ -533,17 +642,31 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
             captured_local["images"] = kwargs.get("images")
             return True, "Local vision saw the image", model_name
 
-        with patch.object(bridge_server, "get_attachment_vault", return_value=self.vault), \
-             patch.object(bridge_server, "get_all_installed_local_models", return_value=([{"name": "gemma3:12b"}], True)), \
-             patch.object(bridge_server, "_execute_local_with_failover", side_effect=_fake_local_failover), \
-             patch.object(bridge_server, "is_internet_enabled", return_value=False), \
-             patch.object(bridge_server, "is_factcheck_enabled", return_value=False):
-            res_local = handler._execute_chat_pipeline_sync({
-                "prompt": "Compare the layout in this screenshot",
-                "model": "gemma3:12b",
-                "session_id": "pipe_sess",
-                "attachments": [lightweight_att],
-            })
+        with (
+            patch.object(
+                bridge_server, "get_attachment_vault", return_value=self.vault
+            ),
+            patch.object(
+                bridge_server,
+                "get_all_installed_local_models",
+                return_value=([{"name": "gemma3:12b"}], True),
+            ),
+            patch.object(
+                bridge_server,
+                "_execute_local_with_failover",
+                side_effect=_fake_local_failover,
+            ),
+            patch.object(bridge_server, "is_internet_enabled", return_value=False),
+            patch.object(bridge_server, "is_factcheck_enabled", return_value=False),
+        ):
+            res_local = handler._execute_chat_pipeline_sync(
+                {
+                    "prompt": "Compare the layout in this screenshot",
+                    "model": "gemma3:12b",
+                    "session_id": "pipe_sess",
+                    "attachments": [lightweight_att],
+                }
+            )
         self.assertTrue(res_local.get("success"))
         self.assertEqual(captured_local.get("images"), [expected_b64])
 
@@ -555,19 +678,29 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
             captured_cloud["images"] = kwargs.get("images")
             return True, "Cloud vision saw the image"
 
-        with patch.object(bridge_server, "get_attachment_vault", return_value=self.vault), \
-             patch.object(bridge_server, "get_all_installed_local_models", return_value=([], False)), \
-             patch.object(bridge_server, "is_cloud_model", return_value=True), \
-             patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-             patch.object(bridge_server, "has_usable_cloud_keys", return_value=True), \
-             patch.object(bridge_server, "is_factcheck_enabled", return_value=False), \
-             patch.object(bridge_server, "query_cloud_ai", side_effect=_fake_cloud_ai):
-            res_cloud = handler._execute_chat_pipeline_sync({
-                "prompt": "Inspect this screenshot via cloud",
-                "model": "gemini-2.5-flash",
-                "session_id": "pipe_sess",
-                "attachments": [lightweight_att],
-            })
+        with (
+            patch.object(
+                bridge_server, "get_attachment_vault", return_value=self.vault
+            ),
+            patch.object(
+                bridge_server,
+                "get_all_installed_local_models",
+                return_value=([], False),
+            ),
+            patch.object(bridge_server, "is_cloud_model", return_value=True),
+            patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            patch.object(bridge_server, "has_usable_cloud_keys", return_value=True),
+            patch.object(bridge_server, "is_factcheck_enabled", return_value=False),
+            patch.object(bridge_server, "query_cloud_ai", side_effect=_fake_cloud_ai),
+        ):
+            res_cloud = handler._execute_chat_pipeline_sync(
+                {
+                    "prompt": "Inspect this screenshot via cloud",
+                    "model": "gemini-2.5-flash",
+                    "session_id": "pipe_sess",
+                    "attachments": [lightweight_att],
+                }
+            )
         self.assertTrue(res_cloud.get("success"))
         self.assertEqual(captured_cloud.get("images"), [expected_b64])
 

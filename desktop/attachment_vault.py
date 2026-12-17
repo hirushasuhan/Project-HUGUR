@@ -26,18 +26,56 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 MAX_ATTACHMENT_FILE_BYTES = 50 * 1024 * 1024  # 50 MiB per file
-MAX_SESSION_VAULT_BYTES = 250 * 1024 * 1024   # 250 MiB per session
-MAX_ARCHIVE_ENTRY_DECOMP_BYTES = 10 * 1024 * 1024  # 10 MiB cumulative XML decompression cap (FINDING-12)
-MAX_ARCHIVE_TOTAL_DECOMP_BYTES = 10 * 1024 * 1024  # 10 MiB total uncompressed per archive
+MAX_SESSION_VAULT_BYTES = 250 * 1024 * 1024  # 250 MiB per session
+MAX_ARCHIVE_ENTRY_DECOMP_BYTES = (
+    10 * 1024 * 1024
+)  # 10 MiB cumulative XML decompression cap (FINDING-12)
+MAX_ARCHIVE_TOTAL_DECOMP_BYTES = (
+    10 * 1024 * 1024
+)  # 10 MiB total uncompressed per archive
 MAX_PDF_STREAM_DECOMP_BYTES = 16 * 1024 * 1024
 
 IMAGE_EXTENSIONS = frozenset({"png", "jpg", "jpeg", "webp", "gif", "bmp"})
-DOCUMENT_EXTENSIONS = frozenset({
-    "txt", "md", "markdown", "pdf", "doc", "docx", "xls", "xlsx", "csv", "tsv",
-    "json", "xml", "yaml", "yml", "log", "py", "js", "ts", "tsx", "jsx",
-    "html", "css", "rs", "go", "java", "c", "cpp", "h", "hpp", "sh", "ps1",
-    "sql", "toml", "ini", "cfg", "rtf",
-})
+DOCUMENT_EXTENSIONS = frozenset(
+    {
+        "txt",
+        "md",
+        "markdown",
+        "pdf",
+        "doc",
+        "docx",
+        "xls",
+        "xlsx",
+        "csv",
+        "tsv",
+        "json",
+        "xml",
+        "yaml",
+        "yml",
+        "log",
+        "py",
+        "js",
+        "ts",
+        "tsx",
+        "jsx",
+        "html",
+        "css",
+        "rs",
+        "go",
+        "java",
+        "c",
+        "cpp",
+        "h",
+        "hpp",
+        "sh",
+        "ps1",
+        "sql",
+        "toml",
+        "ini",
+        "cfg",
+        "rtf",
+    }
+)
 
 EXT_TO_MIME: Dict[str, str] = {
     "png": "image/png",
@@ -61,13 +99,51 @@ _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 _ATTACHMENT_ID_RE = re.compile(r"^[a-f0-9]{32}$")
 _TOKEN_WORD_RE = re.compile(r"[a-z0-9_]+", re.IGNORECASE)
 
-_STOPWORDS = frozenset({
-    "the", "and", "for", "that", "with", "this", "from", "are", "was", "were",
-    "have", "has", "had", "not", "but", "what", "which", "who", "how", "why",
-    "when", "where", "can", "could", "would", "should", "will", "about", "into",
-    "your", "please", "tell", "give", "show", "find", "explain", "summarize",
-    "document", "file", "attached", "attachment",
-})
+_STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "that",
+        "with",
+        "this",
+        "from",
+        "are",
+        "was",
+        "were",
+        "have",
+        "has",
+        "had",
+        "not",
+        "but",
+        "what",
+        "which",
+        "who",
+        "how",
+        "why",
+        "when",
+        "where",
+        "can",
+        "could",
+        "would",
+        "should",
+        "will",
+        "about",
+        "into",
+        "your",
+        "please",
+        "tell",
+        "give",
+        "show",
+        "find",
+        "explain",
+        "summarize",
+        "document",
+        "file",
+        "attached",
+        "attachment",
+    }
+)
 
 
 class VaultSecurityError(ValueError):
@@ -108,7 +184,9 @@ def sanitize_session_id(session_id: Optional[str]) -> str:
     if not raw:
         return "default_session"
     if ".." in raw or "/" in raw or "\\" in raw or "\x00" in raw or ":" in raw:
-        raise VaultSecurityError("Invalid session_id: path traversal or reserved characters rejected.")
+        raise VaultSecurityError(
+            "Invalid session_id: path traversal or reserved characters rejected."
+        )
     if not _SESSION_ID_RE.match(raw):
         cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", raw).strip("_")[:80]
         if not cleaned:
@@ -135,7 +213,9 @@ def sanitize_display_filename(filename: Optional[str]) -> str:
     return raw[:180]
 
 
-def verify_mime_and_magic(filename: str, raw_bytes: bytes, declared_mime: Optional[str] = None) -> Tuple[str, str]:
+def verify_mime_and_magic(
+    filename: str, raw_bytes: bytes, declared_mime: Optional[str] = None
+) -> Tuple[str, str]:
     """Verify file extension and magic bytes. Returns ``(ext, verified_mime)`` or raises ``VaultSecurityError``."""
     safe_name = sanitize_display_filename(filename)
     ext = safe_name.rsplit(".", 1)[-1].lower() if "." in safe_name else "txt"
@@ -147,40 +227,58 @@ def verify_mime_and_magic(filename: str, raw_bytes: bytes, declared_mime: Option
     if ext in IMAGE_EXTENSIONS:
         if ext == "png":
             if not head.startswith(b"\x89PNG\r\n\x1a\n"):
-                raise VaultSecurityError("MIME verification failed: file does not match PNG signature.")
+                raise VaultSecurityError(
+                    "MIME verification failed: file does not match PNG signature."
+                )
             return "png", "image/png"
         if ext in ("jpg", "jpeg"):
             if not head.startswith(b"\xff\xd8\xff"):
-                raise VaultSecurityError("MIME verification failed: file does not match JPEG signature.")
+                raise VaultSecurityError(
+                    "MIME verification failed: file does not match JPEG signature."
+                )
             return ext, "image/jpeg"
         if ext == "webp":
             if not (head[:4] == b"RIFF" and head[8:12] == b"WEBP"):
-                raise VaultSecurityError("MIME verification failed: file does not match WEBP signature.")
+                raise VaultSecurityError(
+                    "MIME verification failed: file does not match WEBP signature."
+                )
             return "webp", "image/webp"
         if ext == "gif":
             if not (head.startswith(b"GIF87a") or head.startswith(b"GIF89a")):
-                raise VaultSecurityError("MIME verification failed: file does not match GIF signature.")
+                raise VaultSecurityError(
+                    "MIME verification failed: file does not match GIF signature."
+                )
             return "gif", "image/gif"
         if ext == "bmp":
             if not head.startswith(b"BM"):
-                raise VaultSecurityError("MIME verification failed: file does not match BMP signature.")
+                raise VaultSecurityError(
+                    "MIME verification failed: file does not match BMP signature."
+                )
             return "bmp", "image/bmp"
 
     if ext == "pdf":
         if b"%PDF-" not in raw_bytes[:1024]:
-            raise VaultSecurityError("MIME verification failed: file does not contain a valid %PDF- header.")
+            raise VaultSecurityError(
+                "MIME verification failed: file does not contain a valid %PDF- header."
+            )
         return "pdf", "application/pdf"
 
     if ext in ("docx", "xlsx"):
         if not head.startswith((b"PK\x03\x04", b"PK\x05\x06")):
-            raise VaultSecurityError(f"MIME verification failed: .{ext} file does not match ZIP/OOXML signature.")
+            raise VaultSecurityError(
+                f"MIME verification failed: .{ext} file does not match ZIP/OOXML signature."
+            )
         return ext, EXT_TO_MIME.get(ext, "application/octet-stream")
 
     # Reject executable binaries disguised as text documents
     if head.startswith((b"MZ", b"\x7fELF", b"\xca\xfe\xba\xbe", b"\xcf\xfa\xed\xfe")):
-        raise VaultSecurityError("Executable binary payload rejected by attachment MIME verification.")
+        raise VaultSecurityError(
+            "Executable binary payload rejected by attachment MIME verification."
+        )
 
-    mime = EXT_TO_MIME.get(ext) or (declared_mime if declared_mime and "/" in declared_mime else "text/plain")
+    mime = EXT_TO_MIME.get(ext) or (
+        declared_mime if declared_mime and "/" in declared_mime else "text/plain"
+    )
     return ext, mime
 
 
@@ -211,10 +309,14 @@ def _read_zip_member_bounded(
 ) -> bytes:
     """Read a ZIP member via bounded chunked streaming so spoofed file_size headers cannot bypass caps."""
     if max_bytes < 0:
-        raise ValueError(f"Uncompressed ZIP budget exhausted before reading '{member_name}'")
+        raise ValueError(
+            f"Uncompressed ZIP budget exhausted before reading '{member_name}'"
+        )
     info = z.getinfo(member_name)
     if info.file_size > max_bytes:
-        raise ValueError(f"Uncompressed ZIP entry '{member_name}' exceeds {max_bytes} byte cap")
+        raise ValueError(
+            f"Uncompressed ZIP entry '{member_name}' exceeds {max_bytes} byte cap"
+        )
 
     chunks: List[bytes] = []
     total = 0
@@ -232,20 +334,26 @@ def _read_zip_member_bounded(
     return b"".join(chunks)
 
 
-def _resolve_xlsx_sheet_names(z: zipfile.ZipFile, max_meta_bytes: int = 2 * 1024 * 1024) -> Dict[str, str]:
+def _resolve_xlsx_sheet_names(
+    z: zipfile.ZipFile, max_meta_bytes: int = 2 * 1024 * 1024
+) -> Dict[str, str]:
     """Map archive worksheet paths (e.g. 'xl/worksheets/sheet9.xml') to human-readable sheet names."""
     mapping: Dict[str, str] = {}
     try:
         rels: Dict[str, str] = {}
         if "xl/_rels/workbook.xml.rels" in z.namelist():
-            rel_bytes = _read_zip_member_bounded(z, "xl/_rels/workbook.xml.rels", max_meta_bytes)
+            rel_bytes = _read_zip_member_bounded(
+                z, "xl/_rels/workbook.xml.rels", max_meta_bytes
+            )
             rtree = ET.fromstring(rel_bytes)
             for rel in rtree.iter():
                 if rel.tag.endswith("Relationship"):
                     rid = rel.attrib.get("Id", "")
                     target = rel.attrib.get("Target", "").lstrip("/")
                     if rid and target:
-                        full_target = target if target.startswith("xl/") else f"xl/{target}"
+                        full_target = (
+                            target if target.startswith("xl/") else f"xl/{target}"
+                        )
                         rels[rid] = full_target
         if "xl/workbook.xml" in z.namelist():
             wb_bytes = _read_zip_member_bounded(z, "xl/workbook.xml", max_meta_bytes)
@@ -277,17 +385,27 @@ def _parse_xlsx_structured(
     with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
         shared_strings: List[str] = []
         if "xl/sharedStrings.xml" in z.namelist():
-            ss_bytes = _read_zip_member_bounded(z, "xl/sharedStrings.xml", remaining_budget)
+            ss_bytes = _read_zip_member_bounded(
+                z, "xl/sharedStrings.xml", remaining_budget
+            )
             remaining_budget -= len(ss_bytes)
             stree = ET.fromstring(ss_bytes)
             for si in stree.iter():
                 if si.tag.endswith("si"):
-                    item_text = "".join(t.text for t in si.iter() if t.tag.endswith("t") and t.text)
+                    item_text = "".join(
+                        t.text for t in si.iter() if t.tag.endswith("t") and t.text
+                    )
                     shared_strings.append(item_text.strip())
 
-        sheet_name_map = _resolve_xlsx_sheet_names(z, max_meta_bytes=min(remaining_budget, 2 * 1024 * 1024))
+        sheet_name_map = _resolve_xlsx_sheet_names(
+            z, max_meta_bytes=min(remaining_budget, 2 * 1024 * 1024)
+        )
         sheets = sorted(
-            [n for n in z.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")],
+            [
+                n
+                for n in z.namelist()
+                if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")
+            ],
             key=_sheet_sort_key,
         )
 
@@ -303,12 +421,24 @@ def _parse_xlsx_structured(
                         if c.tag.endswith("c"):
                             t_attr = c.attrib.get("t")
                             if t_attr == "inlineStr":
-                                val = "".join(node.text for node in c.iter() if node.tag.endswith("t") and node.text).strip()
+                                val = "".join(
+                                    node.text
+                                    for node in c.iter()
+                                    if node.tag.endswith("t") and node.text
+                                ).strip()
                                 if val:
                                     cols.append(val)
                             else:
-                                val = "".join(node.text for node in c.iter() if node.tag.endswith("v") and node.text).strip()
-                                if t_attr == "s" and val.isdigit() and int(val) < len(shared_strings):
+                                val = "".join(
+                                    node.text
+                                    for node in c.iter()
+                                    if node.tag.endswith("v") and node.text
+                                ).strip()
+                                if (
+                                    t_attr == "s"
+                                    and val.isdigit()
+                                    and int(val) < len(shared_strings)
+                                ):
                                     cols.append(shared_strings[int(val)])
                                 elif val:
                                     cols.append(val)
@@ -319,20 +449,24 @@ def _parse_xlsx_structured(
             sheet_text = "\n".join(sheet_rows).strip()
             header = f"=== Sheet {idx}: {sheet_label} ==="
             if sheet_text:
-                sections.append({
-                    "title": f"Sheet {idx}: {sheet_label}",
-                    "sheet_index": idx,
-                    "sheet_name": sheet_label,
-                    "text": sheet_text,
-                })
+                sections.append(
+                    {
+                        "title": f"Sheet {idx}: {sheet_label}",
+                        "sheet_index": idx,
+                        "sheet_name": sheet_label,
+                        "text": sheet_text,
+                    }
+                )
                 full_parts.append(f"{header}\n{sheet_text}")
             else:
-                sections.append({
-                    "title": f"Sheet {idx}: {sheet_label}",
-                    "sheet_index": idx,
-                    "sheet_name": sheet_label,
-                    "text": "",
-                })
+                sections.append(
+                    {
+                        "title": f"Sheet {idx}: {sheet_label}",
+                        "sheet_index": idx,
+                        "sheet_name": sheet_label,
+                        "text": "",
+                    }
+                )
 
     return "\n\n".join(full_parts).strip(), sections, len(sheets)
 
@@ -356,6 +490,7 @@ def _parse_pdf_structured(raw_bytes: bytes) -> Tuple[str, List[Dict[str, Any]], 
     # 1. Optional pypdf if installed
     try:
         import pypdf  # type: ignore
+
         reader = pypdf.PdfReader(io.BytesIO(raw_bytes))
         sections: List[Dict[str, Any]] = []
         parts: List[str] = []
@@ -381,7 +516,10 @@ def _parse_pdf_structured(raw_bytes: bytes) -> Tuple[str, List[Dict[str, Any]], 
         except Exception:
             decomp = s[:MAX_PDF_STREAM_DECOMP_BYTES]
         text_pieces: List[str] = []
-        for tok in re.finditer(rb"(\[(?:[^\[\]]|\((?:\\.|[^\)])*\))+\]\s*TJ|\((?:\\.|[^\)\\])*\)\s*T[jJ])", decomp):
+        for tok in re.finditer(
+            rb"(\[(?:[^\[\]]|\((?:\\.|[^\)])*\))+\]\s*TJ|\((?:\\.|[^\)\\])*\)\s*T[jJ])",
+            decomp,
+        ):
             seg = tok.group(0)
             seg_parts = re.findall(rb"\(([^\)\\]*(?:\\.[^\)\\]*)*)\)", seg)
             joined = "".join(_decode_pdf_str(p) for p in seg_parts).strip()
@@ -391,7 +529,9 @@ def _parse_pdf_structured(raw_bytes: bytes) -> Tuple[str, List[Dict[str, Any]], 
             page_text = re.sub(r"-\s+", "", " ".join(text_pieces)).strip()
             if page_text:
                 page_num = len(sections) + 1
-                sections.append({"title": f"Page {page_num}", "page": page_num, "text": page_text})
+                sections.append(
+                    {"title": f"Page {page_num}", "page": page_num, "text": page_text}
+                )
                 parts.append(f"=== Page {page_num} ===\n{page_text}")
 
     if parts:
@@ -410,7 +550,9 @@ def _parse_pdf_structured(raw_bytes: bytes) -> Tuple[str, List[Dict[str, Any]], 
     return fallback_text, sections, max(1, page_marker_count)
 
 
-def _parse_docx_structured(raw_bytes: bytes, max_decomp_bytes: int = MAX_ARCHIVE_ENTRY_DECOMP_BYTES) -> Tuple[str, List[Dict[str, Any]]]:
+def _parse_docx_structured(
+    raw_bytes: bytes, max_decomp_bytes: int = MAX_ARCHIVE_ENTRY_DECOMP_BYTES
+) -> Tuple[str, List[Dict[str, Any]]]:
     """Parse .docx XML paragraphs with streaming zip-bomb decompression cap."""
     with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
         if "word/document.xml" not in z.namelist():
@@ -420,7 +562,11 @@ def _parse_docx_structured(raw_bytes: bytes, max_decomp_bytes: int = MAX_ARCHIVE
         paragraphs: List[str] = []
         for elem in tree.iter():
             if elem.tag.endswith("p"):
-                p_text = "".join(node.text for node in elem.iter() if node.tag.endswith("t") and node.text)
+                p_text = "".join(
+                    node.text
+                    for node in elem.iter()
+                    if node.tag.endswith("t") and node.text
+                )
                 if p_text.strip():
                     paragraphs.append(p_text.strip())
         full_text = "\n\n".join(paragraphs).strip()
@@ -441,9 +587,38 @@ def parse_document_full(
     page_count = 0
     sheet_count = 0
 
-    if ext in ("txt", "md", "markdown", "csv", "tsv", "json", "py", "js", "ts", "tsx", "jsx",
-               "html", "css", "xml", "yaml", "yml", "log", "rs", "go", "java", "c", "cpp",
-               "h", "hpp", "sh", "ps1", "sql", "toml", "ini", "cfg"):
+    if ext in (
+        "txt",
+        "md",
+        "markdown",
+        "csv",
+        "tsv",
+        "json",
+        "py",
+        "js",
+        "ts",
+        "tsx",
+        "jsx",
+        "html",
+        "css",
+        "xml",
+        "yaml",
+        "yml",
+        "log",
+        "rs",
+        "go",
+        "java",
+        "c",
+        "cpp",
+        "h",
+        "hpp",
+        "sh",
+        "ps1",
+        "sql",
+        "toml",
+        "ini",
+        "cfg",
+    ):
         try:
             text = raw_bytes.decode("utf-8")
         except UnicodeDecodeError:
@@ -451,18 +626,30 @@ def parse_document_full(
         sections = _split_markdown_or_text_sections(text, safe_name)
     elif ext == "docx":
         try:
-            text, sections = _parse_docx_structured(raw_bytes, max_decomp_bytes=max_decomp_bytes)
+            text, sections = _parse_docx_structured(
+                raw_bytes, max_decomp_bytes=max_decomp_bytes
+            )
         except Exception:
             runs = re.findall(rb"[\x20-\x7E\r\n]{4,}", raw_bytes)
-            text = "\n".join(r.decode("latin-1", errors="ignore") for r in runs if not r.startswith(rb"PK"))
+            text = "\n".join(
+                r.decode("latin-1", errors="ignore")
+                for r in runs
+                if not r.startswith(rb"PK")
+            )
             if text.strip():
                 sections = [{"title": safe_name, "text": text.strip()}]
     elif ext == "xlsx":
         try:
-            text, sections, sheet_count = _parse_xlsx_structured(raw_bytes, max_decomp_bytes=max_decomp_bytes)
+            text, sections, sheet_count = _parse_xlsx_structured(
+                raw_bytes, max_decomp_bytes=max_decomp_bytes
+            )
         except Exception:
             runs = re.findall(rb"[\x20-\x7E\r\n]{4,}", raw_bytes)
-            text = "\n".join(r.decode("latin-1", errors="ignore") for r in runs if not r.startswith(rb"PK"))
+            text = "\n".join(
+                r.decode("latin-1", errors="ignore")
+                for r in runs
+                if not r.startswith(rb"PK")
+            )
             if text.strip():
                 sections = [{"title": safe_name, "text": text.strip()}]
     elif ext == "pdf":
@@ -489,12 +676,16 @@ def parse_document_full(
     }
 
 
-def _split_markdown_or_text_sections(text: str, default_title: str) -> List[Dict[str, Any]]:
+def _split_markdown_or_text_sections(
+    text: str, default_title: str
+) -> List[Dict[str, Any]]:
     """Split text/markdown by headings when present, otherwise return a single section."""
     clean = text.strip()
     if not clean:
         return []
-    heading_re = re.compile(r"(?m)^(#{1,4}\s+.+|===.+===\s*|(?:Appendix|Section|Chapter)\s+[A-Z0-9][^\n]{0,80})$")
+    heading_re = re.compile(
+        r"(?m)^(#{1,4}\s+.+|===.+===\s*|(?:Appendix|Section|Chapter)\s+[A-Z0-9][^\n]{0,80})$"
+    )
     matches = list(heading_re.finditer(clean))
     if len(matches) < 2:
         return [{"title": default_title, "text": clean}]
@@ -521,7 +712,15 @@ def build_document_chunks(
 ) -> List[Dict[str, Any]]:
     """Split structured document sections into overlapping chunks suitable for local BM25 retrieval."""
     chunks: List[Dict[str, Any]] = []
-    effective_sections = sections if sections else ([{"title": "Document", "text": fallback_text}] if fallback_text.strip() else [])
+    effective_sections = (
+        sections
+        if sections
+        else (
+            [{"title": "Document", "text": fallback_text}]
+            if fallback_text.strip()
+            else []
+        )
+    )
 
     for sec_idx, sec in enumerate(effective_sections):
         title = str(sec.get("title") or f"Section {sec_idx + 1}").strip()
@@ -529,17 +728,18 @@ def build_document_chunks(
         if not sec_text:
             continue
         if len(sec_text) <= chunk_chars:
-            chunks.append({
-                "chunk_id": len(chunks),
-                "section": title,
-                "text": sec_text,
-                "tokens": estimate_tokens(sec_text),
-            })
+            chunks.append(
+                {
+                    "chunk_id": len(chunks),
+                    "section": title,
+                    "text": sec_text,
+                    "tokens": estimate_tokens(sec_text),
+                }
+            )
             continue
 
         start = 0
         text_len = len(sec_text)
-        step = max(200, chunk_chars - overlap_chars)
         while start < text_len:
             end = min(text_len, start + chunk_chars)
             if end < text_len:
@@ -553,12 +753,14 @@ def build_document_chunks(
                         end = sp
             piece = sec_text[start:end].strip()
             if piece:
-                chunks.append({
-                    "chunk_id": len(chunks),
-                    "section": title,
-                    "text": piece,
-                    "tokens": estimate_tokens(piece),
-                })
+                chunks.append(
+                    {
+                        "chunk_id": len(chunks),
+                        "section": title,
+                        "text": piece,
+                        "tokens": estimate_tokens(piece),
+                    }
+                )
             if end >= text_len:
                 break
             start = max(start + 1, end - overlap_chars)
@@ -567,7 +769,11 @@ def build_document_chunks(
 
 
 def _tokenize_for_bm25(text: str) -> List[str]:
-    return [w.lower() for w in _TOKEN_WORD_RE.findall(text or "") if len(w) >= 2 and w.lower() not in _STOPWORDS]
+    return [
+        w.lower()
+        for w in _TOKEN_WORD_RE.findall(text or "")
+        if len(w) >= 2 and w.lower() not in _STOPWORDS
+    ]
 
 
 def score_and_select_chunks(
@@ -583,11 +789,19 @@ def score_and_select_chunks(
     query_terms = _tokenize_for_bm25(query)
     # Also keep numeric tokens (e.g. "sheet 9", "appendix b") including single-char alnum after keywords
     raw_query_lower = (query or "").lower()
-    special_phrases = re.findall(r"\b(?:sheet|page|appendix|section|chapter|table)\s+[a-z0-9]+\b", raw_query_lower)
+    special_phrases = re.findall(
+        r"\b(?:sheet|page|appendix|section|chapter|table)\s+[a-z0-9]+\b",
+        raw_query_lower,
+    )
 
     if not query_terms and not special_phrases:
         # Generic query (e.g. "summarize"): select evenly spaced representative chunks
-        indices = sorted(set([0, len(chunks) // 2, len(chunks) - 1] + list(range(min(top_k, len(chunks))))))
+        indices = sorted(
+            set(
+                [0, len(chunks) // 2, len(chunks) - 1]
+                + list(range(min(top_k, len(chunks))))
+            )
+        )
         selected = []
         used_tokens = 0
         for idx in indices:
@@ -633,7 +847,9 @@ def score_and_select_chunks(
                 continue
             doc_freq = df.get(qt, 0)
             idf = math.log(1.0 + (n_docs - doc_freq + 0.5) / (doc_freq + 0.5))
-            score += idf * ((tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * (dl / avgdl))))
+            score += idf * (
+                (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * (dl / avgdl)))
+            )
 
         sec_lower = str(ch.get("section") or "").lower()
         text_lower = str(ch.get("text") or "").lower()
@@ -678,6 +894,7 @@ def _generate_image_thumbnail(raw_bytes: bytes, ext: str) -> Tuple[bytes, str]:
     """Generate a compact PNG thumbnail (max 160x120) for UI preview; fallback safely if Pillow unavailable."""
     try:
         from PIL import Image  # type: ignore
+
         with Image.open(io.BytesIO(raw_bytes)) as img:
             img.thumbnail((160, 120))
             if img.mode not in ("RGB", "RGBA"):
@@ -702,7 +919,9 @@ class AttachmentVault:
             self.root_dir = Path(root_dir)
         else:
             env_dir = os.environ.get("PAI_ATTACHMENTS_DIR", "").strip()
-            self.root_dir = Path(env_dir) if env_dir else (Path.home() / ".pai" / "attachments")
+            self.root_dir = (
+                Path(env_dir) if env_dir else (Path.home() / ".pai" / "attachments")
+            )
         self.max_file_bytes = int(max_file_bytes)
         self.max_session_bytes = int(max_session_bytes)
 
@@ -715,37 +934,57 @@ class AttachmentVault:
         root_resolved = self._ensure_root()
         raw_target = root_resolved / clean_sid
         if _is_symlink_or_reparse(raw_target):
-            raise VaultSecurityError("Symlinked or reparse-point session directory rejected.")
+            raise VaultSecurityError(
+                "Symlinked or reparse-point session directory rejected."
+            )
         target = raw_target.resolve()
         if not target.is_relative_to(root_resolved) or target == root_resolved:
             raise VaultSecurityError("Session path escaped attachment vault root.")
         if os.path.normcase(str(target)) != os.path.normcase(str(raw_target)):
-            raise VaultSecurityError("Session path resolved outside expected session identity.")
+            raise VaultSecurityError(
+                "Session path resolved outside expected session identity."
+            )
         if create:
             target.mkdir(parents=True, exist_ok=True)
             if _is_symlink_or_reparse(raw_target):
-                raise VaultSecurityError("Symlinked or reparse-point session directory rejected.")
+                raise VaultSecurityError(
+                    "Symlinked or reparse-point session directory rejected."
+                )
         return target
 
-    def _safe_attachment_dir(self, session_id: str, attachment_id: str, create: bool = False) -> Path:
+    def _safe_attachment_dir(
+        self, session_id: str, attachment_id: str, create: bool = False
+    ) -> Path:
         clean_aid = validate_attachment_id(attachment_id)
         ses_dir = self._safe_session_dir(session_id, create=create)
         raw_target = ses_dir / clean_aid
         if _is_symlink_or_reparse(raw_target):
-            raise VaultSecurityError("Symlinked or reparse-point attachment directory rejected.")
+            raise VaultSecurityError(
+                "Symlinked or reparse-point attachment directory rejected."
+            )
         target = raw_target.resolve()
         if not target.is_relative_to(ses_dir) or target == ses_dir:
             raise VaultSecurityError("Attachment path escaped session vault directory.")
         if os.path.normcase(str(target)) != os.path.normcase(str(raw_target)):
-            raise VaultSecurityError("Attachment path resolved outside expected attachment identity.")
+            raise VaultSecurityError(
+                "Attachment path resolved outside expected attachment identity."
+            )
         if create:
             target.mkdir(parents=True, exist_ok=True)
             if _is_symlink_or_reparse(raw_target):
-                raise VaultSecurityError("Symlinked or reparse-point attachment directory rejected.")
+                raise VaultSecurityError(
+                    "Symlinked or reparse-point attachment directory rejected."
+                )
         return target
 
     def _safe_attachment_file(self, att_dir: Path, filename: str) -> Optional[Path]:
-        if not filename or "/" in filename or "\\" in filename or ".." in filename or "\x00" in filename:
+        if (
+            not filename
+            or "/" in filename
+            or "\\" in filename
+            or ".." in filename
+            or "\x00" in filename
+        ):
             return None
         raw_path = att_dir / filename
         if _is_symlink_or_reparse(raw_path):
@@ -809,7 +1048,9 @@ class AttachmentVault:
             )
 
         safe_name = sanitize_display_filename(filename)
-        ext, verified_mime = verify_mime_and_magic(safe_name, raw_bytes, declared_mime=declared_mime)
+        ext, verified_mime = verify_mime_and_magic(
+            safe_name, raw_bytes, declared_mime=declared_mime
+        )
         attachment_id = uuid.uuid4().hex
         att_dir = self._safe_attachment_dir(clean_sid, attachment_id, create=True)
 
@@ -836,7 +1077,9 @@ class AttachmentVault:
             (att_dir / thumb_filename).write_bytes(thumb_bytes)
             token_est = estimate_tokens("", is_image=True, byte_size=len(raw_bytes))
             char_count = len(raw_bytes)
-            preview_text = f"[Attached Image: {safe_name} - {round(len(raw_bytes) / 1024, 1)} KB]"
+            preview_text = (
+                f"[Attached Image: {safe_name} - {round(len(raw_bytes) / 1024, 1)} KB]"
+            )
             recommended_fit_mode = "inline"
             exceeds_window = False
         else:
@@ -853,7 +1096,10 @@ class AttachmentVault:
             chunks = build_document_chunks(sections, fallback_text=full_text)
             chunk_count = len(chunks)
             (att_dir / "chunks.json").write_text(
-                json.dumps({"sections_count": len(sections), "chunks": chunks}, ensure_ascii=False),
+                json.dumps(
+                    {"sections_count": len(sections), "chunks": chunks},
+                    ensure_ascii=False,
+                ),
                 encoding="utf-8",
             )
 
@@ -888,14 +1134,20 @@ class AttachmentVault:
             "thumb_mime": thumb_mime,
             "preview": preview_text,
             "created_at": time.time(),
-            "thumbnail_url": f"/api/chat/attachments/{clean_sid}/{attachment_id}/thumbnail" if is_image else "",
+            "thumbnail_url": f"/api/chat/attachments/{clean_sid}/{attachment_id}/thumbnail"
+            if is_image
+            else "",
             "preview_url": f"/api/chat/attachments/{clean_sid}/{attachment_id}/preview",
             "vault_saved": True,
         }
-        (att_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+        (att_dir / "meta.json").write_text(
+            json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
         return meta
 
-    def get_metadata(self, session_id: str, attachment_id: str) -> Optional[Dict[str, Any]]:
+    def get_metadata(
+        self, session_id: str, attachment_id: str
+    ) -> Optional[Dict[str, Any]]:
         try:
             att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
         except VaultSecurityError:
@@ -908,7 +1160,9 @@ class AttachmentVault:
         except Exception:
             return None
 
-    def load_image_base64(self, session_id: str, attachment_id: str) -> Optional[Tuple[str, str]]:
+    def load_image_base64(
+        self, session_id: str, attachment_id: str
+    ) -> Optional[Tuple[str, str]]:
         """Load full-resolution image bytes from vault as ``(base64_ascii, mime_type)``."""
         meta = self.get_metadata(session_id, attachment_id)
         if not meta or meta.get("type") != "image":
@@ -921,7 +1175,9 @@ class AttachmentVault:
         b64 = base64.b64encode(orig_path.read_bytes()).decode("ascii")
         return b64, str(meta.get("mime_type") or "image/png")
 
-    def load_thumbnail_bytes(self, session_id: str, attachment_id: str) -> Optional[Tuple[bytes, str]]:
+    def load_thumbnail_bytes(
+        self, session_id: str, attachment_id: str
+    ) -> Optional[Tuple[bytes, str]]:
         """Load cached thumbnail bytes and MIME type for authenticated loopback serving."""
         meta = self.get_metadata(session_id, attachment_id)
         if not meta:
@@ -964,7 +1220,9 @@ class AttachmentVault:
                 chunks = data.get("chunks", []) if isinstance(data, dict) else []
             except Exception:
                 chunks = []
-        return score_and_select_chunks(chunks, query=query, token_budget=token_budget, top_k=top_k)
+        return score_and_select_chunks(
+            chunks, query=query, token_budget=token_budget, top_k=top_k
+        )
 
     def delete_attachment(self, session_id: str, attachment_id: str) -> bool:
         try:
