@@ -172,6 +172,62 @@ class TestRuntimeLifecycleManager(unittest.TestCase):
         self.assertEqual(lc.state, "IDLE")
         self.assertEqual(res["snapshot"]["state"], "IDLE")
 
+    def test_get_memory_optimizer_status_honors_vram_metrics_and_legacy_override(self):
+        fake_ram = {
+            "total_ram_mb": 16384.0,
+            "avail_ram_mb": 8192.0,
+            "memory_load_pct": 50.0,
+            "page_avail_mb": 4096.0,
+        }
+        fake_sidecar = MagicMock()
+        fake_sidecar.is_llama_server_running.return_value = False
+        fake_sidecar._llama_proc = None
+        fake_sidecar._sd_proc = None
+
+        # 1. Live detect_nvidia_vram_metrics path returns full used/free/total breakdown
+        with (
+            patch.object(memory_optimizer, "get_host_ram_stats", return_value=fake_ram),
+            patch.object(
+                memory_optimizer.local_sidecars,
+                "detect_nvidia_vram_metrics",
+                return_value={
+                    "vram_total_mb": 8192,
+                    "vram_used_mb": 4096,
+                    "vram_free_mb": 4096,
+                    "vram_used_pct": 50.0,
+                },
+            ),
+            patch.object(
+                memory_optimizer, "list_loaded_ollama_models_detailed", return_value=[]
+            ),
+        ):
+            st_live = memory_optimizer.get_memory_optimizer_status(
+                sidecar_mgr=fake_sidecar, include_top_apps=False
+            )
+        self.assertEqual(st_live["vram_mb"], 8192)
+        self.assertEqual(st_live["vram_total_mb"], 8192)
+        self.assertEqual(st_live["vram_used_mb"], 4096)
+        self.assertEqual(st_live["vram_free_mb"], 4096)
+        self.assertAlmostEqual(st_live["vram_used_pct"], 50.0, places=1)
+
+        # 2. Patching _detect_nvidia_vram_mb directly is honored even if nvidia-smi differs
+        with (
+            patch.object(memory_optimizer, "get_host_ram_stats", return_value=fake_ram),
+            patch.object(
+                memory_optimizer.local_sidecars,
+                "_detect_nvidia_vram_mb",
+                return_value=8192,
+            ),
+            patch.object(
+                memory_optimizer, "list_loaded_ollama_models", return_value=[]
+            ),
+        ):
+            st_override = memory_optimizer.get_memory_optimizer_status(
+                sidecar_mgr=fake_sidecar, include_top_apps=False
+            )
+        self.assertEqual(st_override["vram_mb"], 8192)
+        self.assertEqual(st_override["vram_total_mb"], 8192)
+
 
 class TestRuntimeTelemetryEndpoints(unittest.TestCase):
     @classmethod

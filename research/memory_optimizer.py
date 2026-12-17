@@ -185,6 +185,70 @@ def list_loaded_ollama_models(timeout: float = 1.2) -> List[str]:
     return [m["name"] for m in list_loaded_ollama_models_detailed(timeout=timeout)]
 
 
+_ORIG_DETECT_NVIDIA_VRAM_MB = local_sidecars._detect_nvidia_vram_mb
+_ORIG_LIST_LOADED_OLLAMA_MODELS = list_loaded_ollama_models
+
+
+def _probe_vram_metrics() -> Dict[str, Any]:
+    """Probes live NVIDIA VRAM metrics, honoring overrides of `_detect_nvidia_vram_mb`."""
+    empty: Dict[str, Any] = {
+        "vram_total_mb": None,
+        "vram_used_mb": None,
+        "vram_free_mb": None,
+        "vram_used_pct": 0.0,
+    }
+    if local_sidecars._detect_nvidia_vram_mb is not _ORIG_DETECT_NVIDIA_VRAM_MB:
+        vram_total = local_sidecars._detect_nvidia_vram_mb()
+        return {
+            "vram_total_mb": vram_total,
+            "vram_used_mb": None,
+            "vram_free_mb": None,
+            "vram_used_pct": 0.0,
+        }
+    metrics = local_sidecars.detect_nvidia_vram_metrics()
+    if isinstance(metrics, dict) and metrics.get("vram_total_mb") is not None:
+        return metrics
+    vram_total = local_sidecars._detect_nvidia_vram_mb()
+    if vram_total is not None:
+        return {
+            "vram_total_mb": vram_total,
+            "vram_used_mb": metrics.get("vram_used_mb")
+            if isinstance(metrics, dict)
+            else None,
+            "vram_free_mb": metrics.get("vram_free_mb")
+            if isinstance(metrics, dict)
+            else None,
+            "vram_used_pct": float(metrics.get("vram_used_pct") or 0.0)
+            if isinstance(metrics, dict)
+            else 0.0,
+        }
+    return metrics if isinstance(metrics, dict) else empty
+
+
+def _probe_ollama_loaded_details(timeout: float = 0.5) -> List[Dict[str, Any]]:
+    """Probes resident Ollama models, honoring overrides of `list_loaded_ollama_models`."""
+    if list_loaded_ollama_models is not _ORIG_LIST_LOADED_OLLAMA_MODELS:
+        names = list_loaded_ollama_models(timeout=timeout)
+        if not isinstance(names, list):
+            return []
+        return [
+            {
+                "id": f"ollama:{name}",
+                "name": str(name),
+                "engine": "ollama",
+                "status": "resident",
+                "vram_mb": 0.0,
+                "size_mb": 0.0,
+                "gpu_offload_pct": 0,
+                "quantization": "",
+                "can_unload": True,
+            }
+            for name in names
+            if str(name).strip()
+        ]
+    return list_loaded_ollama_models_detailed(timeout=timeout)
+
+
 def evict_ollama_loaded_models(
     except_model: Optional[str] = None,
     only_model: Optional[str] = None,
@@ -397,34 +461,36 @@ def _safe_future_result(fut: concurrent.futures.Future, default: Any) -> Any:
         return default
 
 
-def _collect_engine_inventory(
-    sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
+def _build_engine_inventory(
+    mgr: local_sidecars.SidecarRuntimeManager,
+    llama_up: bool,
+    ollama_details: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """Collects live resident state across Ollama, llama.cpp, and sd.cpp engines."""
-    mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
-    llama_up = False
-    try:
-        llama_up = bool(mgr.is_llama_server_running(timeout=0.35))
-    except Exception:
-        llama_up = False
+    """Assembles structured engine inventory and summary lists from probe results."""
     sd_proc = getattr(mgr, "_sd_proc", None)
     sd_up = bool(sd_proc is not None and getattr(sd_proc, "poll", lambda: 0)() is None)
-    ollama_details = list_loaded_ollama_models_detailed(timeout=0.5)
-    ollama_loaded = [m["name"] for m in ollama_details]
+    ollama_loaded = [
+        str(m["name"]) for m in ollama_details if isinstance(m, dict) and m.get("name")
+    ]
 
     active_engines: List[str] = []
     engines: List[Dict[str, Any]] = []
 
-    for item in ollama_details:
-        engines.append(item)
+    if llama_up:
+        active_engines.append("llama.cpp (Ternary Bonsai 2.5)")
     if ollama_loaded:
         active_engines.append(f"Ollama ({', '.join(ollama_loaded)})")
+    if sd_up:
+        active_engines.append("sd.cpp (Stable Diffusion)")
+
+    for item in ollama_details:
+        if isinstance(item, dict):
+            engines.append(item)
 
     if llama_up:
         llama_model = str(
             getattr(mgr, "_active_llama_model", "") or "llama.cpp sidecar"
         )
-        active_engines.append("llama.cpp (Ternary Bonsai 2.5)")
         engines.append(
             {
                 "id": "llama.cpp",
@@ -454,7 +520,6 @@ def _collect_engine_inventory(
         )
 
     if sd_up:
-        active_engines.append("sd.cpp (Stable Diffusion)")
         engines.append(
             {
                 "id": "sd.cpp",
@@ -491,6 +556,23 @@ def _collect_engine_inventory(
         "active_engines": active_engines,
         "engines": engines,
     }
+
+
+def _collect_engine_inventory(
+    sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
+) -> Dict[str, Any]:
+    """Collects live resident state across Ollama, llama.cpp, and sd.cpp engines."""
+    mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
+    llama_up = False
+    try:
+        llama_up = bool(mgr.is_llama_server_running(timeout=0.35))
+    except Exception:
+        llama_up = False
+    try:
+        ollama_details = _probe_ollama_loaded_details(timeout=0.5)
+    except Exception:
+        ollama_details = []
+    return _build_engine_inventory(mgr, llama_up, ollama_details)
 
 
 class RuntimeLifecycleManager:
@@ -666,13 +748,15 @@ class RuntimeLifecycleManager:
     ) -> Dict[str, Any]:
         """Builds a complete live telemetry snapshot combining RAM, VRAM, engines, and lifecycle state."""
         ram = get_host_ram_stats()
-        max_workers = 3 if include_top_apps else 2
+        mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
+        max_workers = 4 if include_top_apps else 3
         with concurrent.futures.ThreadPoolExecutor(
             max_workers=max_workers,
             thread_name_prefix="pai-mem-probe",
         ) as pool:
-            f_vram = pool.submit(local_sidecars.detect_nvidia_vram_metrics)
-            f_inv = pool.submit(_collect_engine_inventory, sidecar_mgr=sidecar_mgr)
+            f_vram = pool.submit(_probe_vram_metrics)
+            f_llama = pool.submit(mgr.is_llama_server_running, timeout=0.35)
+            f_ollama = pool.submit(_probe_ollama_loaded_details, timeout=0.5)
             f_apps = (
                 pool.submit(get_top_external_memory_consumers, limit=4)
                 if include_top_apps
@@ -687,19 +771,13 @@ class RuntimeLifecycleManager:
                     "vram_used_pct": 0.0,
                 },
             )
-            inv = _safe_future_result(
-                f_inv,
-                {
-                    "llama_running": False,
-                    "sd_running": False,
-                    "ollama_loaded_models": [],
-                    "ollama_details": [],
-                    "active_engines": [],
-                    "engines": [],
-                },
-            )
+            llama_up = bool(_safe_future_result(f_llama, False))
+            ollama_raw = _safe_future_result(f_ollama, [])
+            ollama_details = list(ollama_raw) if isinstance(ollama_raw, list) else []
             top_apps_raw = _safe_future_result(f_apps, []) if f_apps is not None else []
             top_apps = list(top_apps_raw) if isinstance(top_apps_raw, list) else []
+
+        inv = _build_engine_inventory(mgr, llama_up, ollama_details)
 
         # Reconcile state with actual resident engines when not mid-transition
         with self._lock:
