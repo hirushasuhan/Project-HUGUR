@@ -377,6 +377,9 @@ class TestMultimodalAttachments(unittest.TestCase):
                 "getAttachmentThumbnailUrl",
                 "getAttachmentTypeIconSvg",
                 "getTruncationShortLabel",
+                "_assertSafeA11yAttrName",
+                "_markSvgDecorativeHtml",
+                "renderAccessibleIconButtonHtml",
                 "renderChatAttachmentsTray",
                 "renderAttachmentsHtml",
             )
