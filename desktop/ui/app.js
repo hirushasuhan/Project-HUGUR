@@ -7397,7 +7397,6 @@ function finalizeFailedChatJob(taskId, jobInfo, errText) {
     chatInput?.focus();
   }
   syncSendButtonForActiveSession();
-  renderChatHistorySidebar();
 }
 
 async function streamChatJobUntilComplete(taskId) {
@@ -7537,7 +7536,16 @@ async function streamChatJobUntilComplete(taskId) {
           finalizeFailedChatJob(taskId, jobInfo, errText);
         } else {
           activeChatJobs.delete(taskId);
-          const errorRecord = createErrorAssistantRecord(errText, jobInfo.promptToSend, jobInfo.targetMsgId || "");
+          const errorRecord = typeof createErrorAssistantRecord === "function"
+            ? createErrorAssistantRecord(errText, jobInfo.promptToSend, jobInfo.targetMsgId || "")
+            : {
+                role: "assistant",
+                status: "error",
+                errorText: String(errText || "Execution error"),
+                text: "",
+                userPrompt: jobInfo.promptToSend || "",
+                timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+              };
           if (typeof saveTurnToSessionById === "function") {
             saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
           }
