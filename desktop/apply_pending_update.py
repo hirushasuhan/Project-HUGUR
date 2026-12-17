@@ -24,9 +24,47 @@ from typing import Any, Dict, List, Optional, Tuple
 
 _MAX_UNCOMPRESSED_ZIP_BYTES = 250 * 1024 * 1024  # 250 MiB zip-bomb cap
 _WIN32_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
-_WIN32_CREATE_NO_WINDOW = 0x08000000
 _WIN32_CREATE_NEW_PROCESS_GROUP = 0x00000200
 _MAX_U32 = 4294967295
+
+
+def no_window_kwargs(kwargs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Lazily delegate to ``research.subprocess_win32.no_window_kwargs``."""
+    try:
+        from research.subprocess_win32 import no_window_kwargs as _no_window_kwargs
+
+        return _no_window_kwargs(kwargs)
+    except ImportError:
+        try:
+            from subprocess_win32 import no_window_kwargs as _no_window_kwargs  # type: ignore[no-redef]
+
+            return _no_window_kwargs(kwargs)
+        except ImportError:
+            # Standalone fallback when apply_pending_update.py runs outside the repo tree.
+            def no_window_kwargs(
+                inner_kwargs: Optional[Dict[str, Any]] = None,
+            ) -> Dict[str, Any]:
+                out: Dict[str, Any] = dict(inner_kwargs or {})
+                if sys.platform != "win32":
+                    return out
+                flags = int(out.get("creationflags") or 0)
+                if flags & getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010):
+                    return out
+                out["creationflags"] = flags | getattr(
+                    subprocess, "CREATE_NO_WINDOW", 0x08000000
+                )
+                if "startupinfo" not in out or out["startupinfo"] is None:
+                    startupinfo_cls = getattr(subprocess, "STARTUPINFO", None)
+                    if startupinfo_cls is not None:
+                        si = startupinfo_cls()
+                        si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
+                        si.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+                        out["startupinfo"] = si
+                return out
+
+            return no_window_kwargs(kwargs)
+
+
 _PRERELEASE_IDENT_RE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 _STRICT_SEMVER_RE = re.compile(
     rf"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
@@ -172,19 +210,35 @@ def get_pai_install_dir(fallback_to_repo_root: bool = True) -> Optional[Path]:
 
 
 def _atomic_write_json(path: Path, obj: Any) -> None:
-    """Atomically write JSON using a sibling temp file, fsync, and os.replace."""
+    """Atomically write JSON using a sibling temp file, fsync, and retried os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
-    )
+    fd: Optional[int] = None
+    tmp_name: Optional[str] = None
     try:
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+        )
         with os.fdopen(fd, "w", encoding="utf-8") as f:
+            fd = None
             json.dump(obj, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp_name, str(path))
+        for attempt in range(4):
+            try:
+                os.replace(tmp_name, str(path))
+                tmp_name = None
+                return
+            except PermissionError:
+                if attempt == 3:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
     finally:
-        if os.path.exists(tmp_name):
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp_name is not None and os.path.exists(tmp_name):
             try:
                 os.unlink(tmp_name)
             except OSError:
@@ -1043,8 +1097,7 @@ def _is_pid_running(pid: int) -> bool:
         try:
             out = subprocess.check_output(
                 ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
-                creationflags=0x08000000,
-                text=True,
+                **no_window_kwargs({"text": True}),
             )
             return str(pid) in out
         except Exception:
@@ -1066,8 +1119,7 @@ def _terminate_pid(pid: Optional[int], timeout: float = 2.5) -> None:
         try:
             subprocess.run(
                 ["taskkill", "/F", "/PID", str(pid)],
-                creationflags=0x08000000,
-                capture_output=True,
+                **no_window_kwargs({"capture_output": True}),
             )
         except Exception:
             pass
@@ -1156,17 +1208,16 @@ def _terminate_processes(
         ):
             pids.append(candidate)
     if sys.platform == "win32":
-        flags = 0x08000000
         for pid in pids:
             subprocess.run(
                 ["taskkill", "/F", "/PID", str(pid)],
-                creationflags=flags,
-                capture_output=True,
+                **no_window_kwargs({"capture_output": True}),
             )
         if isinstance(bridge_port, int) and bridge_port > 0:
             try:
                 out = subprocess.check_output(
-                    ["netstat", "-ano", "-p", "tcp"], creationflags=flags, text=True
+                    ["netstat", "-ano", "-p", "tcp"],
+                    **no_window_kwargs({"text": True}),
                 )
                 port_suffix = f":{bridge_port}"
                 for line in out.splitlines():
@@ -1181,8 +1232,7 @@ def _terminate_processes(
                             if pid > 0 and pid != self_pid:
                                 subprocess.run(
                                     ["taskkill", "/F", "/PID", str(pid)],
-                                    creationflags=flags,
-                                    capture_output=True,
+                                    **no_window_kwargs({"capture_output": True}),
                                 )
                         except ValueError:
                             pass
@@ -1196,10 +1246,10 @@ def _terminate_processes(
 def _spawn_detached(cmd: List[str], cwd: Path) -> None:
     kwargs: Dict[str, Any] = {"cwd": str(cwd)}
     if sys.platform == "win32":
-        kwargs["creationflags"] = 0x08000000 | 0x00000200
+        kwargs["creationflags"] = _WIN32_CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
-    subprocess.Popen(cmd, **kwargs)
+    subprocess.Popen(cmd, **no_window_kwargs(kwargs))
 
 
 def _relaunch_application(pai_dir: Path, launch_exe: Optional[str]) -> bool:
@@ -1379,16 +1429,13 @@ def apply_and_restart(grace_seconds: float = 1.8) -> bool:
 
     if sys.platform == "win32" and app_pid is None:
         try:
-            flags = _WIN32_CREATE_NO_WINDOW
             subprocess.run(
                 ["taskkill", "/F", "/IM", "hugur-desktop.exe"],
-                creationflags=flags,
-                capture_output=True,
+                **no_window_kwargs({"capture_output": True}),
             )
             subprocess.run(
                 ["taskkill", "/F", "/IM", "pai-desktop.exe"],
-                creationflags=flags,
-                capture_output=True,
+                **no_window_kwargs({"capture_output": True}),
             )
             time.sleep(0.4)
         except Exception as exc:
@@ -1405,13 +1452,11 @@ def apply_and_restart(grace_seconds: float = 1.8) -> bool:
         popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
         if sys.platform == "win32":
             popen_kwargs["creationflags"] = (
-                _WIN32_CREATE_BREAKAWAY_FROM_JOB
-                | _WIN32_CREATE_NO_WINDOW
-                | _WIN32_CREATE_NEW_PROCESS_GROUP
+                _WIN32_CREATE_BREAKAWAY_FROM_JOB | _WIN32_CREATE_NEW_PROCESS_GROUP
             )
         else:
             popen_kwargs["start_new_session"] = True
-        subprocess.Popen(cmd, **popen_kwargs)
+        subprocess.Popen(cmd, **no_window_kwargs(popen_kwargs))
 
     return applied
 
