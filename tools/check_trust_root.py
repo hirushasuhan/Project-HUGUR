@@ -51,13 +51,20 @@ REQUIRED_CODEOWNERS_PATHS: Tuple[str, ...] = (
     "research/trust.json",
     ".github/CODEOWNERS",
     ".github/workflows/",
+    ".github/rulesets/",
+    ".github/rulesets/master-ci-gate.json",
     "tools/check_trust_root.py",
+    "tools/check_threat_model_sync.py",
+    "tools/check_codeowners_parity.py",
 )
 
 PROTECTED_TRUST_ROOT_FILES: Tuple[str, ...] = (
     "docs/CONSTITUTION.md",
     "research/trust.json",
     CODEOWNERS_REL_PATH,
+    ".github/rulesets/master-ci-gate.json",
+    "tools/check_threat_model_sync.py",
+    "tools/check_codeowners_parity.py",
 )
 REQUIRED_APPROVAL_LABEL = "trust-root-approved"
 
@@ -359,8 +366,10 @@ def check_pr_diff_guard(
     lines.append("")
     lines.append(
         "POLICY VIOLATION (AGENTS.md lines 51-52): docs/CONSTITUTION.md, research/trust.json, "
-        "and .github/CODEOWNERS are protected trust-root governance files and must not be "
-        "modified without explicit owner authorization (@hirushasuhan)."
+        ".github/CODEOWNERS, .github/rulesets/master-ci-gate.json, "
+        "tools/check_threat_model_sync.py, and tools/check_codeowners_parity.py are protected "
+        "trust-root and merge-gate governance files and must not be modified without explicit "
+        "owner authorization (@hirushasuhan)."
     )
     lines.append(
         f"After owner review and hash-parity verification, a maintainer must apply the "
