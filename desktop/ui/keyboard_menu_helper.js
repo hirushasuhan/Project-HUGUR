@@ -15,6 +15,8 @@
       submenuTriggerSelector = '[aria-haspopup="menu"]',
       submenuContainerSelector = ".cmd-provider-item",
       submenuSelector = '[role="menu"]',
+      isOpen,
+      closeOnTab = true,
       onOpenMenu,
       onCloseMenu,
       onOpenSubmenu,
@@ -33,6 +35,9 @@
     }
 
     function isMenuOpen() {
+      if (typeof isOpen === "function") {
+        return Boolean(isOpen());
+      }
       return !menu.classList.contains("hidden") && !menu.hasAttribute("hidden");
     }
 
@@ -187,9 +192,13 @@
       const items = isInSubmenu ? getSubmenuItems(currentMenu) : getTopLevelItems();
 
       if (e.key === "Tab") {
-        // Close menu without trapping focus so Tab moves naturally to the next/prev control.
-        if (typeof onCloseMenu === "function") {
-          onCloseMenu({ restoreFocus: false });
+        // Close standalone menu without trapping focus; in embedded popovers, close flyout submenus so Tab moves to sibling controls.
+        if (closeOnTab) {
+          if (typeof onCloseMenu === "function") {
+            onCloseMenu({ restoreFocus: false });
+          }
+        } else {
+          closeAllSubmenus();
         }
         return;
       }
