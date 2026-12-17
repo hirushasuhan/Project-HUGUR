@@ -39,13 +39,34 @@ class Vectors(unittest.TestCase):
     def test_tier_vectors_match_the_code(self):
         t = HardwareTelemetry(cpu_sample_ms=0)
         vectors = load("tier_policy_vectors.json")
-        self.assertGreaterEqual(len(vectors), 200)
+        self.assertGreaterEqual(len(vectors), 217)
+        saw_non_finite = False
+        saw_zero_cores = False
         for v in vectors:
             i, e = v["input"], v["expected"]
             t.cpu_count = i["cpu_cores"]
-            b = t._calculate_budget(
-                i["avail_ram_mb"], i["memory_load_pct"], i["cpu_load_pct"], i["battery"]
-            )
+            if i["cpu_cores"] == 0:
+                saw_zero_cores = True
+            avail = conformance.decode_tier_float(i["avail_ram_mb"])
+            load_pct = conformance.decode_tier_float(i["memory_load_pct"])
+            cpu_pct = conformance.decode_tier_float(i["cpu_load_pct"])
+            bat = i["battery"]
+            if bat is not None:
+                bat = {
+                    "percent": conformance.decode_tier_float(bat.get("percent")),
+                    "on_ac": bat.get("on_ac"),
+                }
+            if any(
+                isinstance(x, float) and not math.isfinite(x)
+                for x in (
+                    avail,
+                    load_pct,
+                    cpu_pct,
+                    bat["percent"] if bat is not None else None,
+                )
+            ):
+                saw_non_finite = True
+            b = t._calculate_budget(avail, load_pct, cpu_pct, bat)
             got = {
                 "compute_tier": b.compute_tier,
                 "max_context_bytes": b.max_context_bytes,
@@ -54,6 +75,14 @@ class Vectors(unittest.TestCase):
                 "reasons": b.reasons,
             }
             self.assertEqual(got, e, i)
+        self.assertTrue(
+            saw_non_finite,
+            "tier_policy_vectors.json must include non-finite telemetry negative controls",
+        )
+        self.assertTrue(
+            saw_zero_cores,
+            "tier_policy_vectors.json must include cpu_cores == 0 negative controls",
+        )
 
     def test_url_vectors_match_the_code(self):
         for v in load("url_policy_vectors.json"):
