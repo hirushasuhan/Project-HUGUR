@@ -1074,7 +1074,9 @@ class SidecarRuntimeManager:
                     "category": (
                         meta.get("category", "Coding & Agentic Reasoning (Ternary 27B)")
                         if meta
-                        else ("Imported Local GGUF" if is_external else "Local GGUF Model")
+                        else (
+                            "Imported Local GGUF" if is_external else "Local GGUF Model"
+                        )
                     ),
                 }
                 if gguf_meta.get("valid"):

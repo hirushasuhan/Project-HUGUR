@@ -3874,7 +3874,14 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
 
     # 5. Clean up sidecar weights, manifests, and image model state if applicable (never delete external user GGUFs)
     active_sc = _get_active_sidecar_manager()
-    matched_gguf = next((gm for gm in active_sc.list_installed_gguf_models() if gm.get("name", "").lower() == clean_target), None)
+    matched_gguf = next(
+        (
+            gm
+            for gm in active_sc.list_installed_gguf_models()
+            if gm.get("name", "").lower() == clean_target
+        ),
+        None,
+    )
     if matched_gguf and matched_gguf.get("is_external"):
         return False, (
             f"'{m_name}' belongs to linked external folder '{matched_gguf.get('source_root', '')}'. "
@@ -4586,7 +4593,11 @@ def _validate_external_gguf_path(raw_path: str) -> Tuple[bool, str, Optional[Pat
     if not p_raw.exists() and not p_raw.is_symlink():
         return False, f"Path does not exist: {clean}", None
     if p_raw.is_symlink() or ingest._is_symlink_or_reparse(str(p_raw)):
-        return False, "Symlinked or reparse-point paths are rejected for security.", None
+        return (
+            False,
+            "Symlinked or reparse-point paths are rejected for security.",
+            None,
+        )
     return True, "", p_raw
 
 
@@ -4600,12 +4611,14 @@ def get_external_gguf_roots(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
             try:
                 d = json.loads(p.read_text(encoding="utf-8"))
             except Exception:
-                _log.debug("get_external_gguf_roots suppressed exception", exc_info=True)
+                _log.debug(
+                    "get_external_gguf_roots suppressed exception", exc_info=True
+                )
                 return roots
     if isinstance(d, dict):
         try:
             seen_norm: Set[str] = set()
-            for r in (d.get("external_gguf_roots") or []):
+            for r in d.get("external_gguf_roots") or []:
                 r_s = str(r or "").strip()
                 if not r_s:
                     continue
@@ -4650,12 +4663,14 @@ def list_external_gguf_roots_info() -> List[Dict[str, Any]]:
                 meta = _model_resource_manager_mod.inspect_gguf_metadata(f)
                 if meta.get("valid"):
                     valid_cnt += 1
-        info.append({
-            "path": root_str,
-            "name": root_p.name or root_str,
-            "gguf_count": valid_cnt,
-            "exists": root_p.is_dir(),
-        })
+        info.append(
+            {
+                "path": root_str,
+                "name": root_p.name or root_str,
+                "gguf_count": valid_cnt,
+                "exists": root_p.is_dir(),
+            }
+        )
     return info
 
 
@@ -4691,11 +4706,15 @@ def import_external_gguf_path(raw_path: str) -> Tuple[int, Dict[str, Any]]:
             fit_info = {
                 "fit_mode": prof.get("fit_mode", "HYBRID_GPU_RAM_OFFLOAD"),
                 "fit_badge": _normalize_fit_badge(str(prof.get("fit_mode", ""))),
-                "recommended_ctx_size": prof.get("recommended_ctx_size", meta.get("native_ctx", 8192)),
+                "recommended_ctx_size": prof.get(
+                    "recommended_ctx_size", meta.get("native_ctx", 8192)
+                ),
                 "advisory": prof.get("advisory", ""),
             }
         except Exception as exc:
-            append_log(f"[GGUFImport] Failed to compute runtime fit profile for {f_path.name}: {exc}")
+            append_log(
+                f"[GGUFImport] Failed to compute runtime fit profile for {f_path.name}: {exc}"
+            )
         return {
             "name": f_path.stem.lower(),
             "filename": f_path.name,
@@ -4726,7 +4745,12 @@ def import_external_gguf_path(raw_path: str) -> Tuple[int, Dict[str, Any]]:
             return 400, {
                 "success": False,
                 "error": f"Invalid GGUF file '{p_raw.name}': {meta.get('error', 'Header validation failed')}",
-                "rejected": [{"filename": p_raw.name, "error": str(meta.get("error", "Invalid GGUF"))}],
+                "rejected": [
+                    {
+                        "filename": p_raw.name,
+                        "error": str(meta.get("error", "Invalid GGUF")),
+                    }
+                ],
             }
         imported.append(_enrich_valid(p_raw, meta))
         target_root = parent_dir.resolve()
@@ -4743,11 +4767,13 @@ def import_external_gguf_path(raw_path: str) -> Tuple[int, Dict[str, Any]]:
             if meta.get("valid"):
                 imported.append(_enrich_valid(f, meta))
             else:
-                rejected.append({
-                    "filename": f.name,
-                    "path": str(f),
-                    "error": str(meta.get("error", "Corrupted or non-GGUF header")),
-                })
+                rejected.append(
+                    {
+                        "filename": f.name,
+                        "path": str(f),
+                        "error": str(meta.get("error", "Corrupted or non-GGUF header")),
+                    }
+                )
         if not imported:
             reasons = "; ".join(f"{r['filename']}: {r['error']}" for r in rejected[:5])
             return 400, {
@@ -4756,14 +4782,20 @@ def import_external_gguf_path(raw_path: str) -> Tuple[int, Dict[str, Any]]:
                 "rejected": rejected,
             }
     else:
-        return 400, {"success": False, "error": "Selected path is neither a regular file nor a directory."}
+        return 400, {
+            "success": False,
+            "error": "Selected path is neither a regular file nor a directory.",
+        }
 
     existing_roots = get_external_gguf_roots()
     norm_target = os.path.normcase(str(target_root))
     if not any(os.path.normcase(r) == norm_target for r in existing_roots):
         existing_roots.append(str(target_root))
         if not save_external_gguf_roots(existing_roots):
-            return 500, {"success": False, "error": "Failed to persist external GGUF folder in desktop_config.json."}
+            return 500, {
+                "success": False,
+                "error": "Failed to persist external GGUF folder in desktop_config.json.",
+            }
 
     invalidate_local_models_cache()
     return 200, {
@@ -4788,7 +4820,11 @@ def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
     try:
         target_variants.add(os.path.normcase(str(Path(clean).expanduser().resolve())))
     except OSError:
-        _log.debug("unlink_external_gguf_root: resolve failed for target %r", clean, exc_info=True)
+        _log.debug(
+            "unlink_external_gguf_root: resolve failed for target %r",
+            clean,
+            exc_info=True,
+        )
 
     remaining: List[str] = []
     removed: Optional[str] = None
@@ -4797,14 +4833,21 @@ def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
         try:
             r_variants.add(os.path.normcase(str(Path(r).resolve())))
         except OSError:
-            _log.debug("unlink_external_gguf_root: resolve failed for root %r", r, exc_info=True)
+            _log.debug(
+                "unlink_external_gguf_root: resolve failed for root %r",
+                r,
+                exc_info=True,
+            )
         if r_variants & target_variants:
             removed = r
         else:
             remaining.append(r)
 
     if removed is None:
-        return 404, {"success": False, "error": f"Linked GGUF folder not found: {clean}"}
+        return 404, {
+            "success": False,
+            "error": f"Linked GGUF folder not found: {clean}",
+        }
 
     save_external_gguf_roots(remaining)
     invalidate_local_models_cache()
@@ -4813,10 +4856,14 @@ def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
         active_gguf = getattr(_sidecar_mgr, "_loaded_model_path", None) or getattr(
             _sidecar_mgr, "_active_gguf_path", None
         )
-        if active_gguf is not None and Path(active_gguf).resolve().is_relative_to(Path(removed).resolve()):
+        if active_gguf is not None and Path(active_gguf).resolve().is_relative_to(
+            Path(removed).resolve()
+        ):
             _sidecar_mgr.stop_llama_server()
     except Exception as exc:
-        append_log(f"[GGUFImport] Failed to stop active llama-server after unlinking {removed}: {exc}")
+        append_log(
+            f"[GGUFImport] Failed to stop active llama-server after unlinking {removed}: {exc}"
+        )
 
     return 200, {
         "success": True,
@@ -4829,7 +4876,7 @@ def _extract_param_badge(repo_id: str, tags: List[str]) -> str:
     m = _HF_PARAM_RE.search(repo_id or "")
     if m:
         return m.group(1).upper()
-    for t in (tags or []):
+    for t in tags or []:
         m2 = _HF_PARAM_RE.search(str(t))
         if m2:
             return m2.group(1).upper()
@@ -4845,12 +4892,16 @@ def _hf_api_get_json(url: str, timeout: float = 15.0) -> Any:
     hf_tok = get_provider_key("huggingface")
     if hf_tok and hf_tok.strip():
         headers["Authorization"] = f"Bearer {hf_tok.strip()}"
-    with _sidecar_installer_mod._validated_open(url, headers=headers, timeout=timeout) as resp:
+    with _sidecar_installer_mod._validated_open(
+        url, headers=headers, timeout=timeout
+    ) as resp:
         raw = resp.read(_HF_MAX_API_BYTES)
     return json.loads(raw.decode("utf-8", errors="replace"))
 
 
-def search_huggingface_gguf_models(query: str, limit: int = 12) -> Tuple[int, Dict[str, Any]]:
+def search_huggingface_gguf_models(
+    query: str, limit: int = 12
+) -> Tuple[int, Dict[str, Any]]:
     """Queries Hugging Face Hub API for GGUF repositories."""
     q = (query or "").strip()
     if not is_internet_enabled():
@@ -4875,11 +4926,24 @@ def search_huggingface_gguf_models(query: str, limit: int = 12) -> Tuple[int, Di
     try:
         payload = _hf_api_get_json(url, timeout=15.0)
     except net_guard.UrlRejected as exc:
-        return 400, {"success": False, "error": f"URL blocked by net_guard: {exc}", "results": []}
+        return 400, {
+            "success": False,
+            "error": f"URL blocked by net_guard: {exc}",
+            "results": [],
+        }
     except PermissionError as exc:
-        return 200, {"success": False, "offline": True, "error": str(exc), "results": []}
+        return 200, {
+            "success": False,
+            "offline": True,
+            "error": str(exc),
+            "results": [],
+        }
     except Exception as exc:
-        return 502, {"success": False, "error": f"Hugging Face search failed: {exc}", "results": []}
+        return 502, {
+            "success": False,
+            "error": f"Hugging Face search failed: {exc}",
+            "results": [],
+        }
 
     results: List[Dict[str, Any]] = []
     if isinstance(payload, list):
@@ -4891,15 +4955,17 @@ def search_huggingface_gguf_models(query: str, limit: int = 12) -> Tuple[int, Di
                 continue
             author = str(item.get("author") or repo_id.split("/", 1)[0])
             tags = [str(t) for t in (item.get("tags") or []) if isinstance(t, str)][:12]
-            results.append({
-                "repo_id": repo_id,
-                "author": author,
-                "downloads": int(item.get("downloads") or 0),
-                "likes": int(item.get("likes") or 0),
-                "tags": tags,
-                "param_badge": _extract_param_badge(repo_id, tags),
-                "last_modified": str(item.get("lastModified") or ""),
-            })
+            results.append(
+                {
+                    "repo_id": repo_id,
+                    "author": author,
+                    "downloads": int(item.get("downloads") or 0),
+                    "likes": int(item.get("likes") or 0),
+                    "tags": tags,
+                    "param_badge": _extract_param_badge(repo_id, tags),
+                    "last_modified": str(item.get("lastModified") or ""),
+                }
+            )
     return 200, {
         "success": True,
         "offline": False,
@@ -4912,7 +4978,11 @@ def list_huggingface_gguf_files(repo_id: str) -> Tuple[int, Dict[str, Any]]:
     """Lists single-file .gguf quantizations in a Hugging Face repo with live hardware fit badges."""
     clean_repo = (repo_id or "").strip()
     if not clean_repo or ".." in clean_repo or not _HF_REPO_ID_RE.match(clean_repo):
-        return 400, {"success": False, "error": "Invalid Hugging Face repository ID (expected 'owner/repo').", "files": []}
+        return 400, {
+            "success": False,
+            "error": "Invalid Hugging Face repository ID (expected 'owner/repo').",
+            "files": [],
+        }
 
     if not is_internet_enabled():
         return 200, {
@@ -4927,11 +4997,19 @@ def list_huggingface_gguf_files(repo_id: str) -> Tuple[int, Dict[str, Any]]:
     try:
         entries = _hf_api_get_json(url, timeout=15.0)
     except net_guard.UrlRejected as exc:
-        return 400, {"success": False, "error": f"URL blocked by net_guard: {exc}", "files": []}
+        return 400, {
+            "success": False,
+            "error": f"URL blocked by net_guard: {exc}",
+            "files": [],
+        }
     except PermissionError as exc:
         return 200, {"success": False, "offline": True, "error": str(exc), "files": []}
     except Exception as exc:
-        return 502, {"success": False, "error": f"Failed to fetch repository files: {exc}", "files": []}
+        return 502, {
+            "success": False,
+            "error": f"Failed to fetch repository files: {exc}",
+            "files": [],
+        }
 
     snap = None
     try:
@@ -4954,7 +5032,7 @@ def list_huggingface_gguf_files(repo_id: str) -> Tuple[int, Dict[str, Any]]:
                 continue
             lfs = entry.get("lfs") if isinstance(entry.get("lfs"), dict) else {}
             size_bytes = int(lfs.get("size") or entry.get("size") or 0)
-            size_gb = round(size_bytes / (1024 ** 3), 2) if size_bytes > 0 else 0.0
+            size_gb = round(size_bytes / (1024**3), 2) if size_bytes > 0 else 0.0
             quant = parse_gguf_quantization(fname)
 
             hw_fit = assess_model_hardware_fit(fname, max(size_gb, 0.1)).to_dict()
@@ -4963,23 +5041,33 @@ def list_huggingface_gguf_files(repo_id: str) -> Tuple[int, Dict[str, Any]]:
                 max(size_gb, 0.1),
                 hw_snapshot=snap,
             )
-            fit_mode = str(profile.get("fit_mode") or hw_fit.get("fit_mode") or "HYBRID_GPU_RAM_OFFLOAD")
+            fit_mode = str(
+                profile.get("fit_mode")
+                or hw_fit.get("fit_mode")
+                or "HYBRID_GPU_RAM_OFFLOAD"
+            )
             fit_badge = _normalize_fit_badge(fit_mode)
             dl_url = f"https://huggingface.co/{clean_repo}/resolve/main/{urllib.parse.quote(rel_path, safe='/')}"
-            files_out.append({
-                "filename": fname,
-                "path": rel_path,
-                "quantization": quant,
-                "size_bytes": size_bytes,
-                "size_gb": size_gb,
-                "download_url": dl_url,
-                "fit_mode": fit_mode,
-                "fit_badge": fit_badge,
-                "hardware_fit": hw_fit,
-                "recommended_ctx_size": int(profile.get("recommended_ctx_size") or 8192),
-                "n_gpu_layers": int(profile.get("n_gpu_layers") or 0),
-                "advisory": str(profile.get("advisory") or hw_fit.get("advisory") or ""),
-            })
+            files_out.append(
+                {
+                    "filename": fname,
+                    "path": rel_path,
+                    "quantization": quant,
+                    "size_bytes": size_bytes,
+                    "size_gb": size_gb,
+                    "download_url": dl_url,
+                    "fit_mode": fit_mode,
+                    "fit_badge": fit_badge,
+                    "hardware_fit": hw_fit,
+                    "recommended_ctx_size": int(
+                        profile.get("recommended_ctx_size") or 8192
+                    ),
+                    "n_gpu_layers": int(profile.get("n_gpu_layers") or 0),
+                    "advisory": str(
+                        profile.get("advisory") or hw_fit.get("advisory") or ""
+                    ),
+                }
+            )
 
     files_out.sort(key=lambda x: (x["size_bytes"] or 0, x["quantization"]))
     return 200, {
@@ -14358,24 +14446,42 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         # 2b. Direct Hugging Face .gguf URL Download into managed GGUF directory (auto-provisions llama-server)
         hf_url = str(body.get("hf_url") or "").strip()
-        if not hf_url and model_name.lower().startswith("https://") and model_name.lower().endswith(".gguf"):
+        if (
+            not hf_url
+            and model_name.lower().startswith("https://")
+            and model_name.lower().endswith(".gguf")
+        ):
             hf_url = model_name
         if hf_url:
             _begin_sse()
             if not is_internet_enabled():
-                _emit_sse({"status": "error", "error": "Internet access is disabled (Offline Mode active). Enable Internet to download from Hugging Face."})
+                _emit_sse(
+                    {
+                        "status": "error",
+                        "error": "Internet access is disabled (Offline Mode active). Enable Internet to download from Hugging Face.",
+                    }
+                )
                 return
             try:
                 net_guard.validate_url(hf_url, allow_private=False)
                 if not _sidecar_installer_mod._is_allowed_provision_host(hf_url):
-                    raise ValueError("Only trusted Hugging Face hosts (huggingface.co / hf.co) are permitted.")
+                    raise ValueError(
+                        "Only trusted Hugging Face hosts (huggingface.co / hf.co) are permitted."
+                    )
             except Exception as exc:
-                _emit_sse({"status": "error", "error": f"Blocked Hugging Face download URL: {exc}"})
+                _emit_sse(
+                    {
+                        "status": "error",
+                        "error": f"Blocked Hugging Face download URL: {exc}",
+                    }
+                )
                 return
 
             raw_fname = str(body.get("filename") or "").strip()
             if not raw_fname:
-                raw_fname = urllib.parse.unquote(urllib.parse.urlsplit(hf_url).path.rsplit("/", 1)[-1])
+                raw_fname = urllib.parse.unquote(
+                    urllib.parse.urlsplit(hf_url).path.rsplit("/", 1)[-1]
+                )
             safe_fname = Path(raw_fname).name.strip()
             if (
                 not safe_fname
@@ -14384,30 +14490,55 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 or ingest.has_ads_colon(safe_fname)
                 or ingest.is_reserved_device_name(safe_fname)
             ):
-                _emit_sse({"status": "error", "error": f"Invalid GGUF filename: '{raw_fname}'."})
+                _emit_sse(
+                    {
+                        "status": "error",
+                        "error": f"Invalid GGUF filename: '{raw_fname}'.",
+                    }
+                )
                 return
 
             size_bytes = int(body.get("size_bytes") or 0)
             if size_bytes > 0:
                 disk_info = get_disk_free_for_path(target_storage)
-                need_gb = round(size_bytes / (1024 ** 3), 2)
+                need_gb = round(size_bytes / (1024**3), 2)
                 if float(disk_info.get("free_gb") or 0.0) < need_gb:
-                    _emit_sse({
-                        "status": "error",
-                        "error": f"Insufficient disk space on {disk_info.get('drive', 'target drive')}: need ~{need_gb} GB, have {disk_info.get('free_gb', 0)} GB free.",
-                    })
+                    _emit_sse(
+                        {
+                            "status": "error",
+                            "error": f"Insufficient disk space on {disk_info.get('drive', 'target drive')}: need ~{need_gb} GB, have {disk_info.get('free_gb', 0)} GB free.",
+                        }
+                    )
                     return
 
             try:
-                if find_llama_server_binary(ternary_fork="ptq1" in safe_fname.lower()) is None:
-                    _emit_sse({"status": "Auto-provisioning llama-server runtime...", "completed": 1, "total": 100})
+                if (
+                    find_llama_server_binary(ternary_fork="ptq1" in safe_fname.lower())
+                    is None
+                ):
+                    _emit_sse(
+                        {
+                            "status": "Auto-provisioning llama-server runtime...",
+                            "completed": 1,
+                            "total": 100,
+                        }
+                    )
                     ok_bin, msg_bin = _sidecar_installer_mod.ensure_sidecar_binary(
-                        runtime="llama.cpp-ternary" if "ptq1" in safe_fname.lower() else "llama.cpp",
-                        progress_cb=lambda st_msg, comp, tot: _emit_sse({
-                            "status": st_msg,
-                            "completed": max(int(comp), 1),
-                            "total": max(int(tot) if tot else max(int(comp), 10 * 1024 * 1024), 1),
-                        }),
+                        runtime="llama.cpp-ternary"
+                        if "ptq1" in safe_fname.lower()
+                        else "llama.cpp",
+                        progress_cb=lambda st_msg, comp, tot: _emit_sse(
+                            {
+                                "status": st_msg,
+                                "completed": max(int(comp), 1),
+                                "total": max(
+                                    int(tot)
+                                    if tot
+                                    else max(int(comp), 10 * 1024 * 1024),
+                                    1,
+                                ),
+                            }
+                        ),
                         offline_check_fn=is_internet_enabled,
                         abort_event=dl_abort,
                     )
@@ -14418,26 +14549,41 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 gguf_dir = get_gguf_models_dir(target_storage)
                 dest_path = gguf_dir / safe_fname
                 hf_tok = get_provider_key("huggingface")
-                req_headers = {"Authorization": f"Bearer {hf_tok.strip()}"} if hf_tok and hf_tok.strip() else None
+                req_headers = (
+                    {"Authorization": f"Bearer {hf_tok.strip()}"}
+                    if hf_tok and hf_tok.strip()
+                    else None
+                )
 
-                _emit_sse({
-                    "status": f"Connecting to Hugging Face for {safe_fname}...",
-                    "completed": 1,
-                    "total": max(size_bytes, 1024),
-                })
+                _emit_sse(
+                    {
+                        "status": f"Connecting to Hugging Face for {safe_fname}...",
+                        "completed": 1,
+                        "total": max(size_bytes, 1024),
+                    }
+                )
                 downloaded_path = _sidecar_installer_mod._stream_download_resumable(
                     hf_url,
                     dest_path,
-                    progress_cb=lambda st_msg, comp, tot: _emit_sse({
-                        "status": st_msg,
-                        "completed": max(int(comp), 1),
-                        "total": max(int(tot) if tot else max(int(comp), size_bytes, 10 * 1024 * 1024), 1),
-                    }),
+                    progress_cb=lambda st_msg, comp, tot: _emit_sse(
+                        {
+                            "status": st_msg,
+                            "completed": max(int(comp), 1),
+                            "total": max(
+                                int(tot)
+                                if tot
+                                else max(int(comp), size_bytes, 10 * 1024 * 1024),
+                                1,
+                            ),
+                        }
+                    ),
                     status_prefix=f"Downloading {safe_fname}",
                     headers=req_headers,
                     abort_event=dl_abort,
                 )
-                gguf_meta = _model_resource_manager_mod.inspect_gguf_metadata(downloaded_path)
+                gguf_meta = _model_resource_manager_mod.inspect_gguf_metadata(
+                    downloaded_path
+                )
                 if not gguf_meta.get("valid"):
                     try:
                         downloaded_path.unlink(missing_ok=True)
@@ -14447,10 +14593,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             downloaded_path,
                             exc_info=True,
                         )
-                    _emit_sse({
-                        "status": "error",
-                        "error": f"Downloaded file failed GGUF header validation: {gguf_meta.get('error', 'corrupted file')}",
-                    })
+                    _emit_sse(
+                        {
+                            "status": "error",
+                            "error": f"Downloaded file failed GGUF header validation: {gguf_meta.get('error', 'corrupted file')}",
+                        }
+                    )
                     return
 
                 model_tag_slug = Path(safe_fname).stem.lower()
@@ -14464,12 +14612,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "files": [safe_fname],
                     "installed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 }
-                (gguf_dir / f"{model_tag_slug}.manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+                (gguf_dir / f"{model_tag_slug}.manifest.json").write_text(
+                    json.dumps(manifest, indent=2), encoding="utf-8"
+                )
                 invalidate_local_models_cache()
-                _emit_sse({"status": "success", "message": f"Downloaded '{safe_fname}' into {gguf_dir}."})
+                _emit_sse(
+                    {
+                        "status": "success",
+                        "message": f"Downloaded '{safe_fname}' into {gguf_dir}.",
+                    }
+                )
             except InterruptedError:
                 if not dl_abort.is_set():
-                    _emit_sse({"status": "error", "error": "Download paused or cancelled."})
+                    _emit_sse(
+                        {"status": "error", "error": "Download paused or cancelled."}
+                    )
             except BaseException as exc:
                 append_log(f"[HFGGUFPull] Exception during '{safe_fname}': {exc}")
                 if not dl_abort.is_set():

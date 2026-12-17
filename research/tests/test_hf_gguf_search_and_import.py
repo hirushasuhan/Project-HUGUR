@@ -5,7 +5,6 @@ from __future__ import annotations
 import http.client
 import io
 import json
-import os
 import struct
 import sys
 import tempfile
@@ -14,7 +13,7 @@ import unittest
 import urllib.parse
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import _bootstrap  # noqa: F401
 
@@ -24,8 +23,9 @@ if str(REPO_ROOT) not in sys.path:
 if str(REPO_ROOT / "desktop") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "desktop"))
 
-import bridge_server
-from research import local_sidecars, model_resource_manager, sidecar_installer
+import bridge_server  # noqa: E402
+
+from research import local_sidecars, sidecar_installer  # noqa: E402
 
 
 def _pack_gguf_str(text: str) -> bytes:
@@ -42,9 +42,9 @@ def _write_minimal_valid_gguf(
 ) -> Path:
     """Writes a minimal valid GGUF v3 binary header parseable by inspect_gguf_metadata."""
     kv_entries = [
-        ("general.architecture", 8, _pack_gguf_str(arch)),       # GGUF_TYPE_STRING = 8
+        ("general.architecture", 8, _pack_gguf_str(arch)),  # GGUF_TYPE_STRING = 8
         ("general.name", 8, _pack_gguf_str(name)),
-        (f"{arch}.block_count", 4, struct.pack("<I", layers)),    # GGUF_TYPE_UINT32 = 4
+        (f"{arch}.block_count", 4, struct.pack("<I", layers)),  # GGUF_TYPE_UINT32 = 4
         (f"{arch}.context_length", 4, struct.pack("<I", ctx)),
         (f"{arch}.attention.head_count", 4, struct.pack("<I", 28)),
         (f"{arch}.attention.head_count_kv", 4, struct.pack("<I", 4)),
@@ -65,7 +65,10 @@ def _write_minimal_valid_gguf(
 class _FakeHTTPResp:
     def __init__(self, payload: bytes, content_type: str = "application/json") -> None:
         self._bio = io.BytesIO(payload)
-        self.headers = {"Content-Type": content_type, "Content-Length": str(len(payload))}
+        self.headers = {
+            "Content-Type": content_type,
+            "Content-Length": str(len(payload)),
+        }
         self.status = 200
 
     def read(self, n: int = -1) -> bytes:
@@ -86,7 +89,9 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
         self.managed_storage = self.tmp_path / "managed_storage"
         self.managed_storage.mkdir(parents=True, exist_ok=True)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+        self.server = ThreadingHTTPServer(
+            ("127.0.0.1", 0), bridge_server.PAIBridgeHandler
+        )
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -120,7 +125,9 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
 
     def test_hf_search_online_offline_and_auth(self) -> None:
         # Negative control: missing token returns 403
-        st_no_tok, _ = self._req("GET", "/api/models/search?q=qwen2.5", with_token=False)
+        st_no_tok, _ = self._req(
+            "GET", "/api/models/search?q=qwen2.5", with_token=False
+        )
         self.assertEqual(st_no_tok, 403)
 
         mock_repos = [
@@ -142,23 +149,35 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
         ]
         raw = json.dumps(mock_repos).encode("utf-8")
 
-        with patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-             patch.object(bridge_server.net_guard, "validate_url", return_value=(None, ["1.2.3.4"])), \
-             patch.object(sidecar_installer, "_validated_open", return_value=_FakeHTTPResp(raw)) as mock_open:
+        with (
+            patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            patch.object(
+                bridge_server.net_guard,
+                "validate_url",
+                return_value=(None, ["1.2.3.4"]),
+            ),
+            patch.object(
+                sidecar_installer, "_validated_open", return_value=_FakeHTTPResp(raw)
+            ) as mock_open,
+        ):
             st, data = self._req("GET", "/api/models/search?q=qwen2.5")
             self.assertEqual(st, 200)
             obj = json.loads(data.decode("utf-8"))
             self.assertTrue(obj["success"])
             self.assertFalse(obj["offline"])
             self.assertEqual(len(obj["results"]), 2)
-            self.assertEqual(obj["results"][0]["repo_id"], "bartowski/Qwen2.5-Coder-7B-Instruct-GGUF")
+            self.assertEqual(
+                obj["results"][0]["repo_id"], "bartowski/Qwen2.5-Coder-7B-Instruct-GGUF"
+            )
             self.assertEqual(obj["results"][0]["param_badge"], "7B")
             self.assertEqual(obj["results"][0]["downloads"], 48200)
             mock_open.assert_called_once()
 
         # Negative control: Offline Mode blocks all outbound HF traffic (zero sockets opened)
-        with patch.object(bridge_server, "is_internet_enabled", return_value=False), \
-             patch.object(sidecar_installer, "_validated_open") as mock_open_off:
+        with (
+            patch.object(bridge_server, "is_internet_enabled", return_value=False),
+            patch.object(sidecar_installer, "_validated_open") as mock_open_off,
+        ):
             st_off, data_off = self._req("GET", "/api/models/search?q=qwen2.5")
             self.assertEqual(st_off, 200)
             obj_off = json.loads(data_off.decode("utf-8"))
@@ -169,41 +188,99 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
 
     def test_hf_files_quantizations_fit_badges_and_invalid_repo_id(self) -> None:
         # Negative controls: traversal & malformed repo_id
-        for bad_repo in ("../etc/passwd", "just-one-part", "owner/repo/extra", "owner/repo?foo=1"):
-            st_bad, _ = self._req("GET", f"/api/models/hf_files?repo_id={urllib.parse.quote(bad_repo)}")
+        for bad_repo in (
+            "../etc/passwd",
+            "just-one-part",
+            "owner/repo/extra",
+            "owner/repo?foo=1",
+        ):
+            st_bad, _ = self._req(
+                "GET", f"/api/models/hf_files?repo_id={urllib.parse.quote(bad_repo)}"
+            )
             self.assertEqual(st_bad, 400)
 
         tree_entries = [
-            {"type": "file", "path": "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf", "lfs": {"size": int(4.68 * (1024 ** 3))}},
-            {"type": "file", "path": "Qwen2.5-Coder-7B-Instruct-Q5_K_M.gguf", "lfs": {"size": int(5.44 * (1024 ** 3))}},
-            {"type": "file", "path": "Qwen2.5-Coder-7B-Instruct-Q8_0.gguf", "lfs": {"size": int(8.10 * (1024 ** 3))}},
-            {"type": "file", "path": "mmproj-model-f16.gguf", "lfs": {"size": 600 * 1024 * 1024}},
-            {"type": "file", "path": "model-00001-of-00002.gguf", "lfs": {"size": 4 * (1024 ** 3)}},
+            {
+                "type": "file",
+                "path": "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf",
+                "lfs": {"size": int(4.68 * (1024**3))},
+            },
+            {
+                "type": "file",
+                "path": "Qwen2.5-Coder-7B-Instruct-Q5_K_M.gguf",
+                "lfs": {"size": int(5.44 * (1024**3))},
+            },
+            {
+                "type": "file",
+                "path": "Qwen2.5-Coder-7B-Instruct-Q8_0.gguf",
+                "lfs": {"size": int(8.10 * (1024**3))},
+            },
+            {
+                "type": "file",
+                "path": "mmproj-model-f16.gguf",
+                "lfs": {"size": 600 * 1024 * 1024},
+            },
+            {
+                "type": "file",
+                "path": "model-00001-of-00002.gguf",
+                "lfs": {"size": 4 * (1024**3)},
+            },
             {"type": "file", "path": "README.md", "size": 2048},
         ]
         raw_tree = json.dumps(tree_entries).encode("utf-8")
 
         fake_snap = {
             "cpu": {"physical_cores": 8},
-            "memory": {"available_ram_mb": 16384.0, "commit_free_mb": 16384.0, "total_ram_mb": 32768.0},
-            "gpus": [{"name": "Test GPU", "vram_total_mb": 8192.0, "vram_free_mb": 7200.0}],
+            "memory": {
+                "available_ram_mb": 16384.0,
+                "commit_free_mb": 16384.0,
+                "total_ram_mb": 32768.0,
+            },
+            "gpus": [
+                {"name": "Test GPU", "vram_total_mb": 8192.0, "vram_free_mb": 7200.0}
+            ],
         }
 
-        with patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-             patch.object(bridge_server.net_guard, "validate_url", return_value=(None, ["1.2.3.4"])), \
-             patch.object(sidecar_installer, "_validated_open", return_value=_FakeHTTPResp(raw_tree)), \
-             patch.object(bridge_server._hardware_deep_probe_mod, "get_deep_hardware_snapshot", return_value=fake_snap):
-            st, data = self._req("GET", "/api/models/hf_files?repo_id=bartowski/Qwen2.5-Coder-7B-Instruct-GGUF")
+        with (
+            patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            patch.object(
+                bridge_server.net_guard,
+                "validate_url",
+                return_value=(None, ["1.2.3.4"]),
+            ),
+            patch.object(
+                sidecar_installer,
+                "_validated_open",
+                return_value=_FakeHTTPResp(raw_tree),
+            ),
+            patch.object(
+                bridge_server._hardware_deep_probe_mod,
+                "get_deep_hardware_snapshot",
+                return_value=fake_snap,
+            ),
+        ):
+            st, data = self._req(
+                "GET",
+                "/api/models/hf_files?repo_id=bartowski/Qwen2.5-Coder-7B-Instruct-GGUF",
+            )
             self.assertEqual(st, 200)
             obj = json.loads(data.decode("utf-8"))
             self.assertTrue(obj["success"])
             files = obj["files"]
             # Excludes README.md, mmproj, and split shard
-            self.assertEqual([f["quantization"] for f in files], ["Q4_K_M", "Q5_K_M", "Q8_0"])
+            self.assertEqual(
+                [f["quantization"] for f in files], ["Q4_K_M", "Q5_K_M", "Q8_0"]
+            )
             for f in files:
-                self.assertIn(f["fit_badge"], ("GPU_FULL", "HYBRID", "LOW_HEADROOM_WARN"))
+                self.assertIn(
+                    f["fit_badge"], ("GPU_FULL", "HYBRID", "LOW_HEADROOM_WARN")
+                )
                 self.assertGreater(f["size_bytes"], 0)
-                self.assertTrue(f["download_url"].startswith("https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/"))
+                self.assertTrue(
+                    f["download_url"].startswith(
+                        "https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/"
+                    )
+                )
 
     def test_pull_hf_gguf_sse_auto_provision_and_negative_controls(self) -> None:
         valid_gguf_src = _write_minimal_valid_gguf(self.tmp_path / "src_download.gguf")
@@ -214,16 +291,38 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             dest_path.parent.mkdir(parents=True, exist_ok=True)
             dest_path.write_bytes(valid_bytes)
             if progress_cb:
-                progress_cb("Downloading test.gguf...", len(valid_bytes), len(valid_bytes))
+                progress_cb(
+                    "Downloading test.gguf...", len(valid_bytes), len(valid_bytes)
+                )
             return dest_path
 
-        with patch.object(bridge_server, "get_pai_config_path", return_value=self.cfg_path), \
-             patch.object(bridge_server, "get_model_storage_path", return_value=str(self.managed_storage)), \
-             patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-             patch.object(bridge_server.net_guard, "validate_url", return_value=(None, ["1.2.3.4"])), \
-             patch.object(bridge_server, "find_llama_server_binary", return_value=None), \
-             patch.object(sidecar_installer, "ensure_sidecar_binary", return_value=(True, "Provisioned llama-server")) as mock_prov, \
-             patch.object(sidecar_installer, "_stream_download_resumable", side_effect=_fake_download):
+        with (
+            patch.object(
+                bridge_server, "get_pai_config_path", return_value=self.cfg_path
+            ),
+            patch.object(
+                bridge_server,
+                "get_model_storage_path",
+                return_value=str(self.managed_storage),
+            ),
+            patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            patch.object(
+                bridge_server.net_guard,
+                "validate_url",
+                return_value=(None, ["1.2.3.4"]),
+            ),
+            patch.object(bridge_server, "find_llama_server_binary", return_value=None),
+            patch.object(
+                sidecar_installer,
+                "ensure_sidecar_binary",
+                return_value=(True, "Provisioned llama-server"),
+            ) as mock_prov,
+            patch.object(
+                sidecar_installer,
+                "_stream_download_resumable",
+                side_effect=_fake_download,
+            ),
+        ):
             st, raw = self._req(
                 "POST",
                 "/api/models/pull",
@@ -239,16 +338,28 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             text = raw.decode("utf-8")
             self.assertIn('"status": "success"', text)
             mock_prov.assert_called_once()
-            saved_file = local_sidecars.get_gguf_models_dir(self.managed_storage) / "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf"
+            saved_file = (
+                local_sidecars.get_gguf_models_dir(self.managed_storage)
+                / "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf"
+            )
             self.assertTrue(saved_file.is_file())
 
         # Negative control: non-HF host rejected in SSE stream
-        with patch.object(bridge_server, "is_internet_enabled", return_value=True), \
-             patch.object(bridge_server.net_guard, "validate_url", return_value=(None, ["1.2.3.4"])):
+        with (
+            patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            patch.object(
+                bridge_server.net_guard,
+                "validate_url",
+                return_value=(None, ["1.2.3.4"]),
+            ),
+        ):
             st_evil, raw_evil = self._req(
                 "POST",
                 "/api/models/pull",
-                body={"model": "evil", "hf_url": "https://evil.example.com/malicious.gguf"},
+                body={
+                    "model": "evil",
+                    "hf_url": "https://evil.example.com/malicious.gguf",
+                },
             )
             self.assertEqual(st_evil, 200)
             self.assertIn('"status": "error"', raw_evil.decode("utf-8"))
@@ -278,11 +389,21 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
         corrupt_file = ext_dir / "corrupted_payload.gguf"
         corrupt_file.write_bytes(b"NOT_A_VALID_GGUF_HEADER")
 
-        with patch.object(bridge_server, "get_pai_config_path", return_value=self.cfg_path), \
-             patch.object(bridge_server, "get_model_storage_path", return_value=str(self.managed_storage)), \
-             patch.object(bridge_server, "get_known_storage_roots", return_value=[]):
+        with (
+            patch.object(
+                bridge_server, "get_pai_config_path", return_value=self.cfg_path
+            ),
+            patch.object(
+                bridge_server,
+                "get_model_storage_path",
+                return_value=str(self.managed_storage),
+            ),
+            patch.object(bridge_server, "get_known_storage_roots", return_value=[]),
+        ):
             # 1. Import mixed directory: succeeds for valid file, reports corrupted file cleanly
-            st, raw = self._req("POST", "/api/models/import_gguf", body={"path": str(ext_dir)})
+            st, raw = self._req(
+                "POST", "/api/models/import_gguf", body={"path": str(ext_dir)}
+            )
             self.assertEqual(st, 200)
             obj = json.loads(raw.decode("utf-8"))
             self.assertTrue(obj["success"])
@@ -305,16 +426,22 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
 
             # 3. get_all_installed_local_models includes imported GGUF with arch & native_ctx
             installed, _ = bridge_server.get_all_installed_local_models()
-            imported_entry = next((m for m in installed if m["name"] == "qwen2.5-coder-7b-q4_k_m"), None)
+            imported_entry = next(
+                (m for m in installed if m["name"] == "qwen2.5-coder-7b-q4_k_m"), None
+            )
             self.assertIsNotNone(imported_entry)
             self.assertTrue(imported_entry["is_external"])
             self.assertEqual(imported_entry["arch"], "qwen2")
             self.assertEqual(imported_entry["native_ctx"], 32768)
             # Corrupted file must NOT appear in installed models
-            self.assertIsNone(next((m for m in installed if m["name"] == "corrupted_payload"), None))
+            self.assertIsNone(
+                next((m for m in installed if m["name"] == "corrupted_payload"), None)
+            )
 
             # 4. Guardrail: delete_local_model refuses to delete external GGUF file
-            ok_del, msg_del = bridge_server.delete_local_model("qwen2.5-coder-7b-q4_k_m")
+            ok_del, msg_del = bridge_server.delete_local_model(
+                "qwen2.5-coder-7b-q4_k_m"
+            )
             self.assertFalse(ok_del)
             self.assertIn("Unlink", msg_del)
             self.assertTrue(valid_file.is_file())
@@ -342,10 +469,21 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             self.assertTrue(corrupt_file.is_file())
             # No longer appears in installed local models
             installed_after, _ = bridge_server.get_all_installed_local_models()
-            self.assertIsNone(next((m for m in installed_after if m["name"] == "qwen2.5-coder-7b-q4_k_m"), None))
+            self.assertIsNone(
+                next(
+                    (
+                        m
+                        for m in installed_after
+                        if m["name"] == "qwen2.5-coder-7b-q4_k_m"
+                    ),
+                    None,
+                )
+            )
 
     def test_import_gguf_negative_controls_leave_config_unchanged(self) -> None:
-        self.cfg_path.write_text(json.dumps({"models_path": str(self.managed_storage)}), encoding="utf-8")
+        self.cfg_path.write_text(
+            json.dumps({"models_path": str(self.managed_storage)}), encoding="utf-8"
+        )
         initial_cfg = self.cfg_path.read_text(encoding="utf-8")
 
         bad_bin = self.tmp_path / "not_gguf.gguf"
@@ -359,7 +497,9 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
         except (OSError, NotImplementedError):
             has_symlink = False
 
-        with patch.object(bridge_server, "get_pai_config_path", return_value=self.cfg_path):
+        with patch.object(
+            bridge_server, "get_pai_config_path", return_value=self.cfg_path
+        ):
             bad_paths = [
                 str(bad_bin),
                 r"\\server\share\models",
@@ -371,8 +511,12 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
                 bad_paths.append(str(sym_gguf))
 
             for bp in bad_paths:
-                st, raw = self._req("POST", "/api/models/import_gguf", body={"path": bp})
-                self.assertEqual(st, 400, f"Expected HTTP 400 for {bp!r}, got {st}: {raw!r}")
+                st, raw = self._req(
+                    "POST", "/api/models/import_gguf", body={"path": bp}
+                )
+                self.assertEqual(
+                    st, 400, f"Expected HTTP 400 for {bp!r}, got {st}: {raw!r}"
+                )
                 obj = json.loads(raw.decode("utf-8"))
                 self.assertFalse(obj.get("success", True))
                 self.assertTrue(obj.get("error"))
@@ -380,10 +524,16 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             # Verify desktop_config.json was not mutated by any rejected import attempt
             self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), initial_cfg)
 
-    def test_ensure_llama_server_tracks_active_gguf_and_restarts_on_switch(self) -> None:
+    def test_ensure_llama_server_tracks_active_gguf_and_restarts_on_switch(
+        self,
+    ) -> None:
         ext_dir = self.tmp_path / "switch_models"
-        model_a = _write_minimal_valid_gguf(ext_dir / "model_a.gguf", arch="llama", ctx=8192)
-        model_b = _write_minimal_valid_gguf(ext_dir / "model_b.gguf", arch="qwen2", ctx=32768)
+        model_a = _write_minimal_valid_gguf(
+            ext_dir / "model_a.gguf", arch="llama", ctx=8192
+        )
+        model_b = _write_minimal_valid_gguf(
+            ext_dir / "model_b.gguf", arch="qwen2", ctx=32768
+        )
 
         mgr = local_sidecars.SidecarRuntimeManager(
             storage_root=self.managed_storage,
@@ -425,11 +575,21 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             "fit_target_mb": 512,
         }
 
-        with patch.object(mgr, "is_llama_server_running", side_effect=lambda timeout=0.8: running["flag"]), \
-             patch.object(local_sidecars, "find_llama_server_binary", return_value=fake_bin), \
-             patch.object(local_sidecars, "check_runtime_admission", return_value=fake_adm), \
-             patch.object(local_sidecars.subprocess, "Popen", side_effect=_fake_popen), \
-             patch.object(local_sidecars.time, "sleep", return_value=None):
+        with (
+            patch.object(
+                mgr,
+                "is_llama_server_running",
+                side_effect=lambda timeout=0.8: running["flag"],
+            ),
+            patch.object(
+                local_sidecars, "find_llama_server_binary", return_value=fake_bin
+            ),
+            patch.object(
+                local_sidecars, "check_runtime_admission", return_value=fake_adm
+            ),
+            patch.object(local_sidecars.subprocess, "Popen", side_effect=_fake_popen),
+            patch.object(local_sidecars.time, "sleep", return_value=None),
+        ):
             # 1. Start with model_a
             ok1, _ = mgr.ensure_llama_server(model_path=model_a)
             self.assertTrue(ok1)
