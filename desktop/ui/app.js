@@ -304,10 +304,28 @@ const btnOpenSettings = document.getElementById("btn-open-settings");
 // Chat DOM
 const messagesList = document.getElementById("messages-list");
 let isMessagesListSticky = true;
+let _ignoreProgrammaticMessagesScroll = false;
+function _scrollMessagesListToBottom() {
+  if (!messagesList) return;
+  isMessagesListSticky = true;
+  _ignoreProgrammaticMessagesScroll = true;
+  messagesList.scrollTop = 1e9;
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => {
+      _ignoreProgrammaticMessagesScroll = false;
+    });
+  } else {
+    _ignoreProgrammaticMessagesScroll = false;
+  }
+}
 if (messagesList) {
   messagesList.addEventListener(
     "scroll",
     () => {
+      if (_ignoreProgrammaticMessagesScroll) {
+        _ignoreProgrammaticMessagesScroll = false;
+        return;
+      }
       const distFromBottom = messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight;
       isMessagesListSticky = distFromBottom < 220;
     },
@@ -4058,7 +4076,7 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
   syncComposerContextBarFromMessages(hydratedSession?.messages || []);
   setSendButtonState("idle");
   if (didMutateDom && messagesList) {
-    messagesList.scrollTop = messagesList.scrollHeight;
+    _scrollMessagesListToBottom();
   }
 }
 
@@ -4529,7 +4547,7 @@ function loadSessionMessages(session) {
   }
 
   if (messagesList) {
-    messagesList.scrollTop = messagesList.scrollHeight;
+    _scrollMessagesListToBottom();
   }
 }
 
@@ -5918,7 +5936,11 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
 function _scrollMessagesListIfSticky() {
   // Write-only auto-scroll guarded by passive scroll listener stickiness state (zero forced layout reads)
   if (messagesList && isMessagesListSticky) {
-    messagesList.scrollTop = 1e9;
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
   }
 }
 
