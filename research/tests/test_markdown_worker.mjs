@@ -25,9 +25,23 @@ function loadAppJsSyncFallbackFormatMarkdown() {
   const extractFn = (name) => {
     const start = appJsSrc.indexOf(`function ${name}(`);
     assert.notEqual(start, -1, `Could not locate function ${name} in app.js`);
+    let parenDepth = 0;
+    let bodyStart = -1;
+    for (let i = appJsSrc.indexOf("(", start); i < appJsSrc.length; i++) {
+      const ch = appJsSrc[i];
+      if (ch === "(") parenDepth++;
+      else if (ch === ")") {
+        parenDepth--;
+        if (parenDepth === 0) {
+          bodyStart = appJsSrc.indexOf("{", i);
+          break;
+        }
+      }
+    }
+    assert.notEqual(bodyStart, -1, `Could not locate function body for ${name}`);
     let depth = 0;
     let inBody = false;
-    for (let i = start; i < appJsSrc.length; i++) {
+    for (let i = bodyStart; i < appJsSrc.length; i++) {
       const ch = appJsSrc[i];
       if (ch === "{") {
         depth++;
@@ -51,6 +65,8 @@ function loadAppJsSyncFallbackFormatMarkdown() {
     extractFn("_isMdTableRow"),
     extractFn("_isMdTableSep"),
     extractFn("_splitTableCells"),
+    extractFn("renderScrollableCodeRegion"),
+    extractFn("renderAccessibleTable"),
     extractFn("formatMarkdown"),
   ].join("\n\n");
   vm.runInNewContext(snippet, sandbox);

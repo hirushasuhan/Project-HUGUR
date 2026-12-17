@@ -111,6 +111,50 @@
     return inner.split("|").map((c) => c.trim());
   }
 
+  function renderScrollableCodeRegion(contentHtml, options) {
+    const {
+      label = "Scrollable code block",
+      preClass = "",
+      codeClass = "",
+      wrapInCode = false,
+    } = options || {};
+    const normalizedLabel = String(label || "Scrollable code block").trim() || "Scrollable code block";
+    const classes = ["a11y-scroll-region"];
+    if (preClass) {
+      for (const cls of String(preClass).trim().split(/\s+/)) {
+        if (cls && !classes.includes(cls)) classes.push(cls);
+      }
+    }
+    const inner = wrapInCode
+      ? `<code${codeClass ? ` class="${escapeHtml(codeClass)}"` : ""}>${contentHtml}</code>`
+      : contentHtml;
+    return `<pre class="${escapeHtml(classes.join(" "))}" tabindex="0" role="region" aria-label="${escapeHtml(normalizedLabel)}">${inner}</pre>`;
+  }
+
+  function renderAccessibleTable(headersHtml, rowsHtml, options) {
+    const {
+      wrapperClass = "md-table-wrap",
+      tableClass = "md-table",
+      caption = "Data table",
+      ariaLabel = "",
+      ariaLabelledBy = "",
+    } = options || {};
+    const safeCaption = String(caption || "Data table").trim() || "Data table";
+    const wrapClasses = ["a11y-scroll-region"];
+    if (wrapperClass) {
+      for (const cls of String(wrapperClass).trim().split(/\s+/)) {
+        if (cls && !wrapClasses.includes(cls)) wrapClasses.push(cls);
+      }
+    }
+    const regionNameAttr = ariaLabelledBy
+      ? `aria-labelledby="${escapeHtml(String(ariaLabelledBy).trim())}"`
+      : `aria-label="${escapeHtml(String(ariaLabel || safeCaption).trim())}"`;
+    const thead = `<thead><tr>${(Array.isArray(headersHtml) ? headersHtml : []).map((h) => `<th scope="col">${h}</th>`).join("")}</tr></thead>`;
+    const tbody = `<tbody>${(Array.isArray(rowsHtml) ? rowsHtml : []).join("")}</tbody>`;
+    const tableClassAttr = tableClass ? ` class="${escapeHtml(String(tableClass).trim())}"` : "";
+    return `<div class="${escapeHtml(wrapClasses.join(" "))}" tabindex="0" role="region" ${regionNameAttr}><table${tableClassAttr}><caption class="sr-only">${escapeHtml(safeCaption)}</caption>${thead}${tbody}</table></div>`;
+  }
+
   /**
    * Parse Markdown text into an ordered array of top-level sanitized HTML block strings.
    * Joining the returned array with "\n" produces the exact output of formatMarkdown().
@@ -120,7 +164,13 @@
     // Extract fenced code blocks before escaping/block parsing
     const codeBlocks = [];
     const withPlaceholders = String(text).replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
-      const language = escapeHtml((lang || "code").trim());
+      const rawLang = (lang || "").trim();
+      const language = escapeHtml(rawLang || "code");
+      const codeRegion = renderScrollableCodeRegion(escapeHtml(code.trim()), {
+        label: rawLang ? `Code block (${rawLang})` : "Code block",
+        wrapInCode: true,
+        codeClass: `language-${rawLang || "code"} font-mono-target`,
+      });
       const idx = codeBlocks.length;
       codeBlocks.push(`
       <div class="code-block-wrapper">
@@ -131,7 +181,7 @@
             <span>Copy</span>
           </button>
         </div>
-        <pre><code class="language-${language} font-mono-target">${escapeHtml(code.trim())}</code></pre>
+        ${codeRegion}
       </div>
     `);
       return `\n__CODE_BLOCK_${idx}__\n`;
@@ -166,8 +216,8 @@
           rows.push(_splitTableCells(lines[i]));
           i++;
         }
-        const thead = `<thead><tr>${headers.map((h) => `<th>${_applyInlineMd(h)}</th>`).join("")}</tr></thead>`;
-        const tbody = `<tbody>${rows.map((r) => `<tr>${r.map((c, cIdx) => {
+        const headerCells = headers.map((h) => _applyInlineMd(h));
+        const bodyRows = rows.map((r) => `<tr>${r.map((c, cIdx) => {
           const hdr = String(headers[cIdx] || "").toLowerCase();
           const plainCell = String(c || "").replace(/<[^>]+>/g, "").trim();
           const pctOnly = plainCell.match(/^(\d{1,3}(?:\.\d+)?)%$/);
@@ -176,8 +226,13 @@
             return `<td>${_renderColorProgressBar(parseFloat(pctOnly[1]), inv)}</td>`;
           }
           return `<td>${_applyInlineMd(c)}</td>`;
-        }).join("")}</tr>`).join("")}</tbody>`;
-        out.push(`<div class="md-table-wrap"><table class="md-table">${thead}${tbody}</table></div>`);
+        }).join("")}</tr>`);
+        out.push(renderAccessibleTable(headerCells, bodyRows, {
+          wrapperClass: "md-table-wrap",
+          tableClass: "md-table",
+          caption: "Chat data table",
+          ariaLabel: "Chat data table",
+        }));
         continue;
       }
 
