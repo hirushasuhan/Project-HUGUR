@@ -218,7 +218,16 @@
       e.preventDefault();
       e.stopPropagation();
       if (typeof top.onCancel === "function") {
-        top.onCancel();
+        const cancelResult = top.onCancel();
+        if (cancelResult === false) {
+          if (
+            !top.element.contains(document.activeElement) ||
+            (document.activeElement && document.activeElement.disabled)
+          ) {
+            focusInitialElement(top);
+          }
+          return;
+        }
         if (isOpen(top.element)) {
           close(top.element);
         }

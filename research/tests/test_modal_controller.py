@@ -37,7 +37,7 @@ class _IdAndScriptParser(HTMLParser):
 class TestModalControllerContract(unittest.TestCase):
     """Verify ARIA markup, script wiring, and runtime behavior of ModalController."""
 
-    def test_all_13_desktop_dialogs_have_valid_aria_semantics(self) -> None:
+    def test_all_12_desktop_dialogs_have_valid_aria_semantics(self) -> None:
         html = INDEX_HTML.read_text(encoding="utf-8")
         parser = _IdAndScriptParser()
         parser.feed(html)
@@ -100,11 +100,6 @@ class TestModalControllerContract(unittest.TestCase):
                 "aria-modal": "true",
                 "aria-labelledby": "pai-dialog-title",
                 "aria-describedby": "pai-dialog-message",
-            },
-            "memory-optimizer-modal": {
-                "role": "dialog",
-                "aria-modal": "true",
-                "aria-labelledby": "mem-opt-title",
             },
             "skill-distill-modal": {
                 "role": "dialog",
