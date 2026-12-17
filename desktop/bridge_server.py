@@ -11527,6 +11527,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
         elif path in (
             "/app.js",
+            "/keyboard_menu_helper.js",
             "/mcp_app_host.js",
             "/openui_host.js",
             "/markdown_core.js",
