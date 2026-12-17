@@ -327,6 +327,82 @@ class TestBridgeDifferential(unittest.TestCase):
                 rust_stmts = extract_example_assertions(p, entry_point=ep)
                 self.assertEqual(py_stmts, rust_stmts, f"Mismatch for prompt:\n{p}")
 
+    def test_tier_policy_differential_negative_controls(self):
+        """Verifies Rust vs Python tier policy parity on non-finite telemetry and zero-core inputs."""
+        import conformance
+        from hardware_telemetry import HardwareTelemetry
+
+        bin_path = find_core_binary()
+        telemetry = HardwareTelemetry(cpu_sample_ms=0)
+
+        tier_cases = []
+        raw_inputs = []
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            raw_inputs.append((bad, 10, None, None, 8))
+            raw_inputs.append((8000, bad, None, None, 8))
+            raw_inputs.append((bad, bad, None, None, 8))
+            raw_inputs.append((8000, 10, bad, {"percent": bad, "on_ac": False}, 8))
+        raw_inputs.extend(
+            [
+                (8000, 10, None, None, 0),
+                (1500, 10, None, None, 0),
+                (100, 10, None, None, 0),
+                (8000, 10, 95, None, 0),
+                (float("nan"), 10, None, None, 0),
+            ]
+        )
+
+        for avail, load, cpu, bat, cores in raw_inputs:
+            telemetry.cpu_count = cores
+            budget = telemetry._calculate_budget(avail, load, cpu, bat)
+            tier_cases.append(
+                {
+                    "input": {
+                        "avail_ram_mb": conformance.encode_tier_float(avail),
+                        "memory_load_pct": conformance.encode_tier_float(load),
+                        "cpu_load_pct": conformance.encode_tier_float(cpu),
+                        "battery": (
+                            None
+                            if bat is None
+                            else {
+                                "percent": conformance.encode_tier_float(
+                                    bat.get("percent")
+                                ),
+                                "on_ac": bat.get("on_ac"),
+                            }
+                        ),
+                        "cpu_cores": cores,
+                    },
+                    "expected": {
+                        "compute_tier": budget.compute_tier,
+                        "max_context_bytes": budget.max_context_bytes,
+                        "allow_speculation": budget.allow_speculation,
+                        "thread_pool_limit": budget.thread_pool_limit,
+                        "reasons": budget.reasons,
+                    },
+                }
+            )
+
+        with tempfile.TemporaryDirectory(prefix="pai_tier_diff_") as tmp_d:
+            dataset_path = os.path.join(tmp_d, "tier_diff.json")
+            with open(dataset_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {"tier_cases": tier_cases, "url_cases": []},
+                    f,
+                    allow_nan=False,
+                )
+            proc = subprocess.run(
+                [bin_path, "--differential", dataset_path],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Rust vs Python tier differential check failed:\nstdout={proc.stdout}\nstderr={proc.stderr}",
+            )
+
     def test_product_path_with_rust_core_flag_against_stub_server(self):
         """
         Runs `pai code` with `PAI_USE_RUST_CORE=1` against local loopback HTTP stub server.
@@ -1970,7 +2046,16 @@ class TestBridgeDifferential(unittest.TestCase):
                 os.utime(
                     tmp_replacement, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns)
                 )
-                os.replace(tmp_replacement, bin_copy)
+                # Windows may briefly retain the executable's image mapping after
+                # the bridge worker exits. Keep the negative control bounded.
+                for attempt in range(20):
+                    try:
+                        os.replace(tmp_replacement, bin_copy)
+                        break
+                    except PermissionError:
+                        if os.name != "nt" or attempt == 19:
+                            raise
+                        time.sleep(0.1)
 
                 new_stat = os.stat(bin_copy)
                 self.assertEqual(new_stat.st_size, orig_stat.st_size)
