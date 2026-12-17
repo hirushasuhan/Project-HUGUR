@@ -497,6 +497,8 @@ const CONTROL_ACCESSIBLE_LABELS = Object.freeze({
   "para-new-content": "PARA memory content",
   "antigravity-task-input": "Antigravity task prompt",
   "pai-dialog-input": "Dialog input",
+  "rag-new-collection-name": "New collection name",
+  "rag-file-input": "Upload document to local RAG collection",
 });
 
 let _a11yGeneratedIdCounter = 0;
@@ -3121,6 +3123,70 @@ function formatBytes(bytes) {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
 }
 
+const PINNED_ATTACHMENTS_STORAGE_KEY = "hugur_pinned_chat_attachments";
+const ACTIVE_RAG_COLLECTIONS_STORAGE_KEY = "hugur_active_rag_collections";
+
+let ragCollections = [];
+let activeRagCollectionIds = [];
+let ragEmbeddingStatus = {
+  available: false,
+  model: "",
+  mode: "fts5_bm25",
+  recommended_model: "nomic-embed-text",
+};
+let ragTargetUploadCollectionId = "";
+
+function loadPersistedRagState() {
+  try {
+    const rawCols = localStorage.getItem(ACTIVE_RAG_COLLECTIONS_STORAGE_KEY);
+    if (rawCols) {
+      const parsedCols = JSON.parse(rawCols);
+      if (Array.isArray(parsedCols)) {
+        activeRagCollectionIds = parsedCols.filter(id => typeof id === "string" && id.trim());
+      }
+    }
+  } catch (_) {
+    activeRagCollectionIds = [];
+  }
+  try {
+    const rawAtts = localStorage.getItem(PINNED_ATTACHMENTS_STORAGE_KEY);
+    if (rawAtts) {
+      const parsedAtts = JSON.parse(rawAtts);
+      if (Array.isArray(parsedAtts)) {
+        currentChatAttachments = parsedAtts.filter(a => a && typeof a === "object" && a.name);
+      }
+    }
+  } catch (_) {
+    currentChatAttachments = [];
+  }
+}
+
+function savePinnedChatAttachments() {
+  try {
+    const toPersist = (currentChatAttachments || [])
+      .filter(att => att && !att.image_base64 && att.type !== "image")
+      .map(att => ({
+        ...stripAttachmentForStorage(att),
+        content: att.auto_rag && att.rag_doc_id ? "" : String(att.content || "").slice(0, 15000),
+      }));
+    localStorage.setItem(PINNED_ATTACHMENTS_STORAGE_KEY, JSON.stringify(toPersist));
+  } catch (_) {}
+}
+
+function saveActiveRagCollections() {
+  try {
+    localStorage.setItem(ACTIVE_RAG_COLLECTIONS_STORAGE_KEY, JSON.stringify(activeRagCollectionIds || []));
+  } catch (_) {}
+}
+
+function updateDocumentsActiveBadge() {
+  const badge = document.getElementById("documents-active-count-badge");
+  if (!badge) return;
+  const attCount = Array.isArray(currentChatAttachments) ? currentChatAttachments.length : 0;
+  const colCount = Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds.length : 0;
+  badge.textContent = String(attCount + colCount);
+}
+
 function formatTokensCompact(tokens) {
   const n = Number(tokens) || 0;
   if (n >= 1000) {
@@ -3145,6 +3211,9 @@ function stripAttachmentForStorage(att) {
     page_count: att.page_count || 0,
     sheet_count: att.sheet_count || 0,
     chunk_count: att.chunk_count || 0,
+    rag_doc_id: att.rag_doc_id || "",
+    auto_rag: Boolean(att.auto_rag),
+    retrieval_mode: att.retrieval_mode || "",
     fit_mode: att.fit_mode || att.recommended_fit_mode || "inline",
     recommended_fit_mode: att.recommended_fit_mode || att.fit_mode || "inline",
     exceeds_window: Boolean(att.exceeds_window),
@@ -3196,115 +3265,143 @@ function hydrateAttachmentThumbnailsInContainer(container, attachments) {
 }
 
 function renderChatAttachmentsTray() {
+  updateDocumentsActiveBadge();
   if (!chatAttachmentsTray) return;
-  if (!currentChatAttachments || currentChatAttachments.length === 0) {
+  const atts = Array.isArray(currentChatAttachments) ? currentChatAttachments : [];
+  const activeCols = (Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds : [])
+    .map(cid => {
+      const found = (Array.isArray(ragCollections) ? ragCollections : []).find(c => c.id === cid);
+      return found ? { id: found.id, name: found.name, file_count: found.file_count || 0 } : null;
+    })
+    .filter(Boolean);
+
+  if (atts.length === 0 && activeCols.length === 0) {
     chatAttachmentsTray.innerHTML = "";
     chatAttachmentsTray.classList.add("hidden");
     return;
   }
   chatAttachmentsTray.classList.remove("hidden");
 
-  const ctxWin = getActiveContextWindowTokens();
-  const visionReady = hasVisionModelInstalled();
-  let effectiveContextTokens = 0;
-  currentChatAttachments.forEach((att) => {
-    const tok = Number(att.token_estimate) || 0;
-    if (att.type !== "image" && (att.fit_mode || "inline") === "auto_chunk") {
-      // Auto-chunk injects top-k excerpts (~1.6k tokens) instead of the entire file
-      effectiveContextTokens += Math.min(tok, Math.max(1200, Math.round(ctxWin * 0.12)));
-    } else {
-      effectiveContextTokens += tok;
-    }
-  });
-  const pct = Math.min(100, Math.round((effectiveContextTokens / Math.max(1, ctxWin)) * 100));
-  const overCtx = effectiveContextTokens > ctxWin;
-  const hasImages = currentChatAttachments.some((a) => a.type === "image");
+  const colHtml = activeCols.map((col) => `
+    <div class="chat-attachment-chip is-collection-chip" title="Active Local RAG Collection: ${escapeHtml(col.name)} (${col.file_count} files)">
+      <span class="rag-status-dot" aria-hidden="true"></span>
+      <span class="att-name">Collection: ${escapeHtml(col.name)} · Active</span>
+      <button type="button" class="att-remove" data-action="deactivate-rag-collection" data-col-id="${escapeHtml(col.id)}" title="Deactivate collection" aria-label="Deactivate collection ${escapeHtml(col.name)}">&times;</button>
+    </div>
+  `).join("");
 
-  const rowsHtml = currentChatAttachments.map((att, idx) => {
-    const isImg = att.type === "image";
-    const tok = Number(att.token_estimate) || 0;
-    const tokStr = tok >= 1000 ? `${(tok / 1000).toFixed(1)}k tok` : `${tok} tok`;
-    const isPasted = att.source === "pasted";
-    const fitMode = att.fit_mode || att.recommended_fit_mode || "inline";
-    const isAutoChunk = fitMode === "auto_chunk";
-    const showModeToggle = !isImg && (att.exceeds_window || tok > Math.round(ctxWin * 0.4) || isAutoChunk);
-
-    let subMetaHtml = "";
-    if (isImg) {
-      subMetaHtml = `${escapeHtml(att.size_str || formatBytes(att.size))} &middot; Full-res cached &middot; ${tokStr}`;
-    } else {
-      const parts = [];
-      if (att.page_count > 0) parts.push(`${att.page_count} page${att.page_count === 1 ? "" : "s"}`);
-      else if (att.sheet_count > 0) parts.push(`${att.sheet_count} sheet${att.sheet_count === 1 ? "" : "s"}`);
-      else parts.push(escapeHtml(att.size_str || formatBytes(att.size)));
-      parts.push(tokStr);
-      if (att.exceeds_window || tok > ctxWin) {
-        parts.push(`<span class="aid-exceeds">Exceeds window</span>`);
+  let dockHtml = "";
+  if (atts.length > 0) {
+    const ctxWin = getActiveContextWindowTokens();
+    const visionReady = hasVisionModelInstalled();
+    let effectiveContextTokens = 0;
+    atts.forEach((att) => {
+      const tok = Number(att.token_estimate) || 0;
+      if (att.type !== "image" && ((att.fit_mode || "inline") === "auto_chunk" || att.auto_rag)) {
+        // Auto-chunk / Auto-RAG injects top-k excerpts (~1.6k tokens) instead of the entire file
+        effectiveContextTokens += Math.min(tok, Math.max(1200, Math.round(ctxWin * 0.12)));
+      } else {
+        effectiveContextTokens += tok;
       }
-      subMetaHtml = parts.join(" &middot; ");
-    }
+    });
+    const pct = Math.min(100, Math.round((effectiveContextTokens / Math.max(1, ctxWin)) * 100));
+    const overCtx = effectiveContextTokens > ctxWin;
+    const hasImages = atts.some((a) => a.type === "image");
 
-    const thumbHtml = isImg
-      ? `<div class="aid-thumb-box"><img alt="${escapeHtml(att.name)}" data-att-thumb-id="${escapeHtml(att.attachment_id || "")}" src="" /></div>`
-      : `<div class="aid-thumb-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg></div>`;
+    const rowsHtml = atts.map((att, idx) => {
+      const isImg = att.type === "image";
+      const isRag = !isImg && !!(att.auto_rag && att.chunk_count > 0);
+      const tok = Number(att.token_estimate) || 0;
+      const tokStr = tok >= 1000 ? `${(tok / 1000).toFixed(1)}k tok` : `${tok} tok`;
+      const isPasted = att.source === "pasted";
+      const fitMode = att.fit_mode || att.recommended_fit_mode || "inline";
+      const isAutoChunk = fitMode === "auto_chunk";
+      const showModeToggle = !isImg && (att.exceeds_window || tok > Math.round(ctxWin * 0.4) || isAutoChunk);
 
-    const modeToggleHtml = showModeToggle ? `
-      <div class="aid-mode-toggle" role="group" aria-label="Context fit mode for ${escapeHtml(att.name)}">
-        <button type="button" class="aid-mode-btn ${isAutoChunk ? "active" : ""}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="auto_chunk">Auto-Chunk</button>
-        <button type="button" class="aid-mode-btn ${!isAutoChunk ? "active" : ""}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="inline">Inline</button>
-      </div>
-    ` : "";
+      let subMetaHtml = "";
+      if (isImg) {
+        subMetaHtml = `${escapeHtml(att.size_str || formatBytes(att.size))} &middot; Full-res cached &middot; ${tokStr}`;
+      } else {
+        const parts = [];
+        if (att.page_count > 0) parts.push(`${att.page_count} page${att.page_count === 1 ? "" : "s"}`);
+        else if (att.sheet_count > 0) parts.push(`${att.sheet_count} sheet${att.sheet_count === 1 ? "" : "s"}`);
+        else parts.push(escapeHtml(att.size_str || formatBytes(att.size)));
+        if (isRag) {
+          parts.push(`Auto-RAG &middot; ${att.chunk_count} chunks`);
+        }
+        parts.push(tokStr);
+        if (att.exceeds_window || tok > ctxWin) {
+          parts.push(`<span class="aid-exceeds">Exceeds window</span>`);
+        }
+        subMetaHtml = parts.join(" &middot; ");
+      }
 
-    return `
-      <div class="aid-row" data-attachment-id="${escapeHtml(att.attachment_id || "")}">
-        <div class="aid-row-main">
-          ${thumbHtml}
-          <div class="aid-meta">
-            <div class="aid-name-row">
-              <span class="aid-filename" title="${escapeHtml(att.name)}">${escapeHtml(att.name)}</span>
-              ${isPasted ? `<span class="aid-source-badge">Pasted</span>` : ""}
+      const thumbHtml = isImg
+        ? `<div class="aid-thumb-box"><img alt="${escapeHtml(att.name)}" data-att-thumb-id="${escapeHtml(att.attachment_id || "")}" src="" /></div>`
+        : `<div class="aid-thumb-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg></div>`;
+
+      const modeToggleHtml = showModeToggle ? `
+        <div class="aid-mode-toggle" role="group" aria-label="Context fit mode for ${escapeHtml(att.name)}">
+          <button type="button" class="aid-mode-btn ${isAutoChunk ? "active" : ""}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="auto_chunk">Auto-Chunk</button>
+          <button type="button" class="aid-mode-btn ${!isAutoChunk ? "active" : ""}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="inline">Inline</button>
+        </div>
+      ` : "";
+
+      return `
+        <div class="aid-row" data-attachment-id="${escapeHtml(att.attachment_id || "")}">
+          <div class="aid-row-main">
+            ${thumbHtml}
+            <div class="aid-meta">
+              <div class="aid-name-row">
+                <span class="aid-filename" title="${escapeHtml(att.name)}">${escapeHtml(att.name)}</span>
+                ${isPasted ? `<span class="aid-source-badge">Pasted</span>` : ""}
+              </div>
+              <div class="aid-submeta">${subMetaHtml}</div>
             </div>
-            <div class="aid-submeta">${subMetaHtml}</div>
+          </div>
+          <div class="aid-row-actions">
+            ${modeToggleHtml}
+            <button type="button" class="aid-remove-btn" data-action="remove-chat-attachment" data-att-idx="${idx}" aria-label="Remove ${escapeHtml(att.name)}" title="Remove attachment">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"></path></svg>
+            </button>
           </div>
         </div>
-        <div class="aid-row-actions">
-          ${modeToggleHtml}
-          <button type="button" class="aid-remove-btn" data-action="remove-chat-attachment" data-att-idx="${idx}" aria-label="Remove ${escapeHtml(att.name)}" title="Remove attachment">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"></path></svg>
-          </button>
+      `;
+    }).join("");
+
+    const visionLabel = visionReady
+      ? `<span class="aid-vision-pill"><span class="aid-status-dot"></span><span>Vision Ready</span></span>`
+      : (hasImages
+        ? `<span class="aid-vision-pill"><span class="aid-status-dot warn"></span><span>No Vision Model</span></span>`
+        : `<span class="aid-vision-pill"><span class="aid-status-dot warn"></span><span>Text Only</span></span>`);
+
+    dockHtml = `
+      <section class="attachment-inspector-dock ${attachmentInspectorCollapsed ? "collapsed" : ""}" id="attachment-inspector-dock">
+        <div class="aid-header">
+          <div class="aid-header-left">
+            <span class="aid-title">Attachments (${atts.length}) &middot; Saved to Local Vault</span>
+            ${visionLabel}
+          </div>
+          <div class="aid-header-right">
+            <div class="aid-ctx-meter" title="Estimated prompt attachment tokens vs active model context window">
+              <span>Context ${formatTokensCompact(effectiveContextTokens)} / ${formatTokensCompact(ctxWin)}</span>
+              <div class="aid-ctx-bar"><div class="aid-ctx-fill ${overCtx ? "over" : ""}" style="width: ${pct}%;"></div></div>
+            </div>
+            <button type="button" class="aid-collapse-btn" data-action="toggle-attachment-inspector-dock" aria-label="Toggle Attachment Inspector" title="Collapse or expand attachment inspector">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 15l-6-6-6 6"></path></svg>
+            </button>
+          </div>
         </div>
-      </div>
+        <div class="aid-rows" id="aid-rows">${rowsHtml}</div>
+      </section>
     `;
-  }).join("");
+  }
 
-  const visionLabel = visionReady
-    ? `<span class="aid-vision-pill"><span class="aid-status-dot"></span><span>Vision Ready</span></span>`
-    : (hasImages
-      ? `<span class="aid-vision-pill"><span class="aid-status-dot warn"></span><span>No Vision Model</span></span>`
-      : `<span class="aid-vision-pill"><span class="aid-status-dot warn"></span><span>Text Only</span></span>`);
+  chatAttachmentsTray.innerHTML = dockHtml + colHtml;
 
-  chatAttachmentsTray.innerHTML = `
-    <section class="attachment-inspector-dock ${attachmentInspectorCollapsed ? "collapsed" : ""}" id="attachment-inspector-dock">
-      <div class="aid-header">
-        <div class="aid-header-left">
-          <span class="aid-title">Attachments (${currentChatAttachments.length}) &middot; Saved to Local Vault</span>
-          ${visionLabel}
-        </div>
-        <div class="aid-header-right">
-          <div class="aid-ctx-meter" title="Estimated prompt attachment tokens vs active model context window">
-            <span>Context ${formatTokensCompact(effectiveContextTokens)} / ${formatTokensCompact(ctxWin)}</span>
-            <div class="aid-ctx-bar"><div class="aid-ctx-fill ${overCtx ? "over" : ""}" style="width: ${pct}%;"></div></div>
-          </div>
-          <button type="button" class="aid-collapse-btn" data-action="toggle-attachment-inspector-dock" aria-label="Toggle Attachment Inspector" title="Collapse or expand attachment inspector">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 15l-6-6-6 6"></path></svg>
-          </button>
-        </div>
-      </div>
-      <div class="aid-rows" id="aid-rows">${rowsHtml}</div>
-    </section>
-  `;
-
-  hydrateAttachmentThumbnailsInContainer(chatAttachmentsTray, currentChatAttachments);
+  if (atts.length > 0) {
+    hydrateAttachmentThumbnailsInContainer(chatAttachmentsTray, atts);
+  }
 }
 
 function toggleAttachmentInspectorDock() {
@@ -3315,13 +3412,23 @@ function toggleAttachmentInspectorDock() {
 function setChatAttachmentFitMode(idx, mode) {
   if (idx >= 0 && idx < currentChatAttachments.length && (mode === "auto_chunk" || mode === "inline")) {
     currentChatAttachments[idx].fit_mode = mode;
+    savePinnedChatAttachments();
     renderChatAttachmentsTray();
   }
+}
+
+function deactivateRagCollection(colId) {
+  if (!colId) return;
+  activeRagCollectionIds = activeRagCollectionIds.filter(id => id !== colId);
+  saveActiveRagCollections();
+  renderRagCollectionsList();
+  renderChatAttachmentsTray();
 }
 
 function removeChatAttachment(idx) {
   if (idx >= 0 && idx < currentChatAttachments.length) {
     const removed = currentChatAttachments.splice(idx, 1)[0];
+    savePinnedChatAttachments();
     renderChatAttachmentsTray();
     if (removed && removed.attachment_id) {
       fetch(`${API_BASE}/api/chat/attachments/delete`, {
@@ -3378,6 +3485,7 @@ async function parseAndAddAttachment(file, source = "picker") {
           if (data.context_window) {
             serverContextWindow = Number(data.context_window) || serverContextWindow;
           }
+          const isAutoRag = !!(data.auto_rag && data.rag_doc_id);
           const attObj = stripAttachmentForStorage({
             attachment_id: data.attachment_id || "",
             session_id: data.session_id || activeSessionId || "default_session",
@@ -3391,6 +3499,9 @@ async function parseAndAddAttachment(file, source = "picker") {
             page_count: data.page_count || 0,
             sheet_count: data.sheet_count || 0,
             chunk_count: data.chunk_count || 0,
+            rag_doc_id: data.rag_doc_id || "",
+            auto_rag: isAutoRag,
+            retrieval_mode: data.retrieval_mode || "",
             fit_mode: data.fit_mode || data.recommended_fit_mode || "inline",
             recommended_fit_mode: data.recommended_fit_mode || data.fit_mode || "inline",
             exceeds_window: Boolean(data.exceeds_window),
@@ -3402,9 +3513,12 @@ async function parseAndAddAttachment(file, source = "picker") {
             vault_saved: Boolean(data.vault_saved || data.attachment_id),
           });
           currentChatAttachments.push(attObj);
+          savePinnedChatAttachments();
           attachmentInspectorCollapsed = false;
           renderChatAttachmentsTray();
-          const modeNote = attObj.fit_mode === "auto_chunk" ? " · Auto-Chunk" : "";
+          const modeNote = isAutoRag
+            ? ` · Auto-RAG (${data.chunk_count} chunks)`
+            : (attObj.fit_mode === "auto_chunk" ? " · Auto-Chunk" : "");
           showToast(`Saved to vault: ${attObj.name} (${attObj.size_str}${modeNote})`, "success");
         } else {
           showToast(`Failed to attach ${rawName}: ${data.error || "Unknown error"}`, "error");
@@ -3420,6 +3534,402 @@ async function parseAndAddAttachment(file, source = "picker") {
     };
     reader.readAsDataURL(file);
   });
+}
+
+// ==========================================================================
+// Local SQLite RAG: Documents & Collections Drawer Controller
+// ==========================================================================
+function setDocumentsDrawerOpen(isOpen, options = {}) {
+  const drawer = document.getElementById("documents-drawer");
+  const btn = document.getElementById("btn-toggle-documents-drawer");
+  if (!drawer) return;
+  const open = !!isOpen;
+  if (open) {
+    if (typeof toggleBranchesDrawer === "function") {
+      toggleBranchesDrawer(false);
+    }
+    drawer.classList.remove("collapsed");
+    drawer.removeAttribute("inert");
+    drawer.setAttribute("aria-hidden", "false");
+    if (btn) btn.setAttribute("aria-expanded", "true");
+    fetchRagCollections();
+  } else {
+    const hadFocusInside = drawer.contains(document.activeElement);
+    drawer.classList.add("collapsed");
+    drawer.setAttribute("inert", "");
+    drawer.setAttribute("aria-hidden", "true");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+    if ((options.restoreFocus || hadFocusInside) && btn) {
+      btn.focus();
+    }
+  }
+}
+
+async function fetchRagCollections() {
+  try {
+    const res = await fetch(`${API_BASE}/api/rag/collections`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data.success) return;
+    ragCollections = Array.isArray(data.collections) ? data.collections : [];
+    if (data.embedding_status && typeof data.embedding_status === "object") {
+      ragEmbeddingStatus = data.embedding_status;
+    }
+    const validIds = new Set(ragCollections.map(c => c.id));
+    const pruned = activeRagCollectionIds.filter(id => validIds.has(id));
+    if (pruned.length !== activeRagCollectionIds.length) {
+      activeRagCollectionIds = pruned;
+      saveActiveRagCollections();
+    }
+    renderRagEmbeddingNotice();
+    renderRagCollectionsList();
+    renderChatAttachmentsTray();
+  } catch (_) {}
+}
+
+function renderRagEmbeddingNotice() {
+  const noticeEl = document.getElementById("rag-embedding-notice");
+  const textEl = document.getElementById("rag-embedding-notice-text");
+  const footerEl = document.getElementById("rag-footer-status");
+  if (!noticeEl) return;
+  if (ragEmbeddingStatus && ragEmbeddingStatus.available && ragEmbeddingStatus.model) {
+    noticeEl.classList.add("hidden");
+    if (footerEl) {
+      footerEl.textContent = `Local SQLite RAG · ${ragEmbeddingStatus.model}`;
+    }
+  } else {
+    noticeEl.classList.remove("hidden");
+    if (textEl) {
+      const rec = (ragEmbeddingStatus && ragEmbeddingStatus.recommended_model) || "nomic-embed-text";
+      textEl.textContent = `No local embedding model installed — using offline SQLite FTS5 BM25 search. Install ${rec} for semantic vector search.`;
+    }
+    if (footerEl) {
+      footerEl.textContent = "Local SQLite RAG · Offline (FTS5)";
+    }
+  }
+}
+
+function renderRagCollectionsList() {
+  const listEl = document.getElementById("rag-collections-list");
+  const targetHint = document.getElementById("rag-dropzone-target");
+  if (!listEl) return;
+
+  if (targetHint) {
+    const activeFirst = ragCollections.find(c => activeRagCollectionIds.includes(c.id));
+    targetHint.textContent = activeFirst
+      ? `Uploads into active collection: ${activeFirst.name}`
+      : "Indexes into pinned chat (or select a collection)";
+  }
+
+  if (!Array.isArray(ragCollections) || ragCollections.length === 0) {
+    listEl.innerHTML = `<div class="rag-collections-empty">No saved collections yet. Create a collection or drop files below to index locally.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = ragCollections.map((col) => {
+    const isActive = activeRagCollectionIds.includes(col.id);
+    const docs = Array.isArray(col.documents) ? col.documents : [];
+    const fileLabel = `${col.file_count || 0} ${(col.file_count || 0) === 1 ? "file" : "files"} · Indexed`;
+    const docsHtml = docs.length > 0
+      ? `<div class="rag-collection-files">
+          ${docs.map((d) => `
+            <div class="rag-file-item" title="${escapeHtml(d.filename)} (${d.chunk_count || 0} chunks)">
+              <span class="rag-file-name">${escapeHtml(d.filename)}</span>
+              <button type="button" class="rag-file-delete" data-action="delete-rag-doc" data-doc-id="${escapeHtml(d.id)}" title="Delete ${escapeHtml(d.filename)}" aria-label="Delete ${escapeHtml(d.filename)}">&times;</button>
+            </div>
+          `).join("")}
+        </div>`
+      : "";
+    return `
+      <div class="rag-collection-card ${isActive ? "is-active" : ""}" data-col-id="${escapeHtml(col.id)}">
+        <label class="rag-collection-row">
+          <input type="checkbox" class="rag-collection-checkbox" data-action="toggle-rag-collection" data-col-id="${escapeHtml(col.id)}" ${isActive ? "checked" : ""} aria-label="Activate collection ${escapeHtml(col.name)}" />
+          <div class="rag-collection-info">
+            <div class="rag-collection-head">
+              <span class="rag-collection-name">${escapeHtml(col.name)}</span>
+              ${isActive ? `<span class="rag-status-dot" title="Active in chat"></span>` : ""}
+            </div>
+            <span class="rag-collection-meta">${escapeHtml(fileLabel)}</span>
+          </div>
+        </label>
+        ${docsHtml}
+        <div class="rag-collection-actions">
+          <button type="button" class="rag-col-action-btn" data-action="upload-to-rag-collection" data-col-id="${escapeHtml(col.id)}">+ Add File</button>
+          <button type="button" class="rag-col-action-btn danger" data-action="delete-rag-collection" data-col-id="${escapeHtml(col.id)}" data-col-name="${escapeHtml(col.name)}">Delete</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function uploadFileToRagCollection(file, collectionId) {
+  if (!file) return;
+  if (!collectionId) {
+    await parseAndAddAttachment(file);
+    return;
+  }
+  const ext = (file.name || "").split(".").pop().toLowerCase();
+  if (["png", "jpg", "jpeg", "webp", "gif", "bmp"].includes(ext)) {
+    showToast("Images use multimodal chat attachments and are not indexed in document collections.", "warning");
+    return;
+  }
+  if (file.size > 50 * 1024 * 1024) {
+    showToast(`File ${file.name} is too large (> 50MB)`, "warning");
+    return;
+  }
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const resultStr = reader.result;
+        const commaIdx = resultStr.indexOf(",");
+        const base64Data = commaIdx >= 0 ? resultStr.substring(commaIdx + 1) : resultStr;
+        const res = await fetch(`${API_BASE}/api/rag/collections/upload`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            collection_id: collectionId,
+            name: file.name,
+            base64: base64Data,
+          }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          const chunks = data.document ? data.document.chunk_count : 0;
+          showToast(`Indexed ${file.name} (${chunks} chunks)`, "success");
+          await fetchRagCollections();
+        } else {
+          showToast(`Failed to index ${file.name}: ${data.error || "Unknown error"}`, "error");
+        }
+      } catch (err) {
+        showToast(`Error indexing ${file.name}: ${err.message}`, "error");
+      }
+      resolve();
+    };
+    reader.onerror = () => {
+      showToast(`Could not read ${file.name}`, "error");
+      resolve();
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function initDocumentsDrawer() {
+  loadPersistedRagState();
+  renderChatAttachmentsTray();
+
+  const btnToggle = document.getElementById("btn-toggle-documents-drawer");
+  const btnClose = document.getElementById("btn-close-documents-drawer");
+  const btnNew = document.getElementById("btn-new-rag-collection");
+  const formNew = document.getElementById("rag-new-collection-form");
+  const inputNew = document.getElementById("rag-new-collection-name");
+  const btnCancelNew = document.getElementById("btn-cancel-rag-collection");
+  const btnInstallEmbed = document.getElementById("btn-rag-install-embed");
+  const listEl = document.getElementById("rag-collections-list");
+  const dropzone = document.getElementById("rag-dropzone");
+  const fileInput = document.getElementById("rag-file-input");
+
+  if (btnToggle) {
+    btnToggle.addEventListener("click", () => {
+      const drawer = document.getElementById("documents-drawer");
+      const currentlyCollapsed = !drawer || drawer.classList.contains("collapsed");
+      setDocumentsDrawerOpen(currentlyCollapsed);
+    });
+  }
+  if (btnClose) {
+    btnClose.addEventListener("click", () => setDocumentsDrawerOpen(false, { restoreFocus: true }));
+  }
+  if (!document.documentElement.dataset.documentsDrawerEscBound) {
+    document.documentElement.dataset.documentsDrawerEscBound = "1";
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      const drawer = document.getElementById("documents-drawer");
+      if (!drawer || drawer.classList.contains("collapsed")) return;
+      setDocumentsDrawerOpen(false, { restoreFocus: true });
+    });
+  }
+
+  if (btnNew && formNew && inputNew) {
+    btnNew.addEventListener("click", () => {
+      formNew.classList.remove("hidden");
+      inputNew.value = "";
+      inputNew.focus();
+    });
+  }
+  if (btnCancelNew && formNew) {
+    btnCancelNew.addEventListener("click", () => {
+      formNew.classList.add("hidden");
+    });
+  }
+  if (formNew && inputNew) {
+    formNew.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = (inputNew.value || "").trim();
+      if (!name) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/rag/collections`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name }),
+        });
+        const data = await res.json();
+        if (data.success && data.collection) {
+          formNew.classList.add("hidden");
+          inputNew.value = "";
+          if (!activeRagCollectionIds.includes(data.collection.id)) {
+            activeRagCollectionIds.push(data.collection.id);
+            saveActiveRagCollections();
+          }
+          showToast(`Created collection: ${data.collection.name}`, "success");
+          await fetchRagCollections();
+        } else {
+          showToast(data.error || "Could not create collection", "warning");
+        }
+      } catch (err) {
+        showToast(`Error creating collection: ${err.message}`, "error");
+      }
+    });
+  }
+
+  if (btnInstallEmbed) {
+    btnInstallEmbed.addEventListener("click", () => {
+      if (typeof switchTab === "function") {
+        switchTab("models");
+      }
+    });
+  }
+
+  if (listEl) {
+    listEl.addEventListener("change", (e) => {
+      const cb = e.target.closest("[data-action='toggle-rag-collection']");
+      if (!cb) return;
+      const cid = cb.dataset.colId || "";
+      if (!cid) return;
+      if (cb.checked) {
+        if (!activeRagCollectionIds.includes(cid)) {
+          activeRagCollectionIds.push(cid);
+        }
+      } else {
+        activeRagCollectionIds = activeRagCollectionIds.filter(id => id !== cid);
+      }
+      saveActiveRagCollections();
+      renderRagCollectionsList();
+      renderChatAttachmentsTray();
+    });
+
+    listEl.addEventListener("click", async (e) => {
+      const uploadBtn = e.target.closest("[data-action='upload-to-rag-collection']");
+      if (uploadBtn && fileInput) {
+        ragTargetUploadCollectionId = uploadBtn.dataset.colId || "";
+        fileInput.value = "";
+        fileInput.click();
+        return;
+      }
+
+      const delColBtn = e.target.closest("[data-action='delete-rag-collection']");
+      if (delColBtn) {
+        const cid = delColBtn.dataset.colId || "";
+        const cname = delColBtn.dataset.colName || "this collection";
+        const confirmed = typeof showPaiConfirm === "function"
+          ? await showPaiConfirm({
+              title: "Delete Collection",
+              message: `Delete "${cname}" and all its indexed local chunks?`,
+              confirmText: "Delete",
+              danger: true,
+              safety: "Original files on your disk are not deleted; only the local SQLite index entries are removed.",
+            })
+          : true;
+        if (!confirmed) return;
+        try {
+          const res = await fetch(`${API_BASE}/api/rag/collections/delete`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ collection_id: cid }),
+          });
+          const data = await res.json();
+          if (data.success) {
+            activeRagCollectionIds = activeRagCollectionIds.filter(id => id !== cid);
+            saveActiveRagCollections();
+            showToast(`Deleted collection: ${cname}`, "info");
+            await fetchRagCollections();
+          } else {
+            showToast(data.error || "Failed to delete collection", "error");
+          }
+        } catch (err) {
+          showToast(`Error deleting collection: ${err.message}`, "error");
+        }
+        return;
+      }
+
+      const delDocBtn = e.target.closest("[data-action='delete-rag-doc']");
+      if (delDocBtn) {
+        const docId = delDocBtn.dataset.docId || "";
+        if (!docId) return;
+        try {
+          const res = await fetch(`${API_BASE}/api/rag/documents/delete`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ doc_id: docId }),
+          });
+          const data = await res.json();
+          if (data.success) {
+            showToast("Removed document from collection", "info");
+            await fetchRagCollections();
+          } else {
+            showToast(data.error || "Failed to delete document", "error");
+          }
+        } catch (err) {
+          showToast(`Error deleting document: ${err.message}`, "error");
+        }
+      }
+    });
+  }
+
+  if (dropzone && fileInput) {
+    const triggerDropzonePicker = () => {
+      const firstActive = activeRagCollectionIds[0] || "";
+      ragTargetUploadCollectionId = firstActive;
+      fileInput.value = "";
+      fileInput.click();
+    };
+    dropzone.addEventListener("click", (e) => {
+      if (e.target === fileInput) return;
+      triggerDropzonePicker();
+    });
+    dropzone.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        triggerDropzonePicker();
+      }
+    });
+    dropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropzone.classList.add("is-dragover");
+    });
+    dropzone.addEventListener("dragleave", () => {
+      dropzone.classList.remove("is-dragover");
+    });
+    dropzone.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      dropzone.classList.remove("is-dragover");
+      const files = Array.from(e.dataTransfer?.files || []);
+      const targetCol = activeRagCollectionIds[0] || "";
+      for (const f of files) {
+        await uploadFileToRagCollection(f, targetCol);
+      }
+    });
+    fileInput.addEventListener("change", async () => {
+      const files = Array.from(fileInput.files || []);
+      const targetCol = ragTargetUploadCollectionId || activeRagCollectionIds[0] || "";
+      ragTargetUploadCollectionId = "";
+      for (const f of files) {
+        await uploadFileToRagCollection(f, targetCol);
+      }
+    });
+  }
+
+  // Hydrate saved collections asynchronously on startup so active chips render immediately
+  fetchRagCollections();
 }
 
 // ==========================================================================
@@ -3553,6 +4063,7 @@ function initChatHistory() {
   });
 
   initBranchesDrawer();
+  initDocumentsDrawer();
 }
 
 // ==========================================================================
@@ -3595,6 +4106,9 @@ function toggleBranchesDrawer(forceOpen) {
   }
 
   if (shouldOpen) {
+    if (typeof setDocumentsDrawerOpen === "function") {
+      setDocumentsDrawerOpen(false);
+    }
     // Ensure visibility: hidden removal is applied before focusing a descendant.
     void drawer.offsetWidth;
     const focusTarget =
@@ -4120,6 +4634,8 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
               applied_skills: localMeta.applied_skills,
               summoned_agents: localMeta.summoned_agents,
               learned_skill: localMeta.learned_skill,
+              document_citations: localMeta.document_citations || [],
+              rag_meta: localMeta.rag_meta || null,
               openui_state: localMeta.openui_state || null,
               inference_telemetry: localMeta.inference_telemetry || null,
               context_telemetry: localMeta.context_telemetry || null,
@@ -4581,6 +5097,8 @@ function loadSessionMessages(session) {
             applied_skills: item.applied_skills,
             summoned_agents: item.summoned_agents,
             learned_skill: item.learned_skill,
+            document_citations: item.document_citations || [],
+            rag_meta: item.rag_meta || null,
             openui_state: item.openui_state || null,
             inference_telemetry: item.inference_telemetry || null,
             context_telemetry: item.context_telemetry || null,
@@ -4929,7 +5447,7 @@ function setupChat() {
       chatAutocompleteController.closeAll();
     }
     const prompt = chatInput.value.trim();
-    if (!prompt && currentChatAttachments.length === 0) return;
+    if (!prompt && currentChatAttachments.length === 0 && activeRagCollectionIds.length === 0) return;
 
     // Intercept client-side interactive slash commands
     const lowerPrompt = prompt.toLowerCase();
@@ -5083,7 +5601,9 @@ function setupChat() {
 
     const promptToSend = prompt || "Please analyze and summarize the attached document(s).";
     const sentAttachments = [...currentChatAttachments];
-    currentChatAttachments = [];
+    // Keep pinned document attachments active across turns; clear one-shot images only
+    currentChatAttachments = currentChatAttachments.filter(att => att && !att.image_base64);
+    savePinnedChatAttachments();
     renderChatAttachmentsTray();
 
     lastSentPrompt = promptToSend;
@@ -5311,6 +5831,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       ui_mode: uiModeVal,
       client_surface: "desktop_studio",
       attachments: sentAttachments,
+      collection_ids: [...activeRagCollectionIds],
     };
     if (dagOptions.hasExplicitParent) {
       payload.parent_turn_id = dagOptions.parentTurnId ?? null;
@@ -5383,6 +5904,8 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         text: data.response || (data.is_image ? `[Generated Image: ${data.prompt}]` : `[Action Completed]`),
         factcheck: data.factcheck,
         grounding: data.grounding,
+        document_citations: data.document_citations || [],
+        rag_meta: data.rag_meta || null,
         is_image: !!data.is_image,
         image_url: data.image_url,
         model: data.model,
@@ -5436,6 +5959,8 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
           thought_graph_mermaid: data.thought_graph_mermaid,
           context_budget: data.context_budget,
           context_telemetry: data.context_telemetry,
+          document_citations: data.document_citations || [],
+          rag_meta: data.rag_meta || null,
           inference_telemetry: data.inference_telemetry || null,
           visual_data: data.visual_data || null,
           turnMeta: assistantTurnMeta,
@@ -5887,6 +6412,8 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     applied_skills: res.applied_skills || [],
     summoned_agents: res.summoned_agents || [],
     learned_skill: res.learned_skill || null,
+    document_citations: res.document_citations || [],
+    rag_meta: res.rag_meta || null,
     workflow_worthy: !!res.workflow_worthy,
     openui_profile: res.openui_profile || "off",
     openui_state: null,
@@ -5963,6 +6490,8 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
             thought_graph_mermaid: res.thought_graph_mermaid,
             context_budget: res.context_budget,
             context_telemetry: res.context_telemetry,
+            document_citations: res.document_citations || [],
+            rag_meta: res.rag_meta || null,
             inference_telemetry: res.inference_telemetry || null,
             visual_data: res.visual_data || null,
             openui_state: assistantMsgRecord.openui_state,
@@ -7301,6 +7830,37 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     }
   }
 
+  if (extra && Array.isArray(extra.document_citations) && extra.document_citations.length > 0) {
+    const docCites = extra.document_citations;
+    html += `
+      <details class="doc-citations-collapsible" open>
+        <summary class="doc-citations-summary">
+          <span class="doc-citations-summary-left">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+            <span>Document Citations (${docCites.length})</span>
+          </span>
+          <span class="fc-toggle-hint">Passages &#9662;</span>
+        </summary>
+        <div class="doc-citations-list">
+          ${docCites.map(c => {
+            const chunkLabel = `Chunk ${Number(c.chunk_index || 1)}`;
+            const headingPart = c.heading ? ` · ${c.heading}` : "";
+            const scoreNum = typeof c.score === "number" && c.score > 0 ? ` · ${Math.round(c.score * 100)}%` : "";
+            return `
+              <div class="doc-citation-card">
+                <div class="doc-citation-header">
+                  <span class="doc-citation-filename">${escapeHtml(c.filename || "document")}</span>
+                  <span class="doc-citation-meta">${escapeHtml(chunkLabel + headingPart + scoreNum)}</span>
+                </div>
+                <p class="doc-citation-excerpt">${escapeHtml(c.excerpt || "")}</p>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </details>
+    `;
+  }
+
   if (grounding && grounding.length > 0) {
     const _decodeCitTitle = (rawTitle) => {
       const s = String(rawTitle || "");
@@ -8189,6 +8749,23 @@ async function openNativeFolderDialog(dialogTitle = "Select Project Workspace Fo
     }
   } catch (err) {
     console.error("Folder dialog error:", err);
+  }
+  return null;
+}
+
+async function openNativeFileDialog(dialogTitle = "Select Local GGUF Model", initialPath = "") {
+  try {
+    const res = await fetch(`${API_BASE}/api/utils/select_file`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: dialogTitle, initial_path: initialPath }),
+    });
+    const data = await res.json();
+    if (data.success && data.path) {
+      return data;
+    }
+  } catch (err) {
+    console.error("File dialog error:", err);
   }
   return null;
 }
@@ -12118,17 +12695,34 @@ function setupModels() {
   }
 
   const btnRefreshRec = document.getElementById("btn-refresh-recommended");
+  const recSyncStatus = document.getElementById("recommended-sync-status");
   if (btnRefreshRec) {
     btnRefreshRec.addEventListener("click", async () => {
       btnRefreshRec.disabled = true;
+      if (recSyncStatus) recSyncStatus.textContent = "Checking remote catalog...";
       try {
         const res = await fetch(`${API_BASE}/api/models/recommended/refresh`, { method: "POST" });
         const data = await res.json();
         if (data.recommended) {
           renderRecommendedModels(data.recommended);
-          showToast("Recommended models catalog updated to latest releases.", "success", "Catalog Synced");
+          const sync = data.sync || {};
+          if (sync.synced) {
+            if (recSyncStatus) {
+              recSyncStatus.textContent = sync.added_count > 0
+                ? `Synced just now (+${sync.added_count} new)`
+                : "Synced just now";
+            }
+            showToast(sync.message || "Recommended models catalog synced from remote feed.", "success", "Catalog Synced");
+          } else if (sync.source === "offline_cache") {
+            if (recSyncStatus) recSyncStatus.textContent = "Offline · cached defaults";
+            showToast(sync.message || "Offline Mode active; using cached default catalog.", "info", "Offline Catalog");
+          } else {
+            if (recSyncStatus) recSyncStatus.textContent = "Fallback · cached defaults";
+            showToast(sync.message || "Remote feed unavailable; using cached defaults.", "warning", "Cached Defaults");
+          }
         }
       } catch (err) {
+        if (recSyncStatus) recSyncStatus.textContent = "Sync failed";
         showToast(`Failed to refresh catalog: ${err.message}`, "error");
       } finally {
         btnRefreshRec.disabled = false;
@@ -12136,6 +12730,324 @@ function setupModels() {
     });
   }
 
+  // Recommended Models inline search & category filter pills
+  const recFilterInput = document.getElementById("recommended-filter-input");
+  if (recFilterInput) {
+    recFilterInput.addEventListener("input", () => {
+      recommendedSearchQuery = recFilterInput.value.trim().toLowerCase();
+      renderRecommendedModels(latestRecommendedModels);
+    });
+  }
+
+  const recCategoryPills = document.getElementById("recommended-category-pills");
+  if (recCategoryPills) {
+    recCategoryPills.addEventListener("click", (e) => {
+      const btn = e.target.closest(".rec-category-pill");
+      if (!btn) return;
+      const cat = (btn.getAttribute("data-category") || "all").toLowerCase();
+      recommendedCategoryFilter = cat;
+      recCategoryPills.querySelectorAll(".rec-category-pill").forEach((pill) => {
+        const isActive = pill === btn;
+        pill.classList.toggle("active", isActive);
+        pill.setAttribute("aria-pressed", isActive ? "true" : "false");
+      });
+      renderRecommendedModels(latestRecommendedModels);
+    });
+  }
+
+  // Two-tab segmented control inside Install Any Custom Model card
+  const tabCustomPull = document.getElementById("tab-custom-pull");
+  const tabCustomGguf = document.getElementById("tab-custom-gguf");
+  const panelCustomPull = document.getElementById("panel-custom-pull");
+  const panelCustomGguf = document.getElementById("panel-custom-gguf");
+
+  function switchCustomModelTab(tabName) {
+    const isGguf = tabName === "gguf";
+    if (tabCustomPull) {
+      tabCustomPull.classList.toggle("active", !isGguf);
+      tabCustomPull.setAttribute("aria-selected", !isGguf ? "true" : "false");
+    }
+    if (tabCustomGguf) {
+      tabCustomGguf.classList.toggle("active", isGguf);
+      tabCustomGguf.setAttribute("aria-selected", isGguf ? "true" : "false");
+    }
+    if (panelCustomPull) panelCustomPull.classList.toggle("hidden", isGguf);
+    if (panelCustomGguf) panelCustomGguf.classList.toggle("hidden", !isGguf);
+  }
+
+  if (tabCustomPull) tabCustomPull.addEventListener("click", () => switchCustomModelTab("pull"));
+  if (tabCustomGguf) tabCustomGguf.addEventListener("click", () => switchCustomModelTab("gguf"));
+
+  // Local GGUF Import panel wiring
+  const ggufPathInput = document.getElementById("gguf-import-path");
+  const btnBrowseGguf = document.getElementById("btn-browse-gguf");
+  const btnBrowseGgufFolder = document.getElementById("btn-browse-gguf-folder");
+  const ggufPreviewBox = document.getElementById("gguf-inspect-preview");
+  const ggufErrorBox = document.getElementById("gguf-import-error");
+  const btnRegisterGguf = document.getElementById("btn-register-gguf");
+  let ggufInspectTimer = null;
+
+  function showGgufError(msg) {
+    if (ggufPreviewBox) {
+      ggufPreviewBox.classList.add("hidden");
+      ggufPreviewBox.innerHTML = "";
+    }
+    if (ggufErrorBox) {
+      ggufErrorBox.textContent = msg || "Invalid GGUF file or path.";
+      ggufErrorBox.classList.remove("hidden");
+    }
+  }
+
+  function clearGgufError() {
+    if (ggufErrorBox) {
+      ggufErrorBox.textContent = "";
+      ggufErrorBox.classList.add("hidden");
+    }
+  }
+
+  function formatFitBadgeClass(fitMode) {
+    const m = String(fitMode || "").toUpperCase();
+    if (m === "GPU_FULL") return "fit-full";
+    if (m.includes("HYBRID") || m.includes("OFFLOAD")) return "fit-hybrid";
+    if (m.includes("WARN") || m.includes("CPU")) return "fit-warn";
+    return "";
+  }
+
+  function renderGgufInspectPreview(data) {
+    if (!ggufPreviewBox) return;
+    const models = data.models || [];
+    if (!models.length) {
+      ggufPreviewBox.classList.add("hidden");
+      ggufPreviewBox.innerHTML = "";
+      return;
+    }
+    clearGgufError();
+    const lines = models.slice(0, 5).map((m) => {
+      const fitMode = (m.vram_fit && m.vram_fit.fit_mode) || m.fit_mode || "";
+      const fitHtml = fitMode
+        ? `<span class="gguf-preview-sep">&middot;</span><span class="rec-fit-badge ${formatFitBadgeClass(fitMode)}">${escapeHtml(fitMode)}</span>`
+        : "";
+      const sizeStr = typeof m.file_size_gb === "number" ? `${m.file_size_gb.toFixed(2)} GB` : "-- GB";
+      return `
+        <div class="gguf-preview-line">
+          <span class="gguf-preview-filename">${escapeHtml(m.filename || m.name)}</span>
+          <span class="gguf-preview-sep">&middot;</span>
+          <span>Arch: ${escapeHtml(m.arch || "unknown")}</span>
+          <span class="gguf-preview-sep">&middot;</span>
+          <span>${escapeHtml(String(m.num_layers || 0))} layers</span>
+          <span class="gguf-preview-sep">&middot;</span>
+          <span>Context: ${escapeHtml(String(m.native_ctx || 0))}</span>
+          <span class="gguf-preview-sep">&middot;</span>
+          <span>${escapeHtml(sizeStr)}</span>
+          ${fitHtml}
+        </div>
+      `;
+    });
+    if (models.length > 5) {
+      lines.push(`<div class="text-muted text-xs">+ ${models.length - 5} more valid GGUF file(s) in folder</div>`);
+    }
+    if (data.rejected && data.rejected.length > 0) {
+      lines.push(`<div class="text-muted text-xs">Skipped ${data.rejected.length} invalid/symlinked file(s).</div>`);
+    }
+    ggufPreviewBox.innerHTML = lines.join("");
+    ggufPreviewBox.classList.remove("hidden");
+  }
+
+  async function inspectGgufPath(rawPath) {
+    const trimmed = (rawPath || "").trim();
+    if (!trimmed) {
+      clearGgufError();
+      if (ggufPreviewBox) {
+        ggufPreviewBox.classList.add("hidden");
+        ggufPreviewBox.innerHTML = "";
+      }
+      return null;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/api/models/import_gguf`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: trimmed, action: "inspect" }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        renderGgufInspectPreview(data);
+        return data;
+      } else {
+        showGgufError(data.error || "Failed to inspect GGUF file.");
+        return null;
+      }
+    } catch (err) {
+      showGgufError(`Inspection error: ${err.message}`);
+      return null;
+    }
+  }
+
+  if (btnBrowseGguf) {
+    btnBrowseGguf.addEventListener("click", async () => {
+      const origText = btnBrowseGguf.textContent;
+      btnBrowseGguf.disabled = true;
+      btnBrowseGguf.textContent = "Browsing...";
+      try {
+        const initPath = ggufPathInput ? ggufPathInput.value.trim() : "";
+        const picked = await openNativeFileDialog("Select Local GGUF Model (.gguf)", initPath);
+        if (picked && picked.path && ggufPathInput) {
+          ggufPathInput.value = picked.path;
+          await inspectGgufPath(picked.path);
+        }
+      } catch (err) {
+        console.error("GGUF file browse error:", err);
+      } finally {
+        btnBrowseGguf.disabled = false;
+        btnBrowseGguf.textContent = origText;
+      }
+    });
+  }
+
+  if (btnBrowseGgufFolder) {
+    btnBrowseGgufFolder.addEventListener("click", async () => {
+      const origText = btnBrowseGgufFolder.textContent;
+      btnBrowseGgufFolder.disabled = true;
+      btnBrowseGgufFolder.textContent = "Browsing...";
+      try {
+        const initPath = ggufPathInput ? ggufPathInput.value.trim() : "";
+        const picked = await openNativeFolderDialog("Select Folder Containing Local GGUF Models", initPath);
+        if (picked && picked.path && ggufPathInput) {
+          ggufPathInput.value = picked.path;
+          await inspectGgufPath(picked.path);
+        }
+      } catch (err) {
+        console.error("GGUF folder browse error:", err);
+      } finally {
+        btnBrowseGgufFolder.disabled = false;
+        btnBrowseGgufFolder.textContent = origText;
+      }
+    });
+  }
+
+  if (ggufPathInput) {
+    ggufPathInput.addEventListener("input", () => {
+      clearTimeout(ggufInspectTimer);
+      ggufInspectTimer = setTimeout(() => {
+        inspectGgufPath(ggufPathInput.value);
+      }, 450);
+    });
+    ggufPathInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        clearTimeout(ggufInspectTimer);
+        inspectGgufPath(ggufPathInput.value);
+      }
+    });
+  }
+
+  if (btnRegisterGguf) {
+    btnRegisterGguf.addEventListener("click", async () => {
+      const targetPath = ggufPathInput ? ggufPathInput.value.trim() : "";
+      if (!targetPath) {
+        showGgufError("Please select or enter a path to a .gguf file or folder.");
+        return;
+      }
+      const selectedRuntime = document.querySelector('input[name="gguf-runtime"]:checked')?.value || "ollama";
+      const origText = btnRegisterGguf.textContent;
+      btnRegisterGguf.disabled = true;
+      btnRegisterGguf.textContent = "Registering...";
+      clearGgufError();
+      try {
+        const res = await fetch(`${API_BASE}/api/models/import_gguf`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            path: targetPath,
+            action: "register",
+            runtime: selectedRuntime,
+          }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast(data.message || "Local GGUF model registered successfully.", "success", "Model Registered");
+          await loadExternalGgufRoots();
+          await loadInstalledModels();
+          await loadRecommendedModels();
+        } else {
+          showGgufError(data.error || "Failed to register local GGUF model.");
+          showToast(data.error || "Failed to register local GGUF model.", "error", "Import Failed");
+        }
+      } catch (err) {
+        showGgufError(`Registration failed: ${err.message}`);
+        showToast(`Registration failed: ${err.message}`, "error", "Import Failed");
+      } finally {
+        btnRegisterGguf.disabled = false;
+        btnRegisterGguf.textContent = origText;
+      }
+    });
+  }
+
+  // Hugging Face GGUF Search & Discover
+  const hfSearchInput = document.getElementById("hf-search-input");
+  const btnHfSearch = document.getElementById("btn-hf-search");
+  const btnDiscoverRefresh = document.getElementById("btn-discover-refresh");
+  if (btnHfSearch) {
+    btnHfSearch.addEventListener("click", () => {
+      runHuggingFaceModelSearch(hfSearchInput ? hfSearchInput.value.trim() : "");
+    });
+  }
+  if (hfSearchInput) {
+    hfSearchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        runHuggingFaceModelSearch(hfSearchInput.value.trim());
+      }
+    });
+  }
+  if (btnDiscoverRefresh) {
+    btnDiscoverRefresh.addEventListener("click", async () => {
+      btnDiscoverRefresh.disabled = true;
+      try {
+        const res = await fetch(`${API_BASE}/api/models/recommended/refresh`, { method: "POST" });
+        const data = await res.json();
+        if (data.recommended) {
+          renderRecommendedModels(data.recommended);
+        }
+        if (data.sync && typeof updateRecommendedSyncStatus === "function") {
+          updateRecommendedSyncStatus(data.sync);
+        }
+        const q = hfSearchInput ? hfSearchInput.value.trim() : "";
+        if (q) {
+          await runHuggingFaceModelSearch(q);
+        } else {
+          showToast("Catalog refreshed.", "success", "Catalog Synced");
+        }
+      } catch (err) {
+        showToast(`Refresh failed: ${err.message}`, "error");
+      } finally {
+        btnDiscoverRefresh.disabled = false;
+      }
+    });
+  }
+
+  // Import Local GGUF Folder / File (zero-copy)
+  const btnImportLocalGguf = document.getElementById("btn-import-local-gguf");
+  if (btnImportLocalGguf) {
+    btnImportLocalGguf.addEventListener("click", async () => {
+      const origHtml = btnImportLocalGguf.innerHTML;
+      btnImportLocalGguf.disabled = true;
+      btnImportLocalGguf.textContent = "Selecting...";
+      try {
+        const picked = await openNativeFolderDialog("Select Local GGUF Folder", "");
+        if (picked && picked.path) {
+          await importExternalGgufFolder(picked.path);
+        }
+      } catch (err) {
+        showToast(`Import error: ${err.message}`, "error");
+      } finally {
+        btnImportLocalGguf.disabled = false;
+        btnImportLocalGguf.innerHTML = origHtml;
+      }
+    });
+  }
+
+  loadExternalGgufRoots();
   const btnChangePath = document.getElementById("btn-change-model-path");
   if (btnChangePath) {
     btnChangePath.addEventListener("click", async () => {
@@ -12492,19 +13404,68 @@ function setupModels() {
     });
   }
 
+  const pullValidationMsg = document.getElementById("pull-model-validation-msg");
+
+  function validateCustomModelTag(rawTag) {
+    const tag = (rawTag || "").trim();
+    if (!tag) {
+      return { valid: false, error: "Please enter a model tag (e.g. deepseek-r1:1.5b or hf.co/user/repo:Q4_K_M)." };
+    }
+    if (/\s/.test(tag)) {
+      return { valid: false, error: "Model tag cannot contain spaces." };
+    }
+    if (tag.toLowerCase().startsWith("hf.co/")) {
+      const hfOk = /^hf\.co\/[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+(:[a-zA-Z0-9._-]+)?$/i.test(tag);
+      if (!hfOk) {
+        return {
+          valid: false,
+          error: "Invalid Hugging Face GGUF tag. Expected format: hf.co/<user>/<repo>:<quant> (e.g. hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M).",
+        };
+      }
+      return { valid: true, isHf: true };
+    }
+    if (!/^[a-zA-Z0-9._/-]+(:[a-zA-Z0-9._-]+)?$/.test(tag)) {
+      return {
+        valid: false,
+        error: "Invalid model tag format. Use letters, numbers, '.', '_', '-', '/', and optional ':tag'.",
+      };
+    }
+    return { valid: true, isHf: false };
+  }
+
+  if (pullModelNameInput) {
+    pullModelNameInput.addEventListener("input", () => {
+      if (pullValidationMsg) {
+        pullValidationMsg.textContent = "";
+        pullValidationMsg.classList.add("hidden");
+      }
+    });
+  }
+
   if (btnPullModel) {
     btnPullModel.addEventListener("click", () => {
       const name = pullModelNameInput ? pullModelNameInput.value.trim() : "";
-      if (!name) {
-        showToast("Please enter a model name or tag (e.g. deepseek-r1:1.5b)", "warning");
+      const check = validateCustomModelTag(name);
+      if (!check.valid) {
+        if (pullValidationMsg) {
+          pullValidationMsg.textContent = check.error;
+          pullValidationMsg.classList.remove("hidden");
+        }
+        showToast(check.error, "warning");
         return;
+      }
+      if (pullValidationMsg) {
+        pullValidationMsg.textContent = "";
+        pullValidationMsg.classList.add("hidden");
       }
       const targetPath = document.getElementById("pull-model-target-path")?.value.trim() || "";
       openModelInstallModal({
         tag: name,
         name: name,
         size: "Variable (Depends on model weights)",
-        desc: "Custom open-weight model pulled from Ollama library or HuggingFace.",
+        desc: check.isHf
+          ? "Hugging Face GGUF model pulled directly via Ollama hf.co registry."
+          : "Custom open-weight model pulled from Ollama library or Hugging Face.",
         targetPath: targetPath,
       }, true);
     });
@@ -12557,6 +13518,247 @@ async function loadInstalledModels() {
   }
 }
 
+function formatHfDownloads(count) {
+  const n = Number(count) || 0;
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M downloads`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k downloads`;
+  return `${n} downloads`;
+}
+
+function getFitBadgeClass(badge) {
+  const b = (badge || "").toUpperCase();
+  if (b === "GPU_FULL") return "fit-badge-gpu-full";
+  if (b === "LOW_HEADROOM_WARN") return "fit-badge-warn";
+  return "fit-badge-hybrid";
+}
+
+async function loadExternalGgufRoots() {
+  const bar = document.getElementById("linked-gguf-roots-bar");
+  if (!bar) return;
+  try {
+    const res = await fetch(`${API_BASE}/api/models/gguf_roots`);
+    const data = await res.json();
+    renderExternalGgufRoots(data.roots || []);
+  } catch (err) {
+    console.warn("Failed to load external GGUF roots:", err);
+  }
+}
+
+function renderExternalGgufRoots(roots) {
+  const bar = document.getElementById("linked-gguf-roots-bar");
+  if (!bar) return;
+  bar.innerHTML = "";
+  (roots || []).forEach((r) => {
+    const chip = document.createElement("span");
+    chip.className = "gguf-root-chip";
+    const count = Number(r.gguf_count) || 0;
+    const label = document.createElement("span");
+    label.textContent = `${r.path} · ${count} GGUF${count === 1 ? "" : "s"}`;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "gguf-root-chip-unlink";
+    btn.title = "Unlink folder (keeps original files on disk)";
+    btn.setAttribute("aria-label", `Unlink ${r.path}`);
+    btn.textContent = "×";
+    btn.addEventListener("click", () => unlinkExternalGgufFolder(r.path));
+    chip.appendChild(label);
+    chip.appendChild(btn);
+    bar.appendChild(chip);
+  });
+}
+
+async function importExternalGgufFolder(targetPath) {
+  const res = await fetch(`${API_BASE}/api/models/import_gguf`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path: targetPath, action: "link_root", runtime: "llamacpp" }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.success) {
+    showToast(data.error || "Failed to import local GGUF folder.", "error", "Import Rejected");
+    return;
+  }
+  const importedCount = (data.imported || []).length;
+  const rejectedCount = (data.rejected || []).length;
+  let msg = `Linked ${importedCount} GGUF model${importedCount === 1 ? "" : "s"} from ${data.root} (zero-copy).`;
+  if (rejectedCount > 0) {
+    const reasons = data.rejected.slice(0, 2).map((r) => `${r.filename}: ${r.error}`).join("; ");
+    msg += ` Skipped ${rejectedCount} invalid file(s): ${reasons}`;
+  }
+  showToast(msg, rejectedCount > 0 ? "warning" : "success", "Local GGUF Linked");
+  renderExternalGgufRoots(data.roots || []);
+  await loadInstalledModels();
+}
+
+async function unlinkExternalGgufFolder(rootPath) {
+  try {
+    const res = await fetch(`${API_BASE}/api/models/gguf_roots?path=${encodeURIComponent(rootPath)}`, {
+      method: "DELETE",
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast(`Unlinked '${rootPath}'. Original files were not modified.`, "info", "Folder Unlinked");
+      renderExternalGgufRoots(data.roots || []);
+      await loadInstalledModels();
+    } else {
+      showToast(data.error || "Failed to unlink folder.", "error");
+    }
+  } catch (err) {
+    showToast(`Error unlinking folder: ${err.message}`, "error");
+  }
+}
+
+async function runHuggingFaceModelSearch(query) {
+  const resultsEl = document.getElementById("hf-search-results");
+  const offlineNotice = document.getElementById("hf-offline-notice");
+  const offlineText = document.getElementById("hf-offline-notice-text");
+  const btnSearch = document.getElementById("btn-hf-search");
+  if (!resultsEl) return;
+
+  if (btnSearch) btnSearch.disabled = true;
+  if (offlineNotice) offlineNotice.classList.add("hidden");
+  resultsEl.innerHTML = `<div class="loading-spinner">Searching Hugging Face GGUF models...</div>`;
+
+  try {
+    const res = await fetch(`${API_BASE}/api/models/search?q=${encodeURIComponent(query || "")}`);
+    const data = await res.json();
+    if (data.offline) {
+      if (offlineNotice) offlineNotice.classList.remove("hidden");
+      if (offlineText) offlineText.textContent = data.error || "Offline Mode is active. Enable Internet to search Hugging Face.";
+      resultsEl.innerHTML = "";
+      return;
+    }
+    if (!res.ok || !data.success) {
+      resultsEl.innerHTML = `<div class="text-muted text-xs font-mono">${escapeHtml(data.error || "Search failed.")}</div>`;
+      return;
+    }
+    renderHuggingFaceSearchResults(data.results || []);
+  } catch (err) {
+    resultsEl.innerHTML = `<div class="text-muted text-xs font-mono">Search error: ${escapeHtml(err.message)}</div>`;
+  } finally {
+    if (btnSearch) btnSearch.disabled = false;
+  }
+}
+
+function renderHuggingFaceSearchResults(repos) {
+  const resultsEl = document.getElementById("hf-search-results");
+  if (!resultsEl) return;
+  resultsEl.innerHTML = "";
+  if (!repos || repos.length === 0) {
+    resultsEl.innerHTML = `<div class="text-muted text-xs font-mono">No matching Hugging Face GGUF repositories found.</div>`;
+    return;
+  }
+
+  repos.forEach((repo) => {
+    const item = document.createElement("div");
+    item.className = "hf-repo-item";
+    item.dataset.repoId = repo.repo_id;
+
+    const paramHtml = repo.param_badge
+      ? `<span class="hf-param-pill">${escapeHtml(repo.param_badge)}</span>`
+      : "";
+
+    const headerBtn = document.createElement("button");
+    headerBtn.type = "button";
+    headerBtn.className = "hf-repo-header";
+    headerBtn.innerHTML = `
+      <span class="hf-repo-left">
+        <svg class="hf-repo-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"></path></svg>
+        <span class="hf-repo-id">${escapeHtml(repo.repo_id)}</span>
+        ${paramHtml}
+      </span>
+      <span class="hf-repo-meta">
+        <span>${escapeHtml(formatHfDownloads(repo.downloads))}</span>
+        <span>GGUF</span>
+      </span>
+    `;
+
+    const filesContainer = document.createElement("div");
+    filesContainer.className = "hf-quant-table hidden";
+
+    let loaded = false;
+    headerBtn.addEventListener("click", async () => {
+      const willExpand = !item.classList.contains("expanded");
+      item.classList.toggle("expanded", willExpand);
+      filesContainer.classList.toggle("hidden", !willExpand);
+      if (willExpand && !loaded) {
+        loaded = true;
+        filesContainer.innerHTML = `<div class="hf-quant-row"><span class="text-muted text-xs font-mono">Loading GGUF quantizations &amp; VRAM fit...</span></div>`;
+        try {
+          const res = await fetch(`${API_BASE}/api/models/hf_files?repo_id=${encodeURIComponent(repo.repo_id)}`);
+          const data = await res.json();
+          if (data.offline) {
+            const offlineNotice = document.getElementById("hf-offline-notice");
+            if (offlineNotice) offlineNotice.classList.remove("hidden");
+            filesContainer.innerHTML = `<div class="hf-quant-row"><span class="text-muted text-xs font-mono">${escapeHtml(data.error || "Offline Mode active.")}</span></div>`;
+            loaded = false;
+            return;
+          }
+          if (!res.ok || !data.success) {
+            filesContainer.innerHTML = `<div class="hf-quant-row"><span class="text-muted text-xs font-mono">${escapeHtml(data.error || "Failed to load files.")}</span></div>`;
+            loaded = false;
+            return;
+          }
+          renderHuggingFaceQuantRows(filesContainer, repo.repo_id, data.files || []);
+        } catch (err) {
+          filesContainer.innerHTML = `<div class="hf-quant-row"><span class="text-muted text-xs font-mono">Error: ${escapeHtml(err.message)}</span></div>`;
+          loaded = false;
+        }
+      }
+    });
+
+    item.appendChild(headerBtn);
+    item.appendChild(filesContainer);
+    resultsEl.appendChild(item);
+  });
+}
+
+function renderHuggingFaceQuantRows(container, repoId, files) {
+  container.innerHTML = "";
+  if (!files || files.length === 0) {
+    container.innerHTML = `<div class="hf-quant-row"><span class="text-muted text-xs font-mono">No single-file .gguf weights found in this repository.</span></div>`;
+    return;
+  }
+
+  files.forEach((f, idx) => {
+    const row = document.createElement("div");
+    row.className = "hf-quant-row";
+    const badge = f.fit_badge || "HYBRID";
+    const badgeCls = getFitBadgeClass(badge);
+    const btnCls = idx === 0 && badge === "GPU_FULL" ? "btn btn-primary btn-xs" : "btn btn-secondary btn-xs";
+    const sizeText = f.size_gb ? `${Number(f.size_gb).toFixed(2)} GB` : "-- GB";
+
+    row.innerHTML = `
+      <div class="hf-quant-info">
+        <span class="hf-quant-label" title="${escapeHtml(f.filename)}">${escapeHtml(f.quantization || "GGUF")}</span>
+        <span class="hf-quant-size">${escapeHtml(sizeText)}</span>
+        <span class="fit-badge ${badgeCls}" title="${escapeHtml(f.advisory || f.fit_mode || badge)}">${escapeHtml(badge)}</span>
+      </div>
+      <button type="button" class="${btnCls} btn-hf-install-quant">Install</button>
+    `;
+
+    const installBtn = row.querySelector(".btn-hf-install-quant");
+    if (installBtn) {
+      installBtn.addEventListener("click", () => {
+        const slug = (f.filename || "").replace(/\.gguf$/i, "").toLowerCase();
+        startModelDownload(
+          {
+            tag: slug,
+            name: f.filename,
+            hf_url: f.download_url,
+            repo_id: repoId,
+            filename: f.filename,
+            size_bytes: f.size_bytes || 0,
+            size: sizeText,
+          },
+          currentInstallTargetPath || ""
+        );
+      });
+    }
+    container.appendChild(row);
+  });
+}
+
 function renderInstalledModels(models) {
   if (!installedModelsList) return;
   installedModelsList.innerHTML = "";
@@ -12573,20 +13775,38 @@ function renderInstalledModels(models) {
   managedModels.forEach((m) => {
     const card = document.createElement("div");
     card.className = `model-card ${m.is_active ? "active" : ""}`;
+    const isExternal = !!m.is_external;
+    const isGguf = (m.runtime || "").toLowerCase().includes("llama.cpp");
+    const sizeVal = m.file_size_gb || m.size_gb || 0;
+    const metaParts = [`${sizeVal} GB`];
+    if (isGguf) metaParts.push("llama.cpp");
+    else if (m.model_type !== "image") metaParts.push("Ollama Engine");
+    if (m.arch) metaParts.push(m.arch);
+    if (isExternal) metaParts.push("Imported");
+    if (m.native_ctx) metaParts.push(`Context ${m.native_ctx}`);
+
+    const statusBadge = m.is_active
+      ? `<span class="active-badge">Active</span>`
+      : (isExternal ? `<span class="imported-badge">Imported</span>` : "");
+
+    const removeBtnHtml = isExternal
+      ? `<button class="btn btn-sm btn-unlink-model" data-root="${escapeHtml(m.source_root || "")}" title="Unlink external folder without deleting files on disk">Unlink Folder</button>`
+      : `<button class="btn btn-sm btn-delete-model" data-name="${escapeHtml(m.name)}" title="Uninstall and remove model to free disk space">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+          Uninstall
+        </button>`;
+
     card.innerHTML = `
       <div class="model-card-header">
         <span class="model-name font-mono-target">${escapeHtml(m.name)}</span>
-        ${m.is_active ? `<span class="active-badge">Active</span>` : ""}
+        ${statusBadge}
       </div>
-      <div class="model-meta">
-        <span>Size: ${m.size_gb} GB</span>
+      <div class="model-meta font-mono-target">
+        <span>${escapeHtml(metaParts.join(" · "))}</span>
       </div>
       <div class="model-actions">
-        ${!m.is_active ? `<button class="btn btn-secondary btn-sm btn-activate-model" data-name="${escapeHtml(m.name)}">Activate</button>` : ""}
-        <button class="btn btn-sm btn-delete-model" data-name="${escapeHtml(m.name)}" title="Uninstall and remove model to free disk space">
-          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-          Uninstall
-        </button>
+        ${!m.is_active ? `<button class="btn btn-primary btn-sm btn-activate-model" data-name="${escapeHtml(m.name)}">Activate</button>` : ""}
+        ${removeBtnHtml}
       </div>
     `;
 
@@ -12594,6 +13814,14 @@ function renderInstalledModels(models) {
     if (actBtn) {
       actBtn.addEventListener("click", async () => {
         await switchModel(m.name);
+      });
+    }
+
+    const unlinkBtn = card.querySelector(".btn-unlink-model");
+    if (unlinkBtn) {
+      unlinkBtn.addEventListener("click", async () => {
+        const root = unlinkBtn.getAttribute("data-root");
+        if (root) await unlinkExternalGgufFolder(root);
       });
     }
 
@@ -12643,6 +13871,8 @@ function closeDeleteModelModal() {
 }
 
 let latestRecommendedModels = [];
+let recommendedSearchQuery = "";
+let recommendedCategoryFilter = "all";
 let currentInstallTargetModel = null;
 let currentInstallTargetPath = "";
 let isModelDownloading = false;
@@ -12663,14 +13893,42 @@ function isSameModelTag(tagA, tagB) {
   return cleanA === cleanB;
 }
 
+function matchesRecommendedCategory(rec, categoryFilter) {
+  if (!categoryFilter || categoryFilter === "all") return true;
+  const hay = `${rec.category || ""} ${rec.name || ""} ${rec.tag || ""} ${rec.desc || ""}`.toLowerCase();
+  if (categoryFilter === "coding") {
+    return /(coding|coder|software engineering|starcoder|codestral|devstral|code)/.test(hay);
+  }
+  if (categoryFilter === "reasoning") {
+    return /(reasoning|deepseek-r1|\br1\b|qwq|think|math|distill|agent|logic)/.test(hay);
+  }
+  if (categoryFilter === "vision") {
+    return /(vision|llava|moondream|multimodal|image|flux|sdxl|\bvl\b|pixtral)/.test(hay);
+  }
+  return hay.includes(categoryFilter);
+}
+
 function renderRecommendedModels(recs) {
   if (!recommendedModelsGrid) return;
   latestRecommendedModels = recs || [];
   recommendedModelsGrid.innerHTML = "";
 
+  const q = (recommendedSearchQuery || "").trim().toLowerCase();
+  const filtered = latestRecommendedModels.filter((rec) => {
+    if (!matchesRecommendedCategory(rec, recommendedCategoryFilter)) return false;
+    if (!q) return true;
+    const hay = `${rec.name || ""} ${rec.tag || ""} ${rec.category || ""} ${rec.desc || ""}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (filtered.length === 0) {
+    recommendedModelsGrid.innerHTML = `<div class="text-muted text-xs" style="grid-column: 1 / -1; padding: 12px 2px;">No recommended models match your current filter.</div>`;
+    return;
+  }
+
   const normActive = (activeDownloadingModelTag || "").trim().toLowerCase();
 
-  latestRecommendedModels.forEach((rec) => {
+  filtered.forEach((rec) => {
     const card = document.createElement("div");
     card.className = "recommended-model-card";
 
@@ -12697,17 +13955,25 @@ function renderRecommendedModels(recs) {
       footerBtnHtml = `<button type="button" class="btn btn-primary btn-sm btn-download-rec" data-tag="${escapeHtml(rec.tag)}">Install Model</button>`;
     }
 
-    const fitBadge = rec.vram_fit && rec.vram_fit.fit_mode
-      ? `<div class="rec-model-fit mt-1"><span class="mcp-policy-pill ${rec.vram_fit.fit_mode === "LOW_HEADROOM_WARN" ? "lockdown" : "readonly"}">${escapeHtml(rec.vram_fit.fit_mode)}</span> <span class="text-muted" style="font-size:11px;">${escapeHtml(rec.vram_fit.advisory || "")}</span></div>`
-      : "";
+    const fitMode = rec.vram_fit && rec.vram_fit.fit_mode ? String(rec.vram_fit.fit_mode) : "";
+    const fitClass = fitMode === "GPU_FULL"
+      ? "fit-full"
+      : (fitMode.includes("HYBRID") || fitMode.includes("OFFLOAD"))
+        ? "fit-hybrid"
+        : (fitMode.includes("WARN") || fitMode.includes("CPU"))
+          ? "fit-warn"
+          : "";
+    const fitBadge = fitMode
+      ? `<span class="rec-fit-badge ${fitClass}" title="${escapeHtml(rec.vram_fit.advisory || "")}">${escapeHtml(fitMode)}</span>`
+      : `<span></span>`;
     card.innerHTML = `
       <div class="rec-model-header">
         <span class="rec-model-name">${escapeHtml(rec.name)}</span>
         <span class="rec-model-size">${escapeHtml(rec.size)}</span>
       </div>
       <div class="rec-model-desc">${escapeHtml(rec.desc)}</div>
-      ${fitBadge}
       <div class="rec-model-footer">
+        ${fitBadge}
         ${footerBtnHtml}
       </div>
     `;
@@ -13969,6 +15235,10 @@ function startModelDownload(modelInfo, targetPath = "") {
 
   const payload = { model: modelName };
   if (targetPath) payload.path = targetPath;
+  if (modelInfo.hf_url) payload.hf_url = modelInfo.hf_url;
+  if (modelInfo.repo_id) payload.repo_id = modelInfo.repo_id;
+  if (modelInfo.filename) payload.filename = modelInfo.filename;
+  if (modelInfo.size_bytes) payload.size_bytes = modelInfo.size_bytes;
 
   fetch(`${API_BASE}/api/models/pull`, {
     method: "POST",
@@ -16027,57 +17297,187 @@ function applySystemCapabilitiesToUI(caps) {
   }
 }
 
-async function loadDoctorTelemetry() {
-  try {
-    const res = await fetch(`${API_BASE}/api/doctor`);
-    const data = await res.json();
-    const hw = data.hardware || {};
-    if (data.platform_os) {
-      applyPlatformOsCopy(data.platform_os);
+function renderInlineFitMatrix(matrixRows, deepSnap, isWinPlatform) {
+  const snap = deepSnap || {};
+  const tierBadge = document.getElementById("hw-compute-tier-badge");
+  const tier = (snap.budget && snap.budget.compute_tier) || "BALANCED";
+  if (tierBadge) {
+    const spillRisk = snap.vram_spillover_risk != null ? snap.vram_spillover_risk : snap.wddm_spillover_risk;
+    const spillTag = spillRisk ? (isWinPlatform ? " | WDDM SPILL" : " | VRAM SPILL") : "";
+    tierBadge.textContent = `TIER: ${tier}${spillTag}`;
+    tierBadge.className = "badge " + (tier === "COMPRESSED" ? "badge-unverified" : "badge-info");
+  }
+  const advEl = document.getElementById("hw-inline-advisory");
+  if (advEl) {
+    const advs = Array.isArray(snap.advisories) ? snap.advisories : [];
+    if (advs.length > 0) {
+      advEl.textContent = advs.join(" | ");
+      advEl.classList.remove("hidden");
+      advEl.classList.add("warn");
+    } else {
+      advEl.classList.add("hidden");
     }
-    const isWinPlatform = _detectedPlatformOs === "windows" || String(data.platform_os || "").toLowerCase() === "windows";
+  }
+  const listEl = document.getElementById("hw-fit-matrix-list");
+  if (!listEl) return;
+  listEl.replaceChildren();
+  const rows = Array.isArray(matrixRows) ? matrixRows : [];
+  if (rows.length === 0) {
+    const emptyMsg = document.createElement("div");
+    emptyMsg.className = "hw-fit-meta";
+    emptyMsg.textContent = "No local GGUF/Ollama models found for KV-cache sizing.";
+    listEl.appendChild(emptyMsg);
+    return;
+  }
+  rows.slice(0, 6).forEach((m) => {
+    const row = document.createElement("div");
+    row.className = "hw-fit-row";
+    const top = document.createElement("div");
+    top.className = "hw-fit-row-top";
+    const titleEl = document.createElement("strong");
+    titleEl.textContent = m.model || m.model_id || m.name || "model";
+    const badgeEl = document.createElement("span");
+    badgeEl.className = "badge " + (m.fit_mode === "GPU_FULL" ? "badge-verified" : m.fit_mode === "LOW_HEADROOM_WARN" ? "badge-contradicted" : "badge-unverified");
+    badgeEl.textContent = m.fit_mode || "UNKNOWN";
+    top.appendChild(titleEl);
+    top.appendChild(badgeEl);
+    const metaEl = document.createElement("div");
+    metaEl.className = "hw-fit-meta";
+    metaEl.textContent = `ctx=${m.recommended_ctx_size ?? "?"} · kv=${m.kv_dtype || "q8_0"} (${m.kv_cache_gb ?? "?"} GB) · layers=${m.n_gpu_layers ?? "?"} · cache_ram=${m.cache_ram_mb ?? 0} MB`;
+    row.appendChild(top);
+    row.appendChild(metaEl);
+    listEl.appendChild(row);
+  });
+}
 
-    const elPlatform = document.getElementById("doc-platform");
-    if (elPlatform) {
-      elPlatform.textContent = hw.os || data.platform || window.__HUGUR_CAPABILITIES__?.os_family || "Unknown OS";
+function applyDoctorHardwareTelemetry(data, options) {
+  if (!data || typeof data !== "object") return;
+  const opts = options || {};
+  const hw = data.hardware || {};
+  const deep = data.deep_hardware || {};
+  const deepCpu = deep.cpu || {};
+  const deepMem = deep.memory || {};
+  if (data.platform_os && typeof applyPlatformOsCopy === "function") {
+    applyPlatformOsCopy(data.platform_os);
+  }
+  const detectedOs = typeof _detectedPlatformOs !== "undefined" ? _detectedPlatformOs : "";
+  const isWinPlatform =
+    detectedOs === "windows" ||
+    String(data.platform_os || "").toLowerCase() === "windows" ||
+    String(deep.os_backend || "").toLowerCase() === "win32";
+
+  const elPlatform = document.getElementById("doc-platform");
+  const platformText = hw.os || data.platform || deep.os || (typeof window !== "undefined" && window.__HUGUR_CAPABILITIES__?.os_family);
+  if (elPlatform && (platformText || data.hardware)) {
+    elPlatform.textContent = platformText || "Unknown OS";
+  }
+
+  const elCpu = document.getElementById("doc-cpu");
+  if (elCpu) {
+    const cpuName = hw.cpu || deepCpu.name;
+    const isaOn = Object.keys(deepCpu.isa || {}).filter((k) => deepCpu.isa[k]).join(",");
+    elCpu.textContent = cpuName
+      ? `${cpuName} (${deepCpu.physical_cores || hw.cores || "?"}C/${deepCpu.logical_cores || hw.threads || "?"}T${isaOn ? ", " + isaOn.toUpperCase() : ""})`
+      : "Multi-Core CPU";
+  }
+
+  const elGpu = document.getElementById("doc-gpu");
+  if (elGpu) {
+    if (Array.isArray(hw.gpus) && hw.gpus.length > 0) {
+      elGpu.textContent = hw.gpus.join(", ");
+    } else if (deep.gpu && Array.isArray(deep.gpu.gpus) && deep.gpu.gpus.length > 0) {
+      elGpu.textContent = deep.gpu.gpus
+        .map((g) => (g.vram_total_mb ? `${g.name || "Graphics Adapter"} (${(g.vram_total_mb / 1024).toFixed(1)} GB VRAM)` : g.name || "Graphics Adapter"))
+        .join(", ");
+    } else if (data.hardware) {
+      elGpu.textContent = "Graphics Controller";
     }
+  }
 
-    const elCpu = document.getElementById("doc-cpu");
-    const deep = data.deep_hardware || {};
-    const deepCpu = deep.cpu || {};
-    if (elCpu) {
-      const isaOn = Object.keys(deepCpu.isa || {}).filter((k) => deepCpu.isa[k]).join(",");
-      elCpu.textContent = hw.cpu
-        ? `${hw.cpu} (${deepCpu.physical_cores || hw.cores}C/${deepCpu.logical_cores || hw.threads}T${isaOn ? ", " + isaOn.toUpperCase() : ""})`
-        : "Multi-Core CPU";
-    }
-
-    const elGpu = document.getElementById("doc-gpu");
-    if (elGpu) {
-      elGpu.textContent = Array.isArray(hw.gpus) && hw.gpus.length > 0 ? hw.gpus.join(", ") : "Graphics Controller";
-    }
-
-    const elRam = document.getElementById("doc-ram");
-    const ramObj = data.ram || {};
-    if (elRam) {
-      const avGb = ramObj.available_gb != null ? `${ramObj.available_gb} GB Free` : "";
-      const comPct = ramObj.commit_pct != null ? ` | Commit ${ramObj.commit_pct}%` : "";
-      elRam.textContent = hw.ram_total_gb ? `${hw.ram_total_gb} GB Total (${avGb}${comPct})` : (ramObj.total_gb ? `${ramObj.total_gb} GB` : "16 GB");
-    }
-
-    const elVram = document.getElementById("doc-vram");
-    if (elVram) {
-      const gpus = (deep.gpu && deep.gpu.gpus) || [];
-      const g0 = gpus[0] || {};
-      if (g0.vram_free_mb != null && g0.vram_total_mb != null) {
-        const tempStr = g0.temp_c != null ? `, ${g0.temp_c}°C` : "";
-        const spillRisk = deep.vram_spillover_risk != null ? deep.vram_spillover_risk : deep.wddm_spillover_risk;
-        const spill = spillRisk ? (isWinPlatform ? " [WDDM Spill Risk]" : " [VRAM Spill Risk]") : "";
-        elVram.textContent = `${g0.vram_free_mb} / ${g0.vram_total_mb} MB Free${tempStr}${spill}`;
-      } else {
-        elVram.textContent = g0.name ? `${g0.name} (Shared/Vulkan)` : "Shared Graphics";
+  const elRam = document.getElementById("doc-ram");
+  const ramObj = data.ram || (deepMem.total_phys_mb != null
+    ? {
+        total_gb: Math.round((deepMem.total_phys_mb / 1024) * 100) / 100,
+        available_gb: deepMem.avail_phys_mb != null ? Math.round((deepMem.avail_phys_mb / 1024) * 100) / 100 : null,
+        commit_pct: deepMem.commit_pct,
       }
+    : {});
+  if (elRam) {
+    const avGb = ramObj.available_gb != null ? `${ramObj.available_gb} GB Free` : "";
+    const comPct = ramObj.commit_pct != null ? ` | Commit ${ramObj.commit_pct}%` : "";
+    const totalGb = hw.ram_total_gb || ramObj.total_gb;
+    if (totalGb) {
+      elRam.textContent = `${totalGb} GB Total (${avGb}${comPct})`;
+    } else if (data.ram || data.hardware) {
+      elRam.textContent = "16 GB";
     }
+  }
+
+  const elVram = document.getElementById("doc-vram");
+  if (elVram && deep.gpu) {
+    const gpus = (deep.gpu && deep.gpu.gpus) || [];
+    const g0 = gpus[0] || {};
+    if (g0.vram_free_mb != null && g0.vram_total_mb != null) {
+      const tempStr = g0.temp_c != null ? `, ${g0.temp_c}°C` : "";
+      const spillRisk = deep.vram_spillover_risk != null ? deep.vram_spillover_risk : deep.wddm_spillover_risk;
+      const spill = spillRisk ? (isWinPlatform ? " [WDDM Spill Risk]" : " [VRAM Spill Risk]") : "";
+      elVram.textContent = `${g0.vram_free_mb} / ${g0.vram_total_mb} MB Free${tempStr}${spill}`;
+    } else {
+      elVram.textContent = g0.name ? `${g0.name} (Shared/Vulkan)` : "Shared Graphics";
+    }
+  }
+
+  const inlineProfSel = document.getElementById("setting-hw-profile");
+  if (inlineProfSel && !opts.keepProfile && data.profile) {
+    inlineProfSel.value = data.profile;
+    if (typeof _activeHwProfile !== "undefined") {
+      _activeHwProfile = data.profile;
+      _hwProfileInitialized = true;
+    }
+    if (typeof syncHardwareProfileSelects === "function") {
+      syncHardwareProfileSelects(data.profile);
+    }
+  }
+
+  if (Array.isArray(data.fit_matrix)) {
+    if (typeof applyFitMatrixRows === "function") {
+      applyFitMatrixRows(data.fit_matrix);
+    }
+    renderInlineFitMatrix(data.fit_matrix, deep, isWinPlatform);
+  }
+
+  const elStorage = document.getElementById("doc-storage");
+  const storageObj = hw.storage || deep.storage;
+  if (elStorage) {
+    if (storageObj && storageObj.free_gb != null && storageObj.total_gb != null) {
+      elStorage.textContent = `${storageObj.free_gb} GB Free / ${storageObj.total_gb} GB Total (${storageObj.drive})`;
+    } else if (data.hardware) {
+      elStorage.textContent = "Disk Storage Ready";
+    }
+  }
+
+  const elModel = document.getElementById("doc-model");
+  if (elModel && (data.active_model || data.hardware)) {
+    elModel.textContent = data.active_model || (typeof activeModel !== "undefined" ? activeModel : "");
+  }
+
+  const elPython = document.getElementById("doc-python");
+  if (elPython && (data.python_version || data.hardware)) {
+    elPython.textContent = data.python_version || "3.14";
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.applyDoctorHardwareTelemetry = applyDoctorHardwareTelemetry;
+}
+
+async function loadDoctorTelemetry(opts) {
+  try {
+    const freshParam = opts && opts.fresh ? "&fresh=1" : "";
+    const res = await fetch(`${API_BASE}/api/doctor?include_fit_matrix=1${freshParam}`);
+    const data = await res.json();
+    const deep = data.deep_hardware || {};
+    applyDoctorHardwareTelemetry(data);
 
     refreshRuntimeDiagnosticsSummary();
 
@@ -16090,17 +17490,16 @@ async function loadDoctorTelemetry() {
           try {
             const profSelEl = document.getElementById("setting-hw-profile");
             const activeProf = (profSelEl && profSelEl.value) || "auto_balanced";
-            const [deepRes, fitRes] = await Promise.all([
-              fetch(`${API_BASE}/api/hardware/deep_status`),
-              fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(activeProf)}`),
-            ]);
+            const deepRes = await fetch(
+              `${API_BASE}/api/hardware/deep_status?include_fit_matrix=1&profile=${encodeURIComponent(activeProf)}`
+            );
             const deepData = await deepRes.json();
-            const fitData = await fitRes.json();
+            applyDoctorHardwareTelemetry(deepData);
             const payload = {
               ...(deepData.deep_hardware || deep || {}),
               profile: deepData.profile || activeProf,
               sidecar_slots: (deepData.sidecar_telemetry && deepData.sidecar_telemetry.slots) || [],
-              fit_matrix: fitData.matrix || [],
+              fit_matrix: deepData.fit_matrix || [],
             };
             await window.HugurMcpAppHost.openPane("ui://hugur/hardware-resource-inspector", payload);
           } catch (err) {
@@ -16110,76 +17509,27 @@ async function loadDoctorTelemetry() {
       });
     }
 
-    // Inline Hardware & Context Resource Manager Controls
-    const renderInlineFitMatrix = (matrixRows, deepSnap) => {
-      const tierBadge = document.getElementById("hw-compute-tier-badge");
-      const tier = (deepSnap.budget && deepSnap.budget.compute_tier) || "BALANCED";
-      if (tierBadge) {
-        const spillRisk = deepSnap.vram_spillover_risk != null ? deepSnap.vram_spillover_risk : deepSnap.wddm_spillover_risk;
-        const spillTag = spillRisk ? (isWinPlatform ? " | WDDM SPILL" : " | VRAM SPILL") : "";
-        tierBadge.textContent = `TIER: ${tier}${spillTag}`;
-        tierBadge.className = "badge " + (tier === "COMPRESSED" ? "badge-unverified" : "badge-info");
-      }
-      const advEl = document.getElementById("hw-inline-advisory");
-      if (advEl) {
-        const advs = Array.isArray(deepSnap.advisories) ? deepSnap.advisories : [];
-        if (advs.length > 0) {
-          advEl.textContent = advs.join(" | ");
-          advEl.classList.remove("hidden");
-          advEl.classList.add("warn");
-        } else {
-          advEl.classList.add("hidden");
-        }
-      }
-      const listEl = document.getElementById("hw-fit-matrix-list");
-      if (!listEl) return;
-      listEl.replaceChildren();
-      const rows = Array.isArray(matrixRows) ? matrixRows : [];
-      if (rows.length === 0) {
-        const emptyMsg = document.createElement("div");
-        emptyMsg.className = "hw-fit-meta";
-        emptyMsg.textContent = "No local GGUF/Ollama models found for KV-cache sizing.";
-        listEl.appendChild(emptyMsg);
-        return;
-      }
-      rows.slice(0, 6).forEach((m) => {
-        const row = document.createElement("div");
-        row.className = "hw-fit-row";
-        const top = document.createElement("div");
-        top.className = "hw-fit-row-top";
-        const titleEl = document.createElement("strong");
-        titleEl.textContent = m.model || m.model_id || m.name || "model";
-        const badgeEl = document.createElement("span");
-        badgeEl.className = "badge " + (m.fit_mode === "GPU_FULL" ? "badge-verified" : m.fit_mode === "LOW_HEADROOM_WARN" ? "badge-contradicted" : "badge-unverified");
-        badgeEl.textContent = m.fit_mode || "UNKNOWN";
-        top.appendChild(titleEl);
-        top.appendChild(badgeEl);
-        const metaEl = document.createElement("div");
-        metaEl.className = "hw-fit-meta";
-        metaEl.textContent = `ctx=${m.recommended_ctx_size ?? "?"} · kv=${m.kv_dtype || "q8_0"} (${m.kv_cache_gb ?? "?"} GB) · layers=${m.n_gpu_layers ?? "?"} · cache_ram=${m.cache_ram_mb ?? 0} MB`;
-        row.appendChild(top);
-        row.appendChild(metaEl);
-        listEl.appendChild(row);
-      });
-    };
-
     const inlineProfSel = document.getElementById("setting-hw-profile");
     const refreshInlineMatrix = async (profOverride) => {
       try {
-        const prof = profOverride || (inlineProfSel && inlineProfSel.value) || _activeHwProfile || "auto_balanced";
-        const [dRes, mRes] = await Promise.all([
-          fetch(`${API_BASE}/api/hardware/deep_status`),
-          fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(prof)}`),
-        ]);
+        const prof =
+          profOverride ||
+          (inlineProfSel && inlineProfSel.value) ||
+          (typeof _activeHwProfile !== "undefined" ? _activeHwProfile : "") ||
+          "auto_balanced";
+        const dRes = await fetch(
+          `${API_BASE}/api/hardware/deep_status?include_fit_matrix=1&profile=${encodeURIComponent(prof)}`
+        );
         const dJson = await dRes.json();
-        const mJson = await mRes.json();
         const resolvedProf = profOverride || dJson.profile || prof;
-        _activeHwProfile = resolvedProf;
-        _hwProfileInitialized = true;
-        syncHardwareProfileSelects(resolvedProf);
-        const rows = Array.isArray(mJson.matrix) ? mJson.matrix : [];
-        applyFitMatrixRows(rows);
-        renderInlineFitMatrix(rows, dJson.deep_hardware || deep || {});
+        if (typeof _activeHwProfile !== "undefined") {
+          _activeHwProfile = resolvedProf;
+          _hwProfileInitialized = true;
+        }
+        if (typeof syncHardwareProfileSelects === "function") {
+          syncHardwareProfileSelects(resolvedProf);
+        }
+        applyDoctorHardwareTelemetry(dJson, { keepProfile: Boolean(profOverride) });
       } catch (_) {}
     };
     window.__refreshSettingsInlineMatrix = refreshInlineMatrix;
@@ -16203,23 +17553,6 @@ async function loadDoctorTelemetry() {
         });
       });
     }
-
-    refreshInlineMatrix();
-
-    const elStorage = document.getElementById("doc-storage");
-    if (elStorage) {
-      if (hw.storage) {
-        elStorage.textContent = `${hw.storage.free_gb} GB Free / ${hw.storage.total_gb} GB Total (${hw.storage.drive})`;
-      } else {
-        elStorage.textContent = "Disk Storage Ready";
-      }
-    }
-
-    const elModel = document.getElementById("doc-model");
-    if (elModel) elModel.textContent = data.active_model || activeModel;
-
-    const elPython = document.getElementById("doc-python");
-    if (elPython) elPython.textContent = data.python_version || "3.14";
   } catch (err) {
     console.error("Telemetry error:", err);
   }
@@ -16744,7 +18077,7 @@ function setupSettings() {
   });
 
   document.getElementById("btn-refresh-diagnostics")?.addEventListener("click", () => {
-    loadDoctorTelemetry();
+    loadDoctorTelemetry({ fresh: true });
     showToast("System diagnostics refreshed!", "info");
   });
 
@@ -18886,6 +20219,12 @@ document.addEventListener("click", (e) => {
     return;
   }
 
+  const deactivateColBtn = e.target.closest("[data-action='deactivate-rag-collection']");
+  if (deactivateColBtn) {
+    deactivateRagCollection(deactivateColBtn.dataset.colId || "");
+    return;
+  }
+
   const fitModeBtn = e.target.closest("[data-action='set-chat-attachment-fit-mode']");
   if (fitModeBtn) {
     const idx = Number(fitModeBtn.dataset.attIdx);
@@ -20136,7 +21475,7 @@ async function runSharedMemoryOptimization({
       refreshModelFitMatrix(_activeHwProfile),
     ]);
     if (refreshSettings && typeof loadDoctorTelemetry === "function") {
-      await loadDoctorTelemetry();
+      await loadDoctorTelemetry({ fresh: true });
     } else if (typeof window.__refreshSettingsInlineMatrix === "function") {
       await window.__refreshSettingsInlineMatrix(_activeHwProfile);
     }

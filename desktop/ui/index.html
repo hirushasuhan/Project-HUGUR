@@ -361,6 +361,10 @@
                   <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
                   <span>Branches (<span id="branches-count-badge">0</span>)</span>
                 </button>
+                <button type="button" id="btn-toggle-documents-drawer" class="btn-toggle-branches btn-toggle-documents" aria-expanded="false" aria-controls="documents-drawer" title="Toggle Documents &amp; Collections Drawer">
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+                  <span>Docs (<span id="documents-active-count-badge">0</span>)</span>
+                </button>
                 <div class="chat-header-actions flex-center-gap">
                   <div class="virtual-models-bar" id="virtual-models-bar" title="Intelligent AI Strategy Presets">
                     <button type="button" class="btn-vmodel" data-model="auto" title="Auto: Best balanced model routing">
@@ -611,6 +615,47 @@
             </div>
             <div class="branches-drawer-list" id="branches-drawer-list" tabindex="0" role="region" aria-label="Conversation branches list">
               <div class="branches-drawer-empty">No conversation branches yet. Send a message or fork any turn to create a branch.</div>
+            </div>
+          </aside>
+          <!-- Right-side Collapsible Documents & Collections Drawer -->
+          <aside class="documents-drawer collapsed" id="documents-drawer" aria-label="Documents and Collections" aria-hidden="true" inert>
+            <div class="documents-drawer-header">
+              <div class="documents-drawer-title-group">
+                <h2 class="documents-drawer-title">Documents &amp; Collections</h2>
+              </div>
+              <button type="button" class="btn-close-documents-drawer" id="btn-close-documents-drawer" title="Collapse documents drawer" aria-label="Collapse documents drawer">
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+              </button>
+            </div>
+            <div class="documents-drawer-body">
+              <button type="button" class="btn btn-primary btn-sm btn-new-rag-collection" id="btn-new-rag-collection">+ New Collection</button>
+              <form id="rag-new-collection-form" class="rag-new-collection-form hidden">
+                <input type="text" id="rag-new-collection-name" class="form-input form-input-sm" placeholder="Collection name (e.g. API Specs)" maxlength="80" autocomplete="off" aria-label="New collection name" />
+                <div class="rag-new-collection-actions">
+                  <button type="submit" id="btn-submit-rag-collection" class="btn btn-primary btn-xs">Create</button>
+                  <button type="button" id="btn-cancel-rag-collection" class="btn btn-xs">Cancel</button>
+                </div>
+              </form>
+              <div id="rag-embedding-notice" class="rag-embedding-notice hidden" role="status">
+                <div class="rag-notice-text" id="rag-embedding-notice-text">No local embedding model installed — using offline SQLite FTS5 BM25 search. Install nomic-embed-text for semantic vector search.</div>
+                <button type="button" id="btn-rag-install-embed" class="btn-rag-notice-action">Install Embedding Model</button>
+              </div>
+              <div class="rag-collections-section">
+                <span class="rag-section-label">SAVED COLLECTIONS</span>
+                <div class="rag-collections-list" id="rag-collections-list" tabindex="0" role="region" aria-label="Saved document collections">
+                  <div class="rag-collections-empty">No saved collections yet. Create a collection or drop files below to index locally.</div>
+                </div>
+              </div>
+              <div class="rag-dropzone" id="rag-dropzone" role="button" tabindex="0" aria-label="Drop PDF, Markdown, or TXT files to index locally">
+                <svg class="rag-dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                <p class="rag-dropzone-text">Drop PDF, MD, or TXT files to index locally</p>
+                <span class="rag-dropzone-target" id="rag-dropzone-target">Indexes into active collection or pinned chat</span>
+                <input type="file" id="rag-file-input" class="hidden" aria-label="Upload document to local RAG collection" multiple accept=".txt,.md,.pdf,.doc,.docx,.xls,.xlsx,.csv,.json,.py,.js,.ts,.html,.css,.xml,.yaml,.yml,.log" />
+              </div>
+            </div>
+            <div class="documents-drawer-footer">
+              <span class="rag-footer-status" id="rag-footer-status">Local SQLite RAG · Offline</span>
+              <span class="rag-status-dot" aria-hidden="true"></span>
             </div>
           </aside>
         </div>
@@ -1098,6 +1143,69 @@
                 </div>
               </aside>
             </div>
+
+            <!-- Recommended Models (1-Click Install & Curated Catalog Refresh) -->
+            <div class="glass-card mt-4 mb-4">
+              <div class="rec-card-header-row">
+                <div>
+                  <h3 class="card-title flex-center-gap" style="margin-bottom: 4px;">
+                    <svg class="title-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+                    <span>Recommended Models for Coding, Reasoning &amp; Vision (1-Click Install)</span>
+                  </h3>
+                  <p class="text-muted mb-0">High-performance open weights calibrated for coding, fast chat, deep multi-agent reasoning, and multimodal computer vision.</p>
+                </div>
+                <div class="rec-header-actions">
+                  <span class="rec-sync-status font-mono-target" id="recommended-sync-status">Cached defaults</span>
+                  <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-refresh-recommended" title="Fetch latest remote catalog and refresh recommended models">
+                    <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                    <span>Check for Updates</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Compact Filter Toolbar -->
+              <div class="rec-filter-toolbar">
+                <div class="rec-filter-search-wrap">
+                  <svg class="rec-filter-search-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+                  <input type="text" id="recommended-filter-input" class="form-input font-mono-target rec-filter-input" placeholder="Filter models by name or tag..." aria-label="Filter recommended models by name, tag, or description" />
+                </div>
+                <div class="rec-category-pills" id="recommended-category-pills" role="group" aria-label="Model categories">
+                  <button type="button" class="rec-category-pill active" data-category="all" aria-pressed="true">All</button>
+                  <button type="button" class="rec-category-pill" data-category="coding" aria-pressed="false">Coding</button>
+                  <button type="button" class="rec-category-pill" data-category="reasoning" aria-pressed="false">Reasoning</button>
+                  <button type="button" class="rec-category-pill" data-category="vision" aria-pressed="false">Vision</button>
+                </div>
+              </div>
+
+              <div class="recommended-models-grid" id="recommended-models-grid">
+                <div class="loading-spinner">Checking models...</div>
+              </div>
+            </div>
+
+            <!-- Direct Hugging Face GGUF Live Search & Hardware Fit Explorer -->
+            <div class="glass-card mt-4" id="discover-models-card">
+              <div class="flex-between mb-3" style="flex-wrap: wrap; gap: 10px;">
+                <h3 class="card-title flex-center-gap" style="margin-bottom: 0;">
+                  <svg class="title-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><path d="M21 21l-4.35-4.35"></path></svg>
+                  <span>Discover &amp; Search GGUF Models</span>
+                </h3>
+                <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-discover-refresh" title="Refresh catalog and re-run active search">
+                  <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                  <span>Check for Updates</span>
+                </button>
+              </div>
+              <div class="hf-search-bar mb-3">
+                <input type="text" id="hf-search-input" class="form-input font-mono-target" placeholder="Search Hugging Face GGUF models... (e.g. qwen2.5-coder, llama-3.2)" aria-label="Search Hugging Face GGUF models" />
+                <button type="button" id="btn-hf-search" class="btn btn-primary btn-sm">Search</button>
+              </div>
+              <div id="hf-offline-notice" class="hf-offline-notice hidden" role="status">
+                <span class="hf-offline-dot"></span>
+                <span id="hf-offline-notice-text">Offline Mode is active. Enable Internet in the top bar to search Hugging Face GGUF models.</span>
+              </div>
+              <div id="hf-search-results" class="hf-search-results">
+                <div class="text-muted text-xs font-mono">Search Hugging Face for GGUF repositories to compare quantizations and live GPU/RAM fit badges.</div>
+              </div>
+            </div>
           </div>
 
           <!-- TAB 2: LOCAL LIBRARIES -->
@@ -1128,8 +1236,13 @@
                 <div class="hub-storage-controls">
                   <span class="storage-free-badge" id="storage-free-display">-- GB Free</span>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-change-model-path">Change Storage Folder</button>
+                  <button type="button" class="btn btn-secondary btn-xs flex-center-gap" id="btn-import-local-gguf" title="Link an existing local folder of .gguf weights without copying files">
+                    <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                    <span>Import Local GGUF</span>
+                  </button>
                 </div>
               </div>
+              <div class="linked-gguf-roots-bar" id="linked-gguf-roots-bar" aria-label="Linked External GGUF Folders"></div>
             </div>
 
             <!-- Indexed External GGUF Models -->
@@ -1166,33 +1279,92 @@
               <div class="hub-empty-state">No downloads in queue. Select a model in Discover to queue a download.</div>
             </div>
 
-            <!-- Quick Custom Ollama Tag Pull (Backward Compatible) -->
-            <div class="glass-card mt-4 hub-quick-pull-card">
-              <h3 class="card-title text-sm mb-2">Direct Ollama Tag Pull</h3>
-              <div class="hub-quick-pull-row">
-                <input type="text" id="pull-model-name" class="form-input font-mono-target" placeholder="e.g. deepseek-r1:14b, qwen2.5-coder:7b, mistral:7b" />
-                <input type="text" id="pull-model-target-path" class="form-input font-mono-target" placeholder="Uses active model storage folder" />
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-pull-path">Browse</button>
-                <button type="button" id="btn-pull-model" class="btn btn-primary btn-sm">Pull Tag</button>
+            <!-- Install Any Custom Model Card (Tabbed: Pull Remote Tag | Import Local GGUF) -->
+            <div class="glass-card mt-4 mb-4" id="custom-model-install-card">
+              <div class="custom-model-card-header">
+                <h3 class="card-title flex-center-gap" style="margin-bottom: 0;">
+                  <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                  <span>Install Any Custom Model</span>
+                </h3>
+                <div class="custom-model-tabs" role="tablist" aria-label="Custom model install method">
+                  <button type="button" id="tab-custom-pull" class="custom-model-tab active" role="tab" aria-selected="true" aria-controls="panel-custom-pull">Pull Remote Tag</button>
+                  <button type="button" id="tab-custom-gguf" class="custom-model-tab" role="tab" aria-selected="false" aria-controls="panel-custom-gguf">Import Local GGUF</button>
+                </div>
               </div>
-              <div id="pull-progress-container" class="pull-progress hidden mt-3">
-                <div class="progress-bar-bg">
-                  <div id="pull-progress-bar" class="progress-bar-fill" style="width: 0%"></div>
+
+              <!-- Tab 1: Pull Remote Tag (Ollama or hf.co GGUF) -->
+              <div id="panel-custom-pull" class="custom-model-tabpanel" role="tabpanel" aria-labelledby="tab-custom-pull">
+                <p class="text-muted mb-3">Pull any open-weight model from the Ollama library or Hugging Face GGUF registry (e.g. <code>deepseek-r1:1.5b</code>, <code>mistral:7b</code>, <code>hf.co/&lt;user&gt;/&lt;repo&gt;:&lt;quant&gt;</code> such as <code>hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M</code>) into your selected storage path.</p>
+                <div class="custom-pull-form-grid mb-3">
+                  <div class="form-group mb-2">
+                    <label class="form-label" for="pull-model-name">Model Tag or Hugging Face GGUF Identifier</label>
+                    <input type="text" id="pull-model-name" class="form-input font-mono-target" placeholder="e.g. deepseek-r1:1.5b, hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M" required />
+                    <div id="pull-model-validation-msg" class="gguf-inline-error hidden" role="alert"></div>
+                  </div>
+                  <div class="form-group mb-2">
+                    <label class="form-label" for="pull-model-target-path">Target Download Directory</label>
+                    <div class="input-with-button">
+                      <input type="text" id="pull-model-target-path" class="form-input font-mono-target" placeholder="Uses active model storage folder" />
+                      <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-pull-path">Browse</button>
+                    </div>
+                  </div>
                 </div>
-                <div class="progress-info flex-between mb-2">
-                  <span id="pull-status-text">Downloading layers...</span>
-                  <span id="pull-percent-text">0%</span>
+                <button type="button" id="btn-pull-model" class="btn btn-primary btn-sm flex-center-gap">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                  <span>Start Download &amp; Install</span>
+                </button>
+
+                <div id="pull-progress-container" class="pull-progress hidden mt-3">
+                  <div class="progress-bar-bg">
+                    <div id="pull-progress-bar" class="progress-bar-fill" style="width: 0%"></div>
+                  </div>
+                  <div class="progress-info flex-between mb-2">
+                    <span id="pull-status-text">Downloading layers...</span>
+                    <span id="pull-percent-text">0%</span>
+                  </div>
+                  <div class="progress-page-actions flex-between">
+                    <button type="button" class="btn btn-secondary btn-xs flex-center-gap" id="btn-expand-download-modal" title="View detailed progress popup">
+                      <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+                      <span>View Details Popup</span>
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-xs flex-center-gap text-danger" id="btn-page-pause-download" title="Pause or cancel active download">
+                      <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
+                      <span>Pause / Cancel</span>
+                    </button>
+                  </div>
                 </div>
-                <div class="progress-page-actions flex-between">
-                  <button type="button" class="btn btn-secondary btn-xs" id="btn-expand-download-modal">View Details Popup</button>
-                  <button type="button" class="btn btn-secondary btn-xs text-danger" id="btn-page-pause-download">Pause / Cancel</button>
+              </div>
+
+              <!-- Tab 2: Import Local GGUF -->
+              <div id="panel-custom-gguf" class="custom-model-tabpanel hidden" role="tabpanel" aria-labelledby="tab-custom-gguf">
+                <div class="gguf-picker-row">
+                  <input type="text" id="gguf-import-path" class="form-input font-mono-target" placeholder="Select .gguf file or folder..." aria-label="Local GGUF file or folder path" />
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-gguf">Browse GGUF</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-gguf-folder" title="Select a folder containing .gguf files">Browse Folder</button>
+                </div>
+
+                <div id="gguf-import-error" class="gguf-inline-error hidden" role="alert"></div>
+
+                <div id="gguf-inspect-preview" class="gguf-inspect-preview hidden" aria-live="polite"></div>
+
+                <div class="gguf-runtime-row">
+                  <span class="gguf-runtime-label font-mono-target">TARGET RUNTIME:</span>
+                  <label class="gguf-runtime-option">
+                    <input type="radio" name="gguf-runtime" value="ollama" checked />
+                    <span>Register in Ollama</span>
+                  </label>
+                  <label class="gguf-runtime-option">
+                    <input type="radio" name="gguf-runtime" value="llamacpp" />
+                    <span>Link to llama.cpp</span>
+                  </label>
+                </div>
+
+                <div class="gguf-actions-row">
+                  <button type="button" id="btn-register-gguf" class="btn btn-primary btn-sm">Register Local Model</button>
                 </div>
               </div>
             </div>
           </div>
-
-          <!-- Hidden compatibility anchor for legacy recommended grid callers -->
-          <div id="recommended-models-grid" class="hidden" aria-hidden="true"></div>
 
           <!-- Fine-Tuning Lab (Unsloth 4-bit QLoRA + Secret-Scrubbed ShareGPT + GGUF/Colab Export) -->
           <div class="glass-card mt-4" id="finetune-lab-card">
