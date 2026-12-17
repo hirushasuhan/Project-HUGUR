@@ -21,10 +21,10 @@ import hashlib
 import json
 import re
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
-from collections.abc import Callable, Sequence
 
 if __package__ == "research":
     from research import ingest
@@ -60,6 +60,7 @@ class LearnedSkillSummary:
 @dataclass
 class InstinctRecord:
     """Atomic project-scoped or global behavioral instinct (ECC continuous-learning-v2)."""
+
     id: str
     trigger: str
     action: str
@@ -92,7 +93,19 @@ AGENCY_SPECIALIST_SKILLS: list[dict[str, Any]] = [
         "name": "Agency: Frontend Developer",
         "category": "Agency Engineering",
         "icon": "layout",
-        "tags": ["frontend", "html", "css", "javascript", "react", "vue", "web app", "website", "ui", "dom", "responsive"],
+        "tags": [
+            "frontend",
+            "html",
+            "css",
+            "javascript",
+            "react",
+            "vue",
+            "web app",
+            "website",
+            "ui",
+            "dom",
+            "responsive",
+        ],
         "description": "Modern web UI engineering focusing on accessibility (WCAG AA), responsive layout, clean CSS tokens, and Core Web Vitals.",
         "skill_prompt": (
             "Act as an expert Frontend Developer: prioritize semantic HTML landmarks, mobile-first responsive CSS Grid/Flexbox, "
@@ -106,7 +119,17 @@ AGENCY_SPECIALIST_SKILLS: list[dict[str, Any]] = [
         "name": "Agency: UX Architect",
         "category": "Agency Design",
         "icon": "layers",
-        "tags": ["ux", "css", "design system", "theme", "dark mode", "layout", "wireframe", "web app", "html"],
+        "tags": [
+            "ux",
+            "css",
+            "design system",
+            "theme",
+            "dark mode",
+            "layout",
+            "wireframe",
+            "web app",
+            "html",
+        ],
         "description": "Establishes solid CSS design-token foundations, spacing scales, typography hierarchy, and light/dark theme parity before feature code.",
         "skill_prompt": (
             "Act as UX Architect: define CSS custom property tokens (--bg-primary, --text-primary, --accent, spacing scale), "
@@ -120,7 +143,19 @@ AGENCY_SPECIALIST_SKILLS: list[dict[str, Any]] = [
         "name": "Agency: Backend Architect",
         "category": "Agency Engineering",
         "icon": "cpu",
-        "tags": ["backend", "api", "fastapi", "flask", "rest", "database", "sql", "postgres", "sqlite", "server", "python"],
+        "tags": [
+            "backend",
+            "api",
+            "fastapi",
+            "flask",
+            "rest",
+            "database",
+            "sql",
+            "postgres",
+            "sqlite",
+            "server",
+            "python",
+        ],
         "description": "Designs scalable, defense-in-depth APIs with strict input validation, parameterized SQL, timeouts, idempotency, and clean failure handling.",
         "skill_prompt": (
             "Act as Backend Architect: validate all request schemas fail-closed, use strictly parameterized queries (no SQL string interpolation), "
@@ -134,7 +169,15 @@ AGENCY_SPECIALIST_SKILLS: list[dict[str, Any]] = [
         "name": "Agency: Software Architect",
         "category": "Agency Engineering",
         "icon": "compass",
-        "tags": ["architecture", "system design", "ddd", "refactor", "modular", "adr", "trade-off"],
+        "tags": [
+            "architecture",
+            "system design",
+            "ddd",
+            "refactor",
+            "modular",
+            "adr",
+            "trade-off",
+        ],
         "description": "Drives domain-first modular design, explicit trade-off analysis, inward dependency protection, and minimal justifiable abstractions.",
         "skill_prompt": (
             "Act as Software Architect: avoid over-engineering, keep domain logic decoupled from transport/framework glue, "
@@ -148,7 +191,18 @@ AGENCY_SPECIALIST_SKILLS: list[dict[str, Any]] = [
         "name": "Agency: AI-Code Security Auditor",
         "category": "Agency Security",
         "icon": "shield",
-        "tags": ["security", "audit", "secret", "xss", "sqli", "injection", "auth", "rls", "owasp", "hardening"],
+        "tags": [
+            "security",
+            "audit",
+            "secret",
+            "xss",
+            "sqli",
+            "injection",
+            "auth",
+            "rls",
+            "owasp",
+            "hardening",
+        ],
         "description": "Audits AI-generated apps for hardcoded secrets (CWE-798), XSS/eval sinks, broken authorization/RLS, and prompt-injection concatenation.",
         "skill_prompt": (
             "Act as AI-Generated Code Security Auditor: never inline API keys or secrets in client bundles (CWE-798), "
@@ -163,7 +217,18 @@ AGENCY_SPECIALIST_SKILLS: list[dict[str, Any]] = [
         "name": "Agency: Reality Checker & Evidence QA",
         "category": "Agency QA",
         "icon": "check",
-        "tags": ["qa", "test", "verify", "review", "debug", "bug", "error", "fix", "check", "validation"],
+        "tags": [
+            "qa",
+            "test",
+            "verify",
+            "review",
+            "debug",
+            "bug",
+            "error",
+            "fix",
+            "check",
+            "validation",
+        ],
         "description": "Skeptical evidence-based quality gatekeeper: rejects stubbed/incomplete implementations, verifies edge cases, and enforces runnable completeness.",
         "skill_prompt": (
             "Act as Reality Checker & Evidence Collector: default to skepticism until concrete proof passes. "
@@ -177,7 +242,16 @@ AGENCY_SPECIALIST_SKILLS: list[dict[str, Any]] = [
         "name": "Agency: Rapid Prototyper",
         "category": "Agency Engineering",
         "icon": "zap",
-        "tags": ["prototype", "mvp", "quick", "demo", "poc", "html", "single file", "web app"],
+        "tags": [
+            "prototype",
+            "mvp",
+            "quick",
+            "demo",
+            "poc",
+            "html",
+            "single file",
+            "web app",
+        ],
         "description": "Delivers fast, immediately runnable working MVPs focused cleanly on core user flow without setup bloat.",
         "skill_prompt": (
             "Act as Rapid Prototyper: minimize build friction, deliver an immediately runnable working core loop first, "
@@ -191,7 +265,16 @@ AGENCY_SPECIALIST_SKILLS: list[dict[str, Any]] = [
         "name": "Agency: UI Designer",
         "category": "Agency Design",
         "icon": "sparkles",
-        "tags": ["ui", "design", "styling", "css", "typography", "color", "theme", "dashboard"],
+        "tags": [
+            "ui",
+            "design",
+            "styling",
+            "css",
+            "typography",
+            "color",
+            "theme",
+            "dashboard",
+        ],
         "description": "Crafts consistent visual token hierarchies, typography pairings, micro-states, and uncluttered responsive surfaces.",
         "skill_prompt": (
             "Act as UI Designer: use consistent typography, spacing tokens, accessible focus rings, clear empty/loading/error states, "
@@ -205,7 +288,16 @@ AGENCY_SPECIALIST_SKILLS: list[dict[str, Any]] = [
         "name": "Agency: Autonomous Optimization Architect",
         "category": "Agency AI Ops",
         "icon": "activity",
-        "tags": ["llm", "router", "latency", "quota", "cost", "fallback", "optimization", "eval"],
+        "tags": [
+            "llm",
+            "router",
+            "latency",
+            "quota",
+            "cost",
+            "fallback",
+            "optimization",
+            "eval",
+        ],
         "description": "Enforces bounded retries, strict timeouts, circuit breakers, cost budgets, and objective evaluation metrics in AI workflows.",
         "skill_prompt": (
             "Act as Autonomous Optimization Architect: never write unbounded retry loops or unguarded external API calls. "
@@ -241,7 +333,11 @@ NEXUS_RUNBOOKS: dict[str, dict[str, Any]] = {
         "title": "Frontend & Web App Craft",
         "mode": "NEXUS-Micro",
         "summary": "Dedicated web UI pipeline combining UX Architect design tokens, Frontend Developer execution, and accessibility/DOM QA.",
-        "phases": ["Design Tokens & Layout", "Interactive UI Synthesis", "DOM & Accessibility QA"],
+        "phases": [
+            "Design Tokens & Layout",
+            "Interactive UI Synthesis",
+            "DOM & Accessibility QA",
+        ],
         "specialist_role": "UX Architect & UI Designer",
         "qa_role": "Evidence Collector (Frontend & Accessibility QA)",
         "checklist": [
@@ -255,7 +351,11 @@ NEXUS_RUNBOOKS: dict[str, dict[str, Any]] = {
         "title": "Backend & API Architecture",
         "mode": "NEXUS-Sprint",
         "summary": "Resilient API and data pipeline design with schema contracts, security audit, and fault-tolerance checks.",
-        "phases": ["Domain & Schema Design", "Resilient API Implementation", "Security & Contract QA"],
+        "phases": [
+            "Domain & Schema Design",
+            "Resilient API Implementation",
+            "Security & Contract QA",
+        ],
         "specialist_role": "Software Architect & Backend Architect",
         "qa_role": "AI-Code Security Auditor & API Tester",
         "checklist": [
@@ -269,7 +369,11 @@ NEXUS_RUNBOOKS: dict[str, dict[str, Any]] = {
         "title": "Security Audit & Hardening",
         "mode": "NEXUS-Micro",
         "summary": "Adversarial CWE-mapped review for secrets, injection sinks, trust boundaries, and fail-closed verification.",
-        "phases": ["Threat & Boundary Mapping", "Exploit & Sink Audit", "Hardening Fix & Rescan"],
+        "phases": [
+            "Threat & Boundary Mapping",
+            "Exploit & Sink Audit",
+            "Hardening Fix & Rescan",
+        ],
         "specialist_role": "Security Architect & AI-Code Security Auditor",
         "qa_role": "Reality Checker & Negative-Control Verifier",
         "checklist": [
@@ -297,7 +401,11 @@ NEXUS_RUNBOOKS: dict[str, dict[str, Any]] = {
         "title": "Interactive 2D/3D Game & Simulation",
         "mode": "NEXUS-Sprint",
         "summary": "Real-time Canvas/Three.js render loop, procedural textures/audio synthesis, and playability verification.",
-        "phases": ["Procedural Assets & Loop", "Physics & Controls Synthesis", "Playability & Reality QA"],
+        "phases": [
+            "Procedural Assets & Loop",
+            "Physics & Controls Synthesis",
+            "Playability & Reality QA",
+        ],
         "specialist_role": "Graphics, Procedural Textures & Web Audio Specialist",
         "qa_role": "Playability Evidence Collector & Reality Checker",
         "checklist": [
@@ -311,7 +419,11 @@ NEXUS_RUNBOOKS: dict[str, dict[str, Any]] = {
         "title": "Deep Research & Architecture Brief",
         "mode": "NEXUS-Micro",
         "summary": "Multi-angle trade-off analysis using BedRock first principles, BrutalHonesty critique, and Evidence synthesis.",
-        "phases": ["Evidence Gathering", "Trade-Off Matrix", "Adversarial Critique & Brief"],
+        "phases": [
+            "Evidence Gathering",
+            "Trade-Off Matrix",
+            "Adversarial Critique & Brief",
+        ],
         "specialist_role": "Principal Systems Researcher & Trend Analyst",
         "qa_role": "BrutalHonesty Critic & ProofGuard",
         "checklist": [
@@ -323,24 +435,104 @@ NEXUS_RUNBOOKS: dict[str, dict[str, Any]] = {
 }
 
 
-def classify_nexus_runbook(task_prompt: str, requested_runbook: str = "auto") -> dict[str, Any]:
+def classify_nexus_runbook(
+    task_prompt: str, requested_runbook: str = "auto"
+) -> dict[str, Any]:
     """Selects the best-fit NEXUS runbook for a sprint/Cowork task."""
     req = (requested_runbook or "auto").strip().lower()
     if req != "auto" and req in NEXUS_RUNBOOKS:
         return dict(NEXUS_RUNBOOKS[req])
 
     t = (task_prompt or "").lower()
-    if any(k in t for k in ("three.js", "threejs", "flir", "cctv", "game", "shooter", "platformer", "arcade", "physics engine", "webgl")):
+    if any(
+        k in t
+        for k in (
+            "three.js",
+            "threejs",
+            "flir",
+            "cctv",
+            "game",
+            "shooter",
+            "platformer",
+            "arcade",
+            "physics engine",
+            "webgl",
+        )
+    ):
         return dict(NEXUS_RUNBOOKS["game_simulation"])
-    if any(k in t for k in ("security", "audit", "vulnerability", "xss", "sqli", "stride", "threat model", "penetration", "hardening")):
+    if any(
+        k in t
+        for k in (
+            "security",
+            "audit",
+            "vulnerability",
+            "xss",
+            "sqli",
+            "stride",
+            "threat model",
+            "penetration",
+            "hardening",
+        )
+    ):
         return dict(NEXUS_RUNBOOKS["security_hardening"])
-    if any(k in t for k in ("fix bug", "debug", "bugfix", "failing test", "traceback", "crash", "broken", "doesn't work", "wada karanne na")):
+    if any(
+        k in t
+        for k in (
+            "fix bug",
+            "debug",
+            "bugfix",
+            "failing test",
+            "traceback",
+            "crash",
+            "broken",
+            "doesn't work",
+            "wada karanne na",
+        )
+    ):
         return dict(NEXUS_RUNBOOKS["bug_fix_micro"])
-    if any(k in t for k in ("html", "css", "frontend", "web app", "webapp", "website", "dashboard", "landing page", "ui ", "ux ")):
+    if any(
+        k in t
+        for k in (
+            "html",
+            "css",
+            "frontend",
+            "web app",
+            "webapp",
+            "website",
+            "dashboard",
+            "landing page",
+            "ui ",
+            "ux ",
+        )
+    ):
         return dict(NEXUS_RUNBOOKS["frontend_ui_craft"])
-    if any(k in t for k in ("backend", "api", "fastapi", "database", "postgres", "sqlite", "microservice", "schema", "rest ")):
+    if any(
+        k in t
+        for k in (
+            "backend",
+            "api",
+            "fastapi",
+            "database",
+            "postgres",
+            "sqlite",
+            "microservice",
+            "schema",
+            "rest ",
+        )
+    ):
         return dict(NEXUS_RUNBOOKS["backend_architecture"])
-    if any(k in t for k in ("research", "compare", "comparison", "trade-off", "evaluate", "architecture brief", "survey")):
+    if any(
+        k in t
+        for k in (
+            "research",
+            "compare",
+            "comparison",
+            "trade-off",
+            "evaluate",
+            "architecture brief",
+            "survey",
+        )
+    ):
         return dict(NEXUS_RUNBOOKS["research_strategy"])
     return dict(NEXUS_RUNBOOKS["startup_mvp"])
 
@@ -358,9 +550,18 @@ def format_nexus_handoff(
     max_attempts: int = 3,
 ) -> str:
     """Formats a structured NEXUS agent-to-agent handoff block preventing context drift."""
-    files_txt = "\n".join(f"- {f}" for f in (relevant_files or [])[:12]) or "- (workspace root)"
-    crit_txt = "\n".join(f"- [ ] {c}" for c in (acceptance_criteria or [])[:6]) or "- [ ] Complete, runnable output with zero placeholders"
-    skills_section = f"\n## User Learned Skills & Preferences\n{learned_skills_context.strip()}\n" if learned_skills_context.strip() else ""
+    files_txt = (
+        "\n".join(f"- {f}" for f in (relevant_files or [])[:12]) or "- (workspace root)"
+    )
+    crit_txt = (
+        "\n".join(f"- [ ] {c}" for c in (acceptance_criteria or [])[:6])
+        or "- [ ] Complete, runnable output with zero placeholders"
+    )
+    skills_section = (
+        f"\n## User Learned Skills & Preferences\n{learned_skills_context.strip()}\n"
+        if learned_skills_context.strip()
+        else ""
+    )
     return (
         f"# NEXUS Handoff Contract\n"
         f"- From: {from_role} -> To: {to_role}\n"
@@ -382,7 +583,19 @@ _SKILL_DOMAINS: list[dict[str, Any]] = [
         "name": "Learned: Web App & HTML/CSS/JS Workflow",
         "category": "Learned Workflow",
         "icon": "layout",
-        "tags": ["web", "webapp", "html", "css", "javascript", "js", "website", "frontend", "dom", "dashboard", "page"],
+        "tags": [
+            "web",
+            "webapp",
+            "html",
+            "css",
+            "javascript",
+            "js",
+            "website",
+            "frontend",
+            "dom",
+            "dashboard",
+            "page",
+        ],
         "detect_re": re.compile(
             r"\b(html5?|css3?|javascript|web\s*app|webapp|website|webpage|landing\s*page|dashboard|frontend|index\.html|style\.css)\b",
             re.IGNORECASE,
@@ -394,7 +607,18 @@ _SKILL_DOMAINS: list[dict[str, Any]] = [
         "name": "Learned: Python & API Engineering Workflow",
         "category": "Learned Workflow",
         "icon": "cpu",
-        "tags": ["python", "fastapi", "flask", "api", "backend", "endpoint", "rest", "cli", "script", "json"],
+        "tags": [
+            "python",
+            "fastapi",
+            "flask",
+            "api",
+            "backend",
+            "endpoint",
+            "rest",
+            "cli",
+            "script",
+            "json",
+        ],
         "detect_re": re.compile(
             r"\b(python|fastapi|flask|django|uvicorn|pytest|unittest|rest\s*api|endpoint|backend\s*api|pyproject)\b",
             re.IGNORECASE,
@@ -406,7 +630,18 @@ _SKILL_DOMAINS: list[dict[str, Any]] = [
         "name": "Learned: Interactive Game & Canvas Workflow",
         "category": "Learned Workflow",
         "icon": "zap",
-        "tags": ["game", "canvas", "threejs", "three.js", "webgl", "animation", "audio", "physics", "2d", "3d"],
+        "tags": [
+            "game",
+            "canvas",
+            "threejs",
+            "three.js",
+            "webgl",
+            "animation",
+            "audio",
+            "physics",
+            "2d",
+            "3d",
+        ],
         "detect_re": re.compile(
             r"\b(three\.?js|webgl|canvas|requestanimationframe|game\s*loop|collision|sprite|web\s*audio|particle)\b",
             re.IGNORECASE,
@@ -418,7 +653,17 @@ _SKILL_DOMAINS: list[dict[str, Any]] = [
         "name": "Learned: Database & SQL Modeling Workflow",
         "category": "Learned Workflow",
         "icon": "database",
-        "tags": ["sql", "sqlite", "postgres", "postgresql", "mysql", "schema", "database", "query", "migration"],
+        "tags": [
+            "sql",
+            "sqlite",
+            "postgres",
+            "postgresql",
+            "mysql",
+            "schema",
+            "database",
+            "query",
+            "migration",
+        ],
         "detect_re": re.compile(
             r"\b(sqlite|postgres(?:ql)?|mysql|sql|create\s+table|select\s+.+\s+from|index|migration|schema)\b",
             re.IGNORECASE,
@@ -430,7 +675,17 @@ _SKILL_DOMAINS: list[dict[str, Any]] = [
         "name": "Learned: Debugging & Verification Pattern",
         "category": "Learned Workflow",
         "icon": "check",
-        "tags": ["debug", "bug", "fix", "error", "traceback", "exception", "test", "qa", "regression"],
+        "tags": [
+            "debug",
+            "bug",
+            "fix",
+            "error",
+            "traceback",
+            "exception",
+            "test",
+            "qa",
+            "regression",
+        ],
         "detect_re": re.compile(
             r"\b(traceback|exception|debug|fix\s+(?:this|the)|regression|failing\s+test|syntaxerror|typeerror|nullpointer|failed\s+to\s+fetch)\b",
             re.IGNORECASE,
@@ -474,17 +729,36 @@ def assess_workflow_worthiness(
     u_txt = (prompt or "").strip()
     a_txt = (response or "").strip()
     if not u_txt or not a_txt:
-        return {"worthy": False, "kind": "trivial", "score": 0, "reason": "Empty prompt or response."}
+        return {
+            "worthy": False,
+            "kind": "trivial",
+            "score": 0,
+            "reason": "Empty prompt or response.",
+        }
     if ingest.scan_secret_content(f"{u_txt}\n{a_txt}") is not None:
-        return {"worthy": False, "kind": "trivial", "score": 0, "reason": "Contains secret or credential patterns."}
+        return {
+            "worthy": False,
+            "kind": "trivial",
+            "score": 0,
+            "reason": "Contains secret or credential patterns.",
+        }
     if _TRIVIAL_GREETING_RE.match(u_txt):
-        return {"worthy": False, "kind": "trivial", "score": 0, "reason": "Casual greeting or acknowledgement."}
+        return {
+            "worthy": False,
+            "kind": "trivial",
+            "score": 0,
+            "reason": "Casual greeting or acknowledgement.",
+        }
 
     has_code_block = "```" in a_txt and len(a_txt) >= 60
     has_tool_trace = bool(tool_trace and len(list(tool_trace)) > 0)
-    numbered_steps = re.findall(r"(?m)^\s*(?:\d+[.)]|[-*]\s+\*\*Step|\#\#+\s+Step)", a_txt)
+    numbered_steps = re.findall(
+        r"(?m)^\s*(?:\d+[.)]|[-*]\s+\*\*Step|\#\#+\s+Step)", a_txt
+    )
     bullet_lines = re.findall(r"(?m)^\s*[-*]\s+\S+", a_txt)
-    has_steps = len(numbered_steps) >= 2 or (len(bullet_lines) >= 3 and len(a_txt) >= 240)
+    has_steps = len(numbered_steps) >= 2 or (
+        len(bullet_lines) >= 3 and len(a_txt) >= 240
+    )
     has_cli_cmd = bool(
         re.search(
             r"\b(?:python|pytest|unittest|cargo|npm|npx|git|docker|pip|uv|uvicorn|fastapi|curl|powershell|netsh|SELECT\s+.+\s+FROM)\b",
@@ -507,8 +781,18 @@ def assess_workflow_worthiness(
         )
     )
 
-    if _STATION_IDENTITY_RE.search(u_txt) and not has_code_block and not has_tool_trace and not has_steps:
-        return {"worthy": False, "kind": "trivial", "score": 0, "reason": "Station status/identity reply."}
+    if (
+        _STATION_IDENTITY_RE.search(u_txt)
+        and not has_code_block
+        and not has_tool_trace
+        and not has_steps
+    ):
+        return {
+            "worthy": False,
+            "kind": "trivial",
+            "score": 0,
+            "reason": "Station status/identity reply.",
+        }
 
     score = 0
     kind = "trivial"
@@ -531,7 +815,11 @@ def assess_workflow_worthiness(
         if kind == "trivial":
             kind = "recipe"
         reasons.append("reproducible CLI/query recipe")
-    if re.search(r"\b(?:debug|traceback|root\s+cause|fix|regression)\b", f"{u_txt}\n{a_txt}", re.I) and (has_code_block or has_cli_cmd or has_steps):
+    if re.search(
+        r"\b(?:debug|traceback|root\s+cause|fix|regression)\b",
+        f"{u_txt}\n{a_txt}",
+        re.I,
+    ) and (has_code_block or has_cli_cmd or has_steps):
         score += 1
         kind = "debug_fix"
         reasons.append("root-cause fix pattern")
@@ -540,7 +828,11 @@ def assess_workflow_worthiness(
         if kind == "trivial":
             kind = "habit"
         reasons.append("explicit working-style rule")
-    if history and len(list(history)) >= 4 and (has_code_block or has_steps or has_cli_cmd):
+    if (
+        history
+        and len(list(history)) >= 4
+        and (has_code_block or has_steps or has_cli_cmd)
+    ):
         score += 1
 
     if score >= 2:
@@ -550,7 +842,12 @@ def assess_workflow_worthiness(
             "score": score,
             "reason": "Reusable " + ", ".join(reasons or ["procedural workflow"]),
         }
-    return {"worthy": False, "kind": "trivial", "score": score, "reason": "Single-turn informational Q&A without reusable procedure."}
+    return {
+        "worthy": False,
+        "kind": "trivial",
+        "score": score,
+        "reason": "Single-turn informational Q&A without reusable procedure.",
+    }
 
 
 def _generalize_workflow_literals(text: str, project_path: str = "") -> str:
@@ -559,8 +856,15 @@ def _generalize_workflow_literals(text: str, project_path: str = "") -> str:
     if project_path:
         norm_p = project_path.strip().rstrip("/\\")
         if len(norm_p) > 3:
-            out = re.sub(re.escape(norm_p), "<WORKSPACE_ROOT>", out, flags=re.IGNORECASE)
-            out = re.sub(re.escape(norm_p.replace("\\", "/")), "<WORKSPACE_ROOT>", out, flags=re.IGNORECASE)
+            out = re.sub(
+                re.escape(norm_p), "<WORKSPACE_ROOT>", out, flags=re.IGNORECASE
+            )
+            out = re.sub(
+                re.escape(norm_p.replace("\\", "/")),
+                "<WORKSPACE_ROOT>",
+                out,
+                flags=re.IGNORECASE,
+            )
     out = re.sub(r"[A-Za-z]:\\Users\\[^\\\s\"'`]+", "<USER_HOME>", out)
     out = re.sub(r"/(?:home|Users)/[^/\s\"'`]+", "<USER_HOME>", out)
     return out
@@ -583,48 +887,64 @@ def render_canonical_skill_md(
     clean_slug = sanitize_skill_slug(slug or name)
     clean_name = re.sub(r"[\r\n]+", " ", str(name or clean_slug)).strip()[:80]
     clean_desc = re.sub(r'[\r\n"]+', " ", str(description or "")).strip()[:320]
-    when_lines = [f"- {re.sub(r'^[\\-\\*]\\s*', '', s).strip()}" for s in when_to_use if str(s).strip()] or [
-        f"- Use when handling tasks related to {clean_name}."
-    ]
-    input_lines = [f"- {re.sub(r'^[\\-\\*]\\s*', '', s).strip()}" for s in inputs if str(s).strip()] or [
+    when_lines = [
+        f"- {re.sub(r'^[\\-\\*]\\s*', '', s).strip()}"
+        for s in when_to_use
+        if str(s).strip()
+    ] or [f"- Use when handling tasks related to {clean_name}."]
+    input_lines = [
+        f"- {re.sub(r'^[\\-\\*]\\s*', '', s).strip()}" for s in inputs if str(s).strip()
+    ] or [
         "- `<target>`: Primary file, module, endpoint, or goal to apply this workflow to."
     ]
     step_lines = [
         f"{idx}. {re.sub(r'^(?:\\d+[.)]|[-*])\\s*', '', s).strip()}"
         for idx, s in enumerate([x for x in steps if str(x).strip()], start=1)
-    ] or ["1. Review target requirements and inspect workspace context before applying changes."]
-    edge_lines = [f"- {re.sub(r'^[\\-\\*]\\s*', '', s).strip()}" for s in edge_cases if str(s).strip()] or [
+    ] or [
+        "1. Review target requirements and inspect workspace context before applying changes."
+    ]
+    edge_lines = [
+        f"- {re.sub(r'^[\\-\\*]\\s*', '', s).strip()}"
+        for s in edge_cases
+        if str(s).strip()
+    ] or [
         "- Validate inputs, permissions, and missing dependencies cleanly before execution."
     ]
-    verify_lines = [f"- {re.sub(r'^[\\-\\*]\\s*', '', s).strip()}" for s in verification if str(s).strip()] or [
+    verify_lines = [
+        f"- {re.sub(r'^[\\-\\*]\\s*', '', s).strip()}"
+        for s in verification
+        if str(s).strip()
+    ] or [
         "- Run unit/syntax/integration verification after completion to confirm zero regressions."
     ]
-    return "\n".join([
-        "---",
-        f"name: {clean_slug}",
-        f'description: "{clean_desc}"',
-        f"scope: {scope}",
-        f"slash_command: /{clean_slug}",
-        f"source: {source}",
-        "---",
-        "",
-        f"# {clean_name}",
-        "",
-        "## When to Use",
-        *when_lines,
-        "",
-        "## Inputs & Parameters",
-        *input_lines,
-        "",
-        "## Workflow Steps",
-        *step_lines,
-        "",
-        "## Edge Cases & Error Handling",
-        *edge_lines,
-        "",
-        "## Verification",
-        *verify_lines,
-    ])
+    return "\n".join(
+        [
+            "---",
+            f"name: {clean_slug}",
+            f'description: "{clean_desc}"',
+            f"scope: {scope}",
+            f"slash_command: /{clean_slug}",
+            f"source: {source}",
+            "---",
+            "",
+            f"# {clean_name}",
+            "",
+            "## When to Use",
+            *when_lines,
+            "",
+            "## Inputs & Parameters",
+            *input_lines,
+            "",
+            "## Workflow Steps",
+            *step_lines,
+            "",
+            "## Edge Cases & Error Handling",
+            *edge_lines,
+            "",
+            "## Verification",
+            *verify_lines,
+        ]
+    )
 
 
 def _extract_concrete_techniques(user_prompt: str, assistant_reply: str) -> list[str]:
@@ -636,29 +956,51 @@ def _extract_concrete_techniques(user_prompt: str, assistant_reply: str) -> list
 
     if re.search(r"<!doctype\s+html|<html\b", low):
         if "<style" in low and "<script" in low:
-            techniques.append("Supports clean self-contained single-file HTML/CSS/JS delivery when requested.")
+            techniques.append(
+                "Supports clean self-contained single-file HTML/CSS/JS delivery when requested."
+            )
         else:
-            techniques.append("Separates HTML structure, CSS variables/layout, and JS logic cleanly.")
+            techniques.append(
+                "Separates HTML structure, CSS variables/layout, and JS logic cleanly."
+            )
     if "tailwind" in low:
         techniques.append("Tailwind CSS utility styling convention.")
     if "localstorage" in low:
         techniques.append("Persists client UI state cleanly via localStorage.")
-    if re.search(r"--[a-z0-9\-]+\s*:", low) or "dark mode" in low or "dark theme" in u_low:
+    if (
+        re.search(r"--[a-z0-9\-]+\s*:", low)
+        or "dark mode" in low
+        or "dark theme" in u_low
+    ):
         techniques.append("Uses CSS design tokens with clean dark/light theme support.")
     if "addEventListener".lower() in low or "aria-" in low:
-        techniques.append("Uses explicit DOM event listeners and semantic accessibility attributes.")
+        techniques.append(
+            "Uses explicit DOM event listeners and semantic accessibility attributes."
+        )
     if "fastapi" in low:
-        techniques.append("Uses FastAPI route handlers with typed request/response validation.")
+        techniques.append(
+            "Uses FastAPI route handlers with typed request/response validation."
+        )
     if "unittest" in low or "pytest" in low:
         techniques.append("Includes runnable automated unit/regression tests.")
     if "fetch(" in low or "async def" in low:
-        techniques.append("Handles async I/O cleanly with explicit try/catch and error states.")
+        techniques.append(
+            "Handles async I/O cleanly with explicit try/catch and error states."
+        )
     if re.search(r"\b(no\s+emoji|without\s+emoji|emoji\s+(?:epa|ayin))\b", u_low):
-        techniques.append("Avoid Unicode emojis in generated UI; use clean SVG/text badges.")
+        techniques.append(
+            "Avoid Unicode emojis in generated UI; use clean SVG/text badges."
+        )
     if re.search(r"\b(vanilla|plain|pure|no\s+framework|without\s+react)\b", u_low):
-        techniques.append("Prefer lightweight vanilla HTML/CSS/JS without heavy bundler overhead.")
-    if re.search(r"\b(singlish|sinhala)\b", u_low) or re.search(r"\b(hadanna|hadamu|kiyanna|karanna|mokakda|thiyenawa)\b", u_low):
-        techniques.append("Communicate workflow explanations clearly in user's Singlish/Sinhala style when prompted in it.")
+        techniques.append(
+            "Prefer lightweight vanilla HTML/CSS/JS without heavy bundler overhead."
+        )
+    if re.search(r"\b(singlish|sinhala)\b", u_low) or re.search(
+        r"\b(hadanna|hadamu|kiyanna|karanna|mokakda|thiyenawa)\b", u_low
+    ):
+        techniques.append(
+            "Communicate workflow explanations clearly in user's Singlish/Sinhala style when prompted in it."
+        )
 
     return techniques[:6]
 
@@ -720,14 +1062,20 @@ class SkillDistiller:
         prev_usage = int((existing or {}).get("usage_count", 0) or 0)
         new_usage = prev_usage + 1
         prev_tags = [str(t) for t in ((existing or {}).get("tags") or [])]
-        merged_tags = list(dict.fromkeys([t.lower() for t in (prev_tags + tags) if t]))[:18]
+        merged_tags = list(dict.fromkeys([t.lower() for t in (prev_tags + tags) if t]))[
+            :18
+        ]
 
         # Extract existing bullet points from previous SKILL.md if present
         existing_bullets: list[str] = []
         if existing and existing.get("skill_prompt"):
             for line in str(existing["skill_prompt"]).splitlines():
                 line_s = line.strip()
-                if line_s.startswith("- ") and not line_s.startswith("- Use when ") and not line_s.startswith("- Verify "):
+                if (
+                    line_s.startswith("- ")
+                    and not line_s.startswith("- Use when ")
+                    and not line_s.startswith("- Verify ")
+                ):
                     existing_bullets.append(line_s[2:].strip())
                 elif re.match(r"^\d+\.\s+", line_s):
                     existing_bullets.append(re.sub(r"^\d+\.\s+", "", line_s).strip())
@@ -745,14 +1093,22 @@ class SkillDistiller:
             slug=slug,
             description=desc[:240],
             when_to_use=[f"Use when the task involves: {', '.join(merged_tags[:6])}."],
-            inputs=["`<target>`: Workspace file, component, or query matching this workflow."],
+            inputs=[
+                "`<target>`: Workspace file, component, or query matching this workflow."
+            ],
             steps=merged_bullets,
-            edge_cases=["Confirm zero hardcoded secrets or placeholders before finalizing output."],
-            verification=["Run relevant tests or syntax checks for all modified files."],
+            edge_cases=[
+                "Confirm zero hardcoded secrets or placeholders before finalizing output."
+            ],
+            verification=[
+                "Run relevant tests or syntax checks for all modified files."
+            ],
             scope="global",
             source="distilled-chat",
         )
-        skill_md_compat = [f"# {name}", f"Core Practice: {default_guidance}"] + [f"- {b}" for b in merged_bullets]
+        skill_md_compat = [f"# {name}", f"Core Practice: {default_guidance}"] + [
+            f"- {b}" for b in merged_bullets
+        ]
         _ = skill_md_compat
 
         manifest: dict[str, Any] = {
@@ -810,21 +1166,36 @@ class SkillDistiller:
         if not u_txt or not a_txt:
             return None
         # Reject secret-containing conversations fail-closed
-        if ingest.scan_secret_content(u_txt) is not None or ingest.scan_secret_content(a_txt) is not None:
+        if (
+            ingest.scan_secret_content(u_txt) is not None
+            or ingest.scan_secret_content(a_txt) is not None
+        ):
             return None
 
         combined = f"{u_txt}\n{a_txt}"
-        has_code_or_build = (
-            "```" in a_txt
-            or bool(re.search(r"\b(build|create|make|implement|design|refactor|fix|debug|hadanna|hadamu|liyamu)\b", u_txt, re.I))
+        has_code_or_build = "```" in a_txt or bool(
+            re.search(
+                r"\b(build|create|make|implement|design|refactor|fix|debug|hadanna|hadamu|liyamu)\b",
+                u_txt,
+                re.I,
+            )
         )
         has_pref_signal = bool(
-            re.search(r"\b(prefer|always|never|style|theme|vanilla|framework|no\s+emoji|singlish|sinhala)\b", u_txt, re.I)
+            re.search(
+                r"\b(prefer|always|never|style|theme|vanilla|framework|no\s+emoji|singlish|sinhala)\b",
+                u_txt,
+                re.I,
+            )
         )
 
         # Skip tiny trivial greetings/one-line Q&A unless force_save=True
-        substantive_code = ("```" in a_txt and len(a_txt) >= 40 and has_code_or_build)
-        if not force_save and not substantive_code and not (has_code_or_build and len(a_txt) >= 160) and not has_pref_signal:
+        substantive_code = "```" in a_txt and len(a_txt) >= 40 and has_code_or_build
+        if (
+            not force_save
+            and not substantive_code
+            and not (has_code_or_build and len(a_txt) >= 160)
+            and not has_pref_signal
+        ):
             return None
 
         techniques = _extract_concrete_techniques(u_txt, a_txt)
@@ -852,8 +1223,20 @@ class SkillDistiller:
 
         # 2. User Working-Style & Preference Skill (cross-cutting across all chats)
         style_notes = [
-            t for t in techniques
-            if any(k in t.lower() for k in ("emoji", "vanilla", "singlish", "sinhala", "dark", "self-contained", "test"))
+            t
+            for t in techniques
+            if any(
+                k in t.lower()
+                for k in (
+                    "emoji",
+                    "vanilla",
+                    "singlish",
+                    "sinhala",
+                    "dark",
+                    "self-contained",
+                    "test",
+                )
+            )
         ]
         if has_pref_signal or style_notes:
             if not style_notes and has_pref_signal:
@@ -864,7 +1247,16 @@ class SkillDistiller:
                 name="Learned: User Working Style & Habits",
                 category="User Workflow Style",
                 icon="user",
-                tags=["style", "preference", "workflow", "user", "habit", "web", "code", "chat"],
+                tags=[
+                    "style",
+                    "preference",
+                    "workflow",
+                    "user",
+                    "habit",
+                    "web",
+                    "code",
+                    "chat",
+                ],
                 new_notes=style_notes,
                 default_guidance="Adapt architecture, UI theme, language register (Sinhala/Singlish/English), and code structure to the user's demonstrated habits.",
                 source_session_id=session_id,
@@ -895,7 +1287,9 @@ class SkillDistiller:
         # 3. Fallback custom workflow capture if user explicitly requested save
         if force_save and first_learned is None:
             words = [w.lower() for w in re.findall(r"[a-zA-Z0-9]{3,}", u_txt)][:4]
-            slug = "learned_custom_" + ("_".join(words) if words else str(int(time.time())))
+            slug = "learned_custom_" + (
+                "_".join(words) if words else str(int(time.time()))
+            )
             snippet = re.sub(r"[\r\n]+", " ", a_txt)[:180].strip()
             first_learned = self._upsert_learned_skill(
                 skill_id=slug[:48],
@@ -930,19 +1324,34 @@ class SkillDistiller:
             t_title = str(task_summary.get("title") or "").strip()
             t_goal = str(task_summary.get("goal") or "").strip()
             t_chk = [
-                f"- [{ 'x' if item.get('completed') else ' ' }] {item.get('task', '')}"
+                f"- [{'x' if item.get('completed') else ' '}] {item.get('task', '')}"
                 for item in (task_summary.get("checklist") or [])
                 if isinstance(item, dict) and item.get("task")
             ]
-            t_deliv = [str(d) for d in (task_summary.get("deliverables") or []) if str(d).strip()]
-            t_logs = [str(l.get("message") or l) if isinstance(l, dict) else str(l) for l in (task_summary.get("logs") or [])[-8:]]
+            t_deliv = [
+                str(d)
+                for d in (task_summary.get("deliverables") or [])
+                if str(d).strip()
+            ]
+            t_logs = [
+                str(l.get("message") or l) if isinstance(l, dict) else str(l)
+                for l in (task_summary.get("logs") or [])[-8:]  # noqa: E741
+            ]
             primary_goal = primary_goal or f"{t_title}: {t_goal}".strip(": ")
             segments.append(
                 "\n".join(
                     [f"Task Title: {t_title}", f"Objective: {t_goal}"]
                     + (["Checklist:", *t_chk] if t_chk else [])
-                    + (["Deliverables:", *[f"- {d}" for d in t_deliv]] if t_deliv else [])
-                    + (["Execution Log:", *[f"- {x}" for x in t_logs]] if t_logs else [])
+                    + (
+                        ["Deliverables:", *[f"- {d}" for d in t_deliv]]
+                        if t_deliv
+                        else []
+                    )
+                    + (
+                        ["Execution Log:", *[f"- {x}" for x in t_logs]]
+                        if t_logs
+                        else []
+                    )
                 )
             )
             source = "distilled-cowork"
@@ -968,14 +1377,26 @@ class SkillDistiller:
 
         raw_transcript = "\n\n".join(s for s in segments if s.strip()).strip()
         if not raw_transcript:
-            return {"success": False, "error": "Provide a conversation turn, session history, or Cowork task to distill."}
+            return {
+                "success": False,
+                "error": "Provide a conversation turn, session history, or Cowork task to distill.",
+            }
 
         # Fail-closed security checks before synthesis or storage
         if ingest.scan_secret_content(raw_transcript) is not None:
-            return {"success": False, "error": "Rejected: Secret or credential pattern detected in source workflow."}
-        pre_scan = PluginScanner.scan({"id": "draft_probe", "name": primary_goal[:60] or "Draft"}, skill_text=raw_transcript)
+            return {
+                "success": False,
+                "error": "Rejected: Secret or credential pattern detected in source workflow.",
+            }
+        pre_scan = PluginScanner.scan(
+            {"id": "draft_probe", "name": primary_goal[:60] or "Draft"},
+            skill_text=raw_transcript,
+        )
         if pre_scan.blocked:
-            return {"success": False, "error": "Rejected: Unsafe instruction override or XSS/script pattern detected in source workflow."}
+            return {
+                "success": False,
+                "error": "Rejected: Unsafe instruction override or XSS/script pattern detected in source workflow.",
+            }
 
         safe_transcript = _generalize_workflow_literals(
             ingest.defang_envelope_markers(raw_transcript).replace("[[SRC:", "[ [SRC:"),
@@ -983,8 +1404,12 @@ class SkillDistiller:
         )
 
         # Infer baseline metadata deterministically
-        matched_domain = next((d for d in _SKILL_DOMAINS if d["detect_re"].search(safe_transcript)), None)
-        techniques = _extract_concrete_techniques(primary_goal, primary_reply or safe_transcript)
+        matched_domain = next(
+            (d for d in _SKILL_DOMAINS if d["detect_re"].search(safe_transcript)), None
+        )
+        techniques = _extract_concrete_techniques(
+            primary_goal, primary_reply or safe_transcript
+        )
 
         # Extract candidate steps from numbered lists or shell/code commands
         extracted_steps: list[str] = []
@@ -995,7 +1420,7 @@ class SkillDistiller:
             elif re.match(r"^[-*]\s+\*\*[^*]+\*\*", ls):
                 extracted_steps.append(ls[2:].strip()[:220])
         if not extracted_steps and isinstance(task_summary, dict):
-            for item in (task_summary.get("checklist") or []):
+            for item in task_summary.get("checklist") or []:
                 if isinstance(item, dict) and item.get("task"):
                     extracted_steps.append(str(item["task"]).strip()[:220])
         for tech in techniques:
@@ -1008,11 +1433,45 @@ class SkillDistiller:
                 "Verify behavior with syntax/unit/runtime checks before finalizing.",
             ]
 
-        words = [w.lower() for w in re.findall(r"[a-zA-Z0-9]{3,}", primary_goal or safe_transcript) if w.lower() not in {"the", "and", "for", "with", "this", "that", "how", "what", "meka", "eka", "hadanna"}][:4]
-        default_slug = sanitize_skill_slug("-".join(words) if words else (matched_domain["slug"].replace("learned_", "") if matched_domain else "custom-workflow"))
-        default_title = " ".join(w.title() for w in default_slug.split("-"))[:64] or "Custom Workflow"
-        default_category = matched_domain["category"] if matched_domain else "Workflow Skill"
-        default_tags = list(dict.fromkeys((matched_domain["tags"][:5] if matched_domain else []) + words))[:8] or ["workflow"]
+        words = [
+            w.lower()
+            for w in re.findall(r"[a-zA-Z0-9]{3,}", primary_goal or safe_transcript)
+            if w.lower()
+            not in {
+                "the",
+                "and",
+                "for",
+                "with",
+                "this",
+                "that",
+                "how",
+                "what",
+                "meka",
+                "eka",
+                "hadanna",
+            }
+        ][:4]
+        default_slug = sanitize_skill_slug(
+            "-".join(words)
+            if words
+            else (
+                matched_domain["slug"].replace("learned_", "")
+                if matched_domain
+                else "custom-workflow"
+            )
+        )
+        default_title = (
+            " ".join(w.title() for w in default_slug.split("-"))[:64]
+            or "Custom Workflow"
+        )
+        default_category = (
+            matched_domain["category"] if matched_domain else "Workflow Skill"
+        )
+        default_tags = list(
+            dict.fromkeys(
+                (matched_domain["tags"][:5] if matched_domain else []) + words
+            )
+        )[:8] or ["workflow"]
         default_desc = f"Executes the {default_title} workflow. Use when the user asks to {' '.join(words[:4]) or 'repeat this workflow'}."
 
         meta = {
@@ -1056,17 +1515,43 @@ class SkillDistiller:
                     m_json = re.search(r"\{[\s\S]*\}", raw_llm)
                     if m_json:
                         parsed = json.loads(m_json.group(0))
-                        if isinstance(parsed, dict) and isinstance(parsed.get("steps"), list) and parsed["steps"]:
+                        if (
+                            isinstance(parsed, dict)
+                            and isinstance(parsed.get("steps"), list)
+                            and parsed["steps"]
+                        ):
                             if ingest.scan_secret_content(json.dumps(parsed)) is None:
-                                meta["name"] = str(parsed.get("name") or meta["name"])[:80]
-                                meta["slug"] = sanitize_skill_slug(str(parsed.get("slug") or meta["slug"]))
-                                meta["category"] = str(parsed.get("category") or meta["category"])[:48]
-                                meta["description"] = str(parsed.get("description") or meta["description"])[:320]
+                                meta["name"] = str(parsed.get("name") or meta["name"])[
+                                    :80
+                                ]
+                                meta["slug"] = sanitize_skill_slug(
+                                    str(parsed.get("slug") or meta["slug"])
+                                )
+                                meta["category"] = str(
+                                    parsed.get("category") or meta["category"]
+                                )[:48]
+                                meta["description"] = str(
+                                    parsed.get("description") or meta["description"]
+                                )[:320]
                                 if isinstance(parsed.get("tags"), list):
-                                    meta["tags"] = [str(t).lower()[:32] for t in parsed["tags"] if str(t).strip()][:10] or meta["tags"]
-                                for k in ("when_to_use", "inputs", "steps", "edge_cases", "verification"):
+                                    meta["tags"] = [
+                                        str(t).lower()[:32]
+                                        for t in parsed["tags"]
+                                        if str(t).strip()
+                                    ][:10] or meta["tags"]
+                                for k in (
+                                    "when_to_use",
+                                    "inputs",
+                                    "steps",
+                                    "edge_cases",
+                                    "verification",
+                                ):
                                     if isinstance(parsed.get(k), list) and parsed[k]:
-                                        meta[k] = [str(x).strip()[:260] for x in parsed[k] if str(x).strip()][:8]
+                                        meta[k] = [
+                                            str(x).strip()[:260]
+                                            for x in parsed[k]
+                                            if str(x).strip()
+                                        ][:8]
                                 used_llm = True
             except Exception:
                 used_llm = False
@@ -1087,11 +1572,20 @@ class SkillDistiller:
         prefix = "proj_" if target_scope == "project" else "skill_"
         skill_id = f"{prefix}{meta['slug'].replace('-', '_')}"[:56]
         scan_res = PluginScanner.scan(
-            {"id": skill_id, "name": meta["name"], "description": meta["description"], "category": meta["category"]},
+            {
+                "id": skill_id,
+                "name": meta["name"],
+                "description": meta["description"],
+                "category": meta["category"],
+            },
             skill_text=skill_md,
         )
         if scan_res.blocked:
-            return {"success": False, "error": "Distilled draft blocked by PluginScanner security policy.", "scan": scan_res.to_dict()}
+            return {
+                "success": False,
+                "error": "Distilled draft blocked by PluginScanner security policy.",
+                "scan": scan_res.to_dict(),
+            }
 
         return {
             "success": True,
@@ -1130,16 +1624,34 @@ class SkillDistiller:
         if not clean_md:
             return {"success": False, "error": "SKILL.md content cannot be empty."}
         if ingest.scan_secret_content(f"{name}\n{description}\n{clean_md}") is not None:
-            return {"success": False, "error": "Rejected: Secret or credential material detected in SKILL.md."}
+            return {
+                "success": False,
+                "error": "Rejected: Secret or credential material detected in SKILL.md.",
+            }
 
         fm, _ = parse_skill_md_frontmatter(clean_md)
         clean_slug = sanitize_skill_slug(slug or fm.get("name") or name)
-        clean_name = re.sub(r"[\r\n]+", " ", str(name or fm.get("name") or clean_slug)).strip()[:80]
-        clean_desc = re.sub(r"[\r\n]+", " ", str(description or fm.get("description") or f"Workflow skill {clean_name}")).strip()[:320]
+        clean_name = re.sub(
+            r"[\r\n]+", " ", str(name or fm.get("name") or clean_slug)
+        ).strip()[:80]
+        clean_desc = re.sub(
+            r"[\r\n]+",
+            " ",
+            str(description or fm.get("description") or f"Workflow skill {clean_name}"),
+        ).strip()[:320]
         target_scope = "project" if (scope == "project" and project_path) else "global"
-        final_id = re.sub(r"[^a-zA-Z0-9_\-]", "_", skill_id or f"{'proj_' if target_scope == 'project' else 'skill_'}{clean_slug.replace('-', '_')}")[:56]
+        final_id = re.sub(
+            r"[^a-zA-Z0-9_\-]",
+            "_",
+            skill_id
+            or f"{'proj_' if target_scope == 'project' else 'skill_'}{clean_slug.replace('-', '_')}",
+        )[:56]
 
-        tag_list = [re.sub(r"[^a-zA-Z0-9_\-]", "", str(t).lower()) for t in (tags or []) if str(t).strip()]
+        tag_list = [
+            re.sub(r"[^a-zA-Z0-9_\-]", "", str(t).lower())
+            for t in (tags or [])
+            if str(t).strip()
+        ]
         if not tag_list:
             tag_list = [w for w in clean_slug.split("-") if len(w) >= 2][:6]
 
@@ -1184,7 +1696,10 @@ class SkillDistiller:
     ) -> LearnedSkillSummary | None:
         """Distills reusable skills after a MultiAgentTeam or Cowork sprint finishes."""
         file_names = list((code_updates or {}).keys())
-        sample_code = "\n".join(f"File {k}:\n{(v or '')[:600]}" for k, v in list((code_updates or {}).items())[:3])
+        sample_code = "\n".join(
+            f"File {k}:\n{(v or '')[:600]}"
+            for k, v in list((code_updates or {}).items())[:3]
+        )
         notes_blob = f"Plan: {plan[:400]}\nFiles: {', '.join(file_names)}\nQA: {qa_verdict[:250]}\n{sample_code}"
         return self.learn_from_chat_turn(
             user_prompt=task_prompt,
@@ -1200,7 +1715,12 @@ class SkillDistiller:
         for p in self.plugin_mgr.load_all_custom_plugins():
             if p.get("auto_learned") or str(p.get("id", "")).startswith("learned_"):
                 learned.append(p)
-        learned.sort(key=lambda x: (-int(x.get("usage_count", 0) or 0), -float(x.get("updated_at", 0.0) or 0.0)))
+        learned.sort(
+            key=lambda x: (
+                -int(x.get("usage_count", 0) or 0),
+                -float(x.get("updated_at", 0.0) or 0.0),
+            )
+        )
         return learned
 
     def _instincts_path(self) -> Path:
@@ -1220,7 +1740,10 @@ class SkillDistiller:
         p = self._instincts_path()
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"version": 2, "instincts": items[-200:]}, indent=2), encoding="utf-8")
+        tmp.write_text(
+            json.dumps({"version": 2, "instincts": items[-200:]}, indent=2),
+            encoding="utf-8",
+        )
         tmp.replace(p)
 
     def record_instinct(
@@ -1239,14 +1762,19 @@ class SkillDistiller:
         combined = f"{t_clean}\n{a_clean}"
         if ingest.scan_secret_content(combined) is not None:
             return None
-        scan = PluginScanner.scan({"id": "instinct", "name": t_clean, "description": a_clean}, skill_text=a_clean)
+        scan = PluginScanner.scan(
+            {"id": "instinct", "name": t_clean, "description": a_clean},
+            skill_text=a_clean,
+        )
         if scan.blocked:
             return None
 
         t_clean = ingest.defang_envelope_markers(t_clean)
         a_clean = ingest.defang_envelope_markers(a_clean)
         proj_id = compute_project_scope_id(project_path)
-        iid = hashlib.sha256(f"{domain.lower()}|{a_clean.lower()}".encode("utf-8")).hexdigest()[:12]
+        iid = hashlib.sha256(
+            f"{domain.lower()}|{a_clean.lower()}".encode("utf-8")
+        ).hexdigest()[:12]
 
         items = self._load_instincts()
         existing = next((x for x in items if x.get("id") == iid), None)
@@ -1266,8 +1794,18 @@ class SkillDistiller:
             self._save_instincts(items)
             return rec
 
-        pids = list(dict.fromkeys([str(p) for p in (existing.get("project_ids") or [])] + [proj_id]))
-        conf = round(min(0.98, float(existing.get("confidence", 0.55)) + max(0.05, confidence_delta)), 2)
+        pids = list(
+            dict.fromkeys(
+                [str(p) for p in (existing.get("project_ids") or [])] + [proj_id]
+            )
+        )
+        conf = round(
+            min(
+                0.98,
+                float(existing.get("confidence", 0.55)) + max(0.05, confidence_delta),
+            ),
+            2,
+        )
         ev_cnt = int(existing.get("evidence_count", 1) or 1) + 1
         # Promote project-scoped instinct to global once verified in >=2 distinct workspaces with >=0.85 confidence
         distinct_real = [p for p in pids if p != "global"]
@@ -1282,9 +1820,17 @@ class SkillDistiller:
         existing["scope"] = "global" if promoted_global else "project"
         existing["updated_at"] = time.time()
         self._save_instincts(items)
-        return InstinctRecord(**{k: existing[k] for k in InstinctRecord.__dataclass_fields__ if k in existing})
+        return InstinctRecord(
+            **{
+                k: existing[k]
+                for k in InstinctRecord.__dataclass_fields__
+                if k in existing
+            }
+        )
 
-    def list_instincts(self, project_path: str = "", include_global: bool = True) -> list[dict[str, Any]]:
+    def list_instincts(
+        self, project_path: str = "", include_global: bool = True
+    ) -> list[dict[str, Any]]:
         """Returns global and matching-project instincts without cross-project contamination."""
         proj_id = compute_project_scope_id(project_path)
         items = self._load_instincts()
@@ -1297,18 +1843,29 @@ class SkillDistiller:
                     filtered.append(it)
             elif proj_id != "global" and proj_id in pids:
                 filtered.append(it)
-        filtered.sort(key=lambda x: (-float(x.get("confidence", 0.0)), -int(x.get("evidence_count", 0))))
+        filtered.sort(
+            key=lambda x: (
+                -float(x.get("confidence", 0.0)),
+                -int(x.get("evidence_count", 0)),
+            )
+        )
         return filtered
 
-    def format_instincts_context(self, project_path: str = "", max_chars: int = 700) -> str:
+    def format_instincts_context(
+        self, project_path: str = "", max_chars: int = 700
+    ) -> str:
         """Formats highest-confidence scoped instincts concisely for prompt injection."""
-        instincts = [i for i in self.list_instincts(project_path=project_path) if float(i.get("confidence", 0.0)) >= 0.60]
+        instincts = [
+            i
+            for i in self.list_instincts(project_path=project_path)
+            if float(i.get("confidence", 0.0)) >= 0.60
+        ]
         if not instincts:
             return ""
         lines: list[str] = []
         used = 0
         for ins in instincts[:5]:
-            entry = f"- [Instinct:{ins.get('scope','project')} conf={ins.get('confidence',0.6):.2f}] {ins.get('action')}"
+            entry = f"- [Instinct:{ins.get('scope', 'project')} conf={ins.get('confidence', 0.6):.2f}] {ins.get('action')}"
             if used + len(entry) + 1 > max_chars:
                 break
             lines.append(entry)
@@ -1324,12 +1881,16 @@ class SkillDistiller:
         force_skill_ids: Sequence[str] | None = None,
     ) -> tuple[str, list[dict[str, Any]]]:
         """Selects relevant learned/workspace/agency skills + scoped instincts for prompt injection."""
-        instinct_blk = self.format_instincts_context(project_path=project_path, max_chars=min(650, max_chars // 3))
-        skill_budget = max(800, max_chars - (len(instinct_blk) + 20 if instinct_blk else 0))
+        instinct_blk = self.format_instincts_context(
+            project_path=project_path, max_chars=min(650, max_chars // 3)
+        )
+        skill_budget = max(
+            800, max_chars - (len(instinct_blk) + 20 if instinct_blk else 0)
+        )
         selected = self.plugin_mgr.select_active_skills(
             query=query,
             base_catalog=base_catalog,
-            max_items=6,
+            max_items=8,
             project_path=project_path,
             force_skill_ids=force_skill_ids,
         )
@@ -1339,6 +1900,7 @@ class SkillDistiller:
             max_chars=skill_budget,
             project_path=project_path,
             force_skill_ids=force_skill_ids,
+            preselected=selected,
         )
         if instinct_blk:
             ctx = f"{ctx}\n\n# Active Scoped Instincts\n{instinct_blk}".strip()
@@ -1354,7 +1916,7 @@ class SkillDistiller:
                 "usage_count": s["usage_count"],
                 "forced": bool(s.get("forced", False)),
             }
-            for s in selected
+            for s in selected[:6]
             if s.get("id") and s["id"] != "_core_capabilities"
         ]
         return ctx, applied_meta
@@ -1363,7 +1925,13 @@ class SkillDistiller:
         """Safely increments usage_count when a skill is explicitly invoked via slash command."""
         try:
             target = next(
-                (p for p in self.plugin_mgr.load_all_custom_plugins(project_path=project_path) if p.get("id") == skill_id),
+                (
+                    p
+                    for p in self.plugin_mgr.load_all_custom_plugins(
+                        project_path=project_path
+                    )
+                    if p.get("id") == skill_id
+                ),
                 None,
             )
             if not target or target.get("scan_blocked"):
@@ -1374,7 +1942,12 @@ class SkillDistiller:
             if updated.get("scope") == "project" and project_path:
                 self.plugin_mgr.save_workspace_skill(project_path, updated)
             else:
-                self.plugin_mgr.save_plugin(updated, save_bundle_dir=bool((self.plugin_mgr.bundles_dir / skill_id).is_dir()))
+                self.plugin_mgr.save_plugin(
+                    updated,
+                    save_bundle_dir=bool(
+                        (self.plugin_mgr.bundles_dir / skill_id).is_dir()
+                    ),
+                )
         except Exception:
             pass
 
@@ -1394,43 +1967,78 @@ class SkillDistiller:
         and keeps only mutations that strictly beat the baseline pass rate.
         """
         existing = next(
-            (p for p in self.plugin_mgr.load_all_custom_plugins(project_path=project_path) if p.get("id") == skill_id),
+            (
+                p
+                for p in self.plugin_mgr.load_all_custom_plugins(
+                    project_path=project_path
+                )
+                if p.get("id") == skill_id
+            ),
             None,
         )
         if not existing:
-            return {"success": False, "error": f"Custom or learned skill '{skill_id}' not found."}
+            return {
+                "success": False,
+                "error": f"Custom or learned skill '{skill_id}' not found.",
+            }
 
-        orig_prompt = str(existing.get("raw_skill_md") or existing.get("skill_prompt") or existing.get("description") or "").strip()
+        orig_prompt = str(
+            existing.get("raw_skill_md")
+            or existing.get("skill_prompt")
+            or existing.get("description")
+            or ""
+        ).strip()
         if not orig_prompt:
             return {"success": False, "error": "Skill prompt body is empty."}
 
-        test_scenarios = list(scenarios or [
-            f"Apply '{existing.get('name', skill_id)}' cleanly to a minimal production task and note edge cases.",
-            f"Handle an incomplete or noisy user request while enforcing all guardrails of '{existing.get('name', skill_id)}'.",
-        ])[:4]
-        eval_criteria = list(criteria or [
-            "Follows explicit workflow constraints without inventing ungrounded facts or placeholders",
-            "Handles edge cases and error states cleanly with runnable concrete steps",
-            "Maintains concise direct formatting matching user language register",
-        ])[:6]
+        test_scenarios = list(
+            scenarios
+            or [
+                f"Apply '{existing.get('name', skill_id)}' cleanly to a minimal production task and note edge cases.",
+                f"Handle an incomplete or noisy user request while enforcing all guardrails of '{existing.get('name', skill_id)}'.",
+            ]
+        )[:4]
+        eval_criteria = list(
+            criteria
+            or [
+                "Follows explicit workflow constraints without inventing ungrounded facts or placeholders",
+                "Handles edge cases and error states cleanly with runnable concrete steps",
+                "Maintains concise direct formatting matching user language register",
+            ]
+        )[:6]
 
         def _evaluate_prompt(candidate_text: str) -> tuple[float, list[dict[str, Any]]]:
             total_checks = 0
             passed_checks = 0
             failures: list[dict[str, Any]] = []
             for idx, sc in enumerate(test_scenarios):
-                ok_exec, out_exec = llm_fn(f"<skill_under_test>\n{candidate_text}\n</skill_under_test>", sc)
+                ok_exec, out_exec = llm_fn(
+                    f"<skill_under_test>\n{candidate_text}\n</skill_under_test>", sc
+                )
                 if not ok_exec or not (out_exec or "").strip():
                     total_checks += len(eval_criteria)
-                    failures.append({"scenario_index": idx, "scenario": sc, "failed_criteria": list(eval_criteria), "output": ""})
+                    failures.append(
+                        {
+                            "scenario_index": idx,
+                            "scenario": sc,
+                            "failed_criteria": list(eval_criteria),
+                            "output": "",
+                        }
+                    )
                     continue
-                judge_sys = (
-                    "You are a strict binary skill evaluator. Reply ONLY as JSON lines or PASS/FAIL list for each numbered criterion."
+                judge_sys = "You are a strict binary skill evaluator. Reply ONLY as JSON lines or PASS/FAIL list for each numbered criterion."
+                crit_list = "\n".join(
+                    f"{ci + 1}. {c}" for ci, c in enumerate(eval_criteria)
                 )
-                crit_list = "\n".join(f"{ci + 1}. {c}" for ci, c in enumerate(eval_criteria))
                 judge_usr = f"Scenario: {sc}\nOutput:\n{out_exec[:1500]}\nCriteria:\n{crit_list}"
                 ok_j, out_j = llm_fn(judge_sys, judge_usr)
-                verdicts = re.findall(r"\b(PASS|YES|TRUE|FAIL|NO|FALSE)\b", (out_j or "").upper()) if ok_j else []
+                verdicts = (
+                    re.findall(
+                        r"\b(PASS|YES|TRUE|FAIL|NO|FALSE)\b", (out_j or "").upper()
+                    )
+                    if ok_j
+                    else []
+                )
                 sc_failed: list[str] = []
                 for ci, crit in enumerate(eval_criteria):
                     total_checks += 1
@@ -1440,7 +2048,14 @@ class SkillDistiller:
                     else:
                         sc_failed.append(crit)
                 if sc_failed:
-                    failures.append({"scenario_index": idx, "scenario": sc, "failed_criteria": sc_failed, "output": out_exec[:400]})
+                    failures.append(
+                        {
+                            "scenario_index": idx,
+                            "scenario": sc,
+                            "failed_criteria": sc_failed,
+                            "output": out_exec[:400],
+                        }
+                    )
             score = round(passed_checks / max(1, total_checks), 3)
             return score, failures
 
@@ -1462,7 +2077,9 @@ class SkillDistiller:
                 "You are the Mutator agent. Apply ONE surgical addition or refinement to fix the diagnosed gap. "
                 "Output the complete improved SKILL.md markdown without changing core safety guardrails."
             )
-            mut_usr = f"Diagnosis:\n{diagnosis[:600]}\n\nCurrent SKILL.md:\n{best_prompt}"
+            mut_usr = (
+                f"Diagnosis:\n{diagnosis[:600]}\n\nCurrent SKILL.md:\n{best_prompt}"
+            )
             ok_m, cand_prompt = llm_fn(mut_sys, mut_usr)
             cand_clean = (cand_prompt or "").strip()
             if not ok_m or len(cand_clean) < 20 or cand_clean == best_prompt:
@@ -1470,24 +2087,56 @@ class SkillDistiller:
 
             # Security Gate (B6/T39): reject any candidate containing secrets or prompt overrides
             if ingest.scan_secret_content(cand_clean) is not None:
-                changelog.append({"round": rnd, "kept": False, "reason": "Blocked: secret pattern detected in mutation"})
+                changelog.append(
+                    {
+                        "round": rnd,
+                        "kept": False,
+                        "reason": "Blocked: secret pattern detected in mutation",
+                    }
+                )
                 continue
             scan = PluginScanner.scan(
-                {"id": skill_id, "name": existing.get("name", skill_id), "description": existing.get("description", "")},
+                {
+                    "id": skill_id,
+                    "name": existing.get("name", skill_id),
+                    "description": existing.get("description", ""),
+                },
                 skill_text=cand_clean,
             )
             if scan.blocked:
-                changelog.append({"round": rnd, "kept": False, "reason": f"Blocked by PluginScanner: {'; '.join(scan.findings)}"})
+                changelog.append(
+                    {
+                        "round": rnd,
+                        "kept": False,
+                        "reason": f"Blocked by PluginScanner: {'; '.join(scan.findings)}",
+                    }
+                )
                 continue
 
             cand_score, cand_failures = _evaluate_prompt(cand_clean)
             if cand_score > best_score:
-                changelog.append({"round": rnd, "kept": True, "score_before": best_score, "score_after": cand_score, "diagnosis": diagnosis[:180]})
+                changelog.append(
+                    {
+                        "round": rnd,
+                        "kept": True,
+                        "score_before": best_score,
+                        "score_after": cand_score,
+                        "diagnosis": diagnosis[:180],
+                    }
+                )
                 best_score = cand_score
                 best_prompt = cand_clean
                 cur_failures = cand_failures
             else:
-                changelog.append({"round": rnd, "kept": False, "score_before": best_score, "score_after": cand_score, "reason": "Did not exceed best score; reverted"})
+                changelog.append(
+                    {
+                        "round": rnd,
+                        "kept": False,
+                        "score_before": best_score,
+                        "score_after": cand_score,
+                        "reason": "Did not exceed best score; reverted",
+                    }
+                )
 
         if best_prompt != orig_prompt and best_score > baseline_score:
             updated_item = dict(existing)
@@ -1563,26 +2212,60 @@ class SkillDistiller:
             from skill_eval import SkillGrader
 
         existing = next(
-            (p for p in self.plugin_mgr.load_all_custom_plugins(project_path=project_path) if p.get("id") == skill_id),
+            (
+                p
+                for p in self.plugin_mgr.load_all_custom_plugins(
+                    project_path=project_path
+                )
+                if p.get("id") == skill_id
+            ),
             None,
         )
         if not existing:
             return {"success": False, "error": f"Skill '{skill_id}' not found."}
-        skill_body = str(existing.get("raw_skill_md") or existing.get("skill_prompt") or existing.get("description") or "").strip()
+        skill_body = str(
+            existing.get("raw_skill_md")
+            or existing.get("skill_prompt")
+            or existing.get("description")
+            or ""
+        ).strip()
         all_runs = []
         last_with, last_base = "", ""
         n_runs = max(1, min(3, int(runs)))
         for idx in range(1, n_runs + 1):
             t0 = time.perf_counter()
-            ok_w, out_w = llm_fn(f"Apply skill instructions strictly:\n{skill_body[:2400]}", prompt)
+            ok_w, out_w = llm_fn(
+                f"Apply skill instructions strictly:\n{skill_body[:2400]}", prompt
+            )
             dt_w = (time.perf_counter() - t0) * 1000.0
             t1 = time.perf_counter()
-            ok_b, out_b = llm_fn("Solve cleanly using standard engineering judgment.", prompt)
+            ok_b, out_b = llm_fn(
+                "Solve cleanly using standard engineering judgment.", prompt
+            )
             dt_b = (time.perf_counter() - t1) * 1000.0
             last_with = out_w if ok_w else ""
             last_base = out_b if ok_b else ""
-            all_runs.append(SkillGrader.grade_output(last_with, assertions, eval_id=1, configuration="with_skill", run_number=idx, duration_ms=dt_w, baseline_output=last_base))
-            all_runs.append(SkillGrader.grade_output(last_base, assertions, eval_id=1, configuration="without_skill", run_number=idx, duration_ms=dt_b))
+            all_runs.append(
+                SkillGrader.grade_output(
+                    last_with,
+                    assertions,
+                    eval_id=1,
+                    configuration="with_skill",
+                    run_number=idx,
+                    duration_ms=dt_w,
+                    baseline_output=last_base,
+                )
+            )
+            all_runs.append(
+                SkillGrader.grade_output(
+                    last_base,
+                    assertions,
+                    eval_id=1,
+                    configuration="without_skill",
+                    run_number=idx,
+                    duration_ms=dt_b,
+                )
+            )
 
         summary = SkillGrader.aggregate_benchmark(all_runs)
         blind = SkillGrader.blind_ab_compare(last_with, last_base, assertions)

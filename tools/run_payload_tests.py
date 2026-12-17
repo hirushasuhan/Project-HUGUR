@@ -16,16 +16,13 @@ Addresses Findings CI and CJ:
 from __future__ import annotations
 
 import argparse
-import collections
 import datetime
 import hashlib
 import io
 import os
 import platform
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -72,7 +69,9 @@ EXACT_UNOVERLAYED_EXCLUSIONS: dict[str, str] = {
 }
 
 
-def generate_machine_header(payload_dir: Path | None = None, python_exe: str | None = None) -> str:
+def generate_machine_header(
+    payload_dir: Path | None = None, python_exe: str | None = None
+) -> str:
     """
     Finding CI: Automatically writes a machine and repo header directly from
     Windows CIM and Git queries. Ensures hardware profiles cannot be typed by hand.
@@ -82,11 +81,15 @@ def generate_machine_header(payload_dir: Path | None = None, python_exe: str | N
         "PAI PAYLOAD TEST RUN - VERIFIED SYSTEM AND REPOSITORY HEADER (Finding CI)",
         "=" * 80,
     ]
-    lines.append(f"Timestamp (UTC): {datetime.datetime.now(datetime.timezone.utc).isoformat()}")
+    lines.append(
+        f"Timestamp (UTC): {datetime.datetime.now(datetime.timezone.utc).isoformat()}"
+    )
 
     def run_cmd(args: list[str]) -> str:
         try:
-            return subprocess.run(args, capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=5).stdout.strip()
+            return subprocess.run(
+                args, capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=5
+            ).stdout.strip()
         except Exception:
             return "<failed>"
 
@@ -97,7 +100,13 @@ def generate_machine_header(payload_dir: Path | None = None, python_exe: str | N
     lines.append(f"Research Tree:   {res_tree}")
     lines.append(f"Core Tree:       {core_tree}")
 
-    core_bin = REPO_ROOT / "core" / "target" / "release" / ("pai-core.exe" if sys.platform == "win32" else "pai-core")
+    core_bin = (
+        REPO_ROOT
+        / "core"
+        / "target"
+        / "release"
+        / ("pai-core.exe" if sys.platform == "win32" else "pai-core")
+    )
     if core_bin.is_file():
         core_sha = hashlib.sha256(core_bin.read_bytes()).hexdigest()
         lines.append(f"pai-core SHA256: {core_sha}")
@@ -107,19 +116,33 @@ def generate_machine_header(payload_dir: Path | None = None, python_exe: str | N
     lines.append(f"Python Version:  {sys.version.splitlines()[0]}")
 
     if sys.platform == "win32":
+
         def run_ps(ps_cmd: str) -> str:
             try:
-                p = subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], capture_output=True, text=True, timeout=10)
+                p = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", ps_cmd],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
                 return p.stdout.strip()
             except Exception as e:
                 return f"<query error: {e}>"
 
-        cpu_info = run_ps("(Get-CimInstance Win32_Processor | Select-Object -First 1).Name")
-        cpu_cores = run_ps("(Get-CimInstance Win32_Processor | Select-Object -First 1).NumberOfCores")
-        cpu_logical = run_ps("(Get-CimInstance Win32_Processor | Select-Object -First 1).NumberOfLogicalProcessors")
+        cpu_info = run_ps(
+            "(Get-CimInstance Win32_Processor | Select-Object -First 1).Name"
+        )
+        cpu_cores = run_ps(
+            "(Get-CimInstance Win32_Processor | Select-Object -First 1).NumberOfCores"
+        )
+        cpu_logical = run_ps(
+            "(Get-CimInstance Win32_Processor | Select-Object -First 1).NumberOfLogicalProcessors"
+        )
         lines.append(f"Processor:       {cpu_info} ({cpu_cores}C / {cpu_logical}T)")
 
-        gpus = run_ps("(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join ', '")
+        gpus = run_ps(
+            "(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join ', '"
+        )
         lines.append(f"Video Controller:{gpus}")
 
         cs_man = run_ps("(Get-CimInstance Win32_ComputerSystem).Manufacturer")
@@ -127,14 +150,20 @@ def generate_machine_header(payload_dir: Path | None = None, python_exe: str | N
         ram_bytes = run_ps("(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory")
         try:
             ram_gb = round(int(ram_bytes) / (1024**3), 2)
-            lines.append(f"System Model:    {cs_man} {cs_mod} ({ram_gb} GB physical RAM)")
+            lines.append(
+                f"System Model:    {cs_man} {cs_mod} ({ram_gb} GB physical RAM)"
+            )
         except Exception:
             lines.append(f"System Model:    {cs_man} {cs_mod}")
 
         os_caption = run_ps("(Get-CimInstance Win32_OperatingSystem).Caption")
         os_ver = run_ps("(Get-CimInstance Win32_OperatingSystem).Version")
-        ubr = run_ps("(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' -ErrorAction SilentlyContinue).UBR")
-        lines.append(f"Operating System:{os_caption} [Version {os_ver}.{ubr}] {platform.architecture()[0]}")
+        ubr = run_ps(
+            "(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' -ErrorAction SilentlyContinue).UBR"
+        )
+        lines.append(
+            f"Operating System:{os_caption} [Version {os_ver}.{ubr}] {platform.architecture()[0]}"
+        )
 
     if payload_dir:
         lines.append(f"Payload Dir:     {Path(payload_dir).resolve()}")
@@ -165,7 +194,11 @@ class TemporaryPayloadOverlay:
         self.orig_sys_path = list(sys.path)
 
         # 1. Set PAI_CORE_BIN if payload has bin/pai-core.exe
-        core_bin = self.payload_dir / "bin" / ("pai-core.exe" if sys.platform == "win32" else "pai-core")
+        core_bin = (
+            self.payload_dir
+            / "bin"
+            / ("pai-core.exe" if sys.platform == "win32" else "pai-core")
+        )
         if core_bin.is_file():
             os.environ["PAI_CORE_BIN"] = str(core_bin)
 
@@ -178,7 +211,14 @@ class TemporaryPayloadOverlay:
                 payload_docs.mkdir(parents=True, exist_ok=True)
                 self.created_dirs.append(payload_docs)
             res = subprocess.run(
-                ["cmd", "/c", "mklink", "/J", str(payload_evidence), str(repo_evidence)],
+                [
+                    "cmd",
+                    "/c",
+                    "mklink",
+                    "/J",
+                    str(payload_evidence),
+                    str(repo_evidence),
+                ],
                 capture_output=True,
                 text=True,
             )
@@ -204,7 +244,9 @@ class TemporaryPayloadOverlay:
             str(self.payload_dir / "tools"),
         ]
         curr_py_path = os.environ.get("PYTHONPATH", "")
-        new_py_path = os.pathsep.join(extra_paths + ([curr_py_path] if curr_py_path else []))
+        new_py_path = os.pathsep.join(
+            extra_paths + ([curr_py_path] if curr_py_path else [])
+        )
         os.environ["PYTHONPATH"] = new_py_path
 
         for p in reversed(extra_paths):
@@ -220,7 +262,9 @@ class TemporaryPayloadOverlay:
         # Clean up junctions
         for j in reversed(self.created_junctions):
             if j.exists():
-                subprocess.run(["cmd", "/c", "rmdir", str(j)], capture_output=True, text=True)
+                subprocess.run(
+                    ["cmd", "/c", "rmdir", str(j)], capture_output=True, text=True
+                )
 
         # Clean up empty parent directories created for junctions
         for d in reversed(self.created_dirs):
@@ -256,7 +300,9 @@ def create_filtered_suite(
     return suite
 
 
-def _filter_suite(suite: unittest.TestSuite, exclude_ids: set[str]) -> unittest.TestSuite:
+def _filter_suite(
+    suite: unittest.TestSuite, exclude_ids: set[str]
+) -> unittest.TestSuite:
     filtered = unittest.TestSuite()
     for item in suite:
         if isinstance(item, unittest.TestSuite):
@@ -271,10 +317,20 @@ def _filter_suite(suite: unittest.TestSuite, exclude_ids: set[str]) -> unittest.
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="PAI Payload Test Suite Runner.")
-    parser.add_argument("--payload-dir", default=None, help="Path to assembled payload directory")
-    parser.add_argument("--python-exe", default=None, help="Path to Python executable to run tests with")
-    parser.add_argument("--no-overlay", action="store_true", help="Disable temporary read-only overlay")
-    parser.add_argument("--all-tests", action="store_true", help="Run without any exclusions even without overlay")
+    parser.add_argument(
+        "--payload-dir", default=None, help="Path to assembled payload directory"
+    )
+    parser.add_argument(
+        "--python-exe", default=None, help="Path to Python executable to run tests with"
+    )
+    parser.add_argument(
+        "--no-overlay", action="store_true", help="Disable temporary read-only overlay"
+    )
+    parser.add_argument(
+        "--all-tests",
+        action="store_true",
+        help="Run without any exclusions even without overlay",
+    )
     parser.add_argument(
         "--output-evidence",
         default="docs/evidence/payload_tests/run_payload_tests.txt",

@@ -29,7 +29,9 @@ class OfflineNetwork:
     def __init__(self, size_kb: int = 256):
         self.size_kb = size_kb
 
-    def query_live_knowledge(self, topic: str, max_bytes: int = 1 << 20, lang: str = "en") -> VerifiedPayload:
+    def query_live_knowledge(
+        self, topic: str, max_bytes: int = 1 << 20, lang: str = "en"
+    ) -> VerifiedPayload:
         sentence = f"{topic} is discussed here with varied vocabulary number %d about systems memory and reasoning. "
         text = "".join(sentence % i for i in range(self.size_kb * 1024 // 100))
         text = text[:max_bytes]
@@ -47,11 +49,18 @@ class BenchmarkReport:
 
     @property
     def passed(self) -> bool:
-        return self.all_purges_verified and self.retained_bytes_after_warmup <= self.tolerance_bytes
+        return (
+            self.all_purges_verified
+            and self.retained_bytes_after_warmup <= self.tolerance_bytes
+        )
 
 
-def run_purge_benchmark(agent: StatelessAgentCore, queries: list[str] = None, iterations: int = 8,
-                        tolerance_bytes: int = 256 * 1024) -> BenchmarkReport:
+def run_purge_benchmark(
+    agent: StatelessAgentCore,
+    queries: list[str] = None,
+    iterations: int = 8,
+    tolerance_bytes: int = 256 * 1024,
+) -> BenchmarkReport:
     queries = queries or DEFAULT_QUERIES
     started_here = not tracemalloc.is_tracing()
     if started_here:
@@ -66,7 +75,9 @@ def run_purge_benchmark(agent: StatelessAgentCore, queries: list[str] = None, it
             peak = max(peak, res.peak_ephemeral_bytes)
             times.append(res.execution_time_sec * 1000)
         retained = tracemalloc.get_traced_memory()[0] - baseline
-        return BenchmarkReport(iterations, all_ok, retained, tolerance_bytes, times, peak)
+        return BenchmarkReport(
+            iterations, all_ok, retained, tolerance_bytes, times, peak
+        )
     finally:
         if started_here:
             tracemalloc.stop()

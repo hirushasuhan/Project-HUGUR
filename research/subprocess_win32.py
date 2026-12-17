@@ -15,16 +15,6 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 _CREATE_NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010)
 
 
-def no_window_creationflags(existing: int = 0) -> int:
-    """Return creationflags with CREATE_NO_WINDOW on Windows unless CREATE_NEW_CONSOLE is set."""
-    flags = int(existing or 0)
-    if sys.platform != "win32":
-        return flags
-    if flags & _CREATE_NEW_CONSOLE:
-        return flags
-    return flags | CREATE_NO_WINDOW
-
-
 def no_window_kwargs(kwargs: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return a copy of subprocess kwargs with hidden console window flags on Windows."""
     out: dict[str, Any] = dict(kwargs or {})

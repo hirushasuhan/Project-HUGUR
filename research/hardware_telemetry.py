@@ -17,17 +17,19 @@ The tier policy constants below are the single source of truth. The docs
 
 from __future__ import annotations
 
+import ctypes
+import logging
 import os
 import sys
 import time
-import ctypes
-import logging
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 _log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1  # IPC contract version (see docs/ARCHITECTURE.md, "Telemetry IPC schema")
+SCHEMA_VERSION = (
+    1  # IPC contract version (see docs/ARCHITECTURE.md, "Telemetry IPC schema")
+)
 
 MiB = 1024 * 1024
 
@@ -59,7 +61,7 @@ class MEMORYSTATUSEX(ctypes.Structure):
 
 class SYSTEM_POWER_STATUS(ctypes.Structure):
     _fields_ = [
-        ("ACLineStatus", ctypes.c_ubyte),        # 0 = battery, 1 = AC, 255 = unknown
+        ("ACLineStatus", ctypes.c_ubyte),  # 0 = battery, 1 = AC, 255 = unknown
         ("BatteryFlag", ctypes.c_ubyte),
         ("BatteryLifePercent", ctypes.c_ubyte),  # 0-100, 255 = unknown
         ("SystemStatusFlag", ctypes.c_ubyte),
@@ -70,12 +72,14 @@ class SYSTEM_POWER_STATUS(ctypes.Structure):
 
 @dataclass
 class HardwareBudget:
-    compute_tier: str        # 'HIGH', 'BALANCED', 'COMPRESSED'
-    max_context_bytes: int   # Max bytes allowed in working RAM
+    compute_tier: str  # 'HIGH', 'BALANCED', 'COMPRESSED'
+    max_context_bytes: int  # Max bytes allowed in working RAM
     allow_speculation: bool  # Whether multi-branch reasoning is permitted
-    thread_pool_limit: int   # Concurrency limit
-    throttle_warning: str    # Human-readable explanation
-    reasons: list[str] = field(default_factory=list)  # Machine-readable downgrade reasons
+    thread_pool_limit: int  # Concurrency limit
+    throttle_warning: str  # Human-readable explanation
+    reasons: list[str] = field(
+        default_factory=list
+    )  # Machine-readable downgrade reasons
     avail_ram_mb: float | None = None  # Telemetry available RAM for model sizing checks
 
 
@@ -104,8 +108,8 @@ class HardwareTelemetry:
             "platform": sys.platform,
             "cpu_cores": self.cpu_count,
             "cpu_load_pct": cpu_load,
-            "total_ram_gb": None if total_b is None else round(total_b / 1024 ** 3, 2),
-            "avail_ram_gb": None if avail_b is None else round(avail_b / 1024 ** 3, 2),
+            "total_ram_gb": None if total_b is None else round(total_b / 1024**3, 2),
+            "avail_ram_gb": None if avail_b is None else round(avail_b / 1024**3, 2),
             "avail_ram_mb": None if avail_mb is None else round(avail_mb, 1),
             "memory_load_pct": load_pct,
             "battery": battery,  # {"percent": int|None, "on_ac": bool|None} or None (desktop)
@@ -207,6 +211,7 @@ class HardwareTelemetry:
             pass  # fall through to psutil
         try:
             import psutil  # optional dependency
+
             vm = psutil.virtual_memory()
             return vm.total, vm.available, int(vm.percent), "psutil"
         except Exception:
@@ -243,11 +248,21 @@ class HardwareTelemetry:
         try:
             if self.is_windows:
                 from ctypes import wintypes
+
                 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
-                idle, kern, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
-                if not kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user)):
+                idle, kern, user = (
+                    wintypes.FILETIME(),
+                    wintypes.FILETIME(),
+                    wintypes.FILETIME(),
+                )
+                if not kernel32.GetSystemTimes(
+                    ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user)
+                ):
                     return None
-                to_int = lambda ft: (ft.dwHighDateTime << 32) | ft.dwLowDateTime
+
+                def to_int(ft):
+                    return (ft.dwHighDateTime << 32) | ft.dwLowDateTime
+
                 i, k, u = to_int(idle), to_int(kern), to_int(user)
                 return i, k + u  # kernel time already includes idle time
             if self.is_linux:
@@ -263,7 +278,10 @@ class HardwareTelemetry:
         if cur is None:
             try:
                 import psutil
-                return float(psutil.cpu_percent(interval=self.cpu_sample_ms / 1000 or None))
+
+                return float(
+                    psutil.cpu_percent(interval=self.cpu_sample_ms / 1000 or None)
+                )
             except Exception:
                 return None
         prev = self._prev_cpu
@@ -285,13 +303,17 @@ class HardwareTelemetry:
         try:
             if self.is_windows:
                 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
-                kernel32.GetSystemPowerStatus.argtypes = [ctypes.POINTER(SYSTEM_POWER_STATUS)]
+                kernel32.GetSystemPowerStatus.argtypes = [
+                    ctypes.POINTER(SYSTEM_POWER_STATUS)
+                ]
                 st = SYSTEM_POWER_STATUS()
                 if not kernel32.GetSystemPowerStatus(ctypes.byref(st)):
                     return None
                 if st.BatteryFlag & 128:  # 128 = no system battery (desktop)
                     return None
-                pct = None if st.BatteryLifePercent == 255 else int(st.BatteryLifePercent)
+                pct = (
+                    None if st.BatteryLifePercent == 255 else int(st.BatteryLifePercent)
+                )
                 on_ac = None if st.ACLineStatus == 255 else bool(st.ACLineStatus)
                 return {"percent": pct, "on_ac": on_ac}
             if self.is_linux:
@@ -309,6 +331,7 @@ class HardwareTelemetry:
             pass
         try:
             import psutil
+
             b = psutil.sensors_battery()
             if b is not None:
                 return {"percent": int(b.percent), "on_ac": bool(b.power_plugged)}
@@ -319,21 +342,30 @@ class HardwareTelemetry:
 
 def format_snapshot(snap: dict[str, Any]) -> str:
     b: HardwareBudget = snap["budget"]
-    na = lambda v, unit="": "n/a" if v is None else f"{v}{unit}"
+
+    def na(v, unit=""):
+        return "n/a" if v is None else f"{v}{unit}"
+
     batt = snap["battery"]
-    batt_s = "none (desktop / unreadable)" if batt is None else f"{na(batt['percent'], '%')} ({'AC' if batt['on_ac'] else 'battery'})"
-    return "\n".join([
-        f"Platform / Source    : {snap['platform']} / {snap['source']}",
-        f"CPU Cores / Load     : {snap['cpu_cores']} / {na(snap['cpu_load_pct'], '%')}",
-        f"Total RAM            : {na(snap['total_ram_gb'], ' GB')}",
-        f"Available RAM        : {na(snap['avail_ram_gb'], ' GB')} ({na(snap['avail_ram_mb'], ' MB')})",
-        f"Memory Load          : {na(snap['memory_load_pct'], '%')}",
-        f"Battery              : {batt_s}",
-        f"Assigned Tier        : {b.compute_tier}",
-        f"Max Working Context  : {b.max_context_bytes / MiB:.1f} MB",
-        f"Concurrency / Spec.  : {b.thread_pool_limit} threads / speculation={'on' if b.allow_speculation else 'off'}",
-        f"Status Note          : {b.throttle_warning}",
-    ])
+    batt_s = (
+        "none (desktop / unreadable)"
+        if batt is None
+        else f"{na(batt['percent'], '%')} ({'AC' if batt['on_ac'] else 'battery'})"
+    )
+    return "\n".join(
+        [
+            f"Platform / Source    : {snap['platform']} / {snap['source']}",
+            f"CPU Cores / Load     : {snap['cpu_cores']} / {na(snap['cpu_load_pct'], '%')}",
+            f"Total RAM            : {na(snap['total_ram_gb'], ' GB')}",
+            f"Available RAM        : {na(snap['avail_ram_gb'], ' GB')} ({na(snap['avail_ram_mb'], ' MB')})",
+            f"Memory Load          : {na(snap['memory_load_pct'], '%')}",
+            f"Battery              : {batt_s}",
+            f"Assigned Tier        : {b.compute_tier}",
+            f"Max Working Context  : {b.max_context_bytes / MiB:.1f} MB",
+            f"Concurrency / Spec.  : {b.thread_pool_limit} threads / speculation={'on' if b.allow_speculation else 'off'}",
+            f"Status Note          : {b.throttle_warning}",
+        ]
+    )
 
 
 if __name__ == "__main__":

@@ -5,8 +5,6 @@ Measures pass@1 baseline on the frozen 20 hand-crafted coding tasks.
 
 import json
 import os
-import re
-import sys
 import time
 from typing import Any
 
@@ -14,24 +12,22 @@ from eval_m1_dataset import TASKS
 from hardware_telemetry import HardwareBudget
 from reasoner import LocalLLMReasoner, TemplateReasoner
 
-
-def extract_python_code(raw_text: str) -> str:
-    """Extracts python code from markdown fence or returns raw code."""
-    # Match ```python ... ``` or ``` ... ```
-    pattern = r"```(?:python)?\s*([\s\S]*?)```"
-    matches = re.findall(pattern, raw_text, re.IGNORECASE)
-    if matches:
-        return matches[0].strip()
-    return raw_text.strip()
-
+if __package__:
+    from .code_extraction import extract_python_code
+else:
+    from code_extraction import extract_python_code
 
 from safe_code_runner import run_isolated_task_eval
 
 
-def run_single_task_eval(code_str: str, entry_point: str, hidden_tests: list[Any], timeout_sec: float = 3.0) -> tuple[bool, str]:
+def run_single_task_eval(
+    code_str: str, entry_point: str, hidden_tests: list[Any], timeout_sec: float = 3.0
+) -> tuple[bool, str]:
     """Executes generated code in an isolated subprocess sandbox and runs hidden tests."""
     for idx, test_fn in enumerate(hidden_tests):
-        passed, msg = run_isolated_task_eval(code_str, entry_point, test_fn, timeout_sec=timeout_sec)
+        passed, msg = run_isolated_task_eval(
+            code_str, entry_point, test_fn, timeout_sec=timeout_sec
+        )
         if not passed:
             return False, f"Hidden test #{idx + 1} failed: {msg}"
     return True, "Passed all hidden tests"
@@ -43,9 +39,9 @@ def evaluate_model(
     tasks: list[dict[str, Any]],
     output_dir: str | None = None,
 ) -> dict[str, Any]:
-    print(f"\n=======================================================")
+    print("\n=======================================================")
     print(f"Evaluating model: {model_name} on {len(tasks)} tasks...")
-    print(f"=======================================================")
+    print("=======================================================")
 
     budget = HardwareBudget(
         compute_tier="HIGH",
@@ -78,7 +74,9 @@ def evaluate_model(
             raw_output = reasoner.reason(query=prompt, context=None, budget=budget)
             latency = round(time.time() - t0, 2)
             code = extract_python_code(raw_output)
-            passed, reason = run_single_task_eval(code, entry_point, task["hidden_tests"])
+            passed, reason = run_single_task_eval(
+                code, entry_point, task["hidden_tests"]
+            )
         except Exception as e:
             latency = round(time.time() - t0, 2)
             passed, reason = False, f"Reasoner error: {e}"
@@ -90,14 +88,16 @@ def evaluate_model(
         else:
             print(f"FAIL ({reason}) ({latency}s)")
 
-        results.append({
-            "task_id": task_id,
-            "name": name,
-            "passed": passed,
-            "reason": reason,
-            "latency_sec": latency,
-            "code_snippet": code[:200] if code else "",
-        })
+        results.append(
+            {
+                "task_id": task_id,
+                "name": name,
+                "passed": passed,
+                "reason": reason,
+                "latency_sec": latency,
+                "code_snippet": code[:200] if code else "",
+            }
+        )
 
     pass_rate = round((passed_count / len(tasks)) * 100.0, 1)
     summary = {
@@ -108,7 +108,9 @@ def evaluate_model(
         "date": "2026-10-07",
         "results": results,
     }
-    print(f"\nFinal Result for {model_name}: {passed_count}/{len(tasks)} passed ({pass_rate}%)")
+    print(
+        f"\nFinal Result for {model_name}: {passed_count}/{len(tasks)} passed ({pass_rate}%)"
+    )
     return summary
 
 
@@ -125,7 +127,10 @@ def main():
         ("stub", TemplateReasoner()),
         ("llama3.2:1b", LocalLLMReasoner(base_url=base_url, model="llama3.2:1b")),
         ("llama3.2:3b", LocalLLMReasoner(base_url=base_url, model="llama3.2:3b")),
-        ("qwen2.5-coder:1.5b", LocalLLMReasoner(base_url=base_url, model="qwen2.5-coder:1.5b")),
+        (
+            "qwen2.5-coder:1.5b",
+            LocalLLMReasoner(base_url=base_url, model="qwen2.5-coder:1.5b"),
+        ),
     ]
 
     all_summaries = {}

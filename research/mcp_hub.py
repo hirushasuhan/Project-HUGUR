@@ -10,25 +10,22 @@ Implements:
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
 import threading
 import time
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
-from collections.abc import Callable, Sequence
 
 if __package__ == "research":
-    from research import credential_store, ingest, mcp_client, net_guard
-    from research.capabilities import PermissionDenied, Risk, ToolRequest
+    from research import credential_store, mcp_client
+    from research.capabilities import Risk, ToolRequest
 else:
     import credential_store
-    import ingest
     import mcp_client
-    import net_guard
-    from capabilities import PermissionDenied, Risk, ToolRequest
+    from capabilities import Risk, ToolRequest
 
 
 BUILTIN_MCP_REGISTRY_CATALOG: list[dict[str, Any]] = [
@@ -325,7 +322,9 @@ class MCPVaultManager:
         with self._lock:
             cur = self._load_raw()
             cur[clean_ref] = protected
-            credential_store.write_secret_file(self.vault_path, json.dumps(cur, indent=2))
+            credential_store.write_secret_file(
+                self.vault_path, json.dumps(cur, indent=2)
+            )
 
     def get_secret(self, ref_name: str) -> str | None:
         clean_ref = re.sub(r"[^a-zA-Z0-9_\-:.]", "_", (ref_name or "").strip())
@@ -347,7 +346,9 @@ class MCPVaultManager:
             if clean_ref not in cur:
                 return False
             del cur[clean_ref]
-            credential_store.write_secret_file(self.vault_path, json.dumps(cur, indent=2))
+            credential_store.write_secret_file(
+                self.vault_path, json.dumps(cur, indent=2)
+            )
             return True
 
     def list_refs(self) -> list[str]:
@@ -383,12 +384,16 @@ class ToolIndex:
     def __init__(self, hub: "MCPHubManager") -> None:
         self._hub = hub
 
-    def compact_index_prompt(self, max_chars: int = 1200, allowed_toolsets: Sequence[str] | None = None) -> str:
+    def compact_index_prompt(
+        self, max_chars: int = 1200, allowed_toolsets: Sequence[str] | None = None
+    ) -> str:
         """Builds a compact (~20-40 token/server) catalog for LLM system prompts, optionally scoped by role toolsets."""
         servers = self._hub.get_live_clients()
         if not servers:
             return ""
-        allowed_set = {str(x).strip().lower() for x in (allowed_toolsets or ()) if str(x).strip()}
+        allowed_set = {
+            str(x).strip().lower() for x in (allowed_toolsets or ()) if str(x).strip()
+        }
         lines: list[str] = [
             "Connected MCP Capability Servers (use pai_search_tools / pai_describe_tool before calling):"
         ]
@@ -397,7 +402,12 @@ class ToolIndex:
         for s_name, client in sorted(servers.items()):
             tools = list(client.available_tools.values())
             if allowed_set:
-                tools = [t for t in tools if (t.toolset or "default").lower() in allowed_set or t.toolset == "default"]
+                tools = [
+                    t
+                    for t in tools
+                    if (t.toolset or "default").lower() in allowed_set
+                    or t.toolset == "default"
+                ]
                 if not tools:
                     continue
             toolsets = sorted({t.toolset for t in tools if t.toolset})
@@ -429,28 +439,44 @@ class ToolIndex:
     ) -> list[dict[str, Any]]:
         """Searches connected MCP servers cleanly returning concise descriptors scoped by optional role toolsets."""
         tokens = [tok for tok in re.findall(r"[a-zA-Z0-9_]{2,}", (query or "").lower())]
-        allowed_set = {str(x).strip().lower() for x in (allowed_toolsets or ()) if str(x).strip()}
+        allowed_set = {
+            str(x).strip().lower() for x in (allowed_toolsets or ()) if str(x).strip()
+        }
         matches: list[tuple[int, dict[str, Any]]] = []
         clients = self._hub.get_live_clients()
         for s_name, client in clients.items():
             if server and s_name != server:
                 continue
             for t in client.available_tools.values():
-                if allowed_set and (t.toolset or "default").lower() not in allowed_set and t.toolset != "default":
+                if (
+                    allowed_set
+                    and (t.toolset or "default").lower() not in allowed_set
+                    and t.toolset != "default"
+                ):
                     continue
                 hay = f"{s_name} {t.toolset} {t.name} {t.description}".lower()
-                score = sum(2 if tok in t.name.lower() else 1 for tok in tokens if tok in hay) if tokens else 1
+                score = (
+                    sum(
+                        2 if tok in t.name.lower() else 1
+                        for tok in tokens
+                        if tok in hay
+                    )
+                    if tokens
+                    else 1
+                )
                 if score > 0:
-                    matches.append((
-                        score,
-                        {
-                            "server": s_name,
-                            "tool": t.name,
-                            "toolset": t.toolset,
-                            "risk": t.risk.name,
-                            "description": t.description[:160],
-                        },
-                    ))
+                    matches.append(
+                        (
+                            score,
+                            {
+                                "server": s_name,
+                                "tool": t.name,
+                                "toolset": t.toolset,
+                                "risk": t.risk.name,
+                                "description": t.description[:160],
+                            },
+                        )
+                    )
         matches.sort(key=lambda pair: (-pair[0], pair[1]["server"], pair[1]["tool"]))
         return [item for _, item in matches[: max(1, min(limit, 30))]]
 
@@ -461,23 +487,35 @@ class ToolIndex:
         limit: int = 24,
     ) -> list[dict[str, Any]]:
         """Converts connected MCP tools into bounded OpenAI-compatible function-calling schemas."""
-        allowed_set = {str(x).strip().lower() for x in (allowed_toolsets or ()) if str(x).strip()}
+        allowed_set = {
+            str(x).strip().lower() for x in (allowed_toolsets or ()) if str(x).strip()
+        }
         out: list[dict[str, Any]] = []
         for s_name, client in sorted(self._hub.get_live_clients().items()):
             if server and s_name != server:
                 continue
             for t in client.available_tools.values():
-                if allowed_set and (t.toolset or "default").lower() not in allowed_set and t.toolset != "default":
+                if (
+                    allowed_set
+                    and (t.toolset or "default").lower() not in allowed_set
+                    and t.toolset != "default"
+                ):
                     continue
-                schema = t.input_schema if isinstance(t.input_schema, dict) else {"type": "object", "properties": {}}
-                out.append({
-                    "type": "function",
-                    "function": {
-                        "name": f"{s_name}__{t.name}",
-                        "description": (t.description or "")[:300],
-                        "parameters": schema,
-                    },
-                })
+                schema = (
+                    t.input_schema
+                    if isinstance(t.input_schema, dict)
+                    else {"type": "object", "properties": {}}
+                )
+                out.append(
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": f"{s_name}__{t.name}",
+                            "description": (t.description or "")[:300],
+                            "parameters": schema,
+                        },
+                    }
+                )
                 if len(out) >= limit:
                     return out
         return out
@@ -561,9 +599,15 @@ class MCPHubManager:
             read_only=bool(cfg.get("read_only", False)),
             lockdown_mode=bool(cfg.get("lockdown_mode", False)),
             dynamic_discovery=bool(cfg.get("dynamic_discovery", True)),
-            toolsets=tuple(str(x) for x in (cfg.get("toolsets") or []) if str(x).strip()),
-            allowed_tools=tuple(str(x) for x in (cfg.get("allowed_tools") or []) if str(x).strip()),
-            excluded_tools=tuple(str(x) for x in (cfg.get("excluded_tools") or []) if str(x).strip()),
+            toolsets=tuple(
+                str(x) for x in (cfg.get("toolsets") or []) if str(x).strip()
+            ),
+            allowed_tools=tuple(
+                str(x) for x in (cfg.get("allowed_tools") or []) if str(x).strip()
+            ),
+            excluded_tools=tuple(
+                str(x) for x in (cfg.get("excluded_tools") or []) if str(x).strip()
+            ),
             allow_loopback_http=bool(cfg.get("allow_loopback", is_loopback)),
         )
 
@@ -577,9 +621,13 @@ class MCPHubManager:
         tokens = list(cmd_tokens)
         env: dict[str, str] = {}
         name_low = str(cfg.get("name", "")).lower()
-        is_github_mcp = "github" in name_low or any("github-mcp-server" in t for t in tokens)
+        is_github_mcp = "github" in name_low or any(
+            "github-mcp-server" in t for t in tokens
+        )
 
-        toolsets = [str(x).strip() for x in (cfg.get("toolsets") or []) if str(x).strip()]
+        toolsets = [
+            str(x).strip() for x in (cfg.get("toolsets") or []) if str(x).strip()
+        ]
         if is_github_mcp:
             if toolsets:
                 env["GITHUB_TOOLSETS"] = ",".join(toolsets)
@@ -590,7 +638,10 @@ class MCPHubManager:
             if cfg.get("dynamic_discovery", True):
                 env["GITHUB_DYNAMIC_TOOLSETS"] = "1"
 
-        secret_env = str(cfg.get("secret_env_var") or ("GITHUB_PERSONAL_ACCESS_TOKEN" if is_github_mcp else "")).strip()
+        secret_env = str(
+            cfg.get("secret_env_var")
+            or ("GITHUB_PERSONAL_ACCESS_TOKEN" if is_github_mcp else "")
+        ).strip()
         if secret_value and secret_env:
             env[secret_env] = secret_value
         return tokens, env
@@ -632,29 +683,31 @@ class MCPHubManager:
                 require_confirmation=True,
             )
         else:
-            parsed_tokens = mcp_client.parse_mcp_command_string(cmd_or_url, allow_unpinned=allow_unpinned)
-            tokens, extra_env = self._build_runtime_env_and_args(cfg, parsed_tokens, secret_val)
-            if secret_val and extra_env:
-                # Explicitly scrub host env first, then bind only the vault-retrieved credential once
-                base_env = mcp_client.build_safe_mcp_env({})
-                base_env.update(extra_env)
-                req = ToolRequest("mcp_connect", Risk.DESTRUCTIVE, json.dumps(tokens)[:200], False, "spawning MCP with vaulted secret")
-                if not bool(approver(req)):
-                    raise PermissionDenied("MCP launch with vaulted secret declined")
-                import subprocess as _sp
-                transport = mcp_client.StdioMCPTransport.__new__(mcp_client.StdioMCPTransport)
-                transport.command = tokens
-                transport._req_id = 0
-                transport._lock = threading.Lock()
-                transport._proc = _sp.Popen(
-                    tokens,
-                    stdin=_sp.PIPE,
-                    stdout=_sp.PIPE,
-                    stderr=_sp.PIPE,
-                    text=True,
-                    encoding="utf-8",
-                    bufsize=1,
-                    env=base_env,
+            parsed_tokens = mcp_client.parse_mcp_command_string(
+                cmd_or_url, allow_unpinned=allow_unpinned
+            )
+            tokens, extra_env = self._build_runtime_env_and_args(
+                cfg, parsed_tokens, secret_val
+            )
+            is_github_mcp = "github" in name.lower() or any(
+                "github" in tok.lower() for tok in tokens
+            )
+            secret_env_var = str(
+                cfg.get("secret_env_var")
+                or ("GITHUB_PERSONAL_ACCESS_TOKEN" if is_github_mcp else "")
+            ).strip()
+            if secret_val and secret_env_var and secret_env_var in extra_env:
+                non_secret_env = {
+                    k: v for k, v in extra_env.items() if k != secret_env_var
+                }
+                vaulted_only = {secret_env_var: extra_env[secret_env_var]}
+                transport = mcp_client.StdioMCPTransport(
+                    command=tokens,
+                    env=non_secret_env or None,
+                    vaulted_env=vaulted_only,
+                    confirm=approver,
+                    allow_unpinned=allow_unpinned,
+                    require_confirmation=True,
                 )
             else:
                 transport = mcp_client.StdioMCPTransport(
@@ -675,12 +728,28 @@ class MCPHubManager:
             client.close()
             raise
 
+        old_hub: mcp_client.MCPClient | None = None
+        old_reg: mcp_client.MCPClient | None = None
         with self._lock:
-            old = self._clients.pop(name, None)
-            if old is not None:
-                old.close()
+            existing_hub = self._clients.get(name)
+            if existing_hub is not None and existing_hub is not client:
+                old_hub = existing_hub
             self._clients[name] = client
-            mcp_client.MCPRegistry._servers[name] = client
+            with mcp_client.MCPRegistry._lock:
+                existing_reg = mcp_client.MCPRegistry._servers.get(name)
+                if (
+                    existing_reg is not None
+                    and existing_reg is not client
+                    and existing_reg is not old_hub
+                ):
+                    old_reg = existing_reg
+                mcp_client.MCPRegistry._servers[name] = client
+        for old_client in (old_hub, old_reg):
+            if old_client is not None:
+                try:
+                    old_client.close()
+                except Exception:
+                    pass
 
         return {
             "name": name,
@@ -696,15 +765,55 @@ class MCPHubManager:
     def disconnect_server(self, name: str) -> None:
         with self._lock:
             old = self._clients.pop(name, None)
-            mcp_client.MCPRegistry._servers.pop(name, None)
+            with mcp_client.MCPRegistry._lock:
+                reg_old = mcp_client.MCPRegistry._servers.pop(name, None)
         if old is not None:
-            old.close()
+            try:
+                old.close()
+            except Exception:
+                pass
+        if reg_old is not None and reg_old is not old:
+            try:
+                reg_old.close()
+            except Exception:
+                pass
 
     def register_client_for_session(self, client: mcp_client.MCPClient) -> None:
         """Registers an already-instantiated MCPClient (e.g. in-process WindowsMCP or test double)."""
+        old_hub: mcp_client.MCPClient | None = None
+        old_reg: mcp_client.MCPClient | None = None
         with self._lock:
+            existing_hub = self._clients.get(client.name)
+            if existing_hub is not None and existing_hub is not client:
+                old_hub = existing_hub
             self._clients[client.name] = client
-            mcp_client.MCPRegistry._servers[client.name] = client
+            with mcp_client.MCPRegistry._lock:
+                existing_reg = mcp_client.MCPRegistry._servers.get(client.name)
+                if (
+                    existing_reg is not None
+                    and existing_reg is not client
+                    and existing_reg is not old_hub
+                ):
+                    old_reg = existing_reg
+                mcp_client.MCPRegistry._servers[client.name] = client
+        for old_client in (old_hub, old_reg):
+            if old_client is not None:
+                try:
+                    old_client.close()
+                except Exception:
+                    pass
+
+    def is_tool_readonly(self, server: str, tool_name: str) -> bool:
+        """Returns True only when a connected server exposes `tool_name` as Risk.READ under server policy."""
+        client = self.get_live_clients().get(server)
+        if client is None:
+            return False
+        tdef = client.available_tools.get(tool_name)
+        if tdef is None:
+            return False
+        if not client._tool_permitted_by_policy(tdef):
+            return False
+        return tdef.risk == Risk.READ
 
     def execute_tool(
         self,
@@ -718,7 +827,9 @@ class MCPHubManager:
         t0 = time.perf_counter()
         client = self.get_live_clients().get(server)
         if client is None:
-            self.record_firewall_event(server, tool_name, "UNKNOWN", False, "server not connected", tainted)
+            self.record_firewall_event(
+                server, tool_name, "UNKNOWN", False, "server not connected", tainted
+            )
             raise KeyError(f"MCP server '{server}' is not connected.")
 
         tdef = client.available_tools.get(tool_name)
@@ -736,14 +847,18 @@ class MCPHubManager:
                 tool_name,
                 risk_label,
                 not res.is_error,
-                "secret redacted" if res.secret_redacted else ("tool error" if res.is_error else "allowed"),
+                "secret redacted"
+                if res.secret_redacted
+                else ("tool error" if res.is_error else "allowed"),
                 tainted or client.policy.lockdown_mode,
                 duration_ms=dur,
             )
             return res
         except Exception as exc:
             dur = (time.perf_counter() - t0) * 1000.0
-            self.record_firewall_event(server, tool_name, risk_label, False, str(exc), tainted, duration_ms=dur)
+            self.record_firewall_event(
+                server, tool_name, risk_label, False, str(exc), tainted, duration_ms=dur
+            )
             raise
 
     @staticmethod
@@ -755,15 +870,29 @@ class MCPHubManager:
             items = [
                 item
                 for item in items
-                if q in f"{item['id']} {item['name']} {item['title']} {item['source']} {item['description']}".lower()
+                if q
+                in f"{item['id']} {item['name']} {item['title']} {item['source']} {item['description']}".lower()
             ]
-        items.sort(key=lambda it: (0 if it.get("trust_tier") == "Official" else (1 if it.get("curated_repo") else 2), -int(it.get("github_stars") or 0)))
+        items.sort(
+            key=lambda it: (
+                0
+                if it.get("trust_tier") == "Official"
+                else (1 if it.get("curated_repo") else 2),
+                -int(it.get("github_stars") or 0),
+            )
+        )
         return items
 
-    def sync_github_verified_catalog(self, query: str = "", timeout: float = 6.0) -> tuple[bool, list[dict[str, Any]], str]:
+    def sync_github_verified_catalog(
+        self, query: str = "", timeout: float = 6.0
+    ) -> tuple[bool, list[dict[str, Any]], str]:
         """Refreshes star counts & discovers high-star GitHub MCP servers under strict air-gap/SSRF guards."""
         if self.offline_check_fn is not None and not self.offline_check_fn():
-            return False, self.search_registry_catalog(query), "Offline Air-Gap Mode: Internet toggle must be enabled to sync live GitHub stars."
+            return (
+                False,
+                self.search_registry_catalog(query),
+                "Offline Air-Gap Mode: Internet toggle must be enabled to sync live GitHub stars.",
+            )
 
         if __package__ == "research":
             from research import internet_service
@@ -771,28 +900,41 @@ class MCPHubManager:
             import internet_service
 
         if not internet_service.is_internet_enabled():
-            return False, self.search_registry_catalog(query), "Offline Air-Gap Mode: Internet access is disabled."
+            return (
+                False,
+                self.search_registry_catalog(query),
+                "Offline Air-Gap Mode: Internet access is disabled.",
+            )
 
         import urllib.parse
         import urllib.request
 
         catalog = self.search_registry_catalog(query)
         by_repo: dict[str, dict[str, Any]] = {
-            str(it.get("source") or "").lower(): it for it in catalog if "/" in str(it.get("source") or "")
+            str(it.get("source") or "").lower(): it
+            for it in catalog
+            if "/" in str(it.get("source") or "")
         }
 
         try:
             q_part = f"{query.strip()} " if query.strip() else ""
-            gh_q = urllib.parse.quote_plus(f"{q_part}mcp server in:name,description stars:>2000")
+            gh_q = urllib.parse.quote_plus(
+                f"{q_part}mcp server in:name,description stars:>2000"
+            )
             api_url = f"https://api.github.com/search/repositories?q={gh_q}&sort=stars&order=desc&per_page=10"
             req = urllib.request.Request(
                 api_url,
-                headers={"User-Agent": "HUGUR-Workstation-MCP-Registry/1.5", "Accept": "application/vnd.github+json"},
+                headers={
+                    "User-Agent": "HUGUR-Workstation-MCP-Registry/1.5",
+                    "Accept": "application/vnd.github+json",
+                },
             )
-            with internet_service._guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
+            with internet_service._guarded_urlopen(
+                req, timeout=timeout, allow_private=False
+            ) as resp:
                 raw_bytes, _ = internet_service._read_bounded(resp, 512 * 1024)
                 data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
-            for repo_item in (data.get("items") or []):
+            for repo_item in data.get("items") or []:
                 full_name = str(repo_item.get("full_name") or "").strip()
                 stars = int(repo_item.get("stargazers_count") or 0)
                 if not full_name:
@@ -803,7 +945,22 @@ class MCPHubManager:
                     if repo_item.get("html_url"):
                         by_repo[low_fn]["github_url"] = str(repo_item["html_url"])
         except Exception as exc:
-            return False, catalog, f"Could not reach GitHub API ({exc}); showing curated verified catalog."
+            return (
+                False,
+                catalog,
+                f"Could not reach GitHub API ({exc}); showing curated verified catalog.",
+            )
 
-        catalog.sort(key=lambda it: (0 if it.get("trust_tier") == "Official" else (1 if it.get("curated_repo") else 2), -int(it.get("github_stars") or 0)))
-        return True, catalog, f"Synced live GitHub repository stars for {len(catalog)} curated MCP servers."
+        catalog.sort(
+            key=lambda it: (
+                0
+                if it.get("trust_tier") == "Official"
+                else (1 if it.get("curated_repo") else 2),
+                -int(it.get("github_stars") or 0),
+            )
+        )
+        return (
+            True,
+            catalog,
+            f"Synced live GitHub repository stars for {len(catalog)} curated MCP servers.",
+        )

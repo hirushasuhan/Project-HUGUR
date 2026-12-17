@@ -8,7 +8,6 @@ Verifies:
 - End-to-end collaborative workflow with self-healing repair
 """
 
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -34,10 +33,22 @@ class TestTeamV2Roster(unittest.TestCase):
             "debugger",
         ]
         for role in expected_roles:
-            self.assertIn(role, reg.ROLE_PREFERENCES, f"Role '{role}' missing from ROLE_PREFERENCES")
-            self.assertIn(role, reg.ROLE_TITLES, f"Role '{role}' missing from ROLE_TITLES")
-            self.assertIn(role, reg.ROLE_ICONS, f"Role '{role}' missing from ROLE_ICONS")
-            self.assertIn(role, reg.role_models, f"Role '{role}' missing from initialized role_models")
+            self.assertIn(
+                role,
+                reg.ROLE_PREFERENCES,
+                f"Role '{role}' missing from ROLE_PREFERENCES",
+            )
+            self.assertIn(
+                role, reg.ROLE_TITLES, f"Role '{role}' missing from ROLE_TITLES"
+            )
+            self.assertIn(
+                role, reg.ROLE_ICONS, f"Role '{role}' missing from ROLE_ICONS"
+            )
+            self.assertIn(
+                role,
+                reg.role_models,
+                f"Role '{role}' missing from initialized role_models",
+            )
 
     def test_role_aliases_resolution(self):
         reg = TeamRoleModelRegistry()
@@ -60,7 +71,9 @@ class TestTeamV2Roster(unittest.TestCase):
         self.assertEqual(reg.role_models["debugger"], "qwen2.5-coder:7b")
 
     def test_ascii_fallback_sanitization(self):
-        sanitized = MultiAgentTeam._safe_text("Role: 🔍 Explorer, 📐 Planner, 🐛 Debugger", encoding="ascii")
+        sanitized = MultiAgentTeam._safe_text(
+            "Role: 🔍 Explorer, 📐 Planner, 🐛 Debugger", encoding="ascii"
+        )
         self.assertIn("[EXPLORE]", sanitized)
         self.assertIn("[PLAN]", sanitized)
         self.assertIn("[DEBUG]", sanitized)
@@ -93,7 +106,9 @@ class TestExplorerSubagent(unittest.TestCase):
             before_files = sorted([f.name for f in p_dir.iterdir()])
 
             def mock_explorer_exec(argv: list[str]) -> int:
-                print("Codebase Map:\n- engine.py: PhysicsEngine applies gravitational impulse\n- app.js: renderFLIRCCTV initializes canvas")
+                print(
+                    "Codebase Map:\n- engine.py: PhysicsEngine applies gravitational impulse\n- app.js: renderFLIRCCTV initializes canvas"
+                )
                 return 0
 
             team = MultiAgentTeam(executor=mock_explorer_exec)
@@ -102,11 +117,17 @@ class TestExplorerSubagent(unittest.TestCase):
             self.assertTrue(res.get("read_only_verified"))
             citations = res.get("citations", [])
             self.assertTrue(any("engine.py" in c and "gravity" in c for c in citations))
-            self.assertTrue(any("app.js" in c and "renderFLIRCCTV" in c for c in citations))
+            self.assertTrue(
+                any("app.js" in c and "renderFLIRCCTV" in c for c in citations)
+            )
 
             # Strictly verify NO files were modified or created in p_dir
             after_files = sorted([f.name for f in p_dir.iterdir()])
-            self.assertEqual(before_files, after_files, "Explorer subagent must strictly remain read-only!")
+            self.assertEqual(
+                before_files,
+                after_files,
+                "Explorer subagent must strictly remain read-only!",
+            )
 
 
 class TestPlannerSubagent(unittest.TestCase):
@@ -131,7 +152,9 @@ class TestPlannerSubagent(unittest.TestCase):
                 return 0
 
             team = MultiAgentTeam(executor=mock_planner_exec)
-            res = team.run_implementation_planning("Create Tactical Drone Sim", project_dir=p_dir)
+            res = team.run_implementation_planning(
+                "Create Tactical Drone Sim", project_dir=p_dir
+            )
 
             crit_files = res.get("critical_files", [])
             self.assertIn("script.js", crit_files)
@@ -146,7 +169,9 @@ class TestRuntimeDebuggerSubagent(unittest.TestCase):
     def test_debug_workflow_formulates_hypotheses_and_cleans_instrumentation(self):
         with tempfile.TemporaryDirectory() as td:
             p_dir = Path(td)
-            (p_dir / "game.js").write_text("function shoot() { return null.fire(); }", encoding="utf-8")
+            (p_dir / "game.js").write_text(
+                "function shoot() { return null.fire(); }", encoding="utf-8"
+            )
 
             def mock_debug_exec(argv: list[str]) -> int:
                 print(
@@ -169,7 +194,10 @@ class TestRuntimeDebuggerSubagent(unittest.TestCase):
                 return 0
 
             team = MultiAgentTeam(executor=mock_debug_exec)
-            res = team.run_debug_workflow("TypeError: Cannot read properties of null (reading 'fire')", project_dir=p_dir)
+            res = team.run_debug_workflow(
+                "TypeError: Cannot read properties of null (reading 'fire')",
+                project_dir=p_dir,
+            )
 
             hypotheses = res.get("hypotheses", [])
             self.assertGreaterEqual(len(hypotheses), 3)
@@ -201,7 +229,9 @@ class TestCollaborativeWorkflowV2(unittest.TestCase):
                 prompt_text = " ".join(argv)
                 if "qa_engineer" in prompt_text.lower():
                     # QA flags issue requiring revision
-                    print("VERDICT: REVISE - Missing collision detection boundary checks.")
+                    print(
+                        "VERDICT: REVISE - Missing collision detection boundary checks."
+                    )
                     return 0
                 elif "debugger" in prompt_text.lower():
                     # Debugger repairs the issue
@@ -229,11 +259,18 @@ class TestCollaborativeWorkflowV2(unittest.TestCase):
                     return 0
 
             team = MultiAgentTeam(executor=mock_sdlc_exec)
-            res = team.run_collaborative_workflow("Build CCTV FLIR Simulation", active_project_dir=p_dir)
+            res = team.run_collaborative_workflow(
+                "Build CCTV FLIR Simulation", active_project_dir=p_dir
+            )
 
             self.assertIn("script.js", res.get("code_updates", {}))
-            self.assertTrue(res.get("debug_report"), "Auto-debug report must be generated on QA REVISE")
-            self.assertIn("H1", [h["id"] for h in res["debug_report"].get("hypotheses", [])])
+            self.assertTrue(
+                res.get("debug_report"),
+                "Auto-debug report must be generated on QA REVISE",
+            )
+            self.assertIn(
+                "H1", [h["id"] for h in res["debug_report"].get("hypotheses", [])]
+            )
             self.assertTrue((p_dir / "script.js.bak").is_file())
 
 

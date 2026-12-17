@@ -3,24 +3,37 @@
 //! Provides cryptographically-verified, fail-closed release verification:
 //! - Ed25519 signature verification over exact manifest bytes
 //! - Pinned Constitution hash validation against trust root
-//! - Strict version syntax (`^\d+\.\d+\.\d+$`) and anti-rollback monotonic check
+//! - Strict SemVer 2.0.0 syntax (without build metadata) and anti-rollback monotonic check
 //! - Path traversal defenses (rejecting leading slashes, backslashes, colons, `..`, empty segments)
 //! - Exact file size and SHA-256 hash validation
 //! - Exhaustive directory walk ensuring no unlisted files exist in release package
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use crate::ed25519;
 
 pub const MANIFEST: &str = "manifest.json";
 pub const SIGNATURE: &str = "manifest.sig";
 pub const MAX_MANIFEST_BYTES: usize = 1024 * 1024; // 1 MiB
+pub const MAX_SIGNATURE_BYTES: usize = 256;
+
+/// Compile-time embedded trust root generated from `research/trust.json` by `core/build.rs`.
+pub const EMBEDDED_TRUST_JSON: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/embedded_trust.json"));
+
+/// Parses and validates the compile-time embedded trust root configuration.
+pub fn embedded_trust_config() -> Result<TrustConfig, UpdaterError> {
+    let trust: TrustConfig = serde_json::from_str(EMBEDDED_TRUST_JSON)
+        .map_err(|e| UpdaterError::new(format!("embedded trust config malformed: {}", e)))?;
+    validate_trust_config(&trust)?;
+    Ok(trust)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdaterError(pub String);
@@ -76,26 +89,86 @@ pub struct VerifiedRelease {
     pub manifest: Value,
 }
 
-pub fn parse_version(v: &str) -> Result<(u32, u32, u32), UpdaterError> {
-    let parts: Vec<&str> = v.split('.').collect();
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PrereleaseIdent {
+    Numeric(u32),
+    AlphaNumeric(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SemVer {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+    pub is_stable: bool,
+    pub prerelease: Vec<PrereleaseIdent>,
+}
+
+fn parse_u32_no_leading_zero(part: &str, full: &str) -> Result<u32, UpdaterError> {
+    if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+        return Err(UpdaterError::new(format!("bad version '{}'", full)));
+    }
+    if part.len() > 1 && part.starts_with('0') {
+        return Err(UpdaterError::new(format!("bad version '{}'", full)));
+    }
+    part.parse::<u32>()
+        .map_err(|_| UpdaterError::new(format!("bad version '{}'", full)))
+}
+
+pub fn parse_version(v: &str) -> Result<SemVer, UpdaterError> {
+    if v.contains('+')
+        || v.contains('/')
+        || v.contains('\\')
+        || v.contains("..")
+        || v.contains('\0')
+    {
+        return Err(UpdaterError::new(format!("bad version '{}'", v)));
+    }
+
+    let (core, pre_opt) = match v.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (v, None),
+    };
+
+    let parts: Vec<&str> = core.split('.').collect();
     if parts.len() != 3 {
         return Err(UpdaterError::new(format!("bad version '{}'", v)));
     }
-    for part in &parts {
-        if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
-            return Err(UpdaterError::new(format!("bad version '{}'", v)));
+
+    let major = parse_u32_no_leading_zero(parts[0], v)?;
+    let minor = parse_u32_no_leading_zero(parts[1], v)?;
+    let patch = parse_u32_no_leading_zero(parts[2], v)?;
+
+    let mut prerelease = Vec::new();
+    let is_stable = match pre_opt {
+        None => true,
+        Some(pre) => {
+            if pre.is_empty() {
+                return Err(UpdaterError::new(format!("bad version '{}'", v)));
+            }
+            for ident in pre.split('.') {
+                if ident.is_empty() || !ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                {
+                    return Err(UpdaterError::new(format!("bad version '{}'", v)));
+                }
+                if ident.chars().all(|c| c.is_ascii_digit()) {
+                    let num = parse_u32_no_leading_zero(ident, v)?;
+                    prerelease.push(PrereleaseIdent::Numeric(num));
+                } else {
+                    prerelease.push(PrereleaseIdent::AlphaNumeric(ident.to_string()));
+                }
+            }
+            false
         }
-    }
-    let a = parts[0]
-        .parse::<u32>()
-        .map_err(|_| UpdaterError::new(format!("bad version '{}'", v)))?;
-    let b = parts[1]
-        .parse::<u32>()
-        .map_err(|_| UpdaterError::new(format!("bad version '{}'", v)))?;
-    let c = parts[2]
-        .parse::<u32>()
-        .map_err(|_| UpdaterError::new(format!("bad version '{}'", v)))?;
-    Ok((a, b, c))
+    };
+
+    Ok(SemVer {
+        major,
+        minor,
+        patch,
+        is_stable,
+        prerelease,
+    })
 }
 
 fn hex_to_bytes(hex_str: &str) -> Result<Vec<u8>, UpdaterError> {
@@ -221,31 +294,90 @@ pub fn validate_trust_config(trust: &TrustConfig) -> Result<(), UpdaterError> {
     Ok(())
 }
 
-/// Verifies a staged or distribution release directory against trusted signing keys and pinned constitution.
-pub fn verify_release(
+fn read_bounded_regular_file(
+    path: &Path,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, UpdaterError> {
+    use std::io::Read;
+
+    let sym_meta = fs::symlink_metadata(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            UpdaterError::new("manifest or signature missing")
+        } else {
+            UpdaterError::new(e.to_string())
+        }
+    })?;
+    if sym_meta.file_type().is_symlink() {
+        return Err(UpdaterError::new(format!("{} cannot be a symlink", label)));
+    }
+    if !sym_meta.file_type().is_file() {
+        return Err(UpdaterError::new(format!(
+            "{} is not a regular file",
+            label
+        )));
+    }
+    if sym_meta.len() > max_bytes as u64 {
+        return Err(UpdaterError::new(format!("{} too large", label)));
+    }
+
+    let file = fs::File::open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            UpdaterError::new("manifest or signature missing")
+        } else {
+            UpdaterError::new(e.to_string())
+        }
+    })?;
+    let file_meta = file
+        .metadata()
+        .map_err(|e| UpdaterError::new(e.to_string()))?;
+    if !file_meta.file_type().is_file() {
+        return Err(UpdaterError::new(format!(
+            "{} is not a regular file",
+            label
+        )));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (file_meta.dev(), file_meta.ino()) != (sym_meta.dev(), sym_meta.ino()) {
+            return Err(UpdaterError::new(format!(
+                "{} replaced during verification",
+                label
+            )));
+        }
+    }
+
+    if file_meta.len() > max_bytes as u64 {
+        return Err(UpdaterError::new(format!("{} too large", label)));
+    }
+
+    let mut buf = Vec::new();
+    file.take((max_bytes + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| UpdaterError::new(e.to_string()))?;
+    if buf.len() > max_bytes {
+        return Err(UpdaterError::new(format!("{} too large", label)));
+    }
+    Ok(buf)
+}
+
+/// Verifies `manifest.sig` against `trust` over the exact bytes of `manifest.json`,
+/// rejecting symlinks, non-regular files, oversized manifests or signatures, invalid
+/// signatures, format mismatches, Constitution hash mismatches, and empty file maps.
+pub fn verify_signed_manifest(
     release_dir: &Path,
     trust: &TrustConfig,
-    expected_product: &str,
-    check_rollback: bool,
-    highest_seen_version: Option<&str>,
-) -> Result<VerifiedRelease, UpdaterError> {
+) -> Result<(Manifest, Value, String), UpdaterError> {
     // Eagerly validate trust configuration: all keys (including revoked ones) must be valid and non-small-order
     validate_trust_config(trust)?;
 
     let mpath = release_dir.join(MANIFEST);
     let spath = release_dir.join(SIGNATURE);
 
-    if !mpath.is_file() || !spath.is_file() {
-        return Err(UpdaterError::new("manifest or signature missing"));
-    }
-
-    let manifest_meta = fs::metadata(&mpath).map_err(|e| UpdaterError::new(e.to_string()))?;
-    if manifest_meta.len() > MAX_MANIFEST_BYTES as u64 {
-        return Err(UpdaterError::new("manifest too large"));
-    }
-
-    let manifest_bytes = fs::read(&mpath).map_err(|e| UpdaterError::new(e.to_string()))?;
-    let raw_sig = fs::read(&spath).map_err(|e| UpdaterError::new(e.to_string()))?;
+    let manifest_bytes = read_bounded_regular_file(&mpath, MAX_MANIFEST_BYTES, "manifest")?;
+    let raw_sig = read_bounded_regular_file(&spath, MAX_SIGNATURE_BYTES, "signature")?;
 
     let sig_bytes = parse_signature_bytes(&raw_sig)?;
 
@@ -290,14 +422,124 @@ pub fn verify_release(
     let manifest: Manifest = serde_json::from_value(manifest_val.clone())
         .map_err(|_| UpdaterError::new("malformed manifest"))?;
 
-    if manifest.product != expected_product {
-        return Err(UpdaterError::new("wrong manifest format or product"));
-    }
-
     if manifest.constitution_sha256 != trust.constitution_sha256 {
         return Err(UpdaterError::new(
             "Constitution hash differs from the pinned trust-root value",
         ));
+    }
+
+    if manifest.files.is_empty() {
+        return Err(UpdaterError::new("manifest lists no files"));
+    }
+
+    Ok((manifest, manifest_val, key_id))
+}
+
+/// Verifies a single file listed in a verified `Manifest` against its size and SHA-256 digest,
+/// rejecting path traversal, symlinks, directory escapes, and TOCTOU replacements.
+pub fn verify_manifest_file(
+    root: &Path,
+    manifest: &Manifest,
+    rel: &str,
+) -> Result<(PathBuf, String), UpdaterError> {
+    let meta = manifest
+        .files
+        .get(rel)
+        .ok_or_else(|| UpdaterError::new(format!("file not listed in manifest: {}", rel)))?;
+
+    if rel.starts_with('/') || rel.starts_with('\\') || rel.contains('\\') || rel.contains(':') {
+        return Err(UpdaterError::new(format!(
+            "unsafe path in manifest: {:?}",
+            rel
+        )));
+    }
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts.iter().any(|&p| p == ".." || p == "." || p.is_empty()) {
+        return Err(UpdaterError::new(format!(
+            "unsafe path in manifest: {:?}",
+            rel
+        )));
+    }
+
+    let mut full_path = root.to_path_buf();
+    for p in &parts {
+        full_path.push(p);
+    }
+
+    if !full_path.exists() {
+        return Err(UpdaterError::new(format!("listed file missing: {}", rel)));
+    }
+
+    // Symlink check
+    let sym_meta =
+        fs::symlink_metadata(&full_path).map_err(|e| UpdaterError::new(e.to_string()))?;
+    if sym_meta.file_type().is_symlink() {
+        return Err(UpdaterError::new(format!(
+            "path escapes release directory: {:?}",
+            rel
+        )));
+    }
+
+    let canon_full = full_path
+        .canonicalize()
+        .map_err(|e| UpdaterError::new(e.to_string()))?;
+    if !canon_full.starts_with(root) {
+        return Err(UpdaterError::new(format!(
+            "path escapes release directory: {:?}",
+            rel
+        )));
+    }
+
+    if !is_valid_sha256_hex(&meta.sha256) {
+        return Err(UpdaterError::new(format!("bad digest entry for {}", rel)));
+    }
+
+    let file = fs::File::open(&canon_full)
+        .map_err(|_| UpdaterError::new(format!("listed file missing: {}", rel)))?;
+    let file_meta = file
+        .metadata()
+        .map_err(|e| UpdaterError::new(e.to_string()))?;
+    if !file_meta.file_type().is_file() {
+        return Err(UpdaterError::new(format!("listed file missing: {}", rel)));
+    }
+    if file_meta.len() != meta.size {
+        return Err(UpdaterError::new(format!("size mismatch: {}", rel)));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (file_meta.dev(), file_meta.ino()) != (sym_meta.dev(), sym_meta.ino()) {
+            return Err(UpdaterError::new(format!(
+                "listed file replaced during verification: {}",
+                rel
+            )));
+        }
+    }
+
+    let actual_sha = sha256_from_file(file, &canon_full)?;
+    if actual_sha != meta.sha256 {
+        return Err(UpdaterError::new(format!(
+            "SHA-256 mismatch (tampered?): {}",
+            rel
+        )));
+    }
+
+    Ok((canon_full, meta.sha256.clone()))
+}
+
+/// Verifies a staged or distribution release directory against trusted signing keys and pinned constitution.
+pub fn verify_release(
+    release_dir: &Path,
+    trust: &TrustConfig,
+    expected_product: &str,
+    check_rollback: bool,
+    highest_seen_version: Option<&str>,
+) -> Result<VerifiedRelease, UpdaterError> {
+    let (manifest, manifest_val, key_id) = verify_signed_manifest(release_dir, trust)?;
+
+    if manifest.product != expected_product {
+        return Err(UpdaterError::new("wrong manifest format or product"));
     }
 
     let v = parse_version(&manifest.version)?;
@@ -313,93 +555,12 @@ pub fn verify_release(
         }
     }
 
-    if manifest.files.is_empty() {
-        return Err(UpdaterError::new("manifest lists no files"));
-    }
-
     let root = release_dir
         .canonicalize()
         .map_err(|e| UpdaterError::new(e.to_string()))?;
 
-    for (rel, meta) in &manifest.files {
-        if rel.starts_with('/') || rel.starts_with('\\') || rel.contains('\\') || rel.contains(':')
-        {
-            return Err(UpdaterError::new(format!(
-                "unsafe path in manifest: {:?}",
-                rel
-            )));
-        }
-        let parts: Vec<&str> = rel.split('/').collect();
-        if parts.iter().any(|&p| p == ".." || p == "." || p.is_empty()) {
-            return Err(UpdaterError::new(format!(
-                "unsafe path in manifest: {:?}",
-                rel
-            )));
-        }
-
-        let mut full_path = root.clone();
-        for p in &parts {
-            full_path.push(p);
-        }
-
-        if !full_path.exists() {
-            return Err(UpdaterError::new(format!("listed file missing: {}", rel)));
-        }
-
-        // Symlink check
-        let sym_meta =
-            fs::symlink_metadata(&full_path).map_err(|e| UpdaterError::new(e.to_string()))?;
-        if sym_meta.file_type().is_symlink() {
-            return Err(UpdaterError::new(format!(
-                "path escapes release directory: {:?}",
-                rel
-            )));
-        }
-
-        let canon_full = full_path
-            .canonicalize()
-            .map_err(|e| UpdaterError::new(e.to_string()))?;
-        if !canon_full.starts_with(&root) {
-            return Err(UpdaterError::new(format!(
-                "path escapes release directory: {:?}",
-                rel
-            )));
-        }
-
-        if !is_valid_sha256_hex(&meta.sha256) {
-            return Err(UpdaterError::new(format!("bad digest entry for {}", rel)));
-        }
-
-        let file = fs::File::open(&canon_full)
-            .map_err(|_| UpdaterError::new(format!("listed file missing: {}", rel)))?;
-        let file_meta = file
-            .metadata()
-            .map_err(|e| UpdaterError::new(e.to_string()))?;
-        if !file_meta.file_type().is_file() {
-            return Err(UpdaterError::new(format!("listed file missing: {}", rel)));
-        }
-        if file_meta.len() != meta.size {
-            return Err(UpdaterError::new(format!("size mismatch: {}", rel)));
-        }
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if (file_meta.dev(), file_meta.ino()) != (sym_meta.dev(), sym_meta.ino()) {
-                return Err(UpdaterError::new(format!(
-                    "listed file replaced during verification: {}",
-                    rel
-                )));
-            }
-        }
-
-        let actual_sha = sha256_from_file(file, &canon_full)?;
-        if actual_sha != meta.sha256 {
-            return Err(UpdaterError::new(format!(
-                "SHA-256 mismatch (tampered?): {}",
-                rel
-            )));
-        }
+    for rel in manifest.files.keys() {
+        verify_manifest_file(&root, &manifest, rel)?;
     }
 
     // Check for unlisted files in release directory via non-following walk
@@ -473,12 +634,120 @@ mod tests {
 
     #[test]
     fn test_parse_version() {
-        assert_eq!(parse_version("0.3.0").unwrap(), (0, 3, 0));
-        assert_eq!(parse_version("10.200.34").unwrap(), (10, 200, 34));
-        assert!(parse_version("0.3").is_err());
-        assert!(parse_version("0.3.0.1").is_err());
-        assert!(parse_version("v0.3.0").is_err());
-        assert!(parse_version("0.3.x").is_err());
+        assert_eq!(
+            parse_version("0.3.0").unwrap(),
+            SemVer {
+                major: 0,
+                minor: 3,
+                patch: 0,
+                is_stable: true,
+                prerelease: vec![],
+            }
+        );
+        assert_eq!(
+            parse_version("10.200.34").unwrap(),
+            SemVer {
+                major: 10,
+                minor: 200,
+                patch: 34,
+                is_stable: true,
+                prerelease: vec![],
+            }
+        );
+        assert_eq!(
+            parse_version("1.5.4-beta.10").unwrap(),
+            SemVer {
+                major: 1,
+                minor: 5,
+                patch: 4,
+                is_stable: false,
+                prerelease: vec![
+                    PrereleaseIdent::AlphaNumeric("beta".to_string()),
+                    PrereleaseIdent::Numeric(10),
+                ],
+            }
+        );
+        assert_eq!(
+            parse_version("1.0.0-0.alpha-1.01a").unwrap(),
+            SemVer {
+                major: 1,
+                minor: 0,
+                patch: 0,
+                is_stable: false,
+                prerelease: vec![
+                    PrereleaseIdent::Numeric(0),
+                    PrereleaseIdent::AlphaNumeric("alpha-1".to_string()),
+                    PrereleaseIdent::AlphaNumeric("01a".to_string()),
+                ],
+            }
+        );
+
+        // Invalid syntax, build metadata, leading zeros, empty identifiers, path traversal
+        for bad in [
+            "0.3",
+            "0.3.0.1",
+            "v0.3.0",
+            "0.3.x",
+            "01.2.3",
+            "1.02.3",
+            "1.2.03",
+            "1.0.0+build.1",
+            "1.0.0-alpha+001",
+            "1.0.0-",
+            "1.0.0-.alpha",
+            "1.0.0-alpha.",
+            "1.0.0-alpha..1",
+            "1.0.0-01",
+            "1.0.0-beta.01",
+            "1.0.0-beta.00",
+            "1.0.0-alpha/1",
+            "1.0.0-alpha\\1",
+            "../1.0.0",
+            "1.0.0-alpha beta",
+            "4294967296.0.0",
+            "1.0.0-4294967296",
+        ] {
+            assert!(
+                parse_version(bad).is_err(),
+                "expected parse_version({:?}) to fail",
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn test_semver_prerelease_ordering() {
+        let ordered = [
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.1",
+            "1.0.0",
+            "1.5.4-alpha.9",
+            "1.5.4-beta.1",
+            "1.5.4-beta.2",
+            "1.5.4",
+            "1.5.5",
+        ];
+        for pair in ordered.windows(2) {
+            let left = parse_version(pair[0]).unwrap();
+            let right = parse_version(pair[1]).unwrap();
+            assert!(
+                left < right,
+                "expected {} < {}, got {:?} vs {:?}",
+                pair[0],
+                pair[1],
+                left,
+                right
+            );
+        }
+        // Numeric prerelease identifier has lower precedence than alphanumeric
+        assert!(parse_version("1.0.0-1").unwrap() < parse_version("1.0.0-alpha").unwrap());
+        // ASCII case ordering: 'B' (66) < 'a' (97)
+        assert!(parse_version("1.0.0-Beta").unwrap() < parse_version("1.0.0-alpha").unwrap());
     }
 
     #[test]
@@ -606,5 +875,110 @@ mod tests {
         assert!(res2.is_ok(), "All listed files must pass");
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    fn make_test_trust_config() -> TrustConfig {
+        TrustConfig {
+            constitution_sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                .to_string(),
+            keys: vec![TrustKey {
+                id: "k1".to_string(),
+                public_hex: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+                    .to_string(),
+                revoked: false,
+            }],
+        }
+    }
+
+    #[test]
+    fn test_verify_release_rejects_oversized_signature() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("pai_test_oversized_sig_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        fs::write(temp_dir.join(MANIFEST), b"{}").unwrap();
+        fs::write(
+            temp_dir.join(SIGNATURE),
+            vec![b'a'; MAX_SIGNATURE_BYTES + 1],
+        )
+        .unwrap();
+
+        let trust = make_test_trust_config();
+        let err = verify_release(&temp_dir, &trust, "pai-core", false, None).unwrap_err();
+        assert!(
+            err.0.contains("signature too large"),
+            "unexpected error: {}",
+            err.0
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_verify_release_rejects_oversized_manifest() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "pai_test_oversized_manifest_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        fs::write(temp_dir.join(MANIFEST), vec![b' '; MAX_MANIFEST_BYTES + 1]).unwrap();
+        fs::write(temp_dir.join(SIGNATURE), [0u8; 64]).unwrap();
+
+        let trust = make_test_trust_config();
+        let err = verify_release(&temp_dir, &trust, "pai-core", false, None).unwrap_err();
+        assert!(
+            err.0.contains("manifest too large"),
+            "unexpected error: {}",
+            err.0
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_verify_release_rejects_symlinked_manifest_and_signature() {
+        use std::os::unix::fs::symlink;
+
+        let base_dir =
+            std::env::temp_dir().join(format!("pai_test_symlink_meta_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base_dir);
+        let rel_manifest_link = base_dir.join("rel_manifest_link");
+        let rel_sig_link = base_dir.join("rel_sig_link");
+        fs::create_dir_all(&rel_manifest_link).unwrap();
+        fs::create_dir_all(&rel_sig_link).unwrap();
+
+        let outside_manifest = base_dir.join("outside_manifest.json");
+        let outside_sig = base_dir.join("outside_manifest.sig");
+        fs::write(&outside_manifest, b"{}").unwrap();
+        fs::write(&outside_sig, [0u8; 64]).unwrap();
+
+        symlink(&outside_manifest, rel_manifest_link.join(MANIFEST)).unwrap();
+        fs::write(rel_manifest_link.join(SIGNATURE), [0u8; 64]).unwrap();
+
+        fs::write(rel_sig_link.join(MANIFEST), b"{}").unwrap();
+        symlink(&outside_sig, rel_sig_link.join(SIGNATURE)).unwrap();
+
+        let trust = make_test_trust_config();
+
+        let err_m =
+            verify_release(&rel_manifest_link, &trust, "pai-core", false, None).unwrap_err();
+        assert!(
+            err_m.0.contains("symlink"),
+            "expected symlink error for manifest, got: {}",
+            err_m.0
+        );
+
+        let err_s = verify_release(&rel_sig_link, &trust, "pai-core", false, None).unwrap_err();
+        assert!(
+            err_s.0.contains("symlink"),
+            "expected symlink error for signature, got: {}",
+            err_s.0
+        );
+
+        let _ = fs::remove_dir_all(&base_dir);
     }
 }

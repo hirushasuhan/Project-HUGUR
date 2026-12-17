@@ -21,7 +21,12 @@ class BufferOverflow(Exception):
 
 
 class SecureBuffer:
-    def __init__(self, data: bytes | str | None = None, label: str = "buffer", capacity: int | None = None):
+    def __init__(
+        self,
+        data: bytes | str | None = None,
+        label: str = "buffer",
+        capacity: int | None = None,
+    ):
         self.label = label
         self.capacity = capacity
         self._buf = bytearray()
@@ -35,7 +40,9 @@ class SecureBuffer:
             raise ValueError("SecureBuffer already wiped")
         raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
         if self.capacity is not None and len(self._buf) + len(raw) > self.capacity:
-            raise BufferOverflow(f"{self.label}: {len(self._buf) + len(raw)} B exceeds capacity {self.capacity} B")
+            raise BufferOverflow(
+                f"{self.label}: {len(self._buf) + len(raw)} B exceeds capacity {self.capacity} B"
+            )
         self._buf.extend(raw)
 
     def __len__(self) -> int:

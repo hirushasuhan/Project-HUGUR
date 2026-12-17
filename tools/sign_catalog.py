@@ -40,7 +40,7 @@ except ImportError:
     ed25519 = None  # type: ignore
     serialization = None  # type: ignore
 
-from pai_setup import CatalogSecurityError, load_trust_keys, verify_catalog_payload
+from pai_setup import CatalogSecurityError, load_trust_keys, verify_catalog_payload  # noqa: E402
 
 
 def load_private_key_file(key_path: Path) -> ed25519.Ed25519PrivateKey:
@@ -99,7 +99,9 @@ def canonical_catalog_bytes(catalog_data: dict[str, Any]) -> bytes:
     The 'signature' field is omitted during canonical serialization.
     """
     d = {k: v for k, v in catalog_data.items() if k != "signature"}
-    return json.dumps(d, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return json.dumps(
+        d, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
 
 
 def sign_catalog(
@@ -115,7 +117,9 @@ def sign_catalog(
     cat_resolved = catalog_path.resolve()
     out_resolved = out_path.resolve()
     if cat_resolved == out_resolved:
-        raise ValueError(f"Output path cannot be identical to input catalog path: {out_path}")
+        raise ValueError(
+            f"Output path cannot be identical to input catalog path: {out_path}"
+        )
 
     if not catalog_path.is_file():
         raise FileNotFoundError(f"Input catalog file not found: {catalog_path}")
@@ -123,7 +127,9 @@ def sign_catalog(
     # Finding ER: Always print one line "Trust root: <path>" before signing.
     # Print a warning when the trust root is not research/trust.json.
     default_trust_path = (RESEARCH_DIR / "trust.json").resolve()
-    effective_trust_path = Path(trust_file).resolve() if trust_file else default_trust_path
+    effective_trust_path = (
+        Path(trust_file).resolve() if trust_file else default_trust_path
+    )
     try:
         display_trust = str(effective_trust_path.relative_to(REPO_ROOT.resolve()))
     except ValueError:
@@ -199,13 +205,19 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Offline Deterministic Ed25519 Model Catalog Signing Tool (ADR-013, Findings EH & EK)."
     )
-    parser.add_argument("--catalog", required=True, help="Path to unsigned or updated input catalog JSON")
+    parser.add_argument(
+        "--catalog",
+        required=True,
+        help="Path to unsigned or updated input catalog JSON",
+    )
     parser.add_argument(
         "--private-key-file",
         required=True,
         help="Path to file containing offline Ed25519 private key (never logged or printed)",
     )
-    parser.add_argument("--out", required=True, help="Path where signed catalog JSON will be written")
+    parser.add_argument(
+        "--out", required=True, help="Path where signed catalog JSON will be written"
+    )
     parser.add_argument(
         "--trust-file",
         default=None,

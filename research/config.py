@@ -14,11 +14,9 @@ from __future__ import annotations
 
 import json
 import os
-import platform
 import re
-import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 SCHEMA_VERSION = 1
@@ -65,7 +63,14 @@ ALLOWED_USER_CONFIG_KEYS = {
     "hw_resource_profile",
 }
 
-FORBIDDEN_SECRET_SUBSTRINGS = ["key", "secret", "token", "password", "credential", "auth"]
+FORBIDDEN_SECRET_SUBSTRINGS = [
+    "key",
+    "secret",
+    "token",
+    "password",
+    "credential",
+    "auth",
+]
 
 SECRET_VALUE_PATTERNS = [
     re.compile(r"^sk-[a-zA-Z0-9_\-]{16,}$"),
@@ -87,7 +92,10 @@ def validate_user_config(data: dict[str, Any]) -> tuple[bool, str]:
     # Reject unknown keys
     unknown_keys = set(data.keys()) - ALLOWED_USER_CONFIG_KEYS
     if unknown_keys:
-        return False, f"Unknown configuration keys rejected (T26): {sorted(list(unknown_keys))}"
+        return (
+            False,
+            f"Unknown configuration keys rejected (T26): {sorted(list(unknown_keys))}",
+        )
 
     # Verify no secrets in keys or values (T22)
     def scan_for_secrets(obj: Any, prefix: str = "") -> str | None:
@@ -132,7 +140,10 @@ def validate_user_config(data: dict[str, Any]) -> tuple[bool, str]:
     # Validate preferred_models
     if "preferred_models" in data:
         if not isinstance(data["preferred_models"], dict):
-            return False, "'preferred_models' must be a dictionary mapping task_class -> model_name"
+            return (
+                False,
+                "'preferred_models' must be a dictionary mapping task_class -> model_name",
+            )
         for k, v in data["preferred_models"].items():
             if not isinstance(k, str) or not isinstance(v, str):
                 return False, "'preferred_models' keys and values must be strings"
@@ -141,7 +152,10 @@ def validate_user_config(data: dict[str, Any]) -> tuple[bool, str]:
     if "privacy_mode" in data:
         pm = data["privacy_mode"]
         if pm == "allow-cloud":
-            return False, "privacy_mode 'allow-cloud' is rejected: cloud providers not implemented until Milestone M1d; must be 'local-only'"
+            return (
+                False,
+                "privacy_mode 'allow-cloud' is rejected: cloud providers not implemented until Milestone M1d; must be 'local-only'",
+            )
         elif pm != "local-only":
             return False, f"Invalid privacy_mode '{pm}'; must be 'local-only'"
 
@@ -153,7 +167,10 @@ def validate_user_config(data: dict[str, Any]) -> tuple[bool, str]:
             if not isinstance(cap_key, str):
                 return False, "'spend_caps' keys must be strings"
             if not isinstance(cap_val, (int, float)) or cap_val < 0:
-                return False, f"'spend_caps' value for '{cap_key}' must be a non-negative number"
+                return (
+                    False,
+                    f"'spend_caps' value for '{cap_key}' must be a non-negative number",
+                )
 
     # Validate enabled_providers
     if "enabled_providers" in data:
@@ -166,13 +183,24 @@ def validate_user_config(data: dict[str, Any]) -> tuple[bool, str]:
     if "ollama_start_consent" in data:
         val = data["ollama_start_consent"]
         if val not in ("ask", "always", "never"):
-            return False, f"'ollama_start_consent' must be one of 'ask', 'always', 'never' (got {val!r})"
+            return (
+                False,
+                f"'ollama_start_consent' must be one of 'ask', 'always', 'never' (got {val!r})",
+            )
 
     # Validate hw_resource_profile (Plan 03)
     if "hw_resource_profile" in data:
         prof = data["hw_resource_profile"]
-        if prof not in ("auto_balanced", "max_context", "max_speed", "qlora_training_guard"):
-            return False, f"'hw_resource_profile' must be a valid profile (got {prof!r})"
+        if prof not in (
+            "auto_balanced",
+            "max_context",
+            "max_speed",
+            "qlora_training_guard",
+        ):
+            return (
+                False,
+                f"'hw_resource_profile' must be a valid profile (got {prof!r})",
+            )
 
     return True, "Valid"
 
@@ -259,7 +287,10 @@ def validate_machine_profile(
     # Reject unknown keys
     unknown_keys = set(data.keys()) - ALLOWED_MACHINE_PROFILE_KEYS
     if unknown_keys:
-        return False, f"Unknown machine profile keys rejected (T26): {sorted(list(unknown_keys))}"
+        return (
+            False,
+            f"Unknown machine profile keys rejected (T26): {sorted(list(unknown_keys))}",
+        )
 
     # Check numeric total_ram_gb
     total_ram = data.get("total_ram_gb")
@@ -269,21 +300,32 @@ def validate_machine_profile(
     # Verify live hardware sanity if available
     if live_total_ram_gb is not None and live_total_ram_gb > 0:
         diff_pct = abs(total_ram - live_total_ram_gb) / live_total_ram_gb
-        if diff_pct > 0.35:  # Over 35% difference indicates tampered or migrated profile
-            return False, f"Tampered machine profile detected: claims {total_ram} GB RAM, live system has {live_total_ram_gb:.1f} GB (diff {diff_pct*100:.1f}%)"
+        if (
+            diff_pct > 0.35
+        ):  # Over 35% difference indicates tampered or migrated profile
+            return (
+                False,
+                f"Tampered machine profile detected: claims {total_ram} GB RAM, live system has {live_total_ram_gb:.1f} GB (diff {diff_pct * 100:.1f}%)",
+            )
 
     # Verify machine_id identity (detect foreign profile from another PC)
     if live_machine_id:
         prof_mid = data.get("machine_id")
         if prof_mid and prof_mid != live_machine_id:
-            return False, f"Foreign machine profile detected: profile calibrated on '{prof_mid}', current machine is '{live_machine_id}'"
+            return (
+                False,
+                f"Foreign machine profile detected: profile calibrated on '{prof_mid}', current machine is '{live_machine_id}'",
+            )
 
     # Verify OS identity using canonical base OS (detect foreign profile from another operating system)
     if live_os:
         prof_os = _canonical_os(data.get("os"))
         curr_os = _canonical_os(live_os)
         if prof_os and curr_os and prof_os != curr_os:
-            return False, f"Foreign OS machine profile detected: profile calibrated for '{data.get('os')}', current OS is '{live_os}'"
+            return (
+                False,
+                f"Foreign OS machine profile detected: profile calibrated for '{data.get('os')}', current OS is '{live_os}'",
+            )
 
     # Check expiration (valid for 30 days; do not accept indefinitely if expires_at is missing)
     now_ts = time.time()
@@ -291,7 +333,10 @@ def validate_machine_profile(
     expires_at = data.get("expires_at")
 
     if not calibrated_on and not expires_at:
-        return False, "Machine profile missing timestamp: must have 'calibrated_on' or 'expires_at'"
+        return (
+            False,
+            "Machine profile missing timestamp: must have 'calibrated_on' or 'expires_at'",
+        )
 
     if expires_at:
         try:
@@ -307,7 +352,10 @@ def validate_machine_profile(
             cal_ts = dt_cal.timestamp()
             exp_ts = cal_ts + (30 * 86400)
             if now_ts > exp_ts:
-                return False, f"Machine profile has expired: calibrated on '{calibrated_on}' (> 30 days ago)"
+                return (
+                    False,
+                    f"Machine profile has expired: calibrated on '{calibrated_on}' (> 30 days ago)",
+                )
         except Exception:
             return False, f"Invalid 'calibrated_on' timestamp format: '{calibrated_on}'"
 
@@ -323,7 +371,10 @@ def validate_machine_profile(
         if not isinstance(delta, (int, float)) or delta <= 0:
             return False, f"Model '{m_name}' host_delta_mb must be a positive number"
         if delta > (total_ram * 1024):
-            return False, f"Model '{m_name}' host_delta_mb ({delta} MB) exceeds machine total RAM ({total_ram * 1024} MB)"
+            return (
+                False,
+                f"Model '{m_name}' host_delta_mb ({delta} MB) exceeds machine total RAM ({total_ram * 1024} MB)",
+            )
 
     return True, "Valid"
 
@@ -370,4 +421,3 @@ def save_machine_profile(data: dict[str, Any], profile_path: str | None = None) 
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
-

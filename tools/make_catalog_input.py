@@ -45,7 +45,9 @@ DEFAULT_MODELS = [
     "qwen2.5-coder:7b",
 ]
 DEFAULT_REGISTRY_BASE = "https://registry.ollama.ai/v2/library"
-DEFAULT_MEASUREMENTS_PATH = REPO_ROOT / "docs" / "evidence" / "cold_ram_measurements.json"
+DEFAULT_MEASUREMENTS_PATH = (
+    REPO_ROOT / "docs" / "evidence" / "cold_ram_measurements.json"
+)
 DEFAULT_CATALOG_DIR = REPO_ROOT / "docs" / "catalog"
 DEFAULT_OUT_PATH = DEFAULT_CATALOG_DIR / "catalog_input_2026-11-03.json"
 DEFAULT_LICENCE_TEXTS_DIR = DEFAULT_CATALOG_DIR / "licence_texts"
@@ -58,7 +60,9 @@ LICENSE_MEDIA_TYPE = "application/vnd.ollama.image.license"
 def parse_model_tag(tag: str) -> tuple[str, str]:
     """Parses a model tag into (family_or_name, version_tag)."""
     if not MODEL_ID_PATTERN.match(tag):
-        raise ValueError(f"Invalid model tag '{tag}'; expected pattern '<name>:<version>'")
+        raise ValueError(
+            f"Invalid model tag '{tag}'; expected pattern '<name>:<version>'"
+        )
     parts = tag.split(":", 1)
     return parts[0], parts[1]
 
@@ -73,13 +77,19 @@ def detect_license_name(license_text: str) -> str:
     Derives license name from text only when the title at the start of the text
     (first non-empty lines) matches a known license; otherwise returns 'see licence text'.
     """
-    if not license_text or not isinstance(license_text, str) or not license_text.strip():
-        return "see licence text"
-    first_lines = "\n".join([line.strip() for line in license_text.splitlines() if line.strip()][:5])
-    # Apache 2.0: Title at start of text contains "Apache License" and "Version 2.0" (Finding FX)
-    if re.search(r"^Apache License", first_lines, re.IGNORECASE | re.MULTILINE) and re.search(
-        r"Version 2\.0", first_lines, re.IGNORECASE
+    if (
+        not license_text
+        or not isinstance(license_text, str)
+        or not license_text.strip()
     ):
+        return "see licence text"
+    first_lines = "\n".join(
+        [line.strip() for line in license_text.splitlines() if line.strip()][:5]
+    )
+    # Apache 2.0: Title at start of text contains "Apache License" and "Version 2.0" (Finding FX)
+    if re.search(
+        r"^Apache License", first_lines, re.IGNORECASE | re.MULTILINE
+    ) and re.search(r"Version 2\.0", first_lines, re.IGNORECASE):
         return "Apache-2.0"
     # MIT
     if re.search(r"MIT License", first_lines, re.IGNORECASE):
@@ -99,7 +109,9 @@ def parse_config_quantization(config_dict: dict[str, Any], tag: str) -> str:
     """Extracts quantization from config file_type, failing visibly if missing."""
     file_type = config_dict.get("file_type")
     if not file_type or not isinstance(file_type, str) or not file_type.strip():
-        raise ValueError(f"Model '{tag}' config missing or empty 'file_type' (quantization)")
+        raise ValueError(
+            f"Model '{tag}' config missing or empty 'file_type' (quantization)"
+        )
     return file_type.strip()
 
 
@@ -107,10 +119,14 @@ def parse_config_parameters_b(config_dict: dict[str, Any], tag: str) -> float:
     """Extracts parameters_b from config model_type, failing visibly if missing."""
     model_type = config_dict.get("model_type")
     if not model_type or not isinstance(model_type, str) or not model_type.strip():
-        raise ValueError(f"Model '{tag}' config missing or empty 'model_type' (parameters_b)")
+        raise ValueError(
+            f"Model '{tag}' config missing or empty 'model_type' (parameters_b)"
+        )
     m = re.match(r"^([0-9]+(?:\.[0-9]+)?)\s*([BMbm])$", model_type.strip())
     if not m:
-        raise ValueError(f"Model '{tag}' cannot parse parameter size from config model_type: {model_type!r}")
+        raise ValueError(
+            f"Model '{tag}' cannot parse parameter size from config model_type: {model_type!r}"
+        )
     val, unit = float(m.group(1)), m.group(2).upper()
     if unit == "B":
         return round(val, 1)
@@ -142,10 +158,14 @@ def fetch_registry_blob(
             data = resp.read()
             computed_sha = f"sha256:{hashlib.sha256(data).hexdigest()}"
             if computed_sha != digest:
-                raise ValueError(f"Blob digest mismatch for {url}: expected {digest}, got {computed_sha}")
+                raise ValueError(
+                    f"Blob digest mismatch for {url}: expected {digest}, got {computed_sha}"
+                )
             return data
     except Exception as e:
-        raise RuntimeError(f"Failed to fetch blob '{digest}' for '{name}' from {url}: {e}") from e
+        raise RuntimeError(
+            f"Failed to fetch blob '{digest}' for '{name}' from {url}: {e}"
+        ) from e
 
 
 def fetch_registry_manifest(
@@ -178,7 +198,9 @@ def fetch_registry_manifest(
             computed_sha256 = hashlib.sha256(data).hexdigest()
             manifest_digest = f"sha256:{computed_sha256}"
             if not DIGEST_PATTERN.match(manifest_digest):
-                raise ValueError(f"Computed digest '{manifest_digest}' does not match standard sha256 format")
+                raise ValueError(
+                    f"Computed digest '{manifest_digest}' does not match standard sha256 format"
+                )
 
             # Finding FR: Check Docker-Content-Digest or ollama-content-digest header when present
             header_digest = (
@@ -194,7 +216,9 @@ def fetch_registry_manifest(
 
             return manifest_digest, manifest
     except Exception as e:
-        raise RuntimeError(f"Failed to fetch manifest for '{model_tag}' from {url}: {e}") from e
+        raise RuntimeError(
+            f"Failed to fetch manifest for '{model_tag}' from {url}: {e}"
+        ) from e
 
 
 def load_cold_ram_measurements(path: Path) -> dict[str, Any]:
@@ -204,7 +228,10 @@ def load_cold_ram_measurements(path: Path) -> dict[str, Any]:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception as e:
-        print(f"WARNING: Could not parse cold RAM measurements at {path}: {e}", file=sys.stderr)
+        print(
+            f"WARNING: Could not parse cold RAM measurements at {path}: {e}",
+            file=sys.stderr,
+        )
         return {}
 
 
@@ -227,7 +254,7 @@ def build_model_entry(
         raise ValueError(f"Model '{tag}' manifest contains no layers")
 
     # Sum of layer sizes for download and disk (excludes config blob)
-    download_bytes = sum(l.get("size", 0) for l in layers)
+    download_bytes = sum(l.get("size", 0) for l in layers)  # noqa: E741
     if download_bytes <= 0:
         raise ValueError(f"Model '{tag}' layer sum is non-positive: {download_bytes}")
     disk_bytes = download_bytes
@@ -251,7 +278,9 @@ def build_model_entry(
             "machine": "RTX 4050 6GB / 16GB RAM",
             "tokens_per_sec": None,
             "host_delta_mb": float(host_delta) if host_delta is not None else None,
-            "observed_vram_mb": round(float(m_data["model_vram_mb"]), 1) if "model_vram_mb" in m_data else None,
+            "observed_vram_mb": round(float(m_data["model_vram_mb"]), 1)
+            if "model_vram_mb" in m_data
+            else None,
         }
     else:
         # Conservative formula from pai_setup.py line 723:
@@ -307,7 +336,9 @@ def generate_catalog_input_payload(
     for tag in model_tags:
         name, ver = parse_model_tag(tag)
         print(f"Fetching manifest for {tag} from {registry_base_url}...")
-        digest, manifest = fetch_registry_manifest(tag, registry_base_url=registry_base_url, timeout=timeout)
+        digest, manifest = fetch_registry_manifest(
+            tag, registry_base_url=registry_base_url, timeout=timeout
+        )
 
         # Finding FR: Read config blob
         config_meta = manifest.get("config", {})
@@ -315,7 +346,9 @@ def generate_catalog_input_payload(
         if not config_digest or not isinstance(config_digest, str):
             raise ValueError(f"Model '{tag}' manifest missing config blob digest")
         print(f"Fetching config blob {config_digest} for {tag}...")
-        config_bytes = fetch_registry_blob(name, config_digest, registry_base_url=registry_base_url, timeout=timeout)
+        config_bytes = fetch_registry_blob(
+            name, config_digest, registry_base_url=registry_base_url, timeout=timeout
+        )
         try:
             config_dict = json.loads(config_bytes.decode("utf-8"))
         except Exception as e:
@@ -323,14 +356,22 @@ def generate_catalog_input_payload(
 
         # Finding FQ: Fetch license blob if present in manifest layers
         layers = manifest.get("layers", [])
-        lic_layer = next((l for l in layers if l.get("mediaType") == LICENSE_MEDIA_TYPE), None)
+        lic_layer = next(
+            (layer for layer in layers if layer.get("mediaType") == LICENSE_MEDIA_TYPE),
+            None,
+        )
         lic_text: str | None = None
         lic_digest: str | None = None
         if lic_layer:
             lic_digest = lic_layer.get("digest")
             if lic_digest and isinstance(lic_digest, str):
                 print(f"Fetching license blob {lic_digest} for {tag}...")
-                lic_bytes = fetch_registry_blob(name, lic_digest, registry_base_url=registry_base_url, timeout=timeout)
+                lic_bytes = fetch_registry_blob(
+                    name,
+                    lic_digest,
+                    registry_base_url=registry_base_url,
+                    timeout=timeout,
+                )
                 # Decode strictly only for licence name detection (Finding FW)
                 try:
                     lic_text = lic_bytes.decode("utf-8")
@@ -344,15 +385,21 @@ def generate_catalog_input_payload(
                     lic_out = licence_texts_dir / safe_filename
                     lic_out.write_bytes(lic_bytes)
                     try:
-                        disp_lic = str(lic_out.resolve().relative_to(REPO_ROOT.resolve()))
+                        disp_lic = str(
+                            lic_out.resolve().relative_to(REPO_ROOT.resolve())
+                        )
                     except ValueError:
                         disp_lic = lic_out.name
                     print(f"Saved licence blob bytes to: {disp_lic}")
 
-        entry = build_model_entry(tag, manifest, digest, config_dict, lic_text, lic_digest, measurements)
+        entry = build_model_entry(
+            tag, manifest, digest, config_dict, lic_text, lic_digest, measurements
+        )
         models.append(entry)
 
-    now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now_utc = datetime.datetime.now(datetime.timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
 
     return {
         "kind": "catalog",
@@ -374,7 +421,9 @@ def generate_catalog_input_payload(
     }
 
 
-def write_catalog_input_atomically(catalog_data: dict[str, Any], out_path: Path) -> None:
+def write_catalog_input_atomically(
+    catalog_data: dict[str, Any], out_path: Path
+) -> None:
     """Writes catalog JSON atomically using a temporary file and rename."""
     out_path = Path(out_path).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -401,7 +450,9 @@ def write_catalog_input_atomically(catalog_data: dict[str, Any], out_path: Path)
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate unsigned draft catalog_input_<date>.json from Ollama registry.")
+    parser = argparse.ArgumentParser(
+        description="Generate unsigned draft catalog_input_<date>.json from Ollama registry."
+    )
     parser.add_argument(
         "--models",
         nargs="+",

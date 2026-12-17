@@ -22,10 +22,10 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
 MAX_WSB_BYTES = 64 * 1024
-MAX_MEMORY_MB = 2048            # RSI spec Tier 2: at most 2 GB
+MAX_MEMORY_MB = 2048  # RSI spec Tier 2: at most 2 GB
 MAX_RESULTS_BYTES = 256 * 1024
 
-REQUIRED_SETTINGS = {           # element -> required value
+REQUIRED_SETTINGS = {  # element -> required value
     "Networking": "Disable",
     "VGpu": "Disable",
     "AudioInput": "Disable",
@@ -34,15 +34,24 @@ REQUIRED_SETTINGS = {           # element -> required value
     "ClipboardRedirection": "Disable",
     "ProtectedClient": "Enable",
 }
-ALLOWED_ELEMENTS = set(REQUIRED_SETTINGS) | {"Configuration", "MemoryInMB", "MappedFolders", "MappedFolder",
-                                              "HostFolder", "SandboxFolder", "ReadOnly", "LogonCommand", "Command"}
+ALLOWED_ELEMENTS = set(REQUIRED_SETTINGS) | {
+    "Configuration",
+    "MemoryInMB",
+    "MappedFolders",
+    "MappedFolder",
+    "HostFolder",
+    "SandboxFolder",
+    "ReadOnly",
+    "LogonCommand",
+    "Command",
+}
 
 
 @dataclass
 class SandboxSpec:
-    input_dir: str                      # host folder with the candidate code - mapped READ-ONLY
-    output_dir: str                     # host folder for results.json - the ONLY writable mapping
-    command: str                        # run at logon inside the sandbox
+    input_dir: str  # host folder with the candidate code - mapped READ-ONLY
+    output_dir: str  # host folder for results.json - the ONLY writable mapping
+    command: str  # run at logon inside the sandbox
     memory_mb: int = 2048
     sandbox_input: str = r"C:\pai\input"
     sandbox_output: str = r"C:\pai\output"
@@ -83,8 +92,13 @@ def _is_drive_or_profile_root(path: str) -> bool:
     if len(p) <= 2 and (len(p) == 0 or p[-1:] == ":"):
         return True
     parts = [x for x in p.split("\\") if x]
-    return p in ("c:\\users", "c:\\windows", "c:\\program files", "c:\\program files (x86)", "c:") or (
-        len(parts) == 3 and parts[1] == "users")  # C:\Users\<name> itself
+    return p in (
+        "c:\\users",
+        "c:\\windows",
+        "c:\\program files",
+        "c:\\program files (x86)",
+        "c:",
+    ) or (len(parts) == 3 and parts[1] == "users")  # C:\Users\<name> itself
 
 
 def validate_wsb(xml_text: str) -> list[str]:
@@ -109,7 +123,9 @@ def validate_wsb(xml_text: str) -> list[str]:
     for name, required in REQUIRED_SETTINGS.items():
         found = root.findall(name)
         if len(found) != 1:
-            v.append(f"<{name}> must appear exactly once (explicitly set to {required})")
+            v.append(
+                f"<{name}> must appear exactly once (explicitly set to {required})"
+            )
         elif (found[0].text or "").strip() != required:
             v.append(f"<{name}> must be {required}")
 
@@ -141,13 +157,20 @@ def validate_wsb(xml_text: str) -> list[str]:
             v.append(f"duplicate SandboxFolder {sbx}")
         sandbox_paths.add(sbx)
     if writable > 1:
-        v.append(f"{writable} writable mappings; exactly one (the output folder) is allowed")
+        v.append(
+            f"{writable} writable mappings; exactly one (the output folder) is allowed"
+        )
     if len(root.findall("LogonCommand/Command")) != 1:
         v.append("exactly one <LogonCommand><Command> is required")
     return v
 
 
-_RESULT_SCHEMA = {"tests_passed": int, "tests_failed": int, "benchmark_ms": (int, float), "stdout_tail": str}
+_RESULT_SCHEMA = {
+    "tests_passed": int,
+    "tests_failed": int,
+    "benchmark_ms": (int, float),
+    "stdout_tail": str,
+}
 
 
 def read_sandbox_results(output_dir: str) -> dict:
@@ -156,7 +179,9 @@ def read_sandbox_results(output_dir: str) -> dict:
         raise ValueError("output directory missing or is a link")
     entries = os.listdir(output_dir)
     if entries != ["results.json"]:
-        raise ValueError(f"output folder must contain exactly results.json, found: {sorted(entries)[:5]}")
+        raise ValueError(
+            f"output folder must contain exactly results.json, found: {sorted(entries)[:5]}"
+        )
     path = os.path.join(output_dir, "results.json")
     if os.path.islink(path) or not os.path.isfile(path):
         raise ValueError("results.json is not a regular file")

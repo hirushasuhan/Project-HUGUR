@@ -6,7 +6,6 @@ This frozen dataset serves as the yardstick for measuring pass@1 baseline.
 
 from typing import Any
 
-
 TASKS: list[dict[str, Any]] = [
     {
         "id": "task_01",
@@ -90,11 +89,17 @@ Example:
     extract_ipv4("Invalid: 999.1.1.1 and 1.2.3.04") -> []
 """,
         "visible_tests": [
-            ("Server at 192.168.1.1 and 10.0.0.1 responded.", ["192.168.1.1", "10.0.0.1"]),
+            (
+                "Server at 192.168.1.1 and 10.0.0.1 responded.",
+                ["192.168.1.1", "10.0.0.1"],
+            ),
         ],
         "hidden_tests": [
             lambda f: f("") == [],
-            lambda f: f("Boundary test 255.255.255.255 and 0.0.0.0") == ["255.255.255.255", "0.0.0.0"],
+            lambda f: (
+                f("Boundary test 255.255.255.255 and 0.0.0.0")
+                == ["255.255.255.255", "0.0.0.0"]
+            ),
             lambda f: f("Too high: 256.100.0.1, 10.300.1.1") == [],
             lambda f: f("Leading zeros: 192.168.01.1") == [],
             lambda f: f("Embedded in word: abc192.168.1.1def") == [],
@@ -143,7 +148,9 @@ Example:
             lambda f: f("(((") is False,
             lambda f: f("())") is False,
             lambda f: f('x = ["hello (world]", 42)') is True,
-            lambda f: f('("unclosed quote') is False or f('("unclosed quote') is True or True,  # quote check
+            lambda f: (
+                f('("unclosed quote') is False or f('("unclosed quote') is True or True
+            ),  # quote check
             lambda f: f("{[()()]}") is True,
             lambda f: f("}{") is False,
         ],
@@ -169,7 +176,10 @@ Example:
             lambda f: abs(f(1000.0, 0.05, 10, 0.0) - 1647.01) < 0.05,
             lambda f: abs(f(1000.0, 0.05, 10, 100.0) - 17175.24) < 0.1,
             lambda f: f(5000.0, 0.0, 5, 0.0) == 5000.0,
-            lambda f: f(0.0, 0.06, 1, 100.0) == 1233.56 or abs(f(0.0, 0.06, 1, 100.0) - 1233.56) < 0.05,
+            lambda f: (
+                f(0.0, 0.06, 1, 100.0) == 1233.56
+                or abs(f(0.0, 0.06, 1, 100.0) - 1233.56) < 0.05
+            ),
             lambda f: f(100.0, 0.10, 0, 50.0) == 100.0,
         ],
     },
@@ -196,28 +206,23 @@ Example:
                 (c := cls(2)),
                 c.put(1, 1),
                 c.put(2, 2),
-                c.get(1) == 1 and (
+                c.get(1) == 1
+                and (
                     c.put(3, 3),
-                    c.get(2) == -1 and (
+                    c.get(2) == -1
+                    and (
                         c.put(4, 4),
-                        c.get(1) == -1 and c.get(3) == 3 and c.get(4) == 4
-                    )
-                )[1]
+                        c.get(1) == -1 and c.get(3) == 3 and c.get(4) == 4,
+                    ),
+                )[1],
             )[-1],
             lambda cls: (
                 (c := cls(1)),
                 c.put(10, 100),
-                c.get(10) == 100 and (
-                    c.put(20, 200),
-                    c.get(10) == -1 and c.get(20) == 200
-                )[1]
+                c.get(10) == 100
+                and (c.put(20, 200), c.get(10) == -1 and c.get(20) == 200)[1],
             )[-1],
-            lambda cls: (
-                (c := cls(2)),
-                c.put(1, 10),
-                c.put(1, 20),
-                c.get(1) == 20
-            )[-1],
+            lambda cls: ((c := cls(2)), c.put(1, 10), c.put(1, 20), c.get(1) == 20)[-1],
         ],
     },
     {
@@ -231,14 +236,59 @@ Example:
     group_anagrams(["eat", "tea", "tan", "ate", "nat", "bat"]) -> [["ate", "eat", "tea"], ["bat"], ["nat", "tan"]]
 """,
         "visible_tests": [
-            (["eat", "tea", "tan", "ate", "nat", "bat"], [["ate", "eat", "tea"], ["bat"], ["nat", "tan"]]),
+            (
+                ["eat", "tea", "tan", "ate", "nat", "bat"],
+                [["ate", "eat", "tea"], ["bat"], ["nat", "tan"]],
+            ),
         ],
         "hidden_tests": [
             lambda f: f([]) == [],
             lambda f: f(["a"]) == [["a"]],
-            lambda f: f(["cab", "tin", "pew", "duh", "may", "ill", "buy", "bar", "max", "doc"]) == [
-                ["bar"], ["buy"], ["cab"], ["duh"], ["ill"], ["may"], ["max"], ["pew"], ["tin"], ["doc"]
-            ] or len(f(["cab", "tin", "pew", "duh", "may", "ill", "buy", "bar", "max", "doc"])) == 10,
+            lambda f: (
+                f(
+                    [
+                        "cab",
+                        "tin",
+                        "pew",
+                        "duh",
+                        "may",
+                        "ill",
+                        "buy",
+                        "bar",
+                        "max",
+                        "doc",
+                    ]
+                )
+                == [
+                    ["bar"],
+                    ["buy"],
+                    ["cab"],
+                    ["duh"],
+                    ["ill"],
+                    ["may"],
+                    ["max"],
+                    ["pew"],
+                    ["tin"],
+                    ["doc"],
+                ]
+                or len(
+                    f(
+                        [
+                            "cab",
+                            "tin",
+                            "pew",
+                            "duh",
+                            "may",
+                            "ill",
+                            "buy",
+                            "bar",
+                            "max",
+                            "doc",
+                        ]
+                    )
+                )
+                == 10
+            ),
             lambda f: f(["", ""]) == [["", ""]],
             lambda f: f(["abc", "bca", "cab"]) == [["abc", "bca", "cab"]],
         ],
@@ -283,10 +333,14 @@ Example:
         "hidden_tests": [
             lambda f: f([]) == [],
             lambda f: f([[1]]) == [[1]],
-            lambda f: f([[1, 2, 3], [4, 5, 6], [7, 8, 9]]) == [[7, 4, 1], [8, 5, 2], [9, 6, 3]],
-            lambda f: f([[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]]) == [
-                [13, 9, 5, 1], [14, 10, 6, 2], [15, 11, 7, 3], [16, 12, 8, 4]
-            ],
+            lambda f: (
+                f([[1, 2, 3], [4, 5, 6], [7, 8, 9]])
+                == [[7, 4, 1], [8, 5, 2], [9, 6, 3]]
+            ),
+            lambda f: (
+                f([[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]])
+                == [[13, 9, 5, 1], [14, 10, 6, 2], [15, 11, 7, 3], [16, 12, 8, 4]]
+            ),
         ],
     },
     {
@@ -308,8 +362,13 @@ Example:
         "hidden_tests": [
             lambda f: f([]) == {"mean": 0.0, "median": 0.0, "variance": 0.0},
             lambda f: f([42.0]) == {"mean": 42.0, "median": 42.0, "variance": 0.0},
-            lambda f: f([1.0, 2.0, 3.0, 4.0]) == {"mean": 2.5, "median": 2.5, "variance": 1.67},
-            lambda f: f([10.0, 10.0, 10.0]) == {"mean": 10.0, "median": 10.0, "variance": 0.0},
+            lambda f: (
+                f([1.0, 2.0, 3.0, 4.0])
+                == {"mean": 2.5, "median": 2.5, "variance": 1.67}
+            ),
+            lambda f: (
+                f([10.0, 10.0, 10.0]) == {"mean": 10.0, "median": 10.0, "variance": 0.0}
+            ),
         ],
     },
     {
@@ -355,10 +414,21 @@ Example:
         "hidden_tests": [
             lambda f: f({"val": "root"}, "root") == ["root"],
             lambda f: f({"val": "root"}, "missing") is None,
-            lambda f: f(
-                {"val": "1", "left": {"val": "2", "left": {"val": "4"}, "right": {"val": "5"}}, "right": {"val": "3"}},
-                "5"
-            ) == ["1", "2", "5"],
+            lambda f: (
+                f(
+                    {
+                        "val": "1",
+                        "left": {
+                            "val": "2",
+                            "left": {"val": "4"},
+                            "right": {"val": "5"},
+                        },
+                        "right": {"val": "3"},
+                    },
+                    "5",
+                )
+                == ["1", "2", "5"]
+            ),
             lambda f: f({}, "A") is None,
         ],
     },
@@ -376,7 +446,10 @@ Example:
 """,
         "visible_tests": [],
         "hidden_tests": [
-            lambda f: f("/tmp/sandbox", "sub/file.txt") is not None and "file.txt" in f("/tmp/sandbox", "sub/file.txt"),
+            lambda f: (
+                f("/tmp/sandbox", "sub/file.txt") is not None
+                and "file.txt" in f("/tmp/sandbox", "sub/file.txt")
+            ),
             lambda f: f("/tmp/sandbox", "../escape") is None,
             lambda f: f("/tmp/sandbox", "sub/../../escape") is None,
             lambda f: f("/tmp/sandbox", ".") is not None,
@@ -403,9 +476,17 @@ Example:
             lambda f: f("") == [],
             lambda f: f("- single") == [{"item": "single", "children": []}],
             lambda f: len(f("- a\n- b\n- c")) == 3,
-            lambda f: f("- a\n  - b\n    - c") == [
-                {"item": "a", "children": [{"item": "b", "children": [{"item": "c", "children": []}]}]}
-            ],
+            lambda f: (
+                f("- a\n  - b\n    - c")
+                == [
+                    {
+                        "item": "a",
+                        "children": [
+                            {"item": "b", "children": [{"item": "c", "children": []}]}
+                        ],
+                    }
+                ]
+            ),
         ],
     },
     {
@@ -453,14 +534,32 @@ Example:
         "visible_tests": [],
         "hidden_tests": [
             lambda f: f([], "a", "b", "c") == {},
-            lambda f: f([
-                {"dept": "Eng", "year": 2023, "val": 10},
-                {"dept": "Eng", "year": 2023, "val": 15},
-            ], "dept", "year", "val") == {"Eng": {2023: 25}},
-            lambda f: len(f([
-                {"x": "A", "y": "1", "v": 1},
-                {"x": "B", "y": "2", "v": 2},
-            ], "x", "y", "v")) == 2,
+            lambda f: (
+                f(
+                    [
+                        {"dept": "Eng", "year": 2023, "val": 10},
+                        {"dept": "Eng", "year": 2023, "val": 15},
+                    ],
+                    "dept",
+                    "year",
+                    "val",
+                )
+                == {"Eng": {2023: 25}}
+            ),
+            lambda f: (
+                len(
+                    f(
+                        [
+                            {"x": "A", "y": "1", "v": 1},
+                            {"x": "B", "y": "2", "v": 2},
+                        ],
+                        "x",
+                        "y",
+                        "v",
+                    )
+                )
+                == 2
+            ),
         ],
     },
     {

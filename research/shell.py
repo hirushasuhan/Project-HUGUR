@@ -34,7 +34,6 @@ import datetime
 import io
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -42,9 +41,10 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any
-from collections.abc import Callable
 import webbrowser
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 CANONICAL_SLASH_COMMANDS = {
     "analyze",
@@ -177,12 +177,16 @@ def enable_windows_vt() -> bool:
     try:
         import ctypes
         from ctypes import wintypes
+
         kernel32 = ctypes.windll.kernel32
 
         # Configure explicit ctypes argtypes and restype (Finding EY)
         kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
         kernel32.GetStdHandle.restype = wintypes.HANDLE
-        kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetConsoleMode.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
         kernel32.GetConsoleMode.restype = wintypes.BOOL
         kernel32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
         kernel32.SetConsoleMode.restype = wintypes.BOOL
@@ -202,7 +206,9 @@ def enable_windows_vt() -> bool:
 
         ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
         if (mode.value & ENABLE_VIRTUAL_TERMINAL_PROCESSING) == 0:
-            if not kernel32.SetConsoleMode(hOut, mode.value | ENABLE_VIRTUAL_TERMINAL_PROCESSING):
+            if not kernel32.SetConsoleMode(
+                hOut, mode.value | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+            ):
                 return False
         return True
     except Exception:
@@ -217,6 +223,7 @@ def restore_windows_console_mode() -> None:
     try:
         import ctypes
         from ctypes import wintypes
+
         kernel32 = ctypes.windll.kernel32
         STD_OUTPUT_HANDLE = ctypes.c_ulong(-11).value
         hOut = kernel32.GetStdHandle(STD_OUTPUT_HANDLE)
@@ -291,6 +298,7 @@ def get_resident_model_name() -> str:
         return env_override
     try:
         from router import ModelRouter
+
         router = ModelRouter(load_system_profile=True)
         resident = router.get_live_resident_model()
         if resident:
@@ -304,6 +312,7 @@ def get_available_models() -> list[str]:
     """Returns list of installed local model names from Ollama, or fallback catalog."""
     try:
         from pai import probe_ollama_server
+
         info = probe_ollama_server()
         if info.get("reachable") and info.get("models"):
             return list(info["models"])
@@ -311,6 +320,7 @@ def get_available_models() -> list[str]:
         pass
     try:
         from router import ModelRouter
+
         router = ModelRouter(load_system_profile=True)
         return list(router.candidates.keys())
     except Exception:
@@ -360,7 +370,10 @@ def switch_active_model(target_model_str: str, stream=sys.stdout) -> tuple[bool,
             _active_model_override = target_model_str
             os.environ["PAI_ACTIVE_MODEL"] = target_model_str
             ver = get_install_root_version()
-            set_terminal_title(f"HUGUR {ver} | Model: {target_model_str} [Cloud] | Developed by Hirusha Suhan", stream)
+            set_terminal_title(
+                f"HUGUR {ver} | Model: {target_model_str} [Cloud] | Developed by Hirusha Suhan",
+                stream,
+            )
             return True, f"Active model switched to cloud model '{target_model_str}'"
     except Exception:
         pass
@@ -369,13 +382,18 @@ def switch_active_model(target_model_str: str, stream=sys.stdout) -> tuple[bool,
     avail = get_available_models()
     if not resolved:
         avail_list = "\n  - " + "\n  - ".join(avail)
-        return False, f"Error: Model '{target_model_str}' not found.\nAvailable installed models:{avail_list}"
+        return (
+            False,
+            f"Error: Model '{target_model_str}' not found.\nAvailable installed models:{avail_list}",
+        )
 
     _active_model_override = resolved
     os.environ["PAI_ACTIVE_MODEL"] = resolved
 
     ver = get_install_root_version()
-    set_terminal_title(f"HUGUR {ver} | Model: {resolved} | Developed by Hirusha Suhan", stream)
+    set_terminal_title(
+        f"HUGUR {ver} | Model: {resolved} | Developed by Hirusha Suhan", stream
+    )
     return True, f"Active model switched to '{resolved}'"
 
 
@@ -400,7 +418,9 @@ def format_models_list(color_enabled: bool = False) -> str:
         cloud_models = list_available_cloud_models()
         if cloud_models:
             lines.append("")
-            lines.append(colorize("=== 3rd-Party Cloud AI Models ===", BOLD, color_enabled))
+            lines.append(
+                colorize("=== 3rd-Party Cloud AI Models ===", BOLD, color_enabled)
+            )
             for cm in cloud_models:
                 m_name = cm["model"]
                 prov = cm["display_provider"]
@@ -409,12 +429,20 @@ def format_models_list(color_enabled: bool = False) -> str:
                     prefix = colorize(" ● [ACTIVE] ", GREEN, color_enabled)
                 else:
                     prefix = "   [      ] "
-                lines.append(f"{prefix}{colorize(m_name, CYAN, color_enabled)} ({prov}{badge})")
+                lines.append(
+                    f"{prefix}{colorize(m_name, CYAN, color_enabled)} ({prov}{badge})"
+                )
     except Exception:
         pass
 
     lines.append(colorize("─" * 40, DIM, color_enabled))
-    lines.append(colorize(f"To switch model, type: /model <name> (e.g. /model {avail[0] if avail else 'gemini'})", DIM, color_enabled))
+    lines.append(
+        colorize(
+            f"To switch model, type: /model <name> (e.g. /model {avail[0] if avail else 'gemini'})",
+            DIM,
+            color_enabled,
+        )
+    )
     return "\n".join(lines)
 
 
@@ -431,7 +459,9 @@ def get_shell_logo_lines(color_enabled: bool = False, stream=sys.stdout) -> list
             a = row[10:16]
             i = row[16:]
             if color_enabled:
-                lines.append(f"{BRIGHT_CYAN}{p}{RESET}{BRIGHT_BLUE}{a}{RESET}{BRIGHT_MAGENTA}{i}{RESET}")
+                lines.append(
+                    f"{BRIGHT_CYAN}{p}{RESET}{BRIGHT_BLUE}{a}{RESET}{BRIGHT_MAGENTA}{i}{RESET}"
+                )
             else:
                 lines.append(f"{p}{a}{i}")
     else:
@@ -440,7 +470,9 @@ def get_shell_logo_lines(color_enabled: bool = False, stream=sys.stdout) -> list
             a = row[12:18]
             i = row[18:]
             if color_enabled:
-                lines.append(f"{BRIGHT_CYAN}{p}{RESET}{BRIGHT_BLUE}{a}{RESET}{BRIGHT_MAGENTA}{i}{RESET}")
+                lines.append(
+                    f"{BRIGHT_CYAN}{p}{RESET}{BRIGHT_BLUE}{a}{RESET}{BRIGHT_MAGENTA}{i}{RESET}"
+                )
             else:
                 lines.append(f"{p}{a}{i}")
     return lines
@@ -467,12 +499,16 @@ def get_install_root_version(install_root: Path | None = None) -> str:
     return "dev"
 
 
-def get_shell_info_line(cols: int, color_enabled: bool = False, install_root: Path | None = None) -> str:
+def get_shell_info_line(
+    cols: int, color_enabled: bool = False, install_root: Path | None = None
+) -> str:
     """Returns width-adaptive info line declaring model, offline/stateless mode, and provenance."""
     model_name = get_resident_model_name()
     ver = get_install_root_version(install_root)
     full_info = f"HUGUR {ver} | Model: {model_name} | Offline/Stateless | Developed by Hirusha Suhan"
-    medium_info = f"HUGUR {ver} | Model: {model_name} | Offline | Developed by Hirusha Suhan"
+    medium_info = (
+        f"HUGUR {ver} | Model: {model_name} | Offline | Developed by Hirusha Suhan"
+    )
     compact_info = f"HUGUR {ver} | Model: {model_name} | Offline | Hirusha Suhan"
     if len(full_info) <= cols:
         info_text = full_info
@@ -485,7 +521,9 @@ def get_shell_info_line(cols: int, color_enabled: bool = False, install_root: Pa
     return colorize(info_text, DIM, color_enabled)
 
 
-def get_shell_separator_line(cols: int, color_enabled: bool = False, stream=sys.stdout) -> str:
+def get_shell_separator_line(
+    cols: int, color_enabled: bool = False, stream=sys.stdout
+) -> str:
     """Returns horizontal separator line fitting terminal width."""
     sep_char = "─" if can_encode_blocks(stream) else "-"
     sep_text = sep_char * min(cols, 80)
@@ -500,8 +538,12 @@ def get_pinned_header_lines(
 ) -> list[str]:
     """Returns exactly 5 header lines: 3 logo lines, 1 info line, 1 separator line."""
     logo_lines = get_shell_logo_lines(color_enabled=color_enabled, stream=stream)
-    info_line = get_shell_info_line(cols, color_enabled=color_enabled, install_root=install_root)
-    sep_line = get_shell_separator_line(cols, color_enabled=color_enabled, stream=stream)
+    info_line = get_shell_info_line(
+        cols, color_enabled=color_enabled, install_root=install_root
+    )
+    sep_line = get_shell_separator_line(
+        cols, color_enabled=color_enabled, stream=stream
+    )
     return logo_lines + [info_line, sep_line]
 
 
@@ -563,7 +605,9 @@ def setup_pinned_layout(stream=sys.stdout) -> None:
     stream.flush()
 
 
-def check_and_apply_resize(current_dims: tuple[int, int], stream=sys.stdout) -> tuple[int, int]:
+def check_and_apply_resize(
+    current_dims: tuple[int, int], stream=sys.stdout
+) -> tuple[int, int]:
     """Detects terminal resize, redraws pinned header, and updates DECSTBM scroll margins."""
     new_dims = get_terminal_dimensions()
     if new_dims == current_dims:
@@ -610,6 +654,7 @@ def cleanup_pinned_layout(stream=sys.stdout) -> None:
     finally:
         restore_windows_console_mode()
 
+
 # Thinking Spinner for /chat
 BRAILLE_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 ASCII_FRAMES = ["|", "/", "-", "\\"]
@@ -620,6 +665,7 @@ class ThinkingSpinner:
     Renders non-blocking thinking spinner during chat model generation.
     Active only when stdout is a TTY and TERM != 'dumb'.
     """
+
     def __init__(self, stream=sys.stdout):
         self.stream = stream
         self._stop_event = threading.Event()
@@ -681,10 +727,14 @@ MAX_HISTORY_BYTES = 1_000_000  # 1 MB
 
 def _entry_encoded_bytes(cmd: str, out: str) -> int:
     """Calculates UTF-8 encoded byte length of a history entry (Finding FN)."""
-    return len(cmd.encode("utf-8", errors="replace")) + len(out.encode("utf-8", errors="replace"))
+    return len(cmd.encode("utf-8", errors="replace")) + len(
+        out.encode("utf-8", errors="replace")
+    )
 
 
-_session_history: collections.deque[tuple[str, str, str]] = collections.deque(maxlen=MAX_HISTORY_ITEMS)
+_session_history: collections.deque[tuple[str, str, str]] = collections.deque(
+    maxlen=MAX_HISTORY_ITEMS
+)
 _session_chat_turns: list[dict] = []
 
 
@@ -717,7 +767,9 @@ def clear_session_history() -> None:
     _session_history.clear()
 
 
-def format_session_history(limit: int | None = None, color_enabled: bool = False) -> str:
+def format_session_history(
+    limit: int | None = None, color_enabled: bool = False
+) -> str:
     """Formats session history for console display."""
     items = get_session_history(limit)
     if not items:
@@ -743,7 +795,10 @@ class CaptureStream:
     Tees output to underlying stream while capturing output in memory.
     Triggers on_first_write callback on first non-empty write.
     """
-    def __init__(self, underlying_stream, on_first_write: Callable[[], None] | None = None):
+
+    def __init__(
+        self, underlying_stream, on_first_write: Callable[[], None] | None = None
+    ):
         self.underlying_stream = underlying_stream
         self.on_first_write = on_first_write
         self._first_write_done = False
@@ -802,6 +857,54 @@ def is_interactive_terminal() -> bool:
         return False
 
 
+def tokenize_windows_line_with_spans(line: str) -> list[tuple[str, int, int]]:
+    """
+    Tokenizes a Windows command line without stripping backslashes (Findings DW & EC),
+    returning ``(token, start_idx, end_idx)`` tuples where ``start_idx`` and ``end_idx``
+    mark the token's slice in ``line`` (including enclosing double quotes).
+    Only double quotes (\") are treated as quote delimiters on Windows (Finding EC).
+    Single quotes / apostrophes (') are treated as literal characters (e.g. C:\\Users\\O'Brien\\notes.txt).
+    Raises ValueError on unclosed double quote.
+    """
+    tokens: list[tuple[str, int, int]] = []
+    current: list[str] = []
+    in_quote = False
+    start_idx: int | None = None
+    i = 0
+    n = len(line)
+
+    while i < n:
+        ch = line[i]
+        if in_quote:
+            if ch == '"':
+                in_quote = False
+            else:
+                current.append(ch)
+        else:
+            if ch == '"':
+                if start_idx is None:
+                    start_idx = i
+                in_quote = True
+            elif ch.isspace():
+                if current and start_idx is not None:
+                    tokens.append(("".join(current), start_idx, i))
+                    current = []
+                start_idx = None
+            else:
+                if start_idx is None:
+                    start_idx = i
+                current.append(ch)
+        i += 1
+
+    if in_quote:
+        raise ValueError("No closing quotation")
+
+    if current and start_idx is not None:
+        tokens.append(("".join(current), start_idx, n))
+
+    return tokens
+
+
 def tokenize_windows_line(line: str) -> list[str]:
     """
     Tokenizes a Windows command line without stripping backslashes (Findings DW & EC).
@@ -815,42 +918,13 @@ def tokenize_windows_line(line: str) -> list[str]:
       - Enclosing double quote removal for quoted tokens
     Raises ValueError on unclosed double quote.
     """
-    tokens: list[str] = []
-    current: list[str] = []
-    in_quote = False
-    i = 0
-    n = len(line)
-
-    while i < n:
-        ch = line[i]
-        if in_quote:
-            if ch == '"':
-                in_quote = False
-            else:
-                current.append(ch)
-        else:
-            if ch == '"':
-                in_quote = True
-            elif ch.isspace():
-                if current:
-                    tokens.append("".join(current))
-                    current = []
-            else:
-                current.append(ch)
-        i += 1
-
-    if in_quote:
-        raise ValueError("No closing quotation")
-
-    if current:
-        tokens.append("".join(current))
-
-    return tokens
+    return [tok for tok, _, _ in tokenize_windows_line_with_spans(line)]
 
 
 def scan_local_wifi(timeout: float = 8.0) -> list[dict]:
     """Scans visible Wi-Fi networks on Windows via netsh wlan show networks mode=bssid."""
     import subprocess
+
     if sys.platform != "win32":
         return []
     try:
@@ -860,7 +934,9 @@ def scan_local_wifi(timeout: float = 8.0) -> list[dict]:
     try:
         proc = subprocess.run(
             ["netsh", "wlan", "show", "networks", "mode=bssid"],
-            **no_window_kwargs({"capture_output": True, "text": True, "timeout": timeout}),
+            **no_window_kwargs(
+                {"capture_output": True, "text": True, "timeout": timeout}
+            ),
         )
         out = proc.stdout
     except Exception:
@@ -887,10 +963,16 @@ def scan_local_wifi(timeout: float = 8.0) -> list[dict]:
     return networks
 
 
-def format_wifi_report(networks: list[dict], color_enabled: bool = False, stream=sys.stdout) -> str:
+def format_wifi_report(
+    networks: list[dict], color_enabled: bool = False, stream=sys.stdout
+) -> str:
     """Formats Wi-Fi networks into a clean, readable terminal table with signal indicators."""
     if not networks:
-        return colorize("No Wi-Fi networks detected (or Wi-Fi adapter is turned off).", YELLOW, color_enabled)
+        return colorize(
+            "No Wi-Fi networks detected (or Wi-Fi adapter is turned off).",
+            YELLOW,
+            color_enabled,
+        )
 
     use_blocks = can_encode_blocks(stream)
     sep_char = "─" if use_blocks else "-"
@@ -944,7 +1026,9 @@ def set_terminal_title(title: str, stream=sys.stdout) -> None:
         pass
 
 
-def get_compact_prompt_header(color_enabled: bool = False, install_root: Path | None = None) -> str:
+def get_compact_prompt_header(
+    color_enabled: bool = False, install_root: Path | None = None
+) -> str:
     """Returns compact status bar displayed immediately above the prompt."""
     ver = get_install_root_version(install_root)
     model_name = get_resident_model_name()
@@ -957,7 +1041,7 @@ def resolve_target_dir(target_str: str) -> Path:
     """
     Resolves a target directory path, expanding ~ and special folders (Downloads, Desktop, Documents).
     """
-    clean = target_str.strip().strip('"').strip("'").strip('`')
+    clean = target_str.strip().strip('"').strip("'").strip("`")
     if not clean:
         return Path.cwd() / "my_project"
 
@@ -972,7 +1056,7 @@ def resolve_target_dir(target_str: str) -> Path:
         ("documents/", user_home / "Documents"),
     ]:
         if c_lower.startswith(prefix):
-            remainder = clean[len(prefix):]
+            remainder = clean[len(prefix) :]
             return (folder / remainder).resolve()
 
     if c_lower == "downloads":
@@ -1016,16 +1100,23 @@ def save_session_output_to_file(target_path_str: str) -> tuple[bool, str]:
         return False, "Previous command produced no output to save."
 
     import re
-    code_matches = list(re.finditer(r"```(\w+)?\r?\n(.*?)\r?\n```", last_output, re.DOTALL))
+
+    code_matches = list(
+        re.finditer(r"```(\w+)?\r?\n(.*?)\r?\n```", last_output, re.DOTALL)
+    )
     code_lang = ""
-    target_clean = target_path_str.strip().strip('"').strip("'").strip('`')
+    target_clean = target_path_str.strip().strip('"').strip("'").strip("`")
     t_lower = target_clean.lower()
 
     if code_matches:
         chosen = code_matches[0]
         if t_lower.endswith((".html", ".htm")) or "html" in t_lower or "web" in t_lower:
             for m in code_matches:
-                if (m.group(1) or "").lower() in ("html", "htm") or "<html" in m.group(2).lower() or "<!doctype" in m.group(2).lower():
+                if (
+                    (m.group(1) or "").lower() in ("html", "htm")
+                    or "<html" in m.group(2).lower()
+                    or "<!doctype" in m.group(2).lower()
+                ):
                     chosen = m
                     break
         elif t_lower.endswith(".py") or "python" in t_lower:
@@ -1045,18 +1136,47 @@ def save_session_output_to_file(target_path_str: str) -> tuple[bool, str]:
             content = last_output.strip()
 
     # Determine destination file path
-    if t_lower.endswith((".html", ".htm", ".py", ".js", ".css", ".txt", ".json", ".md", ".rs", ".csv")):
+    if t_lower.endswith(
+        (".html", ".htm", ".py", ".js", ".css", ".txt", ".json", ".md", ".rs", ".csv")
+    ):
         p = Path(target_clean)
-        parent_dir = resolve_target_dir(str(p.parent)) if str(p.parent) != "." else Path.cwd()
+        parent_dir = (
+            resolve_target_dir(str(p.parent)) if str(p.parent) != "." else Path.cwd()
+        )
         final_p = parent_dir / p.name
     else:
         base_dir = resolve_target_dir(target_clean)
         c_lower = content.lower()
-        if "<html" in c_lower or "<!doctype" in c_lower or "three.js" in c_lower or code_lang in ("html", "htm"):
-            default_name = "game.html" if ("game" in last_query.lower() or "canvas" in c_lower or "game" in c_lower) else "index.html"
+        if (
+            "<html" in c_lower
+            or "<!doctype" in c_lower
+            or "three.js" in c_lower
+            or code_lang in ("html", "htm")
+        ):
+            default_name = (
+                "game.html"
+                if (
+                    "game" in last_query.lower()
+                    or "canvas" in c_lower
+                    or "game" in c_lower
+                )
+                else "index.html"
+            )
         elif "def " in content or "import " in content or code_lang in ("python", "py"):
-            default_name = "app.py" if ("app" in last_query.lower() or "script" in last_query.lower() or "solve" in c_lower) else "main.py"
-        elif "function " in content or "const " in content or code_lang in ("javascript", "js"):
+            default_name = (
+                "app.py"
+                if (
+                    "app" in last_query.lower()
+                    or "script" in last_query.lower()
+                    or "solve" in c_lower
+                )
+                else "main.py"
+            )
+        elif (
+            "function " in content
+            or "const " in content
+            or code_lang in ("javascript", "js")
+        ):
             default_name = "script.js"
         elif code_lang == "json" or (content.startswith("{") and content.endswith("}")):
             default_name = "data.json"
@@ -1095,7 +1215,9 @@ def get_active_project_dir() -> Path | None:
     # Check session history for recently created project
     for h_entry in reversed(get_session_history()):
         if "[Successfully initialized new project in " in h_entry[2]:
-            m = re.search(r'\[Successfully initialized new project in ([^\]]+)\]', h_entry[2])
+            m = re.search(
+                r"\[Successfully initialized new project in ([^\]]+)\]", h_entry[2]
+            )
             if m:
                 cand = Path(m.group(1).strip()).resolve()
                 if cand.is_dir():
@@ -1108,7 +1230,9 @@ def get_active_project_dir() -> Path | None:
         recent_candidates = []
         try:
             for sub in user_downloads.iterdir():
-                if sub.is_dir() and any((sub / f).is_file() for f in ("index.html", "script.js", "main.py")):
+                if sub.is_dir() and any(
+                    (sub / f).is_file() for f in ("index.html", "script.js", "main.py")
+                ):
                     recent_candidates.append(sub)
             if recent_candidates:
                 recent_candidates.sort(key=lambda d: d.stat().st_mtime, reverse=True)
@@ -1158,7 +1282,9 @@ def format_project_status(active_p: Path, color_enabled: bool = False) -> str:
     header = colorize(f"📁 Active Project: {active_p}", CYAN, color_enabled)
     lines = [header]
     try:
-        files = [f for f in active_p.iterdir() if f.is_file() and not f.name.endswith(".bak")]
+        files = [
+            f for f in active_p.iterdir() if f.is_file() and not f.name.endswith(".bak")
+        ]
         if files:
             lines.append("Files in project:")
             for f in sorted(files, key=lambda x: x.name):
@@ -1169,7 +1295,11 @@ def format_project_status(active_p: Path, color_enabled: bool = False) -> str:
             lines.append("  (No files in this project folder yet)")
     except Exception:
         pass
-    tip = colorize("💡 Any modification instructions (e.g. 'make drone faster', 'add sound') will directly update files here.", DIM, color_enabled)
+    tip = colorize(
+        "💡 Any modification instructions (e.g. 'make drone faster', 'add sound') will directly update files here.",
+        DIM,
+        color_enabled,
+    )
     lines.append(tip)
     return "\n".join(lines)
 
@@ -1214,13 +1344,18 @@ def resolve_target_file(target_str: str) -> Path | None:
         ("documents/", user_home / "Documents"),
     ]:
         if c_lower.startswith(prefix):
-            sub = clean[len(prefix):]
+            sub = clean[len(prefix) :]
             candidate = folder / sub
             if candidate.is_file():
                 return candidate.resolve()
 
     if "\\" not in clean and "/" not in clean:
-        for loc in [Path.cwd(), user_home / "Downloads", user_home / "Desktop", user_home / "Documents"]:
+        for loc in [
+            Path.cwd(),
+            user_home / "Downloads",
+            user_home / "Desktop",
+            user_home / "Documents",
+        ]:
             try:
                 candidate = loc / clean
                 if candidate.is_file():
@@ -1256,7 +1391,14 @@ def _collect_sibling_project_context(
     if not project_dir or not project_dir.is_dir():
         return ""
     excludes = {n.lower() for n in (exclude_names or set())}
-    priority_names = ("index.html", "style.css", "script.js", "main.py", "app.py", "package.json")
+    priority_names = (
+        "index.html",
+        "style.css",
+        "script.js",
+        "main.py",
+        "app.py",
+        "package.json",
+    )
     candidates: list[Path] = []
     seen = set()
     for name in priority_names:
@@ -1267,7 +1409,11 @@ def _collect_sibling_project_context(
     exts = {".html", ".htm", ".css", ".js", ".py", ".ts", ".json"}
     try:
         for p in sorted(project_dir.iterdir()):
-            if p.is_file() and p.suffix.lower() in exts and p.name.lower() not in excludes:
+            if (
+                p.is_file()
+                and p.suffix.lower() in exts
+                and p.name.lower() not in excludes
+            ):
                 rp = p.resolve()
                 if rp not in seen:
                     candidates.append(p)
@@ -1277,7 +1423,15 @@ def _collect_sibling_project_context(
 
     chunks: list[str] = []
     remaining = max_chars
-    lang_map = {"html": "html", "htm": "html", "css": "css", "js": "javascript", "py": "python", "ts": "typescript", "json": "json"}
+    lang_map = {
+        "html": "html",
+        "htm": "html",
+        "css": "css",
+        "js": "javascript",
+        "py": "python",
+        "ts": "typescript",
+        "json": "json",
+    }
     for p in candidates:
         if remaining <= 200:
             break
@@ -1292,7 +1446,9 @@ def _collect_sibling_project_context(
         if len(text) > budget:
             snippet += "\n..."
         lang = lang_map.get(p.suffix.lstrip(".").lower(), "text")
-        chunks.append(f"\nProject sibling file '{p.name}':\n```{lang}\n{snippet}\n```\n")
+        chunks.append(
+            f"\nProject sibling file '{p.name}':\n```{lang}\n{snippet}\n```\n"
+        )
         remaining -= len(chunks[-1])
     return "".join(chunks)
 
@@ -1322,6 +1478,7 @@ def _verify_generated_syntax(file_path: Path, content: str) -> str | None:
     suffix = file_path.suffix.lower()
     if suffix == ".py":
         import ast
+
         try:
             ast.parse(content)
         except SyntaxError as exc:
@@ -1366,7 +1523,9 @@ def _verify_generated_syntax(file_path: Path, content: str) -> str | None:
                     ),
                 )
                 if proc.returncode != 0:
-                    err = (proc.stderr or proc.stdout or "JavaScript syntax error").strip()
+                    err = (
+                        proc.stderr or proc.stdout or "JavaScript syntax error"
+                    ).strip()
                     return err.splitlines()[0][:240]
                 return None
             except Exception:
@@ -1527,7 +1686,11 @@ def edit_target_file(
     """
     resolved_path = resolve_target_file(target_str)
     if not resolved_path:
-        return False, f"Error: File not found: '{target_str}'. Please check the file name or path.", None
+        return (
+            False,
+            f"Error: File not found: '{target_str}'. Please check the file name or path.",
+            None,
+        )
 
     try:
         original_content = resolved_path.read_text(encoding="utf-8")
@@ -1560,7 +1723,9 @@ def edit_target_file(
     lang = lang_map.get(suffix, suffix or "text")
 
     active_parent = resolved_path.parent
-    other_context = _collect_sibling_project_context(active_parent, exclude_names={resolved_path.name})
+    other_context = _collect_sibling_project_context(
+        active_parent, exclude_names={resolved_path.name}
+    )
 
     edit_prompt = (
         f"You are an expert programmer and game developer modifying the project in '{active_parent.name}'.\n"
@@ -1580,7 +1745,11 @@ def edit_target_file(
     else:
         exec_fn = executor
 
-    if executor is None and getattr(stream, "isatty", lambda: False)() and sys.stdin.isatty():
+    if (
+        executor is None
+        and getattr(stream, "isatty", lambda: False)()
+        and sys.stdin.isatty()
+    ):
         try:
             try:
                 from research.service_manager import OllamaServiceManager
@@ -1616,7 +1785,10 @@ def edit_target_file(
             capture = CaptureStream(stream, on_first_write=spinner.stop)
             cap_err = io.StringIO()
             try:
-                with contextlib.redirect_stdout(capture), contextlib.redirect_stderr(cap_err):
+                with (
+                    contextlib.redirect_stdout(capture),
+                    contextlib.redirect_stderr(cap_err),
+                ):
                     ret = exec_fn(chat_cmd)
                 rc = ret if isinstance(ret, int) else 0
                 cand_out = capture.getvalue().strip()
@@ -1627,13 +1799,33 @@ def edit_target_file(
                 if err_txt:
                     last_err = err_txt
                     low_err = err_txt.lower()
-                    if any(t in low_err for t in ("is not running", "connection refused", "10061", "hugur setup", "pai setup", "start ollama")):
+                    if any(
+                        t in low_err
+                        for t in (
+                            "is not running",
+                            "connection refused",
+                            "10061",
+                            "hugur setup",
+                            "pai setup",
+                            "start ollama",
+                        )
+                    ):
                         spinner.stop()
                         return False, err_txt, None
             except Exception as e:
                 last_err = str(e)
                 low_err = last_err.lower()
-                if any(t in low_err for t in ("is not running", "connection refused", "10061", "hugur setup", "pai setup", "start ollama")):
+                if any(
+                    t in low_err
+                    for t in (
+                        "is not running",
+                        "connection refused",
+                        "10061",
+                        "hugur setup",
+                        "pai setup",
+                        "start ollama",
+                    )
+                ):
                     spinner.stop()
                     return False, f"Error: {e}", None
 
@@ -1658,6 +1850,7 @@ def edit_target_file(
         return False, (last_err or "Error: Model returned empty response."), None
 
     import re
+
     # Robust extraction pattern supporting closed and unclosed blocks, and file headers
     block_pattern = re.compile(
         r"(?:(?:###|####)\s*(?:\d+\.\s*)?(?:File:?\s*)?([a-zA-Z0-9_\-\.]+)[^\n]*\r?\n)?```([a-zA-Z0-9_\-]+)?\r?\n([\s\S]*?)(?:\r?\n```|\Z)"
@@ -1675,13 +1868,22 @@ def edit_target_file(
             lang_tag = (m.group(2) or "").lower()
             body = m.group(3).strip()
             if not fname:
-                if lang_tag in ("javascript", "js") and (active_parent / "script.js").is_file():
+                if (
+                    lang_tag in ("javascript", "js")
+                    and (active_parent / "script.js").is_file()
+                ):
                     fname = "script.js"
-                elif lang_tag in ("html", "htm") and (active_parent / "index.html").is_file():
+                elif (
+                    lang_tag in ("html", "htm")
+                    and (active_parent / "index.html").is_file()
+                ):
                     fname = "index.html"
                 elif lang_tag == "css" and (active_parent / "style.css").is_file():
                     fname = "style.css"
-                elif lang_tag in ("python", "py") and (active_parent / "main.py").is_file():
+                elif (
+                    lang_tag in ("python", "py")
+                    and (active_parent / "main.py").is_file()
+                ):
                     fname = "main.py"
                 else:
                     fname = resolved_path.name
@@ -1689,8 +1891,14 @@ def edit_target_file(
             if len(body) > 15:
                 dest = active_parent / fname
                 try:
-                    existing_text = dest.read_text(encoding="utf-8", errors="replace") if dest.is_file() else ""
-                    if existing_text and _has_truncation_stub_marker(existing_text, body):
+                    existing_text = (
+                        dest.read_text(encoding="utf-8", errors="replace")
+                        if dest.is_file()
+                        else ""
+                    )
+                    if existing_text and _has_truncation_stub_marker(
+                        existing_text, body
+                    ):
                         cand_path = dest.with_name(dest.name + ".candidate")
                         cand_path.write_text(body, encoding="utf-8")
                         candidate_warnings.append(
@@ -1699,8 +1907,13 @@ def edit_target_file(
                         continue
                     syntax_err = _verify_generated_syntax(dest, body)
                     if syntax_err is not None:
-                        repaired = _repair_code_syntax(dest, body, syntax_err, exec_for_repair, stream)
-                        if repaired is not None and not (existing_text and _has_truncation_stub_marker(existing_text, repaired)):
+                        repaired = _repair_code_syntax(
+                            dest, body, syntax_err, exec_for_repair, stream
+                        )
+                        if repaired is not None and not (
+                            existing_text
+                            and _has_truncation_stub_marker(existing_text, repaired)
+                        ):
                             body = repaired
                         else:
                             cand_path = dest.with_name(dest.name + ".candidate")
@@ -1738,8 +1951,12 @@ def edit_target_file(
             )
         syntax_err = _verify_generated_syntax(resolved_path, updated_content)
         if syntax_err is not None:
-            repaired = _repair_code_syntax(resolved_path, updated_content, syntax_err, exec_for_repair, stream)
-            if repaired is not None and not _has_truncation_stub_marker(original_content, repaired):
+            repaired = _repair_code_syntax(
+                resolved_path, updated_content, syntax_err, exec_for_repair, stream
+            )
+            if repaired is not None and not _has_truncation_stub_marker(
+                original_content, repaired
+            ):
                 updated_content = repaired
             else:
                 cand_path = resolved_path.with_name(resolved_path.name + ".candidate")
@@ -1771,7 +1988,9 @@ def edit_target_file(
     for uf in updated_files:
         msg_lines.append(f"[Successfully updated {uf}]")
     msg_lines.extend(candidate_warnings)
-    bak_note = f"[Backup saved to {resolved_path.with_suffix(resolved_path.suffix + '.bak')}]"
+    bak_note = (
+        f"[Backup saved to {resolved_path.with_suffix(resolved_path.suffix + '.bak')}]"
+    )
     msg_lines.append(bak_note)
 
     return True, "\n".join(msg_lines), primary_updated_content
@@ -1787,15 +2006,39 @@ def parse_natural_folder_intent(line: str) -> tuple[str, str] | None:
     lower = stripped.lower()
 
     # Informational questions should route to chat, not create folders
-    if any(q in lower for q in ("how to", "how do", "kohomada", "what is", "mokakda", "explain", "pahasili", "why")):
+    if any(
+        q in lower
+        for q in (
+            "how to",
+            "how do",
+            "kohomada",
+            "what is",
+            "mokakda",
+            "explain",
+            "pahasili",
+            "why",
+        )
+    ):
         return None
 
     folder_triggers = (
-        "create folder", "make folder", "new folder", "add folder",
-        "folder ekak", "folder hada", "hadanna folder", "folder hadanna",
-        "create project", "new project", "start project", "aluth project", "project ekak"
+        "create folder",
+        "make folder",
+        "new folder",
+        "add folder",
+        "folder ekak",
+        "folder hada",
+        "hadanna folder",
+        "folder hadanna",
+        "create project",
+        "new project",
+        "start project",
+        "aluth project",
+        "project ekak",
     )
-    is_trigger = any(t in lower for t in folder_triggers) or lower.startswith(("mkdir ", "folder ", "project "))
+    is_trigger = any(t in lower for t in folder_triggers) or lower.startswith(
+        ("mkdir ", "folder ", "project ")
+    )
     if not is_trigger:
         return None
 
@@ -1824,26 +2067,53 @@ def parse_natural_folder_intent(line: str) -> tuple[str, str] | None:
     if not cand_name:
         # Patterns in English & Sinhala:
         # 1. name it as / name it ad / named as / called
-        m = re.search(r'(?:name\s+it\s+(?:as|ad|a|to)?\s*|named\s+(?:as|ad|a|to)?\s*|called\s+(?:as|ad|a|to)?\s*)\s*([a-zA-Z0-9_\-\s]+?)(?:\s+(?:and|with|for|to|&|then|hadala|create|make|aluth)\b|$)', stripped, re.I)
+        m = re.search(
+            r"(?:name\s+it\s+(?:as|ad|a|to)?\s*|named\s+(?:as|ad|a|to)?\s*|called\s+(?:as|ad|a|to)?\s*)\s*([a-zA-Z0-9_\-\s]+?)(?:\s+(?:and|with|for|to|&|then|hadala|create|make|aluth)\b|$)",
+            stripped,
+            re.I,
+        )
         if m:
             cand_name = m.group(1).strip()
 
     if not cand_name:
         # 2. <name> kiyala / <name> namata
-        m = re.search(r'([a-zA-Z0-9_\-]+(?:\s+[a-zA-Z0-9_\-]+)?)\s+(?:kiyala|namata|kiyana\s+namata)', stripped, re.I)
+        m = re.search(
+            r"([a-zA-Z0-9_\-]+(?:\s+[a-zA-Z0-9_\-]+)?)\s+(?:kiyala|namata|kiyana\s+namata)",
+            stripped,
+            re.I,
+        )
         if m:
             extracted = m.group(1).strip()
-            cleaned = re.sub(r'\b(folder|project|ekak|hadala|hadanna|aluth|in|downloads|desktop|documents)\b', '', extracted, flags=re.I).strip()
+            cleaned = re.sub(
+                r"\b(folder|project|ekak|hadala|hadanna|aluth|in|downloads|desktop|documents)\b",
+                "",
+                extracted,
+                flags=re.I,
+            ).strip()
             if cleaned:
                 cand_name = cleaned
 
     if not cand_name:
         # 3. create folder <name> in downloads OR create folder <name>
-        m = re.search(r'(?:create\s+folder|make\s+folder|new\s+folder|create\s+project|new\s+project)\s+(?:in\s+\w+\s+)?(?:called\s+|named\s+)?([a-zA-Z0-9_\-\s]+?)(?:\s+(?:and|with|for|to|&|then|hadala|create|make|aluth)\b|$)', stripped, re.I)
+        m = re.search(
+            r"(?:create\s+folder|make\s+folder|new\s+folder|create\s+project|new\s+project)\s+(?:in\s+\w+\s+)?(?:called\s+|named\s+)?([a-zA-Z0-9_\-\s]+?)(?:\s+(?:and|with|for|to|&|then|hadala|create|make|aluth)\b|$)",
+            stripped,
+            re.I,
+        )
         if m:
             raw = m.group(1).strip()
-            cleaned = re.sub(r'\b(in\s+downloads|in\s+desktop|in\s+documents|downloads|desktop|documents)\b', '', raw, flags=re.I).strip()
-            cleaned = re.sub(r'\b(name\s+it\s+(?:as|ad|a|to)?|name\s+it|as|called|named)\b', '', cleaned, flags=re.I).strip()
+            cleaned = re.sub(
+                r"\b(in\s+downloads|in\s+desktop|in\s+documents|downloads|desktop|documents)\b",
+                "",
+                raw,
+                flags=re.I,
+            ).strip()
+            cleaned = re.sub(
+                r"\b(name\s+it\s+(?:as|ad|a|to)?|name\s+it|as|called|named)\b",
+                "",
+                cleaned,
+                flags=re.I,
+            ).strip()
             if cleaned:
                 cand_name = cleaned
 
@@ -1851,12 +2121,33 @@ def parse_natural_folder_intent(line: str) -> tuple[str, str] | None:
         # 4. Check if the last token is an explicit name
         tokens = stripped.split()
         stopwords = {
-            'ekak', 'hadala', 'hadanna', 'patan', 'ganna', 'aluth', 'new', 'in', 'as',
-            'a', 'an', 'the', 'project', 'folder', 'karanna', 'danna', 'methana',
-            'downloads', 'desktop', 'documents', 'eke', 'wala', 'namata', 'kiyala'
+            "ekak",
+            "hadala",
+            "hadanna",
+            "patan",
+            "ganna",
+            "aluth",
+            "new",
+            "in",
+            "as",
+            "a",
+            "an",
+            "the",
+            "project",
+            "folder",
+            "karanna",
+            "danna",
+            "methana",
+            "downloads",
+            "desktop",
+            "documents",
+            "eke",
+            "wala",
+            "namata",
+            "kiyala",
         }
         for t in reversed(tokens):
-            clean_t = t.strip('.,;:?!"\'')
+            clean_t = t.strip(".,;:?!\"'")
             if clean_t and clean_t.lower() not in stopwords:
                 cand_name = clean_t
                 break
@@ -1864,8 +2155,13 @@ def parse_natural_folder_intent(line: str) -> tuple[str, str] | None:
     if not cand_name:
         cand_name = "my_project"
 
-    cand_name = re.sub(r'^(?:a|an|the)\s+', '', cand_name, flags=re.I).strip()
-    cand_name = re.sub(r'\s+(?:and|with|for|to|&|then|hadala|create|make|aluth|save)\b.*$', '', cand_name, flags=re.I).strip()
+    cand_name = re.sub(r"^(?:a|an|the)\s+", "", cand_name, flags=re.I).strip()
+    cand_name = re.sub(
+        r"\s+(?:and|with|for|to|&|then|hadala|create|make|aluth|save)\b.*$",
+        "",
+        cand_name,
+        flags=re.I,
+    ).strip()
     target_path = base / cand_name
     return str(target_path), stripped
 
@@ -1880,25 +2176,78 @@ def parse_natural_save_intent(line: str) -> str | None:
     lower = stripped.lower()
 
     # Informational questions route to chat
-    if any(q in lower for q in ("how to", "how do", "kohomada", "what is", "mokakda", "explain", "why")):
+    if any(
+        q in lower
+        for q in (
+            "how to",
+            "how do",
+            "kohomada",
+            "what is",
+            "mokakda",
+            "explain",
+            "why",
+        )
+    ):
         return None
 
     # Guard: Prompts asking to create, make, build, write, code, or generate
     # are CREATION prompts (project scaffold or chat generation), NEVER save-last-response commands!
     creation_prefixes = (
-        "create ", "make ", "new ", "start ", "build ", "generate ",
-        "write ", "code ", "aluth ", "hadanna ", "hadala ", "patan "
+        "create ",
+        "make ",
+        "new ",
+        "start ",
+        "build ",
+        "generate ",
+        "write ",
+        "code ",
+        "aluth ",
+        "hadanna ",
+        "hadala ",
+        "patan ",
     )
-    if lower.startswith(creation_prefixes) or any(k in lower for k in ("create folder", "make folder", "new folder", "create project", "new project")):
+    if lower.startswith(creation_prefixes) or any(
+        k in lower
+        for k in (
+            "create folder",
+            "make folder",
+            "new folder",
+            "create project",
+            "new project",
+        )
+    ):
         return None
 
     save_triggers = (
-        "save it", "save this", "save that", "save code", "save file", "save game",
-        "save project", "save to", "save in", "save into", "save karanna", "save karapan",
-        "save karala", "save danna", "save wenna"
+        "save it",
+        "save this",
+        "save that",
+        "save code",
+        "save file",
+        "save game",
+        "save project",
+        "save to",
+        "save in",
+        "save into",
+        "save karanna",
+        "save karapan",
+        "save karala",
+        "save danna",
+        "save wenna",
     )
-    is_save = any(t in lower for t in save_triggers) or lower.startswith(("save ", "save:")) or lower in ("save", "save it", "save this", "save that")
-    if not is_save and any(k in lower for k in ("save", "save.")) and any(k in lower for k in ("karanna", "karapan", "danna", "eke", "ekata", "folder")):
+    is_save = (
+        any(t in lower for t in save_triggers)
+        or lower.startswith(("save ", "save:"))
+        or lower in ("save", "save it", "save this", "save that")
+    )
+    if (
+        not is_save
+        and any(k in lower for k in ("save", "save."))
+        and any(
+            k in lower
+            for k in ("karanna", "karapan", "danna", "eke", "ekata", "folder")
+        )
+    ):
         is_save = True
 
     if not is_save:
@@ -1907,7 +2256,7 @@ def parse_natural_save_intent(line: str) -> str | None:
     target = None
 
     # 1. Backticks: `path/to/folder`
-    bt_match = re.search(r'`([^`]+)`', stripped)
+    bt_match = re.search(r"`([^`]+)`", stripped)
     if bt_match:
         target = bt_match.group(1).strip()
 
@@ -1919,20 +2268,32 @@ def parse_natural_save_intent(line: str) -> str | None:
 
     # 3. 'in <name> folder in downloads' or 'to <name> folder in downloads'
     if not target:
-        m = re.search(r'(?:in|to|into)\s+([a-zA-Z0-9_\-\s]+?)\s+folder\s+in\s+downloads', stripped, re.I)
+        m = re.search(
+            r"(?:in|to|into)\s+([a-zA-Z0-9_\-\s]+?)\s+folder\s+in\s+downloads",
+            stripped,
+            re.I,
+        )
         if m:
             folder_name = m.group(1).strip()
             target = f"Downloads/{folder_name}"
 
     # 4. 'in/to/into downloads\<name>' or 'downloads/<name>' (handling spaces and folder names)
     if not target:
-        m = re.search(r'(?:in|to|into)\s+((?:downloads|desktop|documents)[\\\/][a-zA-Z0-9_\-\s\.]+?)(?:\s+folder|\.|$)', stripped, re.I)
+        m = re.search(
+            r"(?:in|to|into)\s+((?:downloads|desktop|documents)[\\\/][a-zA-Z0-9_\-\s\.]+?)(?:\s+folder|\.|$)",
+            stripped,
+            re.I,
+        )
         if m:
             target = m.group(1).strip()
 
     # 5. 'save it as <file> in <dir>'
     if not target:
-        m = re.search(r'save\s+(?:it\s+)?as\s+([a-zA-Z0-9_\-\.]+)\s+in\s+([a-zA-Z0-9_\-\\\/\s]+)', stripped, re.I)
+        m = re.search(
+            r"save\s+(?:it\s+)?as\s+([a-zA-Z0-9_\-\.]+)\s+in\s+([a-zA-Z0-9_\-\\\/\s]+)",
+            stripped,
+            re.I,
+        )
         if m:
             fname = m.group(1).strip()
             dname = m.group(2).strip().rstrip(".")
@@ -1940,40 +2301,82 @@ def parse_natural_save_intent(line: str) -> str | None:
 
     # 6. Sinhala patterns: 'downloads eke <name> folder eke save karanna' or '<name> folder ekata save'
     if not target:
-        m = re.search(r'(?:downloads\s+eke\s+)?([a-zA-Z0-9_\-]+(?:\s+[a-zA-Z0-9_\-]+)?)\s+(?:folder\s+eke|folder\s+ekata|ekata|eke)\s+save', stripped, re.I)
+        m = re.search(
+            r"(?:downloads\s+eke\s+)?([a-zA-Z0-9_\-]+(?:\s+[a-zA-Z0-9_\-]+)?)\s+(?:folder\s+eke|folder\s+ekata|ekata|eke)\s+save",
+            stripped,
+            re.I,
+        )
         if m:
             extracted = m.group(1).strip()
-            cleaned = re.sub(r'\b(downloads|eke|folder|ekata|karanna|danna)\b', '', extracted, flags=re.I).strip()
+            cleaned = re.sub(
+                r"\b(downloads|eke|folder|ekata|karanna|danna)\b",
+                "",
+                extracted,
+                flags=re.I,
+            ).strip()
             if cleaned:
                 target = f"Downloads/{cleaned}" if "downloads" in lower else cleaned
 
     # 7. Sinhala: 'save karanna downloads eke <name> folder ekata'
-    if not target and any(k in lower for k in ("save karanna", "save karapan", "save danna")):
-        m = re.search(r'save\s+(?:karanna|karapan|danna)\s+(?:downloads\s+eke\s+)?([a-zA-Z0-9_\-]+(?:\s+[a-zA-Z0-9_\-]+)?)\s*(?:folder\s+ekata|folder\s+eke|ekata|eke)?', stripped, re.I)
+    if not target and any(
+        k in lower for k in ("save karanna", "save karapan", "save danna")
+    ):
+        m = re.search(
+            r"save\s+(?:karanna|karapan|danna)\s+(?:downloads\s+eke\s+)?([a-zA-Z0-9_\-]+(?:\s+[a-zA-Z0-9_\-]+)?)\s*(?:folder\s+ekata|folder\s+eke|ekata|eke)?",
+            stripped,
+            re.I,
+        )
         if m:
             extracted = m.group(1).strip()
-            cleaned = re.sub(r'\b(downloads|eke|folder|ekata|karanna|karapan|danna|aluth)\b', '', extracted, flags=re.I).strip()
+            cleaned = re.sub(
+                r"\b(downloads|eke|folder|ekata|karanna|karapan|danna|aluth)\b",
+                "",
+                extracted,
+                flags=re.I,
+            ).strip()
             if cleaned:
                 target = f"Downloads/{cleaned}" if "downloads" in lower else cleaned
 
     # 8. 'in <dir> folder' or 'to <dir> folder'
     if not target:
-        m = re.search(r'(?:in|to|into)\s+([a-zA-Z0-9_\-\s]+?)\s+folder', stripped, re.I)
+        m = re.search(r"(?:in|to|into)\s+([a-zA-Z0-9_\-\s]+?)\s+folder", stripped, re.I)
         if m:
             cand = m.group(1).strip()
-            cleaned = re.sub(r'\b(the|a|an|this|that|my)\b', '', cand, flags=re.I).strip()
-            if cleaned and cleaned.lower() not in ("it", "this", "that", "code", "game"):
+            cleaned = re.sub(
+                r"\b(the|a|an|this|that|my)\b", "", cand, flags=re.I
+            ).strip()
+            if cleaned and cleaned.lower() not in (
+                "it",
+                "this",
+                "that",
+                "code",
+                "game",
+            ):
                 target = f"Downloads/{cleaned}" if "downloads" in lower else cleaned
 
     # 9. 'save <path>' (direct path argument)
     if not target and lower.startswith("save "):
         cand = stripped[5:].strip()
-        cleaned = re.sub(r'\b(it|this|that|the|a|an|file|code|game|folder|now|karanna|karapan)\b', '', cand, flags=re.I).strip()
+        cleaned = re.sub(
+            r"\b(it|this|that|the|a|an|file|code|game|folder|now|karanna|karapan)\b",
+            "",
+            cand,
+            flags=re.I,
+        ).strip()
         if cleaned:
             target = cleaned
 
     # Default to Downloads if no specific folder was given
-    if not target or target.lower() in ("it", "this", "that", "file", "code", "game", "now", "folder"):
+    if not target or target.lower() in (
+        "it",
+        "this",
+        "that",
+        "file",
+        "code",
+        "game",
+        "now",
+        "folder",
+    ):
         if "downloads" in lower:
             target = "Downloads"
         elif "desktop" in lower:
@@ -1984,8 +2387,8 @@ def parse_natural_save_intent(line: str) -> str | None:
             target = "Downloads"
 
     # Clean trailing punctuation and keywords
-    target = re.sub(r'[\.\,\;\:\?\!]+$', '', target).strip()
-    target = re.sub(r'\s+folder$', '', target, flags=re.I).strip()
+    target = re.sub(r"[\.\,\;\:\?\!]+$", "", target).strip()
+    target = re.sub(r"\s+folder$", "", target, flags=re.I).strip()
     return target
 
 
@@ -2010,11 +2413,36 @@ def create_project_scaffold(
     prompt_lower = (project_type_or_prompt or "").lower()
     created_files: list[str] = []
 
-    is_drone_game = any(k in prompt_lower for k in ("drone", "dron", "shooting", "military", "flight", "turret"))
-    is_threejs = any(k in prompt_lower for k in ("three", "threejs", "treejs", "tree.js", "3d", "webgl")) or is_drone_game
+    is_drone_game = any(
+        k in prompt_lower
+        for k in ("drone", "dron", "shooting", "military", "flight", "turret")
+    )
+    is_threejs = (
+        any(
+            k in prompt_lower
+            for k in ("three", "threejs", "treejs", "tree.js", "3d", "webgl")
+        )
+        or is_drone_game
+    )
 
     # 1. Web / HTML / Game project
-    if any(k in prompt_lower for k in ("web", "html", "game", "threejs", "frontend", "canvas", "css", "js")) or not prompt_lower or is_threejs:
+    if (
+        any(
+            k in prompt_lower
+            for k in (
+                "web",
+                "html",
+                "game",
+                "threejs",
+                "frontend",
+                "canvas",
+                "css",
+                "js",
+            )
+        )
+        or not prompt_lower
+        or is_threejs
+    ):
         index_html = target_path / "index.html"
         style_css = target_path / "style.css"
         script_js = target_path / "script.js"
@@ -2024,58 +2452,58 @@ def create_project_scaffold(
         if not index_html.exists():
             if is_drone_game:
                 html_body = (
-                    f"<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
-                    f"  <meta charset=\"UTF-8\">\n"
-                    f"  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n"
+                    f'<!DOCTYPE html>\n<html lang="en">\n<head>\n'
+                    f'  <meta charset="UTF-8">\n'
+                    f'  <meta name="viewport" content="width=device-width, initial-scale=1.0">\n'
                     f"  <title>{title} - Realistic Military Drone Shooter 3D</title>\n"
-                    f"  <link rel=\"stylesheet\" href=\"style.css\">\n"
-                    f"  <script src=\"https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js\"></script>\n"
+                    f'  <link rel="stylesheet" href="style.css">\n'
+                    f'  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>\n'
                     f"</head>\n<body>\n"
-                    f"  <div id=\"hud\">\n"
-                    f"    <div class=\"hud-bar top-bar\">\n"
-                    f"      <div class=\"hud-panel\"><span class=\"label\">UAV:</span> <strong>MQ-9 REAPER [ACTIVE]</strong></div>\n"
-                    f"      <div class=\"hud-panel\"><span class=\"label\">TARGETS:</span> <span id=\"scoreVal\">0</span> / 8</div>\n"
-                    f"      <div class=\"hud-panel\"><span class=\"label\">ALT:</span> <span id=\"altVal\">45</span>m | <span class=\"label\">SPD:</span> <span id=\"spdVal\">0</span> km/h</div>\n"
+                    f'  <div id="hud">\n'
+                    f'    <div class="hud-bar top-bar">\n'
+                    f'      <div class="hud-panel"><span class="label">UAV:</span> <strong>MQ-9 REAPER [ACTIVE]</strong></div>\n'
+                    f'      <div class="hud-panel"><span class="label">TARGETS:</span> <span id="scoreVal">0</span> / 8</div>\n'
+                    f'      <div class="hud-panel"><span class="label">ALT:</span> <span id="altVal">45</span>m | <span class="label">SPD:</span> <span id="spdVal">0</span> km/h</div>\n'
                     f"    </div>\n"
-                    f"    <div id=\"crosshair\"><div class=\"reticle\"></div></div>\n"
-                    f"    <div class=\"hud-bar bottom-bar\">\n"
-                    f"      <div class=\"hud-panel\"><span class=\"label\">HULL:</span> <span id=\"hpVal\">100%</span></div>\n"
-                    f"      <div class=\"hud-panel\"><span class=\"label\">AMMO:</span> <span id=\"ammoVal\">500</span> [SPACE TO FIRE]</div>\n"
-                    f"      <div class=\"hud-panel controls-hint\">W/S: Pitch/Thrust | A/D: Turn | SPACE: Shoot | SHIFT: Boost | R: Reset</div>\n"
+                    f'    <div id="crosshair"><div class="reticle"></div></div>\n'
+                    f'    <div class="hud-bar bottom-bar">\n'
+                    f'      <div class="hud-panel"><span class="label">HULL:</span> <span id="hpVal">100%</span></div>\n'
+                    f'      <div class="hud-panel"><span class="label">AMMO:</span> <span id="ammoVal">500</span> [SPACE TO FIRE]</div>\n'
+                    f'      <div class="hud-panel controls-hint">W/S: Pitch/Thrust | A/D: Turn | SPACE: Shoot | SHIFT: Boost | R: Reset</div>\n'
                     f"    </div>\n"
                     f"  </div>\n"
-                    f"  <script src=\"script.js\"></script>\n"
+                    f'  <script src="script.js"></script>\n'
                     f"</body>\n</html>\n"
                 )
             elif is_threejs:
                 html_body = (
-                    f"<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
-                    f"  <meta charset=\"UTF-8\">\n"
-                    f"  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n"
+                    f'<!DOCTYPE html>\n<html lang="en">\n<head>\n'
+                    f'  <meta charset="UTF-8">\n'
+                    f'  <meta name="viewport" content="width=device-width, initial-scale=1.0">\n'
                     f"  <title>{title} (3D Three.js)</title>\n"
-                    f"  <link rel=\"stylesheet\" href=\"style.css\">\n"
-                    f"  <script src=\"https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js\"></script>\n"
+                    f'  <link rel="stylesheet" href="style.css">\n'
+                    f'  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>\n'
                     f"</head>\n<body>\n"
-                    f"  <div id=\"overlay\" style=\"position:absolute;top:16px;left:16px;color:#00ff88;font-family:sans-serif;z-index:10;text-shadow:0 0 8px rgba(0,255,136,0.5);\">\n"
-                    f"    <h1 style=\"margin:0;\">{title}</h1>\n"
-                    f"    <p style=\"margin:4px 0 0;\">3D Web Game powered by Three.js</p>\n"
+                    f'  <div id="overlay" style="position:absolute;top:16px;left:16px;color:#00ff88;font-family:sans-serif;z-index:10;text-shadow:0 0 8px rgba(0,255,136,0.5);">\n'
+                    f'    <h1 style="margin:0;">{title}</h1>\n'
+                    f'    <p style="margin:4px 0 0;">3D Web Game powered by Three.js</p>\n'
                     f"  </div>\n"
-                    f"  <script src=\"script.js\"></script>\n"
+                    f'  <script src="script.js"></script>\n'
                     f"</body>\n</html>\n"
                 )
             else:
                 html_body = (
-                    f"<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
-                    f"  <meta charset=\"UTF-8\">\n"
-                    f"  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n"
+                    f'<!DOCTYPE html>\n<html lang="en">\n<head>\n'
+                    f'  <meta charset="UTF-8">\n'
+                    f'  <meta name="viewport" content="width=device-width, initial-scale=1.0">\n'
                     f"  <title>{title}</title>\n"
-                    f"  <link rel=\"stylesheet\" href=\"style.css\">\n"
+                    f'  <link rel="stylesheet" href="style.css">\n'
                     f"</head>\n<body>\n"
-                    f"  <div id=\"app\">\n"
+                    f'  <div id="app">\n'
                     f"    <h1>{title}</h1>\n"
-                    f"    <canvas id=\"mainCanvas\"></canvas>\n"
+                    f'    <canvas id="mainCanvas"></canvas>\n'
                     f"  </div>\n"
-                    f"  <script src=\"script.js\"></script>\n"
+                    f'  <script src="script.js"></script>\n'
                     f"</body>\n</html>\n"
                 )
             index_html.write_text(html_body, encoding="utf-8")
@@ -2570,7 +2998,9 @@ def create_project_scaffold(
             created_files.append("README.md")
 
     # 2. Python project
-    elif any(k in prompt_lower for k in ("python", "py", "script", "api", "backend", "ai")):
+    elif any(
+        k in prompt_lower for k in ("python", "py", "script", "api", "backend", "ai")
+    ):
         main_py = target_path / "main.py"
         req_txt = target_path / "requirements.txt"
         readme_md = target_path / "README.md"
@@ -2579,8 +3009,8 @@ def create_project_scaffold(
         title = target_path.name
         if not main_py.exists():
             main_py.write_text(
-                f"#!/usr/bin/env python3\n\"\"\"{title} - Main application entry point.\"\"\"\n\ndef main():\n    print(\"Hello from {title}!\")\n\nif __name__ == \"__main__\":\n    main()\n",
-                encoding="utf-8"
+                f'#!/usr/bin/env python3\n"""{title} - Main application entry point."""\n\ndef main():\n    print("Hello from {title}!")\n\nif __name__ == "__main__":\n    main()\n',
+                encoding="utf-8",
             )
             created_files.append("main.py")
 
@@ -2591,7 +3021,7 @@ def create_project_scaffold(
         if not readme_md.exists():
             readme_md.write_text(
                 f"# {title}\n\nProject initialized by HUGUR.\n\n## Run\n```bash\npython main.py\n```\n",
-                encoding="utf-8"
+                encoding="utf-8",
             )
             created_files.append("README.md")
 
@@ -2608,18 +3038,22 @@ def create_project_scaffold(
         if not readme_md.exists():
             readme_md.write_text(
                 f"# {title}\n\nProject initialized by HUGUR.\nDescription: {project_type_or_prompt or 'New project'}\n",
-                encoding="utf-8"
+                encoding="utf-8",
             )
             created_files.append("README.md")
 
         if not main_file.exists():
             main_file.write_text(
                 f"# {title}\ndef main():\n    print('Project {title} initialized.')\n\nif __name__ == '__main__':\n    main()\n",
-                encoding="utf-8"
+                encoding="utf-8",
             )
             created_files.append("main.py")
 
-    file_bullets = "\n  - " + "\n  - ".join(created_files) if created_files else "  (directory already existed)"
+    file_bullets = (
+        "\n  - " + "\n  - ".join(created_files)
+        if created_files
+        else "  (directory already existed)"
+    )
     msg = (
         f"[Successfully initialized new project in {target_path}]\n"
         f"Files created:{file_bullets}"
@@ -2656,7 +3090,11 @@ def analyze_and_fix_bugs(
             resolved = cand_dir
 
     if not is_file and not is_dir:
-        return False, f"Error: Target '{clean_target}' not found (must be an existing file or project directory).", []
+        return (
+            False,
+            f"Error: Target '{clean_target}' not found (must be an existing file or project directory).",
+            [],
+        )
 
     fixed_files: list[str] = []
     reports: list[str] = []
@@ -2666,8 +3104,26 @@ def analyze_and_fix_bugs(
         project_dir = resolved.parent
     else:
         project_dir = resolved
-        exts = (".js", ".py", ".html", ".htm", ".css", ".jsx", ".ts", ".tsx", ".rs", ".json")
-        priority_order = ("script.js", "main.py", "app.py", "index.html", "style.css", "package.json")
+        exts = (
+            ".js",
+            ".py",
+            ".html",
+            ".htm",
+            ".css",
+            ".jsx",
+            ".ts",
+            ".tsx",
+            ".rs",
+            ".json",
+        )
+        priority_order = (
+            "script.js",
+            "main.py",
+            "app.py",
+            "index.html",
+            "style.css",
+            "package.json",
+        )
         files_to_check = []
         seen_paths = set()
         for pname in priority_order:
@@ -2678,7 +3134,18 @@ def analyze_and_fix_bugs(
         for p in sorted(resolved.rglob("*")):
             if p.is_file() and p.suffix.lower() in exts:
                 parts = p.parts
-                if any(j in parts for j in (".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build")):
+                if any(
+                    j in parts
+                    for j in (
+                        ".git",
+                        "node_modules",
+                        "__pycache__",
+                        ".venv",
+                        "venv",
+                        "dist",
+                        "build",
+                    )
+                ):
                     continue
                 if p.name.endswith(".bak") or p.name.endswith(".candidate"):
                     continue
@@ -2722,11 +3189,19 @@ def analyze_and_fix_bugs(
 
         suffix = fpath.suffix.lstrip(".").lower()
         lang_map = {
-            "html": "html", "htm": "html", "py": "python",
-            "js": "javascript", "ts": "typescript", "rs": "rust", "css": "css", "json": "json",
+            "html": "html",
+            "htm": "html",
+            "py": "python",
+            "js": "javascript",
+            "ts": "typescript",
+            "rs": "rust",
+            "css": "css",
+            "json": "json",
         }
         lang = lang_map.get(suffix, suffix or "text")
-        sibling_ctx = _collect_sibling_project_context(project_dir, exclude_names={fpath.name}, max_chars=2600)
+        sibling_ctx = _collect_sibling_project_context(
+            project_dir, exclude_names={fpath.name}, max_chars=2600
+        )
 
         fix_prompt = (
             f"You are an expert software debugger and code quality auditor.\n"
@@ -2752,7 +3227,10 @@ def analyze_and_fix_bugs(
             if _active_model_override:
                 chat_cmd += ["--model", _active_model_override]
             chat_cmd += ["--", fix_prompt]
-            with contextlib.redirect_stdout(capture), contextlib.redirect_stderr(stderr_buf):
+            with (
+                contextlib.redirect_stdout(capture),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
                 rc = exec_fn(chat_cmd)
         except KeyboardInterrupt:
             return False, "Operation cancelled by user.", fixed_files
@@ -2768,8 +3246,14 @@ def analyze_and_fix_bugs(
 
         model_out = capture.getvalue()
         err_out = stderr_buf.getvalue()
-        if rc != 0 or _is_ollama_offline_text(err_out) or _is_ollama_offline_text(model_out):
-            err_msg = (err_out or model_out or f"Model command failed (exit code {rc})").strip()
+        if (
+            rc != 0
+            or _is_ollama_offline_text(err_out)
+            or _is_ollama_offline_text(model_out)
+        ):
+            err_msg = (
+                err_out or model_out or f"Model command failed (exit code {rc})"
+            ).strip()
             if _is_ollama_offline_text(err_msg):
                 return False, f"Error: {err_msg}", fixed_files
             if not model_out.strip():
@@ -2780,8 +3264,16 @@ def analyze_and_fix_bugs(
             continue
 
         extracted = list(block_pattern.finditer(model_out))
-        explanation = model_out.split("```")[0].strip() if "```" in model_out else "Applied bug fixes to file."
-        expl_text = "\n".join(explanation.splitlines()[:6]) if explanation else "Identified and resolved code issues."
+        explanation = (
+            model_out.split("```")[0].strip()
+            if "```" in model_out
+            else "Applied bug fixes to file."
+        )
+        expl_text = (
+            "\n".join(explanation.splitlines()[:6])
+            if explanation
+            else "Identified and resolved code issues."
+        )
 
         candidate_writes: list[tuple[Path, str, str]] = []
         if extracted:
@@ -2792,11 +3284,18 @@ def analyze_and_fix_bugs(
                     continue
                 if blk_fname:
                     dest_p = project_dir / Path(blk_fname).name
-                    if not dest_p.is_file() and fpath.name.lower() == Path(blk_fname).name.lower():
+                    if (
+                        not dest_p.is_file()
+                        and fpath.name.lower() == Path(blk_fname).name.lower()
+                    ):
                         dest_p = fpath
                 else:
                     dest_p = fpath
-                existing_t = dest_p.read_text(encoding="utf-8", errors="replace") if dest_p.is_file() else orig_content
+                existing_t = (
+                    dest_p.read_text(encoding="utf-8", errors="replace")
+                    if dest_p.is_file()
+                    else orig_content
+                )
                 candidate_writes.append((dest_p, blk_body, existing_t))
         else:
             candidate_writes.append((fpath, model_out.strip(), orig_content))
@@ -2824,8 +3323,12 @@ def analyze_and_fix_bugs(
 
             syntax_err = _verify_generated_syntax(dest_p, fixed_code)
             if syntax_err is not None:
-                repaired = _repair_code_syntax(dest_p, fixed_code, syntax_err, exec_fn, stream)
-                if repaired is not None and not (existing_t and _has_truncation_stub_marker(existing_t, repaired)):
+                repaired = _repair_code_syntax(
+                    dest_p, fixed_code, syntax_err, exec_fn, stream
+                )
+                if repaired is not None and not (
+                    existing_t and _has_truncation_stub_marker(existing_t, repaired)
+                ):
                     fixed_code = repaired
                 else:
                     cand_path = dest_p.with_name(dest_p.name + ".candidate")
@@ -2860,7 +3363,11 @@ def analyze_and_fix_bugs(
                 reports.append(f"Error writing fixed file '{dest_p}': {e}")
 
     if not fixed_files:
-        detail = "\n\n".join(reports) if reports else "No fixes applied. (Code was clean or model returned empty response)"
+        detail = (
+            "\n\n".join(reports)
+            if reports
+            else "No fixes applied. (Code was clean or model returned empty response)"
+        )
         return False, detail, []
 
     return True, "\n\n".join(reports), fixed_files
@@ -2869,6 +3376,7 @@ def analyze_and_fix_bugs(
 # =============================================================================
 # Browser Integration
 # =============================================================================
+
 
 def open_in_browser(target: str | None = None, stream=sys.stdout) -> tuple[bool, str]:
     """
@@ -2951,11 +3459,20 @@ STARTER_SKILLS = [
     {
         "name": "web-3d-threejs",
         "description": "Three.js 3D web games, scenes, animations, lighting, and camera loops",
-        "tags": ["threejs", "treejs", "3d", "game", "webgl", "canvas", "scene", "animation"],
+        "tags": [
+            "threejs",
+            "treejs",
+            "3d",
+            "game",
+            "webgl",
+            "canvas",
+            "scene",
+            "animation",
+        ],
         "guidance": (
             "When creating 3D web applications or games using Three.js:\n"
             "1. Single-file bundle: embed CSS in <style> and JS in <script> tags for immediate offline browser execution.\n"
-            "2. Script CDN: include Three.js via <script src=\"https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js\"></script>.\n"
+            '2. Script CDN: include Three.js via <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>.\n'
             "3. Scene Setup: Initialize THREE.Scene(), THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000), and THREE.WebGLRenderer({ antialias: true }).\n"
             "4. Lighting: Always add THREE.AmbientLight(0xffffff, 0.6) and THREE.DirectionalLight(0xffffff, 0.8) with proper position.\n"
             "5. Geometries & Materials: Use standard meshes (THREE.BoxGeometry, THREE.SphereGeometry) with THREE.MeshStandardMaterial.\n"
@@ -2967,7 +3484,17 @@ STARTER_SKILLS = [
     {
         "name": "bug-fixer",
         "description": "Root-cause diagnostic and precision code repair with automatic backup",
-        "tags": ["bug", "fix", "error", "hadanna", "waradi", "repair", "debug", "broken", "syntax"],
+        "tags": [
+            "bug",
+            "fix",
+            "error",
+            "hadanna",
+            "waradi",
+            "repair",
+            "debug",
+            "broken",
+            "syntax",
+        ],
         "guidance": (
             "Bug Analysis and Precision Repair Best Practices:\n"
             "1. Read and diagnose the full target file before modifying.\n"
@@ -2981,11 +3508,21 @@ STARTER_SKILLS = [
     {
         "name": "web-app-scaffold",
         "description": "Modern responsive web applications with semantic HTML5, CSS3, and modular JS",
-        "tags": ["project", "web", "html", "css", "javascript", "app", "website", "frontend", "responsive"],
+        "tags": [
+            "project",
+            "web",
+            "html",
+            "css",
+            "javascript",
+            "app",
+            "website",
+            "frontend",
+            "responsive",
+        ],
         "guidance": (
             "Web Application Architecture Best Practices:\n"
             "1. Structure: Separation of concerns across index.html (semantic tags), style.css (modern responsive CSS), and script.js (clean DOM event handlers).\n"
-            "2. Viewport: Include <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"> in <head>.\n"
+            '2. Viewport: Include <meta name="viewport" content="width=device-width, initial-scale=1.0"> in <head>.\n'
             "3. Modern CSS: Use CSS custom properties (:root variables), Flexbox/Grid for layout, and media queries for mobile-friendly viewports.\n"
             "4. JavaScript: Wrap in DOMContentLoaded listener, use modern ES6+ (const/let, arrow functions, async/await), and maintain modular state.\n"
             "5. Accessibility: Use proper semantic HTML (<header>, <nav>, <main>, <section>, <footer>) and ARIA attributes where needed."
@@ -2994,14 +3531,22 @@ STARTER_SKILLS = [
     {
         "name": "python-automation",
         "description": "Robust cross-platform Python scripts and CLI automation",
-        "tags": ["python", "script", "automation", "cli", "tools", "utility", "process"],
+        "tags": [
+            "python",
+            "script",
+            "automation",
+            "cli",
+            "tools",
+            "utility",
+            "process",
+        ],
         "guidance": (
             "Python CLI and Automation Script Best Practices:\n"
             "1. Cross-platform paths: Use pathlib.Path instead of string concatenations.\n"
             "2. Safe execution: Use subprocess.run with check=False or try/except, capturing stdout/stderr safely.\n"
             "3. Arguments: Use standard library argparse with descriptive help and type validation.\n"
             "4. Error Handling: Graceful exit codes (0 for success, non-zero for failure) and user-friendly error messages on stderr.\n"
-            "5. Encoding: Always specify encoding=\"utf-8\" when reading or writing text files."
+            '5. Encoding: Always specify encoding="utf-8" when reading or writing text files.'
         ),
     },
 ]
@@ -3075,14 +3620,37 @@ def save_skill(
     ensure_starter_skills()
     slug = re.sub(r"[^a-zA-Z0-9_\-]+", "-", name.strip().lower()).strip("-")
     if not slug:
-        return False, "Error: Invalid skill name. Use alphanumeric characters and hyphens."
+        return (
+            False,
+            "Error: Invalid skill name. Use alphanumeric characters and hyphens.",
+        )
 
     if not guidance.strip():
         return False, f"Error: Skill '{slug}' requires guidance instructions."
 
     if tags is None:
         raw_words = re.findall(r"\w+", f"{slug} {description} {guidance}".lower())
-        tags = sorted(list({w for w in raw_words if len(w) >= 3 and w not in ("the", "and", "for", "with", "that", "this", "when", "use", "using")}))[:12]
+        tags = sorted(
+            list(
+                {
+                    w
+                    for w in raw_words
+                    if len(w) >= 3
+                    and w
+                    not in (
+                        "the",
+                        "and",
+                        "for",
+                        "with",
+                        "that",
+                        "this",
+                        "when",
+                        "use",
+                        "using",
+                    )
+                }
+            )
+        )[:12]
 
     skills_dir = get_skills_dir()
     skill_file = skills_dir / f"{slug}.json"
@@ -3157,13 +3725,28 @@ def find_matching_skills(query: str, limit: int = 2) -> list[dict[str, Any]]:
             if tok in tags:
                 score += 4
 
-        if any(w in query_tokens for w in ("threejs", "treejs", "3d", "webgl")) and name == "web-3d-threejs":
+        if (
+            any(w in query_tokens for w in ("threejs", "treejs", "3d", "webgl"))
+            and name == "web-3d-threejs"
+        ):
             score += 10
-        if any(w in query_tokens for w in ("bug", "bugs", "error", "fix", "hadanna", "waradi")) and name == "bug-fixer":
+        if (
+            any(
+                w in query_tokens
+                for w in ("bug", "bugs", "error", "fix", "hadanna", "waradi")
+            )
+            and name == "bug-fixer"
+        ):
             score += 10
-        if any(w in query_tokens for w in ("project", "web", "html", "css", "website")) and name == "web-app-scaffold":
+        if (
+            any(w in query_tokens for w in ("project", "web", "html", "css", "website"))
+            and name == "web-app-scaffold"
+        ):
             score += 8
-        if any(w in query_tokens for w in ("script", "automation", "python", "cli")) and name == "python-automation":
+        if (
+            any(w in query_tokens for w in ("script", "automation", "python", "cli"))
+            and name == "python-automation"
+        ):
             score += 6
 
         if score > 0:
@@ -3176,7 +3759,9 @@ def find_matching_skills(query: str, limit: int = 2) -> list[dict[str, Any]]:
 def format_skills_list(color_enabled: bool = False) -> str:
     """Formats list of available learned skills."""
     skills = list_skills()
-    lines = [colorize("=== Agentic Skills Library (~/.pai/skills) ===", BOLD, color_enabled)]
+    lines = [
+        colorize("=== Agentic Skills Library (~/.pai/skills) ===", BOLD, color_enabled)
+    ]
     if not skills:
         lines.append("  (No skills found)")
     else:
@@ -3185,7 +3770,13 @@ def format_skills_list(color_enabled: bool = False) -> str:
             desc_str = s.get("description", "")
             lines.append(f"  {name_str} - {desc_str}")
     lines.append(colorize("─" * 50, DIM, color_enabled))
-    lines.append(colorize("Commands: /skill <name> to view | /learn <name> <doc> to teach | /forget <name> to remove", DIM, color_enabled))
+    lines.append(
+        colorize(
+            "Commands: /skill <name> to view | /learn <name> <doc> to teach | /forget <name> to remove",
+            DIM,
+            color_enabled,
+        )
+    )
     return "\n".join(lines)
 
 
@@ -3206,7 +3797,11 @@ def format_skill_detail(skill: dict[str, Any], color_enabled: bool = False) -> s
         colorize("Guidance & Methodology:", BOLD, color_enabled),
         guidance,
         colorize("─" * 50, DIM, color_enabled),
-        colorize(f"To use this skill, mention its keywords or ask tasks matching {name}.", DIM, color_enabled),
+        colorize(
+            f"To use this skill, mention its keywords or ask tasks matching {name}.",
+            DIM,
+            color_enabled,
+        ),
     ]
     return "\n".join(lines)
 
@@ -3223,25 +3818,41 @@ def get_shell_banner(
 
     cols, _ = get_terminal_dimensions()
     model_name = get_resident_model_name()
-    info_line = get_shell_info_line(cols, color_enabled=color_enabled, install_root=install_root)
-    sep_line = get_shell_separator_line(cols, color_enabled=color_enabled, stream=stream)
+    info_line = get_shell_info_line(
+        cols, color_enabled=color_enabled, install_root=install_root
+    )
+    sep_line = get_shell_separator_line(
+        cols, color_enabled=color_enabled, stream=stream
+    )
 
     use_blocks = can_encode_blocks(stream)
     if use_blocks:
         if color_enabled:
-            row_colors = (BRIGHT_CYAN, BRIGHT_CYAN, CYAN, CYAN, BRIGHT_BLUE, BRIGHT_MAGENTA)
+            row_colors = (
+                BRIGHT_CYAN,
+                BRIGHT_CYAN,
+                CYAN,
+                CYAN,
+                BRIGHT_BLUE,
+                BRIGHT_MAGENTA,
+            )
             logo_rows = [
-                f"{row_colors[idx]}{row}{RESET}" for idx, row in enumerate(HUGUR_BANNER_UNICODE_LOGO)
+                f"{row_colors[idx]}{row}{RESET}"
+                for idx, row in enumerate(HUGUR_BANNER_UNICODE_LOGO)
             ]
         else:
             logo_rows = list(HUGUR_BANNER_UNICODE_LOGO)
         logo_text = "\n".join(logo_rows)
-        title_line = colorize(f"HUGUR AI Interactive Shell  ·  {DEVELOPER_CREDIT}", BOLD, color_enabled)
+        title_line = colorize(
+            f"HUGUR AI Interactive Shell  ·  {DEVELOPER_CREDIT}", BOLD, color_enabled
+        )
     else:
         logo_text = colorize(HUGUR_ASCII_LOGO, BRIGHT_CYAN, color_enabled)
         title_line = f"{colorize('HUGUR AI Interactive Shell', BOLD, color_enabled)}\n{colorize(DEVELOPER_CREDIT, DIM, color_enabled)}"
 
-    hint_text = colorize("Type /help for available commands or /exit to quit.", DIM, color_enabled)
+    hint_text = colorize(
+        "Type /help for available commands or /exit to quit.", DIM, color_enabled
+    )
 
     return (
         f"\n{logo_text}\n\n"
@@ -3267,7 +3878,9 @@ def get_pinned_shell_notice_lines(
         color_enabled = should_enable_color()
 
     model_name = get_resident_model_name()
-    hint_text = colorize("Type /help for available commands or /exit to quit.", DIM, color_enabled)
+    hint_text = colorize(
+        "Type /help for available commands or /exit to quit.", DIM, color_enabled
+    )
 
     return [
         f"Model: {model_name} | Endpoint: {endpoint}",
@@ -3299,12 +3912,14 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
 
     if stripped.startswith("/"):
         try:
-            tokens = tokenize_windows_line(stripped)
+            spans = tokenize_windows_line_with_spans(stripped)
         except ValueError as e:
             return "error", [f"Error: {e}"]
 
-        if not tokens:
+        if not spans:
             return "empty", []
+
+        tokens = [tok for tok, _, _ in spans]
 
         raw_cmd = tokens[0].lstrip("/").lower()
 
@@ -3336,15 +3951,19 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
             return "diag", ["processes"]
 
         if raw_cmd in ("cmd", "run"):
-            subcmd = stripped[len(tokens[0]):].strip()
+            subcmd = stripped[len(tokens[0]) :].strip()
             if not subcmd:
-                return "error", ["Error: /cmd requires a Windows command to execute (e.g. /cmd dir)."]
+                return "error", [
+                    "Error: /cmd requires a Windows command to execute (e.g. /cmd dir)."
+                ]
             return "cmd", [subcmd]
 
         if raw_cmd in ("ps", "powershell"):
-            subcmd = stripped[len(tokens[0]):].strip()
+            subcmd = stripped[len(tokens[0]) :].strip()
             if not subcmd:
-                return "error", ["Error: /ps requires a PowerShell command (e.g. /ps Get-Service)."]
+                return "error", [
+                    "Error: /ps requires a PowerShell command (e.g. /ps Get-Service)."
+                ]
             return "ps", [subcmd]
 
         if raw_cmd in ("github", "git", "ci", "pr", "push", "pull", "branch"):
@@ -3353,8 +3972,10 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
         if raw_cmd == "save":
             args = tokens[1:]
             if not args:
-                return "error", ["Error: /save requires a destination file path (e.g. /save C:\\path\\to\\file.ext)."]
-            target = stripped[len(tokens[0]):].strip()
+                return "error", [
+                    "Error: /save requires a destination file path (e.g. /save C:\\path\\to\\file.ext)."
+                ]
+            target = stripped[len(tokens[0]) :].strip()
             if len(args) == 1:
                 target = args[0]
             return "save", [target]
@@ -3363,34 +3984,65 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
             args = tokens[1:]
             active_p = get_active_project_dir()
             if not args:
-                return "error", ["Error: /edit requires a target file path and instructions (e.g. /edit script.js add score counter)."]
+                return "error", [
+                    "Error: /edit requires a target file path and instructions (e.g. /edit script.js add score counter)."
+                ]
             idx = stripped.find(tokens[0]) + len(tokens[0])
             rest = stripped[idx:].strip()
 
-            has_file_indicator = ("." in args[0] or "\\" in args[0] or "/" in args[0])
-            if not has_file_indicator and active_p and ((active_p / "script.js").is_file() or (active_p / "main.py").is_file()):
-                target = str(active_p / "script.js") if (active_p / "script.js").is_file() else str(active_p / "main.py")
+            has_file_indicator = "." in args[0] or "\\" in args[0] or "/" in args[0]
+            if (
+                not has_file_indicator
+                and active_p
+                and (
+                    (active_p / "script.js").is_file()
+                    or (active_p / "main.py").is_file()
+                )
+            ):
+                target = (
+                    str(active_p / "script.js")
+                    if (active_p / "script.js").is_file()
+                    else str(active_p / "main.py")
+                )
                 instructions = rest
                 return "edit", [target, instructions]
 
             target = args[0]
             if len(args) == 1:
-                return "error", [f"Error: Please provide modification instructions (e.g. /edit {target} add score counter)."]
+                return "error", [
+                    f"Error: Please provide modification instructions (e.g. /edit {target} add score counter)."
+                ]
             if rest.startswith('"'):
                 end_quote = rest.find('"', 1)
-                instructions = rest[end_quote + 1:].strip() if end_quote != -1 else " ".join(args[1:])
+                instructions = (
+                    rest[end_quote + 1 :].strip()
+                    if end_quote != -1
+                    else " ".join(args[1:])
+                )
             elif rest.startswith("'"):
                 end_quote = rest.find("'", 1)
-                instructions = rest[end_quote + 1:].strip() if end_quote != -1 else " ".join(args[1:])
+                instructions = (
+                    rest[end_quote + 1 :].strip()
+                    if end_quote != -1
+                    else " ".join(args[1:])
+                )
             else:
-                instructions = rest.split(None, 1)[1] if len(rest.split(None, 1)) > 1 else " ".join(args[1:])
+                instructions = (
+                    rest.split(None, 1)[1]
+                    if len(rest.split(None, 1)) > 1
+                    else " ".join(args[1:])
+                )
             return "edit", [target, instructions]
 
         if raw_cmd == "model":
             args = tokens[1:]
             if not args or args[0].lower() in ("list", "ls", "show"):
                 return "model_list", []
-            target_model = args[1] if args[0].lower() in ("switch", "use", "set") and len(args) > 1 else args[0]
+            target_model = (
+                args[1]
+                if args[0].lower() in ("switch", "use", "set") and len(args) > 1
+                else args[0]
+            )
             return "model_switch", [target_model]
 
         if raw_cmd in ("switch", "use"):
@@ -3404,22 +4056,17 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
             if not args and raw_cmd in ("project", "folder"):
                 return "project_status", []
             target_dir = args[0] if args else "my_project"
-            rest_idx = stripped.find(tokens[0]) + len(tokens[0])
-            rest = stripped[rest_idx:].strip()
-            if len(args) > 1:
-                idx2 = rest.find(args[0]) + len(args[0])
-                proj_prompt = rest[idx2:].strip()
-            else:
-                proj_prompt = ""
+            proj_prompt = stripped[spans[1][2] :].strip() if len(args) > 1 else ""
             return "project", [target_dir, proj_prompt]
 
         if raw_cmd in ("fix", "bugfix"):
             args = tokens[1:]
             active_p = get_active_project_dir()
-            rest_idx = stripped.find(tokens[0]) + len(tokens[0])
-            rest = stripped[rest_idx:].strip()
+            rest = stripped[spans[0][2] :].strip()
             if not args:
-                target_file_or_dir = str(active_p) if (active_p and active_p.is_dir()) else "."
+                target_file_or_dir = (
+                    str(active_p) if (active_p and active_p.is_dir()) else "."
+                )
                 return "fix", [target_file_or_dir, ""]
             first = args[0]
             looks_like_path = (
@@ -3432,21 +4079,28 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
             )
             if looks_like_path:
                 target_file_or_dir = first
-                if len(args) > 1:
-                    idx2 = rest.find(first) + len(first)
-                    fix_inst = rest[idx2:].strip()
-                else:
-                    fix_inst = ""
+                fix_inst = stripped[spans[1][2] :].strip() if len(args) > 1 else ""
             elif active_p and active_p.is_dir():
                 target_file_or_dir = str(active_p)
                 fix_inst = rest
             else:
                 target_file_or_dir = first
-                idx2 = rest.find(first) + len(first)
-                fix_inst = rest[idx2:].strip() if len(args) > 1 else ""
+                fix_inst = stripped[spans[1][2] :].strip() if len(args) > 1 else ""
             return "fix", [target_file_or_dir, fix_inst]
 
-        if raw_cmd in ("auto", "automate", "mail", "email", "whatsapp", "wa", "antigravity", "agy", "weather", "web", "search"):
+        if raw_cmd in (
+            "auto",
+            "automate",
+            "mail",
+            "email",
+            "whatsapp",
+            "wa",
+            "antigravity",
+            "agy",
+            "weather",
+            "web",
+            "search",
+        ):
             if raw_cmd in ("mail", "email"):
                 sub_kind = "mail"
             elif raw_cmd in ("whatsapp", "wa"):
@@ -3459,23 +4113,22 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
                 sub_kind = "web"
             else:
                 sub_kind = "auto"
-            auto_prompt = stripped[len(tokens[0]):].strip()
+            auto_prompt = stripped[len(tokens[0]) :].strip()
             return "automate", [sub_kind, auto_prompt]
 
         if raw_cmd in ("internet", "online", "offline"):
             args = tokens[1:]
-            action_arg = args[0].lower() if args else ("off" if raw_cmd == "offline" else "status")
+            action_arg = (
+                args[0].lower()
+                if args
+                else ("off" if raw_cmd == "offline" else "status")
+            )
             return "internet_toggle", [action_arg]
 
         if raw_cmd in ("factcheck", "fact-check", "fact", "grounding"):
             args = tokens[1:]
             sub_cmd = args[0].lower() if args else "status"
-            rest = stripped[len(tokens[0]):].strip()
-            if len(args) > 1:
-                idx = rest.find(args[0]) + len(args[0])
-                rest_args = rest[idx:].strip()
-            else:
-                rest_args = ""
+            rest_args = stripped[spans[1][2] :].strip() if len(args) > 1 else ""
             return "factcheck", [sub_cmd, rest_args]
 
         if raw_cmd in ("desktop", "gui", "studio", "ui"):
@@ -3484,17 +4137,12 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
         if raw_cmd in ("api", "cloud", "key", "keys"):
             args = tokens[1:]
             sub_cmd = args[0].lower() if args else "status"
-            rest = stripped[len(tokens[0]):].strip()
-            if len(args) > 1:
-                idx = rest.find(args[0]) + len(args[0])
-                rest_args = rest[idx:].strip()
-            else:
-                rest_args = ""
+            rest_args = stripped[spans[1][2] :].strip() if len(args) > 1 else ""
             return "cloud_api", [sub_cmd, rest_args]
 
         if raw_cmd in ("open", "preview", "browse"):
             args = tokens[1:]
-            target = stripped[len(tokens[0]):].strip() if args else ""
+            target = stripped[len(tokens[0]) :].strip() if args else ""
             return "browser_open", [target]
 
         if raw_cmd in ("agent", "team", "plan"):
@@ -3502,12 +4150,18 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
             if not args:
                 return "multi_agent", ["status"]
             first_arg = args[0].lower()
-            if first_arg in ("set", "assign", "config", "configure", "models", "reset", "roles"):
-                rest = stripped[len(tokens[0]):].strip()
-                idx = rest.find(args[0]) + len(args[0])
-                sub_args = rest[idx:].strip()
+            if first_arg in (
+                "set",
+                "assign",
+                "config",
+                "configure",
+                "models",
+                "reset",
+                "roles",
+            ):
+                sub_args = stripped[spans[1][2] :].strip()
                 return "team_config", [first_arg, sub_args]
-            rest = stripped[len(tokens[0]):].strip()
+            rest = stripped[spans[0][2] :].strip()
             return "multi_agent", [rest]
 
         if raw_cmd == "mcp":
@@ -3518,9 +4172,11 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
 
         if raw_cmd in ("graphql", "gql"):
             args = tokens[1:]
-            rest = stripped[len(tokens[0]):].strip()
+            rest = stripped[len(tokens[0]) :].strip()
             if not rest:
-                return "error", ["Error: /graphql requires a query or command (e.g. /graphql { drone { speed } } or /graphql introspect)."]
+                return "error", [
+                    "Error: /graphql requires a query or command (e.g. /graphql { drone { speed } } or /graphql introspect)."
+                ]
             return "graphql_cmd", [rest]
 
         if raw_cmd in ("skills", "skill"):
@@ -3530,12 +4186,15 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
             sub = args[0].lower()
             if sub in ("learn", "add", "create", "new"):
                 if len(args) < 2:
-                    return "error", ["Error: /skill learn requires a skill name and guidance instructions."]
+                    return "error", [
+                        "Error: /skill learn requires a skill name and guidance instructions."
+                    ]
                 name = args[1]
-                idx = stripped.find(name) + len(name)
-                guidance = stripped[idx:].strip()
+                guidance = stripped[spans[2][2] :].strip()
                 if not guidance:
-                    return "error", [f"Error: Please provide guidance instructions for skill '{name}'."]
+                    return "error", [
+                        f"Error: Please provide guidance instructions for skill '{name}'."
+                    ]
                 return "skill_learn", [name, guidance]
             if sub in ("delete", "remove", "forget", "rm"):
                 if len(args) < 2:
@@ -3546,12 +4205,15 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
         if raw_cmd == "learn":
             args = tokens[1:]
             if not args:
-                return "error", ["Error: /learn requires a skill name and guidance instructions (e.g. /learn web-game Focus on modular Three.js scripts)."]
+                return "error", [
+                    "Error: /learn requires a skill name and guidance instructions (e.g. /learn web-game Focus on modular Three.js scripts)."
+                ]
             name = args[0]
-            idx = stripped.find(name) + len(name)
-            guidance = stripped[idx:].strip()
+            guidance = stripped[spans[1][2] :].strip()
             if not guidance:
-                return "error", [f"Error: Please provide guidance instructions for skill '{name}'."]
+                return "error", [
+                    f"Error: Please provide guidance instructions for skill '{name}'."
+                ]
             return "skill_learn", [name, guidance]
 
         if raw_cmd in ("forget", "unlearn"):
@@ -3566,15 +4228,19 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
                 try:
                     n = int(args[0])
                     if n <= 0:
-                        return "error", ["Error: /history argument must be a positive integer."]
+                        return "error", [
+                            "Error: /history argument must be a positive integer."
+                        ]
                 except ValueError:
-                    return "error", ["Error: /history argument must be a positive integer."]
+                    return "error", [
+                        "Error: /history argument must be a positive integer."
+                    ]
             return "history", args
 
         if raw_cmd in CANONICAL_SLASH_COMMANDS:
             # Ergonomics for /chat: pass prompt after '--' sentinel so leading dashes are preserved (Finding DX)
             if raw_cmd == "chat":
-                chat_prompt = stripped[len(tokens[0]):].strip()
+                chat_prompt = stripped[len(tokens[0]) :].strip()
                 if not chat_prompt:
                     return "error", ["Error: /chat requires a prompt message."]
                 return "canonical", ["chat", "--", chat_prompt]
@@ -3585,8 +4251,10 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
         # Fail-safe: Unrecognized slash commands are NEVER forwarded to the reasoner
         # If tokens[0] contains internal slashes/backslashes (e.g. /tmp/app.py, /path/to/file)
         # or resolves to an existing filesystem entity, it is a POSIX path rather than a slash command.
-        is_path_token = "/" in tokens[0][1:] or "\\" in tokens[0] or (
-            resolve_target_file(tokens[0]) is not None or Path(tokens[0]).exists()
+        is_path_token = (
+            "/" in tokens[0][1:]
+            or "\\" in tokens[0]
+            or (resolve_target_file(tokens[0]) is not None or Path(tokens[0]).exists())
         )
         if not is_path_token:
             return "unknown_slash", [tokens[0]]
@@ -3602,15 +4270,29 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
                 rest = stripped[idx:].strip()
                 if rest.startswith('"'):
                     end_quote = rest.find('"', 1)
-                    instructions = rest[end_quote + 1:].strip() if end_quote != -1 else " ".join(tokens[2:])
+                    instructions = (
+                        rest[end_quote + 1 :].strip()
+                        if end_quote != -1
+                        else " ".join(tokens[2:])
+                    )
                 elif rest.startswith("'"):
                     end_quote = rest.find("'", 1)
-                    instructions = rest[end_quote + 1:].strip() if end_quote != -1 else " ".join(tokens[2:])
+                    instructions = (
+                        rest[end_quote + 1 :].strip()
+                        if end_quote != -1
+                        else " ".join(tokens[2:])
+                    )
                 else:
-                    instructions = rest.split(None, 1)[1] if len(rest.split(None, 1)) > 1 else " ".join(tokens[2:])
+                    instructions = (
+                        rest.split(None, 1)[1]
+                        if len(rest.split(None, 1)) > 1
+                        else " ".join(tokens[2:])
+                    )
                 return "edit", [target_file, instructions]
             elif len(tokens) == 2:
-                return "error", [f"Error: Please provide modification instructions (e.g. {tokens[0]} Downloads\\game.html add score counter)."]
+                return "error", [
+                    f"Error: Please provide modification instructions (e.g. {tokens[0]} Downloads\\game.html add score counter)."
+                ]
         except Exception:
             pass
 
@@ -3627,23 +4309,47 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
     # Check for unslashed fix / bugfix command
     if lower_unslashed.startswith("fix ") or lower_unslashed.startswith("bugfix "):
         try:
-            tokens = tokenize_windows_line(stripped)
-            target = tokens[1] if len(tokens) > 1 else "."
-            idx = stripped.find(target) + len(target)
-            inst = stripped[idx:].strip() if idx < len(stripped) else ""
+            spans = tokenize_windows_line_with_spans(stripped)
+            target = spans[1][0] if len(spans) > 1 else "."
+            inst = stripped[spans[1][2] :].strip() if len(spans) > 2 else ""
             return "fix", [target, inst]
         except Exception:
             pass
 
     # Check for natural language model change intent
-    if any(k in lower_unslashed for k in ("change model", "switch model", "use model", "model eka change", "model eka wenas", "model maru", "aluth model")):
-        if any(q in lower_unslashed for q in ("monawada", "what", "list", "show", "available", "thiyena")):
+    if any(
+        k in lower_unslashed
+        for k in (
+            "change model",
+            "switch model",
+            "use model",
+            "model eka change",
+            "model eka wenas",
+            "model maru",
+            "aluth model",
+        )
+    ):
+        if any(
+            q in lower_unslashed
+            for q in ("monawada", "what", "list", "show", "available", "thiyena")
+        ):
             return "model_list", []
         tokens = stripped.split()
         cand = None
         for t in reversed(tokens):
             clean_t = t.strip(".,;:?!'\"")
-            if clean_t and clean_t.lower() not in ("model", "eka", "ekata", "change", "switch", "use", "to", "karanna", "maru", "wenas"):
+            if clean_t and clean_t.lower() not in (
+                "model",
+                "eka",
+                "ekata",
+                "change",
+                "switch",
+                "use",
+                "to",
+                "karanna",
+                "maru",
+                "wenas",
+            ):
                 cand = clean_t
                 break
         if cand:
@@ -3651,16 +4357,42 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
         return "model_list", []
 
     # Check for natural language bug analysis and fix intent
-    is_info_question = lower_unslashed.startswith(("what is ", "explain ", "how does ", "why does "))
+    is_info_question = lower_unslashed.startswith(
+        ("what is ", "explain ", "how does ", "why does ")
+    )
     if (
         not is_info_question
-        and any(k in lower_unslashed for k in (
-            "bug", "bugs", "error", "errors", "weradi", "waradi", "awul",
-            "not working", "wada karanne na", "wada na", "hariyata wada",
-        ))
-        and any(k in lower_unslashed for k in (
-            "hadanna", "fix", "analyze", "check", "balala", "repair", "balanna", "debug", "resolve", "karanna"
-        ))
+        and any(
+            k in lower_unslashed
+            for k in (
+                "bug",
+                "bugs",
+                "error",
+                "errors",
+                "weradi",
+                "waradi",
+                "awul",
+                "not working",
+                "wada karanne na",
+                "wada na",
+                "hariyata wada",
+            )
+        )
+        and any(
+            k in lower_unslashed
+            for k in (
+                "hadanna",
+                "fix",
+                "analyze",
+                "check",
+                "balala",
+                "repair",
+                "balanna",
+                "debug",
+                "resolve",
+                "karanna",
+            )
+        )
     ):
         active_p = get_active_project_dir()
         target = str(active_p) if (active_p and active_p.is_dir()) else "."
@@ -3673,21 +4405,47 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
                 target = str(res)
                 break
             cand_p = Path(clean_tok).expanduser()
-            if (clean_tok in (".", "..") or "\\" in clean_tok or "/" in clean_tok) and (cand_p.is_dir() or cand_p.is_file()):
+            if (clean_tok in (".", "..") or "\\" in clean_tok or "/" in clean_tok) and (
+                cand_p.is_dir() or cand_p.is_file()
+            ):
                 target = str(cand_p.resolve())
                 break
         return "fix", [target, stripped]
 
     # Check for unslashed open / preview / browse command
-    if lower_unslashed.startswith("open ") or lower_unslashed.startswith("preview ") or lower_unslashed.startswith("browse "):
+    if (
+        lower_unslashed.startswith("open ")
+        or lower_unslashed.startswith("preview ")
+        or lower_unslashed.startswith("browse ")
+    ):
         first_word = lower_unslashed.split()[0]
-        rest_target = stripped[len(first_word):].strip()
-        if any(rest_target.lower().endswith(ext) for ext in (".html", ".htm", ".js", ".css", ".py", ".md")) or rest_target.startswith(("http://", "https://", "localhost:")) or "browser" in lower_unslashed:
-            clean_t = rest_target.replace("in browser", "").replace("browser eke", "").strip()
+        rest_target = stripped[len(first_word) :].strip()
+        if (
+            any(
+                rest_target.lower().endswith(ext)
+                for ext in (".html", ".htm", ".js", ".css", ".py", ".md")
+            )
+            or rest_target.startswith(("http://", "https://", "localhost:"))
+            or "browser" in lower_unslashed
+        ):
+            clean_t = (
+                rest_target.replace("in browser", "").replace("browser eke", "").strip()
+            )
             return "browser_open", [clean_t]
 
     # Check for natural language browser open intent
-    if any(k in lower_unslashed for k in ("browser eke", "browser eka", "open in browser", "preview in browser", "preview karanna", "open karanna browser", "open browser")):
+    if any(
+        k in lower_unslashed
+        for k in (
+            "browser eke",
+            "browser eka",
+            "open in browser",
+            "preview in browser",
+            "preview karanna",
+            "open karanna browser",
+            "open browser",
+        )
+    ):
         tokens = stripped.split()
         cand_target = ""
         for tok in tokens:
@@ -3695,7 +4453,10 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
             if clean_tok.startswith(("http://", "https://", "localhost:")):
                 cand_target = clean_tok
                 break
-            if any(clean_tok.lower().endswith(ext) for ext in (".html", ".htm", ".js", ".css", ".py", ".md")):
+            if any(
+                clean_tok.lower().endswith(ext)
+                for ext in (".html", ".htm", ".js", ".css", ".py", ".md")
+            ):
                 cand_target = clean_tok
                 break
             res = resolve_target_file(clean_tok)
@@ -3705,26 +4466,60 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
         return "browser_open", [cand_target]
 
     # Check for natural language skills intent
-    if any(k in lower_unslashed for k in ("skills monawada", "skills list", "show skills", "list skills", "thiyena skills")):
+    if any(
+        k in lower_unslashed
+        for k in (
+            "skills monawada",
+            "skills list",
+            "show skills",
+            "list skills",
+            "thiyena skills",
+        )
+    ):
         return "skills_list", []
 
-    if any(k in lower_unslashed for k in ("skill eka pennanna", "view skill", "skill details")):
+    if any(
+        k in lower_unslashed
+        for k in ("skill eka pennanna", "view skill", "skill details")
+    ):
         tokens = stripped.split()
         cand_name = ""
         for tok in reversed(tokens):
             clean_tok = tok.strip(".,;:?!'\"")
-            if clean_tok.lower() not in ("skill", "eka", "details", "pennanna", "view", "show"):
+            if clean_tok.lower() not in (
+                "skill",
+                "eka",
+                "details",
+                "pennanna",
+                "view",
+                "show",
+            ):
                 cand_name = clean_tok
                 break
         if cand_name:
             return "skill_show", [cand_name]
         return "skills_list", []
 
-    if any(k in lower_unslashed for k in ("skill ekak hadanna", "skill hadanna", "aluth skill ekak", "learn skill", "create skill")):
+    if any(
+        k in lower_unslashed
+        for k in (
+            "skill ekak hadanna",
+            "skill hadanna",
+            "aluth skill ekak",
+            "learn skill",
+            "create skill",
+        )
+    ):
         tokens = stripped.split()
         cand_name = "custom-skill"
         for idx, tok in enumerate(tokens):
-            if tok.lower() in ("skill", "called", "namata", "name", "skill:") and idx + 1 < len(tokens):
+            if tok.lower() in (
+                "skill",
+                "called",
+                "namata",
+                "name",
+                "skill:",
+            ) and idx + 1 < len(tokens):
                 nxt = tokens[idx + 1].strip(".,;:?!'\"")
                 if nxt.lower() not in ("ekak", "hadanna", "a", "new", "aluth"):
                     cand_name = nxt
@@ -3732,34 +4527,132 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
         return "skill_learn", [cand_name, stripped]
 
     # Check for natural language team model configuration intent
-    is_team_scope = any(k in lower_unslashed for k in ("team eke", "team model", "roles walata", "role walata", "team roles", "team set", "team config"))
-    has_model_mention = any(k in lower_unslashed for k in ("model", "models", "role", "roles"))
-    has_config_action = any(k in lower_unslashed for k in ("wenas", "maru", "change", "set", "danna", "dala", "configure", "assign", "switch")) or (
-        has_model_mention and any(tok.lower().strip(".,;:?!'\"").startswith(("llama", "qwen", "gemma", "mistral", "phi")) for tok in stripped.split())
+    is_team_scope = any(
+        k in lower_unslashed
+        for k in (
+            "team eke",
+            "team model",
+            "roles walata",
+            "role walata",
+            "team roles",
+            "team set",
+            "team config",
+        )
+    )
+    has_model_mention = any(
+        k in lower_unslashed for k in ("model", "models", "role", "roles")
+    )
+    has_config_action = any(
+        k in lower_unslashed
+        for k in (
+            "wenas",
+            "maru",
+            "change",
+            "set",
+            "danna",
+            "dala",
+            "configure",
+            "assign",
+            "switch",
+        )
+    ) or (
+        has_model_mention
+        and any(
+            tok.lower()
+            .strip(".,;:?!'\"")
+            .startswith(("llama", "qwen", "gemma", "mistral", "phi"))
+            for tok in stripped.split()
+        )
     )
     has_role_direct = any(
         r in lower_unslashed.split() or f" {r} " in f" {lower_unslashed} "
-        for r in ("pm", "qa", "dev", "coder", "senior", "specialist", "tester", "manager", "lead")
-    ) or any(r in lower_unslashed for r in ("project manager", "senior dev", "specialist dev", "qa engineer"))
+        for r in (
+            "pm",
+            "qa",
+            "dev",
+            "coder",
+            "senior",
+            "specialist",
+            "tester",
+            "manager",
+            "lead",
+        )
+    ) or any(
+        r in lower_unslashed
+        for r in ("project manager", "senior dev", "specialist dev", "qa engineer")
+    )
     has_model_family = any(
-        tok.lower().strip(".,;:?!'\"").startswith(("llama", "qwen", "gemma", "mistral", "phi"))
+        tok.lower()
+        .strip(".,;:?!'\"")
+        .startswith(("llama", "qwen", "gemma", "mistral", "phi"))
         for tok in stripped.split()
     )
-    has_assign_verb = any(k in lower_unslashed for k in ("dala", "danna", "set", "wenas", "maru", "change", "hadla", "assign", "switch", "configure", "put"))
-    is_role_model_assignment = has_role_direct and has_model_family and (has_assign_verb or "=" in stripped)
+    has_assign_verb = any(
+        k in lower_unslashed
+        for k in (
+            "dala",
+            "danna",
+            "set",
+            "wenas",
+            "maru",
+            "change",
+            "hadla",
+            "assign",
+            "switch",
+            "configure",
+            "put",
+        )
+    )
+    is_role_model_assignment = (
+        has_role_direct and has_model_family and (has_assign_verb or "=" in stripped)
+    )
 
-    if (is_team_scope and (has_model_mention or has_config_action)) or is_role_model_assignment:
+    if (
+        is_team_scope and (has_model_mention or has_config_action)
+    ) or is_role_model_assignment:
         assignments = []
         for word in stripped.split():
-            if "=" in word and any(r in word.lower().split("=")[0] for r in ("pm", "dev", "coder", "senior", "ui", "specialist", "qa", "tester", "manager", "lead")):
+            if "=" in word and any(
+                r in word.lower().split("=")[0]
+                for r in (
+                    "pm",
+                    "dev",
+                    "coder",
+                    "senior",
+                    "ui",
+                    "specialist",
+                    "qa",
+                    "tester",
+                    "manager",
+                    "lead",
+                )
+            ):
                 assignments.append(word)
         if assignments:
             return "team_config", ["set", " ".join(assignments)]
-        for r_key in ("project manager", "senior dev", "specialist dev", "qa engineer", "pm", "dev", "coder", "ui", "specialist", "qa", "senior"):
-            if r_key in lower_unslashed.split() or f" {r_key} " in f" {lower_unslashed} ":
+        for r_key in (
+            "project manager",
+            "senior dev",
+            "specialist dev",
+            "qa engineer",
+            "pm",
+            "dev",
+            "coder",
+            "ui",
+            "specialist",
+            "qa",
+            "senior",
+        ):
+            if (
+                r_key in lower_unslashed.split()
+                or f" {r_key} " in f" {lower_unslashed} "
+            ):
                 for tok in stripped.split():
                     clean_tok = tok.strip(".,;:?!'\"")
-                    if any(clean_tok.lower().startswith(m_prefix) for m_prefix in ("llama", "qwen", "gemma", "mistral", "phi")):
+                    if any(
+                        clean_tok.lower().startswith(m_prefix)
+                        for m_prefix in ("llama", "qwen", "gemma", "mistral", "phi")
+                    ):
                         canon_key = r_key
                         if r_key == "project manager":
                             canon_key = "pm"
@@ -3773,13 +4666,33 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
         return "team_config", ["help", ""]
 
     # Check for natural language multi-agent intent
-    if lower_unslashed.startswith("agent ") or lower_unslashed.startswith("team ") or any(k in lower_unslashed for k in ("agent team", "multi agent", "agents use karala", "agents la", "developer team", "dev team", "team eka", "team ekata", "team ekath", "team ekath ekka")):
+    if (
+        lower_unslashed.startswith("agent ")
+        or lower_unslashed.startswith("team ")
+        or any(
+            k in lower_unslashed
+            for k in (
+                "agent team",
+                "multi agent",
+                "agents use karala",
+                "agents la",
+                "developer team",
+                "dev team",
+                "team eka",
+                "team ekata",
+                "team ekath",
+                "team ekath ekka",
+            )
+        )
+    ):
         return "multi_agent", [stripped]
 
     # Check for natural-language computer/browser automation intent (email compose, web search, apps, clipboard)
     try:
         try:
-            from research.automation import parse_automation_intent as _parse_auto_intent
+            from research.automation import (
+                parse_automation_intent as _parse_auto_intent,
+            )
         except ModuleNotFoundError:
             from automation import parse_automation_intent as _parse_auto_intent
         if _parse_auto_intent(stripped) is not None:
@@ -3788,24 +4701,102 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
         pass
 
     # Check for natural language editing intent referencing an existing file or active project
-    is_creation_intent = lower_unslashed.startswith(("create ", "make a ", "build a ", "i want to create", "create a ", "make an "))
-    edit_keywords = (
-        "edit", "modify", "wenas", "update", "change", "hadanna",
-        "danna", "ekathu", "wedi", "adu", "improve", "faster", "slower",
-        "increase", "decrease", "add", "make", "put", "remove", "replace",
-        "texture", "textures", "missile", "missiles", "bullet", "bullets",
-        "hellfire", "cctv", "camera", "tank", "tanks", "drone", "game",
-        "sound", "audio", "hud", "ui", "physics", "shoot", "laser", "enemy",
-        "enemies", "weapon", "weapons", "graphics", "view", "controls",
-        "playable", "playble", "not playable", "not playble", "fix", "fix it",
-        "feature", "aluth", "level", "health", "ammo", "score", "karanna"
+    is_creation_intent = lower_unslashed.startswith(
+        ("create ", "make a ", "build a ", "i want to create", "create a ", "make an ")
     )
-    is_edit_verb = any(k in lower_unslashed for k in (
-        "edit ", "modify ", "update ", "change ", "wenas", "hadanna",
-        "wedi karanna", "adu karanna", "ekathu karanna", "danna", "add ",
-        "make it", "put ", "texture", "missile", "bullet", "cctv", "shoot", "fire",
-        "playable", "playble", "fix", "fix it", "aluth", "feature", "karanna"
-    ))
+    edit_keywords = (
+        "edit",
+        "modify",
+        "wenas",
+        "update",
+        "change",
+        "hadanna",
+        "danna",
+        "ekathu",
+        "wedi",
+        "adu",
+        "improve",
+        "faster",
+        "slower",
+        "increase",
+        "decrease",
+        "add",
+        "make",
+        "put",
+        "remove",
+        "replace",
+        "texture",
+        "textures",
+        "missile",
+        "missiles",
+        "bullet",
+        "bullets",
+        "hellfire",
+        "cctv",
+        "camera",
+        "tank",
+        "tanks",
+        "drone",
+        "game",
+        "sound",
+        "audio",
+        "hud",
+        "ui",
+        "physics",
+        "shoot",
+        "laser",
+        "enemy",
+        "enemies",
+        "weapon",
+        "weapons",
+        "graphics",
+        "view",
+        "controls",
+        "playable",
+        "playble",
+        "not playable",
+        "not playble",
+        "fix",
+        "fix it",
+        "feature",
+        "aluth",
+        "level",
+        "health",
+        "ammo",
+        "score",
+        "karanna",
+    )
+    is_edit_verb = any(
+        k in lower_unslashed
+        for k in (
+            "edit ",
+            "modify ",
+            "update ",
+            "change ",
+            "wenas",
+            "hadanna",
+            "wedi karanna",
+            "adu karanna",
+            "ekathu karanna",
+            "danna",
+            "add ",
+            "make it",
+            "put ",
+            "texture",
+            "missile",
+            "bullet",
+            "cctv",
+            "shoot",
+            "fire",
+            "playable",
+            "playble",
+            "fix",
+            "fix it",
+            "aluth",
+            "feature",
+            "karanna",
+        )
+    )
     if not is_creation_intent and any(k in lower_unslashed for k in edit_keywords):
         try:
             tokens = tokenize_windows_line(stripped)
@@ -3818,17 +4809,79 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
 
         # If no explicit file token, but there is an active project:
         active_p = get_active_project_dir()
-        if active_p and active_p.is_dir() and (is_edit_verb or any(k in lower_unslashed for k in (
-            "speed", "sound", "audio", "faster", "enemy", "enemies", "laser",
-            "score", "game", "drone", "physics", "missile", "bullet", "cctv",
-            "camera", "tank", "texture", "textures", "weapon", "weapons", "view",
-            "level", "health", "ammo", "feature", "hud", "ui"
-        ))):
+        if (
+            active_p
+            and active_p.is_dir()
+            and (
+                is_edit_verb
+                or any(
+                    k in lower_unslashed
+                    for k in (
+                        "speed",
+                        "sound",
+                        "audio",
+                        "faster",
+                        "enemy",
+                        "enemies",
+                        "laser",
+                        "score",
+                        "game",
+                        "drone",
+                        "physics",
+                        "missile",
+                        "bullet",
+                        "cctv",
+                        "camera",
+                        "tank",
+                        "texture",
+                        "textures",
+                        "weapon",
+                        "weapons",
+                        "view",
+                        "level",
+                        "health",
+                        "ammo",
+                        "feature",
+                        "hud",
+                        "ui",
+                    )
+                )
+            )
+        ):
             target_f = None
-            if any(k in lower_unslashed for k in ("style", "css", "color", "background", "theme")) and not any(k in lower_unslashed for k in ("speed", "physics", "shoot", "laser", "enemy", "drone", "missile", "cctv")):
+            if any(
+                k in lower_unslashed
+                for k in ("style", "css", "color", "background", "theme")
+            ) and not any(
+                k in lower_unslashed
+                for k in (
+                    "speed",
+                    "physics",
+                    "shoot",
+                    "laser",
+                    "enemy",
+                    "drone",
+                    "missile",
+                    "cctv",
+                )
+            ):
                 if (active_p / "style.css").is_file():
                     target_f = active_p / "style.css"
-            elif any(k in lower_unslashed for k in ("index", "html", "title", "button", "hud", "ui")) and not any(k in lower_unslashed for k in ("speed", "physics", "enemy", "drone", "sound", "missile", "cctv")):
+            elif any(
+                k in lower_unslashed
+                for k in ("index", "html", "title", "button", "hud", "ui")
+            ) and not any(
+                k in lower_unslashed
+                for k in (
+                    "speed",
+                    "physics",
+                    "enemy",
+                    "drone",
+                    "sound",
+                    "missile",
+                    "cctv",
+                )
+            ):
                 if (active_p / "index.html").is_file():
                     target_f = active_p / "index.html"
             else:
@@ -3888,6 +4941,7 @@ def run_interactive_shell(
     # Finding ET: Call enforce_sandbox_boundary() once at shell start (same exit code 5 on failure).
     # "Sandbox execution boundary verified fail-closed." is printed ONLY after it returns.
     from pai import enforce_sandbox_boundary
+
     enforce_sandbox_boundary()
 
     color_enabled = should_enable_color(stream)
@@ -3905,7 +4959,9 @@ def run_interactive_shell(
     current_dims = get_terminal_dimensions()
     ver = get_install_root_version()
     model_name = get_resident_model_name()
-    set_terminal_title(f"HUGUR {ver} | Model: {model_name} | Developed by Hirusha Suhan", stream)
+    set_terminal_title(
+        f"HUGUR {ver} | Model: {model_name} | Developed by Hirusha Suhan", stream
+    )
 
     os.environ["PAI_SHELL_ACTIVE"] = "1"
     try:
@@ -3989,8 +5045,16 @@ def run_interactive_shell(
             elif action == "edit":
                 target_str = argv[0]
                 instructions = argv[1] if len(argv) > 1 else ""
-                output_fn(colorize(f"Modifying '{target_str}' with resident model...", CYAN, color_enabled))
-                ok, msg, updated_content = edit_target_file(target_str, instructions, stream=stream)
+                output_fn(
+                    colorize(
+                        f"Modifying '{target_str}' with resident model...",
+                        CYAN,
+                        color_enabled,
+                    )
+                )
+                ok, msg, updated_content = edit_target_file(
+                    target_str, instructions, stream=stream
+                )
                 color = GREEN if ok else RED
                 output_fn(colorize(msg, color, color_enabled))
                 if ok:
@@ -3998,8 +5062,18 @@ def run_interactive_shell(
                     _safe_console_emit(output_fn, colorize(tip, DIM, color_enabled))
                 add_to_session_history(line, msg)
                 if ok and updated_content:
-                    _session_chat_turns.append({"role": "user", "content": f"Edit {target_str}: {instructions}"})
-                    _session_chat_turns.append({"role": "assistant", "content": f"Updated {target_str}:\n{msg}"})
+                    _session_chat_turns.append(
+                        {
+                            "role": "user",
+                            "content": f"Edit {target_str}: {instructions}",
+                        }
+                    )
+                    _session_chat_turns.append(
+                        {
+                            "role": "assistant",
+                            "content": f"Updated {target_str}:\n{msg}",
+                        }
+                    )
                     if len(_session_chat_turns) > 12:
                         del _session_chat_turns[:-12]
                 cols, _ = get_terminal_dimensions()
@@ -4009,9 +5083,17 @@ def run_interactive_shell(
             elif action == "project_status":
                 active_p = get_active_project_dir()
                 if active_p:
-                    output_fn(format_project_status(active_p, color_enabled=color_enabled))
+                    output_fn(
+                        format_project_status(active_p, color_enabled=color_enabled)
+                    )
                 else:
-                    output_fn(colorize("No active project currently set. Create one with /project <folder> or specify an existing folder.", YELLOW, color_enabled))
+                    output_fn(
+                        colorize(
+                            "No active project currently set. Create one with /project <folder> or specify an existing folder.",
+                            YELLOW,
+                            color_enabled,
+                        )
+                    )
                 cols, _ = get_terminal_dimensions()
                 sep_char = "─" if can_encode_blocks(stream) else "-"
                 output_fn(colorize(sep_char * min(cols, 80), DIM, color_enabled))
@@ -4035,13 +5117,26 @@ def run_interactive_shell(
             elif action == "project":
                 target_folder = argv[0] if argv else "my_project"
                 proj_prompt = argv[1] if len(argv) > 1 else ""
-                output_fn(colorize(f"Creating folder/project in '{target_folder}'...", CYAN, color_enabled))
-                ok, msg, created = create_project_scaffold(target_folder, proj_prompt, stream=stream)
+                output_fn(
+                    colorize(
+                        f"Creating folder/project in '{target_folder}'...",
+                        CYAN,
+                        color_enabled,
+                    )
+                )
+                ok, msg, created = create_project_scaffold(
+                    target_folder, proj_prompt, stream=stream
+                )
                 color = GREEN if ok else RED
                 output_fn(colorize(msg, color, color_enabled))
                 add_to_session_history(line, msg)
                 if ok:
-                    _session_chat_turns.append({"role": "user", "content": f"Create project in {target_folder}: {proj_prompt}"})
+                    _session_chat_turns.append(
+                        {
+                            "role": "user",
+                            "content": f"Create project in {target_folder}: {proj_prompt}",
+                        }
+                    )
                     _session_chat_turns.append({"role": "assistant", "content": msg})
                     if len(_session_chat_turns) > 12:
                         del _session_chat_turns[:-12]
@@ -4052,14 +5147,27 @@ def run_interactive_shell(
             elif action == "fix":
                 target = argv[0] if argv else "."
                 inst = argv[1] if len(argv) > 1 else ""
-                output_fn(colorize(f"Analyzing and fixing bugs in '{target}' with resident model...", CYAN, color_enabled))
+                output_fn(
+                    colorize(
+                        f"Analyzing and fixing bugs in '{target}' with resident model...",
+                        CYAN,
+                        color_enabled,
+                    )
+                )
                 ok, msg, fixed = analyze_and_fix_bugs(target, inst, stream=stream)
                 color = GREEN if ok else RED
                 output_fn(colorize(msg, color, color_enabled))
                 add_to_session_history(line, msg)
                 if ok and fixed:
-                    _session_chat_turns.append({"role": "user", "content": f"Fix bugs in {target}: {inst}"})
-                    _session_chat_turns.append({"role": "assistant", "content": f"Fixed bugs in {len(fixed)} file(s):\n{msg}"})
+                    _session_chat_turns.append(
+                        {"role": "user", "content": f"Fix bugs in {target}: {inst}"}
+                    )
+                    _session_chat_turns.append(
+                        {
+                            "role": "assistant",
+                            "content": f"Fixed bugs in {len(fixed)} file(s):\n{msg}",
+                        }
+                    )
                     if len(_session_chat_turns) > 12:
                         del _session_chat_turns[:-12]
                 cols, _ = get_terminal_dimensions()
@@ -4098,7 +5206,13 @@ def run_interactive_shell(
                     ok, msg = False, f"Automation error: {exc}"
                 if not msg:
                     msg = "Automation finished."
-                output_fn(colorize("Automation complete." if ok else msg, GREEN if ok else RED, color_enabled))
+                output_fn(
+                    colorize(
+                        "Automation complete." if ok else msg,
+                        GREEN if ok else RED,
+                        color_enabled,
+                    )
+                )
                 add_to_session_history(line, msg)
                 cols, _ = get_terminal_dimensions()
                 sep_char = "─" if can_encode_blocks(stream) else "-"
@@ -4108,9 +5222,15 @@ def run_interactive_shell(
                 arg = argv[0] if argv else "status"
                 try:
                     try:
-                        from research.internet_service import is_internet_enabled, set_internet_enabled
+                        from research.internet_service import (
+                            is_internet_enabled,
+                            set_internet_enabled,
+                        )
                     except ModuleNotFoundError:
-                        from internet_service import is_internet_enabled, set_internet_enabled
+                        from internet_service import (
+                            is_internet_enabled,
+                            set_internet_enabled,
+                        )
                     if arg in ("on", "1", "enable", "enabled", "yes"):
                         set_internet_enabled(True)
                         msg = "🌐 Internet access ENABLED. Live weather, web searches, and cloud APIs are active."
@@ -4122,7 +5242,13 @@ def run_interactive_shell(
                     else:
                         state_str = "ENABLED" if is_internet_enabled() else "DISABLED"
                         msg = f"Internet Access State: {state_str}\n  Use /internet on to enable or /internet off to disable."
-                        output_fn(colorize(msg, GREEN if is_internet_enabled() else YELLOW, color_enabled))
+                        output_fn(
+                            colorize(
+                                msg,
+                                GREEN if is_internet_enabled() else YELLOW,
+                                color_enabled,
+                            )
+                        )
                 except Exception as exc:
                     msg = f"Internet toggle error: {exc}"
                     output_fn(colorize(msg, RED, color_enabled))
@@ -4137,17 +5263,17 @@ def run_interactive_shell(
                 try:
                     try:
                         from research.fact_checker import (
+                            format_factcheck_report,
                             is_factcheck_enabled,
                             set_factcheck_enabled,
                             verify_text_claims,
-                            format_factcheck_report,
                         )
                     except ModuleNotFoundError:
                         from fact_checker import (
+                            format_factcheck_report,
                             is_factcheck_enabled,
                             set_factcheck_enabled,
                             verify_text_claims,
-                            format_factcheck_report,
                         )
                     if sub_cmd in ("on", "1", "enable", "enabled", "yes"):
                         set_factcheck_enabled(True)
@@ -4160,7 +5286,13 @@ def run_interactive_shell(
                     elif sub_cmd == "status" and not rest:
                         state_str = "ENABLED" if is_factcheck_enabled() else "DISABLED"
                         msg = f"Fact-Checking Engine: {state_str}\n  Use /factcheck on|off or /factcheck <statement> to verify a claim."
-                        output_fn(colorize(msg, GREEN if is_factcheck_enabled() else YELLOW, color_enabled))
+                        output_fn(
+                            colorize(
+                                msg,
+                                GREEN if is_factcheck_enabled() else YELLOW,
+                                color_enabled,
+                            )
+                        )
                     else:
                         target_text = (sub_cmd + " " + rest).strip()
                         claims = verify_text_claims(target_text)
@@ -4169,7 +5301,11 @@ def run_interactive_shell(
                             output_fn(colorize(msg, YELLOW, color_enabled))
                         else:
                             msg = format_factcheck_report(claims)
-                            output_fn(colorize(msg, CYAN if color_enabled else "", color_enabled))
+                            output_fn(
+                                colorize(
+                                    msg, CYAN if color_enabled else "", color_enabled
+                                )
+                            )
                 except Exception as exc:
                     msg = f"Fact check error: {exc}"
                     output_fn(colorize(msg, RED, color_enabled))
@@ -4181,7 +5317,9 @@ def run_interactive_shell(
             elif action == "launch_desktop":
                 try:
                     repo_root = str(Path(__file__).resolve().parent.parent)
-                    if (Path(repo_root) / "desktop").is_dir() and repo_root not in sys.path:
+                    if (
+                        Path(repo_root) / "desktop"
+                    ).is_dir() and repo_root not in sys.path:
                         sys.path.insert(0, repo_root)
                     try:
                         from desktop.desktop_launcher import launch_desktop_app
@@ -4191,7 +5329,13 @@ def run_interactive_shell(
                         except ImportError:
                             from research.desktop_launcher import launch_desktop_app
                     ok_launch, msg_launch = launch_desktop_app()
-                    output_fn(colorize(f"🚀 {msg_launch}", GREEN if ok_launch else RED, color_enabled))
+                    output_fn(
+                        colorize(
+                            f"🚀 {msg_launch}",
+                            GREEN if ok_launch else RED,
+                            color_enabled,
+                        )
+                    )
                 except Exception as exc:
                     msg_launch = f"Error launching desktop: {exc}"
                     output_fn(colorize(msg_launch, RED, color_enabled))
@@ -4207,21 +5351,23 @@ def run_interactive_shell(
                     try:
                         from research.cloud_ai import (
                             format_cloud_status,
-                            set_provider_key,
                             set_active_cloud_model,
                             set_custom_endpoint,
+                            set_provider_key,
                         )
                     except ModuleNotFoundError:
                         from cloud_ai import (
                             format_cloud_status,
-                            set_provider_key,
                             set_active_cloud_model,
                             set_custom_endpoint,
+                            set_provider_key,
                         )
 
                     if sub_cmd == "status" or not sub_cmd:
                         msg = format_cloud_status()
-                        output_fn(colorize(msg, CYAN if color_enabled else "", color_enabled))
+                        output_fn(
+                            colorize(msg, CYAN if color_enabled else "", color_enabled)
+                        )
                     elif sub_cmd in ("set", "key", "add"):
                         parts = rest.split(None, 1)
                         if len(parts) < 2:
@@ -4251,7 +5397,9 @@ def run_interactive_shell(
                             output_fn(colorize(msg, GREEN, color_enabled))
                     else:
                         msg = format_cloud_status()
-                        output_fn(colorize(msg, CYAN if color_enabled else "", color_enabled))
+                        output_fn(
+                            colorize(msg, CYAN if color_enabled else "", color_enabled)
+                        )
                 except Exception as exc:
                     msg = f"Cloud API error: {exc}"
                     output_fn(colorize(msg, RED, color_enabled))
@@ -4272,12 +5420,29 @@ def run_interactive_shell(
                     output_fn=output_fn,
                     color_enabled=color_enabled,
                 )
-                if agent_prompt.strip().lower() in ("status", "roster", "info", "models", ""):
+                if agent_prompt.strip().lower() in (
+                    "status",
+                    "roster",
+                    "info",
+                    "models",
+                    "",
+                ):
                     output_fn(team.get_roster_summary())
                 else:
-                    _safe_console_emit(output_fn, colorize("🚀 Launching Autonomous Engineering Team (FIPA-ACL Standard)...", CYAN, color_enabled))
-                    res = team.run_collaborative_workflow(agent_prompt, active_project_dir=active_p)
-                    add_to_session_history(line, f"[Multi-Agent workflow completed for: {agent_prompt}]")
+                    _safe_console_emit(
+                        output_fn,
+                        colorize(
+                            "🚀 Launching Autonomous Engineering Team (FIPA-ACL Standard)...",
+                            CYAN,
+                            color_enabled,
+                        ),
+                    )
+                    res = team.run_collaborative_workflow(
+                        agent_prompt, active_project_dir=active_p
+                    )
+                    add_to_session_history(
+                        line, f"[Multi-Agent workflow completed for: {agent_prompt}]"
+                    )
                 cols, _ = get_terminal_dimensions()
                 sep_char = "─" if can_encode_blocks(stream) else "-"
                 output_fn(colorize(sep_char * min(cols, 80), DIM, color_enabled))
@@ -4296,16 +5461,28 @@ def run_interactive_shell(
                 if sub in ("set", "assign"):
                     msgs = team.registry.parse_and_apply_assignments(rest)
                     for m in msgs:
-                        output_fn(colorize(f"  {m}", GREEN if "Assigned" in m else YELLOW, color_enabled))
+                        output_fn(
+                            colorize(
+                                f"  {m}",
+                                GREEN if "Assigned" in m else YELLOW,
+                                color_enabled,
+                            )
+                        )
                     output_fn("\n" + team.get_roster_summary())
                 elif sub == "reset":
                     msg = team.registry.reset_to_defaults()
                     output_fn(colorize(f"  {msg}", GREEN, color_enabled))
                     output_fn("\n" + team.get_roster_summary())
                 elif sub == "models":
-                    output_fn(team.registry.format_available_models(color_enabled=color_enabled))
+                    output_fn(
+                        team.registry.format_available_models(
+                            color_enabled=color_enabled
+                        )
+                    )
                 else:
-                    output_fn(team.registry.format_config_help(color_enabled=color_enabled))
+                    output_fn(
+                        team.registry.format_config_help(color_enabled=color_enabled)
+                    )
                     output_fn("\n" + team.get_roster_summary())
                 cols, _ = get_terminal_dimensions()
                 sep_char = "─" if can_encode_blocks(stream) else "-"
@@ -4327,14 +5504,22 @@ def run_interactive_shell(
                     from research.graphql_agent import GraphQLClient
                 except ModuleNotFoundError:
                     from graphql_agent import GraphQLClient
-                ep = os.environ.get("PAI_GRAPHQL_ENDPOINT", "http://127.0.0.1:4000/graphql")
+                ep = os.environ.get(
+                    "PAI_GRAPHQL_ENDPOINT", "http://127.0.0.1:4000/graphql"
+                )
                 client = GraphQLClient(endpoint=ep)
                 if "introspect" in gql_text.lower() or "schema" in gql_text.lower():
-                    output_fn(colorize("Introspecting GraphQL Schema...", CYAN, color_enabled))
+                    output_fn(
+                        colorize("Introspecting GraphQL Schema...", CYAN, color_enabled)
+                    )
                     schema_str = client.get_sparse_schema_summary()
                     output_fn(schema_str)
                 else:
-                    output_fn(colorize(f"Executing GraphQL against {ep}...", CYAN, color_enabled))
+                    output_fn(
+                        colorize(
+                            f"Executing GraphQL against {ep}...", CYAN, color_enabled
+                        )
+                    )
                     res = client.execute(gql_text)
                     output_fn(json.dumps(res, indent=2, ensure_ascii=False))
                 cols, _ = get_terminal_dimensions()
@@ -4353,7 +5538,13 @@ def run_interactive_shell(
                 if skill:
                     output_fn(format_skill_detail(skill, color_enabled=color_enabled))
                 else:
-                    output_fn(colorize(f"Error: Skill '{skill_name}' not found. Type /skills to view all available skills.", RED, color_enabled))
+                    output_fn(
+                        colorize(
+                            f"Error: Skill '{skill_name}' not found. Type /skills to view all available skills.",
+                            RED,
+                            color_enabled,
+                        )
+                    )
                 cols, _ = get_terminal_dimensions()
                 sep_char = "─" if can_encode_blocks(stream) else "-"
                 output_fn(colorize(sep_char * min(cols, 80), DIM, color_enabled))
@@ -4361,8 +5552,14 @@ def run_interactive_shell(
             elif action == "skill_learn":
                 skill_name = argv[0] if argv else "custom-skill"
                 instructions = argv[1] if len(argv) > 1 else ""
-                description = argv[2] if len(argv) > 2 else f"Custom learned skill for {skill_name}"
-                ok, msg = save_skill(name=skill_name, description=description, guidance=instructions)
+                description = (
+                    argv[2]
+                    if len(argv) > 2
+                    else f"Custom learned skill for {skill_name}"
+                )
+                ok, msg = save_skill(
+                    name=skill_name, description=description, guidance=instructions
+                )
                 color = GREEN if ok else RED
                 output_fn(colorize(msg, color, color_enabled))
                 add_to_session_history(line, msg)
@@ -4397,7 +5594,10 @@ def run_interactive_shell(
                         import github_tools
                     except ImportError:
                         from research import github_tools
-                    gi = github_tools.detect_github_intent(argv[0]) or {"op": "status", "read_only": True}
+                    gi = github_tools.detect_github_intent(argv[0]) or {
+                        "op": "status",
+                        "read_only": True,
+                    }
                     op = gi.get("op", "status")
                     if gi.get("read_only"):
                         if op == "ci":
@@ -4408,7 +5608,12 @@ def run_interactive_shell(
                             gres = github_tools.get_git_status_report()
                     else:
                         gres = github_tools.execute_github_mutation(gi)
-                    report = gres.get("markdown") or gres.get("summary") or gres.get("error") or ""
+                    report = (
+                        gres.get("markdown")
+                        or gres.get("summary")
+                        or gres.get("error")
+                        or ""
+                    )
                     output_fn(report)
                     add_to_session_history(line, report)
                 cols, _ = get_terminal_dimensions()
@@ -4417,15 +5622,24 @@ def run_interactive_shell(
                 continue
             elif action == "cmd":
                 import subprocess
+
+                try:
+                    from subprocess_win32 import no_window_kwargs
+                except ImportError:
+                    from research.subprocess_win32 import no_window_kwargs
+
                 cmd_to_run = argv[0]
                 try:
                     proc = subprocess.run(
                         cmd_to_run,
-                        shell=True,
-                        text=True,
-                        capture_output=True,
-                        timeout=30,
-                        creationflags=(0x08000000 if sys.platform == "win32" else 0),
+                        **no_window_kwargs(
+                            {
+                                "shell": True,
+                                "text": True,
+                                "capture_output": True,
+                                "timeout": 30,
+                            }
+                        ),
                     )
                     cmd_out = proc.stdout
                     if proc.stderr:
@@ -4463,7 +5677,11 @@ def run_interactive_shell(
                 nets = scan_local_wifi()
                 report = format_wifi_report(nets, color_enabled=color_enabled)
                 if conn_lines:
-                    report = colorize("\n".join(conn_lines), GREEN, color_enabled) + "\n\n" + report
+                    report = (
+                        colorize("\n".join(conn_lines), GREEN, color_enabled)
+                        + "\n\n"
+                        + report
+                    )
                 output_fn(report)
                 add_to_session_history(line, report)
                 cols, _ = get_terminal_dimensions()
@@ -4503,7 +5721,11 @@ def run_interactive_shell(
                 if cmd_name == "code" and "--out" not in exec_argv:
                     if "--" in exec_argv:
                         dash_idx = exec_argv.index("--")
-                        exec_argv = exec_argv[:dash_idx] + ["--out", "pai_output"] + exec_argv[dash_idx:]
+                        exec_argv = (
+                            exec_argv[:dash_idx]
+                            + ["--out", "pai_output"]
+                            + exec_argv[dash_idx:]
+                        )
                     else:
                         exec_argv = exec_argv + ["--out", "pai_output"]
 
@@ -4511,12 +5733,18 @@ def run_interactive_shell(
                     if cmd_name in ("chat", "code", "analyze", "docs", "forecast"):
                         if "--" in exec_argv:
                             dash_idx = exec_argv.index("--")
-                            exec_argv = exec_argv[:dash_idx] + ["--model", _active_model_override] + exec_argv[dash_idx:]
+                            exec_argv = (
+                                exec_argv[:dash_idx]
+                                + ["--model", _active_model_override]
+                                + exec_argv[dash_idx:]
+                            )
                         else:
                             exec_argv = exec_argv + ["--model", _active_model_override]
 
                 if cmd_name == "chat" and _session_chat_turns:
-                    os.environ["PAI_CHAT_HISTORY"] = json.dumps(_session_chat_turns[-6:])
+                    os.environ["PAI_CHAT_HISTORY"] = json.dumps(
+                        _session_chat_turns[-6:]
+                    )
                 else:
                     os.environ.pop("PAI_CHAT_HISTORY", None)
 
@@ -4526,16 +5754,30 @@ def run_interactive_shell(
                     if matched_skills:
                         skill_blocks = []
                         for s in matched_skills:
-                            skill_blocks.append(f"- Skill: {s.get('name')}\n  Description: {s.get('description')}\n  Guidance:\n{s.get('guidance')}")
+                            skill_blocks.append(
+                                f"- Skill: {s.get('name')}\n  Description: {s.get('description')}\n  Guidance:\n{s.get('guidance')}"
+                            )
                         os.environ["PAI_SKILL_HINTS"] = "\n\n".join(skill_blocks)
                         top_s = matched_skills[0]
-                        _safe_console_emit(output_fn, colorize(f"💡 Active Skill Applied: {top_s['name']} - {top_s['description']}", CYAN, color_enabled))
+                        _safe_console_emit(
+                            output_fn,
+                            colorize(
+                                f"💡 Active Skill Applied: {top_s['name']} - {top_s['description']}",
+                                CYAN,
+                                color_enabled,
+                            ),
+                        )
                     else:
                         os.environ.pop("PAI_SKILL_HINTS", None)
                 else:
                     os.environ.pop("PAI_SKILL_HINTS", None)
 
-                if cmd_name == "chat" and input_fn is input and getattr(stream, "isatty", lambda: False)() and sys.stdin.isatty():
+                if (
+                    cmd_name == "chat"
+                    and input_fn is input
+                    and getattr(stream, "isatty", lambda: False)()
+                    and sys.stdin.isatty()
+                ):
                     try:
                         try:
                             from research.service_manager import OllamaServiceManager
@@ -4545,18 +5787,26 @@ def run_interactive_shell(
                         if not sm.is_running(timeout=0.5):
                             ok_svc, msg_svc = sm.ensure_service_running()
                             if not ok_svc:
-                                output_fn(colorize(f"Error: {msg_svc}", RED, color_enabled))
+                                output_fn(
+                                    colorize(f"Error: {msg_svc}", RED, color_enabled)
+                                )
                                 os.environ.pop("PAI_CHAT_HISTORY", None)
                                 os.environ.pop("PAI_SKILL_HINTS", None)
                                 cols, _ = get_terminal_dimensions()
                                 sep_char = "─" if can_encode_blocks(stream) else "-"
-                                output_fn(colorize(sep_char * min(cols, 80), DIM, color_enabled))
+                                output_fn(
+                                    colorize(
+                                        sep_char * min(cols, 80), DIM, color_enabled
+                                    )
+                                )
                                 continue
                     except Exception:
                         pass
 
                 spinner = ThinkingSpinner(stream) if cmd_name == "chat" else None
-                capture = CaptureStream(stream, on_first_write=spinner.stop if spinner else None)
+                capture = CaptureStream(
+                    stream, on_first_write=spinner.stop if spinner else None
+                )
 
                 class _SpinnerStopStderr:
                     def __init__(self, target, stop_fn):
@@ -4576,11 +5826,16 @@ def run_interactive_shell(
                     def __getattr__(self, name):
                         return getattr(self._target, name)
 
-                stderr_proxy = _SpinnerStopStderr(sys.stderr, spinner.stop if spinner else None)
+                stderr_proxy = _SpinnerStopStderr(
+                    sys.stderr, spinner.stop if spinner else None
+                )
                 try:
                     if spinner:
                         spinner.start()
-                    with contextlib.redirect_stdout(capture), contextlib.redirect_stderr(stderr_proxy):
+                    with (
+                        contextlib.redirect_stdout(capture),
+                        contextlib.redirect_stderr(stderr_proxy),
+                    ):
                         execute_subcommand(exec_argv)
                 except KeyboardInterrupt:
                     if spinner:
@@ -4602,7 +5857,9 @@ def run_interactive_shell(
                     chat_prompt = argv[-1] if argv else line
                     _session_chat_turns.append({"role": "user", "content": chat_prompt})
                     if cmd_out and cmd_out.strip():
-                        _session_chat_turns.append({"role": "assistant", "content": cmd_out.strip()})
+                        _session_chat_turns.append(
+                            {"role": "assistant", "content": cmd_out.strip()}
+                        )
                     if len(_session_chat_turns) > 12:
                         del _session_chat_turns[:-12]
 
@@ -4610,24 +5867,32 @@ def run_interactive_shell(
                     if cmd_out and cmd_out.strip():
                         try:
                             try:
-                                from research.internet_service import is_internet_enabled
                                 from research.fact_checker import (
+                                    format_factcheck_report,
                                     is_factcheck_enabled,
                                     verify_text_claims,
-                                    format_factcheck_report,
+                                )
+                                from research.internet_service import (
+                                    is_internet_enabled,
                                 )
                             except ModuleNotFoundError:
-                                from internet_service import is_internet_enabled
                                 from fact_checker import (
+                                    format_factcheck_report,
                                     is_factcheck_enabled,
                                     verify_text_claims,
-                                    format_factcheck_report,
                                 )
+                                from internet_service import is_internet_enabled
                             if is_internet_enabled() and is_factcheck_enabled():
                                 fc_claims = verify_text_claims(cmd_out)
                                 if fc_claims:
                                     report_block = format_factcheck_report(fc_claims)
-                                    output_fn(colorize(report_block, CYAN if color_enabled else "", color_enabled))
+                                    output_fn(
+                                        colorize(
+                                            report_block,
+                                            CYAN if color_enabled else "",
+                                            color_enabled,
+                                        )
+                                    )
                         except Exception:
                             pass
 
@@ -4635,7 +5900,32 @@ def run_interactive_shell(
                     if "```" in cmd_out:
                         lower_line = line.lower()
                         active_p = get_active_project_dir()
-                        if active_p and active_p.is_dir() and any(k in lower_line for k in ("update", "save", "add", "change", "wenas", "hadanna", "project", "folder", "script", "code", "drone", "game", "fix", "bug", "improve", "make", "karanna")):
+                        if (
+                            active_p
+                            and active_p.is_dir()
+                            and any(
+                                k in lower_line
+                                for k in (
+                                    "update",
+                                    "save",
+                                    "add",
+                                    "change",
+                                    "wenas",
+                                    "hadanna",
+                                    "project",
+                                    "folder",
+                                    "script",
+                                    "code",
+                                    "drone",
+                                    "game",
+                                    "fix",
+                                    "bug",
+                                    "improve",
+                                    "make",
+                                    "karanna",
+                                )
+                            )
+                        ):
                             block_pattern = re.compile(
                                 r"(?:(?:###|####)\s*(?:\d+\.\s*)?(?:File:?\s*)?([a-zA-Z0-9_\-\.]+)[^\n]*\r?\n)?```([a-zA-Z0-9_\-]+)?\r?\n([\s\S]*?)(?:\r?\n```|\Z)"
                             )
@@ -4644,44 +5934,119 @@ def run_interactive_shell(
                                 lang_tag = (m.group(2) or "").lower()
                                 block_code = m.group(3).strip()
                                 if not target_fname:
-                                    if lang_tag in ("javascript", "js") and (active_p / "script.js").is_file():
+                                    if (
+                                        lang_tag in ("javascript", "js")
+                                        and (active_p / "script.js").is_file()
+                                    ):
                                         target_fname = "script.js"
-                                    elif lang_tag in ("html", "htm") and (active_p / "index.html").is_file():
+                                    elif (
+                                        lang_tag in ("html", "htm")
+                                        and (active_p / "index.html").is_file()
+                                    ):
                                         target_fname = "index.html"
-                                    elif lang_tag == "css" and (active_p / "style.css").is_file():
+                                    elif (
+                                        lang_tag == "css"
+                                        and (active_p / "style.css").is_file()
+                                    ):
                                         target_fname = "style.css"
-                                    elif lang_tag in ("python", "py") and (active_p / "main.py").is_file():
+                                    elif (
+                                        lang_tag in ("python", "py")
+                                        and (active_p / "main.py").is_file()
+                                    ):
                                         target_fname = "main.py"
 
                                 if target_fname and len(block_code) > 20:
                                     target_file = active_p / Path(target_fname).name
                                     try:
-                                        existing_t = target_file.read_text(encoding="utf-8", errors="replace") if target_file.is_file() else ""
-                                        if existing_t and _has_truncation_stub_marker(existing_t, block_code):
-                                            cand = target_file.with_name(target_file.name + ".candidate")
-                                            cand.write_text(block_code, encoding="utf-8")
-                                            output_fn(colorize(f"[Skipped incomplete auto-sync for {target_file.name}; saved draft to {cand}]", YELLOW, color_enabled))
+                                        existing_t = (
+                                            target_file.read_text(
+                                                encoding="utf-8", errors="replace"
+                                            )
+                                            if target_file.is_file()
+                                            else ""
+                                        )
+                                        if existing_t and _has_truncation_stub_marker(
+                                            existing_t, block_code
+                                        ):
+                                            cand = target_file.with_name(
+                                                target_file.name + ".candidate"
+                                            )
+                                            cand.write_text(
+                                                block_code, encoding="utf-8"
+                                            )
+                                            output_fn(
+                                                colorize(
+                                                    f"[Skipped incomplete auto-sync for {target_file.name}; saved draft to {cand}]",
+                                                    YELLOW,
+                                                    color_enabled,
+                                                )
+                                            )
                                             continue
-                                        syntax_err = _verify_generated_syntax(target_file, block_code)
+                                        syntax_err = _verify_generated_syntax(
+                                            target_file, block_code
+                                        )
                                         if syntax_err is not None:
-                                            cand = target_file.with_name(target_file.name + ".candidate")
-                                            cand.write_text(block_code, encoding="utf-8")
-                                            output_fn(colorize(f"[Skipped auto-sync due to {syntax_err}; saved candidate to {cand}]", YELLOW, color_enabled))
+                                            cand = target_file.with_name(
+                                                target_file.name + ".candidate"
+                                            )
+                                            cand.write_text(
+                                                block_code, encoding="utf-8"
+                                            )
+                                            output_fn(
+                                                colorize(
+                                                    f"[Skipped auto-sync due to {syntax_err}; saved candidate to {cand}]",
+                                                    YELLOW,
+                                                    color_enabled,
+                                                )
+                                            )
                                             continue
                                         if existing_t:
-                                            bak = target_file.with_suffix(target_file.suffix + ".bak")
+                                            bak = target_file.with_suffix(
+                                                target_file.suffix + ".bak"
+                                            )
                                             bak.write_text(existing_t, encoding="utf-8")
-                                        target_file.write_text(block_code, encoding="utf-8")
-                                        output_fn(colorize(f"[Auto-synced updated code to {target_file}]", GREEN, color_enabled))
+                                        target_file.write_text(
+                                            block_code, encoding="utf-8"
+                                        )
+                                        output_fn(
+                                            colorize(
+                                                f"[Auto-synced updated code to {target_file}]",
+                                                GREEN,
+                                                color_enabled,
+                                            )
+                                        )
                                     except Exception:
                                         pass
 
-                        if any(k in lower_line for k in ("and save it", "save it in", "save it to", "save it on", "save it into", "save this in", "save this to", "save that in", "save that to", "save it on that folder")):
+                        if any(
+                            k in lower_line
+                            for k in (
+                                "and save it",
+                                "save it in",
+                                "save it to",
+                                "save it on",
+                                "save it into",
+                                "save this in",
+                                "save this to",
+                                "save that in",
+                                "save that to",
+                                "save it on that folder",
+                            )
+                        ):
                             auto_target = None
-                            if any(k in lower_line for k in ("that folder", "this folder", "the folder")):
+                            if any(
+                                k in lower_line
+                                for k in ("that folder", "this folder", "the folder")
+                            ):
                                 for h_entry in reversed(get_session_history()):
-                                    if "[Successfully initialized new project in " in h_entry[2]:
-                                        m_p = re.search(r'\[Successfully initialized new project in ([^\]]+)\]', h_entry[2])
+                                    if (
+                                        "[Successfully initialized new project in "
+                                        in h_entry[2]
+                                    ):
+                                        m_p = re.search(
+                                            r"\[Successfully initialized new project in ([^\]]+)\]",
+                                            h_entry[2],
+                                        )
                                         if m_p:
                                             auto_target = m_p.group(1).strip()
                                             break
@@ -4698,7 +6063,9 @@ def run_interactive_shell(
                             if auto_target:
                                 ok_s, msg_s = save_session_output_to_file(auto_target)
                                 if ok_s:
-                                    output_fn(colorize(f"[{msg_s}]", GREEN, color_enabled))
+                                    output_fn(
+                                        colorize(f"[{msg_s}]", GREEN, color_enabled)
+                                    )
 
                 cols, _ = get_terminal_dimensions()
                 sep_char = "─" if can_encode_blocks(stream) else "-"

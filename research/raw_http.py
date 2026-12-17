@@ -75,12 +75,24 @@ class _Reader:
 
 
 class RawHttpClient:
-    def __init__(self, timeout: float = 6.0, total_timeout: float = 15.0, max_bytes: int = 4 * 1024 * 1024,
-                 allow_private: bool = False, user_agent: str = "PersonalAgenticAI/1.1 (raw-socket)"):
+    def __init__(
+        self,
+        timeout: float = 6.0,
+        total_timeout: float = 15.0,
+        max_bytes: int = 4 * 1024 * 1024,
+        allow_private: bool = False,
+        user_agent: str = "PersonalAgenticAI/1.1 (raw-socket)",
+    ):
         self.timeout, self.total_timeout = timeout, total_timeout
-        self.max_bytes, self.allow_private, self.user_agent = max_bytes, allow_private, user_agent
+        self.max_bytes, self.allow_private, self.user_agent = (
+            max_bytes,
+            allow_private,
+            user_agent,
+        )
 
-    def get(self, url: str, accept: str = "*/*", max_bytes: int | None = None) -> RawResponse:
+    def get(
+        self, url: str, accept: str = "*/*", max_bytes: int | None = None
+    ) -> RawResponse:
         limit = max_bytes if max_bytes is not None else self.max_bytes
         parts, ips = validate_url(url, self.allow_private)
         https = parts.scheme.lower() == "https"
@@ -95,9 +107,13 @@ class RawHttpClient:
         sock = socket.create_connection((ips[0], port), timeout=self.timeout)
         try:
             if https:
-                sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
-            req = (f"GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: {self.user_agent}\r\n"
-                   f"Accept: {accept}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n")
+                sock = ssl.create_default_context().wrap_socket(
+                    sock, server_hostname=host
+                )
+            req = (
+                f"GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: {self.user_agent}\r\n"
+                f"Accept: {accept}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+            )
             sock.sendall(req.encode("ascii"))
             rd = _Reader(sock, deadline)
 
@@ -125,7 +141,9 @@ class RawHttpClient:
                         raise RawHttpError("bad chunk size")
                     if size == 0:
                         break
-                    want = min(size, limit + 1 - len(body))  # never buffer more than the cap
+                    want = min(
+                        size, limit + 1 - len(body)
+                    )  # never buffer more than the cap
                     chunk = rd.read(want)
                     if len(chunk) < want:
                         raise RawHttpError("connection closed mid-chunk")
@@ -147,7 +165,9 @@ class RawHttpClient:
                 data = rd.read_to_close(limit)
                 truncated = len(data) > limit
                 data = data[:limit]
-            return RawResponse(status, " ".join(reason), headers, data, truncated, ips[0])
+            return RawResponse(
+                status, " ".join(reason), headers, data, truncated, ips[0]
+            )
         except (socket.timeout, TimeoutError):
             raise RawHttpError("socket timeout")
         finally:

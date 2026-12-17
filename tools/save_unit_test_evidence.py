@@ -35,24 +35,24 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 def get_working_tree_research_id() -> str:
     """Calculates the exact git tree SHA of the working tree research/ directory."""
-    tmp_index = tempfile.mktemp(prefix="git_idx_")
-    env = os.environ.copy()
-    env["GIT_INDEX_FILE"] = tmp_index
-    try:
+    with tempfile.TemporaryDirectory(prefix="git_idx_") as tmp_dir:
+        env = os.environ.copy()
+        env["GIT_INDEX_FILE"] = os.path.join(tmp_dir, "index")
         subprocess.check_call(
             ["git", "add", "-A", "research"],
             cwd=REPO_ROOT,
             env=env,
             stderr=subprocess.DEVNULL,
         )
-        return subprocess.check_output(
-            ["git", "write-tree", "--prefix=research/"],
-            cwd=REPO_ROOT,
-            env=env,
-        ).decode().strip()
-    finally:
-        if os.path.exists(tmp_index):
-            os.remove(tmp_index)
+        return (
+            subprocess.check_output(
+                ["git", "write-tree", "--prefix=research/"],
+                cwd=REPO_ROOT,
+                env=env,
+            )
+            .decode()
+            .strip()
+        )
 
 
 def get_machine_header(suite_title: str, is_dirty: bool | None = None) -> str:
@@ -67,17 +67,25 @@ def get_machine_header(suite_title: str, is_dirty: bool | None = None) -> str:
         f"Processor:       {platform.processor()}",
     ]
     try:
-        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT).decode().strip()
+        head = (
+            subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT)
+            .decode()
+            .strip()
+        )
         lines.append(f"Git HEAD:        {head}")
 
         # Finding EN & EQ: Check porcelain status and record clean/DIRTY.
         # Uses is_dirty snapshot taken once at start, or checks excluding docs/evidence/
         # so evidence log writing does not dirty the working tree check for subsequent suites.
         if is_dirty is None:
-            porcelain = subprocess.check_output(
-                ["git", "status", "--porcelain", "--", ":!docs/evidence"],
-                cwd=REPO_ROOT,
-            ).decode().strip()
+            porcelain = (
+                subprocess.check_output(
+                    ["git", "status", "--porcelain", "--", ":!docs/evidence"],
+                    cwd=REPO_ROOT,
+                )
+                .decode()
+                .strip()
+            )
             is_dirty = bool(porcelain)
         lines.append(f"Working Tree:    {'DIRTY' if is_dirty else 'clean'}")
 
@@ -85,23 +93,40 @@ def get_machine_header(suite_title: str, is_dirty: bool | None = None) -> str:
         res_tree = get_working_tree_research_id()
         lines.append(f"Research Tree:   {res_tree}")
 
-        core_tree = subprocess.check_output(["git", "rev-parse", "HEAD:core"], cwd=REPO_ROOT).decode().strip()
+        core_tree = (
+            subprocess.check_output(["git", "rev-parse", "HEAD:core"], cwd=REPO_ROOT)
+            .decode()
+            .strip()
+        )
         lines.append(f"Core Tree:       {core_tree}")
-        core_bin = REPO_ROOT / "core" / "target" / "release" / ("pai-core.exe" if sys.platform == "win32" else "pai-core")
+        core_bin = (
+            REPO_ROOT
+            / "core"
+            / "target"
+            / "release"
+            / ("pai-core.exe" if sys.platform == "win32" else "pai-core")
+        )
         if core_bin.is_file():
             core_sha = hashlib.sha256(core_bin.read_bytes()).hexdigest()
             lines.append(f"pai-core SHA256: {core_sha}")
         pai_setup = REPO_ROOT / "research" / "pai_setup.py"
         if pai_setup.is_file():
-            lines.append(f"pai_setup SHA256: {hashlib.sha256(pai_setup.read_bytes()).hexdigest()}")
+            lines.append(
+                f"pai_setup SHA256: {hashlib.sha256(pai_setup.read_bytes()).hexdigest()}"
+            )
         pai_iss = REPO_ROOT / "packaging" / "pai.iss"
         if pai_iss.is_file():
-            lines.append(f"pai.iss SHA256:   {hashlib.sha256(pai_iss.read_bytes()).hexdigest()}")
+            lines.append(
+                f"pai.iss SHA256:   {hashlib.sha256(pai_iss.read_bytes()).hexdigest()}"
+            )
         agreement = REPO_ROOT / "packaging" / "agreement.txt"
         if agreement.is_file():
-            lines.append(f"agreement SHA256: {hashlib.sha256(agreement.read_bytes()).hexdigest()}")
+            lines.append(
+                f"agreement SHA256: {hashlib.sha256(agreement.read_bytes()).hexdigest()}"
+            )
         try:
             from packaging.build_launcher import get_toolchain_info
+
             tc = get_toolchain_info()
             lines.append(f"GCC Version:     {tc['compiler_version']}")
             lines.append(f"Windres Version: {tc['windres_version']}")
@@ -113,7 +138,9 @@ def get_machine_header(suite_title: str, is_dirty: bool | None = None) -> str:
     return "\n".join(lines)
 
 
-def run_suite_and_save(suite_script: str, output_path: Path, title: str, is_dirty: bool | None = None) -> None:
+def run_suite_and_save(
+    suite_script: str, output_path: Path, title: str, is_dirty: bool | None = None
+) -> None:
     header = get_machine_header(title, is_dirty=is_dirty)
     print(f"Running {suite_script}...")
     res = subprocess.run(
@@ -127,11 +154,15 @@ def run_suite_and_save(suite_script: str, output_path: Path, title: str, is_dirt
     output_path.write_text(full_log, encoding="utf-8")
     print(f"[EVIDENCE] Wrote {output_path} (Exit: {res.returncode})")
     if res.returncode != 0:
-        raise RuntimeError(f"Suite {suite_script} failed with exit code {res.returncode}")
+        raise RuntimeError(
+            f"Suite {suite_script} failed with exit code {res.returncode}"
+        )
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Save unit test evidence logs with verified machine headers.")
+    parser = argparse.ArgumentParser(
+        description="Save unit test evidence logs with verified machine headers."
+    )
     parser.add_argument(
         "--allow-dirty",
         action="store_true",
@@ -140,10 +171,14 @@ def main() -> None:
     args = parser.parse_args()
 
     # Finding EN & EQ: Check working tree status at start (excluding docs/evidence/)
-    porcelain = subprocess.check_output(
-        ["git", "status", "--porcelain", "--", ":!docs/evidence"],
-        cwd=REPO_ROOT,
-    ).decode().strip()
+    porcelain = (
+        subprocess.check_output(
+            ["git", "status", "--porcelain", "--", ":!docs/evidence"],
+            cwd=REPO_ROOT,
+        )
+        .decode()
+        .strip()
+    )
     is_dirty = bool(porcelain)
 
     if is_dirty and not args.allow_dirty:

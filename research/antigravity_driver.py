@@ -11,21 +11,18 @@ Orchestrates Google Antigravity IDE and headless `agy` CLI agent execution:
 
 from __future__ import annotations
 
-import io
-import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 from typing import Any
-from collections.abc import Callable
 
 try:
     from research import ingest
-    from research.subprocess_win32 import no_window_kwargs
     from research.capabilities import (
         Grant,
         PermissionDenied,
@@ -34,9 +31,9 @@ try:
         ToolBroker,
         ToolRequest,
     )
+    from research.subprocess_win32 import no_window_kwargs
 except ModuleNotFoundError:
     import ingest
-    from subprocess_win32 import no_window_kwargs
     from capabilities import (
         Grant,
         PermissionDenied,
@@ -45,6 +42,7 @@ except ModuleNotFoundError:
         ToolBroker,
         ToolRequest,
     )
+    from subprocess_win32 import no_window_kwargs
 
 
 def make_antigravity_broker(
@@ -88,7 +86,9 @@ def _is_contained_regular_file(path: Path, canonical_root: Path) -> bool:
                 if part in ("", ".", ".."):
                     return False
                 cur = cur / part
-                if os.path.lexists(str(cur)) and ingest._is_symlink_or_reparse(str(cur)):
+                if os.path.lexists(str(cur)) and ingest._is_symlink_or_reparse(
+                    str(cur)
+                ):
                     return False
         except ValueError:
             pass
@@ -143,8 +143,14 @@ def find_antigravity_binaries() -> tuple[str | None, str | None]:
             agy_cli = str(candidate_agy)
 
     ide_candidates = [
-        Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\Antigravity IDE\Antigravity IDE.exe")),
-        Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe")),
+        Path(
+            os.path.expandvars(
+                r"%LOCALAPPDATA%\Programs\Antigravity IDE\Antigravity IDE.exe"
+            )
+        ),
+        Path(
+            os.path.expandvars(r"%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe")
+        ),
     ]
     ide_path = None
     for cand in ide_candidates:
@@ -175,17 +181,26 @@ def slugify_task_name(prompt: str) -> str:
 def create_project_workspace(task_name: str, base_dir: Path | None = None) -> Path:
     """Provision a project directory under pai_projects with an initial task blueprint."""
     root = base_dir or Path(
-        os.environ.get("PAI_PROJECTS_DIR", str(Path.home() / "Documents" / "GitHub" / "pai_projects"))
+        os.environ.get(
+            "PAI_PROJECTS_DIR",
+            str(Path.home() / "Documents" / "GitHub" / "pai_projects"),
+        )
     )
     if os.path.lexists(str(root)) and ingest._is_symlink_or_reparse(str(root)):
-        raise PermissionDenied("Workspace base_dir cannot be a symlink or reparse point")
+        raise PermissionDenied(
+            "Workspace base_dir cannot be a symlink or reparse point"
+        )
     root_real = Path(os.path.realpath(os.path.abspath(str(root))))
     slug = slugify_task_name(task_name)
     timestamp = time.strftime("%Y%m%d_%H%M%S")
     project_dir = root_real / f"{slug}_{timestamp}"
     project_dir.mkdir(parents=True, exist_ok=True)
-    if ingest._is_symlink_or_reparse(str(project_dir)) or not Path(os.path.realpath(str(project_dir))).is_relative_to(root_real):
-        raise PermissionDenied("Provisioned workspace failed canonical containment check")
+    if ingest._is_symlink_or_reparse(str(project_dir)) or not Path(
+        os.path.realpath(str(project_dir))
+    ).is_relative_to(root_real):
+        raise PermissionDenied(
+            "Provisioned workspace failed canonical containment check"
+        )
 
     blueprint = (
         f"# Project: {slug.replace('_', ' ').title()}\n\n"
@@ -200,13 +215,17 @@ def create_project_workspace(task_name: str, base_dir: Path | None = None) -> Pa
         "3. Verified runnable in browser or terminal.\n"
     )
     task_file = project_dir / "AGY_TASK.md"
-    if os.path.lexists(str(task_file)) and ingest._is_symlink_or_reparse(str(task_file)):
+    if os.path.lexists(str(task_file)) and ingest._is_symlink_or_reparse(
+        str(task_file)
+    ):
         raise PermissionDenied("AGY_TASK.md cannot be a symlink or reparse point")
     task_file.write_text(blueprint, encoding="utf-8")
     return project_dir
 
 
-def launch_antigravity_ide(project_dir: Path, ide_path: str | None = None) -> tuple[bool, str]:
+def launch_antigravity_ide(
+    project_dir: Path, ide_path: str | None = None
+) -> tuple[bool, str]:
     """Launch the visual Antigravity IDE GUI pointing to the workspace folder."""
     if ide_path is None:
         _, ide_path = find_antigravity_binaries()
@@ -271,20 +290,34 @@ def audit_workspace_files(project_dir: Path) -> dict[str, Any]:
                     proc = subprocess.run(
                         [sys.executable, "-m", "py_compile", str(p)],
                         **no_window_kwargs(
-                            {"capture_output": True, "text": True, "timeout": 5, "check": False}
+                            {
+                                "capture_output": True,
+                                "text": True,
+                                "timeout": 5,
+                                "check": False,
+                            }
                         ),
                     )
                     if proc.returncode != 0:
-                        syntax_errors.append(f"{rel}: {proc.stderr.strip() or 'Python compilation error'}")
+                        syntax_errors.append(
+                            f"{rel}: {proc.stderr.strip() or 'Python compilation error'}"
+                        )
                 elif p.suffix == ".js" and size > 0 and shutil.which("node"):
                     proc = subprocess.run(
                         ["node", "--check", str(p)],
                         **no_window_kwargs(
-                            {"capture_output": True, "text": True, "timeout": 5, "check": False}
+                            {
+                                "capture_output": True,
+                                "text": True,
+                                "timeout": 5,
+                                "check": False,
+                            }
                         ),
                     )
                     if proc.returncode != 0:
-                        syntax_errors.append(f"{rel}: {proc.stderr.strip() or 'JS syntax error'}")
+                        syntax_errors.append(
+                            f"{rel}: {proc.stderr.strip() or 'JS syntax error'}"
+                        )
             except Exception:
                 pass
 
@@ -296,7 +329,9 @@ def audit_workspace_files(project_dir: Path) -> dict[str, Any]:
         try:
             html_text = entry_html.read_text(encoding="utf-8", errors="replace")
             # Extract script src
-            for m in re.finditer(r'<script\b[^>]*\bsrc=["\']([^"\']+)["\']', html_text, re.IGNORECASE):
+            for m in re.finditer(
+                r'<script\b[^>]*\bsrc=["\']([^"\']+)["\']', html_text, re.IGNORECASE
+            ):
                 src = m.group(1).strip()
                 if not src.startswith(("http://", "https://", "//", "data:")):
                     clean_src = src.split("?", 1)[0].split("#", 1)[0].strip()
@@ -304,13 +339,18 @@ def audit_workspace_files(project_dir: Path) -> dict[str, Any]:
                         missing_references.append(src)
                         continue
                     target_file = canonical_root.joinpath(*clean_src.split("/"))
-                    if not _is_contained_regular_file(target_file, canonical_root) or target_file.stat().st_size == 0:
+                    if (
+                        not _is_contained_regular_file(target_file, canonical_root)
+                        or target_file.stat().st_size == 0
+                    ):
                         missing_references.append(src)
                     else:
                         has_script_logic = True
 
             # Extract link href
-            for m in re.finditer(r'<link\b[^>]*\bhref=["\']([^"\']+)["\']', html_text, re.IGNORECASE):
+            for m in re.finditer(
+                r'<link\b[^>]*\bhref=["\']([^"\']+)["\']', html_text, re.IGNORECASE
+            ):
                 href = m.group(1).strip()
                 if not href.startswith(("http://", "https://", "//", "data:")):
                     clean_href = href.split("?", 1)[0].split("#", 1)[0].strip()
@@ -318,7 +358,10 @@ def audit_workspace_files(project_dir: Path) -> dict[str, Any]:
                         missing_references.append(href)
                         continue
                     target_file = canonical_root.joinpath(*clean_href.split("/"))
-                    if not _is_contained_regular_file(target_file, canonical_root) or target_file.stat().st_size == 0:
+                    if (
+                        not _is_contained_regular_file(target_file, canonical_root)
+                        or target_file.stat().st_size == 0
+                    ):
                         missing_references.append(href)
                     else:
                         has_style_sheet = True
@@ -364,10 +407,15 @@ def run_antigravity_continuous_task(
         return False, "Prompt cannot be empty for Antigravity autonomous development."
 
     raw_base = base_dir or Path(
-        os.environ.get("PAI_PROJECTS_DIR", str(Path.home() / "Documents" / "GitHub" / "pai_projects"))
+        os.environ.get(
+            "PAI_PROJECTS_DIR",
+            str(Path.home() / "Documents" / "GitHub" / "pai_projects"),
+        )
     )
     if os.path.lexists(str(raw_base)) and ingest._is_symlink_or_reparse(str(raw_base)):
-        raise PermissionDenied("Workspace base_dir cannot be a symlink or reparse point")
+        raise PermissionDenied(
+            "Workspace base_dir cannot be a symlink or reparse point"
+        )
     resolved_base = Path(os.path.realpath(os.path.abspath(str(raw_base))))
 
     if broker is not None:
@@ -391,7 +439,9 @@ def run_antigravity_continuous_task(
         if not approved:
             raise PermissionDenied("Antigravity execution declined by confirmation")
     elif require_broker or tainted:
-        raise PermissionDenied("Antigravity execution requires ToolBroker or human confirmation when governed or tainted")
+        raise PermissionDenied(
+            "Antigravity execution requires ToolBroker or human confirmation when governed or tainted"
+        )
 
     _emit(stream, "🚀 Initializing Antigravity Autonomous Bridge...")
     agy_exe, ide_exe = find_antigravity_binaries()
@@ -408,11 +458,17 @@ def run_antigravity_continuous_task(
         else:
             _emit(stream, f"⚠️ Note: {ide_msg} (Proceeding with autonomous CLI agent)")
     elif not ide_exe:
-        _emit(stream, "⚠️ Note: Antigravity IDE GUI executable not found. Proceeding with agy CLI agent.")
+        _emit(
+            stream,
+            "⚠️ Note: Antigravity IDE GUI executable not found. Proceeding with agy CLI agent.",
+        )
 
     if not agy_exe or not Path(agy_exe).is_file():
         # Fallback if agy CLI is completely missing but IDE opened
-        return True, f"Workspace prepared at {project_dir}. Please continue task directly in Antigravity IDE."
+        return (
+            True,
+            f"Workspace prepared at {project_dir}. Please continue task directly in Antigravity IDE.",
+        )
 
     # Step 3: Closed-Loop Multi-Turn Steering
     turn_limit = max(2, min(max_turns, int(os.environ.get("PAI_AGY_MAX_TURNS", "12"))))
@@ -422,8 +478,8 @@ def run_antigravity_continuous_task(
         f"Goal: {raw}\n\n"
         "Milestone 1: Project Architecture & Entrypoint\n"
         "- Create 'index.html' with full semantic structure, viewport meta, canvas or UI container.\n"
-        "- Include proper <link rel=\"stylesheet\" href=\"style.css\"> in <head>.\n"
-        "- Include <script src=\"script.js\"></script> before </body>.\n"
+        '- Include proper <link rel="stylesheet" href="style.css"> in <head>.\n'
+        '- Include <script src="script.js"></script> before </body>.\n'
         "- Ensure HTML contains necessary HUD elements (score, controls help, reset button).\n"
         "Do not leave empty stubs. Write clean, complete code."
     )
@@ -466,7 +522,10 @@ def run_antigravity_continuous_task(
                 summary_preview = lines[-1][:100] if lines else ""
                 _emit(stream, f"  Agent: {summary_preview}")
         except subprocess.TimeoutExpired:
-            _emit(stream, f"  ⚠️ Turn {turn} timed out after {int(turn_timeout)}s. Checking file state...")
+            _emit(
+                stream,
+                f"  ⚠️ Turn {turn} timed out after {int(turn_timeout)}s. Checking file state...",
+            )
         except Exception as exc:
             _emit(stream, f"  ⚠️ Turn {turn} execution notice: {exc}")
 
@@ -478,14 +537,22 @@ def run_antigravity_continuous_task(
         missing_refs = last_audit["missing_references"]
         has_logic = last_audit["has_script_logic"]
 
-        file_list_str = ", ".join(f"{f['path']} ({f['size']}B)" for f in last_audit["files"][:4])
+        file_list_str = ", ".join(
+            f"{f['path']} ({f['size']}B)" for f in last_audit["files"][:4]
+        )
         if num_files > 4:
             file_list_str += f", and {num_files - 4} more"
-        _emit(stream, f"  Files on disk ({num_files} files, ~{total_kb} KB): {file_list_str or 'none yet'}")
+        _emit(
+            stream,
+            f"  Files on disk ({num_files} files, ~{total_kb} KB): {file_list_str or 'none yet'}",
+        )
 
         # 1. If syntax errors exist, prioritize self-healing
         if syntax_errs:
-            _emit(stream, f"  ⚠️ Syntax errors detected in {len(syntax_errs)} file(s). Steering automatic fix turn...")
+            _emit(
+                stream,
+                f"  ⚠️ Syntax errors detected in {len(syntax_errs)} file(s). Steering automatic fix turn...",
+            )
             current_prompt = (
                 "The following syntax errors were detected in your code:\n"
                 + "\n".join(syntax_errs[:5])
@@ -496,9 +563,12 @@ def run_antigravity_continuous_task(
 
         # 2. If referenced files are missing from disk, prompt to create them
         if missing_refs:
-            _emit(stream, f"  ⚠️ Missing referenced file(s): {', '.join(missing_refs)}. Prompting agent to create them...")
+            _emit(
+                stream,
+                f"  ⚠️ Missing referenced file(s): {', '.join(missing_refs)}. Prompting agent to create them...",
+            )
             current_prompt = (
-                f"The following files are referenced in your project but are missing from disk:\n"
+                "The following files are referenced in your project but are missing from disk:\n"
                 + "\n".join(f"- {ref}" for ref in missing_refs)
                 + f"\nPlease create and fully implement these files now for '{raw}'."
             )
@@ -516,7 +586,10 @@ def run_antigravity_continuous_task(
 
         if has_entry and is_substantive and has_logic and turn >= 2:
             success = True
-            _emit(stream, f"  ✅ Verified: {num_files} file(s) created with complete logic, zero syntax errors, and resolved references.")
+            _emit(
+                stream,
+                f"  ✅ Verified: {num_files} file(s) created with complete logic, zero syntax errors, and resolved references.",
+            )
             break
 
         # 4. Steering next milestone if not yet complete
@@ -554,8 +627,12 @@ def run_antigravity_continuous_task(
         if _is_contained_regular_file(entry_html, canonical_project):
             try:
                 import webbrowser
+
                 webbrowser.open(entry_html.resolve().as_uri(), new=2)
-                _emit(stream, f"🌐 Opened live preview in default browser: {entry_html.name}")
+                _emit(
+                    stream,
+                    f"🌐 Opened live preview in default browser: {entry_html.name}",
+                )
             except Exception:
                 pass
 
@@ -569,7 +646,9 @@ def run_antigravity_continuous_task(
         summary_lines.append("  Deliverables:")
         for f in last_audit["files"][:8]:
             summary_lines.append(f"    - {f['path']} ({f['size']} bytes)")
-    summary_lines.append("Review or run your project in Antigravity IDE or default browser.")
+    summary_lines.append(
+        "Review or run your project in Antigravity IDE or default browser."
+    )
     msg = "\n".join(summary_lines)
     _emit(stream, msg)
     return success, msg

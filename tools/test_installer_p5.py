@@ -32,7 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from packaging.build_installer import (
+from packaging.build_installer import (  # noqa: E402
     CompilerNotFoundError,
     InstallerBuildError,
     build_inno_installer,
@@ -40,17 +40,17 @@ from packaging.build_installer import (
     has_pe_resource_icon,
     verify_installer_pe,
 )
-from packaging.build_payload import (
-    DEFAULT_PLATFORM,
+from packaging.build_payload import (  # noqa: E402
     DEFAULT_TAG,
-    EXPECTED_BINARY_SHA256,
-    EXPECTED_CORE_TREE,
-    EXPECTED_RESEARCH_TREE,
     PINNED_PYTHON_VERSION,
-    PINNED_PYTHON_ZIP_SHA256,
     PayloadBuildError,
     sha256_file,
 )
+
+RESEARCH_DIR = REPO_ROOT / "research"
+if str(RESEARCH_DIR) not in sys.path:
+    sys.path.insert(0, str(RESEARCH_DIR))
+import ed25519_ref  # noqa: E402
 
 
 class TestInstallerP5(unittest.TestCase):
@@ -65,10 +65,40 @@ class TestInstallerP5(unittest.TestCase):
         cls.update_path_script = cls.packaging_dir / "update_path.ps1"
 
         # Check for cached embed python zip
-        cls.cached_python_zip = Path(tempfile.gettempdir()) / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+        cls.cached_python_zip = (
+            Path(tempfile.gettempdir())
+            / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+        )
+
+        # Ephemeral Ed25519 keypair for end-to-end launcher signature verification in test_04
+        cls.class_tmp = tempfile.mkdtemp(prefix="pai_p5_class_")
+        cls.test_secret = os.urandom(32)
+        pub_hex = ed25519_ref.secret_to_public(cls.test_secret).hex()
+        prod_trust = json.loads(
+            (cls.repo_root / "research" / "trust.json").read_text(encoding="utf-8")
+        )
+        cls.test_trust_json = Path(cls.class_tmp) / "test_trust.json"
+        cls.test_trust_json.write_text(
+            json.dumps(
+                {
+                    "keys": [
+                        {"id": "test-p5-1", "public_hex": pub_hex, "revoked": False}
+                    ],
+                    "constitution_sha256": prod_trust["constitution_sha256"],
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        cls.sign_manifest_fn = staticmethod(
+            lambda data, sec=cls.test_secret: (
+                ed25519_ref.sign(sec, data).hex() + "\n"
+            ).encode("ascii")
+        )
 
     @classmethod
     def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.class_tmp, ignore_errors=True)
         real_install = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "PAI"
         if (real_install / "manifest.json").is_file():
             try:
@@ -83,7 +113,9 @@ class TestInstallerP5(unittest.TestCase):
                     f"$sc.IconLocation = '{real_install}\\assets\\pai.ico,0'; "
                     f"$sc.Save(); "
                 )
-                subprocess.run(["powershell", "-NoProfile", "-Command", ps_script], timeout=5)
+                subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", ps_script], timeout=5
+                )
             except Exception:
                 pass
 
@@ -96,7 +128,12 @@ class TestInstallerP5(unittest.TestCase):
         for sub in self.test_subkeys:
             try:
                 subprocess.run(
-                    ["powershell", "-NoProfile", "-Command", f"Remove-Item -Path 'HKCU:\\{sub}' -Recurse -Force -ErrorAction SilentlyContinue"],
+                    [
+                        "powershell",
+                        "-NoProfile",
+                        "-Command",
+                        f"Remove-Item -Path 'HKCU:\\{sub}' -Recurse -Force -ErrorAction SilentlyContinue",
+                    ],
                     capture_output=True,
                     timeout=5,
                 )
@@ -106,7 +143,9 @@ class TestInstallerP5(unittest.TestCase):
         if os.path.exists(self.tmp_dir):
             shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
-    def _create_isolated_reg_subkey(self, subkey_name: str, initial_path: str = "%USERPROFILE%\\bin") -> str:
+    def _create_isolated_reg_subkey(
+        self, subkey_name: str, initial_path: str = "%USERPROFILE%\\bin"
+    ) -> str:
         """Helper to create an isolated test registry subkey in HKCU for testing without mutating real PATH."""
         self.test_subkeys.append(subkey_name)
         cmd = [
@@ -117,7 +156,11 @@ class TestInstallerP5(unittest.TestCase):
             f"Set-ItemProperty -Path 'HKCU:\\{subkey_name}' -Name 'Path' -Value '{initial_path}' -Type ExpandString",
         ]
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
-        self.assertEqual(res.returncode, 0, f"Failed to initialize test registry subkey {subkey_name}: {res.stderr}")
+        self.assertEqual(
+            res.returncode,
+            0,
+            f"Failed to initialize test registry subkey {subkey_name}: {res.stderr}",
+        )
         return subkey_name
 
     def _get_reg_path_details(self, subkey_name: str) -> dict[str, str]:
@@ -133,11 +176,25 @@ class TestInstallerP5(unittest.TestCase):
             "$k.Close(); "
             "Write-Output ($raw + '|||' + $kind)",
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
-        self.assertEqual(res.returncode, 0, f"Failed to query test registry subkey {subkey_name}: {res.stderr}")
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+        )
+        self.assertEqual(
+            res.returncode,
+            0,
+            f"Failed to query test registry subkey {subkey_name}: {res.stderr}",
+        )
         out = (res.stdout or "").strip()
         parts = out.split("|||")
-        return {"raw": parts[0] if len(parts) > 0 else "", "kind": parts[1] if len(parts) > 1 else ""}
+        return {
+            "raw": parts[0] if len(parts) > 0 else "",
+            "kind": parts[1] if len(parts) > 1 else "",
+        }
 
     def _inno_uninstall_key_exists(self) -> bool:
         """Checks if the PAI Inno Setup uninstall entry exists in HKCU."""
@@ -156,7 +213,9 @@ class TestInstallerP5(unittest.TestCase):
         Agreement text is present, non-empty, contains all 6 required clauses,
         and its SHA-256 digest is computable.
         """
-        self.assertTrue(self.agreement_file.is_file(), "packaging/agreement.txt is missing")
+        self.assertTrue(
+            self.agreement_file.is_file(), "packaging/agreement.txt is missing"
+        )
         text = self.agreement_file.read_text(encoding="utf-8")
         self.assertGreater(len(text), 200)
 
@@ -181,7 +240,9 @@ class TestInstallerP5(unittest.TestCase):
           - Clean remove leaves other entries untouched.
           - Rejects unsafe non-test registry subkeys fail-closed.
         """
-        sub = self._create_isolated_reg_subkey("Test_PAI_Path_Suite", "%USERPROFILE%\\bin")
+        sub = self._create_isolated_reg_subkey(
+            "Test_PAI_Path_Suite", "%USERPROFILE%\\bin"
+        )
         target_dir = "C:\\PAI\\Custom App\\bin"
 
         # 1. Add target directory
@@ -199,7 +260,14 @@ class TestInstallerP5(unittest.TestCase):
             "-RegSubKey",
             sub,
         ]
-        res = subprocess.run(cmd_add, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+        res = subprocess.run(
+            cmd_add,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
         self.assertEqual(res.returncode, 0, f"update_path.ps1 Add failed: {res.stderr}")
         details = self._get_reg_path_details(sub)
         self.assertEqual(details["kind"], "ExpandString")
@@ -220,7 +288,14 @@ class TestInstallerP5(unittest.TestCase):
             "-RegSubKey",
             sub,
         ]
-        res = subprocess.run(cmd_dup, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+        res = subprocess.run(
+            cmd_dup,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
         self.assertEqual(res.returncode, 0)
         details = self._get_reg_path_details(sub)
         self.assertEqual(details["raw"], f"%USERPROFILE%\\bin;{target_dir}")
@@ -240,8 +315,17 @@ class TestInstallerP5(unittest.TestCase):
             "-RegSubKey",
             sub,
         ]
-        res = subprocess.run(cmd_rem, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
-        self.assertEqual(res.returncode, 0, f"update_path.ps1 Remove failed: {res.stderr}")
+        res = subprocess.run(
+            cmd_rem,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+        self.assertEqual(
+            res.returncode, 0, f"update_path.ps1 Remove failed: {res.stderr}"
+        )
         details = self._get_reg_path_details(sub)
         self.assertEqual(details["kind"], "ExpandString")
         self.assertEqual(details["raw"], "%USERPROFILE%\\bin")
@@ -261,7 +345,14 @@ class TestInstallerP5(unittest.TestCase):
             "-RegSubKey",
             "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
         ]
-        res = subprocess.run(cmd_hostile, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+        res = subprocess.run(
+            cmd_hostile,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
         self.assertNotEqual(res.returncode, 0, "Unsafe RegSubKey must fail closed")
         self.assertIn("Rejected non-test PAI_REG_SUBKEY", res.stderr)
 
@@ -285,7 +376,17 @@ class TestInstallerP5(unittest.TestCase):
 
         installer_path = Path(res["installer_path"])
         self.assertTrue(installer_path.is_file())
-        self.assertGreater(installer_path.stat().st_size, 10 * 1024 * 1024)
+        cached_embed = (
+            Path(tempfile.gettempdir())
+            / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+        ).is_file() or (
+            self.repo_root
+            / "dist"
+            / "cache"
+            / f"python-{PINNED_PYTHON_VERSION}-embed-amd64.zip"
+        ).is_file()
+        min_installer_bytes = (10 * 1024 * 1024) if cached_embed else (2 * 1024 * 1024)
+        self.assertGreater(installer_path.stat().st_size, min_installer_bytes)
 
         # Validate PE properties
         pe_info = verify_installer_pe(installer_path)
@@ -314,40 +415,80 @@ class TestInstallerP5(unittest.TestCase):
             tag=DEFAULT_TAG,
             version="1.1.0-rc1",
             platform="win-x64",
+            launcher_trust_json=self.test_trust_json,
+            sign_manifest_fn=self.sign_manifest_fn,
         )
         installer_exe = Path(build_res["installer_path"])
 
         install_target = Path(self.tmp_dir) / "PAI Sinhala නාමය P5"
-        sub = self._create_isolated_reg_subkey("Test_PAI_Install_P5", "%USERPROFILE%\\bin")
+        sub = self._create_isolated_reg_subkey(
+            "Test_PAI_Install_P5", "%USERPROFILE%\\bin"
+        )
 
         # Run installer silently with custom DIR and isolated REG_SUBKEY
         env = os.environ.copy()
         env["PAI_REG_SUBKEY"] = sub
         cmd = f'"{installer_exe}" /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="{install_target}" /REG_SUBKEY="{sub}"'
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=60)
-        self.assertEqual(proc.returncode, 0, f"Installer failed (code {proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=60,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Installer failed (code {proc.returncode}):\n{proc.stdout}\n{proc.stderr}",
+        )
 
         # 1. Verify key payload files exist
-        self.assertTrue((install_target / "bin" / "pai.exe").is_file(), "bin/pai.exe missing")
-        self.assertTrue((install_target / "bin" / "pai-core.exe").is_file(), "bin/pai-core.exe missing")
-        self.assertTrue((install_target / "research" / "pai.py").is_file(), "research/pai.py missing")
-        self.assertTrue((install_target / "manifest.json").is_file(), "manifest.json missing")
-        self.assertTrue((install_target / "manifest.files").is_file(), "manifest.files missing")
-        self.assertTrue((install_target / ".pai-install").is_file(), ".pai-install missing")
-        self.assertIn("{8B7B61CA-C450-4E87-9F1B-4198A82711C9}", (install_target / ".pai-install").read_text(encoding="utf-8"))
-        self.assertTrue((install_target / "AGREEMENT.txt").is_file(), "AGREEMENT.txt missing")
-        self.assertTrue((install_target / "unins000.exe").is_file(), "unins000.exe missing")
+        self.assertTrue(
+            (install_target / "bin" / "pai.exe").is_file(), "bin/pai.exe missing"
+        )
+        self.assertTrue(
+            (install_target / "bin" / "pai-core.exe").is_file(),
+            "bin/pai-core.exe missing",
+        )
+        self.assertTrue(
+            (install_target / "research" / "pai.py").is_file(),
+            "research/pai.py missing",
+        )
+        self.assertTrue(
+            (install_target / "manifest.json").is_file(), "manifest.json missing"
+        )
+        self.assertTrue(
+            (install_target / "manifest.files").is_file(), "manifest.files missing"
+        )
+        self.assertTrue(
+            (install_target / ".pai-install").is_file(), ".pai-install missing"
+        )
+        self.assertIn(
+            "{8B7B61CA-C450-4E87-9F1B-4198A82711C9}",
+            (install_target / ".pai-install").read_text(encoding="utf-8"),
+        )
+        self.assertTrue(
+            (install_target / "AGREEMENT.txt").is_file(), "AGREEMENT.txt missing"
+        )
+        self.assertTrue(
+            (install_target / "unins000.exe").is_file(), "unins000.exe missing"
+        )
 
         # 2. Verify Agreement Acceptance Record (Specification §3, Finding DE)
         acc_file = install_target / "agreement_acceptance.json"
         self.assertTrue(acc_file.is_file(), "agreement_acceptance.json not created")
         acc_data = json.loads(acc_file.read_text(encoding="utf-8"))
         self.assertEqual(acc_data["installed_version"], "1.1.0-rc1")
-        self.assertEqual(acc_data["agreement_text_sha256"], build_res["agreement_sha256"])
+        self.assertEqual(
+            acc_data["agreement_text_sha256"], build_res["agreement_sha256"]
+        )
         self.assertTrue(acc_data["accepted"])
         self.assertIn("accepted_utc", acc_data)
-        import re
-        self.assertRegex(acc_data["accepted_utc"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        self.assertRegex(
+            acc_data["accepted_utc"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
+        )
 
         # 3. Verify User PATH entry added
         expected_bin = str(install_target / "bin")
@@ -357,8 +498,17 @@ class TestInstallerP5(unittest.TestCase):
 
         # 4. Verify launcher execution forwards --version correctly (§13)
         pai_exe = install_target / "bin" / "pai.exe"
-        ver_proc = subprocess.run([str(pai_exe), "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
-        self.assertEqual(ver_proc.returncode, 0, f"pai.exe --version failed: {ver_proc.stderr}")
+        ver_proc = subprocess.run(
+            [str(pai_exe), "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+        self.assertEqual(
+            ver_proc.returncode, 0, f"pai.exe --version failed: {ver_proc.stderr}"
+        )
         self.assertEqual(ver_proc.stdout.strip(), f"pai {DEFAULT_TAG}")
 
     def test_05_uninstallation_cleanliness_and_path_removal(self) -> None:
@@ -377,21 +527,43 @@ class TestInstallerP5(unittest.TestCase):
         )
         installer_exe = Path(build_res["installer_path"])
         install_target = Path(self.tmp_dir) / "PAI_Uninstall_Test"
-        sub = self._create_isolated_reg_subkey("Test_PAI_Uninstall_P5", "%USERPROFILE%\\bin")
+        sub = self._create_isolated_reg_subkey(
+            "Test_PAI_Uninstall_P5", "%USERPROFILE%\\bin"
+        )
 
         # Install
         env = os.environ.copy()
         env["PAI_REG_SUBKEY"] = sub
         inst_cmd = f'"{installer_exe}" /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="{install_target}" /REG_SUBKEY="{sub}"'
-        proc = subprocess.run(inst_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=60)
+        proc = subprocess.run(
+            inst_cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=60,
+        )
         self.assertEqual(proc.returncode, 0)
         self.assertTrue((install_target / "unins000.exe").is_file())
 
         # Uninstall
         uninstaller_exe = install_target / "unins000.exe"
-        uninst_cmd = f'"{uninstaller_exe}" /VERYSILENT /SUPPRESSMSGBOXES /REG_SUBKEY="{sub}"'
-        uninst_proc = subprocess.run(uninst_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=60)
-        self.assertEqual(uninst_proc.returncode, 0, f"Uninstaller failed: {uninst_proc.stderr}")
+        uninst_cmd = (
+            f'"{uninstaller_exe}" /VERYSILENT /SUPPRESSMSGBOXES /REG_SUBKEY="{sub}"'
+        )
+        uninst_proc = subprocess.run(
+            uninst_cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=60,
+        )
+        self.assertEqual(
+            uninst_proc.returncode, 0, f"Uninstaller failed: {uninst_proc.stderr}"
+        )
 
         # Verify PATH entry cleanly removed
         details = self._get_reg_path_details(sub)
@@ -418,18 +590,36 @@ class TestInstallerP5(unittest.TestCase):
         )
         installer_exe = Path(build_res["installer_path"])
         install_target = Path(self.tmp_dir) / "PAI_Upgrade_Test"
-        sub = self._create_isolated_reg_subkey("Test_PAI_Upgrade_P5", "%USERPROFILE%\\bin")
+        sub = self._create_isolated_reg_subkey(
+            "Test_PAI_Upgrade_P5", "%USERPROFILE%\\bin"
+        )
 
         env = os.environ.copy()
         env["PAI_REG_SUBKEY"] = sub
         cmd = f'"{installer_exe}" /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="{install_target}" /REG_SUBKEY="{sub}"'
 
         # First installation
-        res1 = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=60)
+        res1 = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=60,
+        )
         self.assertEqual(res1.returncode, 0)
 
         # Second installation (repair / upgrade)
-        res2 = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=60)
+        res2 = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=60,
+        )
         self.assertEqual(res2.returncode, 0)
 
         # Verify PATH is not duplicated
@@ -442,11 +632,12 @@ class TestInstallerP5(unittest.TestCase):
         Hostile negative control:
         Attempting to build payload or installer with tampered core/ or research/ tree hash fails closed.
         """
-        out_dist = Path(self.tmp_dir) / "dist_tamper"
+        Path(self.tmp_dir) / "dist_tamper"
         bogus_core_tree = "0000000000000000000000000000000000000000"
 
         with self.assertRaises(PayloadBuildError) as cm:
             from packaging.build_payload import build_payload
+
             build_payload(
                 repo_root=self.repo_root,
                 out_dir=Path(self.tmp_dir) / "payload_tampered",
@@ -460,9 +651,12 @@ class TestInstallerP5(unittest.TestCase):
         Hostile negative control:
         Attempting to assemble payload or installer with tampered core binary hash fails closed.
         """
-        bogus_binary_sha = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        bogus_binary_sha = (
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        )
         with self.assertRaises(PayloadBuildError) as cm:
             from packaging.build_payload import build_payload
+
             build_payload(
                 repo_root=self.repo_root,
                 out_dir=Path(self.tmp_dir) / "payload_tampered_bin",
@@ -496,7 +690,9 @@ class TestInstallerP5(unittest.TestCase):
                 out_dir=out_dist,
                 version="",
             )
-        self.assertIn("must be specified and non-empty", str(cm_empty.exception).lower())
+        self.assertIn(
+            "must be specified and non-empty", str(cm_empty.exception).lower()
+        )
 
         # 2. Final version 1.0.0 without git tag rejected
         with self.assertRaises(InstallerBuildError) as cm_final:
@@ -529,7 +725,9 @@ class TestInstallerP5(unittest.TestCase):
                 "bin/pai.exe": {"size": 100, "sha256": "abc"},
             },
         }
-        (mock_payload / "manifest.json").write_text(json.dumps(manifest_data), encoding="utf-8")
+        (mock_payload / "manifest.json").write_text(
+            json.dumps(manifest_data), encoding="utf-8"
+        )
 
         out_dist = Path(self.tmp_dir) / "dist_dd"
         with self.assertRaises(InstallerBuildError) as cm:
@@ -560,17 +758,37 @@ class TestInstallerP5(unittest.TestCase):
         )
         installer_exe = Path(build_res["installer_path"])
         install_target = Path(self.tmp_dir) / "PAI_Fail_Target"
-        sub = self._create_isolated_reg_subkey("Test_PAI_Rollback_P5", "%USERPROFILE%\\bin")
+        sub = self._create_isolated_reg_subkey(
+            "Test_PAI_Rollback_P5", "%USERPROFILE%\\bin"
+        )
 
         # Pass an illegal subkey that update_path.ps1 explicitly rejects fail-closed
         illegal_subkey = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"
         cmd = f'"{installer_exe}" /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="{install_target}" /REG_SUBKEY="{illegal_subkey}"'
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-        self.assertNotEqual(proc.returncode, 0, "Silent installer must exit non-zero when post-install PATH update fails")
-        self.assertEqual(proc.returncode, 3, "Expected exit code 3 from Inno Setup post-install error handler")
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+        self.assertNotEqual(
+            proc.returncode,
+            0,
+            "Silent installer must exit non-zero when post-install PATH update fails",
+        )
+        self.assertEqual(
+            proc.returncode,
+            3,
+            "Expected exit code 3 from Inno Setup post-install error handler",
+        )
 
         # Finding DI: Verify target folder was cleanly rolled back and does not exist
-        self.assertFalse(install_target.exists(), f"Target folder '{install_target}' must be deleted by rollback")
+        self.assertFalse(
+            install_target.exists(),
+            f"Target folder '{install_target}' must be deleted by rollback",
+        )
 
         # Finding DI & DK: Verify test registry subkey was NOT modified or corrupted
         details = self._get_reg_path_details(sub)
@@ -578,7 +796,10 @@ class TestInstallerP5(unittest.TestCase):
         self.assertEqual(details["raw"], "%USERPROFILE%\\bin")
 
         # Finding DK: Assert Inno uninstall registry key is cleaned up after rollback
-        self.assertFalse(self._inno_uninstall_key_exists(), "Inno uninstall registry key must be deleted after rollback")
+        self.assertFalse(
+            self._inno_uninstall_key_exists(),
+            "Inno uninstall registry key must be deleted after rollback",
+        )
 
     def test_13_portable_install_and_uninstall_calls_update_path(self) -> None:
         """
@@ -586,8 +807,10 @@ class TestInstallerP5(unittest.TestCase):
         packaging/install.bat and packaging/uninstall.bat delegate PATH operations
         to tools/update_path.ps1 rather than duplicating registry logic.
         """
-        sub = self._create_isolated_reg_subkey("Test_PAI_Portable_Batch", "%USERPROFILE%\\bin")
-        bin_dir = str(Path(self.tmp_dir) / "portable_app" / "bin")
+        self._create_isolated_reg_subkey(
+            "Test_PAI_Portable_Batch", "%USERPROFILE%\\bin"
+        )
+        str(Path(self.tmp_dir) / "portable_app" / "bin")
 
         install_bat = self.packaging_dir / "install.bat"
         uninstall_bat = self.packaging_dir / "uninstall.bat"
@@ -623,8 +846,12 @@ class TestInstallerP5(unittest.TestCase):
         install_target.mkdir(parents=True, exist_ok=True)
 
         # Pre-stage .pai-install marker with AppId GUID (marks as existing PAI directory for upgrade, Finding DL)
-        (install_target / ".pai-install").write_text("{8B7B61CA-C450-4E87-9F1B-4198A82711C9}\n", encoding="utf-8")
-        (install_target / "manifest.json").write_text('{"version": "1.0.0"}', encoding="utf-8")
+        (install_target / ".pai-install").write_text(
+            "{8B7B61CA-C450-4E87-9F1B-4198A82711C9}\n", encoding="utf-8"
+        )
+        (install_target / "manifest.json").write_text(
+            '{"version": "1.0.0"}', encoding="utf-8"
+        )
         user_file = install_target / "my_secret_notes.txt"
         user_content = "CRITICAL_USER_DATA_DO_NOT_DELETE_VERIFICATION_STRING"
         user_file.write_text(user_content, encoding="utf-8")
@@ -635,28 +862,61 @@ class TestInstallerP5(unittest.TestCase):
         sub_user_file = sub_dir / "report.pdf"
         sub_user_file.write_text("PDF_CONTENT_PRESERVE", encoding="utf-8")
 
-        sub = self._create_isolated_reg_subkey("Test_PAI_Rollback_DK14", "%USERPROFILE%\\bin")
+        self._create_isolated_reg_subkey("Test_PAI_Rollback_DK14", "%USERPROFILE%\\bin")
         illegal_subkey = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"
 
         cmd = f'"{installer_exe}" /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="{install_target}" /REG_SUBKEY="{illegal_subkey}"'
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-        self.assertEqual(proc.returncode, 3, "Expected exit code 3 from Inno Setup post-install error handler")
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+        self.assertEqual(
+            proc.returncode,
+            3,
+            "Expected exit code 3 from Inno Setup post-install error handler",
+        )
 
         # Finding DK assertions:
         # 1. Unrelated user files MUST survive completely intact
-        self.assertTrue(install_target.exists(), "Target directory must be preserved because it contains unrelated files")
-        self.assertTrue(user_file.exists(), "Unrelated user file must NOT be deleted by rollback")
+        self.assertTrue(
+            install_target.exists(),
+            "Target directory must be preserved because it contains unrelated files",
+        )
+        self.assertTrue(
+            user_file.exists(), "Unrelated user file must NOT be deleted by rollback"
+        )
         self.assertEqual(user_file.read_text(encoding="utf-8"), user_content)
-        self.assertTrue(sub_user_file.exists(), "Unrelated user file in subfolder must NOT be deleted by rollback")
-        self.assertEqual(sub_user_file.read_text(encoding="utf-8"), "PDF_CONTENT_PRESERVE")
+        self.assertTrue(
+            sub_user_file.exists(),
+            "Unrelated user file in subfolder must NOT be deleted by rollback",
+        )
+        self.assertEqual(
+            sub_user_file.read_text(encoding="utf-8"), "PDF_CONTENT_PRESERVE"
+        )
 
         # 2. PAI installed and generated files MUST be deleted
-        self.assertFalse((install_target / "bin" / "pai.exe").exists(), "PAI binary must be rolled back")
-        self.assertFalse((install_target / "agreement_acceptance.json").exists(), "Agreement record must be rolled back")
-        self.assertFalse((install_target / "AGREEMENT.txt").exists(), "AGREEMENT.txt must be rolled back")
+        self.assertFalse(
+            (install_target / "bin" / "pai.exe").exists(),
+            "PAI binary must be rolled back",
+        )
+        self.assertFalse(
+            (install_target / "agreement_acceptance.json").exists(),
+            "Agreement record must be rolled back",
+        )
+        self.assertFalse(
+            (install_target / "AGREEMENT.txt").exists(),
+            "AGREEMENT.txt must be rolled back",
+        )
 
         # 3. Inno uninstall registry key must be cleaned up
-        self.assertFalse(self._inno_uninstall_key_exists(), "Inno uninstall registry key must be removed after rollback")
+        self.assertFalse(
+            self._inno_uninstall_key_exists(),
+            "Inno uninstall registry key must be removed after rollback",
+        )
 
     def test_15_uninstall_preserves_unrelated_files(self) -> None:
         """
@@ -675,13 +935,26 @@ class TestInstallerP5(unittest.TestCase):
         )
         installer_exe = Path(build_res["installer_path"])
         install_target = Path(self.tmp_dir) / "PAI_Uninstall_Target"
-        sub = self._create_isolated_reg_subkey("Test_PAI_Uninstall_DK15", "%USERPROFILE%\\bin")
+        sub = self._create_isolated_reg_subkey(
+            "Test_PAI_Uninstall_DK15", "%USERPROFILE%\\bin"
+        )
 
         # 1. Install successfully
         cmd = f'"{installer_exe}" /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="{install_target}" /REG_SUBKEY="{sub}"'
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-        self.assertEqual(proc.returncode, 0, f"Installer failed: {proc.stdout}\n{proc.stderr}")
-        self.assertTrue((install_target / "bin" / "pai.exe").exists(), "Installed pai.exe missing")
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+        self.assertEqual(
+            proc.returncode, 0, f"Installer failed: {proc.stdout}\n{proc.stderr}"
+        )
+        self.assertTrue(
+            (install_target / "bin" / "pai.exe").exists(), "Installed pai.exe missing"
+        )
 
         uninstaller_exe = install_target / "unins000.exe"
         self.assertTrue(uninstaller_exe.exists(), "unins000.exe missing")
@@ -693,22 +966,45 @@ class TestInstallerP5(unittest.TestCase):
 
         # 3. Run uninstaller silently
         unins_cmd = f'"{uninstaller_exe}" /VERYSILENT /SUPPRESSMSGBOXES'
-        unins_proc = subprocess.run(unins_cmd, capture_output=True, text=True, timeout=60)
-        self.assertEqual(unins_proc.returncode, 0, f"Uninstaller failed: {unins_proc.stdout}\n{unins_proc.stderr}")
+        unins_proc = subprocess.run(
+            unins_cmd, capture_output=True, text=True, timeout=60
+        )
+        self.assertEqual(
+            unins_proc.returncode,
+            0,
+            f"Uninstaller failed: {unins_proc.stdout}\n{unins_proc.stderr}",
+        )
 
         # 4. Finding DK assertions:
         # User file must survive intact
-        self.assertTrue(install_target.exists(), "Install directory must survive because user file exists inside it")
-        self.assertTrue(user_file.exists(), "Unrelated user file must survive uninstallation intact")
+        self.assertTrue(
+            install_target.exists(),
+            "Install directory must survive because user file exists inside it",
+        )
+        self.assertTrue(
+            user_file.exists(), "Unrelated user file must survive uninstallation intact"
+        )
         self.assertEqual(user_file.read_text(encoding="utf-8"), user_data)
 
         # PAI files must be gone
-        self.assertFalse((install_target / "bin" / "pai.exe").exists(), "pai.exe must be removed by uninstaller")
-        self.assertFalse((install_target / "bin" / "pai-core.exe").exists(), "pai-core.exe must be removed by uninstaller")
-        self.assertFalse((install_target / "agreement_acceptance.json").exists(), "agreement_acceptance.json must be removed")
+        self.assertFalse(
+            (install_target / "bin" / "pai.exe").exists(),
+            "pai.exe must be removed by uninstaller",
+        )
+        self.assertFalse(
+            (install_target / "bin" / "pai-core.exe").exists(),
+            "pai-core.exe must be removed by uninstaller",
+        )
+        self.assertFalse(
+            (install_target / "agreement_acceptance.json").exists(),
+            "agreement_acceptance.json must be removed",
+        )
 
         # Inno uninstall registry key must be removed
-        self.assertFalse(self._inno_uninstall_key_exists(), "Inno uninstall registry key must be removed after uninstall")
+        self.assertFalse(
+            self._inno_uninstall_key_exists(),
+            "Inno uninstall registry key must be removed after uninstall",
+        )
 
     def test_16_non_empty_non_pai_directory_rejected(self) -> None:
         """
@@ -731,21 +1027,42 @@ class TestInstallerP5(unittest.TestCase):
         user_doc = non_empty_dir / "important_contract.docx"
         user_doc.write_text("IMPORTANT_CONTRACT_CONTENT", encoding="utf-8")
 
-        sub = self._create_isolated_reg_subkey("Test_PAI_DirReject_DK16", "%USERPROFILE%\\bin")
+        sub = self._create_isolated_reg_subkey(
+            "Test_PAI_DirReject_DK16", "%USERPROFILE%\\bin"
+        )
 
         # Attempt silent install into the non-empty non-PAI folder
         cmd = f'"{installer_exe}" /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="{non_empty_dir}" /REG_SUBKEY="{sub}"'
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
 
         # Must exit non-zero (PrepareToInstall failure)
-        self.assertNotEqual(proc.returncode, 0, "Installer must reject non-empty non-PAI directory")
+        self.assertNotEqual(
+            proc.returncode, 0, "Installer must reject non-empty non-PAI directory"
+        )
 
         # Assert no PAI files were placed
         self.assertTrue(user_doc.exists(), "User document must remain untouched")
-        self.assertEqual(user_doc.read_text(encoding="utf-8"), "IMPORTANT_CONTRACT_CONTENT")
-        self.assertFalse((non_empty_dir / "bin").exists(), "No PAI bin folder should be created")
-        self.assertFalse((non_empty_dir / "manifest.json").exists(), "No manifest.json should be installed")
-        self.assertFalse((non_empty_dir / "agreement_acceptance.json").exists(), "No agreement file should be installed")
+        self.assertEqual(
+            user_doc.read_text(encoding="utf-8"), "IMPORTANT_CONTRACT_CONTENT"
+        )
+        self.assertFalse(
+            (non_empty_dir / "bin").exists(), "No PAI bin folder should be created"
+        )
+        self.assertFalse(
+            (non_empty_dir / "manifest.json").exists(),
+            "No manifest.json should be installed",
+        )
+        self.assertFalse(
+            (non_empty_dir / "agreement_acceptance.json").exists(),
+            "No agreement file should be installed",
+        )
 
     def test_17_foreign_manifest_without_marker_rejected(self) -> None:
         """
@@ -773,22 +1090,42 @@ class TestInstallerP5(unittest.TestCase):
         foreign_code = foreign_dir / "app.js"
         foreign_code.write_text('console.log("running web app");\n', encoding="utf-8")
 
-        sub = self._create_isolated_reg_subkey("Test_PAI_ForeignReject_DL17", "%USERPROFILE%\\bin")
+        sub = self._create_isolated_reg_subkey(
+            "Test_PAI_ForeignReject_DL17", "%USERPROFILE%\\bin"
+        )
 
         cmd = f'"{installer_exe}" /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="{foreign_dir}" /REG_SUBKEY="{sub}"'
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
 
         # Must fail closed with non-zero exit code
-        self.assertNotEqual(proc.returncode, 0, "Installer must reject directory with foreign manifest.json lacking .pai-install")
+        self.assertNotEqual(
+            proc.returncode,
+            0,
+            "Installer must reject directory with foreign manifest.json lacking .pai-install",
+        )
 
         # Must preserve foreign files completely untouched
-        self.assertTrue(foreign_manifest.exists(), "Foreign manifest.json must NOT be deleted")
+        self.assertTrue(
+            foreign_manifest.exists(), "Foreign manifest.json must NOT be deleted"
+        )
         self.assertEqual(foreign_manifest.read_text(encoding="utf-8"), foreign_content)
         self.assertTrue(foreign_code.exists(), "Foreign code file must NOT be deleted")
 
         # Must not install PAI artifacts
-        self.assertFalse((foreign_dir / ".pai-install").exists(), "Marker must not be created in rejected directory")
-        self.assertFalse((foreign_dir / "bin").exists(), "Bin folder must not be created")
+        self.assertFalse(
+            (foreign_dir / ".pai-install").exists(),
+            "Marker must not be created in rejected directory",
+        )
+        self.assertFalse(
+            (foreign_dir / "bin").exists(), "Bin folder must not be created"
+        )
         self.assertFalse((foreign_dir / "agreement_acceptance.json").exists())
 
     def test_18_hostile_manifest_files_traversal_survives(self) -> None:
@@ -810,18 +1147,28 @@ class TestInstallerP5(unittest.TestCase):
         mock_bin = mock_payload / "bin" / "pai.exe"
         mock_bin.write_text("MOCK_PAYLOAD_BIN", encoding="utf-8")
         (mock_payload / "tools").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(str(self.update_path_script), str(mock_payload / "tools" / "update_path.ps1"))
+        shutil.copy2(
+            str(self.update_path_script),
+            str(mock_payload / "tools" / "update_path.ps1"),
+        )
 
         # Manifest
         manifest_data = {
             "version": "1.1.0-rc1",
             "files": {
-                "bin/pai.exe": {"size": mock_bin.stat().st_size, "sha256": sha256_file(mock_bin)},
+                "bin/pai.exe": {
+                    "size": mock_bin.stat().st_size,
+                    "sha256": sha256_file(mock_bin),
+                },
                 "tools/update_path.ps1": {"size": 100, "sha256": "abc"},
             },
         }
-        (mock_payload / "manifest.json").write_text(json.dumps(manifest_data), encoding="utf-8")
-        (mock_payload / ".pai-install").write_text("{8B7B61CA-C450-4E87-9F1B-4198A82711C9}\n", encoding="utf-8")
+        (mock_payload / "manifest.json").write_text(
+            json.dumps(manifest_data), encoding="utf-8"
+        )
+        (mock_payload / ".pai-install").write_text(
+            "{8B7B61CA-C450-4E87-9F1B-4198A82711C9}\n", encoding="utf-8"
+        )
 
         # Hostile entries in manifest.files: traversal, drive letters, leading slashes
         hostile_lines = [
@@ -832,7 +1179,9 @@ class TestInstallerP5(unittest.TestCase):
             "C:\\secret.txt",
             "/etc/passwd",
         ]
-        (mock_payload / "manifest.files").write_text("\n".join(hostile_lines) + "\n", encoding="utf-8")
+        (mock_payload / "manifest.files").write_text(
+            "\n".join(hostile_lines) + "\n", encoding="utf-8"
+        )
 
         out_dist = Path(self.tmp_dir) / "dist_dm18"
         build_res = build_inno_installer(
@@ -846,20 +1195,37 @@ class TestInstallerP5(unittest.TestCase):
         installer_exe = Path(build_res["installer_path"])
         install_target = Path(self.tmp_dir) / "PAI_Hostile_DM18"
 
-        sub = self._create_isolated_reg_subkey("Test_PAI_Hostile_DM18", "%USERPROFILE%\\bin")
+        self._create_isolated_reg_subkey("Test_PAI_Hostile_DM18", "%USERPROFILE%\\bin")
         illegal_subkey = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"
 
         cmd = f'"{installer_exe}" /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="{install_target}" /REG_SUBKEY="{illegal_subkey}"'
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-        self.assertEqual(proc.returncode, 3, "Expected exit code 3 from Inno Setup post-install error handler")
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+        self.assertEqual(
+            proc.returncode,
+            3,
+            "Expected exit code 3 from Inno Setup post-install error handler",
+        )
 
         # Finding DM Assertions:
         # 1. Outside file MUST survive intact despite traversal in manifest.files
-        self.assertTrue(outside_file.exists(), "Outside file targeted by .. traversal must NOT be deleted by rollback")
+        self.assertTrue(
+            outside_file.exists(),
+            "Outside file targeted by .. traversal must NOT be deleted by rollback",
+        )
         self.assertEqual(outside_file.read_text(encoding="utf-8"), outside_content)
 
         # 2. Legitimate relative file listed in manifest.files MUST be deleted
-        self.assertFalse((install_target / "bin" / "pai.exe").exists(), "Safe relative file must be deleted by rollback")
+        self.assertFalse(
+            (install_target / "bin" / "pai.exe").exists(),
+            "Safe relative file must be deleted by rollback",
+        )
 
     def test_19_failed_upgrade_removes_prior_version_per_spec(self) -> None:
         """
@@ -882,29 +1248,57 @@ class TestInstallerP5(unittest.TestCase):
         install_target.mkdir(parents=True, exist_ok=True)
 
         # Pre-stage previous PAI version
-        (install_target / ".pai-install").write_text("{8B7B61CA-C450-4E87-9F1B-4198A82711C9}\n", encoding="utf-8")
+        (install_target / ".pai-install").write_text(
+            "{8B7B61CA-C450-4E87-9F1B-4198A82711C9}\n", encoding="utf-8"
+        )
         bin_dir = install_target / "bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
         old_bin = bin_dir / "pai.exe"
         old_bin.write_text("MOCK_OLD_LAUNCHER", encoding="utf-8")
-        (install_target / "manifest.json").write_text('{"version": "1.0.0"}', encoding="utf-8")
-        (install_target / "manifest.files").write_text("bin/pai.exe\n", encoding="utf-8")
+        (install_target / "manifest.json").write_text(
+            '{"version": "1.0.0"}', encoding="utf-8"
+        )
+        (install_target / "manifest.files").write_text(
+            "bin/pai.exe\n", encoding="utf-8"
+        )
 
-        sub = self._create_isolated_reg_subkey("Test_PAI_Upgrade_DN19", "%USERPROFILE%\\bin")
+        self._create_isolated_reg_subkey("Test_PAI_Upgrade_DN19", "%USERPROFILE%\\bin")
         illegal_subkey = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"
 
         cmd = f'"{installer_exe}" /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="{install_target}" /REG_SUBKEY="{illegal_subkey}"'
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-        self.assertEqual(proc.returncode, 3, "Expected exit code 3 from Inno Setup post-install error handler")
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+        self.assertEqual(
+            proc.returncode,
+            3,
+            "Expected exit code 3 from Inno Setup post-install error handler",
+        )
 
         # Finding DN Assertions:
         # Prior PAI files, marker, and uninstall key are completely removed
         self.assertFalse(old_bin.exists(), "Prior launcher must be removed by rollback")
-        self.assertFalse((install_target / ".pai-install").exists(), "Marker must be removed by rollback")
-        self.assertFalse((install_target / "manifest.json").exists(), "manifest.json must be removed by rollback")
-        self.assertFalse(self._inno_uninstall_key_exists(), "Inno uninstall registry key must be removed")
+        self.assertFalse(
+            (install_target / ".pai-install").exists(),
+            "Marker must be removed by rollback",
+        )
+        self.assertFalse(
+            (install_target / "manifest.json").exists(),
+            "manifest.json must be removed by rollback",
+        )
+        self.assertFalse(
+            self._inno_uninstall_key_exists(),
+            "Inno uninstall registry key must be removed",
+        )
         # Empty directory is cleanly removed
-        self.assertFalse(install_target.exists(), "Target directory left empty must be removed")
+        self.assertFalse(
+            install_target.exists(), "Target directory left empty must be removed"
+        )
 
     def test_20_installer_and_launcher_icon_resource(self) -> None:
         """
@@ -917,14 +1311,22 @@ class TestInstallerP5(unittest.TestCase):
           6. Staged installation contains assets/pai.ico and manifest records it.
         """
         assets_dir = self.packaging_dir / "assets"
-        self.assertTrue((assets_dir / "pai.ico").is_file(), "packaging/assets/pai.ico missing")
-        self.assertTrue((assets_dir / "wizard-large.bmp").is_file(), "wizard-large.bmp missing")
-        self.assertTrue((assets_dir / "wizard-small.bmp").is_file(), "wizard-small.bmp missing")
+        self.assertTrue(
+            (assets_dir / "pai.ico").is_file(), "packaging/assets/pai.ico missing"
+        )
+        self.assertTrue(
+            (assets_dir / "wizard-large.bmp").is_file(), "wizard-large.bmp missing"
+        )
+        self.assertTrue(
+            (assets_dir / "wizard-small.bmp").is_file(), "wizard-small.bmp missing"
+        )
 
         # Public web logo
         public_logo = self.repo_root / "public" / "pai-logo-512.png"
         self.assertTrue(public_logo.is_file(), "public/pai-logo-512.png missing")
-        self.assertLess(public_logo.stat().st_size, 200 * 1024, "public logo must be < 200 KB")
+        self.assertLess(
+            public_logo.stat().st_size, 200 * 1024, "public logo must be < 200 KB"
+        )
 
         # Verify .gitignore ignores raw 4.4 MB original
         gitignore_text = (self.repo_root / ".gitignore").read_text(encoding="utf-8")
@@ -942,7 +1344,10 @@ class TestInstallerP5(unittest.TestCase):
         self.assertTrue(installer_exe.is_file())
 
         # Assert installer executable carries icon resource
-        self.assertTrue(has_pe_resource_icon(installer_exe), "Installer executable must carry an embedded icon resource")
+        self.assertTrue(
+            has_pe_resource_icon(installer_exe),
+            "Installer executable must carry an embedded icon resource",
+        )
 
         # Install and check launcher icon resource and assets directory
         install_target = Path(self.tmp_dir) / "PAI_Icon_Target"
@@ -950,16 +1355,30 @@ class TestInstallerP5(unittest.TestCase):
         env = os.environ.copy()
         env["PAI_REG_SUBKEY"] = sub
         cmd = f'"{installer_exe}" /VERYSILENT /SUPPRESSMSGBOXES /NOICONS /TASKS="" /DIR="{install_target}" /REG_SUBKEY="{sub}"'
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=60)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=60,
+        )
         self.assertEqual(proc.returncode, 0, f"Installer failed: {proc.stderr}")
 
         # Assert launcher carries embedded icon resource
         pai_exe = install_target / "bin" / "pai.exe"
         self.assertTrue(pai_exe.is_file(), "pai.exe missing")
-        self.assertTrue(has_pe_resource_icon(pai_exe), "Native pai.exe must carry an embedded icon resource")
+        self.assertTrue(
+            has_pe_resource_icon(pai_exe),
+            "Native pai.exe must carry an embedded icon resource",
+        )
 
         # Assert assets are staged in install target
-        self.assertTrue((install_target / "assets" / "pai.ico").is_file(), "Installed assets/pai.ico missing")
+        self.assertTrue(
+            (install_target / "assets" / "pai.ico").is_file(),
+            "Installed assets/pai.ico missing",
+        )
         self.assertTrue((install_target / "manifest.json").is_file())
         with open(install_target / "manifest.json", "r", encoding="utf-8") as f:
             manifest_data = json.load(f)

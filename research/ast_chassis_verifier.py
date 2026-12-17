@@ -22,9 +22,19 @@ except ModuleNotFoundError:
     import ingest
 
 
-_EXCLUDED_DIRS = frozenset({
-    ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "target", ".pai",
-})
+_EXCLUDED_DIRS = frozenset(
+    {
+        ".git",
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        "venv",
+        "dist",
+        "build",
+        "target",
+        ".pai",
+    }
+)
 _PY_EXTS = frozenset({".py"})
 _JS_TS_EXTS = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs"})
 _MAX_SOURCE_BYTES = 1_048_576
@@ -40,7 +50,9 @@ _PROVENANCE_SPAN_RE = re.compile(r"^(?P<path>.+?)#L(?P<start>\d+)(?:-L?(?P<end>\
 @dataclass
 class Chassis:
     functions: dict[str, str] = field(default_factory=dict)  # qualname -> rel_path
-    calls: dict[str, set[str]] = field(default_factory=dict)  # qualname -> set[bare_called_name]
+    calls: dict[str, set[str]] = field(
+        default_factory=dict
+    )  # qualname -> set[bare_called_name]
     line_counts: dict[str, int] = field(default_factory=dict)  # rel_path -> total lines
 
 
@@ -65,7 +77,9 @@ def _dotted(node: ast.expr) -> str:
     return ".".join(reversed(parts))
 
 
-def _walk_python_functions(tree: ast.Module, rel_path: str, module: str, chassis: Chassis) -> None:
+def _walk_python_functions(
+    tree: ast.Module, rel_path: str, module: str, chassis: Chassis
+) -> None:
     def visit(node: ast.AST, prefix: str) -> None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -101,7 +115,8 @@ def extract_chassis(repo_root: str | Path, max_files: int = 800) -> Chassis:
     scanned = 0
     for cur_root, dirs, files in os.walk(root_path, followlinks=False):
         dirs[:] = [
-            d for d in sorted(dirs)
+            d
+            for d in sorted(dirs)
             if d.lower() not in _EXCLUDED_DIRS
             and not ingest.is_junk_dir(d)
             and not ingest._is_symlink_or_reparse(os.path.join(cur_root, d))
@@ -152,7 +167,9 @@ def _name_index(chassis: Chassis) -> dict[str, set[str]]:
     return index
 
 
-def resolve_qualname(qualname: str, chassis: Chassis, index: dict[str, set[str]] | None = None) -> str | None:
+def resolve_qualname(
+    qualname: str, chassis: Chassis, index: dict[str, set[str]] | None = None
+) -> str | None:
     if not qualname:
         return None
     if qualname in chassis.functions:
@@ -165,7 +182,9 @@ def resolve_qualname(qualname: str, chassis: Chassis, index: dict[str, set[str]]
     return next(iter(candidates), None)
 
 
-def reachable_names(entry_qualname: str, chassis: Chassis, max_depth: int = 12) -> set[str]:
+def reachable_names(
+    entry_qualname: str, chassis: Chassis, max_depth: int = 12
+) -> set[str]:
     """Conservatively computes reachable called bare names from an AST entrypoint."""
     idx = _name_index(chassis)
     entry = resolve_qualname(entry_qualname, chassis, idx)
@@ -218,7 +237,9 @@ def verify_capability_anchors(card: dict[str, Any], chassis: Chassis) -> dict[st
         qn = str(item.get("qualname") or "").strip()
         rel = str(item.get("file") or "").split("#", 1)[0].strip().replace("\\", "/")
         resolved = resolve_qualname(qn, chassis, index)
-        file_ok = (not rel) or (resolved is not None and chassis.functions.get(resolved) == rel)
+        file_ok = (not rel) or (
+            resolved is not None and chassis.functions.get(resolved) == rel
+        )
         span_ok = True
         if item.get("span"):
             span_ok = verify_provenance_span(str(item["span"]), chassis)
@@ -240,7 +261,9 @@ def verify_capability_anchors(card: dict[str, Any], chassis: Chassis) -> dict[st
             continue
         ent = dict(entry)
         anchors = [str(a) for a in ent.get("anchors") or [] if str(a).strip()]
-        ent["anchor_matched"] = bool(anchors) and all(resolve_qualname(a, chassis, index) is not None for a in anchors)
+        ent["anchor_matched"] = bool(anchors) and all(
+            resolve_qualname(a, chassis, index) is not None for a in anchors
+        )
         new_tmap.append(ent)
     if new_tmap:
         out["trajectory_map"] = new_tmap
