@@ -151,7 +151,10 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
     def test_openui_host_streaming_busy_and_fallback_alert(self):
         self.assertIn('"aria-live": "polite"', self.openui_js)
         self.assertIn('"aria-busy": !!isStreaming', self.openui_js)
-        self.assertIn('class="hugur-openui-source-pre" role="alert"', self.openui_js)
+        self.assertIn(
+            'class="hugur-openui-source-pre a11y-scroll-region"', self.openui_js
+        )
+        self.assertIn("announceAlert(", self.openui_js)
         self.assertIn(
             "window.HugurA11y"
             if "window.HugurA11y" in self.openui_js
