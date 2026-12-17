@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
+import os  # noqa: F401
 import re
 import threading
 import time
@@ -24,9 +24,11 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
     from research import ingest
+    from research.atomic_io import atomic_write_text
     from research.thinking_engine import _extract_topic_salience_terms
 else:
     import ingest
+    from atomic_io import atomic_write_text
     from thinking_engine import _extract_topic_salience_terms
 
 
@@ -967,20 +969,7 @@ class ConversationDAG:
         self._verified_turn_digests = new_turn_digests
 
         with _DAG_LOCK:
-            tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
-            tmp.write_text(raw_json, encoding="utf-8")
-            for attempt in range(4):
-                try:
-                    os.replace(tmp, target)
-                    break
-                except PermissionError:
-                    if attempt == 3:
-                        try:
-                            tmp.unlink(missing_ok=True)
-                        except OSError:
-                            pass
-                        raise
-                    time.sleep(0.02 * (attempt + 1))
+            atomic_write_text(target, raw_json)
         return target
 
     @classmethod
