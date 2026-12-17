@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T79`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T80`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -211,6 +211,18 @@ Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIA
 | Information disclosure | Temporary files may briefly contain plaintext local data; restrictive mode is applied where requested. |
 | Denial of service | Four-attempt permission retries are bounded; persistent filesystem errors still fail and clean up temps. |
 | Elevation of privilege | Atomic persistence does not authorize an update; signed manifest and trust-root checks remain authoritative. |
+
+### T80 — Adaptive streaming renderer and OpenUI fallback identity (B1)
+
+| STRIDE category | Risk and control |
+|---|---|
+| Spoofing | A stale fallback frame can appear to belong to the latest model response; normalized response identity gates reuse. |
+| Tampering | Streamed markdown remains untrusted; existing escaping, CSP, and OpenUI sandboxing continue to constrain rendering. |
+| Repudiation | Intermediate render frames are not a durable audit trail; the backend final response remains the saved record. |
+| Information disclosure | Reusing a fallback DOM node for the wrong response could show prior content; identity comparison forces replacement on change. |
+| Denial of service | Repeated full-stream render and scroll reads can monopolize the WebView; adaptive intervals and memoization bound redundant work, though very large streams still consume memory. |
+| Elevation of privilege | Render cadence does not change bridge authorization or tool grants; existing B1 token and confirmation checks remain authoritative. |
+
 ## 3. Prioritized Remediation Backlog (Remediation Status)
 
 ### T62 — Stitch Loop operational metadata export (B9)
