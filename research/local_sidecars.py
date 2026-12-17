@@ -554,13 +554,15 @@ def check_runtime_admission(
     est_gb = _estimate_model_size_gb(
         model_name, size_gb, streaming_image=streaming_image
     )
-    snap = hardware_telemetry.HardwareTelemetry().get_system_snapshot()
-    tier = snap["budget"].compute_tier
 
     if gguf_path is not None:
         meta = model_resource_manager.inspect_gguf_metadata(gguf_path)
         if not meta.get("valid"):
             err = meta.get("error") or "Invalid GGUF header"
+            snap = hardware_telemetry.HardwareTelemetry(
+                cpu_sample_ms=0
+            ).get_system_snapshot()
+            tier = snap["budget"].compute_tier
             raw_avail = snap.get("avail_ram_mb")
             avail_ram_fallback = (
                 round(max(0.0, float(raw_avail)), 1) if raw_avail is not None else 0.0
@@ -579,13 +581,26 @@ def check_runtime_admission(
 
     if os.environ.get("HUGUR_KV_PHYSICS_ADMISSION", "1") != "0":
         try:
-            deep_snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=10)
+            deep_snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=0)
+            budget_info = (
+                deep_snap.get("budget") if isinstance(deep_snap, dict) else None
+            )
+            if isinstance(budget_info, dict):
+                tier = str(budget_info.get("compute_tier") or "BALANCED")
+            elif budget_info is not None and hasattr(budget_info, "compute_tier"):
+                tier = str(budget_info.compute_tier)
+            else:
+                tier = "BALANCED"
             solved = model_resource_manager.solve_optimal_runtime_profile(
                 model_name=model_name,
                 weight_gb=est_gb,
                 hw_snapshot=deep_snap,
                 gguf_path=gguf_path,
                 profile=profile,
+            )
+            vram_free_mb = solved.get("vram_free_mb")
+            vram_mb = (
+                vram_free_mb if vram_free_mb is not None else _detect_nvidia_vram_mb()
             )
             return {
                 "allowed": bool(solved["allowed"]),
@@ -606,7 +621,7 @@ def check_runtime_admission(
                     "wddm_spillover_risk", solved.get("vram_spillover_risk", False)
                 ),
                 "avail_ram_mb": solved["effective_ram_mb"],
-                "vram_mb": solved["vram_free_mb"] or _detect_nvidia_vram_mb(),
+                "vram_mb": vram_mb,
                 "reason": solved["advisory"],
             }
         except Exception as exc:
@@ -616,13 +631,28 @@ def check_runtime_admission(
                 exc,
                 exc_info=True,
             )
-            raw_avail = snap.get("avail_ram_mb")
-            avail_ram_fallback = (
-                round(max(0.0, float(raw_avail)), 1) if raw_avail is not None else 0.0
-            )
+            fallback_tier = "BALANCED"
+            avail_ram_fallback = 0.0
+            try:
+                snap = hardware_telemetry.HardwareTelemetry(
+                    cpu_sample_ms=0
+                ).get_system_snapshot()
+                budget_fb = snap.get("budget") if isinstance(snap, dict) else None
+                if isinstance(budget_fb, dict):
+                    fallback_tier = str(budget_fb.get("compute_tier") or "BALANCED")
+                elif budget_fb is not None and hasattr(budget_fb, "compute_tier"):
+                    fallback_tier = str(budget_fb.compute_tier)
+                raw_avail = snap.get("avail_ram_mb") if isinstance(snap, dict) else None
+                if raw_avail is not None:
+                    avail_ram_fallback = round(max(0.0, float(raw_avail)), 1)
+            except Exception as snap_exc:
+                _log.debug(
+                    "Fallback HardwareTelemetry snapshot failed during fail-closed admission: %s",
+                    snap_exc,
+                )
             return {
                 "allowed": False,
-                "tier": tier,
+                "tier": fallback_tier,
                 "fit_mode": "LOW_HEADROOM_WARN",
                 "recommended_gpu_layers": 0,
                 "recommended_ctx_size": 2048,
@@ -634,6 +664,8 @@ def check_runtime_admission(
                 ),
             }
 
+    snap = hardware_telemetry.HardwareTelemetry(cpu_sample_ms=0).get_system_snapshot()
+    tier = snap["budget"].compute_tier
     hw_fit = assess_model_hardware_fit(model_name, est_gb)
     raw_avail_ram = snap.get("avail_ram_mb")
     avail_ram = (
@@ -941,6 +973,7 @@ class SidecarRuntimeManager:
         self._llama_lock = threading.RLock()
         self._llama_proc: Optional[subprocess.Popen] = None
         self._loaded_model_path: Optional[Path] = None
+        self._loaded_mmproj_path: Optional[Path] = None
         self._active_requests: int = 0
         self._starting_count: int = 0
         self._last_llama_used_ts: float = 0.0
@@ -1061,6 +1094,7 @@ class SidecarRuntimeManager:
             proc = self._llama_proc
             self._llama_proc = None
             self._loaded_model_path = None
+            self._loaded_mmproj_path = None
             if proc is not None and proc.poll() is None:
                 try:
                     proc.terminate()
@@ -1120,13 +1154,52 @@ class SidecarRuntimeManager:
                         else "llama.cpp",
                         "model_type": "text",
                         "category": "Coding & Agentic Reasoning (Ternary 27B)",
+                        "mmproj_path": "",
+                        "external": False,
                     }
                 )
         for ext in load_external_gguf_entries():
-            ename = ext["name"]
-            if ename not in seen:
+            ename = str(ext.get("name") or "").strip()
+            if ename and ename.lower() not in seen and ename not in seen:
                 seen.add(ename)
+                seen.add(ename.lower())
                 out.append(ext)
+        # Merge externally indexed GGUF models from ~/.pai/gguf_index.json
+        try:
+            if __package__:
+                from . import model_hub
+            else:
+                import model_hub  # type: ignore[no-redef]
+            for im in model_hub.LocalGGUFIndexer().list_indexed_models():
+                iname = str(im.get("name") or "").strip()
+                ipath = str(im.get("path") or "").strip()
+                if not iname or not ipath or not Path(ipath).is_file():
+                    continue
+                if ingest._is_symlink_or_reparse(ipath):
+                    continue
+                if iname.lower() in seen or iname in seen:
+                    continue
+                seen.add(iname.lower())
+                out.append(
+                    {
+                        "name": iname,
+                        "path": ipath,
+                        "size_gb": round(float(im.get("size_gb") or 0.0), 2),
+                        "runtime": str(
+                            im.get("preferred_runtime")
+                            or im.get("runtime")
+                            or "llama.cpp"
+                        ),
+                        "model_type": "text",
+                        "category": f"Local GGUF ({im.get('quantization') or 'GGUF'})",
+                        "quantization": im.get("quantization") or "GGUF",
+                        "mmproj_path": str(im.get("mmproj_path") or ""),
+                        "watch_folder": str(im.get("watch_folder") or ""),
+                        "external": True,
+                    }
+                )
+        except Exception:
+            pass
         return out
 
     def list_installed_local_image_models(self) -> List[Dict[str, Any]]:
@@ -1174,13 +1247,19 @@ class SidecarRuntimeManager:
         return out
 
     def ensure_llama_server(
-        self, model_path: Optional[Path] = None, timeout: float = 45.0
+        self,
+        model_path: Optional[Path] = None,
+        timeout: float = 45.0,
+        mmproj_path: Optional[Path] = None,
     ) -> Tuple[bool, str]:
         """Ensures local llama-server is running on loopback after Gate 3 admission check."""
         parsed = urllib.parse.urlsplit(self.llama_endpoint)
         port = str(parsed.port or 11435)
         canonical_target = (
             self._canonical_model_path(model_path) if model_path is not None else None
+        )
+        canonical_mmproj = (
+            self._canonical_model_path(mmproj_path) if mmproj_path is not None else None
         )
 
         with self._llama_lock:
@@ -1195,13 +1274,17 @@ class SidecarRuntimeManager:
                     ):
                         self._llama_proc = None
                         self._loaded_model_path = None
+                        self._loaded_mmproj_path = None
                     if canonical_target is None:
                         self._last_llama_used_ts = time.time()
                         return (
                             True,
                             f"llama.cpp sidecar already running on 127.0.0.1:{port}.",
                         )
-                    if self._loaded_model_path == canonical_target:
+                    if (
+                        self._loaded_model_path == canonical_target
+                        and self._loaded_mmproj_path == canonical_mmproj
+                    ):
                         self._last_llama_used_ts = time.time()
                         return (
                             True,
@@ -1213,7 +1296,7 @@ class SidecarRuntimeManager:
                             return (
                                 False,
                                 f"External llama-server already running on 127.0.0.1:{port} "
-                                f"with an unknown loaded model; stop it before loading '{model_path.name}'.",
+                                f"with an unknown loaded model; stop it before loading '{Path(model_path).name}'.",
                             )
                     else:
                         # Managed server has a different (or unknown) loaded model -> stop before switching
@@ -1227,7 +1310,10 @@ class SidecarRuntimeManager:
                     if (
                         canonical_target is not None
                         and self._loaded_model_path is not None
-                        and self._loaded_model_path != canonical_target
+                        and (
+                            self._loaded_model_path != canonical_target
+                            or self._loaded_mmproj_path != canonical_mmproj
+                        )
                     ):
                         self.stop_llama_server()
                     else:
@@ -1235,6 +1321,7 @@ class SidecarRuntimeManager:
                 elif proc is not None:
                     self._llama_proc = None
                     self._loaded_model_path = None
+                    self._loaded_mmproj_path = None
 
             if warming_proc is not None:
                 deadline = time.time() + max(5.0, timeout)
@@ -1251,6 +1338,7 @@ class SidecarRuntimeManager:
                         if warming_proc.poll() is not None:
                             self._llama_proc = None
                             self._loaded_model_path = None
+                            self._loaded_mmproj_path = None
                             break
                     time.sleep(0.5)
                 else:
@@ -1264,9 +1352,9 @@ class SidecarRuntimeManager:
             with self._llama_lock:
                 existing_proc: Optional[subprocess.Popen] = None
                 if self._llama_proc is not None and self._llama_proc.poll() is None:
-                    if (
-                        canonical_target is None
-                        or self._loaded_model_path == canonical_target
+                    if canonical_target is None or (
+                        self._loaded_model_path == canonical_target
+                        and self._loaded_mmproj_path == canonical_mmproj
                     ):
                         existing_proc = self._llama_proc
                     else:
@@ -1274,15 +1362,24 @@ class SidecarRuntimeManager:
                 elif self._llama_proc is not None:
                     self._llama_proc = None
                     self._loaded_model_path = None
+                    self._loaded_mmproj_path = None
 
                 if existing_proc is None:
-                    target_gguf = model_path
+                    target_gguf = Path(model_path) if model_path is not None else None
+                    target_mmproj = Path(mmproj_path) if mmproj_path else None
                     if target_gguf is None:
                         installed = self.list_installed_gguf_models()
                         if not installed:
                             return False, "No GGUF model installed."
                         target_gguf = Path(installed[0]["path"])
+                        if target_mmproj is None and installed[0].get("mmproj_path"):
+                            target_mmproj = Path(str(installed[0]["mmproj_path"]))
                     canonical_target = self._canonical_model_path(target_gguf)
+                    canonical_mmproj = (
+                        self._canonical_model_path(target_mmproj)
+                        if target_mmproj is not None
+                        else None
+                    )
 
                     is_ternary = "ptq1" in target_gguf.name.lower()
                     bin_path = find_llama_server_binary(ternary_fork=is_ternary)
@@ -1296,6 +1393,15 @@ class SidecarRuntimeManager:
                         str(target_gguf)
                     ):
                         return False, "Invalid or symlinked GGUF model path rejected."
+
+                    if target_mmproj is not None:
+                        if not target_mmproj.is_file() or ingest._is_symlink_or_reparse(
+                            str(target_mmproj)
+                        ):
+                            return (
+                                False,
+                                "Invalid or symlinked mmproj projector path rejected.",
+                            )
 
                     size_gb = max(1.0, target_gguf.stat().st_size / (1024**3))
                     # Pre-inference memory reclaim: evict idle Ollama models & trim buffers before checking admission
@@ -1346,6 +1452,8 @@ class SidecarRuntimeManager:
                         "--reasoning-budget",
                         "512",
                     ]
+                    if target_mmproj is not None:
+                        cmd.extend(["--mmproj", str(target_mmproj)])
                     if adm.get("kv_on_gpu") is False:
                         cmd.append("--no-kv-offload")
                     if adm.get("cache_ram_mb"):
@@ -1365,11 +1473,13 @@ class SidecarRuntimeManager:
                         )
                         self._llama_proc = proc
                         self._loaded_model_path = canonical_target
+                        self._loaded_mmproj_path = canonical_mmproj
                         self._last_llama_used_ts = time.time()
                         self._start_idle_reaper()
                     except Exception as exc:
                         self._llama_proc = None
                         self._loaded_model_path = None
+                        self._loaded_mmproj_path = None
                         return False, f"Failed to launch llama-server: {exc}"
                     ready_msg = (
                         f"Started llama-server on 127.0.0.1:{port} "
@@ -1394,6 +1504,7 @@ class SidecarRuntimeManager:
                     if proc.poll() is not None:
                         self._llama_proc = None
                         self._loaded_model_path = None
+                        self._loaded_mmproj_path = None
                         return (
                             False,
                             "llama-server exited during startup (check model compatibility / RAM).",
@@ -1438,10 +1549,18 @@ class SidecarRuntimeManager:
         on_token: Optional[Any] = None,
         on_reasoning: Optional[Any] = None,
         abort_fn: Optional[Any] = None,
+        metrics_out: Optional[Dict[str, Any]] = None,
+        model_path: Optional[Path] = None,
+        mmproj_path: Optional[Path] = None,
     ) -> Tuple[bool, str]:
         """Queries loopback llama.cpp via SSE streaming with per-token stall tolerance & 503/500 resilience."""
         endpoint = _validate_loopback_url(self.llama_endpoint) + "/v1/chat/completions"
-        ok_up, msg_up = self._ensure_llama_server_for_model(model_name, timeout=50.0)
+        ok_up, msg_up = self._ensure_llama_server_for_model(
+            model_name,
+            timeout=50.0,
+            model_path=model_path,
+            mmproj_path=mmproj_path,
+        )
         if not ok_up:
             return False, msg_up
 
@@ -1453,12 +1572,15 @@ class SidecarRuntimeManager:
 
         with self._active_llama_request():
             for attempt in range(4):
-                payload = {
+                if isinstance(metrics_out, dict):
+                    metrics_out.clear()
+                payload: Dict[str, Any] = {
                     "model": model_name,
                     "messages": [{"role": "user", "content": cur_prompt}],
                     "temperature": float(temperature),
                     "max_tokens": safe_max_tokens,
                     "stream": True,
+                    "stream_options": {"include_usage": True},
                 }
                 if min_p and float(min_p) > 0.0:
                     payload["min_p"] = float(min_p)
@@ -1473,6 +1595,10 @@ class SidecarRuntimeManager:
                 )
                 pieces: List[str] = []
                 reasoning_pieces: List[str] = []
+                captured_timings: Optional[Dict[str, Any]] = None
+                captured_usage: Optional[Dict[str, Any]] = None
+                t_start = time.monotonic()
+                first_token_ts: Optional[float] = None
                 try:
                     with opener.open(req, timeout=per_token_timeout) as resp:
                         hdrs = getattr(resp, "headers", None) or {}
@@ -1493,6 +1619,11 @@ class SidecarRuntimeManager:
                                     continue
                                 if line.startswith("{"):
                                     obj = json.loads(line)
+                                    if isinstance(obj, dict):
+                                        if isinstance(obj.get("timings"), dict):
+                                            captured_timings = obj["timings"]
+                                        if isinstance(obj.get("usage"), dict):
+                                            captured_usage = obj["usage"]
                                     ch0 = self._extract_first_choice(obj)
                                     msg_obj = (
                                         ch0.get("message")
@@ -1502,8 +1633,12 @@ class SidecarRuntimeManager:
                                     full_c = msg_obj.get("content") or ""
                                     full_r = msg_obj.get("reasoning_content") or ""
                                     if full_c:
+                                        if first_token_ts is None:
+                                            first_token_ts = time.monotonic()
                                         pieces.append(full_c)
                                     if full_r:
+                                        if first_token_ts is None:
+                                            first_token_ts = time.monotonic()
                                         reasoning_pieces.append(full_r)
                                     break
                                 if not line.startswith("data:"):
@@ -1513,6 +1648,11 @@ class SidecarRuntimeManager:
                                     break
                                 try:
                                     ev = json.loads(data_str)
+                                    if isinstance(ev, dict):
+                                        if isinstance(ev.get("timings"), dict):
+                                            captured_timings = ev["timings"]
+                                        if isinstance(ev.get("usage"), dict):
+                                            captured_usage = ev["usage"]
                                     ch0 = self._extract_first_choice(ev)
                                     delta = (
                                         ch0.get("delta")
@@ -1522,19 +1662,29 @@ class SidecarRuntimeManager:
                                     tok = delta.get("content") or ""
                                     rtok = delta.get("reasoning_content") or ""
                                     if tok:
+                                        if first_token_ts is None:
+                                            first_token_ts = time.monotonic()
                                         pieces.append(tok)
                                         if callable(on_token):
                                             try:
                                                 on_token(tok)
                                             except Exception:
-                                                pass
+                                                _log.debug(
+                                                    "query_llama_cpp on_token callback error",
+                                                    exc_info=True,
+                                                )
                                     if rtok:
+                                        if first_token_ts is None:
+                                            first_token_ts = time.monotonic()
                                         reasoning_pieces.append(rtok)
                                         if callable(on_reasoning):
                                             try:
                                                 on_reasoning(rtok)
                                             except Exception:
-                                                pass
+                                                _log.debug(
+                                                    "query_llama_cpp on_reasoning callback error",
+                                                    exc_info=True,
+                                                )
                                     msg_obj = (
                                         ch0.get("message")
                                         if isinstance(ch0.get("message"), dict)
@@ -1542,14 +1692,22 @@ class SidecarRuntimeManager:
                                     )
                                     msg_full = msg_obj.get("content") or ""
                                     if msg_full and not pieces:
+                                        if first_token_ts is None:
+                                            first_token_ts = time.monotonic()
                                         pieces.append(msg_full)
                                         if callable(on_token):
                                             try:
                                                 on_token(msg_full)
                                             except Exception:
-                                                pass
+                                                _log.debug(
+                                                    "query_llama_cpp on_token full-message callback error",
+                                                    exc_info=True,
+                                                )
                                 except Exception:
-                                    pass
+                                    _log.debug(
+                                        "query_llama_cpp SSE chunk parse error",
+                                        exc_info=True,
+                                    )
                         else:
                             raw_txt = (
                                 resp.read(8 * 1024 * 1024)
@@ -1566,6 +1724,11 @@ class SidecarRuntimeManager:
                                         break
                                     try:
                                         ev = json.loads(data_str)
+                                        if isinstance(ev, dict):
+                                            if isinstance(ev.get("timings"), dict):
+                                                captured_timings = ev["timings"]
+                                            if isinstance(ev.get("usage"), dict):
+                                                captured_usage = ev["usage"]
                                         ch0 = self._extract_first_choice(ev)
                                         delta = (
                                             ch0.get("delta")
@@ -1575,13 +1738,25 @@ class SidecarRuntimeManager:
                                         tok = delta.get("content") or ""
                                         rtok = delta.get("reasoning_content") or ""
                                         if tok:
+                                            if first_token_ts is None:
+                                                first_token_ts = time.monotonic()
                                             pieces.append(tok)
                                         if rtok:
+                                            if first_token_ts is None:
+                                                first_token_ts = time.monotonic()
                                             reasoning_pieces.append(rtok)
                                     except Exception:
-                                        pass
+                                        _log.debug(
+                                            "query_llama_cpp buffered SSE chunk parse error",
+                                            exc_info=True,
+                                        )
                             elif raw_txt:
                                 obj = json.loads(raw_txt)
+                                if isinstance(obj, dict):
+                                    if isinstance(obj.get("timings"), dict):
+                                        captured_timings = obj["timings"]
+                                    if isinstance(obj.get("usage"), dict):
+                                        captured_usage = obj["usage"]
                                 ch0 = self._extract_first_choice(obj)
                                 msg_obj = (
                                     ch0.get("message")
@@ -1591,9 +1766,27 @@ class SidecarRuntimeManager:
                                 full_c = msg_obj.get("content") or ""
                                 full_r = msg_obj.get("reasoning_content") or ""
                                 if full_c:
+                                    if first_token_ts is None:
+                                        first_token_ts = time.monotonic()
                                     pieces.append(full_c)
                                 if full_r:
+                                    if first_token_ts is None:
+                                        first_token_ts = time.monotonic()
                                     reasoning_pieces.append(full_r)
+
+                    wall_elapsed_ms = round((time.monotonic() - t_start) * 1000.0, 2)
+                    if isinstance(metrics_out, dict):
+                        metrics_out["engine"] = "llama.cpp"
+                        metrics_out["model"] = model_name
+                        metrics_out["wall_elapsed_ms"] = wall_elapsed_ms
+                        if first_token_ts is not None:
+                            metrics_out["ttft_ms"] = round(
+                                (first_token_ts - t_start) * 1000.0, 2
+                            )
+                        if captured_timings is not None:
+                            metrics_out["timings"] = captured_timings
+                        if captured_usage is not None:
+                            metrics_out["usage"] = captured_usage
 
                     self._last_llama_used_ts = time.time()
                     content = "".join(pieces).strip()
@@ -1638,19 +1831,34 @@ class SidecarRuntimeManager:
         return False, "llama.cpp sidecar did not return a valid completion."
 
     def _ensure_llama_server_for_model(
-        self, model_name: str, timeout: float = 50.0
+        self,
+        model_name: str,
+        timeout: float = 50.0,
+        model_path: Optional[Path] = None,
+        mmproj_path: Optional[Path] = None,
     ) -> Tuple[bool, str]:
         """Ensure loopback llama-server is running for the requested GGUF model."""
-        installed = self.list_installed_gguf_models()
-        low_m = (model_name or "").strip().lower()
-        matched = next(
-            (m for m in installed if m["name"] == low_m),
-            installed[0] if installed else None,
-        )
-        if not matched:
-            return False, f"Model '{model_name}' not installed in ~/.pai/models/gguf/."
+        resolved_model_path = Path(model_path) if model_path is not None else None
+        resolved_mmproj_path = Path(mmproj_path) if mmproj_path is not None else None
+        if resolved_model_path is None:
+            installed = self.list_installed_gguf_models()
+            low_m = (model_name or "").strip().lower()
+            matched = next(
+                (m for m in installed if m["name"].lower() == low_m),
+                installed[0] if installed else None,
+            )
+            if not matched:
+                return (
+                    False,
+                    f"Model '{model_name}' not installed in ~/.pai/models/gguf/ or indexed watch folders.",
+                )
+            resolved_model_path = Path(matched["path"])
+            if resolved_mmproj_path is None and matched.get("mmproj_path"):
+                resolved_mmproj_path = Path(str(matched["mmproj_path"]))
         return self.ensure_llama_server(
-            model_path=Path(matched["path"]), timeout=timeout
+            model_path=resolved_model_path,
+            mmproj_path=resolved_mmproj_path,
+            timeout=timeout,
         )
 
     def query_llama_cpp_openai_chat(
