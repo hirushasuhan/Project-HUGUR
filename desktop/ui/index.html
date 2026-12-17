@@ -280,10 +280,18 @@
               <svg class="theme-icon icon-sun hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
               <span id="theme-mode-text" class="theme-mode-text">Dark</span>
             </button>
+            <!-- Centralized Trust Shield & Security Drawer Toggle -->
+            <button type="button" id="security-drawer-toggle" class="security-drawer-toggle-btn" title="Toggle Security &amp; Verification Drawer" aria-expanded="false" aria-controls="security-verification-drawer">
+              <span class="sd-indicator-dot" id="security-drawer-dot"></span>
+              <span>Security Drawer</span>
+              <span class="sd-count-badge hidden" id="security-drawer-count">0</span>
+            </button>
           </div>
         </div>
       </header>
 
+      <!-- Workspace Body: Primary Views + Collapsible Right-Side Security & Verification Drawer -->
+      <div class="workspace-body" id="workspace-body">
       <!-- View Containers -->
       <div class="views-wrapper">
         
@@ -1113,6 +1121,69 @@
                 </div>
               </aside>
             </div>
+
+            <!-- Recommended Models (1-Click Install & Curated Catalog Refresh) -->
+            <div class="glass-card mt-4 mb-4">
+              <div class="rec-card-header-row">
+                <div>
+                  <h3 class="card-title flex-center-gap" style="margin-bottom: 4px;">
+                    <svg class="title-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+                    <span>Recommended Models for Coding, Reasoning &amp; Vision (1-Click Install)</span>
+                  </h3>
+                  <p class="text-muted mb-0">High-performance open weights calibrated for coding, fast chat, deep multi-agent reasoning, and multimodal computer vision.</p>
+                </div>
+                <div class="rec-header-actions">
+                  <span class="rec-sync-status font-mono-target" id="recommended-sync-status">Cached defaults</span>
+                  <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-refresh-recommended" title="Fetch latest remote catalog and refresh recommended models">
+                    <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                    <span>Check for Updates</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Compact Filter Toolbar -->
+              <div class="rec-filter-toolbar">
+                <div class="rec-filter-search-wrap">
+                  <svg class="rec-filter-search-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+                  <input type="text" id="recommended-filter-input" class="form-input font-mono-target rec-filter-input" placeholder="Filter models by name or tag..." aria-label="Filter recommended models by name, tag, or description" />
+                </div>
+                <div class="rec-category-pills" id="recommended-category-pills" role="group" aria-label="Model categories">
+                  <button type="button" class="rec-category-pill active" data-category="all" aria-pressed="true">All</button>
+                  <button type="button" class="rec-category-pill" data-category="coding" aria-pressed="false">Coding</button>
+                  <button type="button" class="rec-category-pill" data-category="reasoning" aria-pressed="false">Reasoning</button>
+                  <button type="button" class="rec-category-pill" data-category="vision" aria-pressed="false">Vision</button>
+                </div>
+              </div>
+
+              <div class="recommended-models-grid" id="recommended-models-grid">
+                <div class="loading-spinner">Checking models...</div>
+              </div>
+            </div>
+
+            <!-- Direct Hugging Face GGUF Live Search & Hardware Fit Explorer -->
+            <div class="glass-card mt-4" id="discover-models-card">
+              <div class="flex-between mb-3" style="flex-wrap: wrap; gap: 10px;">
+                <h3 class="card-title flex-center-gap" style="margin-bottom: 0;">
+                  <svg class="title-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><path d="M21 21l-4.35-4.35"></path></svg>
+                  <span>Discover &amp; Search GGUF Models</span>
+                </h3>
+                <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-discover-refresh" title="Refresh catalog and re-run active search">
+                  <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                  <span>Check for Updates</span>
+                </button>
+              </div>
+              <div class="hf-search-bar mb-3">
+                <input type="text" id="hf-search-input" class="form-input font-mono-target" placeholder="Search Hugging Face GGUF models... (e.g. qwen2.5-coder, llama-3.2)" aria-label="Search Hugging Face GGUF models" />
+                <button type="button" id="btn-hf-search" class="btn btn-primary btn-sm">Search</button>
+              </div>
+              <div id="hf-offline-notice" class="hf-offline-notice hidden" role="status">
+                <span class="hf-offline-dot"></span>
+                <span id="hf-offline-notice-text">Offline Mode is active. Enable Internet in the top bar to search Hugging Face GGUF models.</span>
+              </div>
+              <div id="hf-search-results" class="hf-search-results">
+                <div class="text-muted text-xs font-mono">Search Hugging Face for GGUF repositories to compare quantizations and live GPU/RAM fit badges.</div>
+              </div>
+            </div>
           </div>
 
           <!-- TAB 2: LOCAL LIBRARIES -->
@@ -1143,8 +1214,13 @@
                 <div class="hub-storage-controls">
                   <span class="storage-free-badge" id="storage-free-display">-- GB Free</span>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-change-model-path">Change Storage Folder</button>
+                  <button type="button" class="btn btn-secondary btn-xs flex-center-gap" id="btn-import-local-gguf" title="Link an existing local folder of .gguf weights without copying files">
+                    <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                    <span>Import Local GGUF</span>
+                  </button>
                 </div>
               </div>
+              <div class="linked-gguf-roots-bar" id="linked-gguf-roots-bar" aria-label="Linked External GGUF Folders"></div>
             </div>
 
             <!-- Indexed External GGUF Models -->
@@ -1181,33 +1257,92 @@
               <div class="hub-empty-state">No downloads in queue. Select a model in Discover to queue a download.</div>
             </div>
 
-            <!-- Quick Custom Ollama Tag Pull (Backward Compatible) -->
-            <div class="glass-card mt-4 hub-quick-pull-card">
-              <h3 class="card-title text-sm mb-2">Direct Ollama Tag Pull</h3>
-              <div class="hub-quick-pull-row">
-                <input type="text" id="pull-model-name" class="form-input font-mono-target" placeholder="e.g. deepseek-r1:14b, qwen2.5-coder:7b, mistral:7b" />
-                <input type="text" id="pull-model-target-path" class="form-input font-mono-target" placeholder="Uses active model storage folder" />
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-pull-path">Browse</button>
-                <button type="button" id="btn-pull-model" class="btn btn-primary btn-sm">Pull Tag</button>
+            <!-- Install Any Custom Model Card (Tabbed: Pull Remote Tag | Import Local GGUF) -->
+            <div class="glass-card mt-4 mb-4" id="custom-model-install-card">
+              <div class="custom-model-card-header">
+                <h3 class="card-title flex-center-gap" style="margin-bottom: 0;">
+                  <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                  <span>Install Any Custom Model</span>
+                </h3>
+                <div class="custom-model-tabs" role="tablist" aria-label="Custom model install method">
+                  <button type="button" id="tab-custom-pull" class="custom-model-tab active" role="tab" aria-selected="true" aria-controls="panel-custom-pull">Pull Remote Tag</button>
+                  <button type="button" id="tab-custom-gguf" class="custom-model-tab" role="tab" aria-selected="false" aria-controls="panel-custom-gguf">Import Local GGUF</button>
+                </div>
               </div>
-              <div id="pull-progress-container" class="pull-progress hidden mt-3">
-                <div class="progress-bar-bg">
-                  <div id="pull-progress-bar" class="progress-bar-fill" style="width: 0%"></div>
+
+              <!-- Tab 1: Pull Remote Tag (Ollama or hf.co GGUF) -->
+              <div id="panel-custom-pull" class="custom-model-tabpanel" role="tabpanel" aria-labelledby="tab-custom-pull">
+                <p class="text-muted mb-3">Pull any open-weight model from the Ollama library or Hugging Face GGUF registry (e.g. <code>deepseek-r1:1.5b</code>, <code>mistral:7b</code>, <code>hf.co/&lt;user&gt;/&lt;repo&gt;:&lt;quant&gt;</code> such as <code>hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M</code>) into your selected storage path.</p>
+                <div class="custom-pull-form-grid mb-3">
+                  <div class="form-group mb-2">
+                    <label class="form-label" for="pull-model-name">Model Tag or Hugging Face GGUF Identifier</label>
+                    <input type="text" id="pull-model-name" class="form-input font-mono-target" placeholder="e.g. deepseek-r1:1.5b, hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M" required />
+                    <div id="pull-model-validation-msg" class="gguf-inline-error hidden" role="alert"></div>
+                  </div>
+                  <div class="form-group mb-2">
+                    <label class="form-label" for="pull-model-target-path">Target Download Directory</label>
+                    <div class="input-with-button">
+                      <input type="text" id="pull-model-target-path" class="form-input font-mono-target" placeholder="Uses active model storage folder" />
+                      <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-pull-path">Browse</button>
+                    </div>
+                  </div>
                 </div>
-                <div class="progress-info flex-between mb-2">
-                  <span id="pull-status-text">Downloading layers...</span>
-                  <span id="pull-percent-text">0%</span>
+                <button type="button" id="btn-pull-model" class="btn btn-primary btn-sm flex-center-gap">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                  <span>Start Download &amp; Install</span>
+                </button>
+
+                <div id="pull-progress-container" class="pull-progress hidden mt-3">
+                  <div class="progress-bar-bg">
+                    <div id="pull-progress-bar" class="progress-bar-fill" style="width: 0%"></div>
+                  </div>
+                  <div class="progress-info flex-between mb-2">
+                    <span id="pull-status-text">Downloading layers...</span>
+                    <span id="pull-percent-text">0%</span>
+                  </div>
+                  <div class="progress-page-actions flex-between">
+                    <button type="button" class="btn btn-secondary btn-xs flex-center-gap" id="btn-expand-download-modal" title="View detailed progress popup">
+                      <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+                      <span>View Details Popup</span>
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-xs flex-center-gap text-danger" id="btn-page-pause-download" title="Pause or cancel active download">
+                      <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
+                      <span>Pause / Cancel</span>
+                    </button>
+                  </div>
                 </div>
-                <div class="progress-page-actions flex-between">
-                  <button type="button" class="btn btn-secondary btn-xs" id="btn-expand-download-modal">View Details Popup</button>
-                  <button type="button" class="btn btn-secondary btn-xs text-danger" id="btn-page-pause-download">Pause / Cancel</button>
+              </div>
+
+              <!-- Tab 2: Import Local GGUF -->
+              <div id="panel-custom-gguf" class="custom-model-tabpanel hidden" role="tabpanel" aria-labelledby="tab-custom-gguf">
+                <div class="gguf-picker-row">
+                  <input type="text" id="gguf-import-path" class="form-input font-mono-target" placeholder="Select .gguf file or folder..." aria-label="Local GGUF file or folder path" />
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-gguf">Browse GGUF</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-gguf-folder" title="Select a folder containing .gguf files">Browse Folder</button>
+                </div>
+
+                <div id="gguf-import-error" class="gguf-inline-error hidden" role="alert"></div>
+
+                <div id="gguf-inspect-preview" class="gguf-inspect-preview hidden" aria-live="polite"></div>
+
+                <div class="gguf-runtime-row">
+                  <span class="gguf-runtime-label font-mono-target">TARGET RUNTIME:</span>
+                  <label class="gguf-runtime-option">
+                    <input type="radio" name="gguf-runtime" value="ollama" checked />
+                    <span>Register in Ollama</span>
+                  </label>
+                  <label class="gguf-runtime-option">
+                    <input type="radio" name="gguf-runtime" value="llamacpp" />
+                    <span>Link to llama.cpp</span>
+                  </label>
+                </div>
+
+                <div class="gguf-actions-row">
+                  <button type="button" id="btn-register-gguf" class="btn btn-primary btn-sm">Register Local Model</button>
                 </div>
               </div>
             </div>
           </div>
-
-          <!-- Hidden compatibility anchor for legacy recommended grid callers -->
-          <div id="recommended-models-grid" class="hidden" aria-hidden="true"></div>
 
           <!-- Fine-Tuning Lab (Unsloth 4-bit QLoRA + Secret-Scrubbed ShareGPT + GGUF/Colab Export) -->
           <div class="glass-card mt-4" id="finetune-lab-card">
@@ -1977,7 +2112,7 @@
                     </svg>
                     <div>
                       <strong class="text-success" id="update-ready-title">Update Ready to Install!</strong>
-                      <p class="text-xs text-muted mb-0" id="update-ready-desc">Update staged. Restart HUGUR Studio to apply.</p>
+                      <p class="text-xs text-muted mb-0" id="update-ready-desc">Update package staged. Review verification checklist before restarting.</p>
                     </div>
                   </div>
                   <button type="button" class="btn btn-success btn-sm flex-center-gap" id="btn-restart-for-update">
@@ -2652,6 +2787,84 @@
         </section>
 
       </div>
+      <!-- Persistent Collapsible Right-Side Security & Verification Drawer -->
+      <aside id="security-verification-drawer" class="security-drawer collapsed" aria-label="Security &amp; Verification Drawer">
+        <div class="sd-header">
+          <div class="sd-header-title">
+            <svg class="sd-shield-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l7 4v5c0 5-3.5 8.5-7 9-3.5-.5-7-4-7-9V7l7-4z"></path>
+            </svg>
+            <h2>Security &amp; Verification</h2>
+          </div>
+          <div class="sd-header-controls">
+            <span class="sd-mode-pill" id="sd-mode-pill">DOCKED</span>
+            <button type="button" id="btn-close-security-drawer" class="sd-close-btn" title="Collapse Security Drawer" aria-label="Collapse Security Drawer">&times;</button>
+          </div>
+        </div>
+
+        <div class="sd-scroll-body">
+          <!-- Section 1: Pending Approval Queue -->
+          <section class="sd-section" id="sd-pending-section">
+            <div class="sd-section-head">
+              <h3 class="sd-section-title">PENDING APPROVAL (<span id="sd-pending-count">0</span>)</h3>
+              <span class="sd-indicator-dot amber hidden" id="sd-pending-dot"></span>
+            </div>
+            <div id="sd-pending-list" class="sd-pending-list">
+              <div class="sd-empty-state">No pending approvals. Mutating terminal commands, desktop actions, and MCP tool executions appear here.</div>
+            </div>
+            <div id="sd-resolved-wrap" class="sd-resolved-wrap hidden">
+              <div class="sd-sub-heading">RECENT DECISIONS</div>
+              <div id="sd-resolved-list" class="sd-resolved-list"></div>
+            </div>
+          </section>
+
+          <!-- Section 2: Update Verification Checklist -->
+          <section class="sd-section" id="sd-update-section">
+            <div class="sd-section-head">
+              <h3 class="sd-section-title">UPDATE VERIFICATION &middot; <span id="sd-update-version-label">v&mdash;</span></h3>
+            </div>
+            <div class="sd-verif-card" id="sd-verif-card">
+              <div class="sd-verif-row">
+                <span class="sd-verif-label">Ed25519 Signature</span>
+                <span class="sd-verif-val" id="sd-verif-signature">Not Checked</span>
+              </div>
+              <div class="sd-verif-row">
+                <span class="sd-verif-label">SHA-256 Digest</span>
+                <span class="sd-verif-val" id="sd-verif-digest">Not Checked</span>
+              </div>
+              <div class="sd-verif-row">
+                <span class="sd-verif-label">Trust Root</span>
+                <span class="sd-verif-val" id="sd-verif-trust-root">Local Key Ready</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Section 3: Interactive MCP Policy Matrix -->
+          <section class="sd-section" id="sd-mcp-section">
+            <div class="sd-section-head">
+              <h3 class="sd-section-title">MCP POLICY MATRIX</h3>
+            </div>
+            <div class="sd-mcp-table-wrap">
+              <table class="sd-mcp-table" aria-label="MCP Policy Matrix">
+                <thead>
+                  <tr>
+                    <th>SERVER</th>
+                    <th class="sd-col-center">ENABLED</th>
+                    <th class="sd-col-center">READ-ONLY</th>
+                    <th class="sd-col-center">LOCKDOWN</th>
+                  </tr>
+                </thead>
+                <tbody id="sd-mcp-matrix-body">
+                  <tr>
+                    <td colspan="4" class="sd-mcp-empty">No MCP servers configured.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </aside>
+      </div>
 
       <!-- Global Collapsible Bottom Developer Log Drawer -->
       <section class="developer-log-drawer hidden" id="developer-log-drawer" aria-label="Developer Logs Drawer">
@@ -3287,6 +3500,21 @@
           <div class="meta-item"><span class="meta-label">Published:</span> <span id="modal-rel-date">-</span></div>
           <div class="meta-item"><span class="meta-label">Payload Size:</span> <span id="modal-rel-size">~2.3 MB</span></div>
           <div class="meta-item"><span class="meta-label">Security:</span> <span id="modal-security-badge" class="badge badge-warn text-xs">Unverified Release</span></div>
+        </div>
+
+        <div class="sd-verif-card mb-3" id="modal-update-verification-checklist">
+          <div class="sd-verif-row">
+            <span class="sd-verif-label">Ed25519 Signature</span>
+            <span class="sd-verif-val" id="modal-verif-signature">Not Checked</span>
+          </div>
+          <div class="sd-verif-row">
+            <span class="sd-verif-label">SHA-256 Digest</span>
+            <span class="sd-verif-val" id="modal-verif-digest">Not Checked</span>
+          </div>
+          <div class="sd-verif-row">
+            <span class="sd-verif-label">Trust Root</span>
+            <span class="sd-verif-val" id="modal-verif-trust-root">Local Key Ready</span>
+          </div>
         </div>
 
         <h4 class="mb-2" style="font-size: 13px; font-weight: 600;">What's New in this Release:</h4>
