@@ -12,6 +12,49 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 
 
+# Matches inline CSS `color: #hex` or `color: var(..., #hex)` while ignoring
+# `background-color:` / `border-color:` properties.
+_INLINE_HEX_TEXT_COLOR_RE = re.compile(
+    r"(?<![a-zA-Z0-9_-])color\s*:\s*(?:#[0-9a-fA-F]{3,8}\b|var\([^)]*#[0-9a-fA-F]{3,8}\b[^)]*\))"
+)
+
+
+def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
+    value = hex_color.lstrip("#")
+    if len(value) == 3:
+        value = "".join(ch * 2 for ch in value)
+    if len(value) != 6:
+        raise ValueError(f"Unsupported hex color format: {hex_color}")
+    return (int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16))
+
+
+def _relative_luminance(hex_color: str) -> float:
+    def _channel(c: int) -> float:
+        srgb = c / 255.0
+        return srgb / 12.92 if srgb <= 0.04045 else ((srgb + 0.055) / 1.055) ** 2.4
+
+    r, g, b = _hex_to_rgb(hex_color)
+    return 0.2126 * _channel(r) + 0.7152 * _channel(g) + 0.0722 * _channel(b)
+
+
+def _contrast_ratio(fg_hex: str, bg_hex: str) -> float:
+    l1 = _relative_luminance(fg_hex)
+    l2 = _relative_luminance(bg_hex)
+    lighter, darker = max(l1, l2), min(l1, l2)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _strip_fixed_dark_overlay(html_text: str) -> str:
+    """Exclude #startup-resource-overlay, which pairs light text with a fixed #070b14 backdrop."""
+    return re.sub(
+        r'<div\s+id="startup-resource-overlay"[^>]*>.*?</div>\s*</div>',
+        "",
+        html_text,
+        count=1,
+        flags=re.S,
+    )
+
+
 class _AccessibilityHTMLParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
@@ -200,6 +243,133 @@ class TestDesktopAccessibility(unittest.TestCase):
             1,
             "All chatHistorySidebar collapse toggles must go through setChatHistoryCollapsed",
         )
+
+    def test_light_theme_tokens_meet_wcag_aa_contrast(self) -> None:
+        light_block_match = re.search(
+            r"body\.light-theme\s*\{(.*?)\}",
+            self.style_css,
+            re.S,
+        )
+        self.assertIsNotNone(
+            light_block_match,
+            "body.light-theme block must be defined in desktop/ui/style.css",
+        )
+        tokens = dict(
+            re.findall(
+                r"(--[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{3,8})\s*;",
+                light_block_match.group(1),
+            )
+        )
+        bg_base = tokens.get("--bg-base", "").lower()
+        self.assertEqual(bg_base, "#ffffff", "Light theme --bg-base must be #ffffff")
+
+        # Negative control: the previously hardcoded inline hex colors fail WCAG 2.2 AA (4.5:1)
+        for legacy_hex in (
+            "#4ade80",
+            "#f87171",
+            "#38bdf8",
+            "#10b981",
+            "#f59e0b",
+            "#94a3b8",
+        ):
+            self.assertLess(
+                _contrast_ratio(legacy_hex, bg_base),
+                4.5,
+                f"Expected legacy hex {legacy_hex} to fail 4.5:1 contrast on {bg_base}",
+            )
+
+        required_text_tokens = (
+            "--text-main",
+            "--text-primary",
+            "--text-secondary",
+            "--text-muted",
+            "--text-dim",
+            "--accent-blue",
+            "--accent-green",
+            "--accent-amber",
+            "--accent-red",
+        )
+        for token in required_text_tokens:
+            self.assertIn(
+                token,
+                tokens,
+                f"Missing {token} in body.light-theme",
+            )
+            ratio = _contrast_ratio(tokens[token], bg_base)
+            self.assertGreaterEqual(
+                ratio,
+                4.5,
+                f"Light-theme token {token} ({tokens[token]}) contrast {ratio:.2f}:1 "
+                f"on {bg_base} is below WCAG 2.2 AA 4.5:1 minimum",
+            )
+
+    def test_no_inline_hex_text_colors_on_themed_surfaces(self) -> None:
+        # Negative controls: scanner must detect raw inline hex and var() hex fallbacks
+        self.assertIsNotNone(
+            _INLINE_HEX_TEXT_COLOR_RE.search('style="color: #4ade80;"')
+        )
+        self.assertIsNotNone(
+            _INLINE_HEX_TEXT_COLOR_RE.search('style="color: var(--warning, #f59e0b);"')
+        )
+        self.assertIsNone(
+            _INLINE_HEX_TEXT_COLOR_RE.search(
+                'style="background-color: #070b14; color: var(--accent-blue);"'
+            )
+        )
+
+        themed_html = _strip_fixed_dark_overlay(self.index_html)
+        self.assertNotIn("startup-resource-overlay", themed_html)
+        self.assertIn("desktop-titlebar", themed_html)
+
+        html_violations = _INLINE_HEX_TEXT_COLOR_RE.findall(themed_html)
+        self.assertEqual(
+            html_violations,
+            [],
+            f"Inline hex text colors found in desktop/ui/index.html: {html_violations}",
+        )
+
+        js_violations = _INLINE_HEX_TEXT_COLOR_RE.findall(self.app_js)
+        self.assertEqual(
+            js_violations,
+            [],
+            f"Inline hex text colors found in desktop/ui/app.js: {js_violations}",
+        )
+
+        # Verify getUpdateVerificationMeta uses semantic CSS custom properties, not raw hex
+        verif_meta_match = re.search(
+            r"function getUpdateVerificationMeta\(mode\)\s*\{(.*?)\n\}",
+            self.app_js,
+            re.S,
+        )
+        self.assertIsNotNone(
+            verif_meta_match,
+            "getUpdateVerificationMeta must be defined in desktop/ui/app.js",
+        )
+        verif_meta_body = verif_meta_match.group(1)
+        accent_values = re.findall(r'accentColor\s*:\s*"([^"]+)"', verif_meta_body)
+        self.assertTrue(accent_values, "getUpdateVerificationMeta must set accentColor")
+        for val in accent_values:
+            self.assertTrue(
+                val.startswith("var(--"),
+                f"accentColor must reference a CSS theme token, found: {val}",
+            )
+        tone_classes = re.findall(r'textToneClass\s*:\s*"([^"]+)"', verif_meta_body)
+        self.assertEqual(
+            set(tone_classes),
+            {"text-success", "text-warning", "text-muted"},
+            f"Unexpected textToneClass values in getUpdateVerificationMeta: {tone_classes}",
+        )
+
+        # Verify #lifecycle-tray-disabled-reason uses text-warning without undefined --warning
+        self.assertIn("lifecycle-tray-disabled-reason", self.parsed.elements_by_id)
+        _, tray_attrs = self.parsed.elements_by_id["lifecycle-tray-disabled-reason"]
+        self.assertIn("text-warning", tray_attrs.get("class", "").split())
+        self.assertNotIn("--warning", tray_attrs.get("style", ""))
+
+        # Verify #floating-update-pct does not carry .text-accent (!important conflict)
+        self.assertIn("floating-update-pct", self.parsed.elements_by_id)
+        _, pct_attrs = self.parsed.elements_by_id["floating-update-pct"]
+        self.assertNotIn("text-accent", pct_attrs.get("class", "").split())
 
 
 if __name__ == "__main__":
