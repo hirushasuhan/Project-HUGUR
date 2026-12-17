@@ -870,6 +870,7 @@ def _create_thread_pool(max_workers: int, thread_name_prefix: str) -> Any:
 
 
 workspace_guard = _LazyModuleProxy("workspace_guard", loader=_import_desktop_module)
+_atomic_io_mod = _LazyModuleProxy("atomic_io")
 _subprocess_win32_mod = _LazyModuleProxy("subprocess_win32")
 no_window_kwargs = _LazySymbolProxy(_subprocess_win32_mod, "no_window_kwargs")
 _cloud_ai_mod = _LazyModuleProxy("cloud_ai")
@@ -2068,24 +2069,7 @@ class ChatJobManager:
     @staticmethod
     def _atomic_write_json(target: Path, payload: Dict[str, Any]) -> None:
         """Atomically writes JSON to a dot-prefixed temp file in target.parent and replaces target."""
-        raw_json = json.dumps(payload, indent=2, ensure_ascii=False)
-        tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
-        try:
-            tmp.write_text(raw_json, encoding="utf-8")
-            for attempt in range(4):
-                try:
-                    os.replace(tmp, target)
-                    return
-                except PermissionError:
-                    if attempt == 3:
-                        raise
-                    time.sleep(0.02 * (attempt + 1))
-        except Exception:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise
+        _atomic_io_mod.atomic_write_json(target, payload, indent=2, ensure_ascii=False)
 
     def register_job(
         self,
@@ -5020,43 +5004,18 @@ def _load_desktop_config() -> Dict[str, Any]:
 def _save_desktop_config(updates: Dict[str, Any]) -> bool:
     """Atomically merge and persist updates into desktop_config.json using os.replace."""
     cfg_path = get_pai_config_path()
-    tmp_path: Optional[str] = None
     with _DESKTOP_CONFIG_LOCK:
         try:
-            cfg_path.parent.mkdir(parents=True, exist_ok=True)
             data = _load_desktop_config()
             data.update(updates)
-            fd, tmp_path = tempfile.mkstemp(
-                prefix=".desktop_config_",
-                suffix=".tmp",
-                dir=str(cfg_path.parent),
+            _atomic_io_mod.atomic_write_json(
+                cfg_path, data, indent=2, ensure_ascii=True
             )
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
-                    json.dump(data, tmp_file, indent=2)
-                    tmp_file.flush()
-                    os.fsync(tmp_file.fileno())
-            except Exception:
-                _log.debug(
-                    "_save_desktop_config failed while writing temp file", exc_info=True
-                )
-                raise
-            os.replace(tmp_path, cfg_path)
-            tmp_path = None
             return True
         except Exception:
             _log.debug(
                 "_save_desktop_config failed to persist %s", cfg_path, exc_info=True
             )
-            if tmp_path:
-                try:
-                    os.unlink(tmp_path)
-                except Exception:
-                    _log.debug(
-                        "_save_desktop_config failed to clean up temp file %s",
-                        tmp_path,
-                        exc_info=True,
-                    )
             return False
 
 
@@ -5759,24 +5718,7 @@ def _get_or_compile_windows_folder_picker() -> Optional[str]:
 def open_native_folder_dialog(
     title: str = "Select Project Workspace Folder", initial_path: str = ""
 ) -> Optional[str]:
-    """Open native OS folder picker dialog via XDG Portal (Linux) or desktop.platform_ops and return selected path (or None)."""
-    if sys.platform.startswith("linux"):
-        try:
-            try:
-                from desktop import linux_portal
-            except ImportError:
-                import linux_portal
-            selected, portal_status = linux_portal.open_portal_folder_dialog(
-                title=title,
-                initial_path=initial_path,
-                timeout=180.0,
-            )
-            if selected and os.path.isdir(selected):
-                return os.path.normpath(selected)
-            if portal_status in ("selected", "cancelled"):
-                return None
-        except Exception:
-            _log.debug("Linux portal folder dialog failed", exc_info=True)
+    """Open native OS folder picker dialog via desktop.platform_ops and return selected path (or None)."""
     res = platform_ops.open_native_folder_dialog(
         title=title,
         initial_path=initial_path,
@@ -6043,9 +5985,16 @@ def _execute_local_ollama_query(
             mmproj_path=mm_path,
         )
     # Pre-inference swapper: evict resident llama.cpp / unrelated Ollama models before booting new Ollama model
+    ollama_online = False
     try:
-        memory_optimizer.prepare_memory_for_engine(
-            "ollama", sidecar_mgr=active_sc, target_model=model_name
+        prep_res = memory_optimizer.prepare_memory_for_engine(
+            "ollama",
+            sidecar_mgr=active_sc,
+            target_model=model_name,
+            include_post_telemetry=False,
+        )
+        ollama_online = bool(
+            isinstance(prep_res, dict) and prep_res.get("ollama_online")
         )
     except Exception:
         _log.debug(
@@ -6057,7 +6006,14 @@ def _execute_local_ollama_query(
     if not adm["allowed"]:
         return False, adm["reason"]
     num_ctx = min(num_ctx, int(adm["recommended_ctx_size"]))
-    ensure_ollama_server(timeout=8.0)
+    if not ollama_online:
+        server_ok = ensure_ollama_server(timeout=8.0)
+        if server_ok is False:
+            return (
+                False,
+                "Local AI service (Ollama) is not running on 127.0.0.1:11434 and could not be started automatically. "
+                "Please ensure Ollama is running, or switch to a Cloud AI model in the Cloud AI tab.",
+            )
     ollama_url = "http://127.0.0.1:11434/api/generate"
     use_stream = callable(on_token)
     payload: Dict[str, Any] = {
@@ -6524,9 +6480,16 @@ def _execute_local_ollama_chat(
         }
 
     # Pre-inference memory swapper & runtime admission gate before loading Ollama model
+    ollama_online = False
     try:
-        memory_optimizer.prepare_memory_for_engine(
-            "ollama", sidecar_mgr=active_sc, target_model=model_name
+        prep_res = memory_optimizer.prepare_memory_for_engine(
+            "ollama",
+            sidecar_mgr=active_sc,
+            target_model=model_name,
+            include_post_telemetry=False,
+        )
+        ollama_online = bool(
+            isinstance(prep_res, dict) and prep_res.get("ollama_online")
         )
     except Exception:
         _log.debug(
@@ -6538,7 +6501,8 @@ def _execute_local_ollama_chat(
     if not adm["allowed"]:
         return False, {"error": adm["reason"], "status": 503}
     num_ctx = min(num_ctx, int(adm["recommended_ctx_size"]))
-    ensure_ollama_server(timeout=8.0)
+    if not ollama_online:
+        ensure_ollama_server(timeout=8.0)
 
     ollama_url = "http://127.0.0.1:11434/api/chat"
     options: Dict[str, Any] = {
@@ -6790,9 +6754,16 @@ def _execute_local_ollama_embeddings(
         )
 
     # Pre-inference memory swapper & runtime admission gate before loading Ollama embedding model
+    ollama_online = False
     try:
-        memory_optimizer.prepare_memory_for_engine(
-            "ollama", sidecar_mgr=active_sc, target_model=model_name
+        prep_res = memory_optimizer.prepare_memory_for_engine(
+            "ollama",
+            sidecar_mgr=active_sc,
+            target_model=model_name,
+            include_post_telemetry=False,
+        )
+        ollama_online = bool(
+            isinstance(prep_res, dict) and prep_res.get("ollama_online")
         )
     except Exception:
         _log.debug(
@@ -6803,7 +6774,8 @@ def _execute_local_ollama_embeddings(
     adm = check_runtime_admission(model_name, size_gb=0.0)
     if not adm["allowed"]:
         return False, {"error": adm["reason"], "status": 503}
-    ensure_ollama_server(timeout=8.0)
+    if not ollama_online:
+        ensure_ollama_server(timeout=8.0)
 
     embed_url = "http://127.0.0.1:11434/api/embed"
     payload: Dict[str, Any] = {
@@ -9526,10 +9498,26 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 }
             )
         elif path == "/api/mcp/resources":
-            res_list = [asdict(r) for r in mcp_client.MCPRegistry.list_all_resources()]
+            do_refresh = query_params.get("refresh", ["0"])[0].strip().lower() in (
+                "1",
+                "true",
+                "yes",
+            )
+            res_list = [
+                asdict(r)
+                for r in mcp_client.MCPRegistry.list_all_resources(refresh=do_refresh)
+            ]
             self._send_json({"success": True, "resources": res_list})
         elif path == "/api/mcp/prompts":
-            prompts = [asdict(p) for p in mcp_client.MCPRegistry.list_all_prompts()]
+            do_refresh = query_params.get("refresh", ["0"])[0].strip().lower() in (
+                "1",
+                "true",
+                "yes",
+            )
+            prompts = [
+                asdict(p)
+                for p in mcp_client.MCPRegistry.list_all_prompts(refresh=do_refresh)
+            ]
             proj_q = query_params.get("project_path", [""])[0].strip()
             plugin_cmds = _plugin_mgr.collect_plugin_slash_commands(project_path=proj_q)
             self._send_json(
@@ -18198,16 +18186,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         else:
             # 4. Other Local Ollama Model
-            server_ok = ensure_ollama_server(timeout=8.0)
-            if not server_ok:
-                return {
-                    "success": False,
-                    "error": (
-                        "Local AI service (Ollama) is not running on 127.0.0.1:11434 and could not be started automatically. "
-                        "Please ensure Ollama is running, or switch to a Cloud AI model in the Cloud AI tab."
-                    ),
-                }
-
             if installed_names and model not in installed_names:
                 model = resolve_local_virtual_model("auto", installed_names)
                 set_current_model(model)
@@ -20642,7 +20620,6 @@ class OpenAILocalServer:
 
     def _save_config(self) -> None:
         try:
-            self._config_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
                 "port": self.port,
                 "require_auth": self.require_auth,
@@ -20651,14 +20628,13 @@ class OpenAILocalServer:
                 "cors_allowed_origins": list(self.cors_allowed_origins),
                 "auto_start": self.auto_start,
             }
-            tmp_path = self._config_path.with_suffix(".json.tmp")
-            tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-            try:
-                if os.name != "nt":
-                    os.chmod(tmp_path, 0o600)
-            except OSError:
-                pass
-            os.replace(tmp_path, self._config_path)
+            _atomic_io_mod.atomic_write_json(
+                self._config_path,
+                payload,
+                indent=2,
+                ensure_ascii=True,
+                mode=0o600,
+            )
         except Exception:
             _log.warning("OpenAILocalServer._save_config failed", exc_info=True)
 
