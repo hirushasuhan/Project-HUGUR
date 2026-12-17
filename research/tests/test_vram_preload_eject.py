@@ -271,6 +271,8 @@ class TestLiveVramPreloadAndEject(unittest.TestCase):
                 self.assertIsNone(mem_body2["loading_model"])
 
                 # 2. Targeted eject unloads only the requested model and does NOT stop llama.cpp
+                # (Reset tracker after step 1's switch-triggered prepare_memory_for_engine)
+                llama_stopped.clear()
                 st_ej, ej_body = _req(
                     "POST", "/api/models/eject", {"model": "qwen2.5-coder:14b"}
                 )
