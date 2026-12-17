@@ -4,15 +4,21 @@ from __future__ import annotations
 
 import http.server
 import json
+import os
 import re
 import socketserver
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 APP_JS_PATH = UI_DIR / "app.js"
+PLAYWRIGHT_SKIP_REASON = (
+    "Playwright browser tests run in Desktop CI "
+    "(set HUGUR_REQUIRE_BROWSER_TESTS=1 to fail closed)"
+)
 
 
 def _make_exchanges(count: int, prefix: str):
@@ -145,15 +151,58 @@ class TestDesktopDagReconciliationStatic(unittest.TestCase):
         )
         self.assertIn("window.HugurOpenUIHost.unmountContainer(removedEl)", body)
 
+    def test_apply_dag_tree_guards_cross_session_stale_dom(self):
+        start = self.app_js.index("function applyDagTreeToUi(")
+        end = self.app_js.index("async function fetchAndHydrateSessionDag(", start)
+        body = self.app_js[start:end]
+
+        self.assertIn('messagesList.getAttribute("data-session-id")', body)
+        self.assertIn("isCrossSessionDom", body)
+        self.assertIn('messagesList.setAttribute("data-session-id"', body)
+
+    def test_browser_tests_fail_closed_when_required_and_playwright_missing(self):
+        browser_case = TestDesktopDagReconciliationBrowser(
+            "test_turn_completion_and_session_switch_at_150_exchanges"
+        )
+        orig_import = __import__
+
+        def _missing_playwright(name, *args, **kwargs):
+            if name == "playwright.sync_api" or name.startswith("playwright"):
+                raise ImportError("simulated missing playwright")
+            return orig_import(name, *args, **kwargs)
+
+        with (
+            mock.patch.dict(os.environ, {"HUGUR_REQUIRE_BROWSER_TESTS": "1"}),
+            mock.patch("builtins.__import__", side_effect=_missing_playwright),
+        ):
+            with self.assertRaises(AssertionError):
+                browser_case._run_with_page([], lambda r: None, lambda p: None)
+
+        env_without = {
+            k: v for k, v in os.environ.items() if k != "HUGUR_REQUIRE_BROWSER_TESTS"
+        }
+        with (
+            mock.patch.dict(os.environ, env_without, clear=True),
+            mock.patch("builtins.__import__", side_effect=_missing_playwright),
+        ):
+            with self.assertRaises(unittest.SkipTest) as ctx:
+                browser_case._run_with_page([], lambda r: None, lambda p: None)
+            self.assertEqual(str(ctx.exception), PLAYWRIGHT_SKIP_REASON)
+
 
 class TestDesktopDagReconciliationBrowser(unittest.TestCase):
-    """End-to-end headless Chromium Playwright regression tests when Playwright is available."""
+    """End-to-end headless Chromium Playwright regression tests (required in Desktop CI)."""
 
     def _run_with_page(self, sessions_seed, api_handler, callback):
         try:
             from playwright.sync_api import sync_playwright
-        except ImportError:
-            return None
+        except ImportError as exc:
+            if os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS") == "1":
+                self.fail(
+                    "Playwright is required when HUGUR_REQUIRE_BROWSER_TESTS=1, "
+                    f"but playwright.sync_api could not be imported: {exc}"
+                )
+            self.skipTest(PLAYWRIGHT_SKIP_REASON)
 
         class _QuietHandler(http.server.SimpleHTTPRequestHandler):
             def __init__(self, *args, **kwargs):
@@ -360,8 +409,6 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
             )
 
         out = self._run_with_page(sessions_seed, handle_api, run_checks)
-        if out is None:
-            return
 
         turn = out["turnResult"]
         self.assertEqual(turn["innerHtmlWipes"], 0)
@@ -636,8 +683,6 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
             )
 
         out = self._run_with_page(sessions_seed, handle_api, run_checks)
-        if out is None:
-            return
 
         sw = out["afterSwitch"]
         self.assertTrue(sw["prefixPreserved"])
@@ -676,6 +721,454 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
         self.assertTrue(rg["regenBotPreserved"])
         self.assertEqual(rg["switcherText"], "2 / 2")
         self.assertEqual(rg["chatHistoryLast"], "Regenerated sibling answer")
+
+    def test_cross_session_stale_dom_and_late_hydration_isolation(self):
+        """Verify stale async DAG hydration and cross-session DOM nodes never leak across sessions."""
+        sessions_seed = [
+            {
+                "id": "session_a",
+                "title": "Session A",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "updatedAt": "2026-01-01T00:00:00Z",
+                "messages": [
+                    {
+                        "role": "user",
+                        "text": "Shared prompt text",
+                        "timestamp": "10:00",
+                    },
+                    {
+                        "role": "assistant",
+                        "text": "Shared reply text",
+                        "userPrompt": "Shared prompt text",
+                        "timestamp": "10:00",
+                    },
+                ],
+            },
+            {
+                "id": "session_b",
+                "title": "Session B",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "updatedAt": "2026-01-01T00:00:00Z",
+                "messages": [
+                    {
+                        "role": "user",
+                        "text": "Shared prompt text",
+                        "timestamp": "10:01",
+                    },
+                    {
+                        "role": "assistant",
+                        "text": "Shared reply text",
+                        "userPrompt": "Shared prompt text",
+                        "timestamp": "10:01",
+                    },
+                ],
+            },
+        ]
+
+        dag_a = [
+            {
+                "turn_id": "a_u_0",
+                "parent_turn_id": None,
+                "role": "user",
+                "content": "Shared prompt text",
+                "topic_id": "t_a",
+                "edited": False,
+                "sibling_index": 0,
+                "sibling_count": 1,
+                "sibling_ids": ["a_u_0"],
+            },
+            {
+                "turn_id": "a_a_0",
+                "parent_turn_id": "a_u_0",
+                "role": "assistant",
+                "content": "Session A authoritative answer",
+                "topic_id": "t_a",
+                "edited": False,
+                "sibling_index": 0,
+                "sibling_count": 1,
+                "sibling_ids": ["a_a_0"],
+            },
+        ]
+        dag_b = [
+            {
+                "turn_id": "b_u_0",
+                "parent_turn_id": None,
+                "role": "user",
+                "content": "Shared prompt text",
+                "topic_id": "t_b",
+                "edited": False,
+                "sibling_index": 0,
+                "sibling_count": 1,
+                "sibling_ids": ["b_u_0"],
+            },
+            {
+                "turn_id": "b_a_0",
+                "parent_turn_id": "b_u_0",
+                "role": "assistant",
+                "content": "Shared reply text",
+                "topic_id": "t_b",
+                "edited": False,
+                "sibling_index": 0,
+                "sibling_count": 1,
+                "sibling_ids": ["b_a_0"],
+            },
+        ]
+
+        def handle_api(route):
+            url = route.request.url
+            if "/api/sessions/session_a/dag" in url:
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "success": True,
+                            "active_topic_id": "t_a",
+                            "branches": [],
+                            "active_path": dag_a,
+                        }
+                    ),
+                )
+            elif "/api/sessions/session_b/dag" in url:
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "success": True,
+                            "active_topic_id": "t_b",
+                            "branches": [],
+                            "active_path": dag_b,
+                        }
+                    ),
+                )
+            else:
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({"success": True}),
+                )
+
+        def run_checks(page):
+            page.wait_for_function(
+                "() => typeof activeDagState !== 'undefined' && activeDagState.sessionId === 'session_a' && activeDagState.activePath.length === 2",
+                timeout=15000,
+            )
+            return page.evaluate(
+                """async (payload) => {
+                const ml = document.getElementById('messages-list');
+                const unmountedSet = new Set();
+                window.HugurOpenUIHost = window.HugurOpenUIHost || {};
+                const origUnmount = window.HugurOpenUIHost.unmountContainer;
+                window.HugurOpenUIHost.unmountContainer = (el) => {
+                    if (el) unmountedSet.add(el);
+                    if (typeof origUnmount === 'function') origUnmount(el);
+                };
+
+                // 1. Switch to session_b, then replay a late/stale DAG response for session_a
+                switchChatSession('session_b');
+                while (activeDagState.sessionId !== 'session_b' || activeDagState.activePath.length !== 2) {
+                    await new Promise(r => setTimeout(r, 10));
+                }
+                const bNode0BeforeLate = ml.children[0];
+                const bNode1BeforeLate = ml.children[1];
+                applyDagTreeToUi('session_a', {
+                    success: true,
+                    active_topic_id: 't_a',
+                    branches: [],
+                    active_path: payload.dagA,
+                });
+                const afterLateStale = {
+                    activeSessionId,
+                    domSessionAttr: ml.getAttribute('data-session-id'),
+                    nodesUntouched: ml.children[0] === bNode0BeforeLate && ml.children[1] === bNode1BeforeLate,
+                    turnIds: Array.from(ml.querySelectorAll('.message')).map(el => el.getAttribute('data-turn-id')),
+                    historyContents: chatHistory.map(m => m.content),
+                };
+
+                // 2. Simulate stale cross-session DOM left in messagesList with identical untagged text
+                ml.setAttribute('data-session-id', 'session_a');
+                ml.children[0].removeAttribute('data-turn-id');
+                ml.children[1].removeAttribute('data-turn-id');
+                const staleNode0 = ml.children[0];
+                const staleNode1 = ml.children[1];
+                unmountedSet.clear();
+
+                applyDagTreeToUi('session_b', {
+                    success: true,
+                    active_topic_id: 't_b',
+                    branches: [],
+                    active_path: payload.dagB,
+                });
+                const afterCrossSessionGuard = {
+                    domSessionAttr: ml.getAttribute('data-session-id'),
+                    staleNode0Replaced: ml.children[0] !== staleNode0 && !staleNode0.isConnected,
+                    staleNode1Replaced: ml.children[1] !== staleNode1 && !staleNode1.isConnected,
+                    staleNode0Unmounted: unmountedSet.has(staleNode0),
+                    staleNode1Unmounted: unmountedSet.has(staleNode1),
+                    turnIds: Array.from(ml.querySelectorAll('.message')).map(el => el.getAttribute('data-turn-id')),
+                };
+
+                return { afterLateStale, afterCrossSessionGuard };
+                }""",
+                {"dagA": dag_a, "dagB": dag_b},
+            )
+
+        out = self._run_with_page(sessions_seed, handle_api, run_checks)
+
+        late = out["afterLateStale"]
+        self.assertEqual(late["activeSessionId"], "session_b")
+        self.assertEqual(late["domSessionAttr"], "session_b")
+        self.assertTrue(late["nodesUntouched"])
+        self.assertEqual(late["turnIds"], ["b_u_0", "b_a_0"])
+        self.assertEqual(
+            late["historyContents"], ["Shared prompt text", "Shared reply text"]
+        )
+
+        guard = out["afterCrossSessionGuard"]
+        self.assertEqual(guard["domSessionAttr"], "session_b")
+        self.assertTrue(guard["staleNode0Replaced"])
+        self.assertTrue(guard["staleNode1Replaced"])
+        self.assertTrue(guard["staleNode0Unmounted"])
+        self.assertTrue(guard["staleNode1Unmounted"])
+        self.assertEqual(guard["turnIds"], ["b_u_0", "b_a_0"])
+
+    def test_version_switcher_in_place_patching_navigation_and_xss_escape(self):
+        """Verify in-place version switcher add/update/remove, click navigation, and XSS escaping."""
+        msgs, dag = _make_exchanges(2, "vs")
+        sessions_seed = [
+            {
+                "id": "session_vs",
+                "title": "Version Switcher Test",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "updatedAt": "2026-01-01T00:00:00Z",
+                "messages": msgs,
+            }
+        ]
+        switch_requests = []
+
+        alt_user_path = [
+            dag[0],
+            dag[1],
+            {
+                "turn_id": "vs_u_1_v1",
+                "parent_turn_id": "vs_a_0",
+                "role": "user",
+                "content": "User prompt #1 v1",
+                "topic_id": "t_main",
+                "edited": False,
+                "sibling_index": 0,
+                "sibling_count": 2,
+                "sibling_ids": ["vs_u_1_v1", "vs_u_1"],
+            },
+            {
+                "turn_id": "vs_a_1_v1",
+                "parent_turn_id": "vs_u_1_v1",
+                "role": "assistant",
+                "content": "Assistant answer #1 v1",
+                "topic_id": "t_main",
+                "edited": False,
+                "sibling_index": 0,
+                "sibling_count": 1,
+                "sibling_ids": ["vs_a_1_v1"],
+            },
+        ]
+
+        alt_asst_path = [
+            dag[0],
+            dag[1],
+            dag[2],
+            {
+                "turn_id": "vs_a_1_v1",
+                "parent_turn_id": "vs_u_1",
+                "role": "assistant",
+                "content": "Assistant sibling v1",
+                "topic_id": "t_main",
+                "edited": False,
+                "sibling_index": 0,
+                "sibling_count": 2,
+                "sibling_ids": ["vs_a_1_v1", "vs_a_1"],
+            },
+        ]
+
+        def handle_api(route):
+            url = route.request.url
+            method = route.request.method
+            if "/api/sessions/session_vs/dag" in url:
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "success": True,
+                            "active_topic_id": "t_main",
+                            "branches": [],
+                            "active_path": dag,
+                        }
+                    ),
+                )
+            elif "/api/sessions/session_vs/branches/switch" in url and method == "POST":
+                body = json.loads(route.request.post_data or "{}")
+                switch_requests.append(body)
+                target_path = (
+                    alt_user_path
+                    if body.get("turn_id") == "vs_u_1_v1"
+                    else alt_asst_path
+                )
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "success": True,
+                            "active_topic_id": "t_main",
+                            "branches": [],
+                            "active_path": target_path,
+                        }
+                    ),
+                )
+            else:
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({"success": True}),
+                )
+
+        def run_checks(page):
+            page.wait_for_function(
+                "() => typeof activeDagState !== 'undefined' && activeDagState.activePath.length === 4",
+                timeout=15000,
+            )
+            return page.evaluate(
+                """async (baseDag) => {
+                const ml = document.getElementById('messages-list');
+                const node0 = ml.children[0];
+                const node1 = ml.children[1];
+                const userNode = ml.children[2];
+                const asstNode = ml.children[3];
+
+                const initialHasSwitchers = {
+                    user: !!userNode.querySelector('.msg-version-switcher'),
+                    asst: !!asstNode.querySelector('.msg-version-switcher'),
+                };
+
+                // 1. In-place patch 1 -> 2 siblings on both user and assistant nodes
+                const twoSibPath = baseDag.map((n, idx) => {
+                    if (idx === 2) {
+                        return { ...n, sibling_index: 1, sibling_count: 2, sibling_ids: ['vs_u_1_v1', 'vs_u_1'] };
+                    }
+                    if (idx === 3) {
+                        return { ...n, sibling_index: 1, sibling_count: 2, sibling_ids: ['vs_a_1_v1', 'vs_a_1'] };
+                    }
+                    return n;
+                });
+                applyDagTreeToUi('session_vs', { success: true, active_topic_id: 't_main', branches: [], active_path: twoSibPath });
+                const afterTwo = {
+                    userNodePreserved: ml.children[2] === userNode,
+                    asstNodePreserved: ml.children[3] === asstNode,
+                    userLabel: userNode.querySelector('.msg-version-label')?.textContent?.trim(),
+                    asstLabel: asstNode.querySelector('.msg-version-label')?.textContent?.trim(),
+                };
+
+                // 2. Click prev on patched assistant switcher -> navigates to vs_a_1_v1 while preserving prefix 0..2
+                asstNode.querySelector('.btn-version-prev').click();
+                await new Promise(r => setTimeout(r, 80));
+                const afterAsstNav = {
+                    prefixPreserved: ml.children[0] === node0 && ml.children[1] === node1 && ml.children[2] === userNode,
+                    newAsstTurnId: ml.children[3].getAttribute('data-turn-id'),
+                    newAsstLabel: ml.children[3].querySelector('.msg-version-label')?.textContent?.trim(),
+                };
+
+                // 3. Patch user node 2 -> 3 siblings in place, then click prev on patched user switcher
+                const threeSibPath = twoSibPath.map((n, idx) => {
+                    if (idx === 2) {
+                        return { ...n, sibling_index: 1, sibling_count: 3, sibling_ids: ['vs_u_1_v1', 'vs_u_1', 'vs_u_1_v3'] };
+                    }
+                    return n;
+                });
+                applyDagTreeToUi('session_vs', { success: true, active_topic_id: 't_main', branches: [], active_path: threeSibPath });
+                const labelAfterThree = userNode.querySelector('.msg-version-label')?.textContent?.trim();
+                userNode.querySelector('.btn-version-prev').click();
+                await new Promise(r => setTimeout(r, 80));
+                const afterUserNav = {
+                    prefix01Preserved: ml.children[0] === node0 && ml.children[1] === node1,
+                    newUserTurnId: ml.children[2].getAttribute('data-turn-id'),
+                    newUserLabel: ml.children[2].querySelector('.msg-version-label')?.textContent?.trim(),
+                };
+
+                // 4. Patch back to single sibling (sibling_count: 1) -> removes switcher in place
+                const switchedUserNode = ml.children[2];
+                const singleSibPath = activeDagState.activePath.map((n, idx) => {
+                    if (idx === 2) {
+                        return { ...n, sibling_index: 0, sibling_count: 1, sibling_ids: [n.turn_id] };
+                    }
+                    return n;
+                });
+                applyDagTreeToUi('session_vs', { success: true, active_topic_id: 't_main', branches: [], active_path: singleSibPath });
+                const afterRemove = {
+                    nodePreserved: ml.children[2] === switchedUserNode,
+                    switcherRemoved: !switchedUserNode.querySelector('.msg-version-switcher'),
+                };
+
+                // 5. Negative control: crafted XSS turn_id in version switcher is escaped
+                const xssTurnId = 't_xss"><img src=x onerror=alert(1)>';
+                patchMessageNodeTurnMeta(switchedUserNode, {
+                    turn_id: xssTurnId,
+                    parent_turn_id: 'vs_a_0',
+                    topic_id: 't_main',
+                    sibling_index: 0,
+                    sibling_count: 2,
+                    sibling_ids: [xssTurnId, 'vs_u_1'],
+                    edited: false,
+                });
+                const xssCheck = {
+                    injectedImgs: switchedUserNode.querySelectorAll('img').length,
+                    switcherAttr: switchedUserNode.querySelector('.msg-version-switcher')?.getAttribute('data-turn-id'),
+                };
+
+                return {
+                    initialHasSwitchers,
+                    afterTwo,
+                    afterAsstNav,
+                    labelAfterThree,
+                    afterUserNav,
+                    afterRemove,
+                    xssCheck,
+                };
+                }""",
+                dag,
+            )
+
+        out = self._run_with_page(sessions_seed, handle_api, run_checks)
+
+        self.assertFalse(out["initialHasSwitchers"]["user"])
+        self.assertFalse(out["initialHasSwitchers"]["asst"])
+
+        self.assertTrue(out["afterTwo"]["userNodePreserved"])
+        self.assertTrue(out["afterTwo"]["asstNodePreserved"])
+        self.assertEqual(out["afterTwo"]["userLabel"], "2 / 2")
+        self.assertEqual(out["afterTwo"]["asstLabel"], "2 / 2")
+
+        self.assertTrue(out["afterAsstNav"]["prefixPreserved"])
+        self.assertEqual(out["afterAsstNav"]["newAsstTurnId"], "vs_a_1_v1")
+        self.assertEqual(out["afterAsstNav"]["newAsstLabel"], "1 / 2")
+
+        self.assertEqual(out["labelAfterThree"], "2 / 3")
+        self.assertTrue(out["afterUserNav"]["prefix01Preserved"])
+        self.assertEqual(out["afterUserNav"]["newUserTurnId"], "vs_u_1_v1")
+        self.assertEqual(out["afterUserNav"]["newUserLabel"], "1 / 2")
+
+        self.assertTrue(out["afterRemove"]["nodePreserved"])
+        self.assertTrue(out["afterRemove"]["switcherRemoved"])
+
+        self.assertEqual(out["xssCheck"]["injectedImgs"], 0)
+        self.assertEqual(
+            out["xssCheck"]["switcherAttr"], 't_xss"><img src=x onerror=alert(1)>'
+        )
+        self.assertEqual(
+            [req.get("turn_id") for req in switch_requests],
+            ["vs_a_1_v1", "vs_u_1_v1"],
+        )
 
 
 if __name__ == "__main__":

@@ -3507,10 +3507,14 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
 
   syncLocalSessionFromDagPath(sessionId, activeDagState.activePath, { forceSave: !!options.forceSave });
 
+  const renderedSessionId = messagesList.getAttribute("data-session-id") || "";
+  const isCrossSessionDom = Boolean(renderedSessionId && renderedSessionId !== sessionId);
+  messagesList.setAttribute("data-session-id", sessionId || "");
+
   if (activeDagState.activePath.length === 0) {
     const existingNonWelcome = messagesList.querySelectorAll(".message:not(.welcome)");
     const hasWelcome = !!messagesList.querySelector(".message.welcome");
-    if (existingNonWelcome.length > 0 || !hasWelcome) {
+    if (isCrossSessionDom || existingNonWelcome.length > 0 || !hasWelcome) {
       if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
         window.HugurOpenUIHost.unmountContainer(messagesList);
       }
@@ -3557,9 +3561,10 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
     edited: !!node.edited,
   });
 
-  // Match shared prefix in place to preserve DOM nodes and mounted OpenUI hosts
+  // Match shared prefix in place to preserve DOM nodes and mounted OpenUI hosts.
+  // Never reuse existing DOM nodes if messagesList was rendered for a different session.
   let prefixLen = 0;
-  while (prefixLen < existingNodes.length && prefixLen < activePath.length) {
+  while (!isCrossSessionDom && prefixLen < existingNodes.length && prefixLen < activePath.length) {
     const el = existingNodes[prefixLen];
     const node = activePath[prefixLen];
     const elRole = el.classList.contains("user") ? "user" : (el.classList.contains("assistant") ? "assistant" : "");
@@ -4009,6 +4014,7 @@ function createNewChatSession(render = true) {
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
     window.HugurOpenUIHost.unmountContainer(messagesList);
   }
+  messagesList.setAttribute("data-session-id", newId);
   messagesList.innerHTML = `
     <div class="message assistant welcome">
       <div class="msg-header">
@@ -4043,6 +4049,7 @@ function loadSessionMessages(session) {
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
     window.HugurOpenUIHost.unmountContainer(messagesList);
   }
+  messagesList.setAttribute("data-session-id", session.id || "");
   messagesList.innerHTML = "";
   chatHistory = [];
 
