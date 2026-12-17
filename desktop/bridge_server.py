@@ -4558,8 +4558,8 @@ def register_gguf_in_ollama(
         return False, str(meta.get("error") or "Invalid GGUF header.")
 
     abs_str = str(safe_p.resolve())
-    if "\n" in abs_str or "\r" in abs_str:
-        return False, "Invalid newline character in resolved GGUF path."
+    if any(ord(c) < 32 for c in abs_str) or "\n" in abs_str or "\r" in abs_str:
+        return False, "Invalid control or newline character in resolved GGUF path."
 
     tag = _sanitize_ollama_model_tag(model_tag or safe_p.stem)
     ensure_ollama_server(timeout=6.0)

@@ -1379,37 +1379,110 @@ function setupDesktopTitlebar() {
 }
 
 // Toast Notification System
+const MAX_VISIBLE_TOASTS = 3;
+const activeToasts = new Map();
+
+function evictToastEntry(entry) {
+  if (!entry) return;
+  entry.dismissed = true;
+  if (entry.dismissTimer) {
+    clearTimeout(entry.dismissTimer);
+    entry.dismissTimer = null;
+  }
+  if (entry.removeTimer) {
+    clearTimeout(entry.removeTimer);
+    entry.removeTimer = null;
+  }
+  if (activeToasts.get(entry.key) === entry) {
+    activeToasts.delete(entry.key);
+  }
+  entry.toast.remove();
+}
+
 function showToast(message, type = "info", title = "", duration = 4000) {
   if (!toastContainer) return;
-  const toast = document.createElement("div");
-  toast.className = `toast toast-${type}`;
-  
+
   const iconSvg = type === "success" ? SVG_ICONS.check :
                   type === "error" ? SVG_ICONS.alert :
                   type === "warning" ? SVG_ICONS.alert : SVG_ICONS.info;
-  
+
   const defaultTitle = type === "success" ? "Success" :
                        type === "error" ? "Error" :
                        type === "warning" ? "Notice" : "Information";
 
+  const resolvedTitle = title || defaultTitle;
+  const resolvedMessage = String(message ?? "");
+  const timeoutMs = Number(duration) > 0 ? Number(duration) : 4000;
+  const key = `${type}|${resolvedTitle}|${resolvedMessage}`;
+
+  const existing = activeToasts.get(key);
+  if (existing && !existing.dismissed && existing.toast.isConnected) {
+    if (existing.dismissTimer) {
+      clearTimeout(existing.dismissTimer);
+    }
+    existing.dismissTimer = setTimeout(existing.dismiss, timeoutMs);
+    return;
+  }
+
+  while (activeToasts.size >= MAX_VISIBLE_TOASTS) {
+    let victim = null;
+    for (const candidate of activeToasts.values()) {
+      if (candidate.type !== "error") {
+        victim = candidate;
+        break;
+      }
+    }
+    if (!victim) {
+      victim = activeToasts.values().next().value;
+    }
+    evictToastEntry(victim);
+  }
+
+  const toast = document.createElement("div");
+  toast.className = `toast toast-${type}`;
+
   toast.innerHTML = `
     <div class="toast-icon">${iconSvg}</div>
     <div class="toast-body">
-      <div class="toast-title">${escapeHtml(title || defaultTitle)}</div>
-      <div class="toast-msg">${escapeHtml(message)}</div>
+      <div class="toast-title">${escapeHtml(resolvedTitle)}</div>
+      <div class="toast-msg">${escapeHtml(resolvedMessage)}</div>
     </div>
     <button type="button" class="toast-close" title="Dismiss">&times;</button>
   `;
 
-  const closeBtn = toast.querySelector(".toast-close");
-  const dismiss = () => {
-    toast.classList.add("toast-hiding");
-    setTimeout(() => toast.remove(), 250);
+  const entry = {
+    key,
+    type,
+    toast,
+    dismissTimer: null,
+    removeTimer: null,
+    dismissed: false,
+    dismiss: null,
   };
-  closeBtn.addEventListener("click", dismiss);
 
+  entry.dismiss = () => {
+    if (entry.dismissed) return;
+    entry.dismissed = true;
+    if (entry.dismissTimer) {
+      clearTimeout(entry.dismissTimer);
+      entry.dismissTimer = null;
+    }
+    if (activeToasts.get(key) === entry) {
+      activeToasts.delete(key);
+    }
+    toast.classList.add("toast-hiding");
+    entry.removeTimer = setTimeout(() => {
+      entry.removeTimer = null;
+      toast.remove();
+    }, 250);
+  };
+
+  const closeBtn = toast.querySelector(".toast-close");
+  closeBtn.addEventListener("click", entry.dismiss);
+
+  activeToasts.set(key, entry);
   toastContainer.appendChild(toast);
-  setTimeout(dismiss, duration);
+  entry.dismissTimer = setTimeout(entry.dismiss, timeoutMs);
 }
 
 // 1. Navigation & Global Controls

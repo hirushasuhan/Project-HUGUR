@@ -1,4 +1,4 @@
-"""Unit and negative-control tests for Local GGUF Import & Live Curated Catalog Refresh (Threat T56)."""
+"""Unit and negative-control tests for Local GGUF Import & Live Curated Catalog Refresh (Threat T65)."""
 
 from __future__ import annotations
 
@@ -120,6 +120,26 @@ class TestLocalGgufImport(unittest.TestCase):
         )
         self.assertFalse(res["success"])
         self.assertIn("newline", res["error"].lower())
+
+    def test_inspect_and_register_reject_control_character_injection(self):
+        for bad_path in (
+            f"{self.gguf_file}\rFROM /etc/passwd",
+            f"{self.gguf_file}\x00.gguf",
+            f"{self.gguf_file}\x1b[31m",
+        ):
+            res = bridge_server.inspect_local_gguf_target(bad_path)
+            self.assertFalse(res["success"])
+            self.assertIn("control", res["error"].lower())
+
+            with mock.patch.object(
+                bridge_server.net_guard, "guarded_urlopen"
+            ) as mock_guarded:
+                ok, msg = bridge_server.register_gguf_in_ollama(
+                    Path(bad_path), "bad-tag"
+                )
+            self.assertFalse(ok)
+            self.assertIn("control", msg.lower())
+            mock_guarded.assert_not_called()
 
     def test_register_gguf_in_ollama_sends_from_modelfile(self):
         captured = {}
@@ -341,6 +361,100 @@ class TestRemoteCatalogRefresh(unittest.TestCase):
 
         self.assertFalse(sync["synced"])
         self.assertEqual(sync["source"], "fallback_defaults")
+        self.assertGreaterEqual(
+            len(models), len(bridge_server.DEFAULT_RECOMMENDED_MODELS)
+        )
+
+    def test_ssrf_redirect_to_private_ip_blocked_with_graceful_fallback(self):
+        handler = bridge_server.net_guard.GuardedRedirectHandler(
+            allow_private=False, allow_loopback=False
+        )
+        orig_req = bridge_server.urllib.request.Request(
+            "https://example.com/catalog.json"
+        )
+        for redirect_target in (
+            "http://127.0.0.1:8080/internal.json",
+            "http://169.254.169.254/latest/meta-data/",
+        ):
+            with self.assertRaises(bridge_server.net_guard.UrlRejected):
+                handler.redirect_request(
+                    orig_req, None, 302, "Found", {}, redirect_target
+                )
+
+        def fake_guarded_urlopen(req, **kwargs):
+            self.assertFalse(kwargs.get("allow_private", True))
+            self.assertFalse(kwargs.get("allow_loopback", True))
+            raise bridge_server.net_guard.UrlRejected(
+                "Redirect to loopback/private IP blocked"
+            )
+
+        with (
+            mock.patch.object(
+                bridge_server,
+                "get_recommended_catalog_path",
+                return_value=self.catalog_path,
+            ),
+            mock.patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            mock.patch.object(
+                bridge_server,
+                "get_all_installed_local_models",
+                return_value=([], False),
+            ),
+            mock.patch.object(
+                bridge_server.net_guard,
+                "validate_url",
+                return_value=(None, ["93.184.216.34"]),
+            ),
+            mock.patch.object(
+                bridge_server.net_guard,
+                "guarded_urlopen",
+                side_effect=fake_guarded_urlopen,
+            ),
+        ):
+            models, sync = bridge_server.refresh_recommended_catalog_with_status(
+                feed_url="https://example.com/redirect-to-loopback.json"
+            )
+
+        self.assertFalse(sync["synced"])
+        self.assertEqual(sync["source"], "fallback_defaults")
+        self.assertIn("blocked", sync["message"].lower())
+        self.assertGreaterEqual(
+            len(models), len(bridge_server.DEFAULT_RECOMMENDED_MODELS)
+        )
+
+    def test_oversized_catalog_response_rejected_at_2mib_cap(self):
+        oversized = b"[" + (b" " * (bridge_server.MAX_REMOTE_CATALOG_BYTES + 16)) + b"]"
+        with (
+            mock.patch.object(
+                bridge_server,
+                "get_recommended_catalog_path",
+                return_value=self.catalog_path,
+            ),
+            mock.patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            mock.patch("net_guard.is_internet_enabled", return_value=True),
+            mock.patch.object(
+                bridge_server,
+                "get_all_installed_local_models",
+                return_value=([], False),
+            ),
+            mock.patch.object(
+                bridge_server.net_guard,
+                "validate_url",
+                return_value=(None, ["93.184.216.34"]),
+            ),
+            mock.patch.object(
+                bridge_server.net_guard,
+                "guarded_urlopen",
+                return_value=_FakeHTTPResponse(oversized),
+            ),
+        ):
+            models, sync = bridge_server.refresh_recommended_catalog_with_status(
+                feed_url="https://example.com/huge-catalog.json"
+            )
+
+        self.assertFalse(sync["synced"])
+        self.assertEqual(sync["source"], "fallback_defaults")
+        self.assertIn("2 mib", sync["message"].lower())
         self.assertGreaterEqual(
             len(models), len(bridge_server.DEFAULT_RECOMMENDED_MODELS)
         )
