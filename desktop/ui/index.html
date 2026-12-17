@@ -370,6 +370,10 @@
                   <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
                   <span>Branches (<span id="branches-count-badge">0</span>)</span>
                 </button>
+                <button type="button" id="btn-toggle-documents-drawer" class="btn-toggle-branches btn-toggle-documents" aria-expanded="false" aria-controls="documents-drawer" title="Toggle Documents &amp; Collections Drawer">
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+                  <span>Docs (<span id="documents-active-count-badge">0</span>)</span>
+                </button>
                 <div class="chat-header-actions flex-center-gap">
                   <div class="virtual-models-bar" id="virtual-models-bar" title="Intelligent AI Strategy Presets">
                     <button type="button" class="btn-vmodel" data-model="auto" title="Auto: Best balanced model routing">
@@ -620,6 +624,47 @@
             </div>
             <div class="branches-drawer-list" id="branches-drawer-list" tabindex="0" role="region" aria-label="Conversation branches list">
               <div class="branches-drawer-empty">No conversation branches yet. Send a message or fork any turn to create a branch.</div>
+            </div>
+          </aside>
+          <!-- Right-side Collapsible Documents & Collections Drawer -->
+          <aside class="documents-drawer collapsed" id="documents-drawer" aria-label="Documents and Collections" aria-hidden="true" inert>
+            <div class="documents-drawer-header">
+              <div class="documents-drawer-title-group">
+                <h2 class="documents-drawer-title">Documents &amp; Collections</h2>
+              </div>
+              <button type="button" class="btn-close-documents-drawer" id="btn-close-documents-drawer" title="Collapse documents drawer" aria-label="Collapse documents drawer">
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+              </button>
+            </div>
+            <div class="documents-drawer-body">
+              <button type="button" class="btn btn-primary btn-sm btn-new-rag-collection" id="btn-new-rag-collection">+ New Collection</button>
+              <form id="rag-new-collection-form" class="rag-new-collection-form hidden">
+                <input type="text" id="rag-new-collection-name" class="form-input form-input-sm" placeholder="Collection name (e.g. API Specs)" maxlength="80" autocomplete="off" aria-label="New collection name" />
+                <div class="rag-new-collection-actions">
+                  <button type="submit" id="btn-submit-rag-collection" class="btn btn-primary btn-xs">Create</button>
+                  <button type="button" id="btn-cancel-rag-collection" class="btn btn-xs">Cancel</button>
+                </div>
+              </form>
+              <div id="rag-embedding-notice" class="rag-embedding-notice hidden" role="status">
+                <div class="rag-notice-text" id="rag-embedding-notice-text">No local embedding model installed — using offline SQLite FTS5 BM25 search. Install nomic-embed-text for semantic vector search.</div>
+                <button type="button" id="btn-rag-install-embed" class="btn-rag-notice-action">Install Embedding Model</button>
+              </div>
+              <div class="rag-collections-section">
+                <span class="rag-section-label">SAVED COLLECTIONS</span>
+                <div class="rag-collections-list" id="rag-collections-list" tabindex="0" role="region" aria-label="Saved document collections">
+                  <div class="rag-collections-empty">No saved collections yet. Create a collection or drop files below to index locally.</div>
+                </div>
+              </div>
+              <div class="rag-dropzone" id="rag-dropzone" role="button" tabindex="0" aria-label="Drop PDF, Markdown, or TXT files to index locally">
+                <svg class="rag-dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                <p class="rag-dropzone-text">Drop PDF, MD, or TXT files to index locally</p>
+                <span class="rag-dropzone-target" id="rag-dropzone-target">Indexes into active collection or pinned chat</span>
+                <input type="file" id="rag-file-input" class="hidden" aria-label="Upload document to local RAG collection" multiple accept=".txt,.md,.pdf,.doc,.docx,.xls,.xlsx,.csv,.json,.py,.js,.ts,.html,.css,.xml,.yaml,.yml,.log" />
+              </div>
+            </div>
+            <div class="documents-drawer-footer">
+              <span class="rag-footer-status" id="rag-footer-status">Local SQLite RAG · Offline</span>
+              <span class="rag-status-dot" aria-hidden="true"></span>
             </div>
           </aside>
         </div>
