@@ -1,4 +1,4 @@
-"""Unit, integration, and security negative-control tests for SSE Runtime Telemetry & VRAM Drawer (T85)."""
+"""Unit, integration, and security negative-control tests for SSE Runtime Telemetry & VRAM Drawer (T87)."""
 
 from __future__ import annotations
 
@@ -433,7 +433,7 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
                 self.assertEqual(bridge_server._ACTIVE_RUNTIME_SSE_CLIENTS, 0)
 
     def test_switch_and_eject_reject_control_chars_and_oversized_model_names(self):
-        """Negative control (T85): control characters and >200-char model names return 400."""
+        """Negative control (T87): control characters and >200-char model names return 400."""
         bad_names = [
             "llama3.2:3b\nrm -rf /",
             "model\x00name",
