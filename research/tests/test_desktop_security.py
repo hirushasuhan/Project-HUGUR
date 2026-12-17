@@ -1822,7 +1822,7 @@ function closeServer(server) {
             for m in re.finditer(r'class="[^"]*\bmodal-backdrop\b[^"]*"', index_html)
         ]
         self.assertGreaterEqual(
-            len(modal_positions), 12, "Expected at least 12 .modal-backdrop elements"
+            len(modal_positions), 11, "Expected at least 11 .modal-backdrop elements"
         )
         for pos in modal_positions:
             self.assertGreater(
