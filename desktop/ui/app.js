@@ -725,9 +725,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     loadModelStoragePath(),
     refreshMemoryOptimizerPill(false),
     loadProjects(),
-    loadSkills(),
-    loadAgencyCatalog(),
-    loadMcpServers(),
+    loadMcpServers().then(() => syncDynamicMcpPromptsToSlashCommands()),
   ]);
   await Promise.race([startupTasks, new Promise((r) => setTimeout(r, 3000))]);
 
@@ -1792,7 +1790,7 @@ async function applyFactcheckState(val) {
     updateComposerPrivacyBar(isOnlineNow, isFactcheckNow);
     if (data.success) {
       showToast(`Live Fact-Checking engine ${isFactcheckNow ? "enabled" : "disabled"}`, "info");
-      if (typeof loadSkills === "function") loadSkills();
+      if (typeof invalidateSkillsCache === "function") invalidateSkillsCache();
     } else if (data.error) {
       showToast(data.error, "warning", "Offline Mode");
     }
@@ -1826,7 +1824,7 @@ async function applyInternetState(val) {
         showToast(`Switched active model to local "${data.active_model}" for offline operation.`, "info", "Local Model Active");
       }
     }
-    if (typeof loadSkills === "function") loadSkills();
+    if (typeof invalidateSkillsCache === "function") invalidateSkillsCache();
     return isNowOnline;
   } catch (err) {
     console.error("Internet toggle error:", err);
@@ -2044,7 +2042,14 @@ function switchTab(tab) {
     loadTeamRoster();
   }
   if (tab === "skills") {
-    loadSkills();
+    loadSkills(false);
+    loadAgencyCatalog(false).then(() => {
+      if (agencyCatalogLoaded && isSkillsViewActive() && !_agencyDirectoryRendered) {
+        renderAgencyDivisionOptions();
+        renderAgencyDirectory();
+        _agencyDirectoryRendered = true;
+      }
+    });
     loadMcpServers();
   }
   if (tab === "tools") {
@@ -2748,9 +2753,16 @@ let agencyCatalog = [];
 let agencyDivisions = [];
 let agencyCatalogLoaded = false;
 let agencyCatalogInFlight = null;
+let _agencyDirectoryRendered = false;
 let activeMentionIndex = 0;
 let activeMentionDivision = "all";
 let currentMentionRange = null; // { start, end, query }
+
+function isSkillsViewActive() {
+  const view = document.getElementById("view-skills");
+  if (view) return view.classList.contains("active");
+  return currentTab === "skills";
+}
 
 async function loadAgencyCatalog(forceRefresh = false) {
   if (agencyCatalogLoaded && !forceRefresh && agencyCatalog.length > 0) return agencyCatalog;
@@ -2763,8 +2775,13 @@ async function loadAgencyCatalog(forceRefresh = false) {
         agencyCatalog = data.agents;
         agencyDivisions = Array.isArray(data.divisions) ? data.divisions : [];
         agencyCatalogLoaded = true;
-        renderAgencyDivisionOptions();
-        renderAgencyDirectory();
+        if (typeof isSkillsViewActive === "function" ? isSkillsViewActive() : true) {
+          renderAgencyDivisionOptions();
+          renderAgencyDirectory();
+          _agencyDirectoryRendered = true;
+        } else {
+          _agencyDirectoryRendered = false;
+        }
       }
     } catch (err) {
       console.warn("Agency catalog load skipped/failed:", err);
@@ -4799,7 +4816,6 @@ function setupChat() {
   initChatHistory();
   setupSlashCommands();
   setupMentionAutocomplete();
-  loadAgencyCatalog();
   setupPcControlBar();
   initSkillDistillModal();
   updateChatPlaceholderForActiveModel();
@@ -8238,7 +8254,7 @@ async function activateProject(folderPath) {
         showToast(`Workspace set to: ${activeProjectName}`, "success", "Active Project");
         loadProjectFiles(activeProjectPath);
       }
-      loadSkills();
+      invalidateSkillsCache();
       if (!activeProjectPath) {
         showToast("Switched to Global mode (no active project)", "info");
         fileTreeContainer.innerHTML = `
@@ -9978,7 +9994,6 @@ async function syncDynamicMcpPromptsToSlashCommands() {
 function setupSkills() {
   setupMcpForm();
   setupPluginForm();
-  syncDynamicMcpPromptsToSlashCommands();
 
   const btnScanExt = document.getElementById("btn-scan-external-skills");
   if (btnScanExt) {
@@ -9989,7 +10004,7 @@ function setupSkills() {
       }
       _scanExternalWorkspaceSkills = !_scanExternalWorkspaceSkills;
       btnScanExt.textContent = _scanExternalWorkspaceSkills ? "Hide .claude / .cursor Scans" : "Scan .claude / .cursor Skills";
-      loadSkills();
+      invalidateSkillsCache();
     });
   }
 
@@ -10100,6 +10115,7 @@ function renderEccSkillsLibrary(query = "") {
     grid.innerHTML = `<div class="text-muted p-3">No matching ECC skills found.</div>`;
     return;
   }
+  const frag = document.createDocumentFragment();
   shown.forEach((sk) => {
     const card = document.createElement("div");
     card.className = "skill-card active";
@@ -10118,33 +10134,98 @@ function renderEccSkillsLibrary(query = "") {
         <span class="mcp-policy-pill live">${escapeHtml(sk.trust_badge || "VERIFIED")} (${Number(sk.trust_score || 95)})</span>
       </div>
     `;
-    grid.appendChild(card);
+    frag.appendChild(card);
   });
+  grid.appendChild(frag);
 }
 
-async function loadSkills() {
-  try {
-    const pq = encodeURIComponent(activeProjectPath || "");
-    const extQ = _scanExternalWorkspaceSkills ? "1" : "0";
-    const res = await fetch(`${API_BASE}/api/skills?project_path=${pq}&scan_external=${extQ}`);
-    const data = await res.json();
-    if (data.success) {
-      renderSkillsList(data.skills);
-      if (Array.isArray(data.ecc_skills)) {
-        eccSkillsCatalog = data.ecc_skills;
-        const searchEl = document.getElementById("ecc-skills-search-input");
-        if (searchEl && !searchEl._wired) {
-          searchEl._wired = true;
-          searchEl.addEventListener("input", () => renderEccSkillsLibrary(searchEl.value));
-        }
-        renderEccSkillsLibrary(searchEl ? searchEl.value : "");
-      }
-      syncDynamicMcpPromptsToSlashCommands();
+let _skillsCacheData = null;
+let _skillsCacheKey = null;
+let _skillsCacheDirty = true;
+let _skillsRenderedKey = null;
+let _skillsCacheVersion = 0;
+let skillsInFlight = null;
+let _skillsInFlightKey = null;
+
+function _getSkillsCacheKey() {
+  return `${activeProjectPath || ""}::${_scanExternalWorkspaceSkills ? "1" : "0"}`;
+}
+
+function _renderSkillsPayload(data, cacheKey) {
+  renderSkillsList(Array.isArray(data.skills) ? data.skills : []);
+  if (Array.isArray(data.ecc_skills)) {
+    eccSkillsCatalog = data.ecc_skills;
+    const searchEl = document.getElementById("ecc-skills-search-input");
+    if (searchEl && !searchEl._wired) {
+      searchEl._wired = true;
+      searchEl.addEventListener("input", () => renderEccSkillsLibrary(searchEl.value));
     }
-  } catch (err) {
-    console.error("Failed to load skills:", err);
+    renderEccSkillsLibrary(searchEl ? searchEl.value : "");
   }
-  loadAgencyCatalog();
+  _skillsRenderedKey = cacheKey;
+}
+
+function invalidateSkillsCache({ refreshIfActive = true } = {}) {
+  _skillsCacheVersion += 1;
+  _skillsCacheDirty = true;
+  _skillsCacheData = null;
+  _skillsCacheKey = null;
+  _skillsRenderedKey = null;
+  if (refreshIfActive && isSkillsViewActive()) {
+    return loadSkills(true);
+  }
+  return null;
+}
+
+async function loadSkills(forceRefresh = false) {
+  const cacheKey = _getSkillsCacheKey();
+  if (!forceRefresh && !_skillsCacheDirty && _skillsCacheData && _skillsCacheKey === cacheKey) {
+    if (isSkillsViewActive() && _skillsRenderedKey !== cacheKey) {
+      _renderSkillsPayload(_skillsCacheData, cacheKey);
+    }
+    return _skillsCacheData;
+  }
+  if (skillsInFlight && !forceRefresh && _skillsInFlightKey === cacheKey) {
+    return skillsInFlight;
+  }
+
+  const reqVersion = _skillsCacheVersion;
+  const requestPromise = (async () => {
+    try {
+      const pq = encodeURIComponent(activeProjectPath || "");
+      const extQ = _scanExternalWorkspaceSkills ? "1" : "0";
+      const res = await fetch(`${API_BASE}/api/skills?project_path=${pq}&scan_external=${extQ}`);
+      const data = await res.json();
+      if (data && data.success) {
+        if (reqVersion === _skillsCacheVersion && cacheKey === _getSkillsCacheKey()) {
+          _skillsCacheData = data;
+          _skillsCacheKey = cacheKey;
+          _skillsCacheDirty = false;
+          if (isSkillsViewActive()) {
+            _renderSkillsPayload(data, cacheKey);
+          } else {
+            _skillsRenderedKey = null;
+          }
+        }
+        syncDynamicMcpPromptsToSlashCommands();
+        return data;
+      }
+    } catch (err) {
+      console.error("Failed to load skills:", err);
+    }
+    return _skillsCacheData;
+  })();
+
+  skillsInFlight = requestPromise;
+  _skillsInFlightKey = cacheKey;
+  try {
+    return await requestPromise;
+  } finally {
+    if (skillsInFlight === requestPromise) {
+      skillsInFlight = null;
+      _skillsInFlightKey = null;
+    }
+  }
 }
 
 function renderAgencyDivisionOptions() {
@@ -10187,6 +10268,7 @@ function renderAgencyDirectory() {
     grid.innerHTML = `<div class="text-muted p-3">No matching specialist agents found.</div>`;
     return;
   }
+  const frag = document.createDocumentFragment();
   matches.forEach((ag) => {
     const handle = ag.short_alias || ag.id;
     const card = document.createElement("div");
@@ -10230,7 +10312,7 @@ function renderAgencyDirectory() {
         if (d.success) {
           showToast(d.message || `Activated @${handle}`, "success", "Agency Skill Saved");
           btn.textContent = "Activated";
-          loadSkills();
+          invalidateSkillsCache();
         } else {
           showToast(d.error || "Failed to activate agent", "error");
           btn.disabled = false;
@@ -10240,8 +10322,9 @@ function renderAgencyDirectory() {
         btn.disabled = false;
       }
     });
-    grid.appendChild(card);
+    frag.appendChild(card);
   });
+  grid.appendChild(frag);
 }
 
 let mcpVerifiedCatalog = [];
@@ -11283,7 +11366,7 @@ function setupPluginForm() {
         pluginDescInput.value = "";
         const skEl = document.getElementById("plugin-skill-input");
         if (skEl) skEl.value = "";
-        loadSkills();
+        invalidateSkillsCache();
       } else {
         const detail = data.scan && data.scan.findings ? `\n\nFindings:\n- ${data.scan.findings.join("\n- ")}` : "";
         await showPaiAlert({
@@ -11352,7 +11435,7 @@ function initSkillDistillModal() {
           : `Score stayed at ${Math.round((d.baseline_score || 0) * 100)}% (verified against PluginScanner).`;
         showToast(msg, d.improved ? "success" : "info", "AutoResearch Optimize");
         await openSkillDistillModal({ mode: "edit", skill_id: sid, project_path: _skillModalState.projectPath });
-        loadSkills();
+        invalidateSkillsCache();
       } else {
         showToast(d.error || "Optimization failed", "error");
       }
@@ -11409,7 +11492,7 @@ function initSkillDistillModal() {
           _skillModalState.sourceBtn.disabled = true;
         }
         closeModal();
-        loadSkills();
+        invalidateSkillsCache();
       } else {
         const detail = d.scan?.findings?.length ? `\n\nFindings:\n- ${d.scan.findings.join("\n- ")}` : "";
         await showPaiAlert({
@@ -11547,6 +11630,7 @@ function renderSkillsList(skills) {
     const activeCount = skills.filter((s) => s.enabled).length;
     ribbonSkills.textContent = `${activeCount} Active`;
   }
+  const frag = typeof document.createDocumentFragment === "function" ? document.createDocumentFragment() : null;
   skills.forEach((skill) => {
     const card = document.createElement("div");
     card.className = `skill-card ${skill.enabled ? "active" : ""}`;
@@ -11642,7 +11726,7 @@ function renderSkillsList(skills) {
             d.improved ? "success" : "info",
             "AutoResearch Complete"
           );
-          loadSkills();
+          invalidateSkillsCache();
         } else {
           showToast(d.error || "Optimization failed", "error");
         }
@@ -11690,7 +11774,15 @@ function renderSkillsList(skills) {
         const d = await res.json();
         if (res.ok && d.success) {
           showToast(`Skill "${skill.name}" ${val ? "activated" : "deactivated"}`, "info", "Skill Updated");
-          loadSkills();
+          if (skill.id === "internet") {
+            if (toggleInternet) toggleInternet.checked = val;
+            updateInternetUIState(val, null, val ? Boolean(toggleFactcheck && toggleFactcheck.checked) : false);
+          }
+          if (skill.id === "factcheck") {
+            if (toggleFactcheck) toggleFactcheck.checked = val;
+            updateComposerPrivacyBar(Boolean(toggleInternet && toggleInternet.checked), val);
+          }
+          invalidateSkillsCache();
         } else {
           e.target.checked = !val;
           showToast(d.error || `Failed to toggle skill "${skill.name}"`, "warning", "Skill Toggle Blocked");
@@ -11723,7 +11815,7 @@ function renderSkillsList(skills) {
           const d = await res.json();
           if (d.success) {
             showToast(`Deleted plugin "${skill.name}"`, "success");
-            loadSkills();
+            invalidateSkillsCache();
           }
         } catch (err) {
           showToast(`Failed to delete plugin: ${err.message}`, "error");
@@ -11731,8 +11823,13 @@ function renderSkillsList(skills) {
       });
     }
 
-    skillsCatalogGrid.appendChild(card);
+    if (frag) {
+      frag.appendChild(card);
+    } else {
+      skillsCatalogGrid.appendChild(card);
+    }
   });
+  if (frag) skillsCatalogGrid.appendChild(frag);
 }
 
 // 5b. Local Fine-Tuning Studio (Unsloth 4-bit QLoRA + Secret-Scrubbed ShareGPT + Colab/Modelfile Export)
