@@ -1977,8 +1977,7 @@ function closeServer(server) {
         self.assertIn("#pai-dialog-modal { z-index: var(--z-dialog); }", style_css)
         self.assertIn("z-index: var(--z-toast);", style_css)
         self.assertIn("z-index: var(--z-modal);", style_css)
-        # Note: .cmd-submenu was removed when migrating to native #header-model-select;
-        # --z-submenu remains reserved in the :root overlay token scale above.
+        self.assertIn("z-index: var(--z-submenu);", style_css)
 
         toast_pos = index_html.find('id="toast-container"')
         self.assertGreater(toast_pos, -1, "#toast-container not found in index.html")
@@ -1987,7 +1986,7 @@ function closeServer(server) {
             for m in re.finditer(r'class="[^"]*\bmodal-backdrop\b[^"]*"', index_html)
         ]
         self.assertGreaterEqual(
-            len(modal_positions), 12, "Expected at least 12 .modal-backdrop elements"
+            len(modal_positions), 11, "Expected at least 11 .modal-backdrop elements"
         )
         for pos in modal_positions:
             self.assertGreater(

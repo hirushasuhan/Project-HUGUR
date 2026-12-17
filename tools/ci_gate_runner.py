@@ -73,6 +73,7 @@ FULL_SUITE_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
         "POSIX parent-PID watchdog test",
         "playwright is not installed in this environment",
         "Chromium unavailable for Playwright",
+        "Playwright browser tests run in Desktop CI (set HUGUR_REQUIRE_BROWSER_TESTS=1 to fail closed)",
     ),
     "linux": (
         "Win32 sandbox tests run only on Windows",
@@ -85,6 +86,7 @@ FULL_SUITE_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
         "Process tree kill test requires Windows taskkill",
         "playwright is not installed in this environment",
         "Chromium unavailable for Playwright",
+        "Playwright browser tests run in Desktop CI (set HUGUR_REQUIRE_BROWSER_TESTS=1 to fail closed)",
     ),
 }
 

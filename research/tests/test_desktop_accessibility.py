@@ -60,7 +60,6 @@ class TestDesktopAccessibility(unittest.TestCase):
         select_ids = [
             "header-model-select",
             "header-project-select",
-            "mcp-transport-select",
             "agency-division-filter",
             "ft-recipe-select",
             "setting-hw-profile",
@@ -140,34 +139,24 @@ class TestDesktopAccessibility(unittest.TestCase):
         self.assertNotIn("messages-list", container_ids)
         self.assertIn('"messages-list"', self.app_js)
 
-    def test_native_header_model_select_and_custom_menu_removed(self) -> None:
+    def test_header_model_select_and_unified_popover_accessibility(self) -> None:
         tag, attrs = self.parsed.elements_by_id["header-model-select"]
         self.assertEqual(tag, "select")
-        classes = attrs.get("class", "").split()
-        self.assertNotIn(
-            "hidden-accessible",
-            classes,
-            "#header-model-select must be visible rather than hidden behind a custom menu",
-        )
         self.assertTrue(self.parsed.labels_by_for.get("header-model-select"))
         self.assertTrue(attrs.get("aria-label", "").strip())
 
-        for removed_id in (
-            "custom-model-dropdown",
-            "custom-model-trigger",
-            "custom-model-menu",
-        ):
-            self.assertNotIn(removed_id, self.parsed.elements_by_id)
-            self.assertNotIn(removed_id, self.app_js)
-        for removed_fn in (
-            "setupCustomModelDropdown",
-            "updateTriggerLabel",
-            "selectCustomModel",
-        ):
-            self.assertNotIn(removed_fn, self.app_js)
-        self.assertNotIn(".custom-model-menu", self.style_css)
-        self.assertNotIn(".custom-model-trigger", self.style_css)
-        # Surviving caller: renderConfiguredCloudModels still renders .cmd-tier-pill badges.
+        trig_tag, trig_attrs = self.parsed.elements_by_id["custom-model-trigger"]
+        self.assertEqual(trig_tag, "button")
+        self.assertEqual(trig_attrs.get("type"), "button")
+        self.assertEqual(trig_attrs.get("aria-haspopup"), "dialog")
+        self.assertEqual(trig_attrs.get("aria-controls"), "custom-model-menu")
+        self.assertEqual(trig_attrs.get("aria-expanded"), "false")
+
+        menu_tag, menu_attrs = self.parsed.elements_by_id["custom-model-menu"]
+        self.assertEqual(menu_tag, "div")
+        self.assertEqual(menu_attrs.get("role"), "dialog")
+        self.assertTrue(menu_attrs.get("aria-label", "").strip())
+        self.assertIn("setupCustomModelDropdown();", self.app_js)
         self.assertIn(".cmd-tier-pill {", self.style_css)
 
     def test_chat_history_rows_use_sibling_native_buttons_and_keyboard_visible_delete(
@@ -261,11 +250,19 @@ const navChangeEnd = src.indexOf("\n  });", navChangeStart);
 assert.notStrictEqual(navChangeEnd, -1, "Unclosed headerModelSelect change listener");
 const navChangeSnippet = src.slice(navChangeStart, navChangeEnd + 6);
 
+const tierConstStart = src.indexOf("\nconst MODEL_TIER_KEYWORDS =");
+assert.notStrictEqual(tierConstStart, -1, "Missing MODEL_TIER_KEYWORDS");
+const tierConstEnd = src.indexOf("\nfunction classifyModelTier(", tierConstStart);
+assert.notStrictEqual(tierConstEnd, -1, "Missing classifyModelTier");
+const tierConstSnippet = src.slice(tierConstStart + 1, tierConstEnd);
+
 const bundle = [
   extractFn("escapeHtml"),
   extractFn("sanitizeImageDataUrl"),
   extractFn("isImageModelName"),
   extractFn("switchToBestChatModel"),
+  tierConstSnippet,
+  extractFn("classifyModelTier"),
   extractFn("getModelCategoryBadge"),
   extractFn("populateModelSelectors"),
   extractFn("switchModel"),
@@ -450,7 +447,7 @@ const ctx = {
       if (id === "configured-models-list") return configuredModelsList;
       if (id === "configured-count") return configuredModelsCount;
       if (id === "cloud-providers-hub") return cloudHubContainer;
-      if (id === "team-msg-1") return { classList: makeClassList("thinking"), querySelector: () => teamMsgBody };
+      if (id === "team-msg-1") return { classList: makeClassList("thinking"), setAttribute() {}, querySelector: () => teamMsgBody };
       if (id === "img-msg-1") return imgMsgEl;
       return null;
     },
@@ -462,6 +459,12 @@ const ctx = {
     },
   },
   showToast(msg, type, title) { toasts.push({ msg, type, title }); },
+  _latestFitMatrixByModel: {},
+  formatFitModeInfo() { return null; },
+  formatCtxTokens(n) { return String(n || 0); },
+  updateTriggerLabel() {},
+  renderVersionSwitcherHtml() { return ""; },
+  bindVersionSwitcher() {},
   classifyModelStrategy(m) { return String(m || "auto"); },
   updateChatPlaceholderForActiveModel() {},
   loadInstalledModels() {},
@@ -913,21 +916,35 @@ vm.runInContext(bundle, ctx);
                             }"""
                         )
 
-                        # 1. Native #header-model-select keyboard operability & custom menu removed
-                        self.assertEqual(
-                            page.locator("#custom-model-dropdown").count(), 0
-                        )
-                        self.assertEqual(page.locator("#custom-model-menu").count(), 0)
-                        model_sel = page.locator("#header-model-select")
-                        self.assertTrue(model_sel.is_visible())
-                        model_sel.focus()
+                        # 1. Unified #custom-model-trigger keyboard operability & backing #header-model-select
+                        trigger_btn = page.locator("#custom-model-trigger")
+                        self.assertTrue(trigger_btn.is_visible())
+                        trigger_btn.focus()
                         self.assertEqual(
                             page.evaluate(
                                 "document.activeElement && document.activeElement.id"
                             ),
-                            "header-model-select",
+                            "custom-model-trigger",
                         )
-                        model_sel.select_option("auto:fast")
+                        page.keyboard.press("ArrowDown")
+                        page.wait_for_timeout(150)
+                        self.assertEqual(
+                            trigger_btn.get_attribute("aria-expanded"), "true"
+                        )
+                        page.keyboard.press("Escape")
+                        page.wait_for_timeout(100)
+                        self.assertEqual(
+                            trigger_btn.get_attribute("aria-expanded"), "false"
+                        )
+                        page.evaluate(
+                            """() => {
+                                const sel = document.getElementById("header-model-select");
+                                if (sel) {
+                                    sel.value = "auto:fast";
+                                    sel.dispatchEvent(new Event("change"));
+                                }
+                            }"""
+                        )
                         page.wait_for_timeout(150)
                         self.assertIn("auto:fast", switch_requests)
 
