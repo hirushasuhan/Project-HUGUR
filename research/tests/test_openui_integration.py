@@ -1245,11 +1245,15 @@ const sandbox = {
   },
   stoppedCalls: 0,
   renderGenerationStopped() { sandbox.stoppedCalls++; },
+  finalizeAbortedChatJob(jobInfo) {
+    sandbox.renderGenerationStopped(jobInfo?.botMsgId, jobInfo?.promptToSend);
+  },
   errorCalls: [],
   updateAssistantError(id, err) { sandbox.errorCalls.push(err); },
   saveTurnToSessionById() {},
   renderChatHistorySidebar() {},
   setSendButtonState() {},
+  syncSendButtonForActiveSession() {},
   pollChatJobUntilComplete: async () => {},
   formatMarkdownCalls: [],
   formatMarkdown(text) {

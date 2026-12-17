@@ -315,10 +315,18 @@
               <svg class="theme-icon icon-sun hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
               <span id="theme-mode-text" class="theme-mode-text">Dark</span>
             </button>
+            <!-- Centralized Trust Shield & Security Drawer Toggle -->
+            <button type="button" id="security-drawer-toggle" class="security-drawer-toggle-btn" title="Toggle Security &amp; Verification Drawer" aria-expanded="false" aria-controls="security-verification-drawer">
+              <span class="sd-indicator-dot" id="security-drawer-dot"></span>
+              <span>Security Drawer</span>
+              <span class="sd-count-badge hidden" id="security-drawer-count">0</span>
+            </button>
           </div>
         </div>
       </header>
 
+      <!-- Workspace Body: Primary Views + Collapsible Right-Side Security & Verification Drawer -->
+      <div class="workspace-body" id="workspace-body">
       <!-- View Containers -->
       <div class="views-wrapper">
         
@@ -2125,7 +2133,7 @@
                     </svg>
                     <div>
                       <strong class="text-success" id="update-ready-title">Update Ready to Install!</strong>
-                      <p class="text-xs text-muted mb-0" id="update-ready-desc">Update staged. Restart HUGUR Studio to apply.</p>
+                      <p class="text-xs text-muted mb-0" id="update-ready-desc">Update package staged. Review verification checklist before restarting.</p>
                     </div>
                   </div>
                   <button type="button" class="btn btn-success btn-sm flex-center-gap" id="btn-restart-for-update">
@@ -2800,6 +2808,84 @@
         </section>
 
       </div>
+      <!-- Persistent Collapsible Right-Side Security & Verification Drawer -->
+      <aside id="security-verification-drawer" class="security-drawer collapsed" aria-label="Security &amp; Verification Drawer">
+        <div class="sd-header">
+          <div class="sd-header-title">
+            <svg class="sd-shield-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l7 4v5c0 5-3.5 8.5-7 9-3.5-.5-7-4-7-9V7l7-4z"></path>
+            </svg>
+            <h2>Security &amp; Verification</h2>
+          </div>
+          <div class="sd-header-controls">
+            <span class="sd-mode-pill" id="sd-mode-pill">DOCKED</span>
+            <button type="button" id="btn-close-security-drawer" class="sd-close-btn" title="Collapse Security Drawer" aria-label="Collapse Security Drawer">&times;</button>
+          </div>
+        </div>
+
+        <div class="sd-scroll-body">
+          <!-- Section 1: Pending Approval Queue -->
+          <section class="sd-section" id="sd-pending-section">
+            <div class="sd-section-head">
+              <h3 class="sd-section-title">PENDING APPROVAL (<span id="sd-pending-count">0</span>)</h3>
+              <span class="sd-indicator-dot amber hidden" id="sd-pending-dot"></span>
+            </div>
+            <div id="sd-pending-list" class="sd-pending-list">
+              <div class="sd-empty-state">No pending approvals. Mutating terminal commands, desktop actions, and MCP tool executions appear here.</div>
+            </div>
+            <div id="sd-resolved-wrap" class="sd-resolved-wrap hidden">
+              <div class="sd-sub-heading">RECENT DECISIONS</div>
+              <div id="sd-resolved-list" class="sd-resolved-list"></div>
+            </div>
+          </section>
+
+          <!-- Section 2: Update Verification Checklist -->
+          <section class="sd-section" id="sd-update-section">
+            <div class="sd-section-head">
+              <h3 class="sd-section-title">UPDATE VERIFICATION &middot; <span id="sd-update-version-label">v&mdash;</span></h3>
+            </div>
+            <div class="sd-verif-card" id="sd-verif-card">
+              <div class="sd-verif-row">
+                <span class="sd-verif-label">Ed25519 Signature</span>
+                <span class="sd-verif-val" id="sd-verif-signature">Not Checked</span>
+              </div>
+              <div class="sd-verif-row">
+                <span class="sd-verif-label">SHA-256 Digest</span>
+                <span class="sd-verif-val" id="sd-verif-digest">Not Checked</span>
+              </div>
+              <div class="sd-verif-row">
+                <span class="sd-verif-label">Trust Root</span>
+                <span class="sd-verif-val" id="sd-verif-trust-root">Local Key Ready</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Section 3: Interactive MCP Policy Matrix -->
+          <section class="sd-section" id="sd-mcp-section">
+            <div class="sd-section-head">
+              <h3 class="sd-section-title">MCP POLICY MATRIX</h3>
+            </div>
+            <div class="sd-mcp-table-wrap">
+              <table class="sd-mcp-table" aria-label="MCP Policy Matrix">
+                <thead>
+                  <tr>
+                    <th>SERVER</th>
+                    <th class="sd-col-center">ENABLED</th>
+                    <th class="sd-col-center">READ-ONLY</th>
+                    <th class="sd-col-center">LOCKDOWN</th>
+                  </tr>
+                </thead>
+                <tbody id="sd-mcp-matrix-body">
+                  <tr>
+                    <td colspan="4" class="sd-mcp-empty">No MCP servers configured.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </aside>
+      </div>
 
       <!-- Global Collapsible Bottom Developer Log Drawer -->
       <section class="developer-log-drawer hidden" id="developer-log-drawer" aria-label="Developer Logs Drawer">
@@ -3435,6 +3521,21 @@
           <div class="meta-item"><span class="meta-label">Published:</span> <span id="modal-rel-date">-</span></div>
           <div class="meta-item"><span class="meta-label">Payload Size:</span> <span id="modal-rel-size">~2.3 MB</span></div>
           <div class="meta-item"><span class="meta-label">Security:</span> <span id="modal-security-badge" class="badge badge-warn text-xs">Unverified Release</span></div>
+        </div>
+
+        <div class="sd-verif-card mb-3" id="modal-update-verification-checklist">
+          <div class="sd-verif-row">
+            <span class="sd-verif-label">Ed25519 Signature</span>
+            <span class="sd-verif-val" id="modal-verif-signature">Not Checked</span>
+          </div>
+          <div class="sd-verif-row">
+            <span class="sd-verif-label">SHA-256 Digest</span>
+            <span class="sd-verif-val" id="modal-verif-digest">Not Checked</span>
+          </div>
+          <div class="sd-verif-row">
+            <span class="sd-verif-label">Trust Root</span>
+            <span class="sd-verif-val" id="modal-verif-trust-root">Local Key Ready</span>
+          </div>
         </div>
 
         <h4 class="mb-2" style="font-size: 13px; font-weight: 600;">What's New in this Release:</h4>
