@@ -3989,5 +3989,312 @@
    "cpu_load_pct": 95,
    "memory_load_pct": 80
   }
+ },
+ {
+  "expected": {
+   "allow_speculation": false,
+   "compute_tier": "BALANCED",
+   "max_context_bytes": 16777216,
+   "reasons": [
+    "memory-telemetry-unavailable"
+   ],
+   "thread_pool_limit": 2
+  },
+  "input": {
+   "avail_ram_mb": "nan",
+   "battery": null,
+   "cpu_cores": 8,
+   "cpu_load_pct": null,
+   "memory_load_pct": 10
+  }
+ },
+ {
+  "expected": {
+   "allow_speculation": false,
+   "compute_tier": "BALANCED",
+   "max_context_bytes": 16777216,
+   "reasons": [
+    "memory-telemetry-unavailable"
+   ],
+   "thread_pool_limit": 2
+  },
+  "input": {
+   "avail_ram_mb": 8000,
+   "battery": null,
+   "cpu_cores": 8,
+   "cpu_load_pct": null,
+   "memory_load_pct": "nan"
+  }
+ },
+ {
+  "expected": {
+   "allow_speculation": false,
+   "compute_tier": "BALANCED",
+   "max_context_bytes": 16777216,
+   "reasons": [
+    "memory-telemetry-unavailable"
+   ],
+   "thread_pool_limit": 2
+  },
+  "input": {
+   "avail_ram_mb": "nan",
+   "battery": null,
+   "cpu_cores": 8,
+   "cpu_load_pct": null,
+   "memory_load_pct": "nan"
+  }
+ },
+ {
+  "expected": {
+   "allow_speculation": true,
+   "compute_tier": "HIGH",
+   "max_context_bytes": 67108864,
+   "reasons": [],
+   "thread_pool_limit": 8
+  },
+  "input": {
+   "avail_ram_mb": 8000,
+   "battery": {
+    "on_ac": false,
+    "percent": "nan"
+   },
+   "cpu_cores": 8,
+   "cpu_load_pct": "nan",
+   "memory_load_pct": 10
+  }
+ },
+ {
+  "expected": {
+   "allow_speculation": false,
+   "compute_tier": "BALANCED",
+   "max_context_bytes": 16777216,
+   "reasons": [
+    "memory-telemetry-unavailable"
+   ],
+   "thread_pool_limit": 2
+  },
+  "input": {
+   "avail_ram_mb": "inf",
+   "battery": null,
+   "cpu_cores": 8,
+   "cpu_load_pct": null,
+   "memory_load_pct": 10
+  }
+ },
+ {
+  "expected": {
+   "allow_speculation": false,
+   "compute_tier": "BALANCED",
+   "max_context_bytes": 16777216,
+   "reasons": [
+    "memory-telemetry-unavailable"
+   ],
+   "thread_pool_limit": 2
+  },
+  "input": {
+   "avail_ram_mb": 8000,
+   "battery": null,
+   "cpu_cores": 8,
+   "cpu_load_pct": null,
+   "memory_load_pct": "inf"
+  }
+ },
+ {
+  "expected": {
+   "allow_speculation": false,
+   "compute_tier": "BALANCED",
+   "max_context_bytes": 16777216,
+   "reasons": [
+    "memory-telemetry-unavailable"
+   ],
+   "thread_pool_limit": 2
+  },
+  "input": {
+   "avail_ram_mb": "inf",
+   "battery": null,
+   "cpu_cores": 8,
+   "cpu_load_pct": null,
+   "memory_load_pct": "inf"
+  }
+ },
+ {
+  "expected": {
+   "allow_speculation": true,
+   "compute_tier": "HIGH",
+   "max_context_bytes": 67108864,
+   "reasons": [],
+   "thread_pool_limit": 8
+  },
+  "input": {
+   "avail_ram_mb": 8000,
+   "battery": {
+    "on_ac": false,
+    "percent": "inf"
+   },
+   "cpu_cores": 8,
+   "cpu_load_pct": "inf",
+   "memory_load_pct": 10
+  }
+ },
+ {
+  "expected": {
+   "allow_speculation": false,
+   "compute_tier": "BALANCED",
+   "max_context_bytes": 16777216,
+   "reasons": [
+    "memory-telemetry-unavailable"
+   ],
+   "thread_pool_limit": 2
+  },
+  "input": {
+   "avail_ram_mb": "-inf",
+   "battery": null,
+   "cpu_cores": 8,
+   "cpu_load_pct": null,
+   "memory_load_pct": 10
+  }
+ },
+ {
+  "expected": {
+   "allow_speculation": false,
+   "compute_tier": "BALANCED",
+   "max_context_bytes": 16777216,
+   "reasons": [
+    "memory-telemetry-unavailable"
+   ],
+   "thread_pool_limit": 2
+  },
+  "input": {
+   "avail_ram_mb": 8000,
+   "battery": null,
+   "cpu_cores": 8,
+   "cpu_load_pct": null,
+   "memory_load_pct": "-inf"
+  }
+ },
+ {
+  "expected": {
+   "allow_speculation": false,
+   "compute_tier": "BALANCED",
+   "max_context_bytes": 16777216,
+   "reasons": [
+    "memory-telemetry-unavailable"
+   ],
+   "thread_pool_limit": 2
+  },
+  "input": {
+   "avail_ram_mb": "-inf",
+   "battery": null,
+   "cpu_cores": 8,
+   "cpu_load_pct": null,
+   "memory_load_pct": "-inf"
+  }
+ },
+ {
+  "expected": {
+   "allow_speculation": true,
+   "compute_tier": "HIGH",
+   "max_context_bytes": 67108864,
+   "reasons": [],
+   "thread_pool_limit": 8
+  },
+  "input": {
+   "avail_ram_mb": 8000,
+   "battery": {
+    "on_ac": false,
+    "percent": "-inf"
+   },
+   "cpu_cores": 8,
+   "cpu_load_pct": "-inf",
+   "memory_load_pct": 10
+  }
+ },
+ {
+  "expected": {
+   "allow_speculation": true,
+   "compute_tier": "HIGH",
+   "max_context_bytes": 67108864,
+   "reasons": [],
+   "thread_pool_limit": 1
+  },
+  "input": {
+   "avail_ram_mb": 8000,
+   "battery": null,
+   "cpu_cores": 0,
+   "cpu_load_pct": null,
+   "memory_load_pct": 10
+  }
+ },
+ {
+  "expected": {
+   "allow_speculation": false,
+   "compute_tier": "BALANCED",
+   "max_context_bytes": 16777216,
+   "reasons": [
+    "memory-pressure"
+   ],
+   "thread_pool_limit": 1
+  },
+  "input": {
+   "avail_ram_mb": 1500,
+   "battery": null,
+   "cpu_cores": 0,
+   "cpu_load_pct": null,
+   "memory_load_pct": 10
+  }
+ },
+ {
+  "expected": {
+   "allow_speculation": false,
+   "compute_tier": "COMPRESSED",
+   "max_context_bytes": 2097152,
+   "reasons": [
+    "critical-memory"
+   ],
+   "thread_pool_limit": 1
+  },
+  "input": {
+   "avail_ram_mb": 100,
+   "battery": null,
+   "cpu_cores": 0,
+   "cpu_load_pct": null,
+   "memory_load_pct": 10
+  }
+ },
+ {
+  "expected": {
+   "allow_speculation": false,
+   "compute_tier": "HIGH",
+   "max_context_bytes": 67108864,
+   "reasons": [
+    "cpu-saturated"
+   ],
+   "thread_pool_limit": 1
+  },
+  "input": {
+   "avail_ram_mb": 8000,
+   "battery": null,
+   "cpu_cores": 0,
+   "cpu_load_pct": 95,
+   "memory_load_pct": 10
+  }
+ },
+ {
+  "expected": {
+   "allow_speculation": false,
+   "compute_tier": "BALANCED",
+   "max_context_bytes": 16777216,
+   "reasons": [
+    "memory-telemetry-unavailable"
+   ],
+   "thread_pool_limit": 1
+  },
+  "input": {
+   "avail_ram_mb": "nan",
+   "battery": null,
+   "cpu_cores": 0,
+   "cpu_load_pct": null,
+   "memory_load_pct": 10
+  }
  }
 ]

@@ -340,6 +340,178 @@ class TestWorkspaceCandidateIndexCache(unittest.TestCase):
                 t.join()
             self.assertEqual(errors, [])
 
+    def test_warm_turn_zero_walk_and_scandir_and_subdir_invalidation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            pkg = ws / "pkg"
+            pkg.mkdir()
+            (ws / "main.py").write_text(
+                "from pkg.worker import run_worker\ndef entry():\n    return run_worker()\n",
+                encoding="utf-8",
+            )
+            (pkg / "worker.py").write_text(
+                "def run_worker():\n    return 'ok'\n", encoding="utf-8"
+            )
+
+            # Cold turn populates both candidate cache and workspace tree snapshot cache.
+            ctx1 = context_engine.iterative_retrieve_workspace_context(
+                ws, query="run_worker entry", max_chars=4000
+            )
+            self.assertIn("main.py", ctx1)
+            self.assertIn("pkg/worker.py", ctx1)
+            self.assertGreater(len(context_engine._WORKSPACE_CANDIDATE_CACHE), 0)
+            self.assertGreater(len(context_engine._WORKSPACE_TREE_CACHE), 0)
+
+            # Warm turn must execute 0 os.walk, 0 os.scandir, and 0 read_bytes calls.
+            with (
+                mock.patch.object(os, "walk", side_effect=os.walk) as mock_walk,
+                mock.patch.object(
+                    os, "scandir", side_effect=os.scandir
+                ) as mock_scandir,
+                mock.patch.object(
+                    Path, "read_bytes", side_effect=Path.read_bytes
+                ) as mock_read,
+            ):
+                ctx2 = context_engine.iterative_retrieve_workspace_context(
+                    ws, query="run_worker entry", max_chars=4000
+                )
+
+            self.assertEqual(mock_walk.call_count, 0)
+            self.assertEqual(mock_scandir.call_count, 0)
+            self.assertEqual(mock_read.call_count, 0)
+            self.assertEqual(_normalize_nonces(ctx1), _normalize_nonces(ctx2))
+
+            # Adding a new file in a subdirectory must invalidate the tree snapshot immediately.
+            new_file = pkg / "metrics_collector.py"
+            new_file.write_text(
+                "def collect_metrics():\n    return {'latency_ms': 1}\n",
+                encoding="utf-8",
+            )
+            st_pkg = os.lstat(pkg)
+            os.utime(pkg, ns=(st_pkg.st_atime_ns, st_pkg.st_mtime_ns + 1_000_000_000))
+
+            ctx3 = context_engine.iterative_retrieve_workspace_context(
+                ws, query="collect_metrics", max_chars=4000
+            )
+            self.assertIn("pkg/metrics_collector.py", ctx3)
+
+            # clear_workspace_context_cache must clear both candidate and tree snapshot caches.
+            context_engine.clear_workspace_context_cache()
+            self.assertEqual(len(context_engine._WORKSPACE_CANDIDATE_CACHE), 0)
+            self.assertEqual(len(context_engine._WORKSPACE_TREE_CACHE), 0)
+
+    def test_warm_turn_hits_cache_when_direntry_stat_returns_zero_inode(self) -> None:
+        """Regression test for Windows: DirEntry.stat(follow_symlinks=False) has st_ino=0 while os.lstat returns NTFS file index."""
+        real_scandir = os.scandir
+
+        class _ZeroInodeDirEntry:
+            def __init__(self, inner) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+            def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+                st = self._inner.stat(follow_symlinks=follow_symlinks)
+                if not follow_symlinks:
+                    return os.stat_result(
+                        (
+                            st.st_mode,
+                            0,
+                            0,
+                            0,
+                            st.st_uid,
+                            st.st_gid,
+                            st.st_size,
+                            st.st_atime,
+                            st.st_mtime,
+                            st.st_ctime,
+                        )
+                    )
+                return st
+
+        class _ZeroInodeScandir:
+            def __init__(self, path) -> None:
+                self._cm = real_scandir(path)
+                self._it = self._cm
+
+            def __enter__(self):
+                self._it = self._cm.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                return self._cm.__exit__(*exc)
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                return _ZeroInodeDirEntry(next(self._it))
+
+            def close(self) -> None:
+                self._cm.close()
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "app.py").write_text(
+                "def run_app():\n    return 'ok'\n", encoding="utf-8"
+            )
+            with mock.patch(
+                "os.scandir", side_effect=lambda p=".": _ZeroInodeScandir(p)
+            ):
+                ctx1 = context_engine.iterative_retrieve_workspace_context(
+                    ws, query="run_app", max_chars=4000
+                )
+            self.assertIn("app.py", ctx1)
+
+            with (
+                mock.patch.object(
+                    os, "scandir", side_effect=os.scandir
+                ) as mock_scandir,
+                mock.patch.object(
+                    Path, "read_bytes", autospec=True, side_effect=Path.read_bytes
+                ) as mock_read,
+            ):
+                ctx2 = context_engine.iterative_retrieve_workspace_context(
+                    ws, query="run_app", max_chars=4000
+                )
+
+            self.assertEqual(mock_scandir.call_count, 0)
+            self.assertEqual(mock_read.call_count, 0)
+            self.assertEqual(_normalize_nonces(ctx1), _normalize_nonces(ctx2))
+
+    def test_stat_is_symlink_or_reparse_handles_none_file_attributes(self) -> None:
+        """On Windows, synthetic os.stat_result tuples have st_file_attributes=None; must not raise TypeError or weaken rejection."""
+        import stat as stat_mod
+        from types import SimpleNamespace
+
+        import plugin_manager
+
+        reparse_flag = getattr(stat_mod, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        for helper in (
+            context_engine._stat_is_symlink_or_reparse,
+            plugin_manager.PluginBundleManager._stat_is_symlink_or_reparse,
+        ):
+            reg_none = SimpleNamespace(
+                st_mode=stat_mod.S_IFREG | 0o644, st_file_attributes=None
+            )
+            self.assertFalse(helper(reg_none))
+
+            lnk_none = SimpleNamespace(
+                st_mode=stat_mod.S_IFLNK | 0o777, st_file_attributes=None
+            )
+            self.assertTrue(helper(lnk_none))
+
+            junction_reparse = SimpleNamespace(
+                st_mode=stat_mod.S_IFDIR | 0o755, st_file_attributes=reparse_flag | 0x10
+            )
+            self.assertTrue(helper(junction_reparse))
+
+            reg_normal = SimpleNamespace(
+                st_mode=stat_mod.S_IFREG | 0o644, st_file_attributes=0x20
+            )
+            self.assertFalse(helper(reg_normal))
+
 
 if __name__ == "__main__":
     unittest.main()
