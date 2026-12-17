@@ -113,6 +113,15 @@ class _CachedMemoryType:
     formatted_lines: Tuple[str, ...]
 
 
+def _stat_is_symlink_or_reparse(st: os.stat_result) -> bool:
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", None)
+    if attrs is None:
+        return False
+    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
 def _clone_memory_entry(entry: MemoryEntry) -> MemoryEntry:
     return MemoryEntry(
         key=entry.key,
@@ -144,8 +153,8 @@ class AutoMemoryManager:
     @staticmethod
     def _stat_sig_for_file(target_f: Path) -> Optional[Tuple[int, int, int]]:
         try:
-            st = os.stat(target_f)
-            if not stat.S_ISREG(st.st_mode):
+            st = os.lstat(target_f)
+            if _stat_is_symlink_or_reparse(st) or not stat.S_ISREG(st.st_mode):
                 return None
             return (st.st_mtime_ns, st.st_size, st.st_ino)
         except OSError:
@@ -256,6 +265,20 @@ class AutoMemoryManager:
     ) -> Dict[str, Dict[str, Any]]:
         target_f = self._file_for_type(mem_type)
         try:
+            st = os.lstat(target_f)
+        except FileNotFoundError:
+            return {}
+        except Exception:
+            if strict:
+                raise
+            return {}
+        if _stat_is_symlink_or_reparse(st) or not stat.S_ISREG(st.st_mode):
+            if strict:
+                raise ValueError(
+                    f"Refusing to read non-regular or symlinked memory file '{target_f.name}'."
+                )
+            return {}
+        try:
             raw = target_f.read_text(encoding="utf-8")
         except FileNotFoundError:
             return {}
@@ -284,6 +307,16 @@ class AutoMemoryManager:
     def _write_type_file(self, mem_type: str, data: Dict[str, Dict[str, Any]]) -> None:
         target_f = self._file_for_type(mem_type)
         target_f.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            st = os.lstat(target_f)
+        except FileNotFoundError:
+            st = None
+        if st is not None and (
+            _stat_is_symlink_or_reparse(st) or not stat.S_ISREG(st.st_mode)
+        ):
+            raise ValueError(
+                f"Refusing to write non-regular or symlinked memory file '{target_f.name}'."
+            )
         payload = json.dumps(data, indent=2, ensure_ascii=False)
         tmp_path = (
             target_f.parent
@@ -358,8 +391,10 @@ class AutoMemoryManager:
             )
 
             records[clean_key] = asdict(entry)
-            self._write_type_file(mem_type, records)
-            self._invalidate_type_cache(mem_type)
+            try:
+                self._write_type_file(mem_type, records)
+            finally:
+                self._invalidate_type_cache(mem_type)
             return entry
 
     def get(self, mem_type: str, key: str) -> Optional[MemoryEntry]:
@@ -378,8 +413,10 @@ class AutoMemoryManager:
             records = self._read_type_file(mem_type, strict=True)
             if clean_key in records:
                 del records[clean_key]
-                self._write_type_file(mem_type, records)
-                self._invalidate_type_cache(mem_type)
+                try:
+                    self._write_type_file(mem_type, records)
+                finally:
+                    self._invalidate_type_cache(mem_type)
                 return True
             return False
 
@@ -400,9 +437,11 @@ class AutoMemoryManager:
         for mt in types_to_clear:
             with self._type_lock(mt):
                 f = self._file_for_type(mt)
-                if f.exists():
-                    f.unlink(missing_ok=True)
-                self._invalidate_type_cache(mt)
+                try:
+                    if f.exists():
+                        f.unlink(missing_ok=True)
+                finally:
+                    self._invalidate_type_cache(mt)
 
     @staticmethod
     def _format_safe_entry(entry: MemoryEntry) -> str:

@@ -1629,6 +1629,89 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
             self.assertEqual(mock_read_text.call_count, 0)
             self.assertEqual(selected1, selected2)
 
+    def test_instincts_cache_negative_controls_external_edit_failed_write_and_symlink(
+        self,
+    ) -> None:
+        import json
+        import os
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            pm = plugin_manager.PluginBundleManager(
+                plugins_json_path=td_p / "plugins.json",
+                bundles_dir=td_p / "plugins",
+            )
+            dist = skill_learner.SkillDistiller(plugin_mgr=pm)
+            ws = td_p / "ws_neg"
+            ws.mkdir(parents=True, exist_ok=True)
+
+            dist.record_instinct(
+                trigger="when deploying python services",
+                action="Verify atomic write cleanup before release",
+                domain="ops",
+                project_path=str(ws),
+                confidence_delta=0.25,
+            )
+            initial = dist.list_instincts(project_path=str(ws))
+            self.assertEqual(len(initial), 1)
+            self.assertIsNotNone(dist._instincts_cache)
+
+            inst_path = dist._instincts_path()
+            original_raw = inst_path.read_text(encoding="utf-8")
+
+            # Negative control 1: Failed write (Path.replace raises PermissionError)
+            # propagates, cleans up .tmp, preserves on-disk file, and clears cache.
+            with mock.patch.object(
+                Path, "replace", side_effect=PermissionError("locked")
+            ):
+                with self.assertRaises(PermissionError):
+                    dist.record_instinct(
+                        trigger="when running failed write",
+                        action="This failed write must not corrupt instincts cache",
+                        domain="ops",
+                        project_path=str(ws),
+                        confidence_delta=0.25,
+                    )
+
+            self.assertIsNone(dist._instincts_cache)
+            self.assertFalse(inst_path.with_suffix(".tmp").exists())
+            self.assertEqual(inst_path.read_text(encoding="utf-8"), original_raw)
+            after_fail = dist.list_instincts(project_path=str(ws))
+            self.assertEqual(len(after_fail), 1)
+            self.assertIn("atomic write cleanup", after_fail[0]["action"])
+
+            # Negative control 2: External corrupt edit clears cache and returns empty list.
+            inst_path.write_text("{corrupt-instincts", encoding="utf-8")
+            st = os.lstat(inst_path)
+            os.utime(inst_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+            self.assertEqual(dist.list_instincts(project_path=str(ws)), [])
+            self.assertIsNone(dist._instincts_cache)
+
+            # Negative control 3: External valid edit reloads immediately.
+            ext_payload = json.loads(original_raw)
+            ext_payload["instincts"][0]["action"] = "Externally edited instinct action"
+            inst_path.write_text(json.dumps(ext_payload, indent=2), encoding="utf-8")
+            st2 = os.lstat(inst_path)
+            os.utime(inst_path, ns=(st2.st_atime_ns, st2.st_mtime_ns + 2_000_000_000))
+            reloaded = dist.list_instincts(project_path=str(ws))
+            self.assertEqual(len(reloaded), 1)
+            self.assertEqual(reloaded[0]["action"], "Externally edited instinct action")
+
+            # Negative control 4: Symlinked instincts.json is ignored on read and rejected on save.
+            outside_file = td_p / "outside_instincts.json"
+            outside_file.write_text(original_raw, encoding="utf-8")
+            inst_path.unlink()
+            try:
+                os.symlink(str(outside_file), str(inst_path))
+            except (OSError, NotImplementedError):
+                pass
+            else:
+                self.assertEqual(dist.list_instincts(project_path=str(ws)), [])
+                with self.assertRaises(ValueError):
+                    dist._save_instincts(reloaded)
+                self.assertEqual(outside_file.read_text(encoding="utf-8"), original_raw)
+
 
 if __name__ == "__main__":
     unittest.main()

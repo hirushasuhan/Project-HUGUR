@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import stat
 import statistics
 import threading
@@ -134,6 +135,15 @@ _VOICE_PROFILE_CACHE_LOCK = threading.RLock()
 _VOICE_PROFILE_CACHE: Dict[
     str, Tuple[Optional[Tuple[int, int, int]], Optional[WritingVoiceProfile]]
 ] = {}
+
+
+def _stat_is_symlink_or_reparse(st: os.stat_result) -> bool:
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", None)
+    if attrs is None:
+        return False
+    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
 
 
 def _voice_profile_cache_key(path: Path) -> str:
@@ -323,25 +333,64 @@ class StylometryAnalyzer:
             "forbidden_words": profile.forbidden_words,
             "created_at": profile.created_at,
         }
-        dest_path.write_text(
-            json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8"
+        try:
+            st = os.lstat(dest_path)
+        except FileNotFoundError:
+            st = None
+        if st is not None and (
+            _stat_is_symlink_or_reparse(st) or not stat.S_ISREG(st.st_mode)
+        ):
+            _invalidate_voice_profile_cache(dest_path)
+            raise ValueError(
+                f"Refusing to write non-regular or symlinked voice profile '{dest_path.name}'."
+            )
+
+        payload = json.dumps(data, indent=2, ensure_ascii=False)
+        tmp_path = (
+            dest_path.parent
+            / f".{dest_path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
         )
-        _invalidate_voice_profile_cache(dest_path)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        fd: Optional[int] = None
+        try:
+            fd = os.open(str(tmp_path), flags, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                fd = None
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(str(tmp_path), str(dest_path))
+        except Exception:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        finally:
+            _invalidate_voice_profile_cache(dest_path)
         return dest_path
 
     def delete_profile(self, dest_path: Optional[Path] = None) -> bool:
         """Deletes writing voice profile from disk."""
         if dest_path is None:
             dest_path = Path.home() / ".pai" / "memory" / "voice_profile.json"
-        if dest_path.is_file():
-            try:
-                dest_path.unlink()
-                _invalidate_voice_profile_cache(dest_path)
-                return True
-            except Exception:
-                return False
-        _invalidate_voice_profile_cache(dest_path)
-        return False
+        try:
+            if dest_path.is_file():
+                try:
+                    dest_path.unlink()
+                    return True
+                except Exception:
+                    return False
+            return False
+        finally:
+            _invalidate_voice_profile_cache(dest_path)
 
     def load_profile(
         self, source_path: Optional[Path] = None
@@ -352,10 +401,10 @@ class StylometryAnalyzer:
 
         cache_key = _voice_profile_cache_key(source_path)
         try:
-            st = os.stat(source_path)
+            st = os.lstat(source_path)
             stat_sig: Optional[Tuple[int, int, int]] = (
                 (st.st_mtime_ns, st.st_size, st.st_ino)
-                if stat.S_ISREG(st.st_mode)
+                if (not _stat_is_symlink_or_reparse(st) and stat.S_ISREG(st.st_mode))
                 else None
             )
         except OSError:
@@ -385,6 +434,7 @@ class StylometryAnalyzer:
                 created_at=data.get("created_at", ""),
             )
         except Exception:
+            _invalidate_voice_profile_cache(source_path)
             return None
 
         with _VOICE_PROFILE_CACHE_LOCK:

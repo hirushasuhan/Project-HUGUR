@@ -1744,14 +1744,26 @@ class SkillDistiller:
             out.append(copied)
         return out
 
+    @staticmethod
+    def _stat_is_symlink_or_reparse(st: os.stat_result) -> bool:
+        if stat.S_ISLNK(st.st_mode):
+            return True
+        attrs = getattr(st, "st_file_attributes", None)
+        if attrs is None:
+            return False
+        return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
     def _load_instincts(self) -> List[Dict[str, Any]]:
         p = self._instincts_path()
         path_key = os.path.normcase(os.path.abspath(os.fspath(p)))
         try:
-            st = os.stat(p)
+            st = os.lstat(p)
             stat_sig: Optional[Tuple[int, int, int]] = (
                 (st.st_mtime_ns, st.st_size, st.st_ino)
-                if stat.S_ISREG(st.st_mode)
+                if (
+                    not self._stat_is_symlink_or_reparse(st)
+                    and stat.S_ISREG(st.st_mode)
+                )
                 else None
             )
         except OSError:
@@ -1774,6 +1786,8 @@ class SkillDistiller:
             data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
             parsed = [x for x in (data.get("instincts") or []) if isinstance(x, dict)]
         except Exception:
+            with self._instincts_lock:
+                self._instincts_cache = None
             return []
 
         with self._instincts_lock:
@@ -1783,14 +1797,34 @@ class SkillDistiller:
     def _save_instincts(self, items: List[Dict[str, Any]]) -> None:
         p = self._instincts_path()
         p.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            st = None
+        if st is not None and (
+            self._stat_is_symlink_or_reparse(st) or not stat.S_ISREG(st.st_mode)
+        ):
+            with self._instincts_lock:
+                self._instincts_cache = None
+            raise ValueError(
+                f"Refusing to write non-regular or symlinked instincts file '{p.name}'."
+            )
         tmp = p.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps({"version": 2, "instincts": items[-200:]}, indent=2),
-            encoding="utf-8",
-        )
-        tmp.replace(p)
-        with self._instincts_lock:
-            self._instincts_cache = None
+        try:
+            tmp.write_text(
+                json.dumps({"version": 2, "instincts": items[-200:]}, indent=2),
+                encoding="utf-8",
+            )
+            tmp.replace(p)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        finally:
+            with self._instincts_lock:
+                self._instincts_cache = None
 
     def record_instinct(
         self,
