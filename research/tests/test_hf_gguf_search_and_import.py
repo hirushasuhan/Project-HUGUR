@@ -696,6 +696,174 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             self.assertEqual(len(launched_models), 2)
             self.assertEqual(Path(launched_models[1]).resolve(), model_b.resolve())
 
+    def test_unlink_external_gguf_root_fails_closed_on_persistence_error(self) -> None:
+        ext_dir = self.tmp_path / "linked_models"
+        ext_dir.mkdir(parents=True)
+        model_file = _write_minimal_valid_gguf(
+            ext_dir / "qwen2.5-7b-q4_k_m.gguf", arch="qwen2", ctx=32768
+        )
+        self.cfg_path.write_text(
+            json.dumps(
+                {
+                    "models_path": str(self.managed_storage),
+                    "external_gguf_roots": [str(ext_dir.resolve())],
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        initial_cfg = self.cfg_path.read_text(encoding="utf-8")
+
+        with (
+            patch.object(
+                bridge_server, "get_pai_config_path", return_value=self.cfg_path
+            ),
+            patch.object(
+                bridge_server, "save_external_gguf_roots", return_value=False
+            ) as mock_save,
+            patch.object(
+                bridge_server, "invalidate_local_models_cache"
+            ) as mock_invalidate,
+            patch.object(
+                bridge_server._sidecar_mgr, "_loaded_model_path", model_file.resolve()
+            ),
+            patch.object(bridge_server._sidecar_mgr, "stop_llama_server") as mock_stop,
+        ):
+            st, raw = self._req(
+                "DELETE",
+                f"/api/models/gguf_roots?path={urllib.parse.quote(str(ext_dir))}",
+            )
+            self.assertEqual(st, 500)
+            obj = json.loads(raw.decode("utf-8"))
+            self.assertFalse(obj.get("success", True))
+            self.assertTrue(obj.get("error"))
+            mock_save.assert_called_once()
+            mock_invalidate.assert_not_called()
+            mock_stop.assert_not_called()
+
+        self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), initial_cfg)
+
+    def test_save_external_gguf_roots_uses_atomic_write_and_preserves_settings_on_failure(
+        self,
+    ) -> None:
+        ext_dir = self.tmp_path / "atomic_models"
+        ext_dir.mkdir(parents=True)
+        _write_minimal_valid_gguf(ext_dir / "model.gguf", arch="llama", ctx=8192)
+
+        initial_payload = {
+            "models_path": str(self.managed_storage),
+            "internet_enabled": False,
+            "unrelated_setting": "preserve_me",
+        }
+        self.cfg_path.write_text(
+            json.dumps(initial_payload, indent=2), encoding="utf-8"
+        )
+
+        with patch.object(
+            bridge_server, "get_pai_config_path", return_value=self.cfg_path
+        ):
+            # 1. Normal atomic save preserves unrelated settings
+            self.assertTrue(
+                bridge_server.save_external_gguf_roots([str(ext_dir.resolve())])
+            )
+            saved_data = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved_data["unrelated_setting"], "preserve_me")
+            self.assertEqual(saved_data["internet_enabled"], False)
+            self.assertEqual(
+                saved_data["external_gguf_roots"], [str(ext_dir.resolve())]
+            )
+            before_failure_text = self.cfg_path.read_text(encoding="utf-8")
+
+            # 2. Failed atomic replace returns False without truncating desktop_config.json
+            with patch(
+                "research.atomic_io.os.replace",
+                side_effect=OSError("simulated disk full"),
+            ):
+                self.assertFalse(bridge_server.save_external_gguf_roots([]))
+
+            self.assertEqual(
+                self.cfg_path.read_text(encoding="utf-8"), before_failure_text
+            )
+            leftover_tmps = [
+                p
+                for p in self.cfg_path.parent.iterdir()
+                if p.name.startswith(f".{self.cfg_path.name}.")
+                and p.name.endswith(".tmp")
+            ]
+            self.assertEqual(leftover_tmps, [])
+
+    def test_import_gguf_rejects_symlink_and_reparse_ancestors(self) -> None:
+        self.cfg_path.write_text(
+            json.dumps({"models_path": str(self.managed_storage)}), encoding="utf-8"
+        )
+        initial_cfg = self.cfg_path.read_text(encoding="utf-8")
+
+        real_parent = self.tmp_path / "real_parent"
+        nested_dir = real_parent / "models"
+        nested_dir.mkdir(parents=True)
+        nested_file = _write_minimal_valid_gguf(
+            nested_dir / "valid_model.gguf", arch="qwen2", ctx=32768
+        )
+
+        # 1. Real symlink ancestor negative control (when OS permits symlinks)
+        sym_parent = self.tmp_path / "sym_ancestor"
+        try:
+            sym_parent.symlink_to(real_parent, target_is_directory=True)
+            has_symlink = True
+        except (OSError, NotImplementedError):
+            has_symlink = False
+
+        with patch.object(
+            bridge_server, "get_pai_config_path", return_value=self.cfg_path
+        ):
+            if has_symlink:
+                for alias_target in (
+                    sym_parent / "models",
+                    sym_parent / "models" / nested_file.name,
+                ):
+                    st, raw = self._req(
+                        "POST",
+                        "/api/models/import_gguf",
+                        body={"path": str(alias_target)},
+                    )
+                    self.assertEqual(
+                        st,
+                        400,
+                        f"Expected HTTP 400 for symlink ancestor {alias_target!r}, got {st}: {raw!r}",
+                    )
+                    obj = json.loads(raw.decode("utf-8"))
+                    self.assertFalse(obj.get("success", True))
+                    self.assertIn("Symlinked or reparse-point", obj.get("error", ""))
+
+            # 2. Platform-independent reparse-point ancestor negative control
+            # (simulates Windows junction/reparse ancestor while leaf is a normal dir/file)
+            real_parent_str = str(real_parent)
+
+            def _fake_reparse(path_str: str) -> bool:
+                return str(path_str) == real_parent_str
+
+            with patch.object(
+                bridge_server.ingest,
+                "_is_symlink_or_reparse",
+                side_effect=_fake_reparse,
+            ):
+                for target in (nested_dir, nested_file):
+                    st, raw = self._req(
+                        "POST",
+                        "/api/models/import_gguf",
+                        body={"path": str(target)},
+                    )
+                    self.assertEqual(
+                        st,
+                        400,
+                        f"Expected HTTP 400 for reparse ancestor {target!r}, got {st}: {raw!r}",
+                    )
+                    obj = json.loads(raw.decode("utf-8"))
+                    self.assertFalse(obj.get("success", True))
+                    self.assertIn("Symlinked or reparse-point", obj.get("error", ""))
+
+        self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), initial_cfg)
+
 
 if __name__ == "__main__":
     unittest.main()

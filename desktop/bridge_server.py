@@ -5532,8 +5532,32 @@ _HF_SPLIT_SHARD_RE = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
 _HF_MAX_API_BYTES = 2 * 1024 * 1024  # 2 MiB cap for HF JSON API responses
 
 
+def _has_symlink_or_reparse_component(path: Path) -> bool:
+    """Return True if `path` or any of its ancestor directories is a symlink or reparse point."""
+    candidates: List[Path] = []
+    seen: Set[str] = set()
+
+    def _collect(p: Path) -> None:
+        for item in (p, *p.parents):
+            s = str(item)
+            if not s or s in seen:
+                continue
+            seen.add(s)
+            candidates.append(item)
+
+    _collect(path)
+    if not path.is_absolute():
+        _collect(Path.cwd() / path)
+    _collect(Path(os.path.abspath(str(path))))
+
+    for item in candidates:
+        if item.is_symlink() or ingest._is_symlink_or_reparse(str(item)):
+            return True
+    return False
+
+
 def _validate_external_gguf_path(raw_path: str) -> Tuple[bool, str, Optional[Path]]:
-    """Validates an external GGUF file or directory path against symlinks, UNC, ADS, and control chars."""
+    """Validates an external GGUF file or directory path against symlinks/reparse ancestors, UNC, ADS, and control chars."""
     clean = (raw_path or "").strip()
     if not clean:
         return False, "Path cannot be empty.", None
@@ -5546,14 +5570,14 @@ def _validate_external_gguf_path(raw_path: str) -> Tuple[bool, str, Optional[Pat
     p_raw = Path(clean).expanduser()
     if ingest.is_reserved_device_name(p_raw.name):
         return False, "Reserved OS device names are rejected.", None
-    if not p_raw.exists() and not p_raw.is_symlink():
-        return False, f"Path does not exist: {clean}", None
-    if p_raw.is_symlink() or ingest._is_symlink_or_reparse(str(p_raw)):
+    if _has_symlink_or_reparse_component(p_raw):
         return (
             False,
             "Symlinked or reparse-point paths are rejected for security.",
             None,
         )
+    if not p_raw.exists():
+        return False, f"Path does not exist: {clean}", None
     return True, "", p_raw
 
 
@@ -5591,21 +5615,23 @@ def get_external_gguf_roots(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
 
 
 def save_external_gguf_roots(roots: List[str]) -> bool:
-    """Persists external_gguf_roots list into ~/.pai/desktop_config.json."""
-    try:
-        cfg_path = get_pai_config_path()
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        data: Dict[str, Any] = {}
-        if cfg_path.is_file():
-            try:
-                data = json.loads(cfg_path.read_text(encoding="utf-8"))
-            except Exception:
-                data = {}
-        data["external_gguf_roots"] = list(roots)
-        cfg_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        return True
-    except Exception:
-        return False
+    """Atomically persists external_gguf_roots list into ~/.pai/desktop_config.json."""
+    cfg_path = get_pai_config_path()
+    with _DESKTOP_CONFIG_LOCK:
+        try:
+            data = _load_desktop_config()
+            data["external_gguf_roots"] = list(roots)
+            _atomic_io_mod.atomic_write_json(
+                cfg_path, data, indent=2, ensure_ascii=False
+            )
+            return True
+        except Exception:
+            _log.debug(
+                "save_external_gguf_roots failed to persist %s",
+                cfg_path,
+                exc_info=True,
+            )
+            return False
 
 
 def list_external_gguf_roots_info() -> List[Dict[str, Any]]:
@@ -5822,7 +5848,12 @@ def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
             "error": f"Linked GGUF folder not found: {clean}",
         }
 
-    save_external_gguf_roots(remaining)
+    if not save_external_gguf_roots(remaining):
+        return 500, {
+            "success": False,
+            "error": "Failed to persist updated external GGUF folders in desktop_config.json.",
+        }
+
     invalidate_local_models_cache()
 
     try:
