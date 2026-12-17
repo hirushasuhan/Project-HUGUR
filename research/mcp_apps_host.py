@@ -13,11 +13,9 @@ Implements:
 from __future__ import annotations
 
 import html
-import json
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
@@ -29,7 +27,9 @@ else:
 
 MCP_APP_MIME = "text/html;profile=mcp-app"
 MAX_RESOURCE_BYTES = 10 * 1024 * 1024
-_UI_URI_RE = re.compile(r"^ui://[a-z0-9][a-z0-9\-_]*/[a-z0-9][a-z0-9\-_/.]*$", re.IGNORECASE)
+_UI_URI_RE = re.compile(
+    r"^ui://[a-z0-9][a-z0-9\-_]*/[a-z0-9][a-z0-9\-_/.]*$", re.IGNORECASE
+)
 _ALLOWED_CSP_SCHEMES = frozenset({"http", "https", "ws", "wss"})
 _ALLOWED_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 _FORBIDDEN_CSP_DOMAIN_CHARS = frozenset({";", ",", "'", '"', "\\", "*", "@", "?", "#"})
@@ -91,9 +91,13 @@ def _normalize_loopback_origin(dom: Any) -> str:
     if not isinstance(dom, str) or not dom:
         raise ValueError(f"Blocked empty or invalid CSP domain {dom!r} (T50).")
     if _has_ascii_control_chars(dom) or any(ch.isspace() for ch in dom):
-        raise ValueError(f"Blocked CSP domain {dom!r} containing whitespace or control characters (T50).")
+        raise ValueError(
+            f"Blocked CSP domain {dom!r} containing whitespace or control characters (T50)."
+        )
     if any(ch in _FORBIDDEN_CSP_ORIGIN_CHARS for ch in dom):
-        raise ValueError(f"Blocked CSP domain {dom!r} containing forbidden CSP delimiter or wildcard (T50).")
+        raise ValueError(
+            f"Blocked CSP domain {dom!r} containing forbidden CSP delimiter or wildcard (T50)."
+        )
 
     candidate = dom if "://" in dom else f"https://{dom}"
     parsed = urlparse(candidate)
@@ -103,20 +107,28 @@ def _normalize_loopback_origin(dom: Any) -> str:
 
     host = (parsed.hostname or "").lower()
     if host not in _ALLOWED_LOOPBACK_HOSTS:
-        raise ValueError(f"Blocked external CSP domain '{dom}' outside local loopback allowlist (T50).")
+        raise ValueError(
+            f"Blocked external CSP domain '{dom}' outside local loopback allowlist (T50)."
+        )
 
     if parsed.path or parsed.params or parsed.query or parsed.fragment:
-        raise ValueError(f"Blocked CSP domain {dom!r} containing path, params, query, or fragment (T50).")
+        raise ValueError(
+            f"Blocked CSP domain {dom!r} containing path, params, query, or fragment (T50)."
+        )
     if parsed.username is not None or parsed.password is not None:
         raise ValueError(f"Blocked CSP domain {dom!r} containing userinfo (T50).")
 
     try:
         port = parsed.port
     except ValueError as exc:
-        raise ValueError(f"Blocked CSP domain {dom!r} with invalid port (T50).") from exc
+        raise ValueError(
+            f"Blocked CSP domain {dom!r} with invalid port (T50)."
+        ) from exc
 
     if port is not None and not (1 <= port <= 65535):
-        raise ValueError(f"Blocked CSP domain {dom!r} with out-of-range port {port} (T50).")
+        raise ValueError(
+            f"Blocked CSP domain {dom!r} with out-of-range port {port} (T50)."
+        )
 
     expected_netloc = f"{host}:{port}" if port is not None else host
     if parsed.netloc.lower() != expected_netloc:
@@ -139,42 +151,72 @@ def normalize_loopback_csp_origin(domain: Any) -> str:
     if not isinstance(domain, str) or not domain:
         raise ValueError(f"Invalid empty or non-string CSP domain '{domain!r}'.")
     if any(ch.isspace() for ch in domain) or _CONTROL_CHAR_RE.search(domain):
-        raise ValueError(f"Blocked CSP domain '{domain!r}': whitespace and control characters are not allowed (T50).")
+        raise ValueError(
+            f"Blocked CSP domain '{domain!r}': whitespace and control characters are not allowed (T50)."
+        )
     if any(ch in _FORBIDDEN_CSP_DOMAIN_CHARS for ch in domain):
-        raise ValueError(f"Blocked CSP domain '{domain!r}': forbidden delimiter or wildcard character (T50).")
+        raise ValueError(
+            f"Blocked CSP domain '{domain!r}': forbidden delimiter or wildcard character (T50)."
+        )
 
     candidate = domain if "://" in domain else f"https://{domain}"
     parsed = urlparse(candidate)
 
     scheme = (parsed.scheme or "").lower()
     if scheme not in _ALLOWED_CSP_SCHEMES:
-        raise ValueError(f"Blocked CSP domain '{domain}': unsupported scheme '{parsed.scheme}' (T50).")
+        raise ValueError(
+            f"Blocked CSP domain '{domain}': unsupported scheme '{parsed.scheme}' (T50)."
+        )
     if parsed.username is not None or parsed.password is not None:
-        raise ValueError(f"Blocked CSP domain '{domain}': userinfo credentials are not allowed (T50).")
-    if parsed.path != "" or parsed.params != "" or parsed.query != "" or parsed.fragment != "":
-        raise ValueError(f"Blocked CSP domain '{domain}': paths, query strings, and fragments are not allowed (T50).")
+        raise ValueError(
+            f"Blocked CSP domain '{domain}': userinfo credentials are not allowed (T50)."
+        )
+    if (
+        parsed.path != ""
+        or parsed.params != ""
+        or parsed.query != ""
+        or parsed.fragment != ""
+    ):
+        raise ValueError(
+            f"Blocked CSP domain '{domain}': paths, query strings, and fragments are not allowed (T50)."
+        )
 
     netloc = parsed.netloc
     if not netloc or "/" in netloc:
-        raise ValueError(f"Blocked CSP domain '{domain}': invalid host/port authority (T50).")
+        raise ValueError(
+            f"Blocked CSP domain '{domain}': invalid host/port authority (T50)."
+        )
 
     if ":" in netloc:
         parts = netloc.split(":")
         if len(parts) != 2:
-            raise ValueError(f"Blocked CSP domain '{domain}': malformed host:port (T50).")
+            raise ValueError(
+                f"Blocked CSP domain '{domain}': malformed host:port (T50)."
+            )
         raw_host, port_str = parts
-        if not port_str or not port_str.isascii() or not port_str.isdigit() or port_str.startswith("0"):
-            raise ValueError(f"Blocked CSP domain '{domain}': invalid port '{port_str}' (T50).")
+        if (
+            not port_str
+            or not port_str.isascii()
+            or not port_str.isdigit()
+            or port_str.startswith("0")
+        ):
+            raise ValueError(
+                f"Blocked CSP domain '{domain}': invalid port '{port_str}' (T50)."
+            )
         port_num = int(port_str)
         if port_num < 1 or port_num > 65535:
-            raise ValueError(f"Blocked CSP domain '{domain}': port {port_num} out of range 1..65535 (T50).")
+            raise ValueError(
+                f"Blocked CSP domain '{domain}': port {port_num} out of range 1..65535 (T50)."
+            )
     else:
         raw_host = netloc
         port_num = None
 
     host = raw_host.lower()
     if host not in _ALLOWED_LOOPBACK_HOSTS or (parsed.hostname or "").lower() != host:
-        raise ValueError(f"Blocked external CSP domain '{domain}' outside local loopback allowlist (T50).")
+        raise ValueError(
+            f"Blocked external CSP domain '{domain}' outside local loopback allowlist (T50)."
+        )
 
     if port_num is not None:
         return f"{scheme}://{host}:{port_num}"
@@ -184,14 +226,26 @@ def normalize_loopback_csp_origin(domain: Any) -> str:
 def validate_ui_resource(res: McpUiResource) -> Tuple[bool, str]:
     """Validates URI, MIME, 10 MiB size cap, and strict CSP invariants (`T50`)."""
     if not _UI_URI_RE.match(res.uri or ""):
-        return False, f"Invalid MCP App URI '{res.uri}' (must match ui://<namespace>/<path>)."
+        return (
+            False,
+            f"Invalid MCP App URI '{res.uri}' (must match ui://<namespace>/<path>).",
+        )
     if res.mime_type != MCP_APP_MIME:
-        return False, f"Invalid MCP App mimeType '{res.mime_type}' (expected '{MCP_APP_MIME}')."
+        return (
+            False,
+            f"Invalid MCP App mimeType '{res.mime_type}' (expected '{MCP_APP_MIME}').",
+        )
     raw_bytes = len((res.html_content or "").encode("utf-8"))
     if raw_bytes == 0 or raw_bytes > MAX_RESOURCE_BYTES:
-        return False, f"MCP App HTML size ({raw_bytes} bytes) violates (0, {MAX_RESOURCE_BYTES}] cap."
+        return (
+            False,
+            f"MCP App HTML size ({raw_bytes} bytes) violates (0, {MAX_RESOURCE_BYTES}] cap.",
+        )
     if res.csp.frame_domains:
-        return False, "Blocked CSP configuration: external frameDomains are not allowed in sandboxed MCP Apps."
+        return (
+            False,
+            "Blocked CSP configuration: external frameDomains are not allowed in sandboxed MCP Apps.",
+        )
     for dom in list(res.csp.connect_domains) + list(res.csp.resource_domains):
         try:
             normalize_loopback_csp_origin(dom)
@@ -202,7 +256,9 @@ def validate_ui_resource(res: McpUiResource) -> Tuple[bool, str]:
 
 def build_csp_header(csp: McpAppCspConfig) -> str:
     if csp.frame_domains:
-        raise ValueError("Blocked CSP configuration: external frameDomains are not allowed in sandboxed MCP Apps.")
+        raise ValueError(
+            "Blocked CSP configuration: external frameDomains are not allowed in sandboxed MCP Apps."
+        )
     norm_connect = [normalize_loopback_csp_origin(dom) for dom in csp.connect_domains]
     norm_resource = [normalize_loopback_csp_origin(dom) for dom in csp.resource_domains]
     conn = " ".join(["'none'"] if not norm_connect else norm_connect)
@@ -223,7 +279,8 @@ def _is_csp_http_equiv(attrs: Sequence[Tuple[str, Optional[str]]]) -> bool:
             continue
         decoded = html.unescape(attr_val or "").strip().lower()
         if (
-            decoded in ("content-security-policy", "content-security-policy-report-only")
+            decoded
+            in ("content-security-policy", "content-security-policy-report-only")
             or "content-security-policy" in decoded
         ):
             return True
@@ -279,7 +336,9 @@ class _CspHtmlScanner(HTMLParser):
             return None
         return start, end
 
-    def _record_tag(self, tag: str, attrs: List[Tuple[str, Optional[str]]], *, is_self_closing: bool) -> None:
+    def _record_tag(
+        self, tag: str, attrs: List[Tuple[str, Optional[str]]], *, is_self_closing: bool
+    ) -> None:
         low = tag.lower()
         if low in self._INERT_CONTAINER_ELEMENTS:
             if not is_self_closing:
@@ -301,7 +360,9 @@ class _CspHtmlScanner(HTMLParser):
     def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
         self._record_tag(tag, attrs, is_self_closing=False)
 
-    def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+    def handle_startendtag(
+        self, tag: str, attrs: List[Tuple[str, Optional[str]]]
+    ) -> None:
         self._record_tag(tag, attrs, is_self_closing=True)
 
     def handle_endtag(self, tag: str) -> None:
@@ -337,8 +398,7 @@ def inject_csp_meta(html_content: str, csp_header: str) -> str:
     scanner.close()
 
     escaped_csp = (
-        policy
-        .replace("&", "&amp;")
+        policy.replace("&", "&amp;")
         .replace('"', "&quot;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
@@ -717,7 +777,9 @@ class McpAppsHostManager:
 
     def __init__(self) -> None:
         self._resources: Dict[str, McpUiResource] = {}
-        self._tool_handlers: Dict[str, Tuple[bool, Callable[[Dict[str, Any]], Dict[str, Any]]]] = {}
+        self._tool_handlers: Dict[
+            str, Tuple[bool, Callable[[Dict[str, Any]], Dict[str, Any]]]
+        ] = {}
         self._feedback_notes: List[Dict[str, Any]] = []
         self._register_defaults()
 
@@ -764,7 +826,11 @@ class McpAppsHostManager:
         )
 
         # Register safe app-only feedback default handler (bridge attaches live graph/abort hooks)
-        self.register_tool("save_eval_feedback", destructive=True, handler=self._default_save_eval_feedback)
+        self.register_tool(
+            "save_eval_feedback",
+            destructive=True,
+            handler=self._default_save_eval_feedback,
+        )
 
     def _default_save_eval_feedback(self, args: Dict[str, Any]) -> Dict[str, Any]:
         note = ingest.defang_envelope_markers(str(args.get("note") or "")[:600])
@@ -781,7 +847,13 @@ class McpAppsHostManager:
             raise ValueError(err)
         self._resources[res.uri] = res
 
-    def register_tool(self, name: str, *, destructive: bool, handler: Callable[[Dict[str, Any]], Dict[str, Any]]) -> None:
+    def register_tool(
+        self,
+        name: str,
+        *,
+        destructive: bool,
+        handler: Callable[[Dict[str, Any]], Dict[str, Any]],
+    ) -> None:
         self._tool_handlers[str(name)] = (bool(destructive), handler)
 
     def list_resources(self) -> List[Dict[str, Any]]:

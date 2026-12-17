@@ -18,20 +18,17 @@ Run after each Rust core change or release build on Windows.
 
 from __future__ import annotations
 
-import argparse
 import contextlib
-import hashlib
 import http.server
 import io
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
-from typing import Any, Dict
+from pathlib import Path
 
 # Resolve paths
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -43,10 +40,10 @@ if RESEARCH_DIR not in sys.path:
 if TESTS_DIR not in sys.path:
     sys.path.insert(0, TESTS_DIR)
 
-import pai
-import pai_core_bridge
-from updater import Updater
-from test_updater_differential import make_test_release, TEST_PUB, TEST_CONST_SHA
+import pai  # noqa: E402
+import pai_core_bridge  # noqa: E402
+from test_updater_differential import TEST_CONST_SHA, TEST_PUB, make_test_release  # noqa: E402
+from updater import Updater  # noqa: E402
 
 
 class StubOllamaHandler(http.server.BaseHTTPRequestHandler):
@@ -60,7 +57,11 @@ class StubOllamaHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"models": [{"name": "stub-model", "digest": "sha256:12345"}]}).encode("utf-8"))
+            self.wfile.write(
+                json.dumps(
+                    {"models": [{"name": "stub-model", "digest": "sha256:12345"}]}
+                ).encode("utf-8")
+            )
         elif self.path == "/api/ps":
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -77,7 +78,11 @@ class StubOllamaHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"response": "Analysis summary completed successfully."}).encode("utf-8"))
+            self.wfile.write(
+                json.dumps(
+                    {"response": "Analysis summary completed successfully."}
+                ).encode("utf-8")
+            )
         else:
             self.send_response(404)
             self.end_headers()
@@ -92,12 +97,20 @@ def run_windows_parity() -> int:
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8")
 
-    print("================================================================================")
-    print("      AUTOMATED COMPREHENSIVE WINDOWS SHADOW PARITY VERIFICATION RUN           ")
-    print("================================================================================")
+    print(
+        "================================================================================"
+    )
+    print(
+        "      AUTOMATED COMPREHENSIVE WINDOWS SHADOW PARITY VERIFICATION RUN           "
+    )
+    print(
+        "================================================================================"
+    )
 
     # 1. Configure dedicated runner shadow log to strictly isolate from default log
-    runner_shadow_log = os.path.join(tempfile.gettempdir(), f"pai_runner_shadow_{os.getpid()}.jsonl")
+    runner_shadow_log = os.path.join(
+        tempfile.gettempdir(), f"pai_runner_shadow_{os.getpid()}.jsonl"
+    )
     orig_shadow_log = os.environ.get("PAI_SHADOW_LOG")
     orig_telemetry_source = os.environ.get("PAI_TELEMETRY_SOURCE")
     orig_source = pai_core_bridge.get_telemetry_source()
@@ -110,21 +123,28 @@ def run_windows_parity() -> int:
     pai_core_bridge.clear_shadow_log()
 
     if sys.platform != "win32":
-        print("[INFO] Windows parity runner requires Windows NTFS; skipping on non-Windows host.")
+        print(
+            "[INFO] Windows parity runner requires Windows NTFS; skipping on non-Windows host."
+        )
         return 0
 
     is_ci = bool(os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI"))
-    allow_skip = (os.environ.get("PAI_PARITY_ALLOW_SKIP") == "1")
+    allow_skip = os.environ.get("PAI_PARITY_ALLOW_SKIP") == "1"
 
     try:
         bin_path = pai_core_bridge.find_core_binary()
         pai_core_bridge.check_handshake(bin_path)
     except Exception as exc:
         if is_ci:
-            print(f"FATAL: In CI, pai-core binary and handshake are mandatory but failed: {exc}", file=sys.stderr)
+            print(
+                f"FATAL: In CI, pai-core binary and handshake are mandatory but failed: {exc}",
+                file=sys.stderr,
+            )
             return 1
         elif allow_skip:
-            print(f"[INFO] pai-core binary not available ({exc}) and PAI_PARITY_ALLOW_SKIP=1; skipping windows parity runner.")
+            print(
+                f"[INFO] pai-core binary not available ({exc}) and PAI_PARITY_ALLOW_SKIP=1; skipping windows parity runner."
+            )
             return 0
         else:
             print(
@@ -181,12 +201,18 @@ def run_windows_parity() -> int:
                 with open(vp, "w", encoding="utf-8") as f:
                     f.write("reserved device test")
                 if not os.path.exists(vp):
-                    print(f"FATAL: Reserved name file does not exist after creation: {res_name}", file=sys.stderr)
+                    print(
+                        f"FATAL: Reserved name file does not exist after creation: {res_name}",
+                        file=sys.stderr,
+                    )
                     return 1
                 reserved_verbatim_paths.append(vp)
                 print(f"[OK] Created reserved name file via verbatim path: {res_name}")
             except Exception as e:
-                print(f"FATAL: Failed to create reserved name file {res_name}: {e}", file=sys.stderr)
+                print(
+                    f"FATAL: Failed to create reserved name file {res_name}: {e}",
+                    file=sys.stderr,
+                )
                 return 1
 
         # C. NTFS Alternate Data Stream
@@ -196,28 +222,42 @@ def run_windows_parity() -> int:
         try:
             with open(ads_base + ":hidden_stream", "w", encoding="utf-8") as f:
                 f.write("Secret ADS hidden content")
-            print("[OK] Successfully wrote NTFS Alternate Data Stream ads_test.txt:hidden_stream")
+            print(
+                "[OK] Successfully wrote NTFS Alternate Data Stream ads_test.txt:hidden_stream"
+            )
         except Exception as e:
-            print(f"FATAL: Failed to create NTFS Alternate Data Stream: {e}", file=sys.stderr)
+            print(
+                f"FATAL: Failed to create NTFS Alternate Data Stream: {e}",
+                file=sys.stderr,
+            )
             return 1
 
         # C2. Lone surrogate non-decodable filename (INVALID_FILENAME hazard)
-        surrogate_file = "\\\\?\\" + os.path.abspath(os.path.join(root_dir, "bad_\ud800_name.txt"))
+        surrogate_file = "\\\\?\\" + os.path.abspath(
+            os.path.join(root_dir, "bad_\ud800_name.txt")
+        )
         try:
             with open(surrogate_file, "w", encoding="utf-8") as f:
                 f.write("lone surrogate test content")
             if not os.path.exists(surrogate_file):
-                print("FATAL: Lone surrogate file does not exist after creation", file=sys.stderr)
+                print(
+                    "FATAL: Lone surrogate file does not exist after creation",
+                    file=sys.stderr,
+                )
                 return 1
             print("[OK] Created lone surrogate filename: bad_\\ud800_name.txt")
         except Exception as e:
-            print(f"FATAL: Failed to create lone surrogate filename: {e}", file=sys.stderr)
+            print(
+                f"FATAL: Failed to create lone surrogate filename: {e}", file=sys.stderr
+            )
             return 1
 
         # D. Secret deny files
         with open(os.path.join(root_dir, ".env"), "w", encoding="utf-8") as f:
             f.write("API_KEY=sk-test-secret-1234567890\n")
-        with open(os.path.join(root_dir, "credentials.json"), "w", encoding="utf-8") as f:
+        with open(
+            os.path.join(root_dir, "credentials.json"), "w", encoding="utf-8"
+        ) as f:
             f.write('{"client_secret": "sensitive_data"}\n')
 
         # E. Junk directories
@@ -249,13 +289,17 @@ def run_windows_parity() -> int:
             res = subprocess.run(
                 ["cmd.exe", "/c", "mklink", "/J", junction_target, junction_source],
                 capture_output=True,
-                text=True
+                text=True,
             )
             if res.returncode == 0:
                 has_junction = True
-                print(f"[OK] Created directory junction: {junction_target} -> {junction_source}")
+                print(
+                    f"[OK] Created directory junction: {junction_target} -> {junction_source}"
+                )
             else:
-                print(f"[INFO] Directory junction not permitted in current environment ({res.stderr.strip()}); skipping junction probe")
+                print(
+                    f"[INFO] Directory junction not permitted in current environment ({res.stderr.strip()}); skipping junction probe"
+                )
         except Exception as e:
             print(f"[INFO] Failed to execute mklink /J ({e}); skipping junction probe")
 
@@ -267,15 +311,22 @@ def run_windows_parity() -> int:
         except Exception as e:
             print(f"[INFO] Symlink creation note: {e}")
 
-        total_entries = len(list(Path(root_dir).rglob('*')))
-        total_size = sum(f.stat().st_size for f in Path(root_dir).rglob('*') if f.is_file())
-        print(f"Populated test tree: {total_entries} entries, {total_size} bytes ({total_size/1024:.1f} KB)\n")
+        total_entries = len(list(Path(root_dir).rglob("*")))
+        total_size = sum(
+            f.stat().st_size for f in Path(root_dir).rglob("*") if f.is_file()
+        )
+        print(
+            f"Populated test tree: {total_entries} entries, {total_size} bytes ({total_size / 1024:.1f} KB)\n"
+        )
 
         # 5. EXECUTE OPERATIONS WITH PAI_USE_RUST_CORE=1 and PAI_SHADOW_COMPARE=1
         print("--- Step 1: pai analyze ---")
         rc_analyze = pai.main(["analyze", root_dir, "--model", "stub-model", "--json"])
         if rc_analyze != 0:
-            print(f"FATAL: pai analyze failed with exit code {rc_analyze}", file=sys.stderr)
+            print(
+                f"FATAL: pai analyze failed with exit code {rc_analyze}",
+                file=sys.stderr,
+            )
             return 1
 
         print("\n--- Step 2: pai docs ---")
@@ -293,17 +344,28 @@ def run_windows_parity() -> int:
         print("\n--- Step 3b: pai_core_bridge.ingest_file ADS check ---")
         ads_path = ads_base + ":hidden_stream"
         ads_item, ads_rej = pai_core_bridge.ingest_file(ads_path)
-        if ads_item is not None or ads_rej is None or ads_rej.reason_code != "INVALID_FILENAME":
-            print(f"FATAL: ADS did not reject with INVALID_FILENAME: item={ads_item}, rej={ads_rej}", file=sys.stderr)
+        if (
+            ads_item is not None
+            or ads_rej is None
+            or ads_rej.reason_code != "INVALID_FILENAME"
+        ):
+            print(
+                f"FATAL: ADS did not reject with INVALID_FILENAME: item={ads_item}, rej={ads_rej}",
+                file=sys.stderr,
+            )
             return 1
-        print(f"[OK] Verified ADS stream rejected as INVALID_FILENAME: {ads_rej.message}")
+        print(
+            f"[OK] Verified ADS stream rejected as INVALID_FILENAME: {ads_rej.message}"
+        )
 
         print("\n--- Step 4: pai_core_bridge.ingest_folder ---")
         res_folder = pai_core_bridge.ingest_folder(root_dir)
         if not res_folder.items:
-            print(f"FATAL: ingest_folder returned 0 items", file=sys.stderr)
+            print("FATAL: ingest_folder returned 0 items", file=sys.stderr)
             return 1
-        print(f"Ingested {len(res_folder.items)} items, rejected {len(res_folder.rejections)} items.")
+        print(
+            f"Ingested {len(res_folder.items)} items, rejected {len(res_folder.rejections)} items."
+        )
         print(f"Rejection counts: {res_folder.rejection_counts}")
 
         # Assert all expected hazard rejection codes are present in the Rust report
@@ -324,7 +386,9 @@ def run_windows_parity() -> int:
                     file=sys.stderr,
                 )
                 return 1
-            print(f"[OK] Verified expected rejection code '{expected_code}' (count={count}) in report.")
+            print(
+                f"[OK] Verified expected rejection code '{expected_code}' (count={count}) in report."
+            )
 
         print("\n--- Step 5: Updater.verify_release ---")
         rel_root = tempfile.mkdtemp(prefix="pai_rel_bundle_")
@@ -336,17 +400,24 @@ def run_windows_parity() -> int:
             os.makedirs(install_dir, exist_ok=True)
             os.makedirs(src_dir, exist_ok=True)
             trust_cfg = {
-                "keys": [{"id": "rel-1", "public_hex": TEST_PUB.hex(), "revoked": False}],
+                "keys": [
+                    {"id": "rel-1", "public_hex": TEST_PUB.hex(), "revoked": False}
+                ],
                 "constitution_sha256": TEST_CONST_SHA,
             }
-            with open(os.path.join(trust_dir, "trust.json"), "w", encoding="utf-8") as f:
+            with open(
+                os.path.join(trust_dir, "trust.json"), "w", encoding="utf-8"
+            ) as f:
                 json.dump(trust_cfg, f)
 
             rel_dir = make_test_release(src_dir, version="0.3.0")
             u = Updater(trust_dir, install_dir)
             vr = u.verify_release(rel_dir)
             if vr.version != "0.3.0":
-                print(f"FATAL: verify_release returned unexpected version: {vr.version}", file=sys.stderr)
+                print(
+                    f"FATAL: verify_release returned unexpected version: {vr.version}",
+                    file=sys.stderr,
+                )
                 return 1
             print(f"Release verification succeeded: version={vr.version}")
         finally:
@@ -362,14 +433,26 @@ def run_windows_parity() -> int:
             # Check if doctor failure was solely due to host RAM admission under temporary memory pressure
             try:
                 doc_json = json.loads(doc_out)
-                failed_checks = [ch.get("check") for ch in doc_json.get("checks", []) if not ch.get("passed")]
+                failed_checks = [
+                    ch.get("check")
+                    for ch in doc_json.get("checks", [])
+                    if not ch.get("passed")
+                ]
                 if failed_checks == ["ram_admission"]:
-                    print(f"[INFO] pai doctor reported ram_admission failure on host (< 1.4 GB free RAM); core bridge shadow checks verified.")
+                    print(
+                        "[INFO] pai doctor reported ram_admission failure on host (< 1.4 GB free RAM); core bridge shadow checks verified."
+                    )
                 else:
-                    print(f"FATAL: pai doctor failed with exit code {rc_doctor} (failed checks: {failed_checks})", file=sys.stderr)
+                    print(
+                        f"FATAL: pai doctor failed with exit code {rc_doctor} (failed checks: {failed_checks})",
+                        file=sys.stderr,
+                    )
                     return 1
             except Exception:
-                print(f"FATAL: pai doctor failed with exit code {rc_doctor}", file=sys.stderr)
+                print(
+                    f"FATAL: pai doctor failed with exit code {rc_doctor}",
+                    file=sys.stderr,
+                )
                 return 1
 
         # 6. Read shadow comparison logs & assert 0 discrepancies
@@ -389,26 +472,36 @@ def run_windows_parity() -> int:
             )
             return 1
 
-        print("\n================================================================================")
-        print("                 WINDOWS SHADOW PARITY RUN FINAL REPORT                         ")
-        print("================================================================================")
-        print(f"Target tree entries        : {total_entries} entries, {total_size/1024:.1f} KB")
+        print(
+            "\n================================================================================"
+        )
+        print(
+            "                 WINDOWS SHADOW PARITY RUN FINAL REPORT                         "
+        )
+        print(
+            "================================================================================"
+        )
+        print(
+            f"Target tree entries        : {total_entries} entries, {total_size / 1024:.1f} KB"
+        )
         print(f"Total shadow comparisons   : {comps}")
         print(f"Total shadow discrepancies : {discreps}")
         print("Verdict                    : no mismatches observed on this tree")
-        print("================================================================================")
+        print(
+            "================================================================================"
+        )
         return 0
 
     finally:
         server.shutdown()
         # Clean up verbatim path files that standard rmtree might fail on
-        if 'reserved_verbatim_paths' in locals():
+        if "reserved_verbatim_paths" in locals():
             for vp in reserved_verbatim_paths:
                 try:
                     os.remove(vp)
                 except Exception:
                     pass
-        if 'surrogate_file' in locals():
+        if "surrogate_file" in locals():
             try:
                 os.remove(surrogate_file)
             except Exception:
@@ -416,14 +509,14 @@ def run_windows_parity() -> int:
         shutil.rmtree(root_dir, ignore_errors=True)
         if orig_core is not None:
             os.environ["PAI_USE_RUST_CORE"] = orig_core
-            pai_core_bridge.PAI_USE_RUST_CORE = (orig_core == "1")
+            pai_core_bridge.PAI_USE_RUST_CORE = orig_core == "1"
         else:
             os.environ.pop("PAI_USE_RUST_CORE", None)
             pai_core_bridge.PAI_USE_RUST_CORE = False
 
         if orig_shadow is not None:
             os.environ["PAI_SHADOW_COMPARE"] = orig_shadow
-            pai_core_bridge.PAI_SHADOW_COMPARE = (orig_shadow == "1")
+            pai_core_bridge.PAI_SHADOW_COMPARE = orig_shadow == "1"
         else:
             os.environ.pop("PAI_SHADOW_COMPARE", None)
             pai_core_bridge.PAI_SHADOW_COMPARE = False
