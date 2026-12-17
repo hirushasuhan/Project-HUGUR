@@ -92,6 +92,25 @@ cargo run -- --conformance ../research/conformance
 cargo build --release
 ```
 
+### Desktop Verification (`desktop/` — matches `Desktop CI Gate`)
+```powershell
+# Desktop Rust / Tauri (desktop/src-tauri)
+cd desktop/src-tauri
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+
+# OpenUI Bundle (desktop/openui_bundle)
+cd ../openui_bundle
+npm ci
+npm run build
+
+# Tauri Config & Capabilities Validation (run from repo root)
+cd ../..
+python desktop/scripts/validate_tauri_config.py
+python -m unittest discover -s desktop/scripts -p "test_*.py" -v
+```
+
 ### Cross-Repo, Differential & Pin Audits (run from repo root)
 ```powershell
 python tools/check_threat_model_sync.py --base origin/master  # Threat-model sync PR gate
