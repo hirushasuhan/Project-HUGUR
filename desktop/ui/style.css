@@ -881,6 +881,46 @@ select option:checked {
 #toggle-internet:not(:checked) ~ .toggle-text .icon-internet-globe {
   display: none;
 }
+.toggle-pill.is-offline-dependent {
+  opacity: 0.65;
+  border-style: dashed;
+}
+.toggle-pill.is-offline-dependent:hover {
+  opacity: 0.9;
+}
+
+.offline-warning-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border: 1px solid var(--accent-red);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--text-main);
+}
+.offline-banner-copy {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.offline-banner-title {
+  display: block;
+  color: var(--accent-red);
+  font-size: 13px;
+  font-weight: 600;
+}
+.offline-banner-desc {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+.btn-inline-enable-online {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 
 /* Header Utilities & Theme Mode Toggle */
 .header-utils-box {
@@ -3887,10 +3927,14 @@ body.light-theme .configured-model-card.active { background: #f4f4f4; }
   padding: 2px 7px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .status-ready { border-color: var(--accent-green); color: var(--accent-green); }
 .status-nokey { color: var(--text-dim); }
 .status-cooldown { border-color: var(--accent-amber); color: var(--accent-amber); }
+.status-offline { border-color: var(--accent-red); color: var(--accent-red); }
+.provider-hub-card.is-offline-card .phub-model-pill { opacity: 0.72; }
 .phub-meta-row { display: flex; justify-content: space-between; font-size: 11px; font-family: var(--font-mono); color: var(--text-muted); }
 .phub-keys-section {
   display: flex; flex-direction: column; gap: 6px;

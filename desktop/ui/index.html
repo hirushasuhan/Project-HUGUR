@@ -1239,6 +1239,15 @@
             <p>Pool free inference tiers across Google Gemini, Groq, Cerebras, OpenRouter, and more. 4D Quota management and automatic failover protect against rate limits. Credentials saved locally in <code>~/.pai/cloud_ai.json</code>.</p>
           </div>
 
+          <!-- Offline Air-Gap Status Banner (toggled by updateInternetUIState) -->
+          <div id="cloud-offline-banner" class="offline-warning-banner cloud-offline-banner mb-4" role="status">
+            <div class="offline-banner-copy">
+              <strong class="offline-banner-title">Local-Only Air-Gap Mode Active</strong>
+              <p class="offline-banner-desc">Cloud AI models and external provider APIs are blocked while offline. Prompts stay on this device until you enable Online mode.</p>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm btn-inline-enable-online" id="btn-cloud-enable-online">Enable Online Mode...</button>
+          </div>
+
           <!-- Free Provider Hub Cards Grid -->
           <div class="glass-card mb-4">
             <div class="flex-between mb-3">
