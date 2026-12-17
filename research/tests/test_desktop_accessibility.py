@@ -950,7 +950,7 @@ vm.runInContext(bundle, ctx);
                         )
 
                         url = f"http://127.0.0.1:{port}/#token={token}&port={port}"
-                        page.goto(url, wait_until="domcontentloaded", timeout=20000)
+                        page.goto(url, wait_until="load", timeout=20000)
                         page.wait_for_selector("#header-model-select", timeout=15000)
 
                         # Hide startup overlays so keyboard focus targets main workstation controls
