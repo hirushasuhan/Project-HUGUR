@@ -2162,6 +2162,173 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
                 "Expected reclaim_idle_memory to invalidate cached hardware snapshot",
             )
 
+    def test_hardware_composite_routes_auth_profile_allowlist_and_cache_negative_controls(
+        self,
+    ):
+        import concurrent.futures
+        import copy
+        from urllib.parse import quote
+
+        from desktop import bridge_server
+
+        # 1. Unauthenticated composite/fresh requests must fail closed with 403
+        for unauth_path in (
+            "/api/doctor?include_fit_matrix=1&include_sidecar=1&fresh=1&profile=max_context",
+            "/api/hardware/deep_status?include_fit_matrix=1&profile=max_context&fresh=1",
+            "/api/hardware/model_fit_matrix?profile=max_context&fresh=1",
+        ):
+            code, _ = self._req(unauth_path, auth=False)
+            self.assertEqual(
+                code,
+                403,
+                f"Expected 403 for unauthenticated {unauth_path}, got {code}",
+            )
+
+        bridge_server._invalidate_deep_hardware_snapshot_cache()
+        orig_snap = bridge_server.hardware_deep_probe.get_deep_hardware_snapshot
+        base_snap = orig_snap(cpu_sample_ms=15)
+        call_lock = threading.Lock()
+        snap_calls = 0
+
+        def _counting_snap(*args, **kwargs):
+            nonlocal snap_calls
+            with call_lock:
+                snap_calls += 1
+            return copy.deepcopy(base_snap)
+
+        class _FastSidecarStub:
+            def get_llama_runtime_telemetry(self, timeout: float = 0.5):
+                return {"running": False, "slots": [], "metrics_excerpt": {}}
+
+        with (
+            mock.patch.object(
+                bridge_server.hardware_deep_probe,
+                "get_deep_hardware_snapshot",
+                side_effect=_counting_snap,
+            ),
+            mock.patch.object(
+                bridge_server,
+                "get_all_installed_local_models",
+                return_value=([], False),
+            ),
+            mock.patch.object(
+                bridge_server,
+                "_get_active_sidecar_manager",
+                return_value=_FastSidecarStub(),
+            ),
+            mock.patch.object(
+                bridge_server.memory_optimizer,
+                "prepare_memory_for_engine",
+                return_value={"success": True, "evicted_models": []},
+            ),
+            mock.patch.object(
+                bridge_server.memory_optimizer,
+                "get_top_external_memory_consumers",
+                return_value=[],
+            ),
+        ):
+            # 2. Untrusted/crafted profile query params are normalized to allowlisted values, never reflected
+            crafted = quote("<script>alert(1)</script>", safe="")
+            c_doc_bad, doc_bad = self._req(
+                f"/api/doctor?include_fit_matrix=1&include_sidecar=1&profile={crafted}"
+            )
+            self.assertEqual(c_doc_bad, 200)
+            self.assertIn(
+                doc_bad["profile"], bridge_server._ALLOWED_HW_RESOURCE_PROFILES
+            )
+            self.assertNotIn("<script>", doc_bad["profile"])
+            self.assertIn("sidecar_telemetry", doc_bad)
+            self.assertIn("fit_matrix", doc_bad)
+
+            c_doc_noside, doc_noside = self._req("/api/doctor?include_sidecar=0")
+            self.assertEqual(c_doc_noside, 200)
+            self.assertNotIn("sidecar_telemetry", doc_noside)
+
+            c_deep_bad, deep_bad = self._req(
+                f"/api/hardware/deep_status?include_fit_matrix=1&profile={crafted}"
+            )
+            self.assertEqual(c_deep_bad, 200)
+            self.assertIn(
+                deep_bad["profile"], bridge_server._ALLOWED_HW_RESOURCE_PROFILES
+            )
+            self.assertNotIn("<script>", deep_bad["profile"])
+
+            c_mat_bad, mat_bad = self._req(
+                f"/api/hardware/model_fit_matrix?profile={crafted}"
+            )
+            self.assertEqual(c_mat_bad, 200)
+            self.assertEqual(mat_bad["profile"], "auto_balanced")
+            self.assertEqual(snap_calls, 1)
+
+            # 3. POST /api/system/optimize_memory immediately invalidates the shared cache
+            c_opt, opt = self._req(
+                "/api/system/optimize_memory",
+                method="POST",
+                payload={"stop_all_engines": False},
+            )
+            self.assertEqual(c_opt, 200)
+            self.assertTrue(opt.get("success"))
+
+            c_after_opt, _ = self._req("/api/hardware/deep_status")
+            self.assertEqual(c_after_opt, 200)
+            self.assertEqual(
+                snap_calls,
+                2,
+                "Expected /api/system/optimize_memory to invalidate cached hardware snapshot",
+            )
+
+            # 4. Caller mutation isolation: mutating a returned snapshot must not poison cached state
+            s_mut = bridge_server._get_shared_deep_hardware_snapshot()
+            s_mut["memory"]["avail_phys_mb"] = -999999.0
+            s_clean = bridge_server._get_shared_deep_hardware_snapshot()
+            self.assertNotEqual(s_clean["memory"]["avail_phys_mb"], -999999.0)
+
+        # 5. In-flight invalidation race: invalidating during an active probe prevents stale cache repopulation
+        #    and ensures subsequent callers run a fresh probe instead of coalescing onto the stale waiter.
+        coord = bridge_server._DeepHardwareSnapshotCoordinator(ttl_sec=10.0)
+        entered = threading.Event()
+        release = threading.Event()
+        race_calls = 0
+
+        def _race_snap(*args, **kwargs):
+            nonlocal race_calls
+            with call_lock:
+                race_calls += 1
+                idx = race_calls
+            if idx == 1:
+                entered.set()
+                release.wait(timeout=2.0)
+                snap = copy.deepcopy(base_snap)
+                snap["memory"]["avail_phys_mb"] = 1111.0
+                return snap
+            snap = copy.deepcopy(base_snap)
+            snap["memory"]["avail_phys_mb"] = 2222.0
+            return snap
+
+        with mock.patch.object(
+            bridge_server.hardware_deep_probe,
+            "get_deep_hardware_snapshot",
+            side_effect=_race_snap,
+        ):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                f1 = pool.submit(coord.get, cpu_sample_ms=15, fresh=False)
+                self.assertTrue(entered.wait(timeout=2.0))
+                coord.invalidate()
+                f2 = pool.submit(coord.get, cpu_sample_ms=15, fresh=False)
+                r2 = f2.result(timeout=2.0)
+                release.set()
+                r1 = f1.result(timeout=2.0)
+
+            self.assertEqual(r1["memory"]["avail_phys_mb"], 1111.0)
+            self.assertEqual(r2["memory"]["avail_phys_mb"], 2222.0)
+            r3 = coord.get(cpu_sample_ms=15, fresh=False)
+            self.assertEqual(
+                r3["memory"]["avail_phys_mb"],
+                2222.0,
+                "Stale pre-invalidation probe must not overwrite newer cached snapshot",
+            )
+            self.assertEqual(race_calls, 2)
+
     def test_persistent_telemetry_skips_repeat_sleep_while_snapshot_stays_uncached(
         self,
     ):

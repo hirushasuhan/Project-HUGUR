@@ -2731,9 +2731,17 @@ def _is_truthy_query_flag(
     return raw in ("1", "true", "yes", "on")
 
 
+_ALLOWED_HW_RESOURCE_PROFILES: Tuple[str, ...] = (
+    "auto_balanced",
+    "max_context",
+    "max_speed",
+    "qlora_training_guard",
+)
+
+
 def _get_saved_hw_resource_profile() -> str:
     try:
-        return (
+        saved = (
             str(
                 load_user_config(get_user_config_path()).get(
                     "hw_resource_profile", "auto_balanced"
@@ -2743,12 +2751,26 @@ def _get_saved_hw_resource_profile() -> str:
             .strip()
             .lower()
         )
+        return saved if saved in _ALLOWED_HW_RESOURCE_PROFILES else "auto_balanced"
     except Exception:
         _log.debug(
             "_get_saved_hw_resource_profile suppressed exception",
             exc_info=True,
         )
         return "auto_balanced"
+
+
+def _resolve_hw_resource_profile(
+    query_params: Optional[Dict[str, List[str]]],
+    *,
+    fallback_to_saved: bool = True,
+) -> str:
+    req_prof = (
+        str(((query_params or {}).get("profile") or [""])[0] or "").strip().lower()
+    )
+    if req_prof in _ALLOWED_HW_RESOURCE_PROFILES:
+        return req_prof
+    return _get_saved_hw_resource_profile() if fallback_to_saved else "auto_balanced"
 
 
 def _mcp_tool_refresh_hw(_args: Dict[str, Any]) -> Dict[str, Any]:
@@ -9791,10 +9813,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=15, fresh=fresh)
             mgr = _get_active_sidecar_manager()
             sidecar_tel = mgr.get_llama_runtime_telemetry(timeout=0.5)
-            req_prof = (
-                str((query_params.get("profile") or [""])[0] or "").strip().lower()
+            prof_val = _resolve_hw_resource_profile(
+                query_params, fallback_to_saved=True
             )
-            prof_val = req_prof or _get_saved_hw_resource_profile()
             payload: Dict[str, Any] = {
                 "success": True,
                 "deep_hardware": snap,
@@ -9809,11 +9830,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(payload)
         elif path == "/api/hardware/model_fit_matrix":
             fresh = _is_truthy_query_flag(query_params, "fresh")
-            prof = (
-                (query_params.get("profile", ["auto_balanced"])[0] or "auto_balanced")
-                .strip()
-                .lower()
-            )
+            prof = _resolve_hw_resource_profile(query_params, fallback_to_saved=False)
             snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=15, fresh=fresh)
             local_models, _ = get_all_installed_local_models()
             matrix = model_resource_manager.build_model_fit_matrix(
@@ -12331,17 +12348,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
         elif path == "/api/hardware/tune_profile":
             prof = str(body.get("profile") or "auto_balanced").strip().lower()
-            allowed_profs = (
-                "auto_balanced",
-                "max_context",
-                "max_speed",
-                "qlora_training_guard",
-            )
-            if prof not in allowed_profs:
+            if prof not in _ALLOWED_HW_RESOURCE_PROFILES:
                 self._send_json(
                     {
                         "success": False,
-                        "error": f"Invalid profile; must be one of {allowed_profs}",
+                        "error": f"Invalid profile; must be one of {_ALLOWED_HW_RESOURCE_PROFILES}",
                     },
                     status=400,
                 )
@@ -13810,10 +13821,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if mem.get("avail_phys_mb") is not None
             else hw.get("ram_avail_gb", hw["ram_total_gb"])
         )
-        req_prof = (
-            str(((query_params or {}).get("profile") or [""])[0] or "").strip().lower()
-        )
-        prof_val = req_prof or _get_saved_hw_resource_profile()
+        prof_val = _resolve_hw_resource_profile(query_params, fallback_to_saved=True)
         payload: Dict[str, Any] = {
             "platform": hw["os"],
             "platform_os": platform_ops.get_platform_os(),

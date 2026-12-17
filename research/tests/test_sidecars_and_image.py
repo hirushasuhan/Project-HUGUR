@@ -2875,6 +2875,26 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_get_llama_runtime_telemetry_rejects_non_loopback_endpoint(self) -> None:
+        from unittest.mock import patch
+
+        with self.assertRaises(ValueError):
+            local_sidecars.SidecarRuntimeManager(
+                llama_endpoint="http://169.254.169.254:8080"
+            )
+
+        mgr = local_sidecars.SidecarRuntimeManager()
+        mgr.llama_endpoint = "http://169.254.169.254:8080"
+        with patch.object(
+            local_sidecars.http.client,
+            "HTTPConnection",
+            side_effect=AssertionError(
+                "Non-loopback telemetry must fail closed before HTTPConnection"
+            ),
+        ):
+            with self.assertRaises(ValueError):
+                mgr.get_llama_runtime_telemetry(timeout=0.2)
+
     def test_concurrent_stop_during_ensure_readiness_poll_no_attribute_error_or_orphan(
         self,
     ) -> None:
