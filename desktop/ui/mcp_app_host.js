@@ -702,7 +702,7 @@
       let isProbing = false;
       let isReclaiming = false;
 
-      const reloadAll = async (selectedProf) => {
+      const reloadAll = async (selectedProf, opts) => {
         if (isProbing) return;
         isProbing = true;
         btnRefresh.setAttribute("aria-disabled", "true");
@@ -710,23 +710,26 @@
         btnRefresh.textContent = "Probing...";
         try {
           const p = selectedProf || profSel.value || "auto_balanced";
-          const [deepRes, fitRes] = await Promise.all([
-            fetch(this._getApiBase() + "/api/hardware/deep_status", { headers: this._headers() }),
-            fetch(this._getApiBase() + "/api/hardware/model_fit_matrix?profile=" + encodeURIComponent(p), { headers: this._headers() }),
-          ]);
+          const freshParam = opts && opts.fresh ? "&fresh=1" : "";
+          const deepRes = await fetch(
+            this._getApiBase() +
+              "/api/hardware/deep_status?include_fit_matrix=1&profile=" +
+              encodeURIComponent(p) +
+              freshParam,
+            { headers: this._headers() }
+          );
           const deepJson = await deepRes.json();
-          const fitJson = await fitRes.json();
           const nextPayload = Object.assign({}, deepJson.deep_hardware || {}, {
-            profile: p,
+            profile: deepJson.profile || p,
             sidecar_slots: (deepJson.sidecar_telemetry && deepJson.sidecar_telemetry.slots) || [],
-            fit_matrix: fitJson.matrix || [],
+            fit_matrix: deepJson.fit_matrix || [],
           });
           this._latestPayload = nextPayload;
           if (this._activeUri === hwUri && this._viewCache && this._viewCache.uri === hwUri) {
             this._renderHardwareInspector(container, nextPayload);
           }
-          if (typeof global.loadDoctorTelemetry === "function") {
-            global.loadDoctorTelemetry();
+          if (typeof global.applyDoctorHardwareTelemetry === "function") {
+            global.applyDoctorHardwareTelemetry(deepJson);
           }
         } catch (err) {
           statusMsg.classList.add("warn");
@@ -759,7 +762,7 @@
         }
       });
 
-      btnRefresh.addEventListener("click", () => reloadAll(profSel.value));
+      btnRefresh.addEventListener("click", () => reloadAll(profSel.value, { fresh: true }));
 
       btnReclaim.addEventListener("click", async () => {
         if (isReclaiming) return;
@@ -772,7 +775,7 @@
           const sc = (res && res.structuredContent) || res || {};
           const freed = sc.evicted_models ? `Evicted ${sc.evicted_models.length} idle model(s). ` : "";
           statusMsg.textContent = `${freed}Memory reclaim completed cleanly.`;
-          await reloadAll(profSel.value);
+          await reloadAll(profSel.value, { fresh: true });
         } catch (err) {
           statusMsg.classList.add("warn");
           statusMsg.textContent = "Reclaim error: " + (err && err.message ? err.message : String(err));
