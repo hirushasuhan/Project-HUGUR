@@ -1156,6 +1156,7 @@ body.light-theme .badge-warn { color: #b45309; background: rgba(245, 158, 11, 0.
   max-width: 0 !important;
   border-right: none;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
 }
 .chat-history-header {
@@ -1183,6 +1184,10 @@ body.light-theme .badge-warn { color: #b45309; background: rgba(245, 158, 11, 0.
 .btn-close-history-drawer:hover {
   border-color: var(--border-glow);
   color: var(--text-main);
+}
+.btn-close-history-drawer:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
 }
 .btn-new-chat {
   width: 100%;
@@ -1378,6 +1383,10 @@ body.light-theme .chat-history-item.active {
   border-color: var(--border-glow);
   color: var(--text-main);
   background: var(--bg-card-hover);
+}
+.btn-toggle-history:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
 }
 .chat-session-indicator {
   flex: 1 1 120px;

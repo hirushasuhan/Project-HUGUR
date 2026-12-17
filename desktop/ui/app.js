@@ -3433,19 +3433,45 @@ function initChatHistory() {
     }
   }
 
-  const shouldAutoCollapseNarrow = window.innerWidth <= 900;
-  if ((localStorage.getItem("pai_history_collapsed") === "true" || shouldAutoCollapseNarrow) && chatHistorySidebar) {
-    chatHistorySidebar.classList.add("collapsed");
+  function setChatHistoryCollapsed(collapsed, options = {}) {
+    if (!chatHistorySidebar) return;
+    const { persist = false, restoreFocus = true } = options;
+    const shouldCollapse = Boolean(collapsed);
+    const focusWasInsideSidebar =
+      shouldCollapse && chatHistorySidebar.contains(document.activeElement);
+
+    chatHistorySidebar.classList.toggle("collapsed", shouldCollapse);
+    chatHistorySidebar.inert = shouldCollapse;
+    chatHistorySidebar.setAttribute("aria-hidden", shouldCollapse ? "true" : "false");
+
+    if (btnToggleChatHistory) {
+      btnToggleChatHistory.setAttribute("aria-expanded", shouldCollapse ? "false" : "true");
+    }
+
+    if (persist) {
+      localStorage.setItem("pai_history_collapsed", String(shouldCollapse));
+    }
+
+    if (
+      focusWasInsideSidebar &&
+      restoreFocus &&
+      btnToggleChatHistory &&
+      typeof btnToggleChatHistory.focus === "function"
+    ) {
+      btnToggleChatHistory.focus();
+    }
   }
+
+  const shouldAutoCollapseNarrow = window.innerWidth <= 900;
+  const initialCollapsed =
+    localStorage.getItem("pai_history_collapsed") === "true" || shouldAutoCollapseNarrow;
+  setChatHistoryCollapsed(initialCollapsed, { restoreFocus: false });
 
   renderChatHistorySidebar();
 
   const btnCloseHistoryDrawer = document.getElementById("btn-close-history-drawer");
   btnCloseHistoryDrawer?.addEventListener("click", () => {
-    chatHistorySidebar?.classList.add("collapsed");
-    if (window.innerWidth > 900) {
-      localStorage.setItem("pai_history_collapsed", "true");
-    }
+    setChatHistoryCollapsed(true, { persist: window.innerWidth > 900 });
   });
 
   // Auto-collapse overlay drawer when snapping into compact viewport or clicking outside / Escape
@@ -3453,7 +3479,7 @@ function initChatHistory() {
   window.addEventListener("resize", () => {
     const isNarrow = window.innerWidth <= 900;
     if (isNarrow && !lastNarrowMode && chatHistorySidebar) {
-      chatHistorySidebar.classList.add("collapsed");
+      setChatHistoryCollapsed(true);
     }
     lastNarrowMode = isNarrow;
   });
@@ -3461,21 +3487,29 @@ function initChatHistory() {
   document.addEventListener("click", (e) => {
     if (window.innerWidth <= 900 && chatHistorySidebar && !chatHistorySidebar.classList.contains("collapsed")) {
       if (!chatHistorySidebar.contains(e.target) && !btnToggleChatHistory?.contains(e.target)) {
-        chatHistorySidebar.classList.add("collapsed");
+        setChatHistoryCollapsed(true);
       }
     }
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && window.innerWidth <= 900 && chatHistorySidebar && !chatHistorySidebar.classList.contains("collapsed")) {
-      chatHistorySidebar.classList.add("collapsed");
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (window.innerWidth > 900 || !chatHistorySidebar || chatHistorySidebar.classList.contains("collapsed")) return;
+    const hasOpenModal = Boolean(
+      document.querySelector('.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)')
+    );
+    if (hasOpenModal) return;
+    e.preventDefault();
+    setChatHistoryCollapsed(true);
+    if (btnToggleChatHistory && document.activeElement !== btnToggleChatHistory && typeof btnToggleChatHistory.focus === "function") {
+      btnToggleChatHistory.focus();
     }
   });
 
   btnNewChat?.addEventListener("click", () => {
     createNewChatSession();
     if (window.innerWidth <= 900) {
-      chatHistorySidebar?.classList.add("collapsed");
+      setChatHistoryCollapsed(true);
     }
   });
 
@@ -3496,8 +3530,7 @@ function initChatHistory() {
 
   btnToggleChatHistory?.addEventListener("click", () => {
     if (chatHistorySidebar) {
-      chatHistorySidebar.classList.toggle("collapsed");
-      localStorage.setItem("pai_history_collapsed", chatHistorySidebar.classList.contains("collapsed"));
+      setChatHistoryCollapsed(!chatHistorySidebar.classList.contains("collapsed"), { persist: true });
     }
   });
 
