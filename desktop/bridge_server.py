@@ -2107,6 +2107,15 @@ def _is_cloud_or_auto_model_name(model_name: str) -> bool:
     return False
 
 
+def _validate_model_name_param(model_name: str) -> Tuple[bool, str]:
+    """Rejects control characters or oversized model identifiers."""
+    if len(model_name) > 200:
+        return False, "Model name exceeds maximum length."
+    if any(ord(c) < 32 or ord(c) == 127 for c in model_name):
+        return False, "Control characters rejected in model name."
+    return True, ""
+
+
 def _trigger_local_model_load_lifecycle(model_name: str, preload: bool = True) -> None:
     """Emits RuntimeLifecycleManager transitions when switching to a local model."""
     global _MODEL_SWITCH_SEQ
@@ -9564,26 +9573,33 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         )
         # 3. Model Switch
         elif path == "/api/models/switch":
-            m = body.get("model", "").strip()
-            if m:
-                set_current_model(m)
-                preload_flag = bool(body.get("preload", True))
-                _trigger_local_model_load_lifecycle(m, preload=preload_flag)
-                self._send_json(
-                    {
-                        "success": True,
-                        "active_model": m,
-                        "lifecycle": _runtime_lifecycle_mgr.get_lifecycle_dict(),
-                    }
-                )
-            else:
+            m = str(body.get("model") or "").strip()
+            if not m:
                 self._send_json(
                     {"success": False, "error": "Model name required"}, status=400
                 )
+            else:
+                ok_m, err_m = _validate_model_name_param(m)
+                if not ok_m:
+                    self._send_json({"success": False, "error": err_m}, status=400)
+                else:
+                    set_current_model(m)
+                    preload_flag = bool(body.get("preload", True))
+                    _trigger_local_model_load_lifecycle(m, preload=preload_flag)
+                    self._send_json(
+                        {
+                            "success": True,
+                            "active_model": m,
+                            "lifecycle": _runtime_lifecycle_mgr.get_lifecycle_dict(),
+                        }
+                    )
         # 3b. Model / Engine Eject (VRAM & RAM Eviction)
         elif path == "/api/models/eject":
-            target_engine = str(body.get("engine") or "all").strip().lower()
-            target_model = str(body.get("model") or "").strip()
+            eject_all = bool(body.get("eject_all", False))
+            target_engine = (
+                "all" if eject_all else str(body.get("engine") or "all").strip().lower()
+            )
+            target_model = "" if eject_all else str(body.get("model") or "").strip()
             if target_engine not in memory_optimizer.VALID_EJECT_ENGINES:
                 self._send_json(
                     {
@@ -9592,6 +9608,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     },
                     status=400,
                 )
+            elif target_model and not _validate_model_name_param(target_model)[0]:
+                _, err_m = _validate_model_name_param(target_model)
+                self._send_json({"success": False, "error": err_m}, status=400)
             else:
                 try:
                     res_ej = memory_optimizer.evict_engine(

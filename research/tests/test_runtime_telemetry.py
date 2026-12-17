@@ -1,4 +1,4 @@
-"""Unit, integration, and security negative-control tests for SSE Runtime Telemetry & VRAM Drawer (T64)."""
+"""Unit, integration, and security negative-control tests for SSE Runtime Telemetry & VRAM Drawer (T65)."""
 
 from __future__ import annotations
 
@@ -375,6 +375,103 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
                 time.sleep(0.05)
             with bridge_server._RUNTIME_SSE_LOCK:
                 self.assertEqual(bridge_server._ACTIVE_RUNTIME_SSE_CLIENTS, 0)
+
+    def test_switch_and_eject_reject_control_chars_and_oversized_model_names(self):
+        """Negative control (T65): control characters and >200-char model names return 400."""
+        bad_names = [
+            "llama3.2:3b\nrm -rf /",
+            "model\x00name",
+            "model\x7fname",
+            "a" * 201,
+        ]
+        for bad in bad_names:
+            sw_status, sw_data = self._request_json(
+                "POST",
+                "/api/models/switch",
+                body={"model": bad, "preload": False},
+            )
+            self.assertEqual(sw_status, 400, f"switch should reject {bad!r}")
+            self.assertFalse(sw_data.get("success", True))
+
+            ej_status, ej_data = self._request_json(
+                "POST",
+                "/api/models/eject",
+                body={"engine": "ollama", "model": bad},
+            )
+            self.assertEqual(ej_status, 400, f"eject should reject {bad!r}")
+            self.assertFalse(ej_data.get("success", True))
+
+    def test_eject_supports_eject_all_flag(self):
+        fake_mgr = MagicMock()
+        fake_mgr.is_llama_server_running.return_value = False
+        fake_mgr._llama_proc = None
+        fake_mgr._sd_proc = None
+        with (
+            patch.object(
+                bridge_server, "_get_active_sidecar_manager", return_value=fake_mgr
+            ),
+            patch.object(
+                memory_optimizer,
+                "evict_ollama_loaded_models",
+                return_value=["qwen2.5-coder:14b"],
+            ),
+            patch.object(
+                memory_optimizer, "list_loaded_ollama_models_detailed", return_value=[]
+            ),
+            patch.object(
+                memory_optimizer, "trim_own_and_sidecar_working_sets", return_value=0
+            ),
+            patch.object(
+                local_sidecars,
+                "detect_nvidia_vram_metrics",
+                return_value={
+                    "vram_total_mb": 8192,
+                    "vram_used_mb": 512,
+                    "vram_free_mb": 7680,
+                    "vram_used_pct": 6.2,
+                },
+            ),
+        ):
+            status, data = self._request_json(
+                "POST",
+                "/api/models/eject",
+                body={"eject_all": True, "engine": "ollama", "model": "ignored"},
+            )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["target_engine"], "all")
+        self.assertEqual(data["model"], "")
+        self.assertIn("qwen2.5-coder:14b", data["evicted"])
+
+
+class TestHeaderPopoverAndResidencyUIContract(unittest.TestCase):
+    def test_header_popover_uses_z_popover_token_and_safe_dom_rendering(self):
+        index_html = (REPO_ROOT / "desktop" / "ui" / "index.html").read_text(
+            encoding="utf-8"
+        )
+        style_css = (REPO_ROOT / "desktop" / "ui" / "style.css").read_text(
+            encoding="utf-8"
+        )
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+
+        # Carried-forward PR #90 & #112 UI elements exist alongside PR #124 runtime bar/drawer
+        self.assertIn('id="header-memory-popover"', index_html)
+        self.assertIn('id="cmd-model-status-badge"', index_html)
+        self.assertIn('id="runtime-telemetry-bar"', index_html)
+        self.assertIn('id="vram-inspector-drawer"', index_html)
+
+        # Popover adheres to T64 standardized overlay z-index scale (--z-popover)
+        pop_start = style_css.index(".header-memory-popover {")
+        pop_block = style_css[pop_start : style_css.index("}", pop_start)]
+        self.assertIn("z-index: var(--z-popover);", pop_block)
+
+        # Popover renderer uses textContent/createElement (no innerHTML)
+        fn_start = app_js.index("function renderMemoryPopoverState(")
+        fn_end = app_js.index("async function openMemoryPopover(", fn_start)
+        fn_body = app_js[fn_start:fn_end]
+        self.assertIn("textContent", fn_body)
+        self.assertIn("createElement", fn_body)
+        self.assertNotIn("innerHTML", fn_body)
 
 
 if __name__ == "__main__":
