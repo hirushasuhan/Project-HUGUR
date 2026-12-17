@@ -310,6 +310,212 @@ class TestLiveVramPreloadAndEject(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_concurrent_preload_switches_single_flight_bounded_and_generation_guarded(
+        self,
+    ) -> None:
+        """Negative control: repeated concurrent preload=True switches stay single-flight
+        bounded (1 worker thread, coalesced intermediate switches) and an older worker
+        cannot clear a newer model's loading_model state (including A->B->A ABA races).
+        """
+        repo_root = str(Path(__file__).resolve().parent.parent.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from desktop import bridge_server
+
+        server = bridge_server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), bridge_server.PAIBridgeHandler
+        )
+        port = server.server_address[1]
+        srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        srv_thread.start()
+
+        headers = {
+            "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+            "Content-Type": "application/json",
+        }
+
+        def _req(method: str, path: str, body: dict | None = None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            data = json.dumps(body).encode("utf-8") if body is not None else None
+            conn.request(method, path, body=data, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", errors="replace")
+            conn.close()
+            return resp.status, json.loads(raw)
+
+        real_thread_cls = threading.Thread
+        preload_threads_spawned: list[threading.Thread] = []
+
+        def _tracking_thread(*args, **kwargs):
+            t = real_thread_cls(*args, **kwargs)
+            if kwargs.get("name") == "hugur_model_preload":
+                preload_threads_spawned.append(t)
+            return t
+
+        state_lock = threading.Lock()
+        active_workers = 0
+        max_concurrent_workers = 0
+        executed_models: list[str] = []
+        gates: dict[int, threading.Event] = {
+            1: threading.Event(),
+            2: threading.Event(),
+            3: threading.Event(),
+            4: threading.Event(),
+        }
+        started: dict[int, threading.Event] = {
+            1: threading.Event(),
+            2: threading.Event(),
+            3: threading.Event(),
+            4: threading.Event(),
+        }
+        call_index = 0
+
+        def _gated_worker(model_name: str, runtime: str, gguf_path):
+            nonlocal active_workers, max_concurrent_workers, call_index
+            with state_lock:
+                call_index += 1
+                idx = call_index
+                active_workers += 1
+                max_concurrent_workers = max(max_concurrent_workers, active_workers)
+                executed_models.append(model_name)
+            started[idx].set()
+            try:
+                gates[idx].wait(timeout=3.0)
+            finally:
+                with state_lock:
+                    active_workers -= 1
+
+        fake_mgr = local_sidecars.SidecarRuntimeManager()
+        try:
+            bridge_server._clear_loading_model()
+            with (
+                patch.object(
+                    bridge_server, "_get_active_sidecar_manager", return_value=fake_mgr
+                ),
+                patch.object(
+                    bridge_server.threading, "Thread", side_effect=_tracking_thread
+                ),
+                patch.object(
+                    bridge_server,
+                    "_preload_local_model_worker",
+                    side_effect=_gated_worker,
+                ),
+                patch.object(
+                    bridge_server.memory_optimizer,
+                    "prepare_memory_for_engine",
+                    return_value=None,
+                ),
+            ):
+                # 1. Start preload for model-a and wait until worker #1 is inside _gated_worker
+                st, body = _req(
+                    "POST",
+                    "/api/models/switch",
+                    {"model": "model-a:7b", "preload": True},
+                )
+                self.assertEqual(st, 200)
+                self.assertTrue(body["preloading"])
+                self.assertTrue(started[1].wait(timeout=2.0))
+                self.assertEqual(len(preload_threads_spawned), 1)
+
+                # 2. Repeated duplicate preload for same model is deduplicated (no extra thread)
+                for _ in range(3):
+                    st_dup, body_dup = _req(
+                        "POST",
+                        "/api/models/switch",
+                        {"model": "model-a:7b", "preload": True},
+                    )
+                    self.assertEqual(st_dup, 200)
+                    self.assertEqual(body_dup["loading_model"], "model-a:7b")
+                self.assertEqual(len(preload_threads_spawned), 1)
+
+                # 3. Burst of concurrent switches (model-b, model-c, then final model-d)
+                #    while model-a is still blocked in flight.
+                burst_errors: list[Exception] = []
+
+                def _fire_switch(name: str):
+                    try:
+                        s_code, _ = _req(
+                            "POST",
+                            "/api/models/switch",
+                            {"model": name, "preload": True},
+                        )
+                        if s_code != 200:
+                            burst_errors.append(RuntimeError(f"HTTP {s_code}"))
+                    except Exception as exc:
+                        burst_errors.append(exc)
+
+                t_b = real_thread_cls(target=_fire_switch, args=("model-b:7b",))
+                t_c = real_thread_cls(target=_fire_switch, args=("model-c:7b",))
+                t_b.start()
+                t_c.start()
+                t_b.join(timeout=3.0)
+                t_c.join(timeout=3.0)
+                self.assertEqual(burst_errors, [])
+
+                st_d, body_d = _req(
+                    "POST",
+                    "/api/models/switch",
+                    {"model": "model-d:7b", "preload": True},
+                )
+                self.assertEqual(st_d, 200)
+                self.assertEqual(body_d["loading_model"], "model-d:7b")
+                # Bounded: still only 1 preload coordinator thread spawned
+                self.assertEqual(len(preload_threads_spawned), 1)
+                self.assertEqual(max_concurrent_workers, 1)
+
+                # 4. Release older worker (model-a). It MUST NOT clear model-d's loading_model!
+                gates[1].set()
+                self.assertTrue(started[2].wait(timeout=2.0))
+                self.assertEqual(bridge_server._get_loading_model(), "model-d:7b")
+                self.assertEqual(max_concurrent_workers, 1)
+                self.assertEqual(executed_models, ["model-a:7b", "model-d:7b"])
+
+                # 5. Stale generation clear negative control cannot clear active generation
+                stale_gen = bridge_server._LOADING_MODEL_GENERATION - 1
+                self.assertFalse(
+                    bridge_server._clear_loading_model(expected_generation=stale_gen)
+                )
+                self.assertEqual(bridge_server._get_loading_model(), "model-d:7b")
+
+                # 6. Release model-d and verify loading_model clears cleanly
+                gates[2].set()
+                preload_threads_spawned[0].join(timeout=2.0)
+                self.assertIsNone(bridge_server._get_loading_model())
+
+                # 7. ABA negative control: model-a (gen N) -> model-b -> model-a (gen N+2)
+                #    When older model-a worker finishes, it MUST NOT clear newer model-a state.
+                st_aba1, _ = _req(
+                    "POST",
+                    "/api/models/switch",
+                    {"model": "model-a:7b", "preload": True},
+                )
+                self.assertEqual(st_aba1, 200)
+                self.assertTrue(started[3].wait(timeout=2.0))
+
+                _req(
+                    "POST",
+                    "/api/models/switch",
+                    {"model": "model-b:7b", "preload": True},
+                )
+                _req(
+                    "POST",
+                    "/api/models/switch",
+                    {"model": "model-a:7b", "preload": True},
+                )
+                gates[3].set()
+                self.assertTrue(started[4].wait(timeout=2.0))
+                self.assertEqual(bridge_server._get_loading_model(), "model-a:7b")
+                gates[4].set()
+                preload_threads_spawned[-1].join(timeout=2.0)
+                self.assertIsNone(bridge_server._get_loading_model())
+                self.assertEqual(max_concurrent_workers, 1)
+        finally:
+            for ev in gates.values():
+                ev.set()
+            bridge_server._clear_loading_model()
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

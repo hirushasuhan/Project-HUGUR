@@ -4349,6 +4349,10 @@ _MODEL_PRELOAD_LOCK = threading.Lock()
 _LOADING_MODEL_NAME: Optional[str] = None
 _LOADING_MODEL_STARTED_AT: float = 0.0
 _LOADING_MODEL_TTL_SEC: float = 180.0
+_LOADING_MODEL_GENERATION: int = 0
+_PRELOAD_WORKER_ACTIVE: bool = False
+_PRELOAD_WORKER_THREAD: Optional[threading.Thread] = None
+_PENDING_PRELOAD_REQUEST: Optional[Tuple[int, str, str, Optional[Path]]] = None
 
 
 def _validate_model_name_param(m: str) -> Tuple[bool, str]:
@@ -4373,13 +4377,38 @@ def _get_loading_model() -> Optional[str]:
         return _LOADING_MODEL_NAME
 
 
-def _clear_loading_model(expected_model: Optional[str] = None) -> None:
-    """Clears loading_model state unconditionally or only if it matches expected_model."""
+def _clear_loading_model(
+    expected_model: Optional[str] = None,
+    expected_generation: Optional[int] = None,
+) -> bool:
+    """Clears loading_model state unconditionally or only if generation/model matches."""
     global _LOADING_MODEL_NAME, _LOADING_MODEL_STARTED_AT
+    global _LOADING_MODEL_GENERATION, _PENDING_PRELOAD_REQUEST
     with _MODEL_PRELOAD_LOCK:
-        if expected_model is None or _LOADING_MODEL_NAME == expected_model:
+        if expected_generation is not None:
+            if _LOADING_MODEL_GENERATION != expected_generation:
+                return False
             _LOADING_MODEL_NAME = None
             _LOADING_MODEL_STARTED_AT = 0.0
+            return True
+        if expected_model is None:
+            _LOADING_MODEL_NAME = None
+            _LOADING_MODEL_STARTED_AT = 0.0
+            _PENDING_PRELOAD_REQUEST = None
+            _LOADING_MODEL_GENERATION += 1
+            return True
+        if _LOADING_MODEL_NAME and memory_optimizer._model_names_match(
+            _LOADING_MODEL_NAME, expected_model
+        ):
+            _LOADING_MODEL_NAME = None
+            _LOADING_MODEL_STARTED_AT = 0.0
+            _LOADING_MODEL_GENERATION += 1
+            if _PENDING_PRELOAD_REQUEST and memory_optimizer._model_names_match(
+                _PENDING_PRELOAD_REQUEST[1], expected_model
+            ):
+                _PENDING_PRELOAD_REQUEST = None
+            return True
+        return False
 
 
 def _resolve_local_model_runtime(
@@ -4430,26 +4459,77 @@ def _preload_local_model_worker(
                 pass
     except Exception as exc:
         append_log(f"[Preload] Failed to warm model '{model_name}' ({runtime}): {exc}")
+
+
+def _preload_coordinator_loop() -> None:
+    """Single-flight bounded preload loop: runs one warm at a time and coalesces switches."""
+    global _PRELOAD_WORKER_ACTIVE, _PRELOAD_WORKER_THREAD, _PENDING_PRELOAD_REQUEST
+    try:
+        while True:
+            with _MODEL_PRELOAD_LOCK:
+                req = _PENDING_PRELOAD_REQUEST
+                _PENDING_PRELOAD_REQUEST = None
+                if req is None:
+                    _PRELOAD_WORKER_ACTIVE = False
+                    _PRELOAD_WORKER_THREAD = None
+                    return
+                gen, model_name, runtime, gguf_path = req
+            try:
+                _preload_local_model_worker(model_name, runtime, gguf_path)
+            except Exception as exc:
+                append_log(
+                    f"[Preload] Coordinator error for '{model_name}' ({runtime}): {exc}"
+                )
+            finally:
+                _clear_loading_model(expected_generation=gen)
     finally:
-        _clear_loading_model(expected_model=model_name)
+        with _MODEL_PRELOAD_LOCK:
+            _PRELOAD_WORKER_ACTIVE = False
+            _PRELOAD_WORKER_THREAD = None
 
 
 def _start_async_model_preload(model_name: str) -> bool:
-    """Starts asynchronous weight warming for a local Ollama or llama.cpp model."""
-    global _LOADING_MODEL_NAME, _LOADING_MODEL_STARTED_AT
+    """Starts bounded single-flight async weight warming for a local Ollama or llama.cpp model."""
+    global _LOADING_MODEL_NAME, _LOADING_MODEL_STARTED_AT, _LOADING_MODEL_GENERATION
+    global _PRELOAD_WORKER_ACTIVE, _PRELOAD_WORKER_THREAD, _PENDING_PRELOAD_REQUEST
     runtime, gguf_path = _resolve_local_model_runtime(model_name)
     if runtime == "non_local":
         return False
+    spawn_thread: Optional[threading.Thread] = None
     with _MODEL_PRELOAD_LOCK:
+        if (
+            _PRELOAD_WORKER_ACTIVE
+            and _LOADING_MODEL_NAME
+            and memory_optimizer._model_names_match(_LOADING_MODEL_NAME, model_name)
+            and _PENDING_PRELOAD_REQUEST is None
+        ):
+            _LOADING_MODEL_STARTED_AT = time.time()
+            return True
+        _LOADING_MODEL_GENERATION += 1
+        gen = _LOADING_MODEL_GENERATION
         _LOADING_MODEL_NAME = model_name
         _LOADING_MODEL_STARTED_AT = time.time()
-    t = threading.Thread(
-        target=_preload_local_model_worker,
-        args=(model_name, runtime, gguf_path),
-        name="hugur_model_preload",
-        daemon=True,
-    )
-    t.start()
+        _PENDING_PRELOAD_REQUEST = (gen, model_name, runtime, gguf_path)
+        if not _PRELOAD_WORKER_ACTIVE:
+            _PRELOAD_WORKER_ACTIVE = True
+            spawn_thread = threading.Thread(
+                target=_preload_coordinator_loop,
+                name="hugur_model_preload",
+                daemon=True,
+            )
+            _PRELOAD_WORKER_THREAD = spawn_thread
+    if spawn_thread is not None:
+        try:
+            spawn_thread.start()
+        except Exception:
+            with _MODEL_PRELOAD_LOCK:
+                _PRELOAD_WORKER_ACTIVE = False
+                _PRELOAD_WORKER_THREAD = None
+                _PENDING_PRELOAD_REQUEST = None
+                if _LOADING_MODEL_GENERATION == gen:
+                    _LOADING_MODEL_NAME = None
+                    _LOADING_MODEL_STARTED_AT = 0.0
+            raise
     return True
 
 
@@ -4476,10 +4556,7 @@ def _eject_local_models(
             evicted_ollama = memory_optimizer.evict_ollama_loaded_models(
                 target_model=clean
             )
-        if _get_loading_model() and memory_optimizer._model_names_match(
-            _get_loading_model() or "", clean
-        ):
-            _clear_loading_model()
+        _clear_loading_model(expected_model=clean)
     else:
         evicted_ollama = memory_optimizer.evict_ollama_loaded_models()
         if (
