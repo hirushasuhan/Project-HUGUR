@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import random
 import subprocess
@@ -149,6 +150,35 @@ URL_CASES: List[Tuple[str, str]] = [
 ]
 
 
+def encode_tier_float(val: Any) -> Any:
+    if isinstance(val, float):
+        if math.isnan(val):
+            return "nan"
+        if math.isinf(val):
+            return "inf" if val > 0 else "-inf"
+    return val
+
+
+def decode_tier_float(val: Any) -> Any:
+    if isinstance(val, str):
+        if val == "nan":
+            return float("nan")
+        if val == "inf":
+            return float("inf")
+        if val == "-inf":
+            return float("-inf")
+    return val
+
+
+def _encode_tier_battery(battery: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if battery is None:
+        return None
+    return {
+        "percent": encode_tier_float(battery.get("percent")),
+        "on_ac": battery.get("on_ac"),
+    }
+
+
 def tier_policy_vectors() -> List[Dict[str, Any]]:
     t = HardwareTelemetry(cpu_sample_ms=0)
     cases: List[Dict[str, Any]] = []
@@ -159,10 +189,10 @@ def tier_policy_vectors() -> List[Dict[str, Any]]:
         cases.append(
             {
                 "input": {
-                    "avail_ram_mb": avail,
-                    "memory_load_pct": load,
-                    "cpu_load_pct": cpu,
-                    "battery": battery,
+                    "avail_ram_mb": encode_tier_float(avail),
+                    "memory_load_pct": encode_tier_float(load),
+                    "cpu_load_pct": encode_tier_float(cpu),
+                    "battery": _encode_tier_battery(battery),
                     "cpu_cores": cores,
                 },
                 "expected": {
@@ -190,6 +220,21 @@ def tier_policy_vectors() -> List[Dict[str, Any]]:
                 for cpu in (None, 95):
                     for cores in (1, 2, 8):
                         add(avail, load, cpu, bat, cores)
+
+    # Negative-control vectors: non-finite memory, battery, and CPU telemetry
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        add(bad, 10, None, None, 8)
+        add(8000, bad, None, None, 8)
+        add(bad, bad, None, None, 8)
+        add(8000, 10, bad, {"percent": bad, "on_ac": False}, 8)
+
+    # Negative-control vectors: cpu_cores == 0 clamped to thread_pool_limit >= 1
+    add(8000, 10, None, None, 0)
+    add(1500, 10, None, None, 0)
+    add(100, 10, None, None, 0)
+    add(8000, 10, 95, None, 0)
+    add(float("nan"), 10, None, None, 0)
+
     return cases
 
 
@@ -1266,7 +1311,7 @@ def write_vectors(directory: str = OUT_DIR) -> None:
         with open(
             os.path.join(directory, name), "w", encoding="utf-8", newline="\n"
         ) as f:
-            json.dump(data, f, indent=1, sort_keys=True)
+            json.dump(data, f, indent=1, sort_keys=True, allow_nan=False)
             f.write("\n")
 
 
@@ -1277,42 +1322,50 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
 
     tier_cases = []
     half = num_cases // 2
+    non_finite_floats = [float("nan"), float("inf"), float("-inf")]
     for _ in range(half):
         avail = (
             None
             if rng.random() < 0.15
-            else rng.choice([rng.uniform(0, 10000), 511.9, 512.0, 2047.9, 2048.0])
+            else rng.choice(
+                [rng.uniform(0, 10000), 511.9, 512.0, 2047.9, 2048.0]
+                + non_finite_floats
+            )
         )
         load = (
             None
             if rng.random() < 0.15
-            else rng.choice([rng.randint(0, 100), 74, 75, 89, 90])
+            else rng.choice([rng.randint(0, 100), 74, 75, 89, 90] + non_finite_floats)
         )
         cpu = (
             None
             if rng.random() < 0.2
-            else rng.choice([rng.uniform(0, 100), 89.9, 90.0, 95.0])
+            else rng.choice([rng.uniform(0, 100), 89.9, 90.0, 95.0] + non_finite_floats)
         )
-        cores = rng.choice([1, 2, 4, 8, 16, 32])
+        cores = rng.choice([0, 1, 2, 4, 8, 16, 32])
         if rng.random() < 0.3:
             bat = None
         else:
             bat = {
                 "percent": None
                 if rng.random() < 0.1
-                else rng.choice([5, 19, 20, 50, 100]),
+                else rng.choice([5, 19, 20, 50, 100] + non_finite_floats),
                 "on_ac": None if rng.random() < 0.1 else rng.choice([True, False]),
             }
 
+        avail_in = (
+            round(avail, 2) if (avail is not None and math.isfinite(avail)) else avail
+        )
+        cpu_in = round(cpu, 2) if (cpu is not None and math.isfinite(cpu)) else cpu
         t.cpu_count = cores
-        b = t._calculate_budget(avail, load, cpu, bat)
+        b = t._calculate_budget(avail_in, load, cpu_in, bat)
         tier_cases.append(
             {
                 "input": {
-                    "avail_ram_mb": round(avail, 2) if avail is not None else None,
-                    "memory_load_pct": load,
-                    "cpu_load_pct": round(cpu, 2) if cpu is not None else None,
-                    "battery": bat,
+                    "avail_ram_mb": encode_tier_float(avail_in),
+                    "memory_load_pct": encode_tier_float(load),
+                    "cpu_load_pct": encode_tier_float(cpu_in),
+                    "battery": _encode_tier_battery(bat),
                     "cpu_cores": cores,
                 },
                 "expected": {
@@ -2392,7 +2445,7 @@ def run_differential_test(num_cases: int, seed: int) -> int:
     dataset = generate_fuzz_dataset(num_cases, seed)
     fuzz_file = os.path.join(OUT_DIR, "fuzz_vectors.json")
     with open(fuzz_file, "w", encoding="utf-8") as f:
-        json.dump(dataset, f)
+        json.dump(dataset, f, allow_nan=False)
 
     core_dir = os.path.join(os.path.dirname(HERE), "core")
     ingest_total = sum(len(v) for v in dataset["ingest_cases"].values())
