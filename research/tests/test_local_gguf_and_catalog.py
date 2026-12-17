@@ -279,6 +279,90 @@ class TestLocalGgufImport(unittest.TestCase):
             self.assertEqual(res["registered"][0]["arch"], "qwen2")
             self.assertEqual(len(res["rejected"]), 1)
 
+    def test_inspect_rejects_symlinked_ancestor_directory(self):
+        real_dir = self.tmp_path / "real_models"
+        real_dir.mkdir()
+        real_gguf = real_dir / "model.gguf"
+        real_gguf.write_bytes(_build_synthetic_gguf())
+        link_dir = self.tmp_path / "symlink_ancestor"
+        try:
+            os.symlink(real_dir, link_dir, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("Directory symlinks not supported on this user/platform")
+
+        res_file = bridge_server.inspect_local_gguf_target(str(link_dir / "model.gguf"))
+        self.assertFalse(res_file["success"])
+        self.assertIn("symlink", res_file["error"].lower())
+
+        res_dir = bridge_server.inspect_local_gguf_target(str(link_dir))
+        self.assertFalse(res_dir["success"])
+        self.assertIn("symlink", res_dir["error"].lower())
+
+    def test_unlink_external_gguf_root_fails_closed_when_save_fails(self):
+        cfg_file = self.pai_home / "desktop_config.json"
+        root_dir = self.gguf_file.parent.resolve()
+        initial_cfg = {
+            "theme": "dark",
+            "external_gguf_roots": [str(root_dir)],
+        }
+        cfg_file.write_text(json.dumps(initial_cfg, indent=2), encoding="utf-8")
+
+        fake_sidecar = mock.MagicMock()
+        fake_sidecar._loaded_model_path = self.gguf_file
+
+        # 1) Mocked save_external_gguf_roots returning False must not return 200,
+        # invalidate the local-models cache, or stop the active llama-server.
+        with (
+            mock.patch.object(
+                bridge_server, "get_pai_config_path", return_value=cfg_file
+            ),
+            mock.patch.object(
+                bridge_server, "save_external_gguf_roots", return_value=False
+            ),
+            mock.patch.object(
+                bridge_server, "invalidate_local_models_cache"
+            ) as mock_invalidate,
+            mock.patch.object(bridge_server, "_sidecar_mgr", fake_sidecar),
+        ):
+            status_code, payload = bridge_server.unlink_external_gguf_root(
+                str(root_dir)
+            )
+            self.assertEqual(status_code, 500)
+            self.assertFalse(payload["success"])
+            self.assertIn("desktop_config.json", payload["error"])
+            mock_invalidate.assert_not_called()
+            fake_sidecar.stop_llama_server.assert_not_called()
+            self.assertEqual(
+                json.loads(cfg_file.read_text(encoding="utf-8")), initial_cfg
+            )
+
+        # 2) Simulated atomic_write_json OSError must also fail closed without
+        # truncating unrelated desktop_config.json keys or invalidating cache.
+        with (
+            mock.patch.object(
+                bridge_server, "get_pai_config_path", return_value=cfg_file
+            ),
+            mock.patch.object(
+                bridge_server._atomic_io_mod,
+                "atomic_write_json",
+                side_effect=OSError("disk full"),
+            ),
+            mock.patch.object(
+                bridge_server, "invalidate_local_models_cache"
+            ) as mock_invalidate,
+            mock.patch.object(bridge_server, "_sidecar_mgr", fake_sidecar),
+        ):
+            status_code, payload = bridge_server.unlink_external_gguf_root(
+                str(root_dir)
+            )
+            self.assertEqual(status_code, 500)
+            self.assertFalse(payload["success"])
+            mock_invalidate.assert_not_called()
+            fake_sidecar.stop_llama_server.assert_not_called()
+            self.assertEqual(
+                json.loads(cfg_file.read_text(encoding="utf-8")), initial_cfg
+            )
+
 
 class TestRemoteCatalogRefresh(unittest.TestCase):
     def setUp(self):
