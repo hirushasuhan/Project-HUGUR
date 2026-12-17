@@ -431,4 +431,118 @@ runTest("DOMParser primary path falls back to strict default policy on CRLF cspH
   assert.equal(cspMetas[0].content, hostWithDom._DEFAULT_CSP_POLICY);
 });
 
-console.log(`\nSUCCESS: ${passed} JavaScript MCP App Host CSP tests passed.`);
+(async () => {
+  const fetchCalls = [];
+  let loadDoctorCalls = 0;
+  let applyDoctorPayload = null;
+
+  function makeFakeEl(tag) {
+    const listeners = {};
+    const attrs = {};
+    const children = [];
+    const classes = new Set();
+    return {
+      tagName: String(tag || "div").toUpperCase(),
+      className: "",
+      textContent: "",
+      value: "",
+      type: "",
+      style: {},
+      children,
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        contains: (c) => classes.has(c),
+        toggle: (c, force) => {
+          const on = force !== undefined ? Boolean(force) : !classes.has(c);
+          if (on) classes.add(c);
+          else classes.delete(c);
+          return on;
+        },
+      },
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      removeAttribute: (k) => { delete attrs[k]; },
+      getAttribute: (k) => attrs[k] || null,
+      appendChild: (child) => { children.push(child); return child; },
+      replaceChildren: (...nodes) => { children.length = 0; nodes.forEach((n) => children.push(n)); },
+      addEventListener: (ev, fn) => {
+        if (!listeners[ev]) listeners[ev] = [];
+        listeners[ev].push(fn);
+      },
+      dispatchEvent: (ev) => {
+        const list = listeners[ev] || [];
+        return Promise.all(list.map((fn) => fn()));
+      },
+      _findByText(txt) {
+        if (this.textContent === txt) return this;
+        for (const ch of children) {
+          if (ch && typeof ch._findByText === "function") {
+            const found = ch._findByText(txt);
+            if (found) return found;
+          }
+        }
+        return null;
+      },
+    };
+  }
+
+  const host = loadHost({
+    __HUGUR_API_BASE__: "http://127.0.0.1:8765",
+    document: {
+      createElement: (tag) => makeFakeEl(tag),
+      getElementById: () => null,
+      body: makeFakeEl("body"),
+    },
+    fetch: async (url) => {
+      fetchCalls.push(String(url));
+      return {
+        ok: true,
+        json: async () => ({
+          success: true,
+          profile: "auto_balanced",
+          deep_hardware: {
+            cpu: { name: "Test CPU", physical_cores: 8, logical_cores: 16, isa: {} },
+            memory: { total_phys_mb: 16384, avail_phys_mb: 8192, commit_pct: 40 },
+            gpu: { gpus: [] },
+            budget: { compute_tier: "BALANCED" },
+            advisories: [],
+          },
+          sidecar_telemetry: { running: false, slots: [], metrics_excerpt: {} },
+          fit_matrix: [{ model_id: "qwen3-8b", fit_mode: "CPU_RAM_ONLY" }],
+        }),
+      };
+    },
+    loadDoctorTelemetry: () => { loadDoctorCalls += 1; },
+    applyDoctorHardwareTelemetry: (payload) => { applyDoctorPayload = payload; },
+  });
+
+  const container = makeFakeEl("div");
+  host._activeUri = "ui://hugur/hardware-resource-inspector";
+  host._viewCache = null;
+  host._renderHardwareInspector(container, {
+    profile: "auto_balanced",
+    cpu: { name: "Test CPU", physical_cores: 8, logical_cores: 16, isa: {} },
+    memory: { total_phys_mb: 16384, avail_phys_mb: 8192, commit_pct: 40 },
+    gpu: { gpus: [] },
+    budget: { compute_tier: "BALANCED" },
+    advisories: [],
+    fit_matrix: [],
+    sidecar_slots: [],
+  });
+
+  const btnRefresh = container._findByText("Refresh Live Probes");
+  assert.ok(btnRefresh, "Refresh Live Probes button must be rendered");
+  await btnRefresh.dispatchEvent("click");
+
+  assert.equal(fetchCalls.length, 1, `Expected 1 composite fetch, got ${fetchCalls.length}: ${fetchCalls.join(", ")}`);
+  assert.ok(fetchCalls[0].includes("/api/hardware/deep_status?include_fit_matrix=1&profile=auto_balanced&fresh=1"));
+  assert.equal(loadDoctorCalls, 0, "reloadAll must not call global.loadDoctorTelemetry() over the network");
+  assert.ok(applyDoctorPayload && Array.isArray(applyDoctorPayload.fit_matrix), "reloadAll must pass composite payload to applyDoctorHardwareTelemetry");
+
+  passed += 1;
+  console.log("ok - Hardware Inspector Refresh Live Probes issues one consolidated request and avoids loadDoctorTelemetry");
+  console.log(`\nSUCCESS: ${passed} JavaScript MCP App Host CSP tests passed.`);
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
