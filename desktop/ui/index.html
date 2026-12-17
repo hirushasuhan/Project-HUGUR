@@ -3403,8 +3403,9 @@
   </div>
 
   <!-- Command Palette Modal (Ctrl+K) -->
-  <div id="command-palette-modal" class="modal-backdrop command-palette-backdrop hidden" role="dialog" aria-modal="true" aria-label="Command Palette">
+  <div id="command-palette-modal" class="modal-backdrop command-palette-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="command-palette-title">
     <div class="modal-card command-palette-card">
+      <h2 id="command-palette-title" class="sr-only">Command Palette</h2>
       <div class="command-palette-search">
         <div class="command-palette-search-input-wrap">
           <svg class="command-palette-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
@@ -3434,8 +3435,8 @@
     <div class="modal-card shortcuts-help-card">
       <div class="modal-header flex-between">
         <h3 class="modal-title" id="shortcuts-help-title" style="margin: 0;">Keyboard Shortcuts</h3>
-        <button type="button" class="btn-close-modal" id="btn-close-shortcuts-modal" title="Close">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <button type="button" class="btn-close-modal" id="btn-close-shortcuts-modal" title="Close" aria-label="Close Keyboard Shortcuts">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <div class="modal-body shortcuts-help-body" id="shortcuts-help-list"></div>

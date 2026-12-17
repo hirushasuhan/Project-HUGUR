@@ -157,8 +157,8 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
     def test_all_11_modals_have_required_dialog_aria_attributes(self):
         self.assertEqual(
             len(self.inspector.modals),
-            11,
-            f"Expected 11 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
+            13,
+            f"Expected 13 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
         )
         alertdialog_ids = {"model-delete-confirm-modal", "api-key-remove-modal"}
         expected_describedby = {
