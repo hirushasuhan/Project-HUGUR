@@ -1,4 +1,4 @@
-"""Unit and negative-control tests for Local GGUF Import & Live Curated Catalog Refresh (Threat T82)."""
+"""Unit and negative-control tests for Local GGUF Import & Live Curated Catalog Refresh (Threat T86)."""
 
 from __future__ import annotations
 
