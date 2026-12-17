@@ -1379,37 +1379,110 @@ function setupDesktopTitlebar() {
 }
 
 // Toast Notification System
+const MAX_VISIBLE_TOASTS = 3;
+const activeToasts = new Map();
+
+function evictToastEntry(entry) {
+  if (!entry) return;
+  entry.dismissed = true;
+  if (entry.dismissTimer) {
+    clearTimeout(entry.dismissTimer);
+    entry.dismissTimer = null;
+  }
+  if (entry.removeTimer) {
+    clearTimeout(entry.removeTimer);
+    entry.removeTimer = null;
+  }
+  if (activeToasts.get(entry.key) === entry) {
+    activeToasts.delete(entry.key);
+  }
+  entry.toast.remove();
+}
+
 function showToast(message, type = "info", title = "", duration = 4000) {
   if (!toastContainer) return;
-  const toast = document.createElement("div");
-  toast.className = `toast toast-${type}`;
-  
+
   const iconSvg = type === "success" ? SVG_ICONS.check :
                   type === "error" ? SVG_ICONS.alert :
                   type === "warning" ? SVG_ICONS.alert : SVG_ICONS.info;
-  
+
   const defaultTitle = type === "success" ? "Success" :
                        type === "error" ? "Error" :
                        type === "warning" ? "Notice" : "Information";
 
+  const resolvedTitle = title || defaultTitle;
+  const resolvedMessage = String(message ?? "");
+  const timeoutMs = Number(duration) > 0 ? Number(duration) : 4000;
+  const key = `${type}|${resolvedTitle}|${resolvedMessage}`;
+
+  const existing = activeToasts.get(key);
+  if (existing && !existing.dismissed && existing.toast.isConnected) {
+    if (existing.dismissTimer) {
+      clearTimeout(existing.dismissTimer);
+    }
+    existing.dismissTimer = setTimeout(existing.dismiss, timeoutMs);
+    return;
+  }
+
+  while (activeToasts.size >= MAX_VISIBLE_TOASTS) {
+    let victim = null;
+    for (const candidate of activeToasts.values()) {
+      if (candidate.type !== "error") {
+        victim = candidate;
+        break;
+      }
+    }
+    if (!victim) {
+      victim = activeToasts.values().next().value;
+    }
+    evictToastEntry(victim);
+  }
+
+  const toast = document.createElement("div");
+  toast.className = `toast toast-${type}`;
+
   toast.innerHTML = `
     <div class="toast-icon">${iconSvg}</div>
     <div class="toast-body">
-      <div class="toast-title">${escapeHtml(title || defaultTitle)}</div>
-      <div class="toast-msg">${escapeHtml(message)}</div>
+      <div class="toast-title">${escapeHtml(resolvedTitle)}</div>
+      <div class="toast-msg">${escapeHtml(resolvedMessage)}</div>
     </div>
     <button type="button" class="toast-close" title="Dismiss">&times;</button>
   `;
 
-  const closeBtn = toast.querySelector(".toast-close");
-  const dismiss = () => {
-    toast.classList.add("toast-hiding");
-    setTimeout(() => toast.remove(), 250);
+  const entry = {
+    key,
+    type,
+    toast,
+    dismissTimer: null,
+    removeTimer: null,
+    dismissed: false,
+    dismiss: null,
   };
-  closeBtn.addEventListener("click", dismiss);
 
+  entry.dismiss = () => {
+    if (entry.dismissed) return;
+    entry.dismissed = true;
+    if (entry.dismissTimer) {
+      clearTimeout(entry.dismissTimer);
+      entry.dismissTimer = null;
+    }
+    if (activeToasts.get(key) === entry) {
+      activeToasts.delete(key);
+    }
+    toast.classList.add("toast-hiding");
+    entry.removeTimer = setTimeout(() => {
+      entry.removeTimer = null;
+      toast.remove();
+    }, 250);
+  };
+
+  const closeBtn = toast.querySelector(".toast-close");
+  closeBtn.addEventListener("click", entry.dismiss);
+
+  activeToasts.set(key, entry);
   toastContainer.appendChild(toast);
-  setTimeout(dismiss, duration);
+  entry.dismissTimer = setTimeout(entry.dismiss, timeoutMs);
 }
 
 // 1. Navigation & Global Controls
@@ -11450,27 +11523,53 @@ function _isLocalModelForPreflight(modelName) {
   return true;
 }
 
+function _isPreflightOverBudgetOrBlocked(fit) {
+  if (!fit || fit.success !== true) return true;
+  if (fit.run_ready === false || fit.allowed === false || fit.ram_ok === false) return true;
+  const mode = String(fit.fit_mode || "").toUpperCase();
+  return mode === "LOW_HEADROOM_WARN" || mode === "INVALID_GGUF";
+}
+
 async function switchModel(modelName, options = {}) {
   const skipPreflight = Boolean(options && options.skipPreflight);
   try {
     if (!skipPreflight && _isLocalModelForPreflight(modelName)) {
+      let fit = null;
       try {
         const pfRes = await fetch(`${API_BASE}/api/models/preflight_fit?model=${encodeURIComponent(modelName)}`);
-        const fit = await pfRes.json();
-        if (fit && fit.success && (fit.fit_mode === "LOW_HEADROOM_WARN" || fit.run_ready === false)) {
-          _workbenchState.pendingPreflight = { model: modelName, fit };
-          if (headerModelSelect && activeModel) {
-            headerModelSelect.value = activeModel;
-          }
-          await openModelHardwareDrawer("models");
-          renderWorkbenchPreflightBanner();
-          if (_workbenchState.data) {
-            renderWorkbenchModelsTab(_workbenchState.data);
-          }
-          return false;
+        if (!pfRes.ok) {
+          fit = {
+            success: false,
+            run_ready: false,
+            fit_mode: "LOW_HEADROOM_WARN",
+            preflight_error: true,
+            advisory: `Preflight headroom check failed (HTTP ${pfRes.status}). Activation paused.`,
+          };
+        } else {
+          fit = await pfRes.json();
         }
       } catch (pfErr) {
-        console.warn("Preflight fit check skipped due to error:", pfErr);
+        console.warn("Preflight fit check failed (fail-closed):", pfErr);
+        fit = {
+          success: false,
+          run_ready: false,
+          fit_mode: "LOW_HEADROOM_WARN",
+          preflight_error: true,
+          advisory: "Preflight headroom check unavailable. Activation paused until confirmed.",
+        };
+      }
+
+      if (_isPreflightOverBudgetOrBlocked(fit)) {
+        _workbenchState.pendingPreflight = { model: modelName, fit };
+        if (headerModelSelect && activeModel) {
+          headerModelSelect.value = activeModel;
+        }
+        await openModelHardwareDrawer("models");
+        renderWorkbenchPreflightBanner();
+        if (_workbenchState.data) {
+          renderWorkbenchModelsTab(_workbenchState.data);
+        }
+        return false;
       }
     }
 
@@ -16996,12 +17095,22 @@ function renderWorkbenchPreflightBanner() {
   msgEl.appendChild(strong);
 
   const fit = pending.fit || {};
+  const isInvalidGguf = String(fit.fit_mode || "").toUpperCase() === "INVALID_GGUF";
+  const btnFree = document.getElementById("btn-workbench-free-and-activate");
+  const btnProceed = document.getElementById("btn-workbench-proceed-anyway");
+  if (btnFree) btnFree.classList.toggle("hidden", isInvalidGguf);
+  if (btnProceed) btnProceed.classList.toggle("hidden", isInvalidGguf);
+
   const matrix = (_workbenchState.data && Array.isArray(_workbenchState.data.fit_matrix))
     ? _workbenchState.data.fit_matrix
     : [];
   const row = matrix.find((m) => (m.model || m.model_id || m.name) === pending.model);
   let detailText = "";
-  if (row && row.vram_free_mb != null && (row.gpu_weights_gb != null || row.kv_cache_gb != null)) {
+  if (isInvalidGguf) {
+    detailText = ` failed GGUF header validation (${fit.advisory || "corrupt or unsupported model file"}).`;
+  } else if (fit.preflight_error) {
+    detailText = `: ${fit.advisory || "preflight headroom check unavailable. Confirm before activating."}`;
+  } else if (row && row.vram_free_mb != null && (row.gpu_weights_gb != null || row.kv_cache_gb != null)) {
     const needGb = Number(row.gpu_weights_gb || 0) + Number(row.kv_cache_gb || 0);
     const freeGb = Number(row.vram_free_mb || 0) / 1024;
     const excessGb = Math.max(0.1, needGb - freeGb).toFixed(1);
@@ -17489,10 +17598,10 @@ function setupMemoryOptimizer() {
       btnFreeActivate.disabled = true;
       btnFreeActivate.textContent = "Freeing Memory & Activating...";
       try {
-        await _runWorkbenchOptimizeMemory(null, "");
-        _workbenchState.pendingPreflight = null;
-        renderWorkbenchPreflightBanner();
-        await switchModel(targetModel, { skipPreflight: true });
+        const reclaimed = await _runWorkbenchOptimizeMemory(null, "");
+        if (!reclaimed) return;
+        // Re-run preflight_fit after reclamation so an over-budget model is never silently activated.
+        await switchModel(targetModel);
       } finally {
         btnFreeActivate.disabled = false;
         btnFreeActivate.textContent = "Free Memory & Activate";

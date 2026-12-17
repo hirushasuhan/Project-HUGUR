@@ -2203,6 +2203,228 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
         self.assertIn("/api/hardware/model_workbench", ui_js)
         self.assertIn("/api/models/preflight_fit", ui_js)
 
+    def test_workbench_preflight_never_silently_activates_over_budget_and_no_duplicate_ids_or_pollers(
+        self,
+    ):
+        import collections
+        import re
+        import shutil
+        import subprocess
+
+        ui_html = (_ROOT_DIR / "desktop" / "ui" / "index.html").read_text(
+            encoding="utf-8"
+        )
+        ui_js = (_ROOT_DIR / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        ui_css = (_ROOT_DIR / "desktop" / "ui" / "style.css").read_text(
+            encoding="utf-8"
+        )
+
+        # 1. Zero duplicate HTML IDs (prevents #155/#158 header-memory-pill or selector collisions)
+        ids = re.findall(r'\bid="([^"]+)"', ui_html)
+        dups = {k: v for k, v in collections.Counter(ids).items() if v > 1}
+        self.assertEqual(dups, {}, f"Duplicate HTML IDs detected: {dups}")
+        self.assertEqual(ids.count("header-memory-pill"), 1)
+        self.assertEqual(ids.count("custom-model-trigger"), 1)
+        self.assertEqual(ids.count("header-model-select"), 1)
+        self.assertEqual(ids.count("model-hardware-drawer"), 1)
+
+        # 2. Single visibility-aware memory poller, zero raw setInterval calls
+        self.assertNotIn("setInterval(", ui_js)
+        mem_pollers = re.findall(
+            r"const\s+_[a-zA-Z0-9_]*[Mm]emory[a-zA-Z0-9_]*Poller\s*=", ui_js
+        )
+        self.assertEqual(len(mem_pollers), 1)
+
+        # 3. Workbench drawer participates in master deterministic z-index scale
+        drawer_css_match = re.search(
+            r"\.workbench-drawer\s*\{[^}]*z-index:\s*var\(--z-drawer\);", ui_css
+        )
+        self.assertIsNotNone(
+            drawer_css_match, ".workbench-drawer must use z-index: var(--z-drawer);"
+        )
+
+        # 4. Behavioral Node.js check: switchModel and Free Memory & Activate never silently
+        # activate an over-budget, INVALID_GGUF, or preflight-error local model.
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node binary unavailable for JS behavioral verification")
+
+        script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const appJs = fs.readFileSync(process.argv[1], "utf8");
+
+function extractFn(src, name) {
+  const re = new RegExp(`^(?:async\\s+)?function\\s+${name}\\s*\\(`, "m");
+  const m = re.exec(src);
+  if (!m) throw new Error(`Missing function ${name}`);
+  const endIdx = src.indexOf("\n}\n", m.index);
+  if (endIdx === -1) throw new Error(`Unclosed function ${name}`);
+  return src.slice(m.index, endIdx + 2);
+}
+
+const snippet = [
+  extractFn(appJs, "_isLocalModelForPreflight"),
+  extractFn(appJs, "_isPreflightOverBudgetOrBlocked"),
+  extractFn(appJs, "switchModel"),
+  extractFn(appJs, "renderWorkbenchPreflightBanner"),
+].join("\n\n");
+
+function makeClassList(initial = []) {
+  const set = new Set(initial);
+  return {
+    add: (...c) => c.forEach((x) => set.add(x)),
+    remove: (...c) => c.forEach((x) => set.delete(x)),
+    toggle: (c, force) => {
+      if (force === undefined) {
+        if (set.has(c)) set.delete(c);
+        else set.add(c);
+      } else if (force) set.add(c);
+      else set.delete(c);
+    },
+    contains: (c) => set.has(c),
+  };
+}
+
+function makeEl(id, initialClasses = []) {
+  const children = [];
+  return {
+    id,
+    value: "",
+    textContent: "",
+    classList: makeClassList(initialClasses),
+    children,
+    replaceChildren() { children.length = 0; },
+    appendChild(n) { children.push(n); return n; },
+    setAttribute() {},
+  };
+}
+
+async function run() {
+  const els = {
+    "workbench-preflight-banner": makeEl("workbench-preflight-banner", ["hidden"]),
+    "workbench-preflight-msg": makeEl("workbench-preflight-msg"),
+    "btn-workbench-free-and-activate": makeEl("btn-workbench-free-and-activate"),
+    "btn-workbench-proceed-anyway": makeEl("btn-workbench-proceed-anyway"),
+  };
+  const headerModelSelect = { value: "qwen2.5:7b" };
+  const calls = [];
+  let preflightResponder = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ success: true, fit_mode: "LOW_HEADROOM_WARN", run_ready: false, size_gb: 18, vram_mb: 8192 }),
+  });
+
+  const sandbox = {
+    API_BASE: "http://127.0.0.1:8765",
+    window: { __cloudProviders: [], __configuredCloudModels: [] },
+    console: { warn: () => {}, error: () => {} },
+    document: {
+      getElementById: (id) => els[id] || null,
+      createElement: (tag) => makeEl(tag),
+      createTextNode: (t) => ({ textContent: t }),
+      querySelectorAll: () => [],
+    },
+    headerModelSelect,
+    activeModel: "qwen2.5:7b",
+    _workbenchState: { open: false, data: null, pendingPreflight: null },
+    openModelHardwareDrawer: async () => { sandbox._workbenchState.open = true; },
+    renderWorkbenchModelsTab: () => {},
+    updateTriggerLabel: () => {},
+    _formatTriggerLabelWithFit: (m) => m,
+    updateChatPlaceholderForActiveModel: () => {},
+    updateVirtualModelsBarActive: () => {},
+    showToast: () => {},
+    loadInstalledModels: () => {},
+    fetchModelWorkbench: async () => null,
+    fetch: async (url, opts = {}) => {
+      calls.push({ url, method: opts.method || "GET" });
+      if (url.includes("/api/models/preflight_fit")) {
+        return preflightResponder(url);
+      }
+      if (url.includes("/api/models/switch")) {
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    },
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(snippet, sandbox);
+
+  // Case 1: LOW_HEADROOM_WARN never calls /api/models/switch
+  headerModelSelect.value = "gemma3:27b";
+  const r1 = await sandbox.switchModel("gemma3:27b");
+  assert.strictEqual(r1, false);
+  assert.strictEqual(calls.some((c) => c.url.includes("/api/models/switch")), false);
+  assert.strictEqual(headerModelSelect.value, "qwen2.5:7b");
+  assert.strictEqual(sandbox._workbenchState.open, true);
+  assert.strictEqual(els["workbench-preflight-banner"].classList.contains("hidden"), false);
+  assert.strictEqual(els["btn-workbench-free-and-activate"].classList.contains("hidden"), false);
+
+  // Case 2: INVALID_GGUF blocks activation AND hides Free/Proceed buttons
+  calls.length = 0;
+  preflightResponder = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ success: true, fit_mode: "INVALID_GGUF", run_ready: false, advisory: "corrupt header" }),
+  });
+  const r2 = await sandbox.switchModel("bad.gguf");
+  assert.strictEqual(r2, false);
+  assert.strictEqual(calls.some((c) => c.url.includes("/api/models/switch")), false);
+  assert.strictEqual(els["btn-workbench-free-and-activate"].classList.contains("hidden"), true);
+  assert.strictEqual(els["btn-workbench-proceed-anyway"].classList.contains("hidden"), true);
+
+  // Case 3: HTTP 500 or network error on preflight_fit fails closed (never silently activates)
+  calls.length = 0;
+  preflightResponder = async () => ({ ok: false, status: 500, json: async () => ({}) });
+  const r3 = await sandbox.switchModel("gemma3:27b");
+  assert.strictEqual(r3, false);
+  assert.strictEqual(calls.some((c) => c.url.includes("/api/models/switch")), false);
+
+  calls.length = 0;
+  preflightResponder = async () => { throw new Error("bridge offline"); };
+  const r4 = await sandbox.switchModel("gemma3:27b");
+  assert.strictEqual(r4, false);
+  assert.strictEqual(calls.some((c) => c.url.includes("/api/models/switch")), false);
+
+  // Case 4: After Free Memory, if model now fits (GPU_FULL, run_ready: true), switchModel activates
+  calls.length = 0;
+  preflightResponder = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ success: true, fit_mode: "GPU_FULL", run_ready: true }),
+  });
+  const r5 = await sandbox.switchModel("qwen2.5:14b");
+  assert.strictEqual(r5, true);
+  assert.strictEqual(calls.some((c) => c.url.includes("/api/models/switch")), true);
+  assert.strictEqual(sandbox.activeModel, "qwen2.5:14b");
+
+  // Case 5: Confirm Free Memory & Activate handler does not pass skipPreflight: true
+  const freeHandlerIdx = appJs.indexOf("if (btnFreeActivate)");
+  assert.ok(freeHandlerIdx !== -1);
+  const freeHandlerSlice = appJs.slice(freeHandlerIdx, freeHandlerIdx + 700);
+  assert.strictEqual(freeHandlerSlice.includes("skipPreflight: true"), false);
+  assert.ok(freeHandlerSlice.includes("await switchModel(targetModel)"));
+}
+
+run().catch((e) => { console.error(e); process.exit(1); });
+"""
+        proc = subprocess.run(
+            [node_bin, "-e", script, str(_ROOT_DIR / "desktop" / "ui" / "app.js")],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node preflight fail-closed check failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
