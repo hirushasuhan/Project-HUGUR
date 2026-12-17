@@ -17,9 +17,10 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from research import local_sidecars, memory_probe
@@ -126,6 +127,9 @@ def trim_own_and_sidecar_working_sets() -> int:
     return memory_probe.trim_current_process_working_set()
 
 
+_OLLAMA_PROBE_STATE = threading.local()
+
+
 def list_loaded_ollama_models(timeout: float = 1.2) -> List[str]:
     """Queries loopback Ollama `/api/ps` for currently VRAM/RAM-resident models."""
     try:
@@ -134,13 +138,28 @@ def list_loaded_ollama_models(timeout: float = 1.2) -> List[str]:
             timeout=timeout,
             headers={"User-Agent": "PAI-MemOpt/1.0"},
         )
+        _OLLAMA_PROBE_STATE.online = True
         return [
             str(m.get("name") or m.get("model") or "").strip()
             for m in data.get("models", [])
             if m
         ]
     except Exception:
+        _OLLAMA_PROBE_STATE.online = False
         return []
+
+
+def _evict_single_ollama_model(model_name: str, timeout: float) -> bool:
+    try:
+        evict_ollama_model(
+            model_name,
+            endpoint=OLLAMA_LOOPBACK_ENDPOINT,
+            timeout=timeout,
+            headers={"User-Agent": "PAI-MemOpt/1.0"},
+        )
+        return True
+    except Exception:
+        return False
 
 
 def evict_ollama_loaded_models(
@@ -148,22 +167,29 @@ def evict_ollama_loaded_models(
 ) -> List[str]:
     """Evicts resident Ollama models from VRAM/RAM immediately using keep_alive=0."""
     loaded = list_loaded_ollama_models(timeout=1.0)
-    evicted: List[str] = []
     except_low = (except_model or "").strip().lower()
+    targets = [
+        m_name
+        for m_name in loaded
+        if m_name and not (except_low and m_name.lower() == except_low)
+    ]
+    if not targets:
+        return []
+    if len(targets) == 1:
+        return [targets[0]] if _evict_single_ollama_model(targets[0], timeout) else []
 
-    for m_name in loaded:
-        if except_low and m_name.lower() == except_low:
-            continue
-        try:
-            evict_ollama_model(
-                m_name,
-                endpoint=OLLAMA_LOOPBACK_ENDPOINT,
-                timeout=timeout,
-                headers={"User-Agent": "PAI-MemOpt/1.0"},
-            )
-            evicted.append(m_name)
-        except Exception:
-            pass
+    evicted: List[str] = []
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=min(4, len(targets)),
+        thread_name_prefix="pai-ollama-evict",
+    ) as pool:
+        futures = [
+            (m_name, pool.submit(_evict_single_ollama_model, m_name, timeout))
+            for m_name in targets
+        ]
+        for m_name, fut in futures:
+            if _safe_future_result(fut, False):
+                evicted.append(m_name)
     return evicted
 
 
@@ -280,6 +306,7 @@ def prepare_memory_for_engine(
     sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
     target_model: str = "",
     stop_all_sidecars: bool = False,
+    include_post_telemetry: bool = True,
 ) -> Dict[str, Any]:
     """Prepares host RAM + VRAM before launching heavy inference (`llama.cpp`, `sd.cpp`, `ollama`, `manual`)."""
     before = get_host_ram_stats()
@@ -287,37 +314,63 @@ def prepare_memory_for_engine(
     mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
 
     # 1. Mutual-exclusion swap between llama.cpp, stable-diffusion.cpp, and Ollama
-    if stop_all_sidecars or target_engine in (
-        "sd.cpp",
-        "stable-diffusion.cpp",
-        "ollama",
-        "manual",
-    ):
-        if (
-            mgr.is_llama_server_running(timeout=0.4)
-            or getattr(mgr, "_llama_proc", None) is not None
-        ):
-            mgr.stop_llama_server()
-            actions.append("Stopped idle llama.cpp sidecar server")
-
-    evicted_ol = evict_ollama_loaded_models(
-        except_model=target_model if target_engine == "ollama" else None
+    need_llama_check = bool(
+        stop_all_sidecars
+        or target_engine in ("sd.cpp", "stable-diffusion.cpp", "ollama", "manual")
     )
+    has_local_llama_proc = getattr(mgr, "_llama_proc", None) is not None
+    except_model = target_model if target_engine == "ollama" else None
+
+    def _run_ollama_evict() -> Tuple[List[str], bool]:
+        _OLLAMA_PROBE_STATE.online = None
+        evicted = evict_ollama_loaded_models(except_model=except_model)
+        return evicted, bool(getattr(_OLLAMA_PROBE_STATE, "online", False))
+
+    if need_llama_check and not has_local_llama_proc:
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=2,
+            thread_name_prefix="pai-mem-prep",
+        ) as pool:
+            f_llama = pool.submit(mgr.is_llama_server_running, timeout=0.4)
+            f_ollama = pool.submit(_run_ollama_evict)
+            llama_running = bool(_safe_future_result(f_llama, False))
+            evicted_ol, ollama_online = _safe_future_result(f_ollama, ([], False))
+    else:
+        llama_running = False
+        evicted_ol, ollama_online = _run_ollama_evict()
+
+    stopped_llama = False
+    if need_llama_check and (llama_running or has_local_llama_proc):
+        mgr.stop_llama_server()
+        actions.append("Stopped idle llama.cpp sidecar server")
+        stopped_llama = True
+
     if evicted_ol:
         actions.append(f"Evicted Ollama cached model(s): {', '.join(evicted_ol)}")
 
-    # 2. Safe working-set trim & Python garbage collection
-    trimmed_n = trim_own_and_sidecar_working_sets()
-    if trimmed_n:
-        actions.append("Trimmed HUGUR runtime working-set buffers")
+    # 2. Safe working-set trim & Python garbage collection (only when needed)
+    if (
+        evicted_ol
+        or stopped_llama
+        or target_engine == "manual"
+        or before["avail_ram_mb"] < 1500.0
+    ):
+        trimmed_n = trim_own_and_sidecar_working_sets()
+        if trimmed_n:
+            actions.append("Trimmed HUGUR runtime working-set buffers")
 
     # Small yield so OS releases evicted child memory cleanly
-    if evicted_ol or "Stopped idle llama.cpp sidecar server" in actions:
+    if evicted_ol or stopped_llama:
         time.sleep(0.35)
 
-    after = get_host_ram_stats()
-    freed_mb = round(max(0.0, after["avail_ram_mb"] - before["avail_ram_mb"]), 1)
-    vram_mb = local_sidecars._detect_nvidia_vram_mb()
+    if include_post_telemetry:
+        after = get_host_ram_stats()
+        freed_mb = round(max(0.0, after["avail_ram_mb"] - before["avail_ram_mb"]), 1)
+        vram_mb = local_sidecars._detect_nvidia_vram_mb()
+    else:
+        after = before
+        freed_mb = 0.0
+        vram_mb = None
 
     advisory = ""
     if after["avail_ram_mb"] < 1500.0:
@@ -336,6 +389,7 @@ def prepare_memory_for_engine(
         "freed_mb": freed_mb,
         "actions": actions,
         "advisory": advisory,
+        "ollama_online": ollama_online,
     }
 
 
