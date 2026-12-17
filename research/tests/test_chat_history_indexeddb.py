@@ -314,6 +314,7 @@ function buildSandbox({ localStorage, indexedDB }) {
     },
     showPaiConfirm: async () => true,
     initBranchesDrawer: () => {},
+    initDocumentsDrawer: () => {},
     resetActiveDagState: () => {},
     renderChatHistorySidebar: () => {},
     loadSessionMessages(session) {
