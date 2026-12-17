@@ -881,6 +881,46 @@ select option:checked {
 #toggle-internet:not(:checked) ~ .toggle-text .icon-internet-globe {
   display: none;
 }
+.toggle-pill.is-offline-dependent {
+  opacity: 0.65;
+  border-style: dashed;
+}
+.toggle-pill.is-offline-dependent:hover {
+  opacity: 0.9;
+}
+
+.offline-warning-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border: 1px solid var(--accent-red);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--text-main);
+}
+.offline-banner-copy {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.offline-banner-title {
+  display: block;
+  color: var(--accent-red);
+  font-size: 13px;
+  font-weight: 600;
+}
+.offline-banner-desc {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+.btn-inline-enable-online {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 
 /* Header Utilities & Theme Mode Toggle */
 .header-utils-box {
@@ -1116,6 +1156,7 @@ body.light-theme .badge-warn { color: #b45309; background: rgba(245, 158, 11, 0.
   max-width: 0 !important;
   border-right: none;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
 }
 .chat-history-header {
@@ -1143,6 +1184,10 @@ body.light-theme .badge-warn { color: #b45309; background: rgba(245, 158, 11, 0.
 .btn-close-history-drawer:hover {
   border-color: var(--border-glow);
   color: var(--text-main);
+}
+.btn-close-history-drawer:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
 }
 .btn-new-chat {
   width: 100%;
@@ -1338,6 +1383,10 @@ body.light-theme .chat-history-item.active {
   border-color: var(--border-glow);
   color: var(--text-main);
   background: var(--bg-card-hover);
+}
+.btn-toggle-history:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
 }
 .chat-session-indicator {
   flex: 1 1 120px;
@@ -3887,10 +3936,14 @@ body.light-theme .configured-model-card.active { background: #f4f4f4; }
   padding: 2px 7px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .status-ready { border-color: var(--accent-green); color: var(--accent-green); }
 .status-nokey { color: var(--text-dim); }
 .status-cooldown { border-color: var(--accent-amber); color: var(--accent-amber); }
+.status-offline { border-color: var(--accent-red); color: var(--accent-red); }
+.provider-hub-card.is-offline-card .phub-model-pill { opacity: 0.72; }
 .phub-meta-row { display: flex; justify-content: space-between; font-size: 11px; font-family: var(--font-mono); color: var(--text-muted); }
 .phub-keys-section {
   display: flex; flex-direction: column; gap: 6px;
@@ -8086,6 +8139,17 @@ body.light-theme .engine-health-popover {
   color: var(--text-dim);
   font-style: italic;
   padding: 8px 0;
+}
+
+/* Shared keyboard focus indicator for scrollable code, terminal, and table regions (WCAG 2.2 SC 2.4.7). */
+.a11y-scroll-region:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 0;
+}
+
+/* Keep focus ring inset inside overflow: hidden code block wrappers so no edge is clipped. */
+.code-block-wrapper .a11y-scroll-region:focus-visible {
+  outline-offset: -2px;
 }
 
 /* ==========================================================================
