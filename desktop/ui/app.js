@@ -4667,12 +4667,16 @@ function resetStreamingContainerState(containerEl) {
   _streamContainerStates.delete(containerEl);
   _hybridSlotStates.delete(containerEl);
   _streamThinkStates.delete(containerEl);
+  delete containerEl._hugurLastMode;
+  delete containerEl._hugurLastMdRaw;
   if (containerEl.children && containerEl.children.length) {
     for (let i = 0; i < containerEl.children.length; i++) {
       const child = containerEl.children[i];
       _streamContainerStates.delete(child);
       _hybridSlotStates.delete(child);
       _streamThinkStates.delete(child);
+      delete child._hugurLastMode;
+      delete child._hugurLastMdRaw;
     }
   }
 }
@@ -4808,15 +4812,20 @@ function _createActiveMarkdownBlock(tailText) {
   // 1. Fenced code block: opening ```lang\n
   const fenceMatch = firstLine.match(/^```([a-zA-Z0-9_\-]*)$/);
   if (fenceMatch) {
-    const language = escapeHtml((fenceMatch[1] || "code").trim());
+    const rawLang = (fenceMatch[1] || "").trim();
+    const language = escapeHtml(rawLang || "code");
     const wrapper = document.createElement("div");
     wrapper.className = "code-block-wrapper";
     const headerEl = document.createElement("div");
     headerEl.className = "code-block-header";
     headerEl.innerHTML = _buildCodeBlockHeaderInnerHtml(language);
     const preEl = document.createElement("pre");
+    preEl.className = "a11y-scroll-region";
+    preEl.setAttribute("tabindex", "0");
+    preEl.setAttribute("role", "region");
+    preEl.setAttribute("aria-label", rawLang ? `Code block (${rawLang})` : "Code block");
     const codeEl = document.createElement("code");
-    codeEl.className = `language-${language} font-mono-target`;
+    codeEl.className = `language-${rawLang || "code"} font-mono-target`;
     preEl.appendChild(codeEl);
     wrapper.appendChild(headerEl);
     wrapper.appendChild(preEl);
@@ -4846,14 +4855,21 @@ function _createActiveMarkdownBlock(tailText) {
     const headers = _splitTableCells(escFirst);
     const headerMeta = _buildMdTableHeaderMeta(headers);
     const wrapEl = document.createElement("div");
-    wrapEl.className = "md-table-wrap";
+    wrapEl.className = "a11y-scroll-region md-table-wrap";
+    wrapEl.setAttribute("tabindex", "0");
+    wrapEl.setAttribute("role", "region");
+    wrapEl.setAttribute("aria-label", "Chat data table");
     const tableEl = document.createElement("table");
     tableEl.className = "md-table";
+    const captionEl = document.createElement("caption");
+    captionEl.className = "sr-only";
+    captionEl.textContent = "Chat data table";
     const theadEl = document.createElement("thead");
     const headTr = document.createElement("tr");
-    headTr.innerHTML = headers.map((h) => `<th>${_applyInlineMd(h)}</th>`).join("");
+    headTr.innerHTML = headers.map((h) => `<th scope="col">${_applyInlineMd(h)}</th>`).join("");
     theadEl.appendChild(headTr);
     const tbodyEl = document.createElement("tbody");
+    tableEl.appendChild(captionEl);
     tableEl.appendChild(theadEl);
     tableEl.appendChild(tbodyEl);
     wrapEl.appendChild(tableEl);
@@ -5251,8 +5267,21 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
       return false;
     }
     if (host) host.unmountContainer(containerEl);
-    resetStreamingContainerState(containerEl);
-    containerEl.innerHTML = formatMarkdown(raw);
+    const hasPlainDom =
+      (containerEl.childNodes && containerEl.childNodes.length > 0) ||
+      (containerEl.children && containerEl.children.length > 0) ||
+      !!containerEl.innerHTML;
+    const unchangedPlain =
+      !containerState &&
+      containerEl._hugurLastMode === "plain" &&
+      containerEl._hugurLastMdRaw === raw &&
+      (raw === "" || hasPlainDom);
+    if (!unchangedPlain) {
+      resetStreamingContainerState(containerEl);
+      containerEl.innerHTML = formatMarkdown(raw);
+      containerEl._hugurLastMode = "plain";
+      containerEl._hugurLastMdRaw = raw;
+    }
     return false;
   }
 
@@ -5270,10 +5299,28 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
 
   const segments = host.parseHybridSegments(raw, isStreaming, containerState.parseState);
   if (!segments.length) {
-    resetStreamingContainerState(containerEl);
-    containerEl.innerHTML = formatMarkdown(raw);
+    const hasPlainDom =
+      (containerEl.childNodes && containerEl.childNodes.length > 0) ||
+      (containerEl.children && containerEl.children.length > 0) ||
+      !!containerEl.innerHTML;
+    const unchangedPlain =
+      containerEl._hugurLastMode === "plain" &&
+      containerEl._hugurLastMdRaw === raw &&
+      (raw === "" || hasPlainDom);
+    if (!unchangedPlain) {
+      resetStreamingContainerState(containerEl);
+      containerEl.innerHTML = formatMarkdown(raw);
+      containerEl._hugurLastMode = "plain";
+      containerEl._hugurLastMdRaw = raw;
+    }
     return false;
   }
+
+  if (containerEl._hugurLastMode === "plain") {
+    containerEl.innerHTML = "";
+    delete containerEl._hugurLastMdRaw;
+  }
+  containerEl._hugurLastMode = "hybrid";
 
   // Remove excess trailing nodes if segment count shrank
   while (containerEl.children.length > segments.length) {
@@ -5429,6 +5476,13 @@ function _updateStreamThinkPre(pre, text) {
   }
 }
 
+function getAdaptiveStreamRenderIntervalMs(textLength) {
+  const len = Number(textLength || 0);
+  if (len >= 4096) return 100;
+  if (len >= 2048) return 75;
+  return 50;
+}
+
 function renderStreamingJobPreview(jobInfo) {
   if (!jobInfo || activeSessionId !== jobInfo.targetSessionId) return;
   const botMsgEl = document.getElementById(jobInfo.botMsgId);
@@ -5444,7 +5498,9 @@ function renderStreamingJobPreview(jobInfo) {
   let statusLine = body.querySelector(".loading-status-line");
   if (statusLine && jobInfo.lastPhase) {
     const noteEl = statusLine.querySelector(".status-note-text");
-    if (noteEl) noteEl.textContent = jobInfo.lastPhase;
+    if (noteEl && noteEl.textContent !== jobInfo.lastPhase) {
+      noteEl.textContent = jobInfo.lastPhase;
+    }
   }
 
   if (jobInfo.streamThink) {
@@ -5460,6 +5516,10 @@ function renderStreamingJobPreview(jobInfo) {
       const thinkBody = document.createElement("div");
       thinkBody.className = "thinking-body";
       const preEl = document.createElement("pre");
+      preEl.className = "a11y-scroll-region";
+      preEl.setAttribute("tabindex", "0");
+      preEl.setAttribute("role", "region");
+      preEl.setAttribute("aria-label", "Streaming thinking process");
       thinkBody.appendChild(preEl);
       thinkBox.appendChild(summary);
       thinkBox.appendChild(thinkBody);
@@ -5607,14 +5667,67 @@ async function streamChatJobUntilComplete(taskId) {
   const jobInfo = activeChatJobs.get(taskId);
   if (!jobInfo) return;
 
-  let rafPending = false;
+  const nowMs = () =>
+    typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+
+  let rafId = null;
+  let timerId = null;
+  let lastRenderAt = 0;
+  let dirty = false;
+  let finished = false;
+
+  const cancelScheduledRender = () => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    dirty = false;
+  };
+
+  const commitRender = () => {
+    rafId = null;
+    if (!dirty || finished) return;
+    dirty = false;
+    lastRenderAt = nowMs();
+    renderStreamingJobPreview(jobInfo);
+  };
+
+  const scheduleRafCommit = () => {
+    if (rafId !== null || finished) return;
+    rafId = requestAnimationFrame(commitRender);
+  };
+
   const scheduleRender = () => {
-    if (rafPending) return;
-    rafPending = true;
-    requestAnimationFrame(() => {
-      rafPending = false;
+    if (finished) return;
+    dirty = true;
+    if (rafId !== null || timerId !== null) return;
+    const now = nowMs();
+    const intervalMs = getAdaptiveStreamRenderIntervalMs((jobInfo.streamText || "").length);
+    const elapsed = lastRenderAt > 0 ? now - lastRenderAt : intervalMs;
+    if (elapsed >= intervalMs) {
+      scheduleRafCommit();
+    } else {
+      const delay = Math.max(0, intervalMs - elapsed);
+      timerId = setTimeout(() => {
+        timerId = null;
+        scheduleRafCommit();
+      }, delay);
+    }
+  };
+
+  const flushRenderNow = () => {
+    const hadPending = dirty || timerId !== null || rafId !== null;
+    cancelScheduledRender();
+    if (hadPending) {
+      lastRenderAt = nowMs();
       renderStreamingJobPreview(jobInfo);
-    });
+    }
   };
 
   try {
@@ -5631,7 +5744,6 @@ async function streamChatJobUntilComplete(taskId) {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let sseBuf = "";
-    let finished = false;
 
     const handleEvent = (evName, rawData) => {
       if (!rawData) return;
@@ -5647,6 +5759,7 @@ async function streamChatJobUntilComplete(taskId) {
         jobInfo.lastPhase = payload.phase;
         scheduleRender();
       } else if (evName === "reset") {
+        cancelScheduledRender();
         jobInfo.streamText = "";
         jobInfo.streamThink = "";
         const botMsgEl = document.getElementById(jobInfo.botMsgId);
@@ -5655,6 +5768,8 @@ async function streamChatJobUntilComplete(taskId) {
           window.HugurOpenUIHost?.unmountContainer(liveBox);
           resetStreamingContainerState(liveBox);
           liveBox.innerHTML = "";
+          delete liveBox._hugurLastMdRaw;
+          delete liveBox._hugurLastMode;
         }
         const thinkBox = botMsgEl?.querySelector(".stream-think-preview");
         if (thinkBox) {
@@ -5665,7 +5780,8 @@ async function streamChatJobUntilComplete(taskId) {
           }
           if (thinkBox.parentNode) thinkBox.parentNode.removeChild(thinkBox);
         }
-        scheduleRender();
+        lastRenderAt = nowMs();
+        renderStreamingJobPreview(jobInfo);
       } else if (evName === "think" && payload.delta) {
         jobInfo.streamThink = (jobInfo.streamThink || "") + payload.delta;
         scheduleRender();
@@ -5674,15 +5790,21 @@ async function streamChatJobUntilComplete(taskId) {
         scheduleRender();
       } else if (evName === "done") {
         finished = true;
+        cancelScheduledRender();
+        if (!activeChatJobs.has(taskId)) return;
         finalizeCompletedChatJob(taskId, jobInfo, payload.result || {});
       } else if (evName === "aborted") {
         finished = true;
+        cancelScheduledRender();
+        if (!activeChatJobs.has(taskId)) return;
         activeChatJobs.delete(taskId);
         renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
         renderChatHistorySidebar();
         setSendButtonState("idle");
       } else if (evName === "error") {
         finished = true;
+        cancelScheduledRender();
+        if (!activeChatJobs.has(taskId)) return;
         activeChatJobs.delete(taskId);
         const errText = payload.error || "Execution error in background engine";
         const errorRecord = {
@@ -5721,10 +5843,15 @@ async function streamChatJobUntilComplete(taskId) {
       }
     }
 
+    if (!finished && dirty) {
+      flushRenderNow();
+    }
+
     if (!finished && activeChatJobs.has(taskId)) {
       await pollChatJobUntilComplete(taskId);
     }
   } catch (err) {
+    cancelScheduledRender();
     if (err && err.name === "AbortError") {
       activeChatJobs.delete(taskId);
       renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
@@ -5734,6 +5861,8 @@ async function streamChatJobUntilComplete(taskId) {
     if (activeChatJobs.has(taskId)) {
       await pollChatJobUntilComplete(taskId);
     }
+  } finally {
+    cancelScheduledRender();
   }
 }
 
@@ -16026,6 +16155,50 @@ function escapeHtml(text) {
     .replace(/'/g, "&#039;");
 }
 
+function renderScrollableCodeRegion(contentHtml, options = {}) {
+  const {
+    label = "Scrollable code block",
+    preClass = "",
+    codeClass = "",
+    wrapInCode = false,
+  } = options || {};
+  const normalizedLabel = String(label || "Scrollable code block").trim() || "Scrollable code block";
+  const classes = ["a11y-scroll-region"];
+  if (preClass) {
+    for (const cls of String(preClass).trim().split(/\s+/)) {
+      if (cls && !classes.includes(cls)) classes.push(cls);
+    }
+  }
+  const inner = wrapInCode
+    ? `<code${codeClass ? ` class="${escapeHtml(codeClass)}"` : ""}>${contentHtml}</code>`
+    : contentHtml;
+  return `<pre class="${escapeHtml(classes.join(" "))}" tabindex="0" role="region" aria-label="${escapeHtml(normalizedLabel)}">${inner}</pre>`;
+}
+
+function renderAccessibleTable(headersHtml, rowsHtml, options = {}) {
+  const {
+    wrapperClass = "md-table-wrap",
+    tableClass = "md-table",
+    caption = "Data table",
+    ariaLabel = "",
+    ariaLabelledBy = "",
+  } = options || {};
+  const safeCaption = String(caption || "Data table").trim() || "Data table";
+  const wrapClasses = ["a11y-scroll-region"];
+  if (wrapperClass) {
+    for (const cls of String(wrapperClass).trim().split(/\s+/)) {
+      if (cls && !wrapClasses.includes(cls)) wrapClasses.push(cls);
+    }
+  }
+  const regionNameAttr = ariaLabelledBy
+    ? `aria-labelledby="${escapeHtml(String(ariaLabelledBy).trim())}"`
+    : `aria-label="${escapeHtml(String(ariaLabel || safeCaption).trim())}"`;
+  const thead = `<thead><tr>${(Array.isArray(headersHtml) ? headersHtml : []).map((h) => `<th scope="col">${h}</th>`).join("")}</tr></thead>`;
+  const tbody = `<tbody>${(Array.isArray(rowsHtml) ? rowsHtml : []).join("")}</tbody>`;
+  const tableClassAttr = tableClass ? ` class="${escapeHtml(String(tableClass).trim())}"` : "";
+  return `<div class="${escapeHtml(wrapClasses.join(" "))}" tabindex="0" role="region" ${regionNameAttr}><table${tableClassAttr}><caption class="sr-only">${escapeHtml(safeCaption)}</caption>${thead}${tbody}</table></div>`;
+}
+
 function _visPctClass(pct, invertHighGood = false) {
   const n = Number(pct) || 0;
   if (invertHighGood) return n >= 65 ? "good" : (n >= 35 ? "warn" : "crit");
@@ -16320,8 +16493,14 @@ function _buildCodeBlockHeaderInnerHtml(language) {
 }
 
 function _buildCodeBlockHtml(lang, code) {
-  const language = escapeHtml((lang || "code").trim());
-  return `<div class="code-block-wrapper"><div class="code-block-header">${_buildCodeBlockHeaderInnerHtml(language)}</div><pre><code class="language-${language} font-mono-target">${escapeHtml(code.trim())}</code></pre></div>`;
+  const rawLang = (lang || "").trim();
+  const language = escapeHtml(rawLang || "code");
+  const codeRegion = renderScrollableCodeRegion(escapeHtml(code.trim()), {
+    label: rawLang ? `Code block (${rawLang})` : "Code block",
+    wrapInCode: true,
+    codeClass: `language-${rawLang || "code"} font-mono-target`,
+  });
+  return `<div class="code-block-wrapper"><div class="code-block-header">${_buildCodeBlockHeaderInnerHtml(language)}</div>${codeRegion}</div>`;
 }
 
 function _buildMdTableHeaderMeta(headers) {
@@ -16395,9 +16574,14 @@ function formatMarkdown(text) {
         rows.push(lines[i]);
         i++;
       }
-      const thead = `<thead><tr>${headers.map((h) => `<th>${_applyInlineMd(h)}</th>`).join("")}</tr></thead>`;
-      const tbody = `<tbody>${rows.map((rLine) => `<tr>${_renderMdTableRowCellsHtml(rLine, headerMeta)}</tr>`).join("")}</tbody>`;
-      out.push(`<div class="md-table-wrap"><table class="md-table">${thead}${tbody}</table></div>`);
+      const headerCells = headers.map((h) => _applyInlineMd(h));
+      const bodyRows = rows.map((rLine) => `<tr>${_renderMdTableRowCellsHtml(rLine, headerMeta)}</tr>`);
+      out.push(renderAccessibleTable(headerCells, bodyRows, {
+        wrapperClass: "md-table-wrap",
+        tableClass: "md-table",
+        caption: "Chat data table",
+        ariaLabel: "Chat data table",
+      }));
       continue;
     }
 

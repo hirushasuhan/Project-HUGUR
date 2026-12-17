@@ -33,7 +33,7 @@ const appSrc = fs.readFileSync(process.env.APP_JS, "utf8");
 const hostSrc = fs.readFileSync(process.env.OPENUI_HOST_JS, "utf8");
 
 function extractFunction(src, name) {
-  const re = new RegExp(`^function ${name}\\(`, "m");
+  const re = new RegExp(`^(?:async\\s+)?function ${name}\\(`, "m");
   const m = re.exec(src);
   if (!m) throw new Error(`Function not found: ${name}`);
   const start = m.index;
@@ -297,7 +297,7 @@ function collectContainerHtml(container) {
   return parts.join("\n");
 }
 
-function buildRuntime({ onDomWrite, onFormatMarkdown, onApplyInlineMd } = {}) {
+function buildRuntime({ onDomWrite, onFormatMarkdown, onApplyInlineMd, extraGlobals } = {}) {
   const { MockNode, MockTextNode, document } = createMockDom(onDomWrite);
   const windowObj = {
     document,
@@ -306,6 +306,8 @@ function buildRuntime({ onDomWrite, onFormatMarkdown, onApplyInlineMd } = {}) {
   const fnNames = [
     "sanitizeUrl",
     "escapeHtml",
+    "renderScrollableCodeRegion",
+    "renderAccessibleTable",
     "_renderColorProgressBar",
     "_applyInlineMd",
     "_isMdTableRow",
@@ -326,7 +328,9 @@ function buildRuntime({ onDomWrite, onFormatMarkdown, onApplyInlineMd } = {}) {
     "_renderIncrementalMarkdown",
     "renderHybridContentIntoContainer",
     "_updateStreamThinkPre",
+    "getAdaptiveStreamRenderIntervalMs",
     "renderStreamingJobPreview",
+    "streamChatJobUntilComplete",
     "copyCodeBlock",
   ];
   const extracted = fnNames.map((n) => extractFunction(appSrc, n)).join("\n\n");
@@ -349,15 +353,29 @@ function buildRuntime({ onDomWrite, onFormatMarkdown, onApplyInlineMd } = {}) {
     Error,
     Proxy,
     Promise,
+    Date,
+    TextDecoder,
+    encodeURIComponent,
+    API_BASE: "http://127.0.0.1:8765",
     activeSessionId: "sess-1",
+    activeChatJobs: new Map(),
+    currentChatAbortController: null,
     messagesList: null,
     chatInput: null,
     chatForm: null,
     isSessionGenerating: () => false,
     showPaiConfirm: async () => true,
+    finalizeCompletedChatJob: () => {},
+    renderGenerationStopped: () => {},
+    renderChatHistorySidebar: () => {},
+    setSendButtonState: () => {},
+    saveTurnToSessionById: () => {},
+    updateAssistantError: () => {},
+    pollChatJobUntilComplete: async () => {},
     copyToClipboard: (content, btnEl) => {
       copiedItems.push({ content, btnEl });
     },
+    ...(extraGlobals || {}),
   });
 
   vm.runInContext(hostSrc, context);
@@ -1081,18 +1099,346 @@ function testHybridTrailingMarkdownActiveBlocks() {
   return { hybridTrailingOk: true };
 }
 
-const output = {
-  parity: testParityAndSecurity(),
-  hybrid: testHybridMemoization(),
-  scroll: testScrollReflow(),
-  reset: testResetLifecycle(),
-  benchmark: runBenchmark(),
-  largeActiveBlocks: testLargeActiveBlocksParityAndXss(),
-  unclosedAndCopy: testUnclosedFenceAndCopyCodeBlock(),
-  linearAndThink: testLinearInlineWorkAndZeroRedundantThinkWrites(),
-  hybridTrailing: testHybridTrailingMarkdownActiveBlocks(),
-};
-console.log(JSON.stringify(output, null, 2));
+// ---------------------------------------------------------------------------
+// 10. Live Long-Stream Regression: SSE + Adaptive Throttle + Incremental
+//     Markdown Active Blocks + Thinking Deltas + Accessible Scroll/Table
+// ---------------------------------------------------------------------------
+async function testLiveLongStreamCombinedRegression() {
+  let virtualNow = 1000;
+  let nextTimerId = 1;
+  let nextRafId = 1;
+  const scheduledTimers = new Map();
+  const scheduledRafs = new Map();
+  const recordedDelays = [];
+  let cancelledTimers = 0;
+  let cancelledRafs = 0;
+
+  let wroteDom = false;
+  let readsAfterWrite = 0;
+  let thinkAppendWrites = 0;
+  let answerFrameThinkWrites = 0;
+  let inAnswerPhase = false;
+  let statusNoteWrites = 0;
+  let formatMarkdownCalls = 0;
+
+  const { context, document, MockNode } = buildRuntime({
+    onDomWrite: (kind, target) => {
+      wroteDom = true;
+      if (target && target.classList && target.classList.contains("status-note-text")) {
+        statusNoteWrites++;
+      }
+      let cur = target;
+      let insideThinkPre = false;
+      while (cur) {
+        if (cur.tagName === "PRE" && cur.parentNode && cur.parentNode.classList && cur.parentNode.classList.contains("thinking-body")) {
+          insideThinkPre = true;
+          break;
+        }
+        cur = cur.parentNode;
+      }
+      if (insideThinkPre) {
+        if (inAnswerPhase) answerFrameThinkWrites++;
+        else if (kind === "appendData") thinkAppendWrites++;
+      }
+    },
+    onFormatMarkdown: () => {
+      formatMarkdownCalls++;
+    },
+    extraGlobals: {
+      performance: { now: () => virtualNow },
+      setTimeout: (fn, delay) => {
+        const id = nextTimerId++;
+        recordedDelays.push(delay);
+        scheduledTimers.set(id, { fn, runAt: virtualNow + Number(delay || 0) });
+        return id;
+      },
+      clearTimeout: (id) => {
+        if (scheduledTimers.delete(id)) cancelledTimers++;
+      },
+      requestAnimationFrame: (fn) => {
+        const id = nextRafId++;
+        scheduledRafs.set(id, fn);
+        return id;
+      },
+      cancelAnimationFrame: (id) => {
+        if (scheduledRafs.delete(id)) cancelledRafs++;
+      },
+    },
+  });
+
+  const advanceClockAndFlush = (deltaMs) => {
+    virtualNow += deltaMs;
+    for (const [id, entry] of Array.from(scheduledTimers.entries())) {
+      if (entry.runAt <= virtualNow) {
+        scheduledTimers.delete(id);
+        entry.fn();
+      }
+    }
+    const rafs = Array.from(scheduledRafs.entries());
+    scheduledRafs.clear();
+    for (const [, fn] of rafs) {
+      wroteDom = false;
+      fn();
+    }
+  };
+
+  // Verify adaptive interval thresholds
+  const intervals = [
+    context.getAdaptiveStreamRenderIntervalMs(0),
+    context.getAdaptiveStreamRenderIntervalMs(2047),
+    context.getAdaptiveStreamRenderIntervalMs(2048),
+    context.getAdaptiveStreamRenderIntervalMs(4095),
+    context.getAdaptiveStreamRenderIntervalMs(4096),
+  ];
+  if (intervals.join(",") !== "50,50,75,75,100") {
+    throw new Error(`Unexpected adaptive intervals: ${intervals.join(",")}`);
+  }
+
+  // Build mock message DOM and instrumented messagesList
+  let scrollTopVal = 700;
+  context.messagesList = {
+    get scrollHeight() {
+      if (wroteDom) readsAfterWrite++;
+      return 1500;
+    },
+    get clientHeight() {
+      if (wroteDom) readsAfterWrite++;
+      return 700;
+    },
+    get scrollTop() {
+      if (wroteDom) readsAfterWrite++;
+      return scrollTopVal;
+    },
+    set scrollTop(v) {
+      scrollTopVal = v;
+    },
+  };
+
+  const botMsg = new MockNode("DIV");
+  const body = new MockNode("DIV");
+  body.className = "msg-body";
+  const statusLine = new MockNode("DIV");
+  statusLine.className = "loading-status-line";
+  const noteEl = new MockNode("SPAN");
+  noteEl.className = "status-note-text";
+  statusLine.appendChild(noteEl);
+  body.appendChild(statusLine);
+  botMsg.appendChild(body);
+  document._registerId("bot-live-1", botMsg);
+
+  // Build long multi-block markdown (> 12 KB) + multi-chunk thinking trace
+  const codeLines = [];
+  for (let i = 0; i < 80; i++) {
+    codeLines.push(`def step_${i}(x): return x + ${i}  # <script>alert(${i})</script>`);
+  }
+  const tableRows = [];
+  for (let i = 0; i < 80; i++) {
+    tableRows.push(`| Worker_${i} | ${(i * 11) % 100}% | [doc](https://example.com/${i}) |`);
+  }
+  const listItems = [];
+  for (let i = 0; i < 30; i++) {
+    listItems.push(`- Verified item **#${i}** with [bad](javascript:alert(${i})) and <img src=x onerror=alert(1)>`);
+  }
+  const fullMarkdown = [
+    "```python",
+    ...codeLines,
+    "```",
+    "",
+    "| Service | Usage | Link |",
+    "| --- | --- | --- |",
+    ...tableRows,
+    "",
+    ...listItems,
+    "",
+    "> Streaming quote line 1 with **emphasis**",
+    "> Streaming quote line 2 with `code`",
+  ].join("\n");
+
+  const sseChunks = [];
+  const pushSse = (ev, data) => {
+    sseChunks.push(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+  // Initial stream + reset check
+  pushSse("phase", { phase: "Reasoning..." });
+  pushSse("phase", { phase: "Reasoning..." }); // duplicate phase should not rewrite DOM
+  pushSse("think", { delta: "stale thinking before reset" });
+  pushSse("token", { delta: "stale text before reset" });
+  pushSse("reset", {});
+
+  // Real long thinking trace (25 chunks)
+  const thinkChunks = [];
+  for (let i = 0; i < 25; i++) {
+    const t = `Step ${i}: analyzing <script>xss(${i})</script> payload for long stream stability.\n`;
+    thinkChunks.push(t);
+    pushSse("think", { delta: t });
+  }
+  // Real long markdown tokens (~180-byte chunks)
+  for (let pos = 0; pos < fullMarkdown.length; pos += 180) {
+    pushSse("token", { delta: fullMarkdown.slice(pos, pos + 180) });
+  }
+
+  let finalizedCount = 0;
+  let capturedPreDoneHtml = "";
+  let capturedPreDoneThink = "";
+  let capturedThinkPreAttrs = null;
+
+  context.finalizeCompletedChatJob = () => {
+    finalizedCount++;
+  };
+
+  // Drive streamChatJobUntilComplete with an async chunked reader
+  const encoder = new TextEncoder();
+  let chunkIdx = 0;
+  let emittedDone = false;
+  let sawReset = false;
+  context.fetch = async () => ({
+    ok: true,
+    body: {
+      getReader: () => ({
+        read: async () => {
+          if (chunkIdx < sseChunks.length) {
+            const raw = sseChunks[chunkIdx++];
+            if (raw.startsWith("event: reset")) {
+              sawReset = true;
+              inAnswerPhase = false;
+            } else if (raw.startsWith("event: think")) {
+              inAnswerPhase = false;
+            } else if (sawReset && raw.startsWith("event: token") && !inAnswerPhase) {
+              // Flush any buffered thinking delta before entering the answer-only phase
+              advanceClockAndFlush(110);
+              inAnswerPhase = true;
+            }
+            // Flush virtual clock periodically so adaptive throttle commits intermediate frames
+            if (chunkIdx === 2 || chunkIdx === 4 || chunkIdx % 3 === 0) {
+              advanceClockAndFlush(110);
+            }
+            return { done: false, value: encoder.encode(raw) };
+          }
+          if (!emittedDone) {
+            emittedDone = true;
+            // Flush final pending preview before done
+            advanceClockAndFlush(120);
+            const liveBox = body.querySelector(".stream-live-content");
+            const thinkPre = body.querySelector(".stream-think-preview")?.querySelector("pre");
+            capturedPreDoneHtml = liveBox ? collectContainerHtml(liveBox) : "";
+            capturedPreDoneThink = thinkPre ? thinkPre.textContent : "";
+            capturedThinkPreAttrs = thinkPre
+              ? {
+                  cls: thinkPre.className,
+                  tabindex: thinkPre.getAttribute("tabindex"),
+                  role: thinkPre.getAttribute("role"),
+                  ariaLabel: thinkPre.getAttribute("aria-label"),
+                }
+              : null;
+            // Schedule a pending render right before done to verify done cancels it
+            const doneChunk = `event: token\ndata: ${JSON.stringify({ delta: "\n" })}\n\nevent: done\ndata: ${JSON.stringify({ result: { response: fullMarkdown } })}\n\n`;
+            return { done: false, value: encoder.encode(doneChunk) };
+          }
+          return { done: true, value: undefined };
+        },
+      }),
+    },
+  });
+
+  const jobInfo = {
+    botMsgId: "bot-live-1",
+    targetSessionId: "sess-1",
+    promptToSend: "long stream",
+    streamText: "",
+    streamThink: "",
+    lastPhase: "",
+    streamOffset: 0,
+  };
+  context.activeChatJobs.set("task-live-1", jobInfo);
+  await context.streamChatJobUntilComplete("task-live-1");
+
+  if (finalizedCount !== 1) {
+    throw new Error(`Expected finalizedCount=1, got ${finalizedCount}`);
+  }
+  if (scheduledTimers.size !== 0 || scheduledRafs.size !== 0) {
+    throw new Error(`Expected zero pending timers/rAF after done, got timers=${scheduledTimers.size}, rafs=${scheduledRafs.size}`);
+  }
+  const expectedHtml = context.formatMarkdown(fullMarkdown);
+  if (capturedPreDoneHtml !== expectedHtml) {
+    throw new Error("Live long-stream HTML parity mismatch against formatMarkdown");
+  }
+  if (capturedPreDoneThink !== thinkChunks.join("")) {
+    throw new Error("Live long-stream thinking content mismatch");
+  }
+  // Verify accessible scroll & table semantics in live streamed DOM
+  if (
+    !capturedPreDoneHtml.includes('class="a11y-scroll-region" tabindex="0" role="region" aria-label="Code block (python)"') ||
+    !capturedPreDoneHtml.includes('class="a11y-scroll-region md-table-wrap" tabindex="0" role="region" aria-label="Chat data table"') ||
+    !capturedPreDoneHtml.includes('<caption class="sr-only">Chat data table</caption>') ||
+    !capturedPreDoneHtml.includes('<th scope="col">Service</th>')
+  ) {
+    throw new Error("Accessible scroll/table semantics missing from live streamed HTML");
+  }
+  if (
+    !capturedThinkPreAttrs ||
+    capturedThinkPreAttrs.cls !== "a11y-scroll-region" ||
+    capturedThinkPreAttrs.tabindex !== "0" ||
+    capturedThinkPreAttrs.role !== "region" ||
+    capturedThinkPreAttrs.ariaLabel !== "Streaming thinking process"
+  ) {
+    throw new Error(`Unexpected streaming thinking <pre> a11y attrs: ${JSON.stringify(capturedThinkPreAttrs)}`);
+  }
+  if (
+    capturedPreDoneHtml.includes("<script>") ||
+    capturedPreDoneHtml.includes("<img ") ||
+    capturedPreDoneHtml.includes('href="javascript:') ||
+    !capturedPreDoneHtml.includes("&lt;img src=x onerror=alert(1)&gt;")
+  ) {
+    throw new Error("XSS sanitization failed in live long stream");
+  }
+
+  // Verify plain-mode memoization skips redundant formatMarkdown calls
+  const plainContainer = document.createElement("div");
+  plainContainer._isTempFragmentHost = false;
+  const beforePlainCalls = formatMarkdownCalls;
+  context.renderHybridContentIntoContainer(plainContainer, "**static** text", { isStreaming: false });
+  context.renderHybridContentIntoContainer(plainContainer, "**static** text", { isStreaming: false });
+  const plainCallsDelta = formatMarkdownCalls - beforePlainCalls;
+
+  // Verify manual upward scroll preservation
+  scrollTopVal = 120; // > 220px above bottom
+  wroteDom = false;
+  context.renderStreamingJobPreview(jobInfo);
+  const manualScrollPreserved = scrollTopVal === 120;
+
+  return {
+    bytes: fullMarkdown.length,
+    readsAfterWrite,
+    thinkAppendWrites,
+    answerFrameThinkWrites,
+    statusNoteWrites,
+    recordedDelaysCount: recordedDelays.length,
+    cancelledTimers,
+    cancelledRafs,
+    plainCallsDelta,
+    manualScrollPreserved,
+    accessibleSemanticsOk: true,
+  };
+}
+
+(async () => {
+  const output = {
+    parity: testParityAndSecurity(),
+    hybrid: testHybridMemoization(),
+    scroll: testScrollReflow(),
+    reset: testResetLifecycle(),
+    benchmark: runBenchmark(),
+    largeActiveBlocks: testLargeActiveBlocksParityAndXss(),
+    unclosedAndCopy: testUnclosedFenceAndCopyCodeBlock(),
+    linearAndThink: testLinearInlineWorkAndZeroRedundantThinkWrites(),
+    hybridTrailing: testHybridTrailingMarkdownActiveBlocks(),
+    liveLongStream: await testLiveLongStreamCombinedRegression(),
+  };
+  console.log(JSON.stringify(output, null, 2));
+})().catch((err) => {
+  console.error(err && err.stack ? err.stack : String(err));
+  process.exit(1);
+});
 """
 
 
@@ -1186,6 +1532,18 @@ class TestStreamingMarkdownMemoization(unittest.TestCase):
 
     def test_hybrid_trailing_markdown_active_blocks(self):
         self.assertTrue(self.results["hybridTrailing"]["hybridTrailingOk"])
+
+    def test_live_long_stream_incremental_markdown_thinking_and_adaptive_throttle(self):
+        live = self.results["liveLongStream"]
+        self.assertGreater(live["bytes"], 10000)
+        self.assertEqual(live["readsAfterWrite"], 0)
+        self.assertGreater(live["thinkAppendWrites"], 0)
+        self.assertEqual(live["answerFrameThinkWrites"], 0)
+        self.assertEqual(live["statusNoteWrites"], 1)
+        self.assertGreater(live["recordedDelaysCount"], 0)
+        self.assertEqual(live["plainCallsDelta"], 1)
+        self.assertTrue(live["manualScrollPreserved"])
+        self.assertTrue(live["accessibleSemanticsOk"])
 
 
 if __name__ == "__main__":
