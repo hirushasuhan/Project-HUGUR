@@ -1,4 +1,4 @@
-"""Unit, Integration & Negative-Control Tests for Unified Model Hub, GGUF Indexer & Resumable Downloader (T57)."""
+"""Unit, Integration & Negative-Control Tests for Unified Model Hub, GGUF Indexer & Resumable Downloader (T65)."""
 
 from __future__ import annotations
 
@@ -134,6 +134,16 @@ class TestModelHubSearchAndSecurity(unittest.TestCase):
                     fits_hardware=False,
                     internet_enabled_fn=lambda: False,
                 )
+                curated_detail = model_hub.get_model_detail(
+                    "deepseek-r1:14b",
+                    registry="ollama",
+                    internet_enabled_fn=lambda: False,
+                )
+                unknown_remote_detail = model_hub.get_model_detail(
+                    "unlisted-org/private-remote-model-GGUF",
+                    registry="huggingface",
+                    internet_enabled_fn=lambda: False,
+                )
             self.assertTrue(res["success"])
             self.assertTrue(res["offline"])
             self.assertGreater(res["count"], 0)
@@ -144,6 +154,47 @@ class TestModelHubSearchAndSecurity(unittest.TestCase):
                 self.assertIn("coding", m["capabilities"])
                 self.assertIn("fit", m)
                 self.assertIn("fit_badge", m["fit"])
+            self.assertTrue(curated_detail["success"])
+            self.assertTrue(curated_detail["offline"])
+            self.assertEqual(curated_detail["model"]["id"], "deepseek-r1:14b")
+            self.assertFalse(unknown_remote_detail["success"])
+            self.assertTrue(unknown_remote_detail.get("offline"))
+
+    def test_redirect_handler_blocks_ssrf_non_https_and_redirect_loops(self) -> None:
+        import urllib.request
+
+        base_req = urllib.request.Request(
+            "https://huggingface.co/org/model/resolve/main/model.gguf",
+            headers={"Range": "bytes=0-1023"},
+        )
+        blocked_targets = [
+            "http://127.0.0.1:8080/secret.gguf",
+            "https://169.254.169.254/latest/meta-data/",
+            "http://huggingface.co/org/model/resolve/main/model.gguf",
+            "file:///etc/passwd",
+        ]
+        for target in blocked_targets:
+            handler = model_hub._GuardedHubRedirectHandler(allow_private=False)
+            with self.assertRaises(
+                net_guard.UrlRejected,
+                msg=f"Redirect to {target!r} must be rejected fail-closed",
+            ):
+                handler.redirect_request(base_req, None, 302, "Found", {}, target)
+
+        # Redirect loop beyond max_redirects must also fail closed
+        loop_handler = model_hub._GuardedHubRedirectHandler(
+            allow_private=True, max_redirects=2
+        )
+        loop_handler.redirect_request(
+            base_req, None, 302, "Found", {}, "http://127.0.0.1:9000/hop1"
+        )
+        loop_handler.redirect_request(
+            base_req, None, 302, "Found", {}, "http://127.0.0.1:9000/hop2"
+        )
+        with self.assertRaises(net_guard.UrlRejected):
+            loop_handler.redirect_request(
+                base_req, None, 302, "Found", {}, "http://127.0.0.1:9000/hop3"
+            )
 
     def test_hf_group_split_shards_and_mmproj(self) -> None:
         tree = [
@@ -281,6 +332,68 @@ class TestLocalGGUFIndexer(unittest.TestCase):
                 indexed_names = [m["name"] for m in indexer.list_indexed_models()]
                 self.assertNotIn("evil-link", indexed_names)
 
+    def test_indexer_rejects_junction_reparse_paths_and_corrupt_gguf_files(
+        self,
+    ) -> None:
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            junction_root = Path(td) / "junction_root"
+            junction_root.mkdir()
+            lib_root = Path(td) / "watch_clean"
+            lib_root.mkdir()
+            junction_sub = lib_root / "junction_subdir"
+            junction_sub.mkdir()
+            (junction_sub / "inside-junction-Q4_K_M.gguf").write_bytes(
+                _make_minimal_gguf_bytes(name="InsideJunction")
+            )
+            junction_file = lib_root / "reparse-model-Q4_K_M.gguf"
+            junction_file.write_bytes(_make_minimal_gguf_bytes(name="ReparseFile"))
+
+            # Corrupt GGUF files (invalid magic + truncated header)
+            corrupt_magic = lib_root / "corrupt-magic-Q4_K_M.gguf"
+            corrupt_magic.write_bytes(b"NOT_A_GGUF_HEADER" + b"\x00" * 64)
+            corrupt_trunc = lib_root / "corrupt-truncated-Q4_K_M.gguf"
+            corrupt_trunc.write_bytes(b"GGUF\x03\x00")
+
+            # Valid GGUF file that must still be indexed cleanly
+            valid_file = lib_root / "valid-model-Q4_K_M.gguf"
+            valid_file.write_bytes(_make_minimal_gguf_bytes(name="ValidModel"))
+
+            flagged = {
+                os.path.normcase(str(junction_root)),
+                os.path.normcase(str(junction_root.resolve())),
+                os.path.normcase(str(junction_sub)),
+                os.path.normcase(str(junction_sub.resolve())),
+                os.path.normcase(str(junction_file)),
+                os.path.normcase(str(junction_file.resolve())),
+            }
+            orig_reparse = model_hub.ingest._is_symlink_or_reparse
+
+            def _fake_reparse(path_str: str) -> bool:
+                if os.path.normcase(str(path_str)) in flagged:
+                    return True
+                return orig_reparse(path_str)
+
+            indexer = model_hub.LocalGGUFIndexer()
+            with patch.object(
+                model_hub.ingest, "_is_symlink_or_reparse", side_effect=_fake_reparse
+            ):
+                # Direct junction/reparse watch folder must be rejected fail-closed
+                bad_wf = indexer.add_watch_folder(str(junction_root), scan_now=True)
+                self.assertFalse(bad_wf["success"])
+                self.assertIn("symlink or reparse", bad_wf["error"].lower())
+
+                # Watch folder containing junction subdir, reparse file, and corrupt GGUFs
+                res = indexer.add_watch_folder(str(lib_root), scan_now=True)
+                self.assertTrue(res["success"])
+                self.assertGreaterEqual(res["scan"]["skipped_symlinks"], 2)
+                self.assertEqual(res["scan"]["invalid"], 2)
+                self.assertEqual(res["scan"]["parsed"], 1)
+                names = [m["name"] for m in indexer.list_indexed_models()]
+                self.assertEqual(names, ["valid-model-Q4_K_M"])
+
 
 class TestResumableDownloadManager(unittest.TestCase):
     def test_http_range_resume_multi_file_and_sha256_verification(self) -> None:
@@ -413,6 +526,76 @@ class TestResumableDownloadManager(unittest.TestCase):
         finally:
             srv.close()
 
+    def test_download_rejects_corrupt_shard_digest_and_preserves_external_files(
+        self,
+    ) -> None:
+        shard1 = _make_minimal_gguf_bytes(name="Shard1") + (b"1" * 1024)
+        shard2_corrupt = _make_minimal_gguf_bytes(name="Shard2") + (b"X" * 1024)
+        sha1 = hashlib.sha256(shard1).hexdigest()
+        srv = _RangeHTTPServer(
+            {
+                "split-Q4_K_M-00001-of-00002.gguf": shard1,
+                "split-Q4_K_M-00002-of-00002.gguf": shard2_corrupt,
+            }
+        )
+        try:
+            with (
+                tempfile.TemporaryDirectory() as td,
+                patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+            ):
+                dl_dir = Path(td) / "user_models"
+                dl_dir.mkdir()
+                external_user_file = dl_dir / "existing-user-model-Q4_K_M.gguf"
+                external_user_file.write_bytes(_make_minimal_gguf_bytes(name="UserOwn"))
+
+                mgr = model_hub.HubDownloadManager(
+                    internet_enabled_fn=lambda: True,
+                    allow_private_for_tests=True,
+                )
+                res = mgr.enqueue(
+                    model_id="org/split-corrupt",
+                    quantization="Q4_K_M",
+                    target_dir=str(dl_dir),
+                    files=[
+                        {
+                            "filename": "split-Q4_K_M-00001-of-00002.gguf",
+                            "url": srv.url("split-Q4_K_M-00001-of-00002.gguf"),
+                            "size_bytes": len(shard1),
+                            "sha256": sha1,
+                        },
+                        {
+                            "filename": "split-Q4_K_M-00002-of-00002.gguf",
+                            "url": srv.url("split-Q4_K_M-00002-of-00002.gguf"),
+                            "size_bytes": len(shard2_corrupt),
+                            "sha256": "f" * 64,
+                        },
+                    ],
+                )
+                self.assertTrue(res["success"])
+                job_id = res["job"]["job_id"]
+                job = mgr.wait_for_job(job_id, timeout=10.0)
+                self.assertEqual(job["status"], "error")
+                self.assertIn("SHA-256", job["error"])
+                self.assertFalse(
+                    (dl_dir / "split-Q4_K_M-00002-of-00002.gguf").exists(),
+                    "Corrupt shard must never be promoted to final .gguf",
+                )
+                self.assertFalse(
+                    (dl_dir / "split-Q4_K_M-00002-of-00002.gguf.part").exists(),
+                    "Corrupt shard .part payload must be deleted fail-closed",
+                )
+
+                # Cancelling and removing the job must NEVER delete pre-existing external user files
+                mgr.cancel(job_id)
+                rm_res = mgr.remove(job_id)
+                self.assertTrue(rm_res["success"])
+                self.assertTrue(
+                    external_user_file.is_file(),
+                    "Cancel/remove download job MUST NOT delete pre-existing external user files",
+                )
+        finally:
+            srv.close()
+
 
 class TestSidecarExplicitPathAndMmproj(unittest.TestCase):
     def test_ensure_llama_server_passes_mmproj_and_switches_models(self) -> None:
@@ -492,6 +675,38 @@ class TestSidecarExplicitPathAndMmproj(unittest.TestCase):
                 self.assertEqual(len(launched_cmds), 2)
                 self.assertIn(str(m2), launched_cmds[1])
                 self.assertNotIn("--mmproj", launched_cmds[1])
+
+                # Negative control: symlink/reparse model_path or mmproj_path must be rejected fail-closed
+                sc.stop_llama_server()
+                with (
+                    patch.object(sc, "is_llama_server_running", return_value=False),
+                    patch.object(
+                        local_sidecars.ingest,
+                        "_is_symlink_or_reparse",
+                        return_value=True,
+                    ),
+                ):
+                    ok_sym_m, msg_sym_m = sc.ensure_llama_server(
+                        model_path=m1, timeout=2.0
+                    )
+                    self.assertFalse(ok_sym_m)
+                    self.assertIn("symlink", msg_sym_m.lower())
+
+                with (
+                    patch.object(sc, "is_llama_server_running", return_value=False),
+                    patch.object(
+                        local_sidecars.ingest,
+                        "_is_symlink_or_reparse",
+                        side_effect=lambda p: (
+                            os.path.normcase(str(p)) == os.path.normcase(str(mm))
+                        ),
+                    ),
+                ):
+                    ok_sym_mm, msg_sym_mm = sc.ensure_llama_server(
+                        model_path=m1, mmproj_path=mm, timeout=2.0
+                    )
+                    self.assertFalse(ok_sym_mm)
+                    self.assertIn("symlink", msg_sym_mm.lower())
 
 
 class TestBridgeHubEndpoints(unittest.TestCase):
