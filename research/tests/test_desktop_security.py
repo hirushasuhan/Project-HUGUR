@@ -4638,7 +4638,7 @@ class TestConfirmActionHITLHardening(unittest.TestCase):
         app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
         self.assertNotIn("spec.prefix || cmd.split(/\\s+/)[0]", app_js)
         self.assertIn('resp.status === "restaged"', app_js)
-        self.assertIn("showChatPermissionDock(restaged, submitDecision)", app_js)
+        self.assertIn("this.upsertPendingAction(restaged, { autoOpen: true })", app_js)
 
 
 if __name__ == "__main__":
