@@ -18,6 +18,29 @@
     scrollbar-color: var(--scrollbar-firefox) transparent;
   }
 
+  /* Global Two-Color Keyboard Focus Indicator (WCAG 2.2 SC 2.4.7 / C40 / C15) */
+  :focus-visible,
+  .toggle-pill:has(input:focus-visible),
+  .radio-pill:has(input:focus-visible) {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+    box-shadow: 0 0 0 var(--focus-ring-offset) var(--focus-ring-offset-color);
+  }
+
+  @media (forced-colors: active) {
+    :focus-visible,
+    .toggle-pill:has(input:focus-visible),
+    .radio-pill:has(input:focus-visible),
+    .switch input:focus-visible + .slider,
+    .chat-form:focus-within,
+    .chat-input-wrapper:focus-within,
+    .code-editor-pane:focus-within {
+      outline: var(--focus-ring-width) solid CanvasText;
+      outline-offset: var(--focus-ring-offset);
+      box-shadow: none;
+    }
+  }
+
   *::-webkit-scrollbar,
   ::-webkit-scrollbar {
     width: 6px;

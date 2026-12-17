@@ -170,6 +170,26 @@
   --openui-font-label: var(--font-sans);
   --openui-font-code: var(--font-mono);
   --openui-font-numbers: var(--font-mono);
+
+  --focus-ring-color: var(--text-main);
+  --focus-ring-offset-color: var(--bg-base);
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+}
+
+/* Shared Two-Color Keyboard Focus Indicator inside OpenUI Slots */
+.hugur-openui-root :focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--text-main));
+  outline-offset: var(--focus-ring-offset, 2px);
+  box-shadow: 0 0 0 var(--focus-ring-offset, 2px) var(--focus-ring-offset-color, var(--bg-base));
+}
+
+@media (forced-colors: active) {
+  .hugur-openui-root :focus-visible {
+    outline: var(--focus-ring-width, 2px) solid CanvasText;
+    outline-offset: var(--focus-ring-offset, 2px);
+    box-shadow: none;
+  }
 }
 
 /* Architectural containment & spacious polish inside chat message bubbles */
@@ -258,9 +278,4 @@
 .hugur-openui-root select,
 .hugur-openui-root textarea {
   font-family: var(--font-sans);
-}
-
-.hugur-openui-root :is(button, a, input, select, textarea, summary, [role="button"], [tabindex]):focus-visible {
-  outline: 2px solid var(--border-glow);
-  outline-offset: 2px;
 }

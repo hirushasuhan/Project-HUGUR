@@ -66,6 +66,12 @@
     --btn-danger-bg: #dc2626;
     --btn-danger-fg: #ffffff;
 
+    /* Shared Two-Color Keyboard Focus Tokens (WCAG 2.2 SC 2.4.7 / C40) */
+    --focus-ring-color: #ffffff;
+    --focus-ring-offset-color: #000000;
+    --focus-ring-width: 2px;
+    --focus-ring-offset: 2px;
+
     --status-success: #22c55e;
     --status-success-fg: #4ade80;
     --status-success-bg: rgba(34, 197, 94, 0.12);
@@ -208,6 +214,12 @@
     --btn-warning-fg: #ffffff;
     --btn-danger-bg: #dc2626;
     --btn-danger-fg: #ffffff;
+
+    /* Shared Two-Color Keyboard Focus Tokens (Light Mode) */
+    --focus-ring-color: #000000;
+    --focus-ring-offset-color: #ffffff;
+    --focus-ring-width: 2px;
+    --focus-ring-offset: 2px;
 
     --status-success: #15803d;
     --status-success-fg: #15803d;

@@ -127,10 +127,9 @@ class TestDesktopAccessibility(unittest.TestCase):
     def test_mcp_app_host_hardware_profile_select_is_associated_with_label(
         self,
     ) -> None:
-        self.assertIn('profSel.id = "hugur-mcp-hw-profile-select";', self.mcp_host_js)
-        self.assertIn(
-            'profLabel.htmlFor = "hugur-mcp-hw-profile-select";', self.mcp_host_js
-        )
+        self.assertIn('id: "hugur-mcp-hw-profile-select"', self.mcp_host_js)
+        self.assertIn("labelEl.htmlFor = id;", self.mcp_host_js)
+        self.assertIn("selectEl.id = id;", self.mcp_host_js)
 
     def test_runtime_enhancer_targets_real_containers_and_excludes_streaming_list(
         self,
