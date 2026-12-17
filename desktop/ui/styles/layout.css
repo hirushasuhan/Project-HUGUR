@@ -816,6 +816,18 @@
   /* ==========================================================================
      Views & Editorial Masthead
      ========================================================================== */
+  .workspace-body {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    position: relative;
+    overflow: hidden;
+  }
+  .workspace-body > .views-wrapper {
+    flex: 1;
+    min-width: 0;
+  }
   .views-wrapper {
     flex: 1;
     position: relative;
