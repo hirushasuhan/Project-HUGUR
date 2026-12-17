@@ -53,7 +53,7 @@ class TestLiveVramPreloadAndEject(unittest.TestCase):
             self.assertFalse(kwargs.get("shell", False))
 
     def test_memory_status_falls_back_to_ollama_ps_size_vram_when_no_nvidia(self) -> None:
-        ps_payload = json.dumps({
+        ps_data = {
             "models": [
                 {
                     "name": "qwen2.5-coder:14b",
@@ -67,25 +67,22 @@ class TestLiveVramPreloadAndEject(unittest.TestCase):
                     "size_vram": int(1.2 * 1024 * 1024 * 1024),
                 },
             ]
-        }).encode("utf-8")
-
-        class _FakeOpener:
-            def open(self, req, timeout=1.0):
-                return _FakeHTTPResp(ps_payload)
+        }
 
         mgr = local_sidecars.SidecarRuntimeManager()
         with patch.object(local_sidecars, "_detect_nvidia_vram_stats", return_value=None), \
              patch.object(local_sidecars, "_detect_nvidia_vram_mb", return_value=None), \
              patch.object(mgr, "is_llama_server_running", return_value=False), \
-             patch.object(memory_optimizer.urllib.request, "build_opener", return_value=_FakeOpener()):
+             patch.object(memory_optimizer, "fetch_ollama_ps", return_value=ps_data):
             st = memory_optimizer.get_memory_optimizer_status(sidecar_mgr=mgr)
             self.assertIsNone(st["vram_total_mb"])
             self.assertIsNone(st["vram_free_mb"])
             self.assertEqual(st["vram_source"], "ollama_ps")
             self.assertAlmostEqual(st["vram_used_mb"], 6144.0, delta=2.0)
-            self.assertEqual(len(st["ollama_loaded_models"]), 2)
-            self.assertEqual(st["ollama_loaded_models"][0]["name"], "qwen2.5-coder:14b")
-            self.assertAlmostEqual(st["ollama_loaded_models"][0]["size_vram_mb"], 4915.2, delta=1.0)
+            self.assertEqual(st["ollama_loaded_models"], ["qwen2.5-coder:14b", "llama3.2:3b"])
+            self.assertEqual(len(st["ollama_loaded_details"]), 2)
+            self.assertEqual(st["ollama_loaded_details"][0]["name"], "qwen2.5-coder:14b")
+            self.assertAlmostEqual(st["ollama_loaded_details"][0]["size_vram_mb"], 4915.2, delta=1.0)
             self.assertIn("Ollama (qwen2.5-coder:14b, llama3.2:3b)", st["active_engines"])
 
     def test_memory_status_degrades_cleanly_without_gpu_or_ollama(self) -> None:
@@ -100,26 +97,23 @@ class TestLiveVramPreloadAndEject(unittest.TestCase):
             self.assertEqual(st["vram_used_mb"], 0.0)
             self.assertEqual(st["vram_source"], "none")
             self.assertEqual(st["ollama_loaded_models"], [])
+            self.assertEqual(st["ollama_loaded_details"], [])
 
     def test_evict_ollama_loaded_models_targeted_vs_all(self) -> None:
-        evict_payloads = []
+        evicted_calls = []
 
-        class _FakeOpener:
-            def open(self, req, timeout=2.0):
-                if req.full_url.endswith("/api/generate"):
-                    evict_payloads.append(json.loads(req.data.decode("utf-8")))
-                return _FakeHTTPResp(b"{}")
+        def _fake_evict(model_name, **kwargs):
+            evicted_calls.append((model_name, kwargs))
 
         with patch.object(
             memory_optimizer,
             "list_loaded_ollama_models",
             return_value=["qwen2.5-coder:14b", "llama3.2:latest"],
-        ), patch.object(memory_optimizer.urllib.request, "build_opener", return_value=_FakeOpener()):
+        ), patch.object(memory_optimizer, "evict_ollama_model", side_effect=_fake_evict):
             evicted = memory_optimizer.evict_ollama_loaded_models(target_model="llama3.2")
             self.assertEqual(evicted, ["llama3.2:latest"])
-            self.assertEqual(len(evict_payloads), 1)
-            self.assertEqual(evict_payloads[0]["model"], "llama3.2:latest")
-            self.assertEqual(evict_payloads[0]["keep_alive"], 0)
+            self.assertEqual(len(evicted_calls), 1)
+            self.assertEqual(evicted_calls[0][0], "llama3.2:latest")
 
     def test_bridge_endpoints_memory_status_preload_and_eject_with_negative_controls(self) -> None:
         repo_root = str(Path(__file__).resolve().parent.parent.parent)
@@ -182,7 +176,8 @@ class TestLiveVramPreloadAndEject(unittest.TestCase):
                 self.assertEqual(mem_body["vram_total_mb"], 8192)
                 self.assertEqual(mem_body["vram_used_mb"], 4915)
                 self.assertEqual(mem_body["vram_free_mb"], 3277)
-                self.assertEqual(mem_body["ollama_loaded_models"][0]["size_vram_mb"], 4915.0)
+                self.assertEqual(mem_body["ollama_loaded_models"], ["qwen2.5-coder:14b"])
+                self.assertEqual(mem_body["ollama_loaded_details"][0]["size_vram_mb"], 4915.0)
 
                 # Release preload worker and confirm loading_model clears
                 preload_gate.set()

@@ -63,6 +63,17 @@ HUGUR AI (PAI) uses a multi-tier architecture:
 
 ## 4. Build, Lint & Verification Commands
 
+### Python Lint, Formatting & Pre-Commit (run from repo root)
+```powershell
+pip install ruff==0.17.6 pre-commit
+pre-commit install
+git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+ruff check .                                         # Strict repo-wide E,F,W,I lint (matches CI python-lint)
+ruff format --check .                                # Strict repo-wide format check (matches CI python-lint)
+pre-commit run --all-files                           # Run ruff-check, ruff-format, check_secrets, and core/ Rust hooks
+```
+
 ### Python Research & Policy Suites (run from `research/` unless noted)
 ```powershell
 cd research
@@ -81,12 +92,43 @@ cargo run -- --conformance ../research/conformance
 cargo build --release
 ```
 
+### Desktop Verification (`desktop/` — matches `Desktop CI Gate`)
+```powershell
+# Desktop Rust / Tauri (desktop/src-tauri)
+cd desktop/src-tauri
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+
+# OpenUI Bundle (desktop/openui_bundle)
+cd ../openui_bundle
+npm ci
+npm run build
+
+# Tauri Config & Capabilities Validation (run from repo root)
+cd ../..
+python desktop/scripts/validate_tauri_config.py
+python -m unittest discover -s desktop/scripts -p "test_*.py" -v
+```
+
 ### Cross-Repo, Differential & Pin Audits (run from repo root)
 ```powershell
+python tools/check_threat_model_sync.py --base origin/master  # Threat-model sync PR gate
 python tools/check_secrets.py                        # Tracked-file secret leak scanner
+python tools/check_release_version.py                # Release version alignment across VERSION, UI, Cargo, Tauri
+python tools/publish_release.py --version <ver> --dry-run  # Local pre-release gate (clean git, version alignment, secrets)
 python tools/check_pins.py                           # Core/research tree & binary pin audit
 python tools/test_shadow_ba_gate.py                  # Shadow BA/BB gate tests
 python tools/windows_parity_run.py                   # Windows real-tree parity regression gate
+python -m unittest tools/test_docs_supported_exts.py -v
+python -m unittest tools/test_make_catalog_input.py -v
+python -m unittest tools/test_save_unit_test_evidence.py -v
+python -m unittest tools/test_sign_catalog.py -v
+python -m unittest tools/test_check_pins.py -v
+python -m unittest tools/test_check_n_plus_1.py -v
+python -m unittest tests/e2e_security/test_harness_smoke.py -v
+python tools/verify_release_archive.py --version <version> --dist-dir dist  # Release zip & manifest verification gate
+python -m unittest discover -s tools -p "test_release_packaging.py" -v      # Release packaging & verifier negative controls
 ```
 
 ### Differential Rust-vs-Python Integration Suites (from `research/`)
@@ -96,6 +138,6 @@ Run both `$env:PAI_USE_RUST_CORE="0"` and `$env:PAI_USE_RUST_CORE="1"` against:
 - `tests/test_updater_differential.py`
 
 ### Mandatory Post-Feature Check Before Finishing Any Task
-1. Confirm whether your change crossed or altered any boundary in [docs/TRUST_BOUNDARY_DIAGRAM.md](docs/TRUST_BOUNDARY_DIAGRAM.md) or threat in [docs/STRIDE_THREAT_MODEL.md](docs/STRIDE_THREAT_MODEL.md) / [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md), and update all three if applicable.
+1. Confirm whether your change crossed or altered any boundary in [docs/TRUST_BOUNDARY_DIAGRAM.md](docs/TRUST_BOUNDARY_DIAGRAM.md) or threat in [docs/STRIDE_THREAT_MODEL.md](docs/STRIDE_THREAT_MODEL.md) / [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md), and update all three with matching header sync dates (`YYYY-MM-DD`) if applicable. Run `python tools/check_threat_model_sync.py --base origin/main` from the repo root to verify locally before pushing. For non-boundary refactors in sensitive files (e.g., comments or typo fixes), add `Threat-Model-Exempt: <reason>` to the pull request description (optionally with the `threat-model-exempt` label).
 2. Run `python -m unittest discover -s tests -p "test_claims.py" -v` (from `research/`) and `python tools/check_secrets.py` (from repo root) after final edits.
 3. Run the relevant unit, conformance, and differential tests for the modified subsystem.

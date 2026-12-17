@@ -32,12 +32,13 @@ class EvidenceAtom:
     Indivisible proposition with provenance and trust metadata.
     Maps to <id, subject, predicate, object, polarity, source_trust, timestamp>.
     """
+
     atom_id: str
     subject: str
     predicate: str
     object: str
-    polarity: bool = True           # True = positive assertion; False = negated
-    source_trust: float = 0.5       # [0.0, 1.0]
+    polarity: bool = True  # True = positive assertion; False = negated
+    source_trust: float = 0.5  # [0.0, 1.0]
     timestamp: float = field(default_factory=time.time)
     raw_text: str = ""
 
@@ -49,7 +50,10 @@ class EvidenceAtom:
 @dataclass
 class ConflictReport:
     """Outcome of dialectic contradiction detection across premises."""
-    conflicts_detected: List[Tuple[str, str, str]] = field(default_factory=list)  # (atom1_id, atom2_id, reason)
+
+    conflicts_detected: List[Tuple[str, str, str]] = field(
+        default_factory=list
+    )  # (atom1_id, atom2_id, reason)
     resolved_atoms: Dict[str, EvidenceAtom] = field(default_factory=dict)
     unresolved_conflicts: List[Tuple[str, str, str]] = field(default_factory=list)
 
@@ -59,8 +63,16 @@ class ConflictDetector:
 
     # Functional predicates: subject cannot have distinct objects for this predicate
     FUNCTIONAL_PREDICATES = {
-        "is", "is_a", "has_capital", "created_in", "author_of", "version",
-        "primary_type", "type_of", "inventor_of", "headquarters"
+        "is",
+        "is_a",
+        "has_capital",
+        "created_in",
+        "author_of",
+        "version",
+        "primary_type",
+        "type_of",
+        "inventor_of",
+        "headquarters",
     }
 
     TRUST_RESOLUTION_THRESHOLD = 0.20
@@ -87,18 +99,27 @@ class ConflictDetector:
                     reason = ""
 
                     # Direct negation: same subject, predicate, object, opposite polarity
-                    if a1.object.strip().lower() == a2.object.strip().lower() and a1.polarity != a2.polarity:
+                    if (
+                        a1.object.strip().lower() == a2.object.strip().lower()
+                        and a1.polarity != a2.polarity
+                    ):
                         is_conflict = True
                         reason = f"Direct negation on '{subj} {pred} {a1.object}'"
 
                     # Functional predicate inconsistency: same subject & predicate, different objects, both positive
-                    elif a1.object.strip().lower() != a2.object.strip().lower() and a1.polarity and a2.polarity:
+                    elif (
+                        a1.object.strip().lower() != a2.object.strip().lower()
+                        and a1.polarity
+                        and a2.polarity
+                    ):
                         if pred in self.FUNCTIONAL_PREDICATES:
                             is_conflict = True
                             reason = f"Functional collision: '{subj} {pred}' cannot simultaneously be '{a1.object}' and '{a2.object}'"
 
                     if is_conflict:
-                        report.conflicts_detected.append((a1.atom_id, a2.atom_id, reason))
+                        report.conflicts_detected.append(
+                            (a1.atom_id, a2.atom_id, reason)
+                        )
                         trust_delta = abs(a1.source_trust - a2.source_trust)
 
                         if trust_delta >= self.TRUST_RESOLUTION_THRESHOLD:
@@ -109,7 +130,9 @@ class ConflictDetector:
                                 eliminated_atoms.add(a1.atom_id)
                         else:
                             # Unresolvable dialectic tension; both flagged as unresolved
-                            report.unresolved_conflicts.append((a1.atom_id, a2.atom_id, reason))
+                            report.unresolved_conflicts.append(
+                                (a1.atom_id, a2.atom_id, reason)
+                            )
 
         for a in atoms:
             if a.atom_id not in eliminated_atoms:
@@ -121,6 +144,7 @@ class ConflictDetector:
 @dataclass
 class GroundingReport:
     """Audit report verifying that claims cite active, non-conflicting atoms."""
+
     is_grounded: bool
     grounded_atoms: List[str]
     invalid_citations: List[str]
@@ -135,16 +159,19 @@ class GroundingValidator:
     Validates that claims in synthesized reasoning outputs are rigorously
     grounded in active evidence atoms and cite valid atom IDs.
     """
+
     CITATION_PATTERN = re.compile(r"\[ATOM-([A-Za-z0-9_-]+)\]")
 
     def validate(
         self,
         text: str,
         available_atoms: Dict[str, EvidenceAtom],
-        unresolved_conflicts: List[Tuple[str, str, str]]
+        unresolved_conflicts: List[Tuple[str, str, str]],
     ) -> GroundingReport:
         citations = self.CITATION_PATTERN.findall(text)
-        cited_ids = set(f"ATOM-{c}" if not c.startswith("ATOM-") else c for c in citations)
+        cited_ids = set(
+            f"ATOM-{c}" if not c.startswith("ATOM-") else c for c in citations
+        )
 
         hazard_ids = set()
         for a1, a2, _ in unresolved_conflicts:
@@ -176,7 +203,7 @@ class GroundingValidator:
                 unresolved_hazards=[],
                 grounding_score=0.0,
                 status=status,
-                details="Zero evidence atom citations found in synthesized output."
+                details="Zero evidence atom citations found in synthesized output.",
             )
 
         denom = max(1, len(grounded) + len(invalid))
@@ -195,7 +222,7 @@ class GroundingValidator:
             unresolved_hazards=hazards,
             grounding_score=round(score, 3),
             status=status,
-            details=f"Verified citations: {grounded}; Invalid: {invalid}; Conflict hazards: {hazards}"
+            details=f"Verified citations: {grounded}; Invalid: {invalid}; Conflict hazards: {hazards}",
         )
 
 
@@ -226,6 +253,7 @@ class ExecutionGraph:
     Directed Acyclic Graph (DAG) for deterministic logic execution.
     Bounded by HardwareBudget depth and concurrency ceilings.
     """
+
     TIER_DEPTH_CAPS = {
         "COMPRESSED": 4,
         "BALANCED": 8,
@@ -283,7 +311,9 @@ class ExecutionGraph:
         for idx, nid in enumerate(topo_order):
             if idx >= cap:
                 trace.halted_early = True
-                trace.halt_reason = f"Depth cap {cap} reached for tier {budget.compute_tier}"
+                trace.halt_reason = (
+                    f"Depth cap {cap} reached for tier {budget.compute_tier}"
+                )
                 break
 
             node = self.nodes[nid]
@@ -319,33 +349,6 @@ class ExecutionGraph:
         return wiped
 
 
-class SymbolicCore:
-    """
-    Stateless Neuro-Symbolic Logic Deduction Engine.
-    Operates in ephemeral memory with zero persistent weights.
-    """
-
-    CODE_KEYWORDS = {"code", "function", "implement", "script", "program", "rust", "python", "c++", "class", "algorithm"}
-    OPTIMIZE_KEYWORDS = {"optimize", "speed up", "compress", "refactor", "improve", "bottleneck", "rsi"}
-    EXPLAIN_KEYWORDS = {"explain", "what is", "how does", "summarize", "describe", "meaning", "concept"}
-
-    def __init__(self):
-        self.conflict_detector = ConflictDetector()
-        self.grounding_validator = GroundingValidator()
-
-    def classify_intent(self, query: str) -> IntentKind:
-        q_lower = query.lower()
-        words = set(re.findall(r"\b\w+\b", q_lower))
-
-        if words & self.OPTIMIZE_KEYWORDS:
-            return IntentKind.OPTIMIZE_ALGORITHM
-        if words & self.CODE_KEYWORDS and any(w in words for w in {"write", "implement", "create", "generate", "code"}):
-            return IntentKind.GENERATE_CODE
-        if words & self.EXPLAIN_KEYWORDS or "what is" in q_lower or "how does" in q_lower:
-            return IntentKind.EXPLAIN_CONCEPT
-        if "verify" in words or "proof" in words or "check" in words:
-            return IntentKind.VERIFY_CLAIM
-
 # Single source of truth for source trust weights (Threat T14 defense)
 SOURCE_TRUST: Dict[str, float] = {
     "local_knowledge": 0.95,
@@ -369,11 +372,25 @@ class SymbolicCore:
     def classify_intent(self, query: str) -> IntentKind:
         words = set(re.findall(r"\b\w+\b", query.lower()))
 
-        if any(w in words for w in {"code", "function", "implement", "script", "program", "write"}):
+        if any(
+            w in words
+            for w in {"code", "function", "implement", "script", "program", "write"}
+        ):
             return IntentKind.GENERATE_CODE
-        if "optimize" in words or "profile" in words or "memory" in words or "perf" in words:
+        if (
+            "optimize" in words
+            or "profile" in words
+            or "memory" in words
+            or "perf" in words
+        ):
             return IntentKind.OPTIMIZE_ALGORITHM
-        if "explain" in words or "what" in words or "how" in words or "describe" in words or "why" in words:
+        if (
+            "explain" in words
+            or "what" in words
+            or "how" in words
+            or "describe" in words
+            or "why" in words
+        ):
             return IntentKind.EXPLAIN_CONCEPT
         if "verify" in words or "proof" in words or "check" in words:
             return IntentKind.VERIFY_CLAIM
@@ -385,7 +402,7 @@ class SymbolicCore:
         context: Optional[str],
         default_trust: float = 0.50,
         active_nonce: Optional[str] = None,
-        start_id: int = 1
+        start_id: int = 1,
     ) -> List[EvidenceAtom]:
         """
         Extracts structured EvidenceAtoms from raw or fenced context.
@@ -406,7 +423,9 @@ class SymbolicCore:
 
             # Nonce-authenticated pipeline provenance header check (Threat T14 mitigation)
             if active_nonce and line.startswith(f"[[SRC:{active_nonce}:"):
-                m = re.match(rf"^\[\[SRC:{re.escape(active_nonce)}:([a-zA-Z0-9_-]+)\]\]$", line)
+                m = re.match(
+                    rf"^\[\[SRC:{re.escape(active_nonce)}:([a-zA-Z0-9_-]+)\]\]$", line
+                )
                 if m:
                     src_id = m.group(1).lower()
                     current_trust = SOURCE_TRUST.get(src_id, default_trust)
@@ -422,7 +441,15 @@ class SymbolicCore:
             if ":" in line and not line.startswith("http") and not line.startswith("["):
                 parts = line.split(":", 1)
                 tag, val = parts[0].strip(), parts[1].strip()
-                if tag.upper() in {"TOPIC", "DESCRIPTION", "SUMMARY", "DETAILS", "PROPERTY", "AUTHOR", "VERSION"}:
+                if tag.upper() in {
+                    "TOPIC",
+                    "DESCRIPTION",
+                    "SUMMARY",
+                    "DETAILS",
+                    "PROPERTY",
+                    "AUTHOR",
+                    "VERSION",
+                }:
                     atom = EvidenceAtom(
                         atom_id=f"ATOM-{atom_counter:03d}",
                         subject=tag.lower(),
@@ -444,13 +471,33 @@ class SymbolicCore:
                     continue
 
                 # Check for negation with word-boundary matching
-                is_negated = bool(re.search(r"\b(not|never|neither|cannot|isn't|aren't|doesn't|don't|without|no)\b", s_clean, re.IGNORECASE))
+                is_negated = bool(
+                    re.search(
+                        r"\b(not|never|neither|cannot|isn't|aren't|doesn't|don't|without|no)\b",
+                        s_clean,
+                        re.IGNORECASE,
+                    )
+                )
                 polarity = not is_negated
 
                 # Identify predicate verb with support for negation contractions
                 predicate = "is"
                 matched_cand = None
-                for p_cand in ["is a", "isn't", "is not", "is", "aren't", "are not", "are", "has", "requires", "implements", "supports", "provides", "conflicts with"]:
+                for p_cand in [
+                    "is a",
+                    "isn't",
+                    "is not",
+                    "is",
+                    "aren't",
+                    "are not",
+                    "are",
+                    "has",
+                    "requires",
+                    "implements",
+                    "supports",
+                    "provides",
+                    "conflicts with",
+                ]:
                     if f" {p_cand} " in s_clean.lower():
                         matched_cand = p_cand
                         if p_cand in ("isn't", "is not"):
@@ -464,8 +511,17 @@ class SymbolicCore:
                         break
 
                 split_verb = matched_cand if matched_cand else predicate
-                parts = re.split(rf"\b{re.escape(split_verb)}\b", s_clean, flags=re.IGNORECASE, maxsplit=1)
-                if len(parts) == 2 and len(parts[0].strip()) > 1 and len(parts[1].strip()) > 1:
+                parts = re.split(
+                    rf"\b{re.escape(split_verb)}\b",
+                    s_clean,
+                    flags=re.IGNORECASE,
+                    maxsplit=1,
+                )
+                if (
+                    len(parts) == 2
+                    and len(parts[0].strip()) > 1
+                    and len(parts[1].strip()) > 1
+                ):
                     subj = parts[0].strip().rstrip(",")
                     raw_obj = parts[1].strip().lstrip(",").rstrip(".")
                 else:
@@ -474,7 +530,9 @@ class SymbolicCore:
 
                 # If negated, strip leading negation particle so object reflects the underlying semantic concept
                 if not polarity:
-                    clean_obj = re.sub(r"^(not|never|neither|no)\s+", "", raw_obj, flags=re.IGNORECASE).strip()
+                    clean_obj = re.sub(
+                        r"^(not|never|neither|no)\s+", "", raw_obj, flags=re.IGNORECASE
+                    ).strip()
                     obj = clean_obj if clean_obj else raw_obj
                 else:
                     obj = raw_obj
@@ -508,7 +566,11 @@ class SymbolicCore:
             # Fallback to direct line splitting if no structured triples found
             if not context:
                 return []
-            lines = [l.strip() for l in context.split("\n") if l.strip() and not l.startswith("<<")]
+            lines = [
+                l.strip()
+                for l in context.split("\n")  # noqa: E741
+                if l.strip() and not l.startswith("<<")
+            ]
             return lines[:6]
 
         premises = []
@@ -522,7 +584,7 @@ class SymbolicCore:
         context: Optional[str],
         budget: HardwareBudget,
         synthesizer: Optional[Any] = None,
-        active_nonce: Optional[str] = None
+        active_nonce: Optional[str] = None,
     ) -> ExecutionGraph:
         """
         Builds an executable DAG of logical deduction steps bounded by budget.
@@ -535,58 +597,74 @@ class SymbolicCore:
         def handle_intent(ctx: Dict[str, Any], b: HardwareBudget) -> Dict[str, Any]:
             return {"query": query, "intent": intent}
 
-        graph.add_node(LogicNode(
-            node_id="step_1_intent",
-            operation="ANALYZE_INTENT",
-            handler=handle_intent,
-            parameters={"query": query, "intent": intent.name}
-        ))
+        graph.add_node(
+            LogicNode(
+                node_id="step_1_intent",
+                operation="ANALYZE_INTENT",
+                handler=handle_intent,
+                parameters={"query": query, "intent": intent.name},
+            )
+        )
 
         # Node 2: Extract Evidence Atoms
         def handle_atoms(ctx: Dict[str, Any], b: HardwareBudget) -> List[EvidenceAtom]:
             return self.extract_atoms(context, active_nonce=active_nonce)
 
-        graph.add_node(LogicNode(
-            node_id="step_2_premises",
-            operation="EXTRACT_ATOMS",
-            handler=handle_atoms,
-            dependencies=["step_1_intent"],
-            parameters={"has_context": str(context is not None)}
-        ))
+        graph.add_node(
+            LogicNode(
+                node_id="step_2_premises",
+                operation="EXTRACT_ATOMS",
+                handler=handle_atoms,
+                dependencies=["step_1_intent"],
+                parameters={"has_context": str(context is not None)},
+            )
+        )
 
         # Depth control based on HardwareBudget
         if budget.compute_tier == "COMPRESSED":
             # Direct synthesis under memory/cpu constraints
             def handle_direct_synth(ctx: Dict[str, Any], b: HardwareBudget) -> str:
                 atoms: List[EvidenceAtom] = ctx.get("step_2_premises", [])
-                premises = [f"[{a.atom_id}] {a.subject} {a.predicate} {a.object}" for a in atoms]
+                premises = [
+                    f"[{a.atom_id}] {a.subject} {a.predicate} {a.object}" for a in atoms
+                ]
                 if synthesizer:
-                    return synthesizer.synthesize(intent, query, premises, b.compute_tier, atoms=atoms)
+                    return synthesizer.synthesize(
+                        intent, query, premises, b.compute_tier, atoms=atoms
+                    )
                 return f"Direct synthesis for {query} with {len(atoms)} atoms."
 
-            graph.add_node(LogicNode(
-                node_id="step_3_synthesis",
-                operation="DIRECT_SYNTHESIS",
-                handler=handle_direct_synth,
-                dependencies=["step_2_premises"]
-            ))
+            graph.add_node(
+                LogicNode(
+                    node_id="step_3_synthesis",
+                    operation="DIRECT_SYNTHESIS",
+                    handler=handle_direct_synth,
+                    dependencies=["step_2_premises"],
+                )
+            )
         else:
             # Full dialectic deduction branch
-            def handle_conflicts(ctx: Dict[str, Any], b: HardwareBudget) -> ConflictReport:
+            def handle_conflicts(
+                ctx: Dict[str, Any], b: HardwareBudget
+            ) -> ConflictReport:
                 atoms: List[EvidenceAtom] = ctx.get("step_2_premises", [])
                 return self.conflict_detector.detect_and_resolve(atoms)
 
-            graph.add_node(LogicNode(
-                node_id="step_3_deduction",
-                operation="CONFLICT_RESOLUTION",
-                handler=handle_conflicts,
-                dependencies=["step_2_premises"]
-            ))
+            graph.add_node(
+                LogicNode(
+                    node_id="step_3_deduction",
+                    operation="CONFLICT_RESOLUTION",
+                    handler=handle_conflicts,
+                    dependencies=["step_2_premises"],
+                )
+            )
 
             def handle_structured_synth(ctx: Dict[str, Any], b: HardwareBudget) -> str:
                 report: ConflictReport = ctx.get("step_3_deduction", ConflictReport())
                 atoms = list(report.resolved_atoms.values())
-                premises = [f"[{a.atom_id}] {a.subject} {a.predicate} {a.object}" for a in atoms]
+                premises = [
+                    f"[{a.atom_id}] {a.subject} {a.predicate} {a.object}" for a in atoms
+                ]
                 if synthesizer:
                     return synthesizer.synthesize(
                         intent,
@@ -594,32 +672,36 @@ class SymbolicCore:
                         premises,
                         b.compute_tier,
                         atoms=atoms,
-                        unresolved_conflicts=report.unresolved_conflicts
+                        unresolved_conflicts=report.unresolved_conflicts,
                     )
                 return f"Structured synthesis for {query} with {len(atoms)} resolved atoms."
 
-            graph.add_node(LogicNode(
-                node_id="step_4_synthesis",
-                operation="STRUCTURED_SYNTHESIS",
-                handler=handle_structured_synth,
-                dependencies=["step_3_deduction"]
-            ))
+            graph.add_node(
+                LogicNode(
+                    node_id="step_4_synthesis",
+                    operation="STRUCTURED_SYNTHESIS",
+                    handler=handle_structured_synth,
+                    dependencies=["step_3_deduction"],
+                )
+            )
 
             # Grounding validation audit node
-            def handle_grounding_audit(ctx: Dict[str, Any], b: HardwareBudget) -> GroundingReport:
+            def handle_grounding_audit(
+                ctx: Dict[str, Any], b: HardwareBudget
+            ) -> GroundingReport:
                 synth_text = ctx.get("step_4_synthesis", "")
                 report: ConflictReport = ctx.get("step_3_deduction", ConflictReport())
                 return self.grounding_validator.validate(
-                    synth_text,
-                    report.resolved_atoms,
-                    report.unresolved_conflicts
+                    synth_text, report.resolved_atoms, report.unresolved_conflicts
                 )
 
-            graph.add_node(LogicNode(
-                node_id="step_5_grounding_audit",
-                operation="GROUNDING_AUDIT",
-                handler=handle_grounding_audit,
-                dependencies=["step_4_synthesis"]
-            ))
+            graph.add_node(
+                LogicNode(
+                    node_id="step_5_grounding_audit",
+                    operation="GROUNDING_AUDIT",
+                    handler=handle_grounding_audit,
+                    dependencies=["step_4_synthesis"],
+                )
+            )
 
         return graph

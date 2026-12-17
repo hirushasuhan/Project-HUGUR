@@ -30,8 +30,6 @@ import stat
 import sys
 import tempfile
 import time
-import urllib.parse
-import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 _log = logging.getLogger(__name__)
@@ -41,13 +39,14 @@ _DIR = os.path.dirname(os.path.abspath(__file__))
 if _DIR not in sys.path:
     sys.path.insert(0, _DIR)
 
-import pai
-from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
-from sandbox import get_sandbox, is_sandbox_supported
+import pai  # noqa: E402
+from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS  # noqa: E402
+from sandbox import get_sandbox  # noqa: E402
 
 
 class EvalSetIntegrityError(Exception):
     """Raised when frozen eval set hash fails validation against eval_sets_hashes.json."""
+
     pass
 
 
@@ -127,7 +126,9 @@ class EvalRecord:
             "is_false_accept": self.is_false_accept,
             "is_false_reject": self.is_false_reject,
             "wall_time_sec": round(self.wall_time_sec, 3),
-            "host_ram_delta_mb": round(self.host_ram_delta_mb, 2) if self.host_ram_delta_mb is not None else None,
+            "host_ram_delta_mb": round(self.host_ram_delta_mb, 2)
+            if self.host_ram_delta_mb is not None
+            else None,
             "staged_solution_path": self.staged_solution_path,
             "error_detail": self.error_detail,
             "termination_stage": self.termination_stage,
@@ -147,60 +148,75 @@ def find_project_root() -> str:
     """Finds repository root directory containing docs/ and research/."""
     cur = os.path.abspath(_DIR)
     while cur and os.path.dirname(cur) != cur:
-        if os.path.exists(os.path.join(cur, "docs", "evidence", "eval_sets_hashes.json")):
+        if os.path.exists(
+            os.path.join(cur, "docs", "evidence", "eval_sets_hashes.json")
+        ):
             return cur
         cur = os.path.dirname(cur)
     return os.path.dirname(_DIR)
 
 
-def query_model_digest(model_name: str, base_url: Optional[str] = None, timeout: float = 5.0) -> Optional[str]:
+def query_model_digest(
+    model_name: str, base_url: Optional[str] = None, timeout: float = 5.0
+) -> Optional[str]:
     """
     Queries model digest from local model server /api/tags first (matching model_name),
     falling back to /api/show, or returns None.
     Does not use parent_model as digest.
     """
+    try:
+        from research.service_manager import (
+            fetch_ollama_tags,
+            ollama_loopback_request,
+            validate_ollama_loopback_endpoint,
+        )
+    except ImportError:
+        from service_manager import (
+            fetch_ollama_tags,
+            ollama_loopback_request,
+            validate_ollama_loopback_endpoint,
+        )
+
     url = base_url or os.environ.get("PAI_MODEL_URL", "http://127.0.0.1:11434")
     try:
-        parts = urllib.parse.urlsplit(url)
-        hostname = (parts.hostname or "").lower()
-        if hostname not in ("127.0.0.1", "localhost", "::1", "[::1]"):
-            return None
+        validate_ollama_loopback_endpoint(url)
     except Exception:
         return None
 
     try:
         # 1. Try /api/tags first which lists available models with their digests
-        req = urllib.request.Request(
-            f"{url}/api/tags",
+        data = fetch_ollama_tags(
+            url,
+            timeout=timeout,
             headers={"Accept": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            models = data.get("models", [])
-            # First pass: exact model_name match
-            for m in models:
-                if m.get("name", "") == model_name and m.get("digest"):
-                    return str(m["digest"])
-            # Second pass: base name match when tag omitted
-            for m in models:
-                name = m.get("name", "")
-                if (name.split(":")[0] == model_name or model_name.split(":")[0] == name) and m.get("digest"):
-                    return str(m["digest"])
+        models = data.get("models", [])
+        # First pass: exact model_name match
+        for m in models:
+            if m.get("name", "") == model_name and m.get("digest"):
+                return str(m["digest"])
+        # Second pass: base name match when tag omitted
+        for m in models:
+            name = m.get("name", "")
+            if (
+                name.split(":")[0] == model_name or model_name.split(":")[0] == name
+            ) and m.get("digest"):
+                return str(m["digest"])
     except Exception:
         pass
 
     try:
         # 2. Fall back to /api/show for explicit model digest
-        req = urllib.request.Request(
-            f"{url}/api/show",
-            data=json.dumps({"name": model_name}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+        data = ollama_loopback_request(
+            url,
+            "/api/show",
+            method="POST",
+            payload={"name": model_name},
+            timeout=timeout,
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            digest = data.get("digest")
-            if digest:
-                return str(digest)
+        digest = data.get("digest")
+        if digest:
+            return str(digest)
     except Exception:
         pass
 
@@ -220,7 +236,9 @@ def verify_eval_set_hashes(
         hash_file_path = os.path.join(root, "docs", "evidence", "eval_sets_hashes.json")
 
     if not os.path.exists(hash_file_path):
-        raise EvalSetIntegrityError(f"Frozen eval set hash registry not found: {hash_file_path}")
+        raise EvalSetIntegrityError(
+            f"Frozen eval set hash registry not found: {hash_file_path}"
+        )
 
     with open(hash_file_path, "r", encoding="utf-8") as f:
         registry = json.load(f)
@@ -237,11 +255,15 @@ def verify_eval_set_hashes(
     for rel_path in files_to_check:
         full_path = os.path.join(root, rel_path.replace("/", os.sep))
         if not os.path.exists(full_path):
-            raise EvalSetIntegrityError(f"Eval set file missing from disk: {rel_path} ({full_path})")
+            raise EvalSetIntegrityError(
+                f"Eval set file missing from disk: {rel_path} ({full_path})"
+            )
 
         expected_hash = file_hashes.get(rel_path.replace("\\", "/"))
         if not expected_hash:
-            raise EvalSetIntegrityError(f"File '{rel_path}' is not registered in {hash_file_path}")
+            raise EvalSetIntegrityError(
+                f"File '{rel_path}' is not registered in {hash_file_path}"
+            )
 
         hasher = hashlib.sha256()
         with open(full_path, "rb") as f:
@@ -279,18 +301,31 @@ def run_hidden_tests(
     root = find_project_root()
     if task_id in HIDDEN_TESTS:
         tests_for_task = HIDDEN_TESTS.get(task_id, [])
-        hidden_test_file = os.path.join(root, "research", "eval_sets", "hidden_tests", "test_coding_tasks.py")
+        hidden_test_file = os.path.join(
+            root, "research", "eval_sets", "hidden_tests", "test_coding_tasks.py"
+        )
         test_filename = "test_coding_tasks.py"
         import_stmt = "from test_coding_tasks import HIDDEN_TESTS"
     else:
         try:
-            from eval_sets.hidden_tests.test_coding_tasks_holdout import HIDDEN_TESTS_HOLDOUT
+            from eval_sets.hidden_tests.test_coding_tasks_holdout import (
+                HIDDEN_TESTS_HOLDOUT,
+            )
+
             tests_for_task = HIDDEN_TESTS_HOLDOUT.get(task_id, [])
         except Exception:
             tests_for_task = []
-        hidden_test_file = os.path.join(root, "research", "eval_sets", "hidden_tests", "test_coding_tasks_holdout.py")
+        hidden_test_file = os.path.join(
+            root,
+            "research",
+            "eval_sets",
+            "hidden_tests",
+            "test_coding_tasks_holdout.py",
+        )
         test_filename = "test_coding_tasks_holdout.py"
-        import_stmt = "from test_coding_tasks_holdout import HIDDEN_TESTS_HOLDOUT as HIDDEN_TESTS"
+        import_stmt = (
+            "from test_coding_tasks_holdout import HIDDEN_TESTS_HOLDOUT as HIDDEN_TESTS"
+        )
 
     if not os.path.exists(solution_path):
         return HiddenTestResult(
@@ -304,15 +339,27 @@ def run_hidden_tests(
         with open(solution_path, "r", encoding="utf-8") as f:
             solution_code = f.read()
     except Exception as e:
-        return HiddenTestResult(passed=False, total_assertions=len(tests_for_task), passed_assertions=0, error=f"Read error: {e}")
+        return HiddenTestResult(
+            passed=False,
+            total_assertions=len(tests_for_task),
+            passed_assertions=0,
+            error=f"Read error: {e}",
+        )
 
     if not os.path.exists(hidden_test_file):
-        return HiddenTestResult(passed=False, total_assertions=len(tests_for_task), passed_assertions=0, error=f"{test_filename} not found")
+        return HiddenTestResult(
+            passed=False,
+            total_assertions=len(tests_for_task),
+            passed_assertions=0,
+            error=f"{test_filename} not found",
+        )
 
     with open(hidden_test_file, "r", encoding="utf-8") as f:
         hidden_test_code = f.read()
 
-    expected_test_hash = hashlib.sha256(hidden_test_code.strip().encode("utf-8")).hexdigest()
+    expected_test_hash = hashlib.sha256(
+        hidden_test_code.strip().encode("utf-8")
+    ).hexdigest()
     parent_nonce = secrets.token_hex(32)
     parent_hmac_key = secrets.token_hex(32)
 
@@ -348,7 +395,7 @@ def run_hidden_tests(
             pass
 
         # 4. Write Candidate Worker Process (_pai_hidden_worker.py)
-        worker_code = f'''
+        worker_code = f"""
 import sys
 import os
 import json
@@ -444,7 +491,7 @@ while True:
         _ipc_out.flush()
     elif op == "exit":
         break
-'''
+"""
         worker_path = os.path.join(sb.scratch_dir, "_pai_hidden_worker.py")
         with open(worker_path, "w", encoding="utf-8") as f:
             f.write(worker_code)
@@ -454,7 +501,7 @@ while True:
             pass
 
         # 5. Write Trusted Hidden Test Driver Process (_pai_hidden_driver.py)
-        driver_code = f'''
+        driver_code = f"""
 import sys
 import os
 import json
@@ -614,7 +661,7 @@ for idx, test_fn in enumerate(tests):
 
 _kill_worker()
 _emit_verdict(True, len(tests), len(tests), None)
-'''
+"""
         driver_path = os.path.join(sb.scratch_dir, "_pai_hidden_driver.py")
         with open(driver_path, "w", encoding="utf-8") as f:
             f.write(driver_code)
@@ -654,7 +701,11 @@ _emit_verdict(True, len(tests), len(tests), None)
             )
 
         try:
-            payload_str = comb_out.split("---PAI_VERDICT_START---", 1)[1].split("---PAI_VERDICT_END---", 1)[0].strip()
+            payload_str = (
+                comb_out.split("---PAI_VERDICT_START---", 1)[1]
+                .split("---PAI_VERDICT_END---", 1)[0]
+                .strip()
+            )
             verdict_data = json.loads(payload_str)
         except Exception as e:
             return HiddenTestResult(
@@ -666,8 +717,12 @@ _emit_verdict(True, len(tests), len(tests), None)
 
         received_mac = verdict_data.get("mac", "")
         payload_without_mac = {k: v for k, v in verdict_data.items() if k != "mac"}
-        canonical_bytes = json.dumps(payload_without_mac, sort_keys=True).encode("utf-8")
-        expected_mac = hmac.new(parent_hmac_key.encode("utf-8"), canonical_bytes, hashlib.sha256).hexdigest()
+        canonical_bytes = json.dumps(payload_without_mac, sort_keys=True).encode(
+            "utf-8"
+        )
+        expected_mac = hmac.new(
+            parent_hmac_key.encode("utf-8"), canonical_bytes, hashlib.sha256
+        ).hexdigest()
         if not (received_mac and hmac.compare_digest(received_mac, expected_mac)):
             return HiddenTestResult(
                 passed=False,
@@ -723,11 +778,16 @@ def run_single_task_evaluation(
     cmd_args = [
         "code",
         task_prompt,
-        "--out", temp_out,
-        "--model", model_name,
-        "--max-repairs", str(max_repairs),
-        "--timeout", str(timeout_sec),
-        "--memory-mb", str(memory_mb),
+        "--out",
+        temp_out,
+        "--model",
+        model_name,
+        "--max-repairs",
+        str(max_repairs),
+        "--timeout",
+        str(timeout_sec),
+        "--memory-mb",
+        str(memory_mb),
         "--json",
     ]
     if allow_unverified:
@@ -746,6 +806,7 @@ def run_single_task_evaluation(
     ram_before: Optional[float] = None
     try:
         from hardware_telemetry import HardwareTelemetry
+
         telem = HardwareTelemetry()
         ram_before = telem.get_system_snapshot().get("avail_ram_mb")
     except Exception:
@@ -753,7 +814,10 @@ def run_single_task_evaluation(
 
     start_time = time.monotonic()
     try:
-        with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+        with (
+            contextlib.redirect_stdout(stdout_buf),
+            contextlib.redirect_stderr(stderr_buf),
+        ):
             exit_code = pai.main(cmd_args)
     except Exception as e:
         exit_code = 99
@@ -785,10 +849,17 @@ def run_single_task_evaluation(
                 continue
 
     pai_passed = (exit_code == 0) and parsed_json.get("success", False)
-    gate_val = "passed" if (pai_passed and parsed_json.get("gate", "passed") == "passed") else "failed"
+    gate_val = (
+        "passed"
+        if (pai_passed and parsed_json.get("gate", "passed") == "passed")
+        else "failed"
+    )
     unverified_staged = bool(
         (not pai_passed)
-        and (os.path.exists(unverified_path) or bool(parsed_json.get("staged_unverified_solution")))
+        and (
+            os.path.exists(unverified_path)
+            or bool(parsed_json.get("staged_unverified_solution"))
+        )
     )
     pai_verdict = "PASS" if pai_passed else "FAIL"
     pass_zshot = bool(parsed_json.get("pass_at_1_zero_shot", False))
@@ -805,8 +876,12 @@ def run_single_task_evaluation(
         err_detail = err_msg
 
     # Determine termination stage and infra failure
-    is_timeout = bool(parsed_json.get("is_timeout", False)) or ("timed out" in str(err_detail or "").lower())
-    is_infra_failure = (err_type == "GENERATOR_ERROR" and is_timeout) or ("http error 5" in str(err_detail or "").lower())
+    is_timeout = bool(parsed_json.get("is_timeout", False)) or (
+        "timed out" in str(err_detail or "").lower()
+    )
+    is_infra_failure = (err_type == "GENERATOR_ERROR" and is_timeout) or (
+        "http error 5" in str(err_detail or "").lower()
+    )
 
     if pai_passed:
         termination_stage = "accepted_pass"
@@ -827,7 +902,9 @@ def run_single_task_evaluation(
     gen_test_hash = parsed_json.get("test_hash")
     gen_test_preview = parsed_json.get("test_code_preview")
     if not gen_test_hash and parsed_json.get("test_code"):
-        gen_test_hash = hashlib.sha256(parsed_json["test_code"].encode("utf-8")).hexdigest()
+        gen_test_hash = hashlib.sha256(
+            parsed_json["test_code"].encode("utf-8")
+        ).hexdigest()
         gen_test_preview = "\n".join(parsed_json["test_code"].splitlines()[:40])
 
     stub_fail_info = None
@@ -838,7 +915,9 @@ def run_single_task_evaluation(
             "detail": parsed_json.get("detail"),
         }
 
-    ast_violations = parsed_json.get("violations") if err_type == "AST_SAFETY_VIOLATION" else None
+    ast_violations = (
+        parsed_json.get("violations") if err_type == "AST_SAFETY_VIOLATION" else None
+    )
     cand_sol = parsed_json.get("candidate_solution")
     gen_test_code = parsed_json.get("test_code")
 
@@ -846,7 +925,11 @@ def run_single_task_evaluation(
     staged_sol = (
         parsed_json.get("staged_solution")
         or parsed_json.get("staged_unverified_solution")
-        or (sol_path if os.path.exists(sol_path) else (unverified_path if os.path.exists(unverified_path) else None))
+        or (
+            sol_path
+            if os.path.exists(sol_path)
+            else (unverified_path if os.path.exists(unverified_path) else None)
+        )
     )
     if not staged_sol and cand_sol:
         try:
@@ -947,6 +1030,7 @@ def run_single_task_evaluation_gate_off(
     ram_before: Optional[float] = None
     try:
         from hardware_telemetry import HardwareTelemetry
+
         telem = HardwareTelemetry()
         ram_before = telem.get_system_snapshot().get("avail_ram_mb")
     except Exception:
@@ -982,6 +1066,7 @@ def run_single_task_evaluation_gate_off(
         sol_code = pai.extract_python_code(raw_sol)
 
         from ast_guard import check_source
+
         guard_rep = check_source(sol_code)
         if not guard_rep.ok:
             ast_violations = [str(x) for x in guard_rep.violations]
@@ -1089,7 +1174,9 @@ _GATE_SCOPE_NOTE = (
 )
 
 
-def _compute_group_metrics(records: List[EvalRecord], arm: str, model: str) -> Dict[str, Any]:
+def _compute_group_metrics(
+    records: List[EvalRecord], arm: str, model: str
+) -> Dict[str, Any]:
     """Computes aggregated evaluation metrics for a single (arm, model) group."""
     tasks = sorted(list({r.task_id for r in records}))
     repeats = sorted(list({r.repeat_idx for r in records}))
@@ -1102,7 +1189,9 @@ def _compute_group_metrics(records: List[EvalRecord], arm: str, model: str) -> D
         total_r = len(r_recs)
         zshot_count = sum(1 for r in r_recs if r.pass_at_1_zero_shot)
         rep3_count = sum(1 for r in r_recs if r.pass_at_1_repair3)
-        gate_passed_count = sum(1 for r in r_recs if r.gate == "passed" or r.pass_at_1_repair3)
+        gate_passed_count = sum(
+            1 for r in r_recs if r.gate == "passed" or r.pass_at_1_repair3
+        )
         unverified_staged_count = sum(1 for r in r_recs if r.unverified_staged)
         unverified_hidden_pass_count = sum(
             1 for r in r_recs if r.unverified_staged and r.hidden_test_result.passed
@@ -1112,37 +1201,50 @@ def _compute_group_metrics(records: List[EvalRecord], arm: str, model: str) -> D
         hidden_pass_count = sum(1 for r in r_recs if r.hidden_test_result.passed)
         infra_count = sum(1 for r in r_recs if r.is_infra_failure)
         pre_sol_count = sum(
-            1 for r in r_recs
-            if (r.termination_stage or "").startswith("pre_solution_")
+            1 for r in r_recs if (r.termination_stage or "").startswith("pre_solution_")
         )
 
-        per_repeat_stats.append({
-            "repeat_idx": r_idx,
-            "total_tasks": total_r,
-            "gate_passed_count": gate_passed_count,
-            "unverified_staged_count": unverified_staged_count,
-            "unverified_hidden_pass_count": unverified_hidden_pass_count,
-            "pass_at_1_zero_shot_count": zshot_count,
-            "pass_at_1_zero_shot_rate": round(zshot_count / total_r, 4) if total_r else 0.0,
-            "pass_at_1_repair3_count": rep3_count,
-            "pass_at_1_repair3_rate": round(rep3_count / total_r, 4) if total_r else 0.0,
-            "hidden_pass_count": hidden_pass_count,
-            "hidden_pass_rate": round(hidden_pass_count / total_r, 4) if total_r else 0.0,
-            "false_accept_count": fa_count,
-            "false_accept_rate": round(fa_count / total_r, 4) if total_r else 0.0,
-            "false_reject_count": fr_count,
-            "false_reject_rate": round(fr_count / total_r, 4) if total_r else 0.0,
-            "infra_failures_count": infra_count,
-            "infra_failures_rate": round(infra_count / total_r, 4) if total_r else 0.0,
-            "pre_solution_rejections_count": pre_sol_count,
-            "pre_solution_rejections_rate": round(pre_sol_count / total_r, 4) if total_r else 0.0,
-        })
+        per_repeat_stats.append(
+            {
+                "repeat_idx": r_idx,
+                "total_tasks": total_r,
+                "gate_passed_count": gate_passed_count,
+                "unverified_staged_count": unverified_staged_count,
+                "unverified_hidden_pass_count": unverified_hidden_pass_count,
+                "pass_at_1_zero_shot_count": zshot_count,
+                "pass_at_1_zero_shot_rate": round(zshot_count / total_r, 4)
+                if total_r
+                else 0.0,
+                "pass_at_1_repair3_count": rep3_count,
+                "pass_at_1_repair3_rate": round(rep3_count / total_r, 4)
+                if total_r
+                else 0.0,
+                "hidden_pass_count": hidden_pass_count,
+                "hidden_pass_rate": round(hidden_pass_count / total_r, 4)
+                if total_r
+                else 0.0,
+                "false_accept_count": fa_count,
+                "false_accept_rate": round(fa_count / total_r, 4) if total_r else 0.0,
+                "false_reject_count": fr_count,
+                "false_reject_rate": round(fr_count / total_r, 4) if total_r else 0.0,
+                "infra_failures_count": infra_count,
+                "infra_failures_rate": round(infra_count / total_r, 4)
+                if total_r
+                else 0.0,
+                "pre_solution_rejections_count": pre_sol_count,
+                "pre_solution_rejections_rate": round(pre_sol_count / total_r, 4)
+                if total_r
+                else 0.0,
+            }
+        )
 
     # Across-repeats task flips (only valid within same arm/model group)
     flips_by_task = {}
     total_flips = 0
     for tid in tasks:
-        tid_recs = sorted([r for r in records if r.task_id == tid], key=lambda x: x.repeat_idx)
+        tid_recs = sorted(
+            [r for r in records if r.task_id == tid], key=lambda x: x.repeat_idx
+        )
         statuses = [r.pass_at_1_repair3 for r in tid_recs]
         has_flip = len(set(statuses)) > 1
         flips_by_task[tid] = {
@@ -1153,24 +1255,55 @@ def _compute_group_metrics(records: List[EvalRecord], arm: str, model: str) -> D
             total_flips += 1
 
     total_records = len(records)
-    total_gate_passed = sum(1 for r in records if r.gate == "passed" or r.pass_at_1_repair3)
+    total_gate_passed = sum(
+        1 for r in records if r.gate == "passed" or r.pass_at_1_repair3
+    )
     total_unverified_staged = sum(1 for r in records if r.unverified_staged)
     total_unverified_hidden_pass = sum(
         1 for r in records if r.unverified_staged and r.hidden_test_result.passed
     )
     total_infra = sum(1 for r in records if r.is_infra_failure)
-    total_pre_sol = sum(1 for r in records if (r.termination_stage or "").startswith("pre_solution_"))
+    total_pre_sol = sum(
+        1 for r in records if (r.termination_stage or "").startswith("pre_solution_")
+    )
     stages_breakdown: Dict[str, int] = {}
     for r in records:
         stage = r.termination_stage or "unknown"
         stages_breakdown[stage] = stages_breakdown.get(stage, 0) + 1
 
-    mean_zshot = sum(s["pass_at_1_zero_shot_rate"] for s in per_repeat_stats) / len(per_repeat_stats) if per_repeat_stats else 0.0
-    mean_rep3 = sum(s["pass_at_1_repair3_rate"] for s in per_repeat_stats) / len(per_repeat_stats) if per_repeat_stats else 0.0
-    mean_fa = sum(s["false_accept_rate"] for s in per_repeat_stats) / len(per_repeat_stats) if per_repeat_stats else 0.0
-    mean_fr = sum(s["false_reject_rate"] for s in per_repeat_stats) / len(per_repeat_stats) if per_repeat_stats else 0.0
-    mean_infra = sum(s["infra_failures_rate"] for s in per_repeat_stats) / len(per_repeat_stats) if per_repeat_stats else 0.0
-    mean_pre_sol = sum(s["pre_solution_rejections_rate"] for s in per_repeat_stats) / len(per_repeat_stats) if per_repeat_stats else 0.0
+    mean_zshot = (
+        sum(s["pass_at_1_zero_shot_rate"] for s in per_repeat_stats)
+        / len(per_repeat_stats)
+        if per_repeat_stats
+        else 0.0
+    )
+    mean_rep3 = (
+        sum(s["pass_at_1_repair3_rate"] for s in per_repeat_stats)
+        / len(per_repeat_stats)
+        if per_repeat_stats
+        else 0.0
+    )
+    mean_fa = (
+        sum(s["false_accept_rate"] for s in per_repeat_stats) / len(per_repeat_stats)
+        if per_repeat_stats
+        else 0.0
+    )
+    mean_fr = (
+        sum(s["false_reject_rate"] for s in per_repeat_stats) / len(per_repeat_stats)
+        if per_repeat_stats
+        else 0.0
+    )
+    (
+        sum(s["infra_failures_rate"] for s in per_repeat_stats) / len(per_repeat_stats)
+        if per_repeat_stats
+        else 0.0
+    )
+    (
+        sum(s["pre_solution_rejections_rate"] for s in per_repeat_stats)
+        / len(per_repeat_stats)
+        if per_repeat_stats
+        else 0.0
+    )
 
     return {
         "arm": arm,
@@ -1187,9 +1320,13 @@ def _compute_group_metrics(records: List[EvalRecord], arm: str, model: str) -> D
         "mean_false_accept_rate": round(mean_fa, 4),
         "mean_false_reject_rate": round(mean_fr, 4),
         "total_infra_failures": total_infra,
-        "infra_failure_rate": round(total_infra / total_records, 4) if total_records else 0.0,
+        "infra_failure_rate": round(total_infra / total_records, 4)
+        if total_records
+        else 0.0,
         "pre_solution_rejection_count": total_pre_sol,
-        "pre_solution_rejection_rate": round(total_pre_sol / total_records, 4) if total_records else 0.0,
+        "pre_solution_rejection_rate": round(total_pre_sol / total_records, 4)
+        if total_records
+        else 0.0,
         "termination_stages_breakdown": stages_breakdown,
         "total_flipping_tasks": total_flips,
         "flipping_task_ids": [t for t, v in flips_by_task.items() if v["flipped"]],
@@ -1248,7 +1385,9 @@ def compute_eval_metrics_from_jsonl(jsonl_path: str) -> Dict[str, Any]:
             err_detail = data.get("error_detail")
             err_d = str(err_detail or "")
             is_infra = bool(data.get("is_infra_failure", False))
-            if not is_infra and ("timed out" in err_d.lower() or "timeout" in err_d.lower()):
+            if not is_infra and (
+                "timed out" in err_d.lower() or "timeout" in err_d.lower()
+            ):
                 is_infra = True
 
             term_stage = data.get("termination_stage")
@@ -1280,7 +1419,9 @@ def compute_eval_metrics_from_jsonl(jsonl_path: str) -> Dict[str, Any]:
                 arm=data.get("arm", "english"),
                 model=data.get("model", "unknown"),
                 model_digest=data.get("model_digest"),
-                temperature=float(data["temperature"]) if data.get("temperature") is not None else None,
+                temperature=float(data["temperature"])
+                if data.get("temperature") is not None
+                else None,
                 seed=int(data["seed"]) if data.get("seed") is not None else None,
                 exit_code=int(data["exit_code"]),
                 pai_verdict=data.get("pai_verdict", "FAIL"),
@@ -1292,7 +1433,9 @@ def compute_eval_metrics_from_jsonl(jsonl_path: str) -> Dict[str, Any]:
                 is_false_accept=bool(data.get("is_false_accept", False)),
                 is_false_reject=bool(data.get("is_false_reject", False)),
                 wall_time_sec=float(data.get("wall_time_sec", 0.0)),
-                host_ram_delta_mb=float(data["host_ram_delta_mb"]) if data.get("host_ram_delta_mb") is not None else None,
+                host_ram_delta_mb=float(data["host_ram_delta_mb"])
+                if data.get("host_ram_delta_mb") is not None
+                else None,
                 staged_solution_path=data.get("staged_solution_path"),
                 error_detail=err_detail,
                 termination_stage=term_stage,
@@ -1329,7 +1472,7 @@ def run_eval_suite(
     Verifies frozen dataset hashes at startup.
     Supports gated production pipeline or gate-off baseline arm.
     """
-    root = find_project_root()
+    find_project_root()
     # 1. Startup hash verification
     verify_eval_set_hashes()
 
@@ -1353,11 +1496,24 @@ def run_eval_suite(
         for r_idx in range(1, repeats + 1):
             if verbose:
                 mode_str = "gate-off baseline" if is_gate_off else "gated pipeline"
-                _log.info("=== Starting Repeat %s / %s (arm: %s, mode: %s, model: %s) ===", r_idx, repeats, arm, mode_str, model_name)
+                _log.info(
+                    "=== Starting Repeat %s / %s (arm: %s, mode: %s, model: %s) ===",
+                    r_idx,
+                    repeats,
+                    arm,
+                    mode_str,
+                    model_name,
+                )
             for t_idx, task in enumerate(tasks, 1):
                 tid = task["id"]
                 if verbose:
-                    _log.info("  [%s/%s] Evaluating %s (%s)...", t_idx, len(tasks), tid, task.get("name"))
+                    _log.info(
+                        "  [%s/%s] Evaluating %s (%s)...",
+                        t_idx,
+                        len(tasks),
+                        tid,
+                        task.get("name"),
+                    )
                 if is_gate_off:
                     rec = run_single_task_evaluation_gate_off(
                         task=task,
@@ -1386,7 +1542,12 @@ def run_eval_suite(
                     )
                 all_records.append(rec)
                 if verbose:
-                    _log.info(" %s (hidden: %s, %.1fs)", rec.pai_verdict, "PASS" if rec.hidden_test_result.passed else "FAIL", rec.wall_time_sec)
+                    _log.info(
+                        " %s (hidden: %s, %.1fs)",
+                        rec.pai_verdict,
+                        "PASS" if rec.hidden_test_result.passed else "FAIL",
+                        rec.wall_time_sec,
+                    )
 
                 if jsonl_file:
                     jsonl_file.write(json.dumps(rec.to_dict()) + "\n")
@@ -1401,19 +1562,62 @@ def run_eval_suite(
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="PAI Evaluation Harness (M2b)")
-    parser.add_argument("--run-eval", action="store_true", help="Execute evaluation run")
-    parser.add_argument("--tasks", type=str, default=None, help="Path to coding tasks JSON file")
-    parser.add_argument("--arm", type=str, default="english", choices=["english", "singlish", "gate_off_english", "gate_off_singlish"], help="Arm name")
-    parser.add_argument("--gate-off", action="store_true", help="Run gate-off baseline (direct solution generation without model self-tests)")
-    parser.add_argument("--allow-unverified", action="store_true", help="Pass --allow-unverified to pai code and report gate-passed vs unverified separately")
-    parser.add_argument("--model", type=str, default="qwen2.5-coder:7b", help="Candidate model name")
-    parser.add_argument("--repeats", type=int, default=3, help="Number of repeats (default: 3)")
-    parser.add_argument("--temperature", type=float, default=0.0, help="Generation temperature (default: 0.0)")
-    parser.add_argument("--seed", type=int, default=42, help="Generation seed (default: 42)")
-    parser.add_argument("--model-timeout", type=float, default=None, help="Model generation HTTP request timeout in seconds")
-    parser.add_argument("--out-jsonl", type=str, default=None, help="Output path for raw JSONL records")
-    parser.add_argument("--compute-metrics", type=str, default=None, help="Recompute metrics from raw JSONL file")
-    parser.add_argument("--json", action="store_true", help="Output metrics summary in JSON format")
+    parser.add_argument(
+        "--run-eval", action="store_true", help="Execute evaluation run"
+    )
+    parser.add_argument(
+        "--tasks", type=str, default=None, help="Path to coding tasks JSON file"
+    )
+    parser.add_argument(
+        "--arm",
+        type=str,
+        default="english",
+        choices=["english", "singlish", "gate_off_english", "gate_off_singlish"],
+        help="Arm name",
+    )
+    parser.add_argument(
+        "--gate-off",
+        action="store_true",
+        help="Run gate-off baseline (direct solution generation without model self-tests)",
+    )
+    parser.add_argument(
+        "--allow-unverified",
+        action="store_true",
+        help="Pass --allow-unverified to pai code and report gate-passed vs unverified separately",
+    )
+    parser.add_argument(
+        "--model", type=str, default="qwen2.5-coder:7b", help="Candidate model name"
+    )
+    parser.add_argument(
+        "--repeats", type=int, default=3, help="Number of repeats (default: 3)"
+    )
+    parser.add_argument(
+        "--temperature",
+        type=float,
+        default=0.0,
+        help="Generation temperature (default: 0.0)",
+    )
+    parser.add_argument(
+        "--seed", type=int, default=42, help="Generation seed (default: 42)"
+    )
+    parser.add_argument(
+        "--model-timeout",
+        type=float,
+        default=None,
+        help="Model generation HTTP request timeout in seconds",
+    )
+    parser.add_argument(
+        "--out-jsonl", type=str, default=None, help="Output path for raw JSONL records"
+    )
+    parser.add_argument(
+        "--compute-metrics",
+        type=str,
+        default=None,
+        help="Recompute metrics from raw JSONL file",
+    )
+    parser.add_argument(
+        "--json", action="store_true", help="Output metrics summary in JSON format"
+    )
 
     args = parser.parse_args(argv)
 
@@ -1435,7 +1639,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         tasks_path = args.tasks or default_tasks
         out_jsonl = args.out_jsonl or os.path.join(
-            root, "docs", "evidence", f"m2b_eval_runs_{args.arm}_{int(time.time())}.jsonl"
+            root,
+            "docs",
+            "evidence",
+            f"m2b_eval_runs_{args.arm}_{int(time.time())}.jsonl",
         )
 
         try:
@@ -1459,30 +1666,73 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 1
 
         _log.info("\n%s", "=" * 60)
-        _log.info("EVALUATION COMPLETE (%s ARM, %s REPEATS)", args.arm.upper(), args.repeats)
+        _log.info(
+            "EVALUATION COMPLETE (%s ARM, %s REPEATS)", args.arm.upper(), args.repeats
+        )
         _log.info("Raw data recorded: %s", out_jsonl)
         _log.info("=" * 60)
         if args.json:
             print(json.dumps(metrics, indent=2))
         else:
             if metrics.get("is_mixed"):
-                _log.info("Mixed evaluation results across %s groups.", metrics["total_groups"])
+                _log.info(
+                    "Mixed evaluation results across %s groups.",
+                    metrics["total_groups"],
+                )
                 for grp, m in metrics["groups"].items():
-                    _log.info("  Group %s: pass@1 (repair<=3): %.1f%%, flips: %s", grp, m["mean_pass_at_1_repair3"] * 100, m["total_flipping_tasks"])
+                    _log.info(
+                        "  Group %s: pass@1 (repair<=3): %.1f%%, flips: %s",
+                        grp,
+                        m["mean_pass_at_1_repair3"] * 100,
+                        m["total_flipping_tasks"],
+                    )
             else:
                 _log.info("Total tasks evaluated : %s", metrics["num_tasks"])
                 _log.info("Total runs            : %s", metrics["total_runs"])
-                _log.info("Gate passed           : %s / %s", metrics.get("gate_passed_count", 0), metrics["total_runs"])
-                _log.info("Gate scope note       : %s", metrics.get("gate_scope_note", ""))
-                _log.info("Unverified staged     : %s / %s (hidden pass: %s)", metrics.get("unverified_staged_count", 0), metrics["total_runs"], metrics.get("unverified_hidden_pass_count", 0))
-                _log.info("pass@1 (zero-shot)    : %.1f%%", metrics["mean_pass_at_1_zero_shot"] * 100)
-                _log.info("pass@1 (repair<=3)    : %.1f%%", metrics["mean_pass_at_1_repair3"] * 100)
-                _log.info("False-accept rate     : %.1f%%", metrics["mean_false_accept_rate"] * 100)
-                _log.info("False-reject rate     : %.1f%%", metrics["mean_false_reject_rate"] * 100)
-                _log.info("Infra failure rate    : %.1f%% (%s runs)", metrics.get("infra_failure_rate", 0.0) * 100, metrics.get("total_infra_failures", 0))
-                _log.info("Pre-solution rejects  : %.1f%% (%s runs)", metrics.get("pre_solution_rejection_rate", 0.0) * 100, metrics.get("pre_solution_rejection_count", 0))
+                _log.info(
+                    "Gate passed           : %s / %s",
+                    metrics.get("gate_passed_count", 0),
+                    metrics["total_runs"],
+                )
+                _log.info(
+                    "Gate scope note       : %s", metrics.get("gate_scope_note", "")
+                )
+                _log.info(
+                    "Unverified staged     : %s / %s (hidden pass: %s)",
+                    metrics.get("unverified_staged_count", 0),
+                    metrics["total_runs"],
+                    metrics.get("unverified_hidden_pass_count", 0),
+                )
+                _log.info(
+                    "pass@1 (zero-shot)    : %.1f%%",
+                    metrics["mean_pass_at_1_zero_shot"] * 100,
+                )
+                _log.info(
+                    "pass@1 (repair<=3)    : %.1f%%",
+                    metrics["mean_pass_at_1_repair3"] * 100,
+                )
+                _log.info(
+                    "False-accept rate     : %.1f%%",
+                    metrics["mean_false_accept_rate"] * 100,
+                )
+                _log.info(
+                    "False-reject rate     : %.1f%%",
+                    metrics["mean_false_reject_rate"] * 100,
+                )
+                _log.info(
+                    "Infra failure rate    : %.1f%% (%s runs)",
+                    metrics.get("infra_failure_rate", 0.0) * 100,
+                    metrics.get("total_infra_failures", 0),
+                )
+                _log.info(
+                    "Pre-solution rejects  : %.1f%% (%s runs)",
+                    metrics.get("pre_solution_rejection_rate", 0.0) * 100,
+                    metrics.get("pre_solution_rejection_count", 0),
+                )
                 _log.info("Flipping tasks count  : %s", metrics["total_flipping_tasks"])
-                _log.info("Significance note     : %s", metrics["significance_disclaimer"])
+                _log.info(
+                    "Significance note     : %s", metrics["significance_disclaimer"]
+                )
         return 0
 
     parser.print_help()
@@ -1492,6 +1742,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 @dataclasses.dataclass
 class CandidateEvalSpec:
     """Content-addressed response/agent candidate specification (ECC harness_eval pattern)."""
+
     config: Dict[str, Any]
     trace_refs: List[str] = dataclasses.field(default_factory=list)
     evidence_refs: List[str] = dataclasses.field(default_factory=list)
@@ -1499,8 +1750,12 @@ class CandidateEvalSpec:
 
     def __post_init__(self) -> None:
         normalized_cfg = json.dumps(self.config, sort_keys=True, separators=(",", ":"))
-        normalized_traces = sorted(str(t).strip() for t in self.trace_refs if str(t).strip())
-        normalized_ev = sorted(str(e).strip() for e in self.evidence_refs if str(e).strip())
+        normalized_traces = sorted(
+            str(t).strip() for t in self.trace_refs if str(t).strip()
+        )
+        normalized_ev = sorted(
+            str(e).strip() for e in self.evidence_refs if str(e).strip()
+        )
         self.trace_refs = normalized_traces
         self.evidence_refs = normalized_ev
         payload = json.dumps(
@@ -1561,18 +1816,22 @@ def evaluate_response_benchmark(
                 ok = all(str(s).lower() in low_r for s in task["expected_substrings"])
             if ok and task.get("forbidden_substrings"):
                 low_r = reply.lower()
-                ok = not any(str(s).lower() in low_r for s in task["forbidden_substrings"])
+                ok = not any(
+                    str(s).lower() in low_r for s in task["forbidden_substrings"]
+                )
 
             tok_est = max(1, (len(reply) + 3) // 4) if reply else 0
             task_passes[tid].append(ok)
-            records.append({
-                "task_id": tid,
-                "seed": seed,
-                "passed": ok,
-                "latency_ms": dt_ms,
-                "tokens_est": tok_est,
-                "error": err,
-            })
+            records.append(
+                {
+                    "task_id": tid,
+                    "seed": seed,
+                    "passed": ok,
+                    "latency_ms": dt_ms,
+                    "tokens_est": tok_est,
+                    "error": err,
+                }
+            )
 
     total = len(records)
     passed = sum(1 for r in records if r["passed"])
@@ -1581,8 +1840,12 @@ def evaluate_response_benchmark(
         "total_runs": total,
         "passed_runs": passed,
         "pass_rate": round(passed / max(1, total), 4),
-        "avg_latency_ms": round(sum(r["latency_ms"] for r in records) / max(1, total), 2),
-        "avg_tokens_est": round(sum(r["tokens_est"] for r in records) / max(1, total), 1),
+        "avg_latency_ms": round(
+            sum(r["latency_ms"] for r in records) / max(1, total), 2
+        ),
+        "avg_tokens_est": round(
+            sum(r["tokens_est"] for r in records) / max(1, total), 1
+        ),
         "consistency_rate": round(consistent_tasks / max(1, len(task_passes)), 4),
         "results": records,
     }
@@ -1603,9 +1866,15 @@ def check_candidate_promotion_gate(
     if int(candidate_metrics.get("total_runs", 0) or 0) <= 0:
         return False, "REJECTED: Candidate has zero evaluation runs."
     if cand_pass < min_pass_rate:
-        return False, f"REJECTED: Candidate pass_rate {cand_pass:.2f} below floor {min_pass_rate:.2f}."
+        return (
+            False,
+            f"REJECTED: Candidate pass_rate {cand_pass:.2f} below floor {min_pass_rate:.2f}.",
+        )
     if cand_pass + 1e-6 < base_pass - 0.02:
-        return False, f"REJECTED: Candidate pass_rate {cand_pass:.2f} regressed below baseline {base_pass:.2f}."
+        return (
+            False,
+            f"REJECTED: Candidate pass_rate {cand_pass:.2f} regressed below baseline {base_pass:.2f}.",
+        )
     if base_lat > 0 and cand_lat > base_lat * max_latency_ratio:
         return False, (
             f"REJECTED: Candidate avg_latency_ms {cand_lat:.1f}ms exceeded "
