@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T63`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T64`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -126,6 +126,17 @@ Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIA
 | Information disclosure | The private key is not sent to CI or stored in the repository; only the 64-byte signature and public manifest are shared. |
 | Denial of service | Missing, invalid, or mismatched signatures stop finalization and delay release. CI still builds an unsigned draft for offline handoff. |
 | Elevation of privilege | Unsigned or wrong-product archives could bypass intended desktop update flow if manually published. `--require-signed` and the finalizer reject them; manual publication without the final gate remains an owner-process residual risk. |
+
+### T64 — Desktop dialog focus trapping, confirmation visibility, and Escape close-handler bypass (B1)
+
+| STRIDE category | Risk and control |
+|---|---|
+| Spoofing | Unlabelled confirmation modals or an overlapping MCP aux drawer could obscure which action or dialog has keyboard focus, causing users to confirm an unintended action. All 12 `.modal-backdrop` dialogs in `desktop/ui/index.html` and `#hugur-mcp-app-drawer` in `desktop/ui/mcp_app_host.js` expose `role="dialog"`, `aria-modal="true"`, and `aria-labelledby`, and the drawer checks `_hasOpenModalBackdrop()` before handling `Escape` or `Tab`. |
+| Tampering | Pressing `Escape` on a confirmation modal (`#online-consent-modal`, `#pai-dialog-modal`, `#model-delete-confirm-modal`, `#api-key-remove-modal`) could bypass its close handler and leave stale state (`toggle-internet.checked`, `_paiModalActiveClose`, `pendingDeleteModel`, `pendingRemoveProviderId`). `setupModalAccessibilityController()` in `desktop/ui/app.js` routes `Escape` through each dialog's dedicated close handler and refuses to raw-hide confirmation modals when the close handler is disabled or unavailable; verified by `tests/test_desktop_modal_a11y.py` in Desktop CI. |
+| Repudiation | Accidental background button activation while a confirmation modal is open would record a user-triggered action the operator did not intend. `Tab`/`Shift+Tab` focus trapping and automatic focus entry/restoration keep keyboard navigation inside the active dialog. Residual: client-side UI focus state is not logged to an external audit trail. |
+| Information disclosure | Duplicate `#btn-toggle-key-visibility` IDs previously bound the `#api-key-modal` password-visibility toggle to the Cloud settings input, risking unintended plaintext reveal of the wrong API key field. Renaming the modal toggle to `#btn-toggle-modal-key-visibility` isolates the two password inputs, verified by static and Chromium tests in `tests/test_desktop_modal_a11y.py`. |
+| Denial of service | A detached trigger element or a dialog with zero focusable children could trap keyboard users or throw on focus restoration. Both `setupModalAccessibilityController()` and `HugurMcpAppHost` fall back to `tabindex="-1"` on the dialog container and `document.body` when triggers detach. |
+| Elevation of privilege | Keyboard focus escaping behind a security confirmation dialog (`#online-consent-modal` or `#pai-dialog-modal`) or `Escape` dismissing a consent modal without resetting `#toggle-internet` could leave online egress or pending HITL state inconsistent. Focus trapping and fail-closed confirmation close-handler routing mitigate keyboard bypass in `desktop/ui/`; backend `confirm: true` and `X-PAI-Token` enforcement on `B1` remain the authoritative server-side boundary. |
 
 | Priority | Threat(s) | Remediated Action | Affected Files | Verification Suite |
 |---|---|---|---|---|

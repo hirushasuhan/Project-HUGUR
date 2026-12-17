@@ -20,6 +20,7 @@ Verifies:
 """
 
 import json
+import os
 import threading
 import unittest
 from collections import Counter
@@ -30,6 +31,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 INDEX_HTML = UI_DIR / "index.html"
+REQUIRE_BROWSER_TESTS = os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS", "").strip() == "1"
 
 try:
     from playwright.sync_api import sync_playwright
@@ -208,11 +210,16 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    HAS_PLAYWRIGHT, "playwright is required for live browser behavioral checks"
+    HAS_PLAYWRIGHT or REQUIRE_BROWSER_TESTS,
+    "playwright is required for live browser behavioral checks",
 )
 class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if not HAS_PLAYWRIGHT:
+            raise AssertionError(
+                "HUGUR_REQUIRE_BROWSER_TESTS=1 is set, but playwright is not installed."
+            )
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockDesktopBridgeHandler)
         cls.port = cls.server.server_address[1]
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
@@ -474,6 +481,154 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         self.assertEqual(no_focus_res["activeOnOpen"], "preflight-modal")
         self.assertEqual(no_focus_res["activeOnTab"], "preflight-modal")
         self.assertTrue(no_focus_res["hidden"])
+
+    def test_escape_cannot_bypass_confirmation_close_handler_or_leave_stale_state(self):
+        # 1. Negative control on #online-consent-modal: when close/cancel handlers are
+        #    disabled, Escape must NOT raw-hide the confirmation modal or bypass the
+        #    handler; once enabled, Escape must close via the handler and clear state.
+        online_res = self.page.evaluate(
+            """async () => {
+                const tog = document.getElementById('toggle-internet');
+                const modal = document.getElementById('online-consent-modal');
+                const btnClose = document.getElementById('btn-close-online-consent-modal');
+                const btnCancel = document.getElementById('btn-cancel-online-consent-modal');
+                const btnConfirm = document.getElementById('btn-confirm-online-consent-modal');
+
+                tog.checked = true;
+                tog.dispatchEvent(new Event('change', { bubbles: true }));
+                await new Promise(r => setTimeout(r, 20));
+
+                btnClose.disabled = true;
+                btnCancel.disabled = true;
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+
+                const blockedStillVisible = !modal.classList.contains('hidden') && modal.style.display !== 'none';
+                const blockedFocusInside = modal.contains(document.activeElement);
+
+                btnClose.disabled = false;
+                btnCancel.disabled = false;
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+
+                const closedAfterEnable = modal.classList.contains('hidden') || modal.style.display === 'none';
+                const toggleReset = tog.checked === false;
+
+                // Clicking confirm after Escape must not apply stale pendingOnlineConsentMode
+                btnConfirm.click();
+                await new Promise(r => setTimeout(r, 20));
+                const staleConfirmApplied = tog.checked === true;
+
+                return {
+                    blockedStillVisible,
+                    blockedFocusInside,
+                    closedAfterEnable,
+                    toggleReset,
+                    staleConfirmApplied,
+                };
+            }"""
+        )
+        self.assertTrue(online_res["blockedStillVisible"])
+        self.assertTrue(online_res["blockedFocusInside"])
+        self.assertTrue(online_res["closedAfterEnable"])
+        self.assertTrue(online_res["toggleReset"])
+        self.assertFalse(online_res["staleConfirmApplied"])
+
+        # 2. Negative control on #pai-dialog-modal: when close/cancel buttons are
+        #    disabled, Escape must NOT raw-hide the dialog or orphan _paiModalActiveClose;
+        #    once enabled, Escape must resolve the confirm promise with false and clear state.
+        pai_res = self.page.evaluate(
+            """async () => {
+                const modal = document.getElementById('pai-dialog-modal');
+                const btnClose = document.getElementById('pai-dialog-close');
+                const btnCancel = document.getElementById('pai-dialog-cancel');
+                let settled = false;
+                let resolvedValue = 'UNSET';
+                const p = showPaiConfirm({
+                    title: 'Confirm Security Action',
+                    message: 'Proceed with protected action?',
+                }).then((val) => {
+                    settled = true;
+                    resolvedValue = val;
+                    return val;
+                });
+                await new Promise(r => setTimeout(r, 20));
+
+                btnClose.disabled = true;
+                btnCancel.disabled = true;
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+
+                const blockedStillVisible = !modal.classList.contains('hidden') && modal.style.display !== 'none';
+                const blockedSettled = settled;
+                const blockedHasActiveClose = typeof _paiModalActiveClose === 'function';
+
+                btnClose.disabled = false;
+                btnCancel.disabled = false;
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await p;
+                await new Promise(r => setTimeout(r, 20));
+
+                return {
+                    blockedStillVisible,
+                    blockedSettled,
+                    blockedHasActiveClose,
+                    resolvedValue,
+                    activeCloseAfterEscape: _paiModalActiveClose,
+                    hiddenAfterEscape: modal.classList.contains('hidden') || modal.style.display === 'none',
+                };
+            }"""
+        )
+        self.assertTrue(pai_res["blockedStillVisible"])
+        self.assertFalse(pai_res["blockedSettled"])
+        self.assertTrue(pai_res["blockedHasActiveClose"])
+        self.assertIs(pai_res["resolvedValue"], False)
+        self.assertIsNone(pai_res["activeCloseAfterEscape"])
+        self.assertTrue(pai_res["hiddenAfterEscape"])
+
+        # 3. Stale confirmation state check on #model-delete-confirm-modal and #api-key-remove-modal
+        stale_res = self.page.evaluate(
+            """async () => {
+                pendingDeleteModel = 'llama3:latest';
+                pendingDeleteBtn = document.getElementById('btn-send');
+                const delModal = document.getElementById('model-delete-confirm-modal');
+                delModal.classList.remove('hidden');
+                delModal.style.display = 'flex';
+                await new Promise(r => setTimeout(r, 20));
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+                const delHidden = delModal.classList.contains('hidden') || delModal.style.display === 'none';
+                const delModelCleared = pendingDeleteModel === null;
+                const delBtnCleared = pendingDeleteBtn === null;
+
+                pendingRemoveProviderId = 'openai';
+                pendingRemoveProviderName = 'OpenAI';
+                const remModal = document.getElementById('api-key-remove-modal');
+                remModal.classList.remove('hidden');
+                remModal.style.display = 'flex';
+                await new Promise(r => setTimeout(r, 20));
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+                const remHidden = remModal.classList.contains('hidden') || remModal.style.display === 'none';
+                const remIdCleared = pendingRemoveProviderId === null;
+                const remNameCleared = pendingRemoveProviderName === null;
+
+                return {
+                    delHidden,
+                    delModelCleared,
+                    delBtnCleared,
+                    remHidden,
+                    remIdCleared,
+                    remNameCleared,
+                };
+            }"""
+        )
+        self.assertTrue(stale_res["delHidden"])
+        self.assertTrue(stale_res["delModelCleared"])
+        self.assertTrue(stale_res["delBtnCleared"])
+        self.assertTrue(stale_res["remHidden"])
+        self.assertTrue(stale_res["remIdCleared"])
+        self.assertTrue(stale_res["remNameCleared"])
 
     def test_mcp_app_drawer_aria_focus_trap_and_escape(self):
         self.page.evaluate("() => document.getElementById('btn-send').focus()")

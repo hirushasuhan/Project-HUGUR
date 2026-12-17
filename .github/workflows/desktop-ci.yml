@@ -43,6 +43,7 @@ jobs:
               ".github/workflows/desktop-*.yml",
               "research/openui_spec.json",
               "desktop/openui_bundle/package-lock.json",
+              "tests/test_desktop_modal_a11y.py",
           )
 
           def matches_desktop(path: str) -> bool:
@@ -157,6 +158,29 @@ jobs:
         run: |
           python desktop/scripts/validate_tauri_config.py
           python -m unittest discover -s desktop/scripts -p "test_*.py" -v
+
+      - name: Install Playwright and Chromium for Desktop UI Browser Tests
+        run: |
+          python -m pip install --upgrade pip
+          pip install playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Run Desktop Modal & Drawer Accessibility Browser Tests (Zero Skips)
+        env:
+          HUGUR_REQUIRE_BROWSER_TESTS: "1"
+        run: |
+          python -c "
+          import sys, unittest
+          suite = unittest.TestLoader().loadTestsFromName('tests.test_desktop_modal_a11y')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              for test, tb in result.failures + result.errors:
+                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
+                  print(f'::error title=desktop_modal_a11y {test}::{msg}')
+              for test, reason in result.skipped:
+                  print(f'::error title=desktop_modal_a11y skipped {test}::{reason}')
+              sys.exit(f'FATAL: desktop modal a11y suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          "
 
   desktop-ci-gate:
     name: Desktop CI Gate

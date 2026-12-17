@@ -17264,6 +17264,13 @@ function setupModalAccessibilityController() {
     }
   }
 
+  const CONFIRMATION_MODAL_IDS = new Set([
+    "online-consent-modal",
+    "pai-dialog-modal",
+    "model-delete-confirm-modal",
+    "api-key-remove-modal",
+  ]);
+
   function closeModalById(modal) {
     if (!modal) return;
     switch (modal.id) {
@@ -17276,9 +17283,8 @@ function setupModalAccessibilityController() {
       case "model-delete-confirm-modal":
         if (typeof closeDeleteModelModal === "function") {
           closeDeleteModelModal();
-          return;
         }
-        break;
+        return;
       case "model-install-modal": {
         const btn = document.getElementById("btn-close-install-modal");
         if (btn) {
@@ -17312,16 +17318,20 @@ function setupModalAccessibilityController() {
       case "api-key-remove-modal":
         if (typeof closeRemoveKeyModal === "function") {
           closeRemoveKeyModal();
-          return;
         }
-        break;
+        return;
       case "online-consent-modal": {
         const btn = document.getElementById("btn-close-online-consent-modal");
-        if (btn) {
+        if (btn && !btn.disabled) {
           btn.click();
           return;
         }
-        break;
+        const cancelBtn = document.getElementById("btn-cancel-online-consent-modal");
+        if (cancelBtn && !cancelBtn.disabled) {
+          cancelBtn.click();
+          return;
+        }
+        return;
       }
       case "update-modal": {
         const btn = document.getElementById("btn-close-update-modal");
@@ -17333,11 +17343,16 @@ function setupModalAccessibilityController() {
       }
       case "pai-dialog-modal": {
         const btn = document.getElementById("pai-dialog-close");
-        if (btn) {
+        if (btn && !btn.disabled) {
           btn.click();
           return;
         }
-        break;
+        const cancelBtn = document.getElementById("pai-dialog-cancel");
+        if (cancelBtn && !cancelBtn.disabled) {
+          cancelBtn.click();
+          return;
+        }
+        return;
       }
       case "memory-optimizer-modal":
         if (typeof closeMemoryOptimizerModal === "function") {
@@ -17355,6 +17370,10 @@ function setupModalAccessibilityController() {
       }
       default:
         break;
+    }
+
+    if (CONFIRMATION_MODAL_IDS.has(modal.id)) {
+      return;
     }
 
     const fallbackClose = modal.querySelector(".btn-close-modal");
@@ -17407,6 +17426,13 @@ function setupModalAccessibilityController() {
       e.stopPropagation();
       closeModalById(topModal);
       syncOpenModals();
+      if (
+        isModalVisible(topModal) &&
+        (!topModal.contains(document.activeElement) ||
+          (document.activeElement && document.activeElement.disabled))
+      ) {
+        focusIntoModal(topModal);
+      }
       return;
     }
 
