@@ -1566,13 +1566,32 @@ def _read_storage_stats(target_path: Optional[str] = None) -> Dict[str, Any]:
         return {"drive": root, "total_gb": None, "used_gb": None, "free_gb": None}
 
 
+_TELEMETRY_LOCK = threading.Lock()
+_PERSISTENT_TELEMETRY: Optional[Any] = None
+_PERSISTENT_TELEMETRY_KEY: Optional[Tuple[str, Any]] = None
+
+
+def _get_persistent_telemetry(cpu_sample_ms: int) -> Any:
+    """Returns a reusable HardwareTelemetry instance keyed by (platform, class) so CPU delta skips sleep."""
+    global _PERSISTENT_TELEMETRY, _PERSISTENT_TELEMETRY_KEY
+    telemetry_cls = hardware_telemetry.HardwareTelemetry
+    key = (sys.platform, telemetry_cls)
+    with _TELEMETRY_LOCK:
+        if _PERSISTENT_TELEMETRY is None or _PERSISTENT_TELEMETRY_KEY != key:
+            _PERSISTENT_TELEMETRY = telemetry_cls(cpu_sample_ms=cpu_sample_ms)
+            _PERSISTENT_TELEMETRY_KEY = key
+        else:
+            _PERSISTENT_TELEMETRY.cpu_sample_ms = cpu_sample_ms
+        return _PERSISTENT_TELEMETRY
+
+
 def get_deep_hardware_snapshot(
     cpu_sample_ms: int = 20, storage_path: Optional[str] = None
 ) -> Dict[str, Any]:
     """Returns full deep hardware snapshot combining Kernel32/PSAPI, CPU ISA, NVML/DXGI GPUs, and Tier Budget."""
-    base_snap = hardware_telemetry.HardwareTelemetry(
-        cpu_sample_ms=cpu_sample_ms
-    ).get_system_snapshot()
+    telemetry = _get_persistent_telemetry(cpu_sample_ms=cpu_sample_ms)
+    with _TELEMETRY_LOCK:
+        base_snap = telemetry.get_system_snapshot()
     static_meta = _query_static_host_metadata()
     mem_commit = read_memory_commit_info()
     gpu_info = probe_gpus()

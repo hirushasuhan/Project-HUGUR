@@ -17,7 +17,9 @@ Security Invariants:
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import contextlib
+import http.client
 import json
 import logging
 import math
@@ -833,19 +835,61 @@ def assess_model_hardware_fit(
     )
 
 
+_GGUF_QUANT_RE = re.compile(
+    r"(?:^|[-_.])((?:IQ[1-4]_(?:XXS|XS|S|M|NL)|Q[2-8]_(?:K_(?:XS|S|M|L|XL)|[01]|K)|TQ[12]_0|PTQ1_0|MXFP4|BF16|F16|F32))(?:$|[-_.])",
+    re.IGNORECASE,
+)
+
+
+def parse_gguf_quantization(filename: str) -> str:
+    """Extracts canonical GGUF quantization label (e.g. Q4_K_M, Q8_0, IQ4_XS) from a filename."""
+    stem = Path(str(filename or "")).stem
+    m = _GGUF_QUANT_RE.search(stem)
+    if m:
+        return m.group(1).upper()
+    return "GGUF"
+
+
+def _iter_safe_gguf_files(root_dir: Path, max_depth: int = 1) -> List[Path]:
+    """Iterates non-symlink .gguf files under root_dir up to max_depth without traversing symlinked directories."""
+    found: List[Path] = []
+    if not root_dir.is_dir() or ingest._is_symlink_or_reparse(str(root_dir)):
+        return found
+
+    def _walk(cur: Path, depth: int) -> None:
+        try:
+            entries = sorted(cur.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            return
+        for entry in entries:
+            if ingest._is_symlink_or_reparse(str(entry)):
+                continue
+            if entry.is_file() and entry.suffix.lower() == ".gguf":
+                found.append(entry)
+            elif entry.is_dir() and depth < max_depth:
+                _walk(entry, depth + 1)
+
+    _walk(root_dir, 1)
+    return found
+
+
 class SidecarRuntimeManager:
-    """Manages local llama.cpp (Ternary Bonsai 2.5) and stable-diffusion.cpp processes & models."""
+    """Manages local llama.cpp (Ternary Bonsai 2.5 + GGUF) and stable-diffusion.cpp processes & models."""
 
     def __init__(
         self,
         llama_endpoint: str = LLAMA_SIDECAR_ENDPOINT,
         storage_root: Optional[str | Path] = None,
         extra_roots: Optional[List[str | Path]] = None,
+        external_gguf_roots: Optional[List[str | Path]] = None,
     ) -> None:
         self.llama_endpoint = _validate_loopback_url(llama_endpoint)
         self.storage_root = Path(str(storage_root)) if storage_root else None
         self.extra_roots: List[Path] = [
             Path(str(r)) for r in (extra_roots or []) if str(r or "").strip()
+        ]
+        self.external_gguf_roots: List[Path] = [
+            Path(str(r)) for r in (external_gguf_roots or []) if str(r or "").strip()
         ]
         self._llama_lock = threading.RLock()
         self._llama_proc: Optional[subprocess.Popen] = None
@@ -909,62 +953,176 @@ class SidecarRuntimeManager:
             target=_reap_loop, name="pai_llama_idle_reaper", daemon=True
         ).start()
 
+    @staticmethod
+    def _loopback_http_get(
+        base: str, path: str, timeout: float, max_bytes: int = 512 * 1024
+    ) -> Tuple[int, bytes]:
+        parsed = urllib.parse.urlparse(base)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        prefix = parsed.path.rstrip("/")
+        req_path = f"{prefix}{path}"
+        conn_cls = (
+            http.client.HTTPSConnection
+            if parsed.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        conn = conn_cls(host, port, timeout=max(0.05, float(timeout)))
+        try:
+            conn.request("GET", req_path, headers={"User-Agent": "PAI-Sidecar/1.0"})
+            resp = conn.getresponse()
+            body = resp.read(max_bytes) if max_bytes > 0 else b""
+            return int(resp.status), body
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
     def is_llama_server_running(self, timeout: float = 0.8) -> bool:
         try:
-            url = _validate_loopback_url(self.llama_endpoint) + "/health"
-            req = urllib.request.Request(url, headers={"User-Agent": "PAI-Sidecar/1.0"})
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener.open(req, timeout=timeout) as resp:
-                return resp.status == 200
+            base = _validate_loopback_url(self.llama_endpoint)
+            status, _ = self._loopback_http_get(
+                base, "/health", timeout, max_bytes=4096
+            )
+            return status == 200
         except Exception:
             return False
 
+    def _fetch_llama_health(self, base: str, timeout: float) -> bool:
+        try:
+            status, _ = self._loopback_http_get(
+                base, "/health", timeout, max_bytes=4096
+            )
+            return status == 200
+        except Exception:
+            return False
+
+    def _fetch_llama_slots(self, base: str, timeout: float) -> List[Any]:
+        try:
+            status, body = self._loopback_http_get(
+                base, "/slots", timeout, max_bytes=512 * 1024
+            )
+            if status != 200:
+                return []
+            raw = json.loads(body.decode("utf-8", errors="replace"))
+            if isinstance(raw, list):
+                return raw[:16]
+        except Exception:
+            return []
+        return []
+
+    def _fetch_llama_metrics(self, base: str, timeout: float) -> Dict[str, float]:
+        try:
+            status, body = self._loopback_http_get(
+                base, "/metrics", timeout, max_bytes=256 * 1024
+            )
+            if status != 200:
+                return {}
+            txt = body.decode("utf-8", errors="replace")
+            excerpt: Dict[str, float] = {}
+            for line in txt.splitlines():
+                if not line or line.startswith("#"):
+                    continue
+                for key in (
+                    "llamacpp:kv_cache_usage_ratio",
+                    "llamacpp:tokens_predicted_seconds_total",
+                    "llamacpp:requests_processing",
+                ):
+                    if line.startswith(key):
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            try:
+                                excerpt[key] = float(parts[-1])
+                            except ValueError:
+                                pass
+            return excerpt
+        except Exception:
+            return {}
+
     def get_llama_runtime_telemetry(self, timeout: float = 0.8) -> Dict[str, Any]:
-        """Polls loopback llama-server `/slots` and `/metrics` for live KV-cache & slot state."""
+        """Polls loopback llama-server `/slots` and `/metrics` in parallel within a shared timeout."""
         out: Dict[str, Any] = {"running": False, "slots": [], "metrics_excerpt": {}}
-        if not self.is_llama_server_running(timeout=timeout):
+        budget = max(0.05, float(timeout))
+        deadline = time.monotonic() + budget
+        base = _validate_loopback_url(self.llama_endpoint)
+        with self._llama_lock:
+            proc = self._llama_proc
+        managed_alive = proc is not None and proc.poll() is None
+
+        if managed_alive:
+            executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=3, thread_name_prefix="pai_sidecar_probe"
+            )
+            try:
+                fut_health = executor.submit(self._fetch_llama_health, base, budget)
+                fut_slots = executor.submit(self._fetch_llama_slots, base, budget)
+                fut_metrics = executor.submit(self._fetch_llama_metrics, base, budget)
+                remaining = max(0.0, deadline - time.monotonic())
+                concurrent.futures.wait(
+                    (fut_health, fut_slots, fut_metrics), timeout=remaining
+                )
+                healthy = False
+                if fut_health.done() and not fut_health.cancelled():
+                    try:
+                        healthy = bool(fut_health.result())
+                    except Exception:
+                        healthy = False
+                if not healthy:
+                    return out
+                out["running"] = True
+                if fut_slots.done() and not fut_slots.cancelled():
+                    try:
+                        slots_val = fut_slots.result()
+                        if isinstance(slots_val, list):
+                            out["slots"] = slots_val
+                    except Exception:
+                        out["slots"] = []
+                if fut_metrics.done() and not fut_metrics.cancelled():
+                    try:
+                        metrics_val = fut_metrics.result()
+                        if isinstance(metrics_val, dict):
+                            out["metrics_excerpt"] = metrics_val
+                    except Exception:
+                        out["metrics_excerpt"] = {}
+                return out
+            finally:
+                executor.shutdown(wait=False, cancel_futures=True)
+
+        if not self.is_llama_server_running(timeout=budget):
             return out
         out["running"] = True
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        base = _validate_loopback_url(self.llama_endpoint)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            return out
+        rem_timeout = max(0.05, remaining)
+        executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=2, thread_name_prefix="pai_sidecar_probe"
+        )
         try:
-            req = urllib.request.Request(
-                f"{base}/slots", headers={"User-Agent": "PAI-Sidecar/1.0"}
+            fut_slots = executor.submit(self._fetch_llama_slots, base, rem_timeout)
+            fut_metrics = executor.submit(self._fetch_llama_metrics, base, rem_timeout)
+            concurrent.futures.wait(
+                (fut_slots, fut_metrics),
+                timeout=max(0.0, deadline - time.monotonic()),
             )
-            with opener.open(req, timeout=timeout) as resp:
-                raw = json.loads(
-                    resp.read(512 * 1024).decode("utf-8", errors="replace")
-                )
-                if isinstance(raw, list):
-                    out["slots"] = raw[:16]
-        except Exception:
-            pass
-        try:
-            req_m = urllib.request.Request(
-                f"{base}/metrics", headers={"User-Agent": "PAI-Sidecar/1.0"}
-            )
-            with opener.open(req_m, timeout=timeout) as resp_m:
-                txt = resp_m.read(256 * 1024).decode("utf-8", errors="replace")
-                excerpt: Dict[str, float] = {}
-                for line in txt.splitlines():
-                    if not line or line.startswith("#"):
-                        continue
-                    for key in (
-                        "llamacpp:kv_cache_usage_ratio",
-                        "llamacpp:tokens_predicted_seconds_total",
-                        "llamacpp:requests_processing",
-                    ):
-                        if line.startswith(key):
-                            parts = line.split()
-                            if len(parts) >= 2:
-                                try:
-                                    excerpt[key] = float(parts[-1])
-                                except ValueError:
-                                    pass
-                out["metrics_excerpt"] = excerpt
-        except Exception:
-            pass
-        return out
+            if fut_slots.done() and not fut_slots.cancelled():
+                try:
+                    slots_val = fut_slots.result()
+                    if isinstance(slots_val, list):
+                        out["slots"] = slots_val
+                except Exception:
+                    out["slots"] = []
+            if fut_metrics.done() and not fut_metrics.cancelled():
+                try:
+                    metrics_val = fut_metrics.result()
+                    if isinstance(metrics_val, dict):
+                        out["metrics_excerpt"] = metrics_val
+                except Exception:
+                    out["metrics_excerpt"] = {}
+            return out
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
     def stop_llama_server(self) -> None:
         with self._llama_lock:
@@ -991,6 +1149,11 @@ class SidecarRuntimeManager:
         fallback = _get_pai_home() / "models" / "gguf"
         if fallback not in dirs and fallback.is_dir():
             dirs.append(fallback)
+        for ext_root in self.external_gguf_roots:
+            if not ext_root.is_dir() or ingest._is_symlink_or_reparse(str(ext_root)):
+                continue
+            if ext_root not in dirs:
+                dirs.append(ext_root)
         return dirs
 
     def _image_search_dirs(self) -> List[Path]:
@@ -1005,36 +1168,74 @@ class SidecarRuntimeManager:
         return dirs
 
     def list_installed_gguf_models(self) -> List[Dict[str, Any]]:
-        """Scans configured model storage & fallback ~/.pai/models/gguf for GGUF weights."""
+        """Scans configured model storage, ~/.pai/models/gguf, and external GGUF roots for GGUF weights."""
         out: List[Dict[str, Any]] = []
         seen: set[str] = set()
         meta_by_file = {m["filename"].lower(): m for m in BONSAI_MODEL_CATALOG}
-        for gdir in self._gguf_search_dirs():
-            if not gdir.is_dir():
+        ext_norm_set: set[str] = set()
+        for ext_r in self.external_gguf_roots:
+            try:
+                if ext_r.is_dir() and not ingest._is_symlink_or_reparse(str(ext_r)):
+                    ext_norm_set.add(os.path.normcase(str(ext_r.resolve())))
+            except OSError:
                 continue
-            for f in sorted(gdir.glob("*.gguf")):
+
+        for gdir in self._gguf_search_dirs():
+            if not gdir.is_dir() or ingest._is_symlink_or_reparse(str(gdir)):
+                continue
+            try:
+                is_external = os.path.normcase(str(gdir.resolve())) in ext_norm_set
+            except OSError:
+                is_external = False
+            max_depth = 3 if is_external else 1
+            for f in _iter_safe_gguf_files(gdir, max_depth=max_depth):
                 if ingest._is_symlink_or_reparse(str(f)):
+                    continue
+                gguf_meta = model_resource_manager.inspect_gguf_metadata(f)
+                if is_external and not gguf_meta.get("valid"):
                     continue
                 meta = meta_by_file.get(f.name.lower())
                 name = meta["name"] if meta else f.stem.lower()
                 if name in seen:
                     continue
                 seen.add(name)
-                size_gb = round(f.stat().st_size / (1024**3), 2)
-                out.append(
-                    {
-                        "name": name,
-                        "path": str(f),
-                        "size_gb": size_gb,
-                        "runtime": meta.get("runtime", "llama.cpp")
-                        if meta
-                        else "llama.cpp",
-                        "model_type": "text",
-                        "category": "Coding & Agentic Reasoning (Ternary 27B)",
-                        "mmproj_path": "",
-                        "external": False,
-                    }
+                try:
+                    raw_bytes = f.stat().st_size
+                except OSError:
+                    continue
+                size_gb = round(raw_bytes / (1024**3), 2)
+                file_size_gb = (
+                    float(gguf_meta["file_size_gb"])
+                    if gguf_meta.get("valid")
+                    else round(raw_bytes / (1024**3), 3)
                 )
+                entry: Dict[str, Any] = {
+                    "name": name,
+                    "path": str(f),
+                    "size_gb": size_gb,
+                    "file_size_gb": file_size_gb,
+                    "runtime": meta.get("runtime", "llama.cpp")
+                    if meta
+                    else "llama.cpp",
+                    "model_type": "text",
+                    "quantization": parse_gguf_quantization(f.name),
+                    "is_external": is_external,
+                    "external": is_external,
+                    "source_root": str(gdir),
+                    "mmproj_path": "",
+                    "category": (
+                        meta.get("category", "Coding & Agentic Reasoning (Ternary 27B)")
+                        if meta
+                        else (
+                            "Imported Local GGUF" if is_external else "Local GGUF Model"
+                        )
+                    ),
+                }
+                if gguf_meta.get("valid"):
+                    entry["arch"] = str(gguf_meta.get("arch") or "llama")
+                    entry["native_ctx"] = int(gguf_meta.get("native_ctx") or 8192)
+                    entry["gguf_name"] = str(gguf_meta.get("name") or f.stem)
+                out.append(entry)
         # Merge externally indexed GGUF models from ~/.pai/gguf_index.json
         try:
             if __package__:
@@ -1048,7 +1249,7 @@ class SidecarRuntimeManager:
                     continue
                 if ingest._is_symlink_or_reparse(ipath):
                     continue
-                if iname.lower() in seen:
+                if iname.lower() in seen or iname in seen:
                     continue
                 seen.add(iname.lower())
                 out.append(
@@ -1066,11 +1267,13 @@ class SidecarRuntimeManager:
                         "quantization": im.get("quantization") or "GGUF",
                         "mmproj_path": str(im.get("mmproj_path") or ""),
                         "watch_folder": str(im.get("watch_folder") or ""),
+                        "source_root": str(im.get("watch_folder") or ""),
+                        "is_external": True,
                         "external": True,
                     }
                 )
-        except Exception:
-            pass
+        except Exception as _exc:
+            _log.debug("Skipping LocalGGUFIndexer merge: %s", _exc)
         return out
 
     def list_installed_local_image_models(self) -> List[Dict[str, Any]]:
@@ -1257,7 +1460,7 @@ class SidecarRuntimeManager:
                     if bin_path is None:
                         return False, (
                             f"llama-server executable not found for {'PrismML ternary' if is_ternary else 'llama.cpp'}. "
-                            "Click Install Model on ternary-bonsai-2.5-27b-q2_0 (or ptq1_0) to auto-provision."
+                            "Install a GGUF model from Model Manager to auto-provision llama-server."
                         )
 
                     if not target_gguf.is_file() or ingest._is_symlink_or_reparse(

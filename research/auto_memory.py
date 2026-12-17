@@ -18,6 +18,7 @@ import html
 import json
 import os
 import re
+import stat
 import threading
 import time
 from contextlib import contextmanager
@@ -106,12 +107,98 @@ def get_memory_directory(workspace_path: Optional[str] = None) -> Path:
     return home_mem
 
 
+@dataclass(frozen=True, slots=True)
+class _CachedMemoryType:
+    """Stat-validated cache snapshot for one auto-memory category file."""
+
+    stat_sig: Optional[Tuple[int, int, int]]  # (st_mtime_ns, st_size, st_ino) or None
+    records: Dict[str, Dict[str, Any]]
+    entries: Tuple[MemoryEntry, ...]
+    formatted_lines: Tuple[str, ...]
+
+
+def _stat_is_symlink_or_reparse(st: os.stat_result) -> bool:
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", None)
+    if attrs is None:
+        return False
+    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
+def _clone_memory_entry(entry: MemoryEntry) -> MemoryEntry:
+    return MemoryEntry(
+        key=entry.key,
+        mem_type=entry.mem_type,
+        content=entry.content,
+        source=entry.source,
+        tags=list(entry.tags),
+        created_at=entry.created_at,
+        updated_at=entry.updated_at,
+    )
+
+
 class AutoMemoryManager:
     """Manages persistent categorized memory entries."""
 
     def __init__(self, workspace_path: Optional[str] = None):
         self.workspace_path = workspace_path
         self.base_dir = get_memory_directory(workspace_path)
+        self._cache_lock = threading.RLock()
+        self._type_cache: Dict[str, _CachedMemoryType] = {}
+
+    def _invalidate_type_cache(self, mem_type: Optional[str] = None) -> None:
+        with self._cache_lock:
+            if mem_type is None:
+                self._type_cache.clear()
+            else:
+                self._type_cache.pop(mem_type, None)
+
+    @staticmethod
+    def _stat_sig_for_file(target_f: Path) -> Optional[Tuple[int, int, int]]:
+        try:
+            st = os.lstat(target_f)
+            if _stat_is_symlink_or_reparse(st) or not stat.S_ISREG(st.st_mode):
+                return None
+            return (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            return None
+
+    def _get_cached_type(self, mem_type: str) -> _CachedMemoryType:
+        target_f = self._file_for_type(mem_type)
+        stat_sig = self._stat_sig_for_file(target_f)
+        with self._cache_lock:
+            cached = self._type_cache.get(mem_type)
+            if cached is not None and cached.stat_sig == stat_sig:
+                return cached
+
+        if stat_sig is None:
+            empty = _CachedMemoryType(
+                stat_sig=None, records={}, entries=(), formatted_lines=()
+            )
+            with self._cache_lock:
+                self._type_cache[mem_type] = empty
+            return empty
+
+        records = self._read_type_file(mem_type, strict=False)
+        entries_list: List[MemoryEntry] = []
+        for item in records.values():
+            try:
+                entries_list.append(MemoryEntry(**item))
+            except Exception:
+                pass
+        entries_list.sort(key=lambda e: e.updated_at, reverse=True)
+        entries_tuple = tuple(entries_list)
+        formatted_tuple = tuple(self._format_safe_entry(e) for e in entries_tuple)
+        snapshot = _CachedMemoryType(
+            stat_sig=stat_sig,
+            records=records,
+            entries=entries_tuple,
+            formatted_lines=formatted_tuple,
+        )
+        with self._cache_lock:
+            self._type_cache[mem_type] = snapshot
+        return snapshot
 
     def _file_for_type(self, mem_type: str) -> Path:
         if mem_type not in VALID_MEMORY_TYPES:
@@ -182,6 +269,20 @@ class AutoMemoryManager:
     ) -> Dict[str, Dict[str, Any]]:
         target_f = self._file_for_type(mem_type)
         try:
+            st = os.lstat(target_f)
+        except FileNotFoundError:
+            return {}
+        except Exception:
+            if strict:
+                raise
+            return {}
+        if _stat_is_symlink_or_reparse(st) or not stat.S_ISREG(st.st_mode):
+            if strict:
+                raise ValueError(
+                    f"Refusing to read non-regular or symlinked memory file '{target_f.name}'."
+                )
+            return {}
+        try:
             raw = target_f.read_text(encoding="utf-8")
         except FileNotFoundError:
             return {}
@@ -209,7 +310,24 @@ class AutoMemoryManager:
 
     def _write_type_file(self, mem_type: str, data: Dict[str, Dict[str, Any]]) -> None:
         target_f = self._file_for_type(mem_type)
-        atomic_write_json(target_f, data, indent=2, ensure_ascii=False, mode=0o600)
+        try:
+            st = os.lstat(target_f)
+        except FileNotFoundError:
+            st = None
+        if st is not None and (
+            _stat_is_symlink_or_reparse(st) or not stat.S_ISREG(st.st_mode)
+        ):
+            raise ValueError(
+                f"Refusing to write non-regular or symlinked memory file '{target_f.name}'."
+            )
+        atomic_write_json(
+            target_f,
+            data,
+            indent=2,
+            ensure_ascii=False,
+            mode=0o600,
+            reject_symlinks=True,
+        )
 
     def save(
         self,
@@ -261,14 +379,17 @@ class AutoMemoryManager:
             )
 
             records[clean_key] = asdict(entry)
-            self._write_type_file(mem_type, records)
+            try:
+                self._write_type_file(mem_type, records)
+            finally:
+                self._invalidate_type_cache(mem_type)
             return entry
 
     def get(self, mem_type: str, key: str) -> Optional[MemoryEntry]:
         """Retrieves a specific memory entry."""
         clean_key = re.sub(r"[^a-zA-Z0-9_\-]", "_", key.strip().lower())
-        records = self._read_type_file(mem_type)
-        data = records.get(clean_key)
+        cached = self._get_cached_type(mem_type)
+        data = cached.records.get(clean_key)
         if not data:
             return None
         return MemoryEntry(**data)
@@ -280,7 +401,10 @@ class AutoMemoryManager:
             records = self._read_type_file(mem_type, strict=True)
             if clean_key in records:
                 del records[clean_key]
-                self._write_type_file(mem_type, records)
+                try:
+                    self._write_type_file(mem_type, records)
+                finally:
+                    self._invalidate_type_cache(mem_type)
                 return True
             return False
 
@@ -290,14 +414,8 @@ class AutoMemoryManager:
         types_to_scan = [mem_type] if mem_type else VALID_MEMORY_TYPES
 
         for mt in types_to_scan:
-            recs = self._read_type_file(mt)
-            entries = []
-            for item in recs.values():
-                try:
-                    entries.append(MemoryEntry(**item))
-                except Exception:
-                    pass
-            results[mt] = sorted(entries, key=lambda e: e.updated_at, reverse=True)
+            cached = self._get_cached_type(mt)
+            results[mt] = [_clone_memory_entry(e) for e in cached.entries]
 
         return results
 
@@ -307,8 +425,11 @@ class AutoMemoryManager:
         for mt in types_to_clear:
             with self._type_lock(mt):
                 f = self._file_for_type(mt)
-                if f.exists():
-                    f.unlink(missing_ok=True)
+                try:
+                    if f.exists():
+                        f.unlink(missing_ok=True)
+                finally:
+                    self._invalidate_type_cache(mt)
 
     @staticmethod
     def _format_safe_entry(entry: MemoryEntry) -> str:
@@ -325,7 +446,6 @@ class AutoMemoryManager:
 
     def format_context_for_prompt(self, max_items_per_type: int = 5) -> str:
         """Formats memory entries into escaped untrusted-data blocks for prompt grounding."""
-        all_mems = self.list_all()
         sections: List[str] = []
         category_headers = (
             ("user", "[User Profile]"),
@@ -334,9 +454,9 @@ class AutoMemoryManager:
             ("reference", "[Active References]"),
         )
         for mem_type, heading in category_headers:
-            items = all_mems.get(mem_type, [])[:max_items_per_type]
-            if items:
-                lines = [self._format_safe_entry(m) for m in items]
+            cached = self._get_cached_type(mem_type)
+            lines = cached.formatted_lines[:max_items_per_type]
+            if lines:
                 sections.append(f"{heading}\n" + "\n".join(lines))
 
         if not sections:
