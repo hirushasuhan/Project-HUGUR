@@ -322,8 +322,6 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
                 abortController: ctrl,
                 isTeam: false,
             });
-            isGeneratingResponse = true;
-            currentGeneratingBotId = botId;
             setSendButtonState('generating');
         }""")
 
@@ -339,7 +337,7 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
             page.locator("#command-palette-modal").get_attribute("class") or "",
         )
         still_generating = page.evaluate(
-            "() => isGeneratingResponse && activeChatJobs.has('task_sim_1')"
+            "() => isSessionGenerating(activeSessionId) && activeChatJobs.has('task_sim_1')"
         )
         self.assertTrue(still_generating)
         self.assertEqual(_MockStudioHandler.stop_requests, [])
@@ -356,7 +354,7 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
             "hidden", page.locator("#slash-commands-popup").get_attribute("class") or ""
         )
         still_generating = page.evaluate(
-            "() => isGeneratingResponse && activeChatJobs.has('task_sim_1')"
+            "() => isSessionGenerating(activeSessionId) && activeChatJobs.has('task_sim_1')"
         )
         self.assertTrue(still_generating)
         self.assertEqual(_MockStudioHandler.stop_requests, [])
@@ -364,7 +362,7 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
         # Now with no modal/popup open, Escape MUST abort active generation
         page.keyboard.press("Escape")
         page.wait_for_function(
-            "() => !isGeneratingResponse && !activeChatJobs.has('task_sim_1')",
+            "() => !isSessionGenerating(activeSessionId) && !activeChatJobs.has('task_sim_1')",
             timeout=5000,
         )
         self.assertNotIn(
