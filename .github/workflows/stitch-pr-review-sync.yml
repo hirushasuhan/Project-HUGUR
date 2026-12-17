@@ -1,0 +1,62 @@
+name: Stitch PR Review Snapshot
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: stitch-pr-review-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      STITCH_ENABLED: ${{ secrets.STITCH_API_KEY != '' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Verify snapshot privacy and rolling-update tests
+        run: python -m unittest tools/test_stitch_pr_review_sync.py -v
+
+      - name: Set up Node
+        if: env.STITCH_ENABLED == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+
+      - name: Install pinned Stitch CLI
+        if: env.STITCH_ENABLED == 'true'
+        run: npm install -g @google/stitch@0.14.1
+
+      - name: Validate and refresh PR review context
+        if: env.STITCH_ENABLED == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STITCH_API_KEY: ${{ secrets.STITCH_API_KEY }}
+        run: python tools/stitch_pr_review_sync.py
+
+      - name: Request PR review insights from existing Loop
+        if: env.STITCH_ENABLED == 'true'
+        env:
+          STITCH_API_KEY: ${{ secrets.STITCH_API_KEY }}
+        run: |
+          stitch generate insight -w 533bd69c-848b-46c9-a532-6daf30067a80 --loop FIQQU6jQ5KU --dry-run
+          stitch generate insight -w 533bd69c-848b-46c9-a532-6daf30067a80 --loop FIQQU6jQ5KU --json
+
+      - name: Explain missing Stitch credential
+        if: env.STITCH_ENABLED != 'true'
+        run: echo 'Set repository Actions secret STITCH_API_KEY to enable scheduled Stitch sync.'

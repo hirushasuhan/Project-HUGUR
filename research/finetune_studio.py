@@ -27,12 +27,14 @@ if __package__ == "research":
         model_family_spec,
         model_resource_manager,
     )
+    from research.atomic_io import atomic_write_text
     from research.subprocess_win32 import no_window_kwargs
 else:
     import hardware_telemetry
     import ingest
     import model_family_spec
     import model_resource_manager
+    from atomic_io import atomic_write_text
     from subprocess_win32 import no_window_kwargs
 
 
@@ -208,10 +210,8 @@ def build_safe_sharegpt_dataset(
 
     ds_name = f"hugur_sharegpt_{int(time.time())}.jsonl"
     ds_path = out_base / ds_name
-    tmp = ds_path.with_suffix(".tmp")
     lines = [json.dumps(r, ensure_ascii=False) for r in records]
-    tmp.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
-    tmp.replace(ds_path)
+    atomic_write_text(ds_path, "\n".join(lines) + ("\n" if lines else ""))
 
     return {
         "success": True,
@@ -483,7 +483,6 @@ def build_group_safe_splits(
     paths: Dict[str, str] = {}
     for split_name, rows in splits.items():
         fpath = out_base / f"{split_name}.jsonl"
-        tmp = fpath.with_suffix(".tmp")
         lines = [
             json.dumps(
                 {"conversations": r["conversations"], "group_id": r["group_id"]},
@@ -491,8 +490,7 @@ def build_group_safe_splits(
             )
             for r in rows
         ]
-        tmp.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
-        tmp.replace(fpath)
+        atomic_write_text(fpath, "\n".join(lines) + ("\n" if lines else ""))
         paths[split_name] = str(fpath)
 
     overlap_td = split_groups["train"] & split_groups["dev"]

@@ -157,19 +157,35 @@ def get_pai_install_dir(fallback_to_repo_root: bool = True) -> Optional[Path]:
 
 
 def _atomic_write_json(path: Path, obj: Any) -> None:
-    """Atomically write JSON using a sibling temp file, fsync, and os.replace."""
+    """Atomically write JSON using a sibling temp file, fsync, and retried os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
-    )
+    fd: Optional[int] = None
+    tmp_name: Optional[str] = None
     try:
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+        )
         with os.fdopen(fd, "w", encoding="utf-8") as f:
+            fd = None
             json.dump(obj, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp_name, str(path))
+        for attempt in range(4):
+            try:
+                os.replace(tmp_name, str(path))
+                tmp_name = None
+                return
+            except PermissionError:
+                if attempt == 3:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
     finally:
-        if os.path.exists(tmp_name):
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp_name is not None and os.path.exists(tmp_name):
             try:
                 os.unlink(tmp_name)
             except OSError:
