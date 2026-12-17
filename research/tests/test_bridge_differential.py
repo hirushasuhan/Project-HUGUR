@@ -2046,7 +2046,16 @@ class TestBridgeDifferential(unittest.TestCase):
                 os.utime(
                     tmp_replacement, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns)
                 )
-                os.replace(tmp_replacement, bin_copy)
+                # Windows may briefly retain the executable's image mapping after
+                # the bridge worker exits. Keep the negative control bounded.
+                for attempt in range(20):
+                    try:
+                        os.replace(tmp_replacement, bin_copy)
+                        break
+                    except PermissionError:
+                        if os.name != "nt" or attempt == 19:
+                            raise
+                        time.sleep(0.1)
 
                 new_stat = os.stat(bin_copy)
                 self.assertEqual(new_stat.st_size, orig_stat.st_size)
