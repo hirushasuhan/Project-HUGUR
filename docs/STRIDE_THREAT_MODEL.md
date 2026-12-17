@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T80`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T81`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -224,6 +224,17 @@ Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIA
 | Elevation of privilege | Render cadence does not change bridge authorization or tool grants; existing B1 token and confirmation checks remain authoritative. |
 
 ## 3. Prioritized Remediation Backlog (Remediation Status)
+
+### T81 — GitHub PR review snapshot to Stitch Loop (B9)
+
+| STRIDE category | Risk and control |
+|---|---|
+| Spoofing | A substituted Stitch CLI, wrong workspace, or forged GitHub response can misdirect the snapshot. The script requires the configured workspace ID and validates PR numbers and head SHAs; installed CLI and remote identity remain external trust assumptions. |
+| Tampering | GitHub PR and CI state can change between collection and review. Every snapshot carries a UTC collection time and exact head SHA; consumers must recheck live PR state before merging. |
+| Repudiation | The scheduled Action records its run outcome and Stitch context ID but is not a tamper-proof audit trail. GitHub and Stitch histories remain external. |
+| Information disclosure | A fixed metadata allowlist excludes PR titles, bodies, comments, patches, raw logs, paths, and credentials. `tools/test_stitch_pr_review_sync.py` injects a private sentinel into those fields and checks exclusion. PR counts, SHAs, status, and overlap counts still reveal activity. |
+| Denial of service | PR and file sampling caps, 30-second HTTP/CLI timeouts, and workflow timeout bound each run. GitHub rate limits or Stitch unavailability can prevent freshness; no stale snapshot is interpreted as approval. |
+| Elevation of privilege | The workflow token has read-only repository permissions, and the script only creates or edits Stitch context. The installed CLI and GitHub Actions runner execute with their own privileges; no merge or code execution is delegated to Loop insights. |
 
 ### T62 — Stitch Loop operational metadata export (B9)
 
