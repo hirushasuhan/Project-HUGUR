@@ -5515,11 +5515,15 @@ function resetStreamingContainerState(containerEl) {
   if (!containerEl) return;
   _streamContainerStates.delete(containerEl);
   _hybridSlotStates.delete(containerEl);
+  delete containerEl._hugurLastMode;
+  delete containerEl._hugurLastMdRaw;
   if (containerEl.children && containerEl.children.length) {
     for (let i = 0; i < containerEl.children.length; i++) {
       const child = containerEl.children[i];
       _streamContainerStates.delete(child);
       _hybridSlotStates.delete(child);
+      delete child._hugurLastMode;
+      delete child._hugurLastMdRaw;
     }
   }
 }
@@ -5642,8 +5646,20 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
       return false;
     }
     if (host) host.unmountContainer(containerEl);
-    resetStreamingContainerState(containerEl);
-    containerEl.innerHTML = formatMarkdown(raw);
+    const hasPlainDom =
+      (containerEl.childNodes && containerEl.childNodes.length > 0) ||
+      (containerEl.children && containerEl.children.length > 0);
+    const unchangedPlain =
+      !containerState &&
+      containerEl._hugurLastMode === "plain" &&
+      containerEl._hugurLastMdRaw === raw &&
+      (raw === "" || hasPlainDom);
+    if (!unchangedPlain) {
+      resetStreamingContainerState(containerEl);
+      containerEl.innerHTML = formatMarkdown(raw);
+      containerEl._hugurLastMode = "plain";
+      containerEl._hugurLastMdRaw = raw;
+    }
     return false;
   }
 
@@ -5661,10 +5677,27 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
 
   const segments = host.parseHybridSegments(raw, isStreaming, containerState.parseState);
   if (!segments.length) {
-    resetStreamingContainerState(containerEl);
-    containerEl.innerHTML = formatMarkdown(raw);
+    const hasPlainDom =
+      (containerEl.childNodes && containerEl.childNodes.length > 0) ||
+      (containerEl.children && containerEl.children.length > 0);
+    const unchangedPlain =
+      containerEl._hugurLastMode === "plain" &&
+      containerEl._hugurLastMdRaw === raw &&
+      (raw === "" || hasPlainDom);
+    if (!unchangedPlain) {
+      resetStreamingContainerState(containerEl);
+      containerEl.innerHTML = formatMarkdown(raw);
+      containerEl._hugurLastMode = "plain";
+      containerEl._hugurLastMdRaw = raw;
+    }
     return false;
   }
+
+  if (containerEl._hugurLastMode === "plain") {
+    containerEl.innerHTML = "";
+    delete containerEl._hugurLastMdRaw;
+  }
+  containerEl._hugurLastMode = "hybrid";
 
   // Remove excess trailing nodes if segment count shrank
   while (containerEl.children.length > segments.length) {
@@ -5714,7 +5747,6 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
     slot.setAttribute("data-seg-type", seg.type);
 
     const prevSlot = _hybridSlotStates.get(slot);
-
     if (seg.type === "openui") {
       hasOpenUI = true;
       slot.className = "hugur-openui-slot";
@@ -5723,6 +5755,8 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
         opts.initialState && typeof opts.initialState === "object" && Object.prototype.hasOwnProperty.call(opts.initialState, String(idx))
           ? opts.initialState[String(idx)]
           : (idx === 0 ? opts.initialState : undefined);
+      slot._hugurLastContent = seg.content;
+      slot._hugurLastStreaming = segStreaming;
       host.mountOrUpdate(slot, {
         response: seg.content,
         isStreaming: segStreaming,
@@ -5772,6 +5806,13 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
   return hasOpenUI;
 }
 
+function getAdaptiveStreamRenderIntervalMs(textLength) {
+  const len = Number(textLength || 0);
+  if (len >= 4096) return 100;
+  if (len >= 2048) return 75;
+  return 50;
+}
+
 function renderStreamingJobPreview(jobInfo) {
   if (!jobInfo || activeSessionId !== jobInfo.targetSessionId) return;
   const botMsgEl = document.getElementById(jobInfo.botMsgId);
@@ -5787,7 +5828,9 @@ function renderStreamingJobPreview(jobInfo) {
   let statusLine = body.querySelector(".loading-status-line");
   if (statusLine && jobInfo.lastPhase) {
     const noteEl = statusLine.querySelector(".status-note-text");
-    if (noteEl) noteEl.textContent = jobInfo.lastPhase;
+    if (noteEl && noteEl.textContent !== jobInfo.lastPhase) {
+      noteEl.textContent = jobInfo.lastPhase;
+    }
   }
 
   if (jobInfo.streamThink) {
@@ -5799,7 +5842,9 @@ function renderStreamingJobPreview(jobInfo) {
       body.insertBefore(thinkBox, body.firstChild);
     }
     const pre = thinkBox.querySelector("pre");
-    if (pre) pre.textContent = jobInfo.streamThink;
+    if (pre && pre.textContent !== jobInfo.streamThink) {
+      pre.textContent = jobInfo.streamThink;
+    }
   }
 
   if (jobInfo.streamText) {
@@ -5968,14 +6013,67 @@ async function streamChatJobUntilComplete(taskId) {
   const jobInfo = activeChatJobs.get(taskId);
   if (!jobInfo) return;
 
-  let rafPending = false;
+  const nowMs = () =>
+    typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+
+  let rafId = null;
+  let timerId = null;
+  let lastRenderAt = 0;
+  let dirty = false;
+  let finished = false;
+
+  const cancelScheduledRender = () => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    dirty = false;
+  };
+
+  const commitRender = () => {
+    rafId = null;
+    if (!dirty || finished) return;
+    dirty = false;
+    lastRenderAt = nowMs();
+    renderStreamingJobPreview(jobInfo);
+  };
+
+  const scheduleRafCommit = () => {
+    if (rafId !== null || finished) return;
+    rafId = requestAnimationFrame(commitRender);
+  };
+
   const scheduleRender = () => {
-    if (rafPending) return;
-    rafPending = true;
-    requestAnimationFrame(() => {
-      rafPending = false;
+    if (finished) return;
+    dirty = true;
+    if (rafId !== null || timerId !== null) return;
+    const now = nowMs();
+    const intervalMs = getAdaptiveStreamRenderIntervalMs((jobInfo.streamText || "").length);
+    const elapsed = lastRenderAt > 0 ? now - lastRenderAt : intervalMs;
+    if (elapsed >= intervalMs) {
+      scheduleRafCommit();
+    } else {
+      const delay = Math.max(0, intervalMs - elapsed);
+      timerId = setTimeout(() => {
+        timerId = null;
+        scheduleRafCommit();
+      }, delay);
+    }
+  };
+
+  const flushRenderNow = () => {
+    const hadPending = dirty || timerId !== null || rafId !== null;
+    cancelScheduledRender();
+    if (hadPending) {
+      lastRenderAt = nowMs();
       renderStreamingJobPreview(jobInfo);
-    });
+    }
   };
 
   try {
@@ -5992,7 +6090,6 @@ async function streamChatJobUntilComplete(taskId) {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let sseBuf = "";
-    let finished = false;
 
     const handleEvent = (evName, rawData) => {
       if (!rawData) return;
@@ -6008,6 +6105,7 @@ async function streamChatJobUntilComplete(taskId) {
         jobInfo.lastPhase = payload.phase;
         scheduleRender();
       } else if (evName === "reset") {
+        cancelScheduledRender();
         jobInfo.streamText = "";
         jobInfo.streamThink = "";
         const botMsgEl = document.getElementById(jobInfo.botMsgId);
@@ -6016,8 +6114,13 @@ async function streamChatJobUntilComplete(taskId) {
           window.HugurOpenUIHost?.unmountContainer(liveBox);
           resetStreamingContainerState(liveBox);
           liveBox.innerHTML = "";
+          delete liveBox._hugurLastMdRaw;
+          delete liveBox._hugurLastMode;
         }
-        scheduleRender();
+        const thinkPre = botMsgEl?.querySelector(".stream-think-preview pre");
+        if (thinkPre) thinkPre.textContent = "";
+        lastRenderAt = nowMs();
+        renderStreamingJobPreview(jobInfo);
       } else if (evName === "think" && payload.delta) {
         jobInfo.streamThink = (jobInfo.streamThink || "") + payload.delta;
         scheduleRender();
@@ -6026,10 +6129,12 @@ async function streamChatJobUntilComplete(taskId) {
         scheduleRender();
       } else if (evName === "done") {
         finished = true;
+        cancelScheduledRender();
         if (!activeChatJobs.has(taskId)) return;
         finalizeCompletedChatJob(taskId, jobInfo, payload.result || {});
       } else if (evName === "aborted") {
         finished = true;
+        cancelScheduledRender();
         if (!activeChatJobs.has(taskId)) return;
         activeChatJobs.delete(taskId);
         renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
@@ -6037,6 +6142,7 @@ async function streamChatJobUntilComplete(taskId) {
         setSendButtonState("idle");
       } else if (evName === "error") {
         finished = true;
+        cancelScheduledRender();
         if (!activeChatJobs.has(taskId)) return;
         activeChatJobs.delete(taskId);
         const errText = payload.error || "Execution error in background engine";
@@ -6076,10 +6182,15 @@ async function streamChatJobUntilComplete(taskId) {
       }
     }
 
+    if (!finished && dirty) {
+      flushRenderNow();
+    }
+
     if (!finished && activeChatJobs.has(taskId)) {
       await pollChatJobUntilComplete(taskId);
     }
   } catch (err) {
+    cancelScheduledRender();
     if (err && err.name === "AbortError") {
       activeChatJobs.delete(taskId);
       renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
@@ -6089,6 +6200,8 @@ async function streamChatJobUntilComplete(taskId) {
     if (activeChatJobs.has(taskId)) {
       await pollChatJobUntilComplete(taskId);
     }
+  } finally {
+    cancelScheduledRender();
   }
 }
 

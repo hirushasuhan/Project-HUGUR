@@ -328,7 +328,7 @@ class TestScrollAndTableAccessibility(unittest.TestCase):
         self.assertIn("pai-dialog-code", dialog_pres[0].get("class", "").split())
 
         fallback_match = re.search(
-            r"function _renderFallback\([^)]*\)\s*\{(?P<body>.*?)\n\s*\}",
+            r"function _renderFallback\([^)]*\)\s*\{(?P<body>.*?)\n\s*function _loadOpenUIStylesheet",
             self.openui_host_js,
             re.DOTALL,
         )
