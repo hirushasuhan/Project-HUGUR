@@ -2374,9 +2374,6 @@
 
   </div>
 
-  <!-- In-App Notification Toast Container -->
-  <div id="toast-container" class="toast-container"></div>
-
   <!-- Startup Resource Preflight Health Modal -->
   <div id="preflight-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="preflight-modal-title">
     <div class="modal-card preflight-modal-card">
@@ -2409,7 +2406,7 @@
   </div>
 
   <!-- Model Delete Confirmation In-App Modal -->
-  <div id="model-delete-confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="model-delete-modal-title">
+  <div id="model-delete-confirm-modal" class="modal-backdrop hidden" role="alertdialog" aria-modal="true" aria-labelledby="model-delete-modal-title" aria-describedby="model-delete-modal-desc">
     <div class="modal-card model-delete-modal-card">
       <div class="modal-header flex-between">
         <h3 id="model-delete-modal-title" class="flex-center-gap modal-title text-danger">
@@ -2434,7 +2431,7 @@
           </div>
           <div class="warning-text">
             <h4 class="warning-title">Permanent Weight Purge</h4>
-            <p class="text-sm text-muted">
+            <p id="model-delete-modal-desc" class="text-sm text-muted">
               Are you sure you want to permanently uninstall and purge this AI model? Its manifest files and neural weight blobs will be purged from disk to free storage space.
             </p>
           </div>
@@ -2868,7 +2865,7 @@
   </div>
 
   <!-- API Key Remove Confirmation Modal -->
-  <div id="api-key-remove-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="api-key-remove-modal-title">
+  <div id="api-key-remove-modal" class="modal-backdrop hidden" role="alertdialog" aria-modal="true" aria-labelledby="api-key-remove-modal-title" aria-describedby="remove-key-modal-desc">
     <div class="modal-card" style="max-width: 420px;">
       <div class="modal-header flex-between">
         <h3 id="api-key-remove-modal-title" class="modal-title flex-center-gap text-danger">
@@ -2892,7 +2889,7 @@
   </div>
 
   <!-- Online Outbound Privacy Consent Modal -->
-  <div id="online-consent-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="online-consent-title">
+  <div id="online-consent-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="online-consent-title" aria-describedby="online-consent-lead">
     <div class="modal-card" style="max-width: 540px;">
       <div class="modal-header flex-between">
         <h3 class="modal-title flex-center-gap">
@@ -3032,7 +3029,7 @@
   </div>
 
   <!-- Unified Styled HUGUR Studio Dialog Modal (Confirm / Prompt / Viewer) -->
-  <div id="pai-dialog-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pai-dialog-title">
+  <div id="pai-dialog-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pai-dialog-title" aria-describedby="pai-dialog-message">
     <div class="modal-card pai-dialog-card" style="max-width: 560px;">
       <div class="modal-header flex-between">
         <div class="flex-center-gap">
@@ -3149,6 +3146,9 @@
       </form>
     </div>
   </div>
+
+  <!-- In-App Notification Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
 
   <script src="openui_host.js?v=20261210"></script>
   <script src="mcp_app_host.js?v=20261209b"></script>

@@ -1380,37 +1380,110 @@ function setupDesktopTitlebar() {
 }
 
 // Toast Notification System
+const MAX_VISIBLE_TOASTS = 3;
+const activeToasts = new Map();
+
+function evictToastEntry(entry) {
+  if (!entry) return;
+  entry.dismissed = true;
+  if (entry.dismissTimer) {
+    clearTimeout(entry.dismissTimer);
+    entry.dismissTimer = null;
+  }
+  if (entry.removeTimer) {
+    clearTimeout(entry.removeTimer);
+    entry.removeTimer = null;
+  }
+  if (activeToasts.get(entry.key) === entry) {
+    activeToasts.delete(entry.key);
+  }
+  entry.toast.remove();
+}
+
 function showToast(message, type = "info", title = "", duration = 4000) {
   if (!toastContainer) return;
-  const toast = document.createElement("div");
-  toast.className = `toast toast-${type}`;
-  
+
   const iconSvg = type === "success" ? SVG_ICONS.check :
                   type === "error" ? SVG_ICONS.alert :
                   type === "warning" ? SVG_ICONS.alert : SVG_ICONS.info;
-  
+
   const defaultTitle = type === "success" ? "Success" :
                        type === "error" ? "Error" :
                        type === "warning" ? "Notice" : "Information";
 
+  const resolvedTitle = title || defaultTitle;
+  const resolvedMessage = String(message ?? "");
+  const timeoutMs = Number(duration) > 0 ? Number(duration) : 4000;
+  const key = `${type}|${resolvedTitle}|${resolvedMessage}`;
+
+  const existing = activeToasts.get(key);
+  if (existing && !existing.dismissed && existing.toast.isConnected) {
+    if (existing.dismissTimer) {
+      clearTimeout(existing.dismissTimer);
+    }
+    existing.dismissTimer = setTimeout(existing.dismiss, timeoutMs);
+    return;
+  }
+
+  while (activeToasts.size >= MAX_VISIBLE_TOASTS) {
+    let victim = null;
+    for (const candidate of activeToasts.values()) {
+      if (candidate.type !== "error") {
+        victim = candidate;
+        break;
+      }
+    }
+    if (!victim) {
+      victim = activeToasts.values().next().value;
+    }
+    evictToastEntry(victim);
+  }
+
+  const toast = document.createElement("div");
+  toast.className = `toast toast-${type}`;
+
   toast.innerHTML = `
     <div class="toast-icon">${iconSvg}</div>
     <div class="toast-body">
-      <div class="toast-title">${escapeHtml(title || defaultTitle)}</div>
-      <div class="toast-msg">${escapeHtml(message)}</div>
+      <div class="toast-title">${escapeHtml(resolvedTitle)}</div>
+      <div class="toast-msg">${escapeHtml(resolvedMessage)}</div>
     </div>
     <button type="button" class="toast-close" title="Dismiss">&times;</button>
   `;
 
-  const closeBtn = toast.querySelector(".toast-close");
-  const dismiss = () => {
-    toast.classList.add("toast-hiding");
-    setTimeout(() => toast.remove(), 250);
+  const entry = {
+    key,
+    type,
+    toast,
+    dismissTimer: null,
+    removeTimer: null,
+    dismissed: false,
+    dismiss: null,
   };
-  closeBtn.addEventListener("click", dismiss);
 
+  entry.dismiss = () => {
+    if (entry.dismissed) return;
+    entry.dismissed = true;
+    if (entry.dismissTimer) {
+      clearTimeout(entry.dismissTimer);
+      entry.dismissTimer = null;
+    }
+    if (activeToasts.get(key) === entry) {
+      activeToasts.delete(key);
+    }
+    toast.classList.add("toast-hiding");
+    entry.removeTimer = setTimeout(() => {
+      entry.removeTimer = null;
+      toast.remove();
+    }, 250);
+  };
+
+  const closeBtn = toast.querySelector(".toast-close");
+  closeBtn.addEventListener("click", entry.dismiss);
+
+  activeToasts.set(key, entry);
   toastContainer.appendChild(toast);
-  setTimeout(dismiss, duration);
+  entry.dismissTimer = setTimeout(entry.dismiss, timeoutMs);
 }
 
 // 1. Navigation & Global Controls
@@ -7207,9 +7280,11 @@ function showPaiModal(options = {}) {
     if (options.message) {
       msgEl.textContent = options.message;
       msgEl.classList.remove("hidden");
+      modal.setAttribute("aria-describedby", "pai-dialog-message");
     } else {
       msgEl.textContent = "";
       msgEl.classList.add("hidden");
+      modal.removeAttribute("aria-describedby");
     }
   }
 
@@ -7271,6 +7346,8 @@ function showPaiModal(options = {}) {
     }
   }
 
+  const isAlertDialog = Boolean(options.danger || options.badgeTone === "danger" || options.badgeTone === "warn");
+  modal.setAttribute("role", isAlertDialog ? "alertdialog" : "dialog");
   modal.classList.remove("hidden");
 
   return new Promise((resolve) => {
@@ -7281,6 +7358,7 @@ function showPaiModal(options = {}) {
       settled = true;
       _paiModalActiveClose = null;
       modal.classList.add("hidden");
+      modal.setAttribute("role", "dialog");
       modal.removeEventListener("click", onBackdropClick);
       confirmBtn?.removeEventListener("click", onConfirm);
       cancelBtn?.removeEventListener("click", onCancel);
@@ -7343,10 +7421,20 @@ function showPaiModal(options = {}) {
     inputEl?.addEventListener("keydown", onInputKeyDown);
 
     setTimeout(() => {
+      if (settled) return;
       if (mode === "prompt" && inputEl) {
         inputEl.focus();
         inputEl.select();
-      } else if (confirmBtn) {
+      } else if (options.danger) {
+        if (cancelBtn && !cancelBtn.classList.contains("hidden") && !cancelBtn.disabled) {
+          cancelBtn.focus();
+        } else if (closeBtn && !closeBtn.disabled) {
+          closeBtn.focus();
+        } else if (typeof modal.focus === "function") {
+          if (!modal.hasAttribute("tabindex")) modal.setAttribute("tabindex", "-1");
+          modal.focus();
+        }
+      } else if (confirmBtn && !confirmBtn.disabled) {
         confirmBtn.focus();
       }
     }, 10);
@@ -17139,8 +17227,16 @@ function setupModalAccessibilityController() {
     '[tabindex]:not([tabindex="-1"])',
   ].join(", ");
 
+  const DESTRUCTIVE_SELECTOR = ".btn-danger, .btn-danger-solid";
+  const DESTRUCTIVE_MODAL_IDS = new Set([
+    "model-delete-confirm-modal",
+    "api-key-remove-modal",
+  ]);
+  const SKIP_INERT_TAGS = new Set(["SCRIPT", "STYLE", "LINK", "META", "TEMPLATE", "NOSCRIPT"]);
+
   const openStack = []; // [{ modal, previousFocus }]
   const focusHistory = [];
+  const inertedElements = new Set();
 
   function recordFocus(el) {
     if (!el || el === document || el === window) return;
@@ -17150,8 +17246,86 @@ function setupModalAccessibilityController() {
     }
   }
 
+  function clearInert(el) {
+    if (!el) return;
+    try { el.inert = false; } catch (_) {}
+    el.removeAttribute("inert");
+  }
+
+  function applyInert(el) {
+    if (!el) return;
+    try { el.inert = true; } catch (_) {}
+    el.setAttribute("inert", "");
+  }
+
+  function syncInertState() {
+    const desiredInert = new Set();
+
+    if (openStack.length > 0) {
+      const topModal = openStack[openStack.length - 1].modal;
+      if (topModal && isModalVisible(topModal)) {
+        const toastContainer = document.getElementById("toast-container");
+        const ancestors = new Set();
+
+        let cur = topModal;
+        while (cur && cur !== document.body && cur !== document.documentElement) {
+          ancestors.add(cur);
+          cur = cur.parentElement;
+        }
+
+        for (const node of ancestors) {
+          const parent = node.parentElement;
+          if (!parent) continue;
+          for (const sibling of parent.children) {
+            if (ancestors.has(sibling)) continue;
+            if (SKIP_INERT_TAGS.has(sibling.tagName)) continue;
+            if (toastContainer && (sibling === toastContainer || sibling.contains(toastContainer))) continue;
+            desiredInert.add(sibling);
+          }
+        }
+      }
+    }
+
+    for (const el of Array.from(inertedElements)) {
+      if (!desiredInert.has(el)) {
+        clearInert(el);
+        inertedElements.delete(el);
+      }
+    }
+
+    for (const el of desiredInert) {
+      if (!inertedElements.has(el) && !el.inert && !el.hasAttribute("inert")) {
+        applyInert(el);
+        inertedElements.add(el);
+      }
+    }
+  }
+
+  function isDestructiveControl(el) {
+    return Boolean(el && typeof el.matches === "function" && el.matches(DESTRUCTIVE_SELECTOR));
+  }
+
+  function isDestructiveModal(modal) {
+    if (!modal) return false;
+    if (DESTRUCTIVE_MODAL_IDS.has(modal.id)) return true;
+    if (modal.getAttribute("role") === "alertdialog") return true;
+    const focusables = getFocusableElements(modal);
+    return focusables.some((el) => isDestructiveControl(el));
+  }
+
   document.addEventListener("focusin", (e) => {
-    recordFocus(e.target);
+    const target = e.target;
+    if (openStack.length > 0) {
+      const topModal = openStack[openStack.length - 1].modal;
+      if (topModal && isModalVisible(topModal) && target && !topModal.contains(target)) {
+        const toastContainer = document.getElementById("toast-container");
+        if (!toastContainer || !toastContainer.contains(target)) {
+          focusIntoModal(topModal);
+          return;
+        }
+      }
+    }
+    recordFocus(target);
   }, true);
 
   function isModalVisible(modal) {
@@ -17168,6 +17342,7 @@ function setupModalAccessibilityController() {
       if (!el || !el.isConnected) return false;
       if (el.hasAttribute("hidden") || el.classList.contains("hidden")) return false;
       if (el.closest(".hidden")) return false;
+      if (el.closest("[inert]")) return false;
       if (el.getAttribute("aria-hidden") === "true") return false;
       if (el.style && (el.style.display === "none" || el.style.visibility === "hidden")) return false;
       if (typeof window.getComputedStyle === "function") {
@@ -17198,7 +17373,19 @@ function setupModalAccessibilityController() {
       modal.setAttribute("tabindex", "-1");
     }
     const focusables = getFocusableElements(modal);
-    const target = focusables.length > 0 ? focusables[0] : modal;
+    let target = null;
+    if (isDestructiveModal(modal)) {
+      target =
+        focusables.find(
+          (el) =>
+            !isDestructiveControl(el) &&
+            (/cancel/i.test(el.id || "") || el.classList.contains("btn-secondary"))
+        ) ||
+        focusables.find((el) => !isDestructiveControl(el)) ||
+        modal;
+    } else {
+      target = focusables.length > 0 ? focusables[0] : modal;
+    }
     if (target && typeof target.focus === "function") {
       try { target.focus(); } catch (_) {}
     }
@@ -17208,6 +17395,18 @@ function setupModalAccessibilityController() {
     if (openStack.length > 0) {
       const top = openStack[openStack.length - 1].modal;
       if (top && isModalVisible(top)) {
+        if (
+          previousFocus &&
+          top.contains(previousFocus) &&
+          previousFocus.isConnected &&
+          !previousFocus.disabled &&
+          typeof previousFocus.focus === "function"
+        ) {
+          try {
+            previousFocus.focus();
+            if (document.activeElement === previousFocus) return;
+          } catch (_) {}
+        }
         if (!top.contains(document.activeElement)) {
           focusIntoModal(top);
         }
@@ -17230,12 +17429,19 @@ function setupModalAccessibilityController() {
       modal.setAttribute("tabindex", "-1");
     }
     const existingIdx = openStack.findIndex((entry) => entry.modal === modal);
-    if (existingIdx !== -1) return;
+    if (existingIdx !== -1) {
+      syncInertState();
+      return;
+    }
 
     const previousFocus = findPreviousFocusFor(modal);
     openStack.push({ modal, previousFocus });
+    syncInertState();
 
-    if (!modal.contains(document.activeElement)) {
+    if (
+      !modal.contains(document.activeElement) ||
+      (isDestructiveModal(modal) && isDestructiveControl(document.activeElement))
+    ) {
       focusIntoModal(modal);
     }
   }
@@ -17244,16 +17450,18 @@ function setupModalAccessibilityController() {
     const idx = openStack.findIndex((entry) => entry.modal === modal);
     if (idx === -1) return;
     const [entry] = openStack.splice(idx, 1);
+    syncInertState();
     restoreFocus(entry.previousFocus);
   }
 
   function syncOpenModals() {
     const allModals = Array.from(document.querySelectorAll(".modal-backdrop"));
     // Remove closed modals first
+    let lastClosed = null;
     for (let i = openStack.length - 1; i >= 0; i--) {
       if (!isModalVisible(openStack[i].modal)) {
         const [entry] = openStack.splice(i, 1);
-        restoreFocus(entry.previousFocus);
+        lastClosed = entry;
       }
     }
     // Add newly visible modals
@@ -17261,6 +17469,10 @@ function setupModalAccessibilityController() {
       if (isModalVisible(modal) && !openStack.some((e) => e.modal === modal)) {
         onModalOpened(modal);
       }
+    }
+    syncInertState();
+    if (lastClosed) {
+      restoreFocus(lastClosed.previousFocus);
     }
   }
 

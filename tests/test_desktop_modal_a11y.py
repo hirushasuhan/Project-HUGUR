@@ -160,12 +160,20 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
             12,
             f"Expected 12 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
         )
+        alertdialog_ids = {"model-delete-confirm-modal", "api-key-remove-modal"}
+        expected_describedby = {
+            "model-delete-confirm-modal": "model-delete-modal-desc",
+            "api-key-remove-modal": "remove-key-modal-desc",
+            "online-consent-modal": "online-consent-lead",
+            "pai-dialog-modal": "pai-dialog-message",
+        }
         for line, attrs in self.inspector.modals:
             modal_id = attrs.get("id", f"<line {line}>")
+            expected_role = "alertdialog" if modal_id in alertdialog_ids else "dialog"
             self.assertEqual(
                 attrs.get("role"),
-                "dialog",
-                f"Modal {modal_id} (L{line}) missing role='dialog'",
+                expected_role,
+                f"Modal {modal_id} (L{line}) expected role='{expected_role}'",
             )
             self.assertEqual(
                 attrs.get("aria-modal"),
@@ -182,6 +190,18 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
                 self.all_id_set,
                 f"Modal {modal_id} (L{line}) aria-labelledby='{labelled_by}' does not reference an existing ID",
             )
+            if modal_id in expected_describedby:
+                described_by = attrs.get("aria-describedby")
+                self.assertEqual(
+                    described_by,
+                    expected_describedby[modal_id],
+                    f"Modal {modal_id} (L{line}) aria-describedby mismatch",
+                )
+                self.assertIn(
+                    described_by,
+                    self.all_id_set,
+                    f"Modal {modal_id} (L{line}) aria-describedby='{described_by}' does not reference an existing ID",
+                )
 
     def test_all_icon_only_buttons_have_aria_label_and_hidden_svg(self):
         icon_only = [
@@ -322,10 +342,15 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
                 m.style.display = 'flex';
             }"""
         )
-        # Focus should move inside #api-key-remove-modal
+        # Focus should move inside #api-key-remove-modal onto the safe cancel button
         self.page.wait_for_function(
             "() => document.getElementById('api-key-remove-modal').contains(document.activeElement)"
         )
+        initial_id = self.page.evaluate("() => document.activeElement.id")
+        self.assertEqual(initial_id, "btn-cancel-remove-key-modal")
+
+        # Shift+Tab from cancel reaches first focusable element (#btn-close-remove-key-modal)
+        self.page.keyboard.press("Shift+Tab")
         first_id = self.page.evaluate("() => document.activeElement.id")
         self.assertEqual(first_id, "btn-close-remove-key-modal")
 
@@ -671,6 +696,250 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         )
         self.assertEqual(closed_info["display"], "none")
         self.assertEqual(closed_info["activeId"], "btn-send")
+
+    def test_inert_background_isolation_blocks_background_interaction_and_preserves_toast(
+        self,
+    ):
+        # Confirm pre-existing inert on #branches-drawer before opening any modal
+        pre_branches_inert = self.page.evaluate(
+            "() => Boolean(document.getElementById('branches-drawer')?.inert)"
+        )
+        self.assertTrue(pre_branches_inert)
+
+        # Open #api-key-modal and check ancestor-aware inert isolation
+        state = self.page.evaluate(
+            """async () => {
+                const bgBtn = document.getElementById('btn-send');
+                let bgClicks = 0;
+                const onBgClick = () => { bgClicks += 1; };
+                bgBtn.addEventListener('click', onBgClick);
+
+                const m1 = document.getElementById('api-key-modal');
+                m1.classList.remove('hidden');
+                m1.style.display = 'flex';
+                await new Promise(r => setTimeout(r, 30));
+
+                const titlebar = document.getElementById('desktop-titlebar');
+                const appContainer = document.querySelector('.app-container');
+                const toastContainer = document.getElementById('toast-container');
+
+                const titlebarInertOnOpen = Boolean(titlebar && titlebar.inert && titlebar.hasAttribute('inert'));
+                const appInertOnOpen = Boolean(appContainer && appContainer.inert && appContainer.hasAttribute('inert'));
+                const toastNonInertOnOpen = Boolean(toastContainer && !toastContainer.inert && !toastContainer.hasAttribute('inert'));
+
+                // Negative control: attempting to focus background control while modal is open
+                bgBtn.focus();
+                await new Promise(r => setTimeout(r, 10));
+                const activeStayedInModal = m1.contains(document.activeElement);
+                const bgHasFocus = document.activeElement === bgBtn;
+
+                // Show a toast while modal is open; toast container must stay non-inert & interactive
+                showToast('Background inert check notice', 'info', 'Test', 10000);
+                await new Promise(r => setTimeout(r, 10));
+                const toastCloseBtn = toastContainer.querySelector('.toast-close');
+                const toastInteractive = Boolean(toastCloseBtn && !toastCloseBtn.closest('[inert]'));
+                if (toastCloseBtn) toastCloseBtn.click();
+
+                // Stack #pai-dialog-modal over #api-key-modal -> lower modal becomes inert
+                const m2Promise = showPaiConfirm({
+                    title: 'Stacked Confirm',
+                    message: 'Confirm stacked dialog?',
+                });
+                await new Promise(r => setTimeout(r, 30));
+                const m2 = document.getElementById('pai-dialog-modal');
+                const lowerModalInertWhenStacked = Boolean(m1.inert && m1.hasAttribute('inert'));
+                const toastStillNonInertStacked = Boolean(!toastContainer.inert && !toastContainer.hasAttribute('inert'));
+
+                // Close stacked #pai-dialog-modal -> #api-key-modal un-inerted, .app-container still inert
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await m2Promise;
+                await new Promise(r => setTimeout(r, 30));
+                const lowerModalUninertAfterPop = Boolean(!m1.inert && !m1.hasAttribute('inert'));
+                const appStillInertAfterPop = Boolean(appContainer.inert && appContainer.hasAttribute('inert'));
+
+                // Close #api-key-modal -> background restored, pre-existing #branches-drawer inert preserved
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 30));
+
+                const titlebarInertAfterClose = Boolean(titlebar.inert || titlebar.hasAttribute('inert'));
+                const appInertAfterClose = Boolean(appContainer.inert || appContainer.hasAttribute('inert'));
+                const branchesInertPreserved = Boolean(
+                    document.getElementById('branches-drawer')?.inert &&
+                    document.getElementById('branches-drawer')?.hasAttribute('inert')
+                );
+
+                bgBtn.removeEventListener('click', onBgClick);
+                return {
+                    titlebarInertOnOpen,
+                    appInertOnOpen,
+                    toastNonInertOnOpen,
+                    activeStayedInModal,
+                    bgHasFocus,
+                    bgClicks,
+                    toastInteractive,
+                    lowerModalInertWhenStacked,
+                    toastStillNonInertStacked,
+                    lowerModalUninertAfterPop,
+                    appStillInertAfterPop,
+                    titlebarInertAfterClose,
+                    appInertAfterClose,
+                    branchesInertPreserved,
+                    m2Hidden: m2.classList.contains('hidden'),
+                    m1Hidden: m1.classList.contains('hidden') || m1.style.display === 'none',
+                };
+            }"""
+        )
+
+        # Negative control: real pointer click on background #btn-send while modal is open is blocked
+        self.page.evaluate(
+            """() => {
+                window.__bgPointerClickCount = 0;
+                const btn = document.getElementById('btn-send');
+                window.__bgPointerListener = () => { window.__bgPointerClickCount += 1; };
+                btn.addEventListener('click', window.__bgPointerListener);
+                const m = document.getElementById('api-key-modal');
+                m.classList.remove('hidden');
+                m.style.display = 'flex';
+            }"""
+        )
+        self.page.wait_for_function(
+            "() => Boolean(document.querySelector('.app-container')?.inert)"
+        )
+        # Dispatch real mouse click at #btn-send coordinates; inert ancestor + modal backdrop block it
+        box = self.page.locator("#btn-send").bounding_box()
+        if box:
+            self.page.mouse.click(
+                box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            )
+        bg_pointer_clicks = self.page.evaluate(
+            """() => {
+                const btn = document.getElementById('btn-send');
+                btn.removeEventListener('click', window.__bgPointerListener);
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                return window.__bgPointerClickCount;
+            }"""
+        )
+
+        self.assertEqual(bg_pointer_clicks, 0)
+        self.assertTrue(state["titlebarInertOnOpen"])
+        self.assertTrue(state["appInertOnOpen"])
+        self.assertTrue(state["toastNonInertOnOpen"])
+        self.assertTrue(state["activeStayedInModal"])
+        self.assertFalse(state["bgHasFocus"])
+        self.assertEqual(state["bgClicks"], 0)
+        self.assertTrue(state["toastInteractive"])
+        self.assertTrue(state["lowerModalInertWhenStacked"])
+        self.assertTrue(state["toastStillNonInertStacked"])
+        self.assertTrue(state["lowerModalUninertAfterPop"])
+        self.assertTrue(state["appStillInertAfterPop"])
+        self.assertFalse(state["titlebarInertAfterClose"])
+        self.assertFalse(state["appInertAfterClose"])
+        self.assertTrue(state["branchesInertPreserved"])
+        self.assertTrue(state["m2Hidden"])
+        self.assertTrue(state["m1Hidden"])
+
+    def test_destructive_modals_never_default_focus_destructive_confirm_button(self):
+        # 1. Static destructive modals (#model-delete-confirm-modal and #api-key-remove-modal)
+        static_res = self.page.evaluate(
+            """async () => {
+                const delModal = document.getElementById('model-delete-confirm-modal');
+                delModal.classList.remove('hidden');
+                delModal.style.display = 'flex';
+                await new Promise(r => setTimeout(r, 30));
+                const delActiveId = document.activeElement ? document.activeElement.id : null;
+                const delIsDanger = Boolean(document.activeElement?.matches('.btn-danger, .btn-danger-solid'));
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+
+                const remModal = document.getElementById('api-key-remove-modal');
+                remModal.classList.remove('hidden');
+                remModal.style.display = 'flex';
+                await new Promise(r => setTimeout(r, 30));
+                const remActiveId = document.activeElement ? document.activeElement.id : null;
+                const remIsDanger = Boolean(document.activeElement?.matches('.btn-danger, .btn-danger-solid'));
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+
+                return { delActiveId, delIsDanger, remActiveId, remIsDanger };
+            }"""
+        )
+        self.assertEqual(static_res["delActiveId"], "btn-cancel-delete-modal")
+        self.assertFalse(static_res["delIsDanger"])
+        self.assertEqual(static_res["remActiveId"], "btn-cancel-remove-key-modal")
+        self.assertFalse(static_res["remIsDanger"])
+
+        # 2. Dynamic destructive showPaiConfirm({ danger: true }): wait past 10ms focus timer,
+        #    verify alertdialog role, safe cancel focus, and negative control that pressing Enter
+        #    immediately cancels (resolves false) rather than triggering destructive confirm.
+        pai_danger_res = self.page.evaluate(
+            """async () => {
+                const p = showPaiConfirm({
+                    title: 'Purge Sensitive Data',
+                    message: 'This action cannot be undone.',
+                    confirmText: 'Purge Now',
+                    cancelText: 'Cancel',
+                    danger: true,
+                });
+                await new Promise(r => setTimeout(r, 40));
+                const modal = document.getElementById('pai-dialog-modal');
+                const activeId = document.activeElement ? document.activeElement.id : null;
+                const isDangerFocused = Boolean(document.activeElement?.matches('.btn-danger, .btn-danger-solid'));
+                const roleWhileOpen = modal.getAttribute('role');
+                return { activeId, isDangerFocused, roleWhileOpen, pending: Boolean(p) };
+            }"""
+        )
+        self.assertEqual(pai_danger_res["roleWhileOpen"], "alertdialog")
+        self.assertEqual(pai_danger_res["activeId"], "pai-dialog-cancel")
+        self.assertFalse(pai_danger_res["isDangerFocused"])
+
+        # Pressing Enter immediately must activate Cancel (closing modal, NOT confirming)
+        self.page.keyboard.press("Enter")
+        self.page.wait_for_function(
+            "() => document.getElementById('pai-dialog-modal').classList.contains('hidden')"
+        )
+
+        # Verify promise resolves false when Enter is pressed on default-focused cancel button
+        enter_resolved = self.page.evaluate(
+            """async () => {
+                const p = showPaiConfirm({
+                    title: 'Delete All Keys',
+                    message: 'Remove all stored keys?',
+                    danger: true,
+                });
+                await new Promise(r => setTimeout(r, 40));
+                const focusedEl = document.activeElement;
+                if (focusedEl) focusedEl.click();
+                return await p;
+            }"""
+        )
+        self.assertIs(enter_resolved, False)
+
+        # 3. Negative control: when only the destructive button is enabled in a destructive modal,
+        #    focus must fall back to the modal container (tabindex="-1"), NEVER the .btn-danger button.
+        fallback_res = self.page.evaluate(
+            """async () => {
+                const remModal = document.getElementById('api-key-remove-modal');
+                const closeBtn = document.getElementById('btn-close-remove-key-modal');
+                const cancelBtn = document.getElementById('btn-cancel-remove-key-modal');
+                closeBtn.disabled = true;
+                cancelBtn.disabled = true;
+
+                remModal.classList.remove('hidden');
+                remModal.style.display = 'flex';
+                await new Promise(r => setTimeout(r, 30));
+
+                const activeId = document.activeElement ? document.activeElement.id : null;
+                const isDangerFocused = Boolean(document.activeElement?.matches('.btn-danger, .btn-danger-solid'));
+
+                closeBtn.disabled = false;
+                cancelBtn.disabled = false;
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+                return { activeId, isDangerFocused };
+            }"""
+        )
+        self.assertEqual(fallback_res["activeId"], "api-key-remove-modal")
+        self.assertFalse(fallback_res["isDangerFocused"])
 
 
 if __name__ == "__main__":
