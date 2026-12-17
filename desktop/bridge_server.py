@@ -50,7 +50,6 @@ from http.server import (
     SimpleHTTPRequestHandler,
     ThreadingHTTPServer,
 )
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
@@ -607,6 +606,7 @@ if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
     except OSError:
         pass
+
 
 def append_log(
     msg: str, level: Optional[str] = None, source: Optional[str] = None
