@@ -197,10 +197,10 @@
                     <span class="cmd-trigger-sep" id="cmd-trigger-mem-sep" aria-hidden="true">·</span>
                     <span class="cmd-trigger-mem" id="cmd-trigger-mem">RAM --</span>
                   </span>
-                  <svg class="cmd-chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  <svg class="cmd-chevron" aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
                 </button>
                 <div class="custom-model-menu is-unified-popover hidden" id="custom-model-menu" role="dialog" aria-label="Model selector and memory readiness" hidden>
-                  <div class="cmd-popover-col cmd-popover-models-col" id="cmd-models-col" role="listbox" aria-label="Available models"></div>
+                  <div class="cmd-popover-col cmd-popover-models-col" id="cmd-models-col" role="menu" aria-label="AI Model and Strategy Selector"></div>
                   <div class="cmd-popover-col cmd-popover-memory-col" id="cmd-memory-col">
                     <div class="cmd-memory-top">
                       <div class="cmd-group-title cmd-memory-heading">Memory &amp; KV Readiness</div>
@@ -3190,7 +3190,7 @@
   </div>
 
   <!-- Global Persistent Floating Download Widget -->
-  <div id="floating-download-widget" class="floating-download-widget hidden" title="Click to view live model download progress popup">
+  <div id="floating-download-widget" class="floating-download-widget hidden" role="region" aria-label="Active model download progress">
     <div class="floating-download-card">
       <div class="floating-download-top flex-between">
         <div class="flex-center-gap">
@@ -3206,7 +3206,7 @@
         <span class="floating-download-bytes font-mono text-xs text-muted" id="floating-dl-bytes">0 MB / 0 MB</span>
         <div class="floating-buttons flex-center-gap">
           <button type="button" class="btn-floating-action btn-floating-pause" id="btn-floating-pause" title="Pause / Resume download">
-            <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
+            <svg class="btn-icon-xs" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
             <span id="btn-floating-pause-text">Pause</span>
           </button>
           <button type="button" class="btn-floating-action btn-floating-open" id="btn-floating-open" title="Open download popup modal">
@@ -3218,7 +3218,7 @@
   </div>
 
   <!-- Global Persistent Floating Software Update Widget (ADR-005 Background Downloader) -->
-  <div id="floating-update-widget" class="floating-download-widget floating-update-widget hidden" title="HUGUR Studio Software Update Progress">
+  <div id="floating-update-widget" class="floating-download-widget floating-update-widget hidden" role="region" aria-label="HUGUR Studio software update progress">
     <div class="floating-download-card">
       <div class="floating-download-top flex-between">
         <div class="flex-center-gap">
@@ -3742,6 +3742,7 @@
 
   <script src="openui_host.js?v=20261210"></script>
   <script src="mcp_app_host.js?v=20261209b"></script>
+  <script src="keyboard_menu_helper.js?v=20261212"></script>
   <script src="app.js?v=20261209b"></script>
 </body>
 </html>

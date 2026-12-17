@@ -2114,6 +2114,7 @@ const bundle = [
 
 let openedUrls = [];
 let imgEl = null;
+let openImgBtn = null;
 let saveBtn = null;
 let regenBtn = null;
 let bodyEl = {
@@ -2128,12 +2129,19 @@ let bodyEl = {
       addEventListener(ev, fn) { this._listeners[ev] = fn; },
       click() { if (this._listeners.click) this._listeners.click(); },
     };
+    openImgBtn = {
+      disabled: false,
+      _listeners: {},
+      addEventListener(ev, fn) { this._listeners[ev] = fn; },
+      click() { if (this._listeners.click) this._listeners.click(); },
+    };
     saveBtn = { disabled: false, _listeners: {}, addEventListener(ev, fn) { this._listeners[ev] = fn; } };
     regenBtn = { _listeners: {}, addEventListener(ev, fn) { this._listeners[ev] = fn; } };
   },
   get innerHTML() { return this._html; },
   querySelector(sel) {
     if (sel === ".generated-chat-image") return imgEl;
+    if (sel === ".generated-chat-image-btn") return openImgBtn;
     if (sel === ".btn-download-image") return saveBtn;
     if (sel === ".btn-regenerate-msg") return regenBtn;
     return null;
@@ -2180,14 +2188,15 @@ ctx.updateAssistantMessageImage("msg-1", validPng + '" data-canary="1', "a cat",
 assert.ok(!bodyEl.innerHTML.includes("data-canary"), "data-canary leaked into innerHTML");
 assert.ok(!bodyEl.innerHTML.includes("onclick="), "inline onclick present in innerHTML");
 assert.strictEqual(imgEl.src, "");
+assert.strictEqual(openImgBtn.disabled, true);
 assert.strictEqual(saveBtn.disabled, true);
 
-// 3. updateAssistantMessageImage works for valid data URL and binds click handler
+// 3. updateAssistantMessageImage works for valid data URL and binds click handler on semantic button
 ctx.updateAssistantMessageImage("msg-1", validPng, "a cat", "dall-e-3", "pai_image_1.png");
 assert.ok(!bodyEl.innerHTML.includes("onclick="), "inline onclick present for valid image");
 assert.strictEqual(imgEl.src, validPng);
 assert.strictEqual(imgEl.alt, "a cat");
-imgEl.click();
+openImgBtn.click();
 assert.deepStrictEqual(openedUrls, [[validPng, "_blank"]]);
 
 // 4. startModelDownload escapes modelName HTML tags

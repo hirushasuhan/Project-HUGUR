@@ -847,6 +847,7 @@ select option:checked {
   flex-shrink: 0;
 }
 .toggle-pill {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -868,7 +869,25 @@ select option:checked {
   border-color: var(--border-glow);
   color: var(--text-main);
 }
-.toggle-pill input { display: none; }
+.toggle-pill:focus-within {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
+  border-color: var(--border-glow);
+  color: var(--text-main);
+}
+.toggle-pill input {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
 .toggle-text {
   display: inline-flex;
   align-items: center;
@@ -1264,7 +1283,7 @@ body.light-theme .badge-warn { color: #b45309; background: rgba(245, 158, 11, 0.
   justify-content: space-between;
   padding: 7px 9px;
   border-radius: var(--radius-sm);
-  cursor: pointer;
+  cursor: default;
   background: transparent;
   border: 1px solid transparent;
   border-left: 2px solid transparent;
@@ -1272,7 +1291,8 @@ body.light-theme .badge-warn { color: #b45309; background: rgba(245, 158, 11, 0.
   transition: all 0.12s ease;
   user-select: none;
 }
-.chat-history-item:hover {
+.chat-history-item:hover,
+.chat-history-item:focus-within {
   background: var(--bg-card-hover);
   color: var(--text-main);
 }
@@ -1295,6 +1315,22 @@ body.light-theme .chat-history-item.active {
   overflow: hidden;
   white-space: nowrap;
   flex: 1;
+  min-width: 0;
+}
+.chat-history-select-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+}
+.chat-history-select-btn:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
 }
 .chat-history-item-icon {
   width: 13px;
@@ -1335,13 +1371,16 @@ body.light-theme .chat-history-item.active {
 }
 .chat-history-item:hover .btn-delete-session,
 .chat-history-item:focus-within .btn-delete-session,
-.chat-history-item.active .btn-delete-session {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.chat-history-item.active .btn-delete-session,
+.btn-delete-session:focus-visible {
   opacity: 1;
 }
 .btn-delete-session:hover {
+  color: var(--accent-red);
+}
+.btn-delete-session:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
   color: var(--accent-red);
 }
 .btn-clear-history-compact {
@@ -2781,6 +2820,11 @@ body.light-theme .slash-cmd-pill {
   border-color: var(--border-glow);
   background: var(--bg-card-hover);
 }
+.custom-model-trigger:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
+  border-color: var(--border-glow);
+}
 .custom-model-trigger.mem-low {
   border-color: var(--accent-amber);
 }
@@ -3160,7 +3204,16 @@ body.light-theme .cmd-option.is-local-model.is-active {
   font-family: var(--font-mono);
   user-select: none;
 }
-.cmd-option:hover { background: var(--bg-card-hover); color: var(--text-main); }
+.cmd-option:hover,
+.cmd-option:focus-visible { background: var(--bg-card-hover); color: var(--text-main); }
+.cmd-option:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: -2px;
+}
+.cmd-option.is-offline-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .cmd-option.is-active {
   background: var(--btn-primary-bg);
   color: var(--btn-primary-fg);
@@ -3232,9 +3285,14 @@ body.light-theme .cmd-option.is-local-model.is-active {
 .cmd-provider-item:hover > .cmd-provider-row,
 .cmd-provider-item.has-active-child > .cmd-provider-row,
 .cmd-provider-item.is-open > .cmd-provider-row,
-.cmd-provider-item.is-hovered > .cmd-provider-row {
+.cmd-provider-item.is-hovered > .cmd-provider-row,
+.cmd-provider-row:focus-visible {
   background: var(--bg-card-hover);
   color: var(--text-main);
+}
+.cmd-provider-row:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: -2px;
 }
 .cmd-provider-item:hover .cmd-flyout-arrow { transform: translateX(2px); stroke: var(--text-main); }
 .cmd-provider-item.is-open .cmd-flyout-arrow { transform: rotate(90deg); stroke: var(--text-main); }
@@ -3815,7 +3873,11 @@ body.light-theme .project-card.active { background: #f3f3f3; }
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
   padding: 5px 9px;
+  border: none;
+  background: transparent;
+  text-align: left;
   border-radius: var(--radius-xs);
   font-size: 12px;
   font-family: var(--font-mono);
@@ -3827,6 +3889,10 @@ body.light-theme .project-card.active { background: #f3f3f3; }
   white-space: nowrap;
 }
 .file-item:hover, .file-tree-item:hover { background: var(--bg-card-hover); color: var(--text-main); }
+.file-item:focus-visible, .file-tree-item:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: -2px;
+}
 .file-item.active, .file-tree-item.active {
   background: var(--btn-primary-bg);
   color: var(--btn-primary-fg);
@@ -4579,6 +4645,10 @@ body.light-theme .gguf-inline-error {
   max-width: 100%; overflow-wrap: anywhere; word-break: break-word; white-space: normal; text-align: left;
 }
 .phub-model-pill:hover { border-color: var(--border-glow); color: var(--text-main); }
+.phub-model-pill:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
+}
 .phub-model-pill.active {
   background: var(--btn-primary-bg); border-color: var(--btn-primary-bg);
   color: var(--btn-primary-fg); font-weight: 600;
@@ -5388,10 +5458,15 @@ input:checked + .slider:before { transform: translateX(20px); background-color: 
 .chat-team-title { font-size: 12.5px; font-weight: 700; color: var(--text-main); display: flex; align-items: center; gap: 6px; }
 .chat-team-files-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .team-file-pill {
+  display: inline-flex; align-items: center; gap: 5px;
   background: var(--bg-base); border: 1px solid var(--border-strong); color: var(--text-main);
   font-family: var(--font-mono); font-size: 11px; padding: 3px 8px; border-radius: var(--radius-xs); cursor: pointer;
 }
 .team-file-pill:hover { background: var(--btn-primary-bg); color: var(--btn-primary-fg); }
+.team-file-pill:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
+}
 
 .cowork-council-container, .council-collapsible {
   margin-top: 12px; background: var(--bg-surface); border: 1px solid var(--border-subtle);
@@ -5420,7 +5495,14 @@ input:checked + .slider:before { transform: translateX(20px); background-color: 
   border-radius: var(--radius-md); overflow: hidden; margin-top: 10px; max-width: 520px;
 }
 .image-preview-wrap { width: 100%; max-height: 480px; background: var(--bg-base); display: flex; align-items: center; justify-content: center; overflow: hidden; }
-.generated-chat-image { width: 100%; height: auto; display: block; object-fit: contain; cursor: pointer; }
+.generated-chat-image-btn {
+  display: block; width: 100%; padding: 0; margin: 0; border: none; background: transparent; cursor: pointer;
+}
+.generated-chat-image-btn:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: -2px;
+}
+.generated-chat-image { width: 100%; height: auto; display: block; object-fit: contain; }
 .image-actions, .chat-image-card .msg-footer-actions {
   padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;
   background: var(--bg-surface); border-top: 1px solid var(--border-subtle); gap: 10px; flex-wrap: wrap;
@@ -5613,7 +5695,7 @@ body.light-theme .modal-card { box-shadow: 0 20px 50px rgba(0, 0, 0, 0.18); }
   border-radius: var(--radius-md);
   box-shadow: 0 16px 36px rgba(0, 0, 0, 0.45);
   padding: 12px 14px;
-  cursor: pointer;
+  cursor: default;
 }
 body.light-theme .floating-download-widget { box-shadow: 0 12px 28px rgba(0, 0, 0, 0.14); }
 .floating-download-widget.hidden { display: none !important; }
@@ -5633,6 +5715,10 @@ body:has(#floating-download-widget:not(.hidden)) .floating-update-widget { botto
   background: var(--bg-base); border: 1px solid var(--border-strong); color: var(--text-main);
 }
 .btn-floating-action:hover { background: var(--btn-primary-bg); color: var(--btn-primary-fg); border-color: var(--btn-primary-bg); }
+.btn-floating-action:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
+}
 .btn-floating-pause.paused { border-color: var(--accent-green) !important; color: var(--accent-green) !important; }
 .btn-floating-restart { background: var(--accent-green) !important; border-color: var(--accent-green) !important; color: #ffffff !important; }
 

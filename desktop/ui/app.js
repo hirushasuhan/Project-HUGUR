@@ -1775,11 +1775,9 @@ function setupNavigation() {
         updateChatPlaceholderForActiveModel();
         updateVirtualModelsBarActive(selected);
         document.querySelectorAll(".phub-model-pill").forEach((pill) => {
-          if (pill.getAttribute("data-model") === selected) {
-            pill.classList.add("active");
-          } else {
-            pill.classList.remove("active");
-          }
+          const isMatch = pill.getAttribute("data-model") === selected;
+          pill.classList.toggle("active", isMatch);
+          pill.setAttribute("aria-pressed", isMatch ? "true" : "false");
         });
         showToast(`Switched active model to ${selected}`, "success", "Model Changed");
       }
@@ -5703,21 +5701,22 @@ function renderChatHistorySidebar() {
 
   chatSessions.forEach(session => {
     const isRunning = isSessionGenerating(session.id);
+    const isActive = session.id === activeSessionId;
+    const sessionTitle = session.title || "New Conversation";
     const item = document.createElement("div");
-    item.className = `chat-history-item ${session.id === activeSessionId ? "active" : ""}`;
-    item.title = session.title || "Conversation";
+    item.className = `chat-history-item ${isActive ? "active" : ""}`;
 
     item.innerHTML = `
-      <div class="chat-history-item-content">
-        <svg class="chat-history-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <button type="button" class="chat-history-item-content chat-history-select-btn" title="${escapeHtml(sessionTitle)}" ${isActive ? 'aria-current="page"' : ""}>
+        <svg class="chat-history-item-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
         </svg>
-        <span class="chat-history-item-title">${escapeHtml(session.title || "New Conversation")}</span>
-      </div>
+        <span class="chat-history-item-title">${escapeHtml(sessionTitle)}</span>
+      </button>
       <div class="chat-history-item-actions">
-        ${isRunning ? `<span class="chat-generating-spinner" title="AI thinking & generating in background..."></span>` : ""}
+        ${isRunning ? `<span class="chat-generating-spinner" title="AI thinking & generating in background..." aria-label="Generating response"></span>` : ""}
         ${renderAccessibleIconButtonHtml({
-          label: `Delete conversation ${session.title || "New Conversation"}`,
+          label: `Delete conversation: ${sessionTitle}`,
           title: "Delete conversation",
           className: "btn-delete-session",
           iconHtml: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`,
@@ -5725,7 +5724,8 @@ function renderChatHistorySidebar() {
       </div>
     `;
 
-    item.addEventListener("click", () => switchChatSession(session.id));
+    const btnSelect = item.querySelector(".chat-history-select-btn");
+    btnSelect?.addEventListener("click", () => switchChatSession(session.id));
     const btnDel = item.querySelector(".btn-delete-session");
     btnDel?.addEventListener("click", (e) => deleteChatSession(session.id, e));
 
@@ -8766,7 +8766,7 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
   if (data.saved_files && data.saved_files.length > 0) {
     filesHtml = `
       <div class="chat-team-files-list">
-        ${data.saved_files.map(f => `<span class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath)}" data-file-path="${escapeHtml(f)}">${SVG_ICONS.file} ${escapeHtml(f)}</span>`).join("")}
+        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
       </div>
     `;
   }
@@ -8803,6 +8803,17 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
       </div>
     </div>
   `;
+
+  body.querySelectorAll(".team-file-pill").forEach((pillBtn) => {
+    pillBtn.addEventListener("click", () => {
+      const projPath = pillBtn.getAttribute("data-project-path") || activeProjectPath;
+      const filePath = pillBtn.getAttribute("data-file-path");
+      switchTab("projects");
+      if (filePath) {
+        openProjectFile(projPath, filePath);
+      }
+    });
+  });
 
   const btnCopy = body.querySelector(".btn-copy-msg");
   if (btnCopy) {
@@ -8892,7 +8903,9 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename, optio
   body.innerHTML = `
     <div class="chat-image-card">
       <div class="image-preview-wrap">
-        <img class="generated-chat-image" />
+        <button type="button" class="generated-chat-image-btn" aria-label="Open full-size image: ${escapeHtml(prompt || "Generated image")}" title="Open full-size image">
+          <img class="generated-chat-image" />
+        </button>
       </div>
       <div class="image-actions">
         <div class="image-info">
@@ -8919,12 +8932,18 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename, optio
     imgEl.alt = String(prompt || "");
     if (safeDataUrl) {
       imgEl.src = safeDataUrl;
-      imgEl.addEventListener("click", () => {
-        window.open(safeDataUrl, "_blank");
-      });
     }
   }
-
+  const btnOpenImg = body.querySelector(".generated-chat-image-btn");
+  if (btnOpenImg) {
+    if (safeDataUrl) {
+      btnOpenImg.addEventListener("click", () => {
+        window.open(safeDataUrl, "_blank");
+      });
+    } else {
+      btnOpenImg.disabled = true;
+    }
+  }
   const btnSaveImg = body.querySelector(".btn-download-image");
   if (btnSaveImg) {
     if (safeDataUrl) {
@@ -10256,9 +10275,14 @@ function renderFileTree(files, basePath) {
   files.forEach((f) => {
     const relPath = typeof f === "string" ? f : (f.relative_path || f.name);
     const displayName = typeof f === "string" ? f : (f.relative_path || f.name);
-    const item = document.createElement("div");
-    item.className = `file-item ${relPath === currentOpenFile ? "active" : ""}`;
+    const isActiveFile = relPath === currentOpenFile;
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = `file-item ${isActiveFile ? "active" : ""}`;
     item.title = relPath;
+    if (isActiveFile) {
+      item.setAttribute("aria-current", "true");
+    }
     item.innerHTML = `${SVG_ICONS.file} <span class="font-mono-target">${escapeHtml(displayName)}</span>`;
     item.addEventListener("click", () => openProjectFile(basePath, relPath, item));
     fragment.appendChild(item);
@@ -10271,8 +10295,18 @@ async function openProjectFile(basePath, filename, itemElem) {
   if (!basePath || !filename) return;
   const relFile = typeof filename === "string" ? filename : (filename.relative_path || filename.name);
 
-  document.querySelectorAll(".file-item").forEach(el => el.classList.remove("active"));
-  if (itemElem) itemElem.classList.add("active");
+  let activeEl = itemElem || null;
+  document.querySelectorAll(".file-item").forEach(el => {
+    el.classList.remove("active");
+    el.removeAttribute("aria-current");
+    if (!activeEl && el.title === relFile) {
+      activeEl = el;
+    }
+  });
+  if (activeEl) {
+    activeEl.classList.add("active");
+    activeEl.setAttribute("aria-current", "true");
+  }
 
   currentOpenFile = relFile;
   currentOpenFilename.textContent = relFile;
@@ -14271,12 +14305,6 @@ function setupModels() {
     });
   }
 
-  if (floatingDownloadWidget) {
-    floatingDownloadWidget.addEventListener("click", () => {
-      reopenDownloadingModal();
-    });
-  }
-
   if (btnModelsStripExpand) {
     btnModelsStripExpand.addEventListener("click", reopenDownloadingModal);
   }
@@ -15249,6 +15277,16 @@ function focusInitialCustomModelItem(preferLast = false) {
   focusCustomModelItem(activeOpt || items[0]);
 }
 
+let customModelMenuController = null;
+
+function setProviderSubmenuExpanded(provItem, expanded) {
+  if (!provItem) return;
+  const row = provItem.querySelector(".cmd-provider-row");
+  if (row) {
+    row.setAttribute("aria-expanded", expanded ? "true" : "false");
+  }
+}
+
 function activateCustomModelOption(optEl) {
   if (!optEl) return;
   if (optEl.classList.contains("is-offline-disabled") || optEl.getAttribute("aria-disabled") === "true") {
@@ -15257,7 +15295,7 @@ function activateCustomModelOption(optEl) {
   }
   const val = optEl.getAttribute("data-value");
   if (val) {
-    selectCustomModel(val);
+    selectCustomModel(val, { restoreFocus: true });
   }
 }
 
@@ -15268,100 +15306,156 @@ function setupCustomModelDropdown() {
   if (trigger._boundCustomModelDropdown) return;
   trigger._boundCustomModelDropdown = true;
 
+  const modelsCol = document.getElementById("cmd-models-col") || menu;
   const isMenuClosed = () =>
     menu.classList.contains("hidden") ||
     menu.hasAttribute("hidden") ||
     (typeof getComputedStyle === "function" && getComputedStyle(menu).display === "none");
 
+  if (window.HugurKeyboardMenu && typeof window.HugurKeyboardMenu.createCompositeMenuController === "function") {
+    customModelMenuController = window.HugurKeyboardMenu.createCompositeMenuController({
+      trigger,
+      menu: modelsCol,
+      itemSelector: '.cmd-option, .cmd-provider-row',
+      submenuTriggerSelector: '.cmd-provider-row[aria-haspopup="menu"]',
+      submenuContainerSelector: '.cmd-provider-item',
+      submenuSelector: '.cmd-submenu[role="menu"]',
+      isOpen: () => !isMenuClosed(),
+      closeOnTab: modelsCol === menu,
+      onOpenMenu: ({ focusMode } = {}) => {
+        openCustomModelMenu({ focusMode: focusMode || "initial" });
+      },
+      onCloseMenu: ({ restoreFocus = false } = {}) => {
+        closeCustomModelMenu({ restoreFocus });
+      },
+      onOpenSubmenu: (pRow) => {
+        const provItem = pRow?.closest(".cmd-provider-item");
+        if (!provItem) return;
+        modelsCol.querySelectorAll(".cmd-provider-item.is-open, .cmd-provider-item.is-hovered").forEach((other) => {
+          if (other !== provItem) {
+            other.classList.remove("is-open", "is-hovered");
+            setProviderSubmenuExpanded(other, false);
+          }
+        });
+        provItem.classList.add("is-open");
+        setProviderSubmenuExpanded(provItem, true);
+        positionProviderSubmenu(provItem);
+      },
+      onCloseSubmenu: (pRow) => {
+        const provItem = pRow?.closest(".cmd-provider-item");
+        if (!provItem) return;
+        provItem.classList.remove("is-open", "is-hovered");
+        setProviderSubmenuExpanded(provItem, false);
+      },
+      onActivateItem: (optEl) => {
+        activateCustomModelOption(optEl);
+      },
+    });
+  }
+
   trigger.addEventListener("click", (e) => {
     e.stopPropagation();
     if (isMenuClosed()) {
-      openCustomModelMenu();
+      openCustomModelMenu({ focusMode: "initial" });
     } else {
-      closeCustomModelMenu();
-    }
-  });
-
-  trigger.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      e.stopPropagation();
-      if (isMenuClosed()) {
-        openCustomModelMenu();
-      }
-      focusInitialCustomModelItem(e.key === "ArrowUp");
-    } else if (e.key === "Enter" || e.key === " ") {
-      if (isMenuClosed()) {
-        e.preventDefault();
-        e.stopPropagation();
-        openCustomModelMenu();
-        focusInitialCustomModelItem(false);
-      }
-    } else if (e.key === "Escape" && !isMenuClosed()) {
-      e.preventDefault();
-      e.stopPropagation();
       closeCustomModelMenu({ restoreFocus: true });
     }
   });
 
-  menu.addEventListener("keydown", (e) => {
-    if (isMenuClosed()) return;
-    const tag = e.target && e.target.tagName ? String(e.target.tagName).toUpperCase() : "";
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      closeCustomModelMenu({ restoreFocus: true });
-      return;
-    }
-    // Let native select/button in the memory column handle its own keys
-    if (tag === "SELECT" || tag === "BUTTON" || tag === "INPUT") {
-      return;
-    }
-    const items = getNavigableCustomModelItems();
-    if (items.length === 0) return;
-    const currentIdx = items.indexOf(document.activeElement);
+  if (!customModelMenuController) {
+    trigger.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isMenuClosed()) {
+          openCustomModelMenu();
+        }
+        focusInitialCustomModelItem(e.key === "ArrowUp");
+      } else if (e.key === "Enter" || e.key === " ") {
+        if (isMenuClosed()) {
+          e.preventDefault();
+          e.stopPropagation();
+          openCustomModelMenu();
+          focusInitialCustomModelItem(false);
+        }
+      } else if (e.key === "Escape" && !isMenuClosed()) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeCustomModelMenu({ restoreFocus: true });
+      }
+    });
 
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      const nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
-      focusCustomModelItem(items[nextIdx]);
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      const prevIdx = currentIdx <= 0 ? items.length - 1 : currentIdx - 1;
-      focusCustomModelItem(items[prevIdx]);
-    } else if (e.key === "Home") {
-      e.preventDefault();
-      focusCustomModelItem(items[0]);
-    } else if (e.key === "End") {
-      e.preventDefault();
-      focusCustomModelItem(items[items.length - 1]);
-    } else if (e.key === "Enter" || e.key === " ") {
-      const focused = document.activeElement;
-      if (focused && focused.classList && focused.classList.contains("cmd-option")) {
+    menu.addEventListener("keydown", (e) => {
+      if (isMenuClosed()) return;
+      const tag = e.target && e.target.tagName ? String(e.target.tagName).toUpperCase() : "";
+      if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        activateCustomModelOption(focused);
-      } else if (focused && focused.classList && focused.classList.contains("cmd-provider-row")) {
+        closeCustomModelMenu({ restoreFocus: true });
+        return;
+      }
+      // Let native select/button in the memory column handle its own keys
+      if (tag === "SELECT" || tag === "BUTTON" || tag === "INPUT") {
+        return;
+      }
+      const items = getNavigableCustomModelItems();
+      if (items.length === 0) return;
+      const currentIdx = items.indexOf(document.activeElement);
+
+      if (e.key === "ArrowDown") {
         e.preventDefault();
-        e.stopPropagation();
-        focused.click();
-        const provItem = focused.closest(".cmd-provider-item");
-        if (provItem && provItem.classList.contains("is-open")) {
-          const firstSubOpt = provItem.querySelector(".cmd-submenu .cmd-option");
-          if (firstSubOpt) focusCustomModelItem(firstSubOpt);
+        const nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
+        focusCustomModelItem(items[nextIdx]);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        const prevIdx = currentIdx <= 0 ? items.length - 1 : currentIdx - 1;
+        focusCustomModelItem(items[prevIdx]);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        focusCustomModelItem(items[0]);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        focusCustomModelItem(items[items.length - 1]);
+      } else if (e.key === "Enter" || e.key === " ") {
+        const focused = document.activeElement;
+        if (focused && focused.classList && focused.classList.contains("cmd-option")) {
+          e.preventDefault();
+          e.stopPropagation();
+          activateCustomModelOption(focused);
+        } else if (focused && focused.classList && focused.classList.contains("cmd-provider-row")) {
+          e.preventDefault();
+          e.stopPropagation();
+          focused.click();
+          const provItem = focused.closest(".cmd-provider-item");
+          if (provItem && provItem.classList.contains("is-open")) {
+            const firstSubOpt = provItem.querySelector(".cmd-submenu .cmd-option");
+            if (firstSubOpt) focusCustomModelItem(firstSubOpt);
+          }
         }
       }
+    });
+  }
+
+  menu.addEventListener("focusout", (e) => {
+    if (isMenuClosed()) return;
+    const nextFocus = e.relatedTarget;
+    if (nextFocus && (menu.contains(nextFocus) || trigger.contains(nextFocus))) {
+      return;
+    }
+    if (nextFocus) {
+      closeCustomModelMenu({ restoreFocus: false });
     }
   });
 
   document.addEventListener("click", (e) => {
-    if (!menu.contains(e.target) && !trigger.contains(e.target)) {
-      closeCustomModelMenu();
+    if (!isMenuClosed() && !menu.contains(e.target) && !trigger.contains(e.target)) {
+      closeCustomModelMenu({ restoreFocus: false });
     }
   });
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !isMenuClosed()) {
+      e.preventDefault();
       closeCustomModelMenu({ restoreFocus: true });
     }
   });
@@ -15406,7 +15500,7 @@ function positionUnifiedPopover() {
   menu.style.maxHeight = `${availH}px`;
 }
 
-function openCustomModelMenu() {
+function openCustomModelMenu(options = {}) {
   const trigger = document.getElementById("custom-model-trigger");
   const menu = document.getElementById("custom-model-menu");
   if (!menu || !trigger) return;
@@ -15415,6 +15509,17 @@ function openCustomModelMenu() {
   menu.removeAttribute("hidden");
   trigger.classList.add("is-open");
   trigger.setAttribute("aria-expanded", "true");
+  if (customModelMenuController) {
+    customModelMenuController.syncRovingTabindex();
+    const focusMode = options.focusMode || "initial";
+    if (focusMode === "first") {
+      customModelMenuController.focusFirstItem();
+    } else if (focusMode === "last") {
+      customModelMenuController.focusLastItem();
+    } else if (focusMode !== "none") {
+      customModelMenuController.focusInitialItem();
+    }
+  }
 
   // Refresh live memory status (with top external apps) and model fit matrix on open
   refreshMemoryOptimizerPill(true);
@@ -15433,11 +15538,7 @@ function closeCustomModelMenu(options = {}) {
   menu.querySelectorAll(".cmd-provider-item.is-open, .cmd-provider-item.is-hovered").forEach((item) => {
     item.classList.remove("is-open");
     item.classList.remove("is-hovered");
-    const row = item.querySelector(".cmd-provider-row");
-    if (row) row.setAttribute("aria-expanded", "false");
-  });
-  menu.querySelectorAll(".cmd-option.is-kb-focused, .cmd-provider-row.is-kb-focused").forEach((el) => {
-    el.classList.remove("is-kb-focused");
+    setProviderSubmenuExpanded(item, false);
   });
   if (options && options.restoreFocus && wasOpen && typeof trigger.focus === "function") {
     trigger.focus();
@@ -15563,7 +15664,7 @@ function updateTriggerLabel(labelText) {
   updateUnifiedHeaderTrigger();
 }
 
-function selectCustomModel(modelValue) {
+function selectCustomModel(modelValue, options = {}) {
   if (!headerModelSelect) return;
   const isOffline = (toggleInternet && !toggleInternet.checked);
   if (isOffline) {
@@ -15579,7 +15680,7 @@ function selectCustomModel(modelValue) {
   headerModelSelect.value = modelValue;
   activeModel = modelValue;
   headerModelSelect.dispatchEvent(new Event("change"));
-  closeCustomModelMenu();
+  closeCustomModelMenu({ restoreFocus: options.restoreFocus !== false });
   populateModelSelectors(availableModels);
 }
 
@@ -15628,7 +15729,7 @@ function populateModelSelectors(models) {
     { value: "fusion", label: "Fusion (Multi-Model Synthesis)" },
   ];
 
-  let stratHtml = `<div class="cmd-group"><div class="cmd-group-title">Strategy Presets</div>`;
+  let stratHtml = `<div class="cmd-group" role="group" aria-label="Strategy Presets"><div class="cmd-group-title" aria-hidden="true">Strategy Presets</div>`;
   virtualModels.forEach((vm) => {
     const opt = document.createElement("option");
     opt.value = vm.value;
@@ -15643,11 +15744,11 @@ function populateModelSelectors(models) {
     grpStrategies.appendChild(opt);
 
     stratHtml += `
-      <div class="cmd-option ${isAct ? 'is-active' : ''}" role="option" tabindex="-1" aria-selected="${isAct ? 'true' : 'false'}" data-value="${escapeHtml(vm.value)}">
+      <div class="cmd-option ${isAct ? 'is-active' : ''}" role="menuitemradio" aria-checked="${isAct ? 'true' : 'false'}" tabindex="-1" data-value="${escapeHtml(vm.value)}">
         <div class="cmd-opt-main">
           <span class="cmd-opt-name">${escapeHtml(vm.label)}</span>
         </div>
-        ${isAct ? '<svg class="cmd-check-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
+        ${isAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
       </div>
     `;
   });
@@ -15665,6 +15766,7 @@ function populateModelSelectors(models) {
     if (hasKeys && modelsList.length > 0) {
       const grpProv = document.createElement("optgroup");
       const provTitle = prov.name || prov.id.toUpperCase();
+      const submenuId = `cmd-submenu-${String(prov.id || "provider").replace(/[^a-zA-Z0-9_-]/g, "_")}`;
       grpProv.label = `${provTitle} (${isZeroKey && !prov.key_count ? 'Zero-Key Cloud' : 'Cloud'}${isOffline ? ' - Offline' : ''})`;
 
       let subItemsHtml = "";
@@ -15687,13 +15789,14 @@ function populateModelSelectors(models) {
         }
         grpProv.appendChild(opt);
 
+        const optTitle = isOffline ? "Offline Mode: Cloud model disabled" : mName;
         subItemsHtml += `
-          <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" role="option" tabindex="-1" aria-selected="${isAct ? 'true' : 'false'}" ${isOffline ? 'aria-disabled="true"' : ''} data-value="${escapeHtml(mName)}" title="${escapeHtml(isOffline ? 'Offline Mode: Cloud model disabled' : mName)}" ${isOffline ? 'style="opacity: 0.4; pointer-events: none;"' : ''}>
+          <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" role="menuitemradio" aria-checked="${isAct ? 'true' : 'false'}" ${isOffline ? 'aria-disabled="true"' : ''} tabindex="-1" data-value="${escapeHtml(mName)}" title="${escapeHtml(optTitle)}">
             <div class="cmd-opt-main">
               <span class="cmd-opt-name">${escapeHtml(mName)}</span>
               <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}${isOffline ? ' (Offline)' : ''}</span>
             </div>
-            ${isAct ? '<svg class="cmd-check-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
+            ${isAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
           </div>
         `;
       });
@@ -15707,17 +15810,17 @@ function populateModelSelectors(models) {
           : "● Connected";
       cloudHtml += `
         <div class="cmd-provider-item ${provHasActiveModel ? 'has-active-child' : ''}" data-provider-id="${escapeHtml(prov.id)}" ${isOffline ? 'style="opacity: 0.55;"' : ''}>
-          <div class="cmd-provider-row" role="button" tabindex="0" aria-expanded="false">
+          <div class="cmd-provider-row" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="${escapeHtml(submenuId)}" tabindex="-1">
             <div class="cmd-provider-left">
-              <span class="cmd-provider-bullet"></span>
+              <span class="cmd-provider-bullet" aria-hidden="true"></span>
               <span class="cmd-provider-title">${escapeHtml(provTitle)}</span>
               <span class="cmd-count-badge">${modelsList.length}</span>
             </div>
-            <svg class="cmd-flyout-arrow" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"></polyline></svg>
+            <svg class="cmd-flyout-arrow" aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"></polyline></svg>
           </div>
-          <!-- Flyout Submenu on Hover or Click! -->
-          <div class="cmd-submenu">
-            <div class="cmd-submenu-header">
+          <!-- Flyout Submenu on Hover, Click, or ArrowRight -->
+          <div class="cmd-submenu" id="${escapeHtml(submenuId)}" role="menu" aria-label="${escapeHtml(provTitle)} Models">
+            <div class="cmd-submenu-header" aria-hidden="true">
               <span>${escapeHtml(provTitle)} Models</span>
               <span class="cmd-active-key-dot" title="${isOffline ? 'Offline - Disconnected' : statusDotText}">${statusDotText}</span>
             </div>
@@ -15755,13 +15858,14 @@ function populateModelSelectors(models) {
       }
       grpCloud.appendChild(opt);
 
+      const customOptTitle = isOffline ? "Offline Mode: Custom endpoint disabled" : cm.model_name;
       customSubHtml += `
-        <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" role="option" tabindex="-1" aria-selected="${isAct ? 'true' : 'false'}" ${isOffline ? 'aria-disabled="true"' : ''} data-value="${escapeHtml(cm.model_name)}" ${isOffline ? 'style="opacity: 0.4; pointer-events: none;" title="Offline Mode: Custom endpoint disabled"' : ''}>
+        <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" role="menuitemradio" aria-checked="${isAct ? 'true' : 'false'}" ${isOffline ? 'aria-disabled="true"' : ''} tabindex="-1" data-value="${escapeHtml(cm.model_name)}" title="${escapeHtml(customOptTitle)}">
           <div class="cmd-opt-main">
             <span class="cmd-opt-name">${escapeHtml(cm.model_name)}</span>
             <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}${isOffline ? ' (Offline)' : ''}</span>
           </div>
-          ${isAct ? '<svg class="cmd-check-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
+          ${isAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
         </div>
       `;
     });
@@ -15769,16 +15873,16 @@ function populateModelSelectors(models) {
 
     cloudHtml += `
       <div class="cmd-provider-item" data-provider-id="custom" ${isOffline ? 'style="opacity: 0.55;"' : ''}>
-        <div class="cmd-provider-row" role="button" tabindex="0" aria-expanded="false">
+        <div class="cmd-provider-row" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="cmd-submenu-custom" tabindex="-1">
           <div class="cmd-provider-left">
-            <span class="cmd-provider-bullet custom"></span>
+            <span class="cmd-provider-bullet custom" aria-hidden="true"></span>
             <span class="cmd-provider-title">Custom Endpoints</span>
             <span class="cmd-count-badge">${cloudList.length}</span>
           </div>
-          <svg class="cmd-flyout-arrow" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"></polyline></svg>
+          <svg class="cmd-flyout-arrow" aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"></polyline></svg>
         </div>
-        <div class="cmd-submenu">
-          <div class="cmd-submenu-header">
+        <div class="cmd-submenu" id="cmd-submenu-custom" role="menu" aria-label="Custom Cloud Endpoints">
+          <div class="cmd-submenu-header" aria-hidden="true">
             <span>Custom Cloud Endpoints</span>
             <span class="cmd-active-key-dot" title="${isOffline ? 'Offline - Disconnected' : 'Connected'}">${isOffline ? '● Offline (Disabled)' : '● Connected'}</span>
           </div>
@@ -15795,7 +15899,7 @@ function populateModelSelectors(models) {
   if (models && models.length > 0) {
     const grpLocal = document.createElement("optgroup");
     grpLocal.label = "Local Installed Models (Ollama)";
-    localHtml += `<div class="cmd-group"><div class="cmd-group-title">Local Installed Models (Ollama)</div>`;
+    localHtml += `<div class="cmd-group" role="group" aria-label="Local Installed Models (Ollama)"><div class="cmd-group-title" aria-hidden="true">Local Installed Models (Ollama)</div>`;
 
     models.forEach((m) => {
       const opt = document.createElement("option");
@@ -15821,10 +15925,10 @@ function populateModelSelectors(models) {
         : `<span class="cmd-fit-badge">${escapeHtml(badge.label)}</span>`;
 
       localHtml += `
-        <div class="cmd-option is-local-model ${isAct ? 'is-active' : ''}" role="option" tabindex="-1" aria-selected="${isAct ? 'true' : 'false'}" data-value="${escapeHtml(m.name)}">
+        <div class="cmd-option is-local-model ${isAct ? 'is-active' : ''}" role="menuitemradio" aria-checked="${isAct ? 'true' : 'false'}" tabindex="-1" data-value="${escapeHtml(m.name)}">
           <div class="cmd-local-left">
             <span class="cmd-local-check-slot">
-              ${isAct ? '<svg class="cmd-check-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
+              ${isAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
             </span>
             <div class="cmd-local-meta">
               <span class="cmd-opt-name">${escapeHtml(m.name)}</span>
@@ -15845,11 +15949,11 @@ function populateModelSelectors(models) {
   if (modelsColEl) {
     let fullMenuHtml = "";
     if (localHtml) {
-      fullMenuHtml += `${localHtml}<div class="cmd-divider"></div>`;
+      fullMenuHtml += `${localHtml}<div class="cmd-divider" role="separator"></div>`;
     }
     fullMenuHtml += stratHtml;
     if (cloudHtml) {
-      fullMenuHtml += `<div class="cmd-divider"></div><div class="cmd-group"><div class="cmd-group-title">Cloud AI Providers (Hover / Click)</div>${cloudHtml}</div>`;
+      fullMenuHtml += `<div class="cmd-divider" role="separator"></div><div class="cmd-group" role="group" aria-label="Cloud AI Providers"><div class="cmd-group-title" aria-hidden="true">Cloud AI Providers (Hover / Click)</div>${cloudHtml}</div>`;
     }
     modelsColEl.innerHTML = fullMenuHtml;
 
@@ -15862,11 +15966,15 @@ function populateModelSelectors(models) {
           leaveTimer = null;
         }
         provItem.classList.add("is-hovered");
+        setProviderSubmenuExpanded(provItem, true);
         positionProviderSubmenu(provItem);
       });
       provItem.addEventListener("mouseleave", () => {
         leaveTimer = setTimeout(() => {
           provItem.classList.remove("is-hovered");
+          if (!provItem.classList.contains("is-open")) {
+            setProviderSubmenuExpanded(provItem, false);
+          }
         }, 220); // 220ms grace buffer so diagonal mouse movement never loses flyout
       });
     });
@@ -15894,14 +16002,17 @@ function populateModelSelectors(models) {
         if (!item) return;
         const isOpen = item.classList.contains("is-open");
         modelsColEl.querySelectorAll(".cmd-provider-item.is-open").forEach((other) => {
-          if (other !== item) other.classList.remove("is-open");
+          if (other !== item) {
+            other.classList.remove("is-open");
+            setProviderSubmenuExpanded(other, false);
+          }
         });
         if (isOpen) {
           item.classList.remove("is-open");
-          pRow.setAttribute("aria-expanded", "false");
+          setProviderSubmenuExpanded(item, false);
         } else {
           item.classList.add("is-open");
-          pRow.setAttribute("aria-expanded", "true");
+          setProviderSubmenuExpanded(item, true);
           positionProviderSubmenu(item);
         }
       });
@@ -15914,6 +16025,10 @@ function populateModelSelectors(models) {
         activateCustomModelOption(optEl);
       });
     });
+
+    if (customModelMenuController) {
+      customModelMenuController.syncRovingTabindex();
+    }
 
     if (menuWasOpen && (focusedOptionValue || focusedProviderId)) {
       let restoreEl = null;
@@ -15930,8 +16045,8 @@ function populateModelSelectors(models) {
           }
         });
       }
-      if (restoreEl) {
-        focusCustomModelItem(restoreEl);
+      if (restoreEl && typeof restoreEl.focus === "function") {
+        restoreEl.focus();
       }
     }
   }
@@ -15969,11 +16084,9 @@ async function switchModel(modelName) {
       updateChatPlaceholderForActiveModel();
       updateVirtualModelsBarActive(modelName);
       document.querySelectorAll(".phub-model-pill").forEach((pill) => {
-        if (pill.getAttribute("data-model") === modelName) {
-          pill.classList.add("active");
-        } else {
-          pill.classList.remove("active");
-        }
+        const isMatch = pill.getAttribute("data-model") === modelName;
+        pill.classList.toggle("active", isMatch);
+        pill.setAttribute("aria-pressed", isMatch ? "true" : "false");
       });
       showToast(`Model switched to ${modelName}`, "success");
       loadInstalledModels();
@@ -16943,7 +17056,7 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
       const pillTitle = online
         ? `Click to activate ${escapeHtml(m)}`
         : `Offline Air-Gap active — click to review Online consent and activate ${escapeHtml(m)}`;
-      return `<span class="phub-model-pill ${isMActive ? 'active' : ''}" data-model="${escapeHtml(m)}" title="${pillTitle}">${escapeHtml(m)}</span>`;
+      return `<button type="button" class="phub-model-pill ${isMActive ? 'active' : ''}" data-model="${escapeHtml(m)}" aria-pressed="${isMActive ? 'true' : 'false'}" title="${pillTitle}">${escapeHtml(m)}</button>`;
     }).join("");
 
     const maskedKeys = pData.masked_keys || [];
@@ -19905,10 +20018,6 @@ function setupUpdateSystem() {
 
   // Floating widget & header pill actions
   btnFloatingUpdateDetails?.addEventListener("click", () => {
-    openSoftwareUpdateModal();
-  });
-  floatingWidget?.addEventListener("click", (e) => {
-    if (e.target.closest("button")) return;
     openSoftwareUpdateModal();
   });
   btnFloatingUpdateRestart?.addEventListener("click", () => {
