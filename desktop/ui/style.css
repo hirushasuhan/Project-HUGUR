@@ -8144,7 +8144,7 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
   display: grid;
   grid-template-columns: 1.2fr 1fr 1.6fr 1.2fr auto;
   gap: 8px;
-  align-items: center;
+  align-items: end;
 }
 
 @media (max-width: 960px) {
@@ -8204,7 +8204,7 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
 .office-inline-form {
   display: flex;
   gap: 8px;
-  align-items: center;
+  align-items: flex-end;
   flex-wrap: wrap;
 }
 

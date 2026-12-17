@@ -1899,6 +1899,8 @@ if (toastSectionStart === -1 || toastSectionEnd === -1) {
 }
 const toastBlock = src.slice(toastSectionStart, toastSectionEnd);
 const escapeHtmlSrc = extractFn("escapeHtml");
+const markSvgDecorativeSrc = extractFn("_markSvgDecorativeHtml");
+const renderAccessibleIconButtonSrc = extractFn("renderAccessibleIconButtonHtml");
 
 function makeHarness(customToastBlock) {
   const children = [];
@@ -1964,7 +1966,7 @@ function makeHarness(customToastBlock) {
     },
   };
   vm.createContext(ctx);
-  vm.runInContext(`${escapeHtmlSrc}\n\n${customToastBlock}\nthis.__activeToasts = activeToasts;`, ctx);
+  vm.runInContext(`${escapeHtmlSrc}\n\n${markSvgDecorativeSrc}\n\n${renderAccessibleIconButtonSrc}\n\n${customToastBlock}\nthis.__activeToasts = activeToasts;`, ctx);
   return { ctx, children, activeTimers, clearedTimers };
 }
 
@@ -2225,6 +2227,8 @@ assert.ok(btnPullModel.innerHTML.includes("&lt;span data-model-canary=&quot;1&qu
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');
 const escMatch = src.match(/function escapeHtml\(text\)\s*\{[\s\S]*?\n\}/);
+const markSvgMatch = src.match(/function _markSvgDecorativeHtml\(svgHtml\)\s*\{[\s\S]*?\n\}/);
+const iconBtnMatch = src.match(/function renderAccessibleIconButtonHtml\(opts\)\s*\{[\s\S]*?\n\}/);
 const renderMatch = src.match(/function renderSkillsList\(skills\)\s*\{[\s\S]*?\n\}/);
 if (!escMatch || !renderMatch) {
   throw new Error('Could not extract escapeHtml or renderSkillsList');
@@ -2242,9 +2246,16 @@ const document = {
   },
 };
 const SVG_ICONS = { zap: '<svg></svg>', shield: '<svg></svg>' };
+const helperSrc = [
+  escMatch[0],
+  markSvgMatch ? markSvgMatch[0] : '',
+  iconBtnMatch ? iconBtnMatch[0] : '',
+  renderMatch[0],
+  'return renderSkillsList;',
+].join('\n');
 const fn = new Function(
   'skillsCatalogGrid', 'document', 'SVG_ICONS',
-  escMatch[0] + '\n' + renderMatch[0] + '\nreturn renderSkillsList;'
+  helperSrc
 );
 const renderSkillsList = fn(skillsCatalogGrid, document, SVG_ICONS);
 renderSkillsList([{

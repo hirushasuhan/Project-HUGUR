@@ -1406,6 +1406,114 @@ function setupDesktopTitlebar() {
   }
 }
 
+// Shared Accessible DOM Builder Helpers
+let _hugurA11yIdSeq = 0;
+
+function _markSvgDecorativeHtml(svgHtml) {
+  return String(svgHtml || "").replace(/<svg\b(?![^>]*\baria-hidden=)/gi, '<svg aria-hidden="true"');
+}
+
+function renderAccessibleIconButtonHtml(opts) {
+  const cfg = opts || {};
+  const label = String(cfg.label || "").trim();
+  if (!label) {
+    throw new Error("renderAccessibleIconButtonHtml requires a non-empty accessible label");
+  }
+  const type = escapeHtml(cfg.type || "button");
+  const classAttr = cfg.className ? ` class="${escapeHtml(cfg.className)}"` : "";
+  const titleAttr = ` title="${escapeHtml(cfg.title || label)}"`;
+  const ariaAttr = ` aria-label="${escapeHtml(label)}"`;
+  let extraAttrs = "";
+  if (cfg.attrs && typeof cfg.attrs === "object") {
+    for (const [k, v] of Object.entries(cfg.attrs)) {
+      if (v !== undefined && v !== null) {
+        extraAttrs += ` ${k}="${escapeHtml(String(v))}"`;
+      }
+    }
+  }
+  let inner = "";
+  if (cfg.iconHtml) {
+    inner = _markSvgDecorativeHtml(cfg.iconHtml);
+  } else if (cfg.iconText) {
+    inner = `<span aria-hidden="true">${cfg.iconText}</span>`;
+  }
+  return `<button type="${type}"${classAttr}${extraAttrs}${titleAttr}${ariaAttr}>${inner}</button>`;
+}
+
+function createAccessibleIconButton(opts) {
+  const cfg = opts || {};
+  const label = String(cfg.label || "").trim();
+  if (!label) {
+    throw new Error("createAccessibleIconButton requires a non-empty accessible label");
+  }
+  const btn = document.createElement("button");
+  btn.type = cfg.type || "button";
+  if (cfg.className) btn.className = cfg.className;
+  btn.title = cfg.title || label;
+  btn.setAttribute("aria-label", label);
+  if (cfg.attrs && typeof cfg.attrs === "object") {
+    for (const [k, v] of Object.entries(cfg.attrs)) {
+      if (v !== undefined && v !== null) {
+        btn.setAttribute(k, String(v));
+      }
+    }
+  }
+  if (cfg.iconHtml) {
+    btn.innerHTML = _markSvgDecorativeHtml(cfg.iconHtml);
+  } else if (cfg.iconText) {
+    const sym = document.createElement("span");
+    sym.setAttribute("aria-hidden", "true");
+    sym.innerHTML = cfg.iconText;
+    btn.appendChild(sym);
+  }
+  if (typeof cfg.onClick === "function") {
+    btn.addEventListener("click", cfg.onClick);
+  }
+  return btn;
+}
+
+function createLabeledField(opts) {
+  const cfg = opts || {};
+  const labelText = String(cfg.label || "").trim();
+  if (!labelText) {
+    throw new Error("createLabeledField requires a non-empty accessible label");
+  }
+  _hugurA11yIdSeq += 1;
+  const id = String(cfg.id || "").trim() || `${cfg.idPrefix || "hugur-field"}-${_hugurA11yIdSeq}`;
+  const labelEl = document.createElement("label");
+  labelEl.htmlFor = id;
+  labelEl.className = cfg.labelClass || "form-label";
+  labelEl.textContent = labelText;
+
+  const tag = (cfg.controlTag || "input").toLowerCase();
+  const controlEl = document.createElement(tag);
+  controlEl.id = id;
+  if (cfg.controlClass) controlEl.className = cfg.controlClass;
+  if (cfg.attrs && typeof cfg.attrs === "object") {
+    for (const [k, v] of Object.entries(cfg.attrs)) {
+      if (v !== undefined && v !== null) {
+        controlEl.setAttribute(k, String(v));
+      }
+    }
+  }
+  if (tag === "select" && Array.isArray(cfg.options)) {
+    cfg.options.forEach(([val, lbl]) => {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = lbl;
+      if (val === cfg.selectedValue) opt.selected = true;
+      controlEl.appendChild(opt);
+    });
+  }
+  return { labelEl, controlEl };
+}
+
+window.HugurDomHelpers = {
+  createAccessibleIconButton,
+  renderAccessibleIconButtonHtml,
+  createLabeledField,
+};
+
 // Toast Notification System
 const MAX_VISIBLE_TOASTS = 3;
 const activeToasts = new Map();
@@ -1502,7 +1610,12 @@ function showToast(message, type = "info", title = "", duration = null) {
       <div class="toast-title">${escapeHtml(resolvedTitle)}</div>
       <div class="toast-msg">${escapeHtml(resolvedMessage)}</div>
     </div>
-    <button type="button" class="toast-close" title="Dismiss">&times;</button>
+    ${renderAccessibleIconButtonHtml({
+      label: "Dismiss notification",
+      title: "Dismiss",
+      className: "toast-close",
+      iconText: "&times;",
+    })}
   `;
 
   const entry = {
@@ -3391,12 +3504,17 @@ function renderChatAttachmentsTray() {
     return;
   }
   chatAttachmentsTray.classList.remove("hidden");
-
   const colHtml = activeCols.map((col) => `
     <div class="chat-attachment-chip is-collection-chip" title="Active Local RAG Collection: ${escapeHtml(col.name)} (${col.file_count} files)">
       <span class="rag-status-dot" aria-hidden="true"></span>
       <span class="att-name">Collection: ${escapeHtml(col.name)} · Active</span>
-      <button type="button" class="att-remove" data-action="deactivate-rag-collection" data-col-id="${escapeHtml(col.id)}" title="Deactivate collection" aria-label="Deactivate collection ${escapeHtml(col.name)}">&times;</button>
+      ${renderAccessibleIconButtonHtml({
+        label: `Deactivate collection ${col.name || ""}`.trim(),
+        title: "Deactivate collection",
+        className: "att-remove",
+        attrs: { "data-action": "deactivate-rag-collection", "data-col-id": String(col.id) },
+        iconText: "&times;",
+      })}
     </div>
   `).join("");
 
@@ -3448,7 +3566,7 @@ function renderChatAttachmentsTray() {
 
       const thumbHtml = isImg
         ? `<div class="aid-thumb-box"><img alt="${escapeHtml(att.name)}" data-att-thumb-id="${escapeHtml(att.attachment_id || "")}" src="" /></div>`
-        : `<div class="aid-thumb-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg></div>`;
+        : `<div class="aid-thumb-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg></div>`;
 
       const modeToggleHtml = showModeToggle ? `
         <div class="aid-mode-toggle" role="group" aria-label="Context fit mode for ${escapeHtml(att.name)}">
@@ -3471,9 +3589,13 @@ function renderChatAttachmentsTray() {
           </div>
           <div class="aid-row-actions">
             ${modeToggleHtml}
-            <button type="button" class="aid-remove-btn" data-action="remove-chat-attachment" data-att-idx="${idx}" aria-label="Remove ${escapeHtml(att.name)}" title="Remove attachment">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"></path></svg>
-            </button>
+            ${renderAccessibleIconButtonHtml({
+              label: `Remove ${att.name || "attachment"}`.trim(),
+              title: "Remove attachment",
+              className: "aid-remove-btn",
+              attrs: { "data-action": "remove-chat-attachment", "data-att-idx": String(idx) },
+              iconHtml: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"></path></svg>`,
+            })}
           </div>
         </div>
       `;
@@ -3497,9 +3619,13 @@ function renderChatAttachmentsTray() {
               <span>Context ${formatTokensCompact(effectiveContextTokens)} / ${formatTokensCompact(ctxWin)}</span>
               <div class="aid-ctx-bar"><div class="aid-ctx-fill ${overCtx ? "over" : ""}" style="width: ${pct}%;"></div></div>
             </div>
-            <button type="button" class="aid-collapse-btn" data-action="toggle-attachment-inspector-dock" aria-label="Toggle Attachment Inspector" title="Collapse or expand attachment inspector">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 15l-6-6-6 6"></path></svg>
-            </button>
+            ${renderAccessibleIconButtonHtml({
+              label: "Toggle Attachment Inspector",
+              title: "Collapse or expand attachment inspector",
+              className: "aid-collapse-btn",
+              attrs: { "data-action": "toggle-attachment-inspector-dock" },
+              iconHtml: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 15l-6-6-6 6"></path></svg>`,
+            })}
           </div>
         </div>
         <div class="aid-rows" id="aid-rows">${rowsHtml}</div>
@@ -5590,12 +5716,12 @@ function renderChatHistorySidebar() {
       </div>
       <div class="chat-history-item-actions">
         ${isRunning ? `<span class="chat-generating-spinner" title="AI thinking & generating in background..."></span>` : ""}
-        <button type="button" class="btn-delete-session" title="Delete conversation">
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="3 6 5 6 21 6"></polyline>
-            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-          </svg>
-        </button>
+        ${renderAccessibleIconButtonHtml({
+          label: `Delete conversation ${session.title || "New Conversation"}`,
+          title: "Delete conversation",
+          className: "btn-delete-session",
+          iconHtml: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`,
+        })}
       </div>
     `;
 
@@ -9162,7 +9288,13 @@ function renderProjectsList(projects, activePath) {
       <div class="project-card-path" title="${escapeHtml(p.path)}">${escapeHtml(p.path)}</div>
       <div class="project-card-actions">
         ${!isActive ? `<button type="button" class="btn btn-secondary btn-sm btn-activate-proj" data-path="${escapeHtml(p.path)}">Set Active</button>` : ""}
-        <button type="button" class="btn btn-secondary btn-sm btn-del-proj" data-path="${escapeHtml(p.path)}" title="Delete project">&times;</button>
+        ${renderAccessibleIconButtonHtml({
+          label: `Delete project ${p.name || p.path || ""}`.trim(),
+          title: "Delete project",
+          className: "btn btn-secondary btn-sm btn-del-proj",
+          attrs: { "data-path": p.path },
+          iconText: "&times;",
+        })}
       </div>
     `;
 
@@ -13237,11 +13369,13 @@ function renderSkillsList(skills) {
       : (SVG_ICONS.zap || SVG_ICONS.shield);
     const isCore = ["internet", "factcheck", "ai_team", "project_workspace", "image_gen", "antigravity", "router"].includes(skill.id);
     const isCustom = !isCore;
-    const deleteBtnHtml = isCustom ? `
-      <button type="button" class="btn btn-secondary btn-icon-only btn-sm btn-delete-plugin" data-id="${escapeHtml(skill.id)}" title="Delete plugin">
-        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-      </button>
-    ` : '';
+    const deleteBtnHtml = isCustom ? renderAccessibleIconButtonHtml({
+      label: `Delete plugin ${skill.name || skill.id || ""}`.trim(),
+      title: "Delete plugin",
+      className: "btn btn-secondary btn-icon-only btn-sm btn-delete-plugin",
+      attrs: { "data-id": skill.id },
+      iconHtml: `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`,
+    }) : '';
 
     const trustScore = Number.isFinite(skill.trust_score) ? skill.trust_score : 100;
     const trustBadge = skill.trust_badge || "CORE";
@@ -16409,12 +16543,12 @@ function setupCloudKeys() {
     }
   });
 
-  btnToggleKeyVis.addEventListener("click", () => {
-    if (cfgApiKey.type === "password") {
-      cfgApiKey.type = "text";
-    } else {
-      cfgApiKey.type = "password";
-    }
+  btnToggleKeyVis?.addEventListener("click", () => {
+    if (!cfgApiKey) return;
+    const willShow = cfgApiKey.type === "password";
+    cfgApiKey.type = willShow ? "text" : "password";
+    btnToggleKeyVis.setAttribute("aria-pressed", String(willShow));
+    btnToggleKeyVis.setAttribute("aria-label", willShow ? "Hide API key" : "Show API key");
   });
 
   cloudForm.addEventListener("submit", async (e) => {
@@ -16503,6 +16637,11 @@ function openApiKeyModal(pId, pData) {
 
   keyInp.value = "";
   keyInp.type = "password";
+  const btnModalToggleVis = document.getElementById("btn-toggle-modal-key-visibility");
+  if (btnModalToggleVis) {
+    btnModalToggleVis.setAttribute("aria-pressed", "false");
+    btnModalToggleVis.setAttribute("aria-label", "Show API key");
+  }
   const iconEye = document.getElementById("icon-eye-key");
   if (iconEye) {
     iconEye.innerHTML = '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle>';
@@ -16571,6 +16710,8 @@ function initApiKeyModals() {
     if (!keyInp) return;
     const isPass = keyInp.type === "password";
     keyInp.type = isPass ? "text" : "password";
+    btnToggleVis.setAttribute("aria-pressed", String(isPass));
+    btnToggleVis.setAttribute("aria-label", isPass ? "Hide API key" : "Show API key");
     const iconEye = document.getElementById("icon-eye-key");
     if (iconEye) {
       iconEye.innerHTML = isPass
@@ -16821,7 +16962,13 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
                 </svg>
                 <span class="phub-key-text">${escapeHtml(k.masked)}</span>
                 <span class="phub-key-badge-active">ACTIVE</span>
-                <button type="button" class="btn-del-key-chip" data-provider="${pId}" data-key-index="${k.index}" title="Remove this key">&times;</button>
+                ${renderAccessibleIconButtonHtml({
+                  label: `Remove API key ${k.masked || ""}`.trim(),
+                  title: "Remove this key",
+                  className: "btn-del-key-chip",
+                  attrs: { "data-provider": pId, "data-key-index": k.index },
+                  iconText: "&times;",
+                })}
               </div>
             `).join("")}
           </div>
@@ -16866,7 +17013,13 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
       <div class="phub-actions">
         <div class="flex-center-gap">
           <button type="button" class="btn-phub-action btn-add-key" data-provider="${pId}">+ Add Key</button>
-          ${pData.key_count > 0 ? `<button type="button" class="btn-phub-action btn-remove-key" data-provider="${pId}" title="Remove Last Key"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg></button>` : ''}
+          ${pData.key_count > 0 ? renderAccessibleIconButtonHtml({
+            label: `Remove last API key for ${pData.name || pId}`,
+            title: "Remove Last Key",
+            className: "btn-phub-action btn-remove-key",
+            attrs: { "data-provider": pId },
+            iconHtml: `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`,
+          }) : ''}
         </div>
         <div class="flex-center-gap">
           <span class="latency-display" id="latency-${pId}" style="display:none; font-size:11px; font-weight:600; color:var(--text-main);"></span>
@@ -17063,7 +17216,13 @@ function renderConfiguredCloudModels(customModels, activeModel, cloudProviders) 
           ? `<button class="btn btn-secondary btn-sm btn-activate-cloud-model" data-name="${escapeHtml(m.model_name)}">Activate</button>` 
           : `<span class="active-badge">Active</span>`}
         ${!m.is_provider 
-          ? `<button class="btn btn-secondary btn-sm btn-delete-cloud-model" data-name="${escapeHtml(m.model_name)}" title="Delete Model">&times;</button>`
+          ? renderAccessibleIconButtonHtml({
+              label: `Delete cloud model ${m.model_name || ""}`.trim(),
+              title: "Delete Model",
+              className: "btn btn-secondary btn-sm btn-delete-cloud-model",
+              attrs: { "data-name": m.model_name },
+              iconText: "&times;",
+            })
           : m.is_zero_key
             ? `<span class="provider-key-status" title="Public zero-key access via ${escapeHtml(m.provider_name)}">● Zero-Key Free</span>`
             : `<span class="provider-key-status" title="Managed by ${escapeHtml(m.provider_name)}">● Connected (${m.key_count} Key${m.key_count === 1 ? '' : 's'})</span>`}
@@ -21885,7 +22044,13 @@ async function loadCoworkData() {
               <strong style="margin-left:4px; font-size:12px;">${escapeHtml(e.key)}:</strong>
               <div class="text-xs" style="margin-top:2px;">${escapeHtml(e.content)}</div>
             </div>
-            <button type="button" class="btn-clear-proj btn-del-mem" data-cat="${escapeHtml(e.cat)}" data-key="${escapeHtml(e.key)}" title="Delete memory">&times;</button>
+            ${renderAccessibleIconButtonHtml({
+              label: `Delete memory ${e.key || ""}`.trim(),
+              title: "Delete memory",
+              className: "btn-clear-proj btn-del-mem",
+              attrs: { "data-cat": e.cat, "data-key": e.key },
+              iconText: "&times;",
+            })}
           </div>
         `).join("");
 
