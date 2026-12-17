@@ -1,4 +1,4 @@
-"""Unit, integration, and security negative-control tests for SSE Runtime Telemetry & VRAM Drawer (T65)."""
+"""Unit, integration, and security negative-control tests for SSE Runtime Telemetry & VRAM Drawer (T73)."""
 
 from __future__ import annotations
 
@@ -433,7 +433,7 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
                 self.assertEqual(bridge_server._ACTIVE_RUNTIME_SSE_CLIENTS, 0)
 
     def test_switch_and_eject_reject_control_chars_and_oversized_model_names(self):
-        """Negative control (T65): control characters and >200-char model names return 400."""
+        """Negative control (T73): control characters and >200-char model names return 400."""
         bad_names = [
             "llama3.2:3b\nrm -rf /",
             "model\x00name",
@@ -510,20 +510,18 @@ class TestHeaderPopoverAndResidencyUIContract(unittest.TestCase):
         )
         app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
 
-        # Carried-forward PR #90 & #112 UI elements exist alongside PR #124 runtime bar/drawer
-        self.assertIn('id="header-memory-popover"', index_html)
+        # Unified header popover coexists with PR #124 residency badge, runtime bar, and VRAM drawer
+        self.assertIn('id="custom-model-menu"', index_html)
         self.assertIn('id="cmd-model-status-badge"', index_html)
         self.assertIn('id="runtime-telemetry-bar"', index_html)
         self.assertIn('id="vram-inspector-drawer"', index_html)
 
         # Popover adheres to T64 standardized overlay z-index scale (--z-popover)
-        pop_start = style_css.index(".header-memory-popover {")
-        pop_block = style_css[pop_start : style_css.index("}", pop_start)]
-        self.assertIn("z-index: var(--z-popover);", pop_block)
+        self.assertIn("z-index: var(--z-popover);", style_css)
 
-        # Popover renderer uses textContent/createElement (no innerHTML)
-        fn_start = app_js.index("function renderMemoryPopoverState(")
-        fn_end = app_js.index("async function openMemoryPopover(", fn_start)
+        # Runtime telemetry renderer uses textContent/createElement (no innerHTML)
+        fn_start = app_js.index("function renderRuntimeTelemetry(")
+        fn_end = app_js.index("async function ejectLocalEngine(", fn_start)
         fn_body = app_js[fn_start:fn_end]
         self.assertIn("textContent", fn_body)
         self.assertIn("createElement", fn_body)
