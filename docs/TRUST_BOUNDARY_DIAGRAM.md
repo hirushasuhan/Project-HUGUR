@@ -99,6 +99,8 @@ flowchart TB
 
 ## 2. Detailed Sub-System Boundary Views
 
+Desktop DAG rendering now reconciles messages by session and turn ID, unmounts removed OpenUI hosts, and bounds local WebView persistence writes (`T71`, `B1`/`B7`).
+
 ### 2.1 Desktop UI, Loopback Bridge & Local Persistence (`B1`, `B5`, `B7`, `B8`)
 
 ```mermaid

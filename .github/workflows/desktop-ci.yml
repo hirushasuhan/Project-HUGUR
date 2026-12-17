@@ -42,6 +42,7 @@ jobs:
               "desktop/**",
               ".github/workflows/desktop-*.yml",
               "research/openui_spec.json",
+              "research/tests/test_desktop_dag_reconciliation.py",
               "desktop/openui_bundle/package-lock.json",
           )
 
@@ -157,6 +158,26 @@ jobs:
         run: |
           python desktop/scripts/validate_tauri_config.py
           python -m unittest discover -s desktop/scripts -p "test_*.py" -v
+
+      - name: Install Playwright Chromium for Desktop UI Browser Tests
+        run: |
+          python -m pip install --upgrade pip
+          pip install playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Run Desktop UI DAG Reconciliation Browser Tests (Zero Skips)
+        env:
+          HUGUR_REQUIRE_BROWSER_TESTS: "1"
+        run: |
+          python -c "
+          import sys, unittest
+          sys.path.insert(0, 'research')
+          sys.path.insert(0, 'research/tests')
+          suite = unittest.TestLoader().loadTestsFromName('test_desktop_dag_reconciliation')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              sys.exit(f'FATAL: desktop UI browser tests failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          "
 
   desktop-ci-gate:
     name: Desktop CI Gate

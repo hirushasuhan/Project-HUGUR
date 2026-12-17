@@ -3666,23 +3666,130 @@ function bindVersionSwitcher(rootEl, turnMeta) {
   }
 }
 
-function syncLocalSessionFromDagPath(sessionId, activePath) {
+function buildTurnSiblingSig(turnMeta) {
+  if (!turnMeta) return "";
+  const idx = Number(turnMeta.sibling_index || 0);
+  const count = Number(turnMeta.sibling_count || 1);
+  const ids = Array.isArray(turnMeta.sibling_ids)
+    ? turnMeta.sibling_ids
+    : (turnMeta.turn_id ? [turnMeta.turn_id] : []);
+  return `${idx}:${count}:${ids.join(",")}`;
+}
+
+function applyTurnMetaAttributes(msgEl, turnMeta) {
+  if (!msgEl || !turnMeta) return;
+  if (turnMeta.turn_id) {
+    msgEl.setAttribute("data-turn-id", turnMeta.turn_id);
+  }
+  msgEl.setAttribute("data-parent-turn-id", turnMeta.parent_turn_id || "");
+  msgEl.setAttribute("data-edited", turnMeta.edited ? "true" : "false");
+  msgEl.setAttribute("data-sibling-sig", buildTurnSiblingSig(turnMeta));
+}
+
+function patchMessageNodeTurnMeta(msgEl, turnMeta) {
+  if (!msgEl || !turnMeta) return;
+  const prevSig = msgEl.getAttribute("data-sibling-sig") || "";
+  const nextSig = buildTurnSiblingSig(turnMeta);
+  applyTurnMetaAttributes(msgEl, turnMeta);
+
+  const existingSwitcher = msgEl.querySelector(".msg-version-switcher");
+  const needsSwitcher = Number(turnMeta.sibling_count || 1) > 1;
+  if (prevSig === nextSig && Boolean(existingSwitcher) === needsSwitcher) {
+    return;
+  }
+
+  if (existingSwitcher) {
+    existingSwitcher.remove();
+  }
+  if (!needsSwitcher) return;
+
+  const switcherHtml = renderVersionSwitcherHtml(turnMeta).trim();
+  if (!switcherHtml) return;
+  const tmp = document.createElement("div");
+  tmp.innerHTML = switcherHtml;
+  const newSwitcher = tmp.firstElementChild;
+  if (!newSwitcher) return;
+
+  if (msgEl.classList.contains("user")) {
+    const header = msgEl.querySelector(".msg-header");
+    const actions = header?.querySelector(".msg-actions");
+    if (header) {
+      if (actions) {
+        header.insertBefore(newSwitcher, actions);
+      } else {
+        header.appendChild(newSwitcher);
+      }
+      bindVersionSwitcher(msgEl, turnMeta);
+    }
+  } else {
+    const footer = msgEl.querySelector(".msg-footer-actions");
+    if (footer) {
+      footer.insertBefore(newSwitcher, footer.firstChild);
+      bindVersionSwitcher(footer, turnMeta);
+    }
+  }
+}
+
+function extractTurnMetaFromDagPath(dagPath, turnId, fallbackRole = "assistant", fallbackParentId = null) {
+  if (Array.isArray(dagPath) && dagPath.length > 0) {
+    let matched = null;
+    if (turnId) {
+      matched = dagPath.find((n) => n && n.turn_id === turnId) || null;
+    }
+    if (!matched && fallbackRole) {
+      for (let i = dagPath.length - 1; i >= 0; i--) {
+        if (dagPath[i] && dagPath[i].role === fallbackRole) {
+          matched = dagPath[i];
+          break;
+        }
+      }
+    }
+    if (matched) {
+      return {
+        turn_id: matched.turn_id,
+        parent_turn_id: matched.parent_turn_id || null,
+        topic_id: matched.topic_id || "",
+        sibling_index: Number(matched.sibling_index || 0),
+        sibling_count: Number(matched.sibling_count || 1),
+        sibling_ids: Array.isArray(matched.sibling_ids) ? matched.sibling_ids : [matched.turn_id],
+        edited: !!matched.edited,
+      };
+    }
+  }
+  if (turnId) {
+    return {
+      turn_id: turnId,
+      parent_turn_id: fallbackParentId || null,
+      topic_id: activeDagState.activeTopicId || "",
+      sibling_index: 0,
+      sibling_count: 1,
+      sibling_ids: [turnId],
+      edited: false,
+    };
+  }
+  return null;
+}
+
+function syncLocalSessionFromDagPath(sessionId, activePath, options = {}) {
   const session = chatSessions.find((s) => s.id === sessionId);
-  if (!session || !Array.isArray(activePath)) return;
+  if (!session || !Array.isArray(activePath)) return false;
+  const oldMessages = Array.isArray(session.messages) ? session.messages : [];
   const oldByTurnId = new Map();
   const oldByRoleText = new Map();
-  (session.messages || []).forEach((m) => {
+  oldMessages.forEach((m) => {
     if (m && m.turn_id) oldByTurnId.set(m.turn_id, m);
     if (m && m.role && m.text) oldByRoleText.set(`${m.role}::${m.text}`, m);
   });
 
   let lastUserPrompt = "";
-  session.messages = activePath.map((node) => {
+  let changed = oldMessages.length !== activePath.length;
+  const nextMessages = activePath.map((node, idx) => {
     const prev = oldByTurnId.get(node.turn_id) || oldByRoleText.get(`${node.role}::${node.content}`) || {};
     if (node.role === "user") {
       lastUserPrompt = node.content || "";
     }
-    return {
+    const siblingIds = Array.isArray(node.sibling_ids) ? node.sibling_ids : [node.turn_id];
+    const nextRec = {
       ...prev,
       role: node.role,
       text: node.content || "",
@@ -3692,12 +3799,37 @@ function syncLocalSessionFromDagPath(sessionId, activePath) {
       edited: !!node.edited,
       sibling_index: node.sibling_index || 0,
       sibling_count: node.sibling_count || 1,
-      sibling_ids: Array.isArray(node.sibling_ids) ? node.sibling_ids : [node.turn_id],
+      sibling_ids: siblingIds,
       userPrompt: node.role === "assistant" ? (lastUserPrompt || prev.userPrompt || "") : undefined,
       timestamp: prev.timestamp || new Date((node.created_at || Date.now() / 1000) * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
+    if (!changed) {
+      const cur = oldMessages[idx];
+      const curSibs = Array.isArray(cur?.sibling_ids) ? cur.sibling_ids : [];
+      if (
+        !cur ||
+        cur.role !== nextRec.role ||
+        cur.text !== nextRec.text ||
+        cur.turn_id !== nextRec.turn_id ||
+        (cur.parent_turn_id || null) !== nextRec.parent_turn_id ||
+        (cur.topic_id || "") !== nextRec.topic_id ||
+        !!cur.edited !== nextRec.edited ||
+        Number(cur.sibling_index || 0) !== Number(nextRec.sibling_index || 0) ||
+        Number(cur.sibling_count || 1) !== Number(nextRec.sibling_count || 1) ||
+        curSibs.length !== siblingIds.length ||
+        curSibs.some((id, sIdx) => id !== siblingIds[sIdx])
+      ) {
+        changed = true;
+      }
+    }
+    return nextRec;
   });
-  saveChatSessions();
+  session.messages = nextMessages;
+  if (changed || options.forceSave) {
+    saveChatSessions();
+    return true;
+  }
+  return false;
 }
 
 function applyDagTreeToUi(sessionId, dagData, options = {}) {
@@ -3722,32 +3854,41 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
     return;
   }
 
-  syncLocalSessionFromDagPath(sessionId, activeDagState.activePath);
+  syncLocalSessionFromDagPath(sessionId, activeDagState.activePath, { forceSave: !!options.forceSave });
 
-  if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
-    window.HugurOpenUIHost.unmountContainer(messagesList);
-  }
-  messagesList.innerHTML = "";
-  chatHistory = [];
+  const renderedSessionId = messagesList.getAttribute("data-session-id") || "";
+  const isCrossSessionDom = Boolean(renderedSessionId && renderedSessionId !== sessionId);
+  messagesList.setAttribute("data-session-id", sessionId || "");
 
   if (activeDagState.activePath.length === 0) {
-    messagesList.innerHTML = `
-      <div class="message assistant welcome">
-        <div class="msg-header">
-          <span class="avatar-badge">HUGUR</span>
-          <span class="msg-author">HUGUR AI Assistant</span>
-          <span class="msg-time">Just now</span>
+    const existingNonWelcome = messagesList.querySelectorAll(".message:not(.welcome)");
+    const hasWelcome = !!messagesList.querySelector(".message.welcome");
+    if (isCrossSessionDom || existingNonWelcome.length > 0 || !hasWelcome) {
+      if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
+        window.HugurOpenUIHost.unmountContainer(messagesList);
+      }
+      messagesList.innerHTML = `
+        <div class="message assistant welcome">
+          <div class="msg-header">
+            <span class="avatar-badge">HUGUR</span>
+            <span class="msg-author">HUGUR AI Assistant</span>
+            <span class="msg-time">Just now</span>
+          </div>
+          <div class="msg-body">
+            <p>Hello! I am your native <strong>HUGUR AI</strong> companion.</p>
+            <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
+          </div>
         </div>
-        <div class="msg-body">
-          <p>Hello! I am your native <strong>HUGUR AI</strong> companion.</p>
-          <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
-        </div>
-      </div>
-    `;
+      `;
+    }
+    chatHistory = [];
     setSendButtonState("idle");
     updateComposerContextBar(null);
     return;
   }
+
+  // Remove welcome placeholder if transitioning from empty state to active turns
+  messagesList.querySelectorAll(".message.welcome").forEach((el) => el.remove());
 
   const hydratedSession = chatSessions.find((s) => s.id === sessionId);
   const metaByTurnId = new Map();
@@ -3755,62 +3896,154 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
     if (m && m.turn_id) metaByTurnId.set(m.turn_id, m);
   });
 
-  let lastUserPrompt = "";
-  activeDagState.activePath.forEach((node) => {
-    const localMeta = metaByTurnId.get(node.turn_id) || {};
-    const turnMeta = {
-      turn_id: node.turn_id,
-      parent_turn_id: node.parent_turn_id || null,
-      topic_id: node.topic_id || "",
-      sibling_index: Number(node.sibling_index || 0),
-      sibling_count: Number(node.sibling_count || 1),
-      sibling_ids: Array.isArray(node.sibling_ids) ? node.sibling_ids : [node.turn_id],
-      edited: !!node.edited,
-    };
+  const existingNodes = Array.from(messagesList.children).filter(
+    (el) => el.classList && el.classList.contains("message") && !el.classList.contains("welcome")
+  );
+  const activePath = activeDagState.activePath;
 
-    if (node.role === "user") {
-      lastUserPrompt = node.content || "";
-      appendUserMessage(node.content || "", localMeta.attachments || [], turnMeta);
-      chatHistory.push({ role: "user", content: node.content || "" });
-    } else if (node.role === "assistant") {
-      const botId = "dag-msg-" + (node.turn_id || Math.random().toString(36).substring(2, 8));
-      appendAssistantPlaceholder(botId, !!localMeta.is_team);
-      if (localMeta.is_image) {
-        updateAssistantMessageImage(botId, localMeta.image_url, node.content || localMeta.text, localMeta.model, localMeta.filename);
-      } else if (localMeta.is_team && localMeta.teamData) {
-        updateAssistantTeamMessage(botId, localMeta.teamData, lastUserPrompt || localMeta.userPrompt || "");
-      } else {
-        updateAssistantMessage(
-          botId,
-          node.content || "",
-          localMeta.factcheck || null,
-          localMeta.grounding || [],
-          lastUserPrompt || localMeta.userPrompt || "",
-          localMeta.thinking || "",
-          {
-            visual_data: localMeta.visual_data || null,
-            pending_confirmation: localMeta.pending_confirmation || null,
-            workflow_worthy: localMeta.workflow_worthy,
-            applied_skills: localMeta.applied_skills,
-            summoned_agents: localMeta.summoned_agents,
-            learned_skill: localMeta.learned_skill,
-            openui_state: localMeta.openui_state || null,
-            inference_telemetry: localMeta.inference_telemetry || null,
-            context_telemetry: localMeta.context_telemetry || null,
-            sessionMsgRef: localMeta,
-            turnMeta,
-          }
-        );
-      }
-      chatHistory.push({ role: "assistant", content: node.content || "" });
-    }
+  const buildNodeTurnMeta = (node) => ({
+    turn_id: node.turn_id,
+    parent_turn_id: node.parent_turn_id || null,
+    topic_id: node.topic_id || "",
+    sibling_index: Number(node.sibling_index || 0),
+    sibling_count: Number(node.sibling_count || 1),
+    sibling_ids: Array.isArray(node.sibling_ids) ? node.sibling_ids : [node.turn_id],
+    edited: !!node.edited,
   });
+
+  // Match shared prefix in place to preserve DOM nodes and mounted OpenUI hosts.
+  // Never reuse existing DOM nodes if messagesList was rendered for a different session.
+  let prefixLen = 0;
+  while (!isCrossSessionDom && prefixLen < existingNodes.length && prefixLen < activePath.length) {
+    const el = existingNodes[prefixLen];
+    const node = activePath[prefixLen];
+    const elRole = el.classList.contains("user") ? "user" : (el.classList.contains("assistant") ? "assistant" : "");
+    if (elRole !== node.role) break;
+    if (el.getAttribute("data-needs-rebind") === "true") break;
+    if (el.querySelector(".user-msg-edit-container, .assistant-msg-edit-container")) break;
+
+    const elTurnId = el.getAttribute("data-turn-id") || "";
+    if (elTurnId && node.turn_id && elTurnId !== node.turn_id) break;
+
+    const nodeContent = String(node.content || "");
+    const elContent = elRole === "user"
+      ? (el.getAttribute("data-raw-prompt") ?? "")
+      : (el.getAttribute("data-raw-content") ?? "");
+    const isCompletedBotMatch = !!(options.completedBotMsgId && el.id === options.completedBotMsgId);
+    if (!isCompletedBotMatch && elContent !== nodeContent) break;
+
+    const turnMeta = buildNodeTurnMeta(node);
+    const needsMetaPatch =
+      elTurnId !== String(turnMeta.turn_id || "") ||
+      (el.getAttribute("data-parent-turn-id") || "") !== String(turnMeta.parent_turn_id || "") ||
+      (el.getAttribute("data-edited") === "true") !== !!turnMeta.edited ||
+      (el.getAttribute("data-sibling-sig") || "") !== buildTurnSiblingSig(turnMeta);
+
+    if (needsMetaPatch) {
+      patchMessageNodeTurnMeta(el, turnMeta);
+    }
+    prefixLen++;
+  }
+
+  let didMutateDom = false;
+
+  // Unmount OpenUI and remove divergent suffix nodes
+  if (prefixLen < existingNodes.length) {
+    didMutateDom = true;
+    const canUnmount = !!(window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function");
+    for (let i = prefixLen; i < existingNodes.length; i++) {
+      const removedEl = existingNodes[i];
+      if (canUnmount) {
+        window.HugurOpenUIHost.unmountContainer(removedEl);
+      }
+      removedEl.remove();
+    }
+  }
+
+  // Batch-render any new suffix nodes into a single DocumentFragment commit
+  if (prefixLen < activePath.length) {
+    didMutateDom = true;
+    let lastUserPrompt = "";
+    for (let i = 0; i < prefixLen; i++) {
+      if (activePath[i].role === "user") {
+        lastUserPrompt = activePath[i].content || "";
+      }
+    }
+
+    const frag = document.createDocumentFragment();
+    for (let i = prefixLen; i < activePath.length; i++) {
+      const node = activePath[i];
+      const localMeta = metaByTurnId.get(node.turn_id) || {};
+      const turnMeta = buildNodeTurnMeta(node);
+
+      if (node.role === "user") {
+        lastUserPrompt = node.content || "";
+        appendUserMessage(node.content || "", localMeta.attachments || [], turnMeta, {
+          container: frag,
+          skipScroll: true,
+        });
+      } else if (node.role === "assistant") {
+        const botId = "dag-msg-" + (node.turn_id || Math.random().toString(36).substring(2, 8));
+        const botEl = appendAssistantPlaceholder(botId, !!localMeta.is_team, {
+          container: frag,
+          skipScroll: true,
+        });
+        if (localMeta.is_image) {
+          updateAssistantMessageImage(botId, localMeta.image_url, node.content || localMeta.text, localMeta.model, localMeta.filename, {
+            msgEl: botEl,
+            skipScroll: true,
+            turnMeta,
+            rawContent: node.content || localMeta.text || "",
+          });
+        } else if (localMeta.is_team && localMeta.teamData) {
+          updateAssistantTeamMessage(botId, localMeta.teamData, lastUserPrompt || localMeta.userPrompt || "", {
+            msgEl: botEl,
+            skipScroll: true,
+            turnMeta,
+            rawContent: node.content || localMeta.text || "",
+          });
+        } else {
+          updateAssistantMessage(
+            botId,
+            node.content || "",
+            localMeta.factcheck || null,
+            localMeta.grounding || [],
+            lastUserPrompt || localMeta.userPrompt || "",
+            localMeta.thinking || "",
+            {
+              visual_data: localMeta.visual_data || null,
+              pending_confirmation: localMeta.pending_confirmation || null,
+              workflow_worthy: localMeta.workflow_worthy,
+              applied_skills: localMeta.applied_skills,
+              summoned_agents: localMeta.summoned_agents,
+              learned_skill: localMeta.learned_skill,
+              openui_state: localMeta.openui_state || null,
+              inference_telemetry: localMeta.inference_telemetry || null,
+              context_telemetry: localMeta.context_telemetry || null,
+              sessionMsgRef: localMeta,
+              turnMeta,
+              msgEl: botEl,
+              skipScroll: true,
+            }
+          );
+        }
+      }
+    }
+    messagesList.appendChild(frag);
+  }
+
+  chatHistory = [];
+  for (let i = 0; i < activePath.length; i++) {
+    const node = activePath[i];
+    if (node.role === "user" || node.role === "assistant") {
+      chatHistory.push({ role: node.role, content: node.content || "" });
+    }
+  }
 
   syncComposerContextBarFromMessages(hydratedSession?.messages || []);
   setSendButtonState("idle");
-  const scrollContainer = document.getElementById("messages-scroll");
-  if (scrollContainer) {
-    scrollContainer.scrollTop = scrollContainer.scrollHeight;
+  if (didMutateDom && messagesList) {
+    messagesList.scrollTop = messagesList.scrollHeight;
   }
 }
 
@@ -3990,6 +4223,7 @@ function enterAssistantMessageEditMode(msgEl, currentText, extra = {}) {
 
   function cancelEdit() {
     bodyEl.innerHTML = originalHtml;
+    msgEl.setAttribute("data-needs-rebind", "true");
     const curSes = chatSessions.find((s) => s.id === activeSessionId);
     if (activeDagState.sessionId === activeSessionId && activeDagState.activePath.length > 0) {
       applyDagTreeToUi(activeSessionId, {
@@ -4084,9 +4318,13 @@ function regenerateAssistantMessage(msgEl, promptForRetry) {
   }
 
   // Visually clear this assistant message and any downstream messages for the new sibling reply
+  const canUnmount = !!(window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function");
   let cur = msgEl;
   while (cur) {
     const next = cur.nextElementSibling;
+    if (canUnmount) {
+      window.HugurOpenUIHost.unmountContainer(cur);
+    }
     cur.remove();
     cur = next;
   }
@@ -4129,6 +4367,7 @@ function createNewChatSession(render = true) {
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
     window.HugurOpenUIHost.unmountContainer(messagesList);
   }
+  messagesList.setAttribute("data-session-id", newId);
   messagesList.innerHTML = `
     <div class="message assistant welcome">
       <div class="msg-header">
@@ -4163,6 +4402,7 @@ function loadSessionMessages(session) {
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
     window.HugurOpenUIHost.unmountContainer(messagesList);
   }
+  messagesList.setAttribute("data-session-id", session.id || "");
   messagesList.innerHTML = "";
   chatHistory = [];
 
@@ -4193,6 +4433,7 @@ function loadSessionMessages(session) {
   }
 
   if (session.messages && session.messages.length > 0) {
+    const frag = document.createDocumentFragment();
     session.messages.forEach(item => {
       const turnMeta = item.turn_id ? {
         turn_id: item.turn_id,
@@ -4204,15 +4445,31 @@ function loadSessionMessages(session) {
         edited: !!item.edited,
       } : null;
       if (item.role === "user") {
-        appendUserMessage(item.text, item.attachments || [], turnMeta);
+        appendUserMessage(item.text, item.attachments || [], turnMeta, {
+          container: frag,
+          skipScroll: true,
+        });
         chatHistory.push({ role: "user", content: item.text });
       } else if (item.role === "assistant") {
         const botId = "hist-msg-" + Math.random().toString(36).substring(2, 8);
-        appendAssistantPlaceholder(botId, item.is_team);
+        const botEl = appendAssistantPlaceholder(botId, item.is_team, {
+          container: frag,
+          skipScroll: true,
+        });
         if (item.is_image) {
-          updateAssistantMessageImage(botId, item.image_url, item.text, item.model, item.filename);
+          updateAssistantMessageImage(botId, item.image_url, item.text, item.model, item.filename, {
+            msgEl: botEl,
+            skipScroll: true,
+            turnMeta,
+            rawContent: item.text || "",
+          });
         } else if (item.is_team && item.teamData) {
-          updateAssistantTeamMessage(botId, item.teamData, item.userPrompt || "");
+          updateAssistantTeamMessage(botId, item.teamData, item.userPrompt || "", {
+            msgEl: botEl,
+            skipScroll: true,
+            turnMeta,
+            rawContent: item.text || "",
+          });
         } else {
           updateAssistantMessage(botId, item.text, item.factcheck, item.grounding, item.userPrompt || "", item.thinking || "", {
             visual_data: item.visual_data || null,
@@ -4226,16 +4483,19 @@ function loadSessionMessages(session) {
             context_telemetry: item.context_telemetry || null,
             sessionMsgRef: item,
             turnMeta,
+            msgEl: botEl,
+            skipScroll: true,
           });
         }
         chatHistory.push({ role: "assistant", content: item.text });
       }
     });
+    messagesList.appendChild(frag);
   }
   syncComposerContextBarFromMessages(session.messages || []);
 
   if (ongoingJob) {
-    appendAssistantPlaceholder(ongoingJob.botMsgId, ongoingJob.isTeam);
+    appendAssistantPlaceholder(ongoingJob.botMsgId, ongoingJob.isTeam, { skipScroll: true });
     const botMsgEl = document.getElementById(ongoingJob.botMsgId);
     if (botMsgEl && ongoingJob.lastPhase) {
       const thText = botMsgEl.querySelector(".thinking-stage-text");
@@ -4251,9 +4511,8 @@ function loadSessionMessages(session) {
     fetchAndHydrateSessionDag(session.id);
   }
 
-  const scrollContainer = document.getElementById("messages-scroll");
-  if (scrollContainer) {
-    scrollContainer.scrollTop = scrollContainer.scrollHeight;
+  if (messagesList) {
+    messagesList.scrollTop = messagesList.scrollHeight;
   }
 }
 
@@ -4364,7 +4623,7 @@ function showSystemNotification(title, body) {
   } catch (_) {}
 }
 
-function saveTurnToSessionById(sessionId, userRecord, assistantRecord) {
+function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options = {}) {
   let session = chatSessions.find(s => s.id === sessionId);
   if (!session) {
     session = {
@@ -4396,7 +4655,9 @@ function saveTurnToSessionById(sessionId, userRecord, assistantRecord) {
     }
   }
 
-  saveChatSessions();
+  if (!options.skipSave) {
+    saveChatSessions();
+  }
   renderChatHistorySidebar();
 }
 
@@ -5009,6 +5270,12 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
 
     const data = await res.json();
     if (data.success) {
+      const assistantTurnMeta = extractTurnMetaFromDagPath(
+        data.dag_active_path,
+        data.assistant_turn_id,
+        "assistant",
+        data.user_turn_id || null
+      );
       const assistantMsgRecord = {
         role: "assistant",
         text: data.response || (data.is_image ? `[Generated Image: ${data.prompt}]` : `[Action Completed]`),
@@ -5037,9 +5304,15 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         userMsgRecord.turn_id = data.user_turn_id;
       }
       if (data.is_image) {
-        updateAssistantMessageImage(botMsgId, data.image_url, data.prompt, data.model, data.filename);
+        updateAssistantMessageImage(botMsgId, data.image_url, data.prompt, data.model, data.filename, {
+          turnMeta: assistantTurnMeta,
+          rawContent: data.response || `[Generated Image: ${data.prompt}]`,
+        });
       } else if (data.is_team) {
-        updateAssistantTeamMessage(botMsgId, data, promptToSend);
+        updateAssistantTeamMessage(botMsgId, data, promptToSend, {
+          turnMeta: assistantTurnMeta,
+          rawContent: data.response || "",
+        });
         if (activeProjectPath) {
           loadProjectFiles(activeProjectPath);
         }
@@ -5063,22 +5336,40 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
           context_telemetry: data.context_telemetry,
           inference_telemetry: data.inference_telemetry || null,
           visual_data: data.visual_data || null,
+          turnMeta: assistantTurnMeta,
           sessionMsgRef: assistantMsgRecord,
         });
       }
       chatHistory.push({ role: "user", content: promptToSend });
       chatHistory.push({ role: "assistant", content: data.response || `[Action Completed]` });
-      saveTurnToSessionById(targetSessionId, userMsgRecord, assistantMsgRecord);
+      const willSyncDag = Array.isArray(data.dag_active_path) && data.dag_active_path.length > 0 && activeSessionId === targetSessionId && !isSessionGenerating(targetSessionId);
+      saveTurnToSessionById(targetSessionId, userMsgRecord, assistantMsgRecord, { skipSave: willSyncDag });
       if (Array.isArray(data.dag_active_path) && data.dag_active_path.length > 0) {
         applyDagTreeToUi(targetSessionId, {
           active_topic_id: data.topic_routing?.topic_id || activeDagState.activeTopicId,
           branches: data.topic_routing?.branches || activeDagState.branches,
           active_path: data.dag_active_path,
-        });
-      } else if (data.topic_routing?.branches) {
-        activeDagState.branches = data.topic_routing.branches;
-        activeDagState.activeTopicId = data.topic_routing.topic_id || activeDagState.activeTopicId;
-        renderBranchesDrawer();
+        }, { forceSave: willSyncDag, completedBotMsgId: botMsgId });
+      } else {
+        if (data.user_turn_id) {
+          const botEl = document.getElementById(botMsgId);
+          const prevUserEl = botEl?.previousElementSibling;
+          if (prevUserEl && prevUserEl.classList.contains("user") && !prevUserEl.getAttribute("data-turn-id")) {
+            patchMessageNodeTurnMeta(prevUserEl, {
+              turn_id: data.user_turn_id,
+              parent_turn_id: userMsgRecord?.parent_turn_id || null,
+              sibling_index: 0,
+              sibling_count: 1,
+              sibling_ids: [data.user_turn_id],
+              edited: false,
+            });
+          }
+        }
+        if (data.topic_routing?.branches) {
+          activeDagState.branches = data.topic_routing.branches;
+          activeDagState.activeTopicId = data.topic_routing.topic_id || activeDagState.activeTopicId;
+          renderBranchesDrawer();
+        }
       }
     } else {
       if (data.aborted) {
@@ -5462,7 +5753,13 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     jobInfo.userMsgRecord.turn_id = res.user_turn_id;
   }
 
-  saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, assistantMsgRecord);
+  const willSyncDag =
+    activeSessionId === jobInfo.targetSessionId &&
+    Array.isArray(res.dag_active_path) &&
+    res.dag_active_path.length > 0 &&
+    !isSessionGenerating(jobInfo.targetSessionId);
+
+  saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, assistantMsgRecord, { skipSave: willSyncDag });
 
   if (activeSessionId === jobInfo.targetSessionId) {
     chatHistory.push({ role: "user", content: jobInfo.promptToSend });
@@ -5470,15 +5767,27 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
       role: "assistant",
       content: res.response || (res.is_image ? `[Generated Image: ${res.prompt}]` : `[Action Completed]`),
     });
+    const assistantTurnMeta = extractTurnMetaFromDagPath(
+      res.dag_active_path,
+      res.assistant_turn_id,
+      "assistant",
+      res.user_turn_id || null
+    );
     const botMsgEl = document.getElementById(jobInfo.botMsgId);
     if (!botMsgEl) {
       const curSes = chatSessions.find((s) => s.id === activeSessionId);
       if (curSes) loadSessionMessages(curSes);
     } else {
       if (res.is_image) {
-        updateAssistantMessageImage(jobInfo.botMsgId, res.image_url, res.prompt, res.model, res.filename);
+        updateAssistantMessageImage(jobInfo.botMsgId, res.image_url, res.prompt, res.model, res.filename, {
+          turnMeta: assistantTurnMeta,
+          rawContent: res.response || `[Generated Image: ${res.prompt}]`,
+        });
       } else if (res.is_team) {
-        updateAssistantTeamMessage(jobInfo.botMsgId, res, jobInfo.promptToSend);
+        updateAssistantTeamMessage(jobInfo.botMsgId, res, jobInfo.promptToSend, {
+          turnMeta: assistantTurnMeta,
+          rawContent: res.response || "",
+        });
         if (activeProjectPath) {
           loadProjectFiles(activeProjectPath);
         }
@@ -5511,6 +5820,7 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
             visual_data: res.visual_data || null,
             openui_state: assistantMsgRecord.openui_state,
             sessionMsgRef: assistantMsgRecord,
+            turnMeta: assistantTurnMeta,
           }
         );
       }
@@ -5521,15 +5831,28 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
         active_topic_id: res.topic_routing?.topic_id || activeDagState.activeTopicId,
         branches: res.topic_routing?.branches || activeDagState.branches,
         active_path: res.dag_active_path,
-      });
-    } else if (res.topic_routing?.branches) {
-      activeDagState.branches = res.topic_routing.branches;
-      activeDagState.activeTopicId = res.topic_routing.topic_id || activeDagState.activeTopicId;
-      renderBranchesDrawer();
+      }, { forceSave: willSyncDag, completedBotMsgId: jobInfo.botMsgId });
+    } else {
+      if (res.user_turn_id && botMsgEl) {
+        const prevUserEl = botMsgEl.previousElementSibling;
+        if (prevUserEl && prevUserEl.classList.contains("user") && !prevUserEl.getAttribute("data-turn-id")) {
+          patchMessageNodeTurnMeta(prevUserEl, {
+            turn_id: res.user_turn_id,
+            parent_turn_id: jobInfo.userMsgRecord?.parent_turn_id || null,
+            sibling_index: 0,
+            sibling_count: 1,
+            sibling_ids: [res.user_turn_id],
+            edited: false,
+          });
+        }
+      }
+      if (res.topic_routing?.branches) {
+        activeDagState.branches = res.topic_routing.branches;
+        activeDagState.activeTopicId = res.topic_routing.topic_id || activeDagState.activeTopicId;
+        renderBranchesDrawer();
+      }
     }
   }
-
-  renderChatHistorySidebar();
 
   if (isAppWindowHidden() || activeSessionId !== jobInfo.targetSessionId) {
     const shortQ = jobInfo.promptToSend.length > 40 ? jobInfo.promptToSend.substring(0, 40) + "..." : jobInfo.promptToSend;
@@ -5835,17 +6158,16 @@ function bindUserMessageActions(msg, text, attachments = [], turnMeta = null) {
   bindVersionSwitcher(msg, turnMeta);
 }
 
-function appendUserMessage(text, attachments = [], turnMeta = null) {
+function appendUserMessage(text, attachments = [], turnMeta = null, options = {}) {
   const msg = document.createElement("div");
   msg.className = "message user";
   msg.setAttribute("data-raw-prompt", text);
-  if (turnMeta && turnMeta.turn_id) {
-    msg.setAttribute("data-turn-id", turnMeta.turn_id);
-  }
-  if (turnMeta && turnMeta.parent_turn_id) {
-    msg.setAttribute("data-parent-turn-id", turnMeta.parent_turn_id);
+  if (turnMeta) {
+    applyTurnMetaAttributes(msg, turnMeta);
   } else {
     msg.setAttribute("data-parent-turn-id", "");
+    msg.setAttribute("data-edited", "false");
+    msg.setAttribute("data-sibling-sig", "");
   }
 
   let attachmentsHtml = renderAttachmentsHtml(attachments);
@@ -5885,8 +6207,11 @@ function appendUserMessage(text, attachments = [], turnMeta = null) {
   `;
   bindUserMessageActions(msg, text, attachments, turnMeta);
   hydrateAttachmentThumbnailsInContainer(msg, attachments);
-  messagesList.appendChild(msg);
-  messagesList.scrollTop = messagesList.scrollHeight;
+  const targetContainer = (options && options.container) || messagesList;
+  targetContainer.appendChild(msg);
+  if (!(options && options.skipScroll) && messagesList) {
+    messagesList.scrollTop = messagesList.scrollHeight;
+  }
   return msg;
 }
 
@@ -6002,6 +6327,8 @@ function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = []) {
 
   // 1. Update this user message preview in DOM (prior sibling remains preserved in backend ConversationDAG)
   userMsgEl.setAttribute("data-raw-prompt", newPrompt);
+  userMsgEl.removeAttribute("data-turn-id");
+  userMsgEl.setAttribute("data-sibling-sig", "");
   const attachmentsHtml = renderAttachmentsHtml(attachments);
   userMsgEl.querySelector(".msg-body").innerHTML = `
     ${attachmentsHtml}
@@ -6013,10 +6340,14 @@ function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = []) {
   hydrateAttachmentThumbnailsInContainer(userMsgEl, attachments);
 
   // 2. Visually hide/clear downstream nodes for the new branch view while generating
+  const canUnmount = !!(window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function");
   let nextEl = userMsgEl.nextElementSibling;
   while (nextEl) {
     const toRemove = nextEl;
     nextEl = nextEl.nextElementSibling;
+    if (canUnmount) {
+      window.HugurOpenUIHost.unmountContainer(toRemove);
+    }
     toRemove.remove();
   }
 
@@ -6045,7 +6376,7 @@ function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = []) {
   });
 }
 
-function appendAssistantPlaceholder(id, isTeam = false) {
+function appendAssistantPlaceholder(id, isTeam = false, options = {}) {
   const msg = document.createElement("div");
   msg.className = "message assistant";
   msg.id = id;
@@ -6074,8 +6405,12 @@ function appendAssistantPlaceholder(id, isTeam = false) {
   if (btnCancel) {
     btnCancel.addEventListener("click", () => stopCurrentChatGeneration());
   }
-  messagesList.appendChild(msg);
-  messagesList.scrollTop = messagesList.scrollHeight;
+  const targetContainer = (options && options.container) || messagesList;
+  targetContainer.appendChild(msg);
+  if (!(options && options.skipScroll) && messagesList) {
+    messagesList.scrollTop = messagesList.scrollHeight;
+  }
+  return msg;
 }
 
 let _interactiveDockSubmitFn = null;
@@ -6577,7 +6912,7 @@ function syncComposerContextBarFromMessages(messages) {
 }
 
 function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "", thinking = "", extra = {}) {
-  const msg = document.getElementById(id);
+  const msg = (extra && extra.msgEl) || document.getElementById(id);
   if (!msg) return;
   const body = msg.querySelector(".msg-body");
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
@@ -6923,11 +7258,11 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
 
   const turnMeta = (extra && extra.turnMeta) || null;
   msg.setAttribute("data-raw-content", String(text || ""));
-  if (turnMeta && turnMeta.turn_id) {
-    msg.setAttribute("data-turn-id", turnMeta.turn_id);
-  }
-  if (turnMeta && turnMeta.parent_turn_id) {
-    msg.setAttribute("data-parent-turn-id", turnMeta.parent_turn_id);
+  if (turnMeta) {
+    applyTurnMetaAttributes(msg, turnMeta);
+  } else {
+    msg.setAttribute("data-edited", "false");
+    msg.setAttribute("data-sibling-sig", "");
   }
   const versionSwitcherHtml = renderVersionSwitcherHtml(turnMeta);
   const showSaveSkillBtn = !!(promptForRetry && isResponseWorkflowWorthy(text, promptForRetry, extra));
@@ -7245,14 +7580,21 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     });
   }
 
-  messagesList.scrollTop = messagesList.scrollHeight;
+  if (!(extra && extra.skipScroll) && messagesList) {
+    messagesList.scrollTop = messagesList.scrollHeight;
+  }
 }
 
-function updateAssistantTeamMessage(id, data, userPrompt = "") {
-  const msg = document.getElementById(id);
+function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
+  const msg = (options && options.msgEl) || document.getElementById(id);
   if (!msg) return;
   const body = msg.querySelector(".msg-body");
   body.classList.remove("loading-indicator");
+  const turnMeta = (options && options.turnMeta) || null;
+  msg.setAttribute("data-raw-content", String((options && options.rawContent !== undefined) ? options.rawContent : (data?.response || "")));
+  if (turnMeta) {
+    applyTurnMetaAttributes(msg, turnMeta);
+  }
 
   let filesHtml = "";
   if (data.saved_files && data.saved_files.length > 0) {
@@ -7265,6 +7607,7 @@ function updateAssistantTeamMessage(id, data, userPrompt = "") {
 
   const promptForRetry = userPrompt || lastSentPrompt;
   const showTeamSaveSkill = !!(promptForRetry && (data.workflow_worthy !== false));
+  const versionSwitcherHtml = renderVersionSwitcherHtml(turnMeta);
   body.innerHTML = `
     <div class="chat-team-summary">
       <div class="chat-team-header">
@@ -7274,6 +7617,7 @@ function updateAssistantTeamMessage(id, data, userPrompt = "") {
       <div>${formatMarkdown(data.response)}</div>
       ${filesHtml ? `<div class="mt-2"><strong>Saved Code Files (Click to inspect):</strong>${filesHtml}</div>` : ""}
       <div class="msg-footer-actions">
+        ${versionSwitcherHtml}
         <button type="button" class="btn-msg-action btn-copy-msg" title="Copy team summary">
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
           <span>Copy</span>
@@ -7302,6 +7646,7 @@ function updateAssistantTeamMessage(id, data, userPrompt = "") {
   if (btnRegen) {
     btnRegen.addEventListener("click", () => regeneratePrompt(promptForRetry));
   }
+  bindVersionSwitcher(body, turnMeta);
 
   const btnSaveSkill = body.querySelector(".btn-save-chat-skill");
   if (btnSaveSkill && promptForRetry) {
@@ -7316,7 +7661,9 @@ function updateAssistantTeamMessage(id, data, userPrompt = "") {
     });
   }
 
-  messagesList.scrollTop = messagesList.scrollHeight;
+  if (!(options && options.skipScroll) && messagesList) {
+    messagesList.scrollTop = messagesList.scrollHeight;
+  }
 }
 
 async function saveGeneratedImageAs(dataUrl, filename, btnEl) {
@@ -7361,12 +7708,20 @@ async function saveGeneratedImageAs(dataUrl, filename, btnEl) {
   }
 }
 
-function updateAssistantMessageImage(id, dataUrl, prompt, model, filename) {
-  const msg = document.getElementById(id);
+function updateAssistantMessageImage(id, dataUrl, prompt, model, filename, options = {}) {
+  const msg = (options && options.msgEl) || document.getElementById(id);
   if (!msg) return;
   const body = msg.querySelector(".msg-body");
   body.classList.remove("loading-indicator");
   const safeDataUrl = sanitizeImageDataUrl(dataUrl);
+  const turnMeta = (options && options.turnMeta) || null;
+  if (typeof msg.setAttribute === "function") {
+    msg.setAttribute("data-raw-content", String((options && options.rawContent !== undefined) ? options.rawContent : (prompt || "")));
+  }
+  if (turnMeta && typeof applyTurnMetaAttributes === "function") {
+    applyTurnMetaAttributes(msg, turnMeta);
+  }
+  const versionSwitcherHtml = typeof renderVersionSwitcherHtml === "function" ? renderVersionSwitcherHtml(turnMeta) : "";
 
   body.innerHTML = `
     <div class="chat-image-card">
@@ -7384,6 +7739,7 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename) {
         </button>
       </div>
       <div class="msg-footer-actions">
+        ${versionSwitcherHtml}
         <button type="button" class="btn-msg-action btn-regenerate-msg" title="Re-generate image">
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
           <span>Regenerate</span>
@@ -7415,8 +7771,13 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename) {
   if (btnRegen) {
     btnRegen.addEventListener("click", () => regeneratePrompt(`/image ${prompt}`));
   }
+  if (typeof bindVersionSwitcher === "function") {
+    bindVersionSwitcher(body, turnMeta);
+  }
 
-  messagesList.scrollTop = messagesList.scrollHeight;
+  if (!(options && options.skipScroll) && messagesList) {
+    messagesList.scrollTop = messagesList.scrollHeight;
+  }
 }
 
 function formatFriendlyChatError(rawErr) {
