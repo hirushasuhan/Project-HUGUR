@@ -103,6 +103,8 @@ Desktop DAG rendering now reconciles messages by session and turn ID, unmounts r
 
 Desktop modal and MCP drawer focus is trapped with ancestor-aware inert isolation, safe initial focus, and dedicated Escape handlers (`T72`, `B1`).
 
+Desktop custom context menu (`#desktop-context-menu`) enforces WAI-ARIA menu semantics, roving focus over visible enabled items, Escape/Tab focus restoration with disconnected-target guards, and viewport-clamped keyboard fallback coordinates (`T73`, `B1`).
+
 ### 2.1 Desktop UI, Loopback Bridge & Local Persistence (`B1`, `B5`, `B7`, `B8`)
 
 ```mermaid
