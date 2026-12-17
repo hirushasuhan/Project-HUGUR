@@ -737,10 +737,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     loadModelStoragePath(),
     refreshMemoryOptimizerPill(false),
     loadProjects(),
-    loadSkills(),
-    loadAgencyCatalog(),
-    loadMcpServers(),
-    syncDynamicMcpPromptsToSlashCommands(),
+    loadMcpServers().then(() => syncDynamicMcpPromptsToSlashCommands()),
   ]);
   await Promise.race([startupTasks, new Promise((r) => setTimeout(r, 3000))]);
 
@@ -1618,101 +1615,12 @@ function setupNavigation() {
     }
   });
 
-  const onlineConsentModal = document.getElementById("online-consent-modal");
-  const onlineConsentTitle = document.getElementById("online-consent-title");
-  const onlineConsentLead = document.getElementById("online-consent-lead");
-  const btnCancelOnlineConsent = document.getElementById("btn-cancel-online-consent-modal");
-  const btnCloseOnlineConsent = document.getElementById("btn-close-online-consent-modal");
-  const btnConfirmOnlineConsent = document.getElementById("btn-confirm-online-consent-modal");
+  initOnlineConsentModal();
+
   const btnComposerPrivacyAction = document.getElementById("btn-composer-privacy-action");
-
-  let pendingOnlineConsentMode = null; // "internet" | "factcheck" | "factcheck_and_internet"
-
-  function closeOnlineConsentModal() {
-    if (onlineConsentModal) onlineConsentModal.classList.add("hidden");
-    pendingOnlineConsentMode = null;
-  }
-
-  function openOnlineConsentModal(mode) {
-    pendingOnlineConsentMode = mode;
-    if (onlineConsentTitle && onlineConsentLead && btnConfirmOnlineConsent && btnCancelOnlineConsent) {
-      if (mode === "factcheck") {
-        onlineConsentTitle.textContent = "Enable Live Fact-Checking?";
-        onlineConsentLead.textContent =
-          "Enabling Fact-Check sends up to 3 factual sentences from every model reply to external web APIs (Wikipedia, DuckDuckGo, Wikidata, OpenAlex, and arXiv) for claim verification.";
-        btnCancelOnlineConsent.textContent = "Stay Offline";
-        btnConfirmOnlineConsent.textContent = "Enable Fact-Check";
-      } else if (mode === "factcheck_and_internet") {
-        onlineConsentTitle.textContent = "Enable Online Mode & Fact-Checking?";
-        onlineConsentLead.textContent =
-          "Fact-Checking requires Online mode. Confirming sends chat prompts and up to 3 sentences from every model reply to external web APIs (Wikipedia, DuckDuckGo, Wikidata, OpenAlex, and arXiv).";
-        btnCancelOnlineConsent.textContent = "Stay Offline";
-        btnConfirmOnlineConsent.textContent = "Enable Online & Fact-Check";
-      } else {
-        onlineConsentTitle.textContent = "Enable Online Web Grounding?";
-        onlineConsentLead.textContent =
-          "Enabling Online mode allows HUGUR Studio to send chat prompts (and model replies when Fact-Check is enabled) to external web APIs for live grounding and verification.";
-        btnCancelOnlineConsent.textContent = "Stay Offline";
-        btnConfirmOnlineConsent.textContent = "Enable Online Mode";
-      }
-    }
-    if (onlineConsentModal) {
-      onlineConsentModal.classList.remove("hidden");
-    }
-  }
-
-  if (btnCancelOnlineConsent) {
-    btnCancelOnlineConsent.addEventListener("click", () => {
-      const mode = pendingOnlineConsentMode;
-      closeOnlineConsentModal();
-      if (mode === "internet" || mode === "factcheck_and_internet") {
-        if (toggleInternet) toggleInternet.checked = false;
-      }
-      if (mode === "factcheck" || mode === "factcheck_and_internet") {
-        if (toggleFactcheck) toggleFactcheck.checked = false;
-      }
-      updateComposerPrivacyBar(
-        Boolean(toggleInternet && toggleInternet.checked),
-        Boolean(toggleFactcheck && toggleFactcheck.checked)
-      );
-    });
-  }
-  if (btnCloseOnlineConsent) {
-    btnCloseOnlineConsent.addEventListener("click", () => {
-      const mode = pendingOnlineConsentMode;
-      closeOnlineConsentModal();
-      if (mode === "internet" || mode === "factcheck_and_internet") {
-        if (toggleInternet) toggleInternet.checked = false;
-      }
-      if (mode === "factcheck" || mode === "factcheck_and_internet") {
-        if (toggleFactcheck) toggleFactcheck.checked = false;
-      }
-      updateComposerPrivacyBar(
-        Boolean(toggleInternet && toggleInternet.checked),
-        Boolean(toggleFactcheck && toggleFactcheck.checked)
-      );
-    });
-  }
-  if (btnConfirmOnlineConsent) {
-    btnConfirmOnlineConsent.addEventListener("click", async () => {
-      const mode = pendingOnlineConsentMode;
-      closeOnlineConsentModal();
-      if (mode === "internet") {
-        await applyInternetState(true);
-      } else if (mode === "factcheck") {
-        await applyFactcheckState(true);
-      } else if (mode === "factcheck_and_internet") {
-        const onlineOk = await applyInternetState(true);
-        if (onlineOk) {
-          await applyFactcheckState(true);
-        }
-      }
-    });
-  }
-
   if (btnComposerPrivacyAction) {
     btnComposerPrivacyAction.addEventListener("click", async () => {
-      const isOnline = Boolean(toggleInternet && toggleInternet.checked);
+      const isOnline = isInternetOnline();
       if (!isOnline) {
         openOnlineConsentModal("internet");
       } else {
@@ -1740,7 +1648,7 @@ function setupNavigation() {
       // Opting in to Fact-Check: require explicit outbound consent disclosure first
       e.preventDefault();
       toggleFactcheck.checked = false;
-      if (toggleInternet && !toggleInternet.checked) {
+      if (!isInternetOnline()) {
         openOnlineConsentModal("factcheck_and_internet");
       } else {
         openOnlineConsentModal("factcheck");
@@ -1753,6 +1661,131 @@ function setupNavigation() {
 
   // Start fail-closed in Local-Only state until /api/status syncs persisted backend state
   updateInternetUIState(false, null, false);
+}
+
+let pendingOnlineConsentMode = null; // "internet" | "factcheck" | "factcheck_and_internet"
+let pendingOnlineConsentOptions = null; // { onConfirm?: () => void|Promise<void>, onCancel?: () => void }
+let _onlineConsentModalBound = false;
+
+function isInternetOnline() {
+  return Boolean(toggleInternet && toggleInternet.checked);
+}
+
+function isCloudModelName(modelName) {
+  if (!modelName) return false;
+  const cloudProviders = window.__cloudProviders || [];
+  for (const p of cloudProviders) {
+    if (Array.isArray(p.models) && p.models.includes(modelName)) return true;
+  }
+  const configured = window.__configuredCloudModels || [];
+  for (const cm of configured) {
+    if (cm && cm.model_name === modelName) return true;
+  }
+  return false;
+}
+
+function closeOnlineConsentModal() {
+  const onlineConsentModal = document.getElementById("online-consent-modal");
+  if (onlineConsentModal) onlineConsentModal.classList.add("hidden");
+  pendingOnlineConsentMode = null;
+  pendingOnlineConsentOptions = null;
+}
+
+function openOnlineConsentModal(mode, options) {
+  const onlineConsentModal = document.getElementById("online-consent-modal");
+  const onlineConsentTitle = document.getElementById("online-consent-title");
+  const onlineConsentLead = document.getElementById("online-consent-lead");
+  const btnCancelOnlineConsent = document.getElementById("btn-cancel-online-consent-modal");
+  const btnConfirmOnlineConsent = document.getElementById("btn-confirm-online-consent-modal");
+
+  pendingOnlineConsentMode = mode || "internet";
+  pendingOnlineConsentOptions = options && typeof options === "object" ? options : null;
+
+  if (onlineConsentTitle && onlineConsentLead && btnConfirmOnlineConsent && btnCancelOnlineConsent) {
+    if (pendingOnlineConsentMode === "factcheck") {
+      onlineConsentTitle.textContent = "Enable Live Fact-Checking?";
+      onlineConsentLead.textContent =
+        "Enabling Fact-Check sends up to 3 factual sentences from every model reply to external web APIs (Wikipedia, DuckDuckGo, Wikidata, OpenAlex, and arXiv) for claim verification.";
+      btnCancelOnlineConsent.textContent = "Stay Offline";
+      btnConfirmOnlineConsent.textContent = "Enable Fact-Check";
+    } else if (pendingOnlineConsentMode === "factcheck_and_internet") {
+      onlineConsentTitle.textContent = "Enable Online Mode & Fact-Checking?";
+      onlineConsentLead.textContent =
+        "Fact-Checking requires Online mode. Confirming sends chat prompts and up to 3 sentences from every model reply to external web APIs (Wikipedia, DuckDuckGo, Wikidata, OpenAlex, and arXiv).";
+      btnCancelOnlineConsent.textContent = "Stay Offline";
+      btnConfirmOnlineConsent.textContent = "Enable Online & Fact-Check";
+    } else {
+      onlineConsentTitle.textContent = "Enable Online Web Grounding?";
+      onlineConsentLead.textContent =
+        "Enabling Online mode allows HUGUR Studio to send chat prompts (and model replies when Fact-Check is enabled) to external web APIs for live grounding and verification.";
+      btnCancelOnlineConsent.textContent = "Stay Offline";
+      btnConfirmOnlineConsent.textContent = "Enable Online Mode";
+    }
+  }
+  if (onlineConsentModal) {
+    onlineConsentModal.classList.remove("hidden");
+  }
+}
+
+function handleOnlineConsentCancel() {
+  const mode = pendingOnlineConsentMode;
+  const opts = pendingOnlineConsentOptions;
+  closeOnlineConsentModal();
+  if (mode === "internet" || mode === "factcheck_and_internet") {
+    if (toggleInternet) toggleInternet.checked = false;
+  }
+  if (mode === "factcheck" || mode === "factcheck_and_internet") {
+    if (toggleFactcheck) toggleFactcheck.checked = false;
+  }
+  updateComposerPrivacyBar(
+    Boolean(toggleInternet && toggleInternet.checked),
+    Boolean(toggleFactcheck && toggleFactcheck.checked)
+  );
+  if (opts && typeof opts.onCancel === "function") {
+    opts.onCancel();
+  }
+}
+
+async function handleOnlineConsentConfirm() {
+  const mode = pendingOnlineConsentMode;
+  const opts = pendingOnlineConsentOptions;
+  closeOnlineConsentModal();
+  let confirmedOk = false;
+  if (mode === "internet") {
+    confirmedOk = await applyInternetState(true);
+  } else if (mode === "factcheck") {
+    confirmedOk = await applyFactcheckState(true);
+  } else if (mode === "factcheck_and_internet") {
+    const onlineOk = await applyInternetState(true);
+    if (onlineOk) {
+      confirmedOk = await applyFactcheckState(true);
+    }
+  }
+  if (confirmedOk && opts && typeof opts.onConfirm === "function") {
+    await opts.onConfirm();
+  }
+}
+
+function initOnlineConsentModal() {
+  if (_onlineConsentModalBound) return;
+  _onlineConsentModalBound = true;
+  const btnCancelOnlineConsent = document.getElementById("btn-cancel-online-consent-modal");
+  const btnCloseOnlineConsent = document.getElementById("btn-close-online-consent-modal");
+  const btnConfirmOnlineConsent = document.getElementById("btn-confirm-online-consent-modal");
+  const btnCloudEnableOnline = document.getElementById("btn-cloud-enable-online");
+
+  if (btnCancelOnlineConsent) {
+    btnCancelOnlineConsent.addEventListener("click", handleOnlineConsentCancel);
+  }
+  if (btnCloseOnlineConsent) {
+    btnCloseOnlineConsent.addEventListener("click", handleOnlineConsentCancel);
+  }
+  if (btnConfirmOnlineConsent) {
+    btnConfirmOnlineConsent.addEventListener("click", handleOnlineConsentConfirm);
+  }
+  if (btnCloudEnableOnline) {
+    btnCloudEnableOnline.addEventListener("click", () => openOnlineConsentModal("internet"));
+  }
 }
 
 async function applyFactcheckState(val) {
@@ -1769,7 +1802,7 @@ async function applyFactcheckState(val) {
     updateComposerPrivacyBar(isOnlineNow, isFactcheckNow);
     if (data.success) {
       showToast(`Live Fact-Checking engine ${isFactcheckNow ? "enabled" : "disabled"}`, "info");
-      if (typeof loadSkills === "function") loadSkills();
+      if (typeof invalidateSkillsCache === "function") invalidateSkillsCache();
     } else if (data.error) {
       showToast(data.error, "warning", "Offline Mode");
     }
@@ -1803,7 +1836,7 @@ async function applyInternetState(val) {
         showToast(`Switched active model to local "${data.active_model}" for offline operation.`, "info", "Local Model Active");
       }
     }
-    if (typeof loadSkills === "function") loadSkills();
+    if (typeof invalidateSkillsCache === "function") invalidateSkillsCache();
     return isNowOnline;
   } catch (err) {
     console.error("Internet toggle error:", err);
@@ -1849,24 +1882,24 @@ function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
     ? Boolean(isOnline && isFactcheck)
     : Boolean(isOnline && toggleFactcheck && toggleFactcheck.checked);
 
-  // 1. Factcheck toggle
+  // 1. Factcheck toggle (keep clickable while offline so clicking opens combined consent modal)
   if (toggleFactcheck) {
+    toggleFactcheck.disabled = false;
+    const lbl = toggleFactcheck.closest("label");
     if (!isOnline) {
       toggleFactcheck.checked = false;
-      toggleFactcheck.disabled = true;
-      const lbl = toggleFactcheck.closest("label");
       if (lbl) {
-        lbl.style.opacity = "0.5";
-        lbl.title = "Live Fact-Checking engine is disabled while offline (Internet disconnected)";
+        lbl.classList.add("is-offline-dependent");
+        lbl.style.opacity = "";
+        lbl.title = "Requires Online mode — click to review privacy disclosure and enable Online & Fact-Check";
       }
     } else {
-      toggleFactcheck.disabled = false;
       if (isFactcheck !== undefined) {
         toggleFactcheck.checked = effectiveFactcheck;
       }
-      const lbl = toggleFactcheck.closest("label");
       if (lbl) {
-        lbl.style.opacity = "1";
+        lbl.classList.remove("is-offline-dependent");
+        lbl.style.opacity = "";
         lbl.title = "Toggle real-time fact-checking & citation verification";
       }
     }
@@ -1874,6 +1907,12 @@ function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
 
   // 1b. Composer outbound privacy status strip
   updateComposerPrivacyBar(isOnline, effectiveFactcheck);
+
+  // 1c. Cloud AI offline status banner
+  const cloudOfflineBanner = document.getElementById("cloud-offline-banner");
+  if (cloudOfflineBanner) {
+    cloudOfflineBanner.classList.toggle("hidden", Boolean(isOnline));
+  }
 
   // 2. Web search panel inputs
   const toolSearchQuery = document.getElementById("tool-search-query");
@@ -1900,11 +1939,18 @@ function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
   if (searchResultBox) {
     if (!isOnline) {
       searchResultBox.innerHTML = `
-        <div class="offline-warning-banner" style="padding:16px; border:1px solid var(--accent-red); border-radius:4px; background:var(--bg-card); color:var(--text-main);">
-          <strong style="color:var(--accent-red);">Complete Offline Air-Gap Mode Active</strong>
-          <p style="margin: 6px 0 0; font-size: 13px; color: var(--text-muted);">Live web search, Wikipedia queries, and external intelligence sources are strictly cut off while offline. Re-enable Internet in the top bar to restore web search.</p>
+        <div class="offline-warning-banner">
+          <div class="offline-banner-copy">
+            <strong class="offline-banner-title">Complete Offline Air-Gap Mode Active</strong>
+            <p class="offline-banner-desc">Live web search, Wikipedia queries, and external intelligence sources are strictly cut off while offline. Enable Online mode to restore web search.</p>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm btn-inline-enable-online" id="btn-search-enable-online">Enable Online Mode...</button>
         </div>
       `;
+      const btnSearchEnableOnline = searchResultBox.querySelector("#btn-search-enable-online");
+      if (btnSearchEnableOnline) {
+        btnSearchEnableOnline.addEventListener("click", () => openOnlineConsentModal("internet"));
+      }
     } else if (searchResultBox.innerHTML && searchResultBox.innerHTML.includes("Complete Offline Air-Gap Mode Active")) {
       searchResultBox.textContent = "Enter a search query above or click a suggested topic to explore live internet data.";
     }
@@ -1934,6 +1980,9 @@ function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
   }
   if (window.__lastTeamRosterState && typeof renderTeamRoster === "function") {
     renderTeamRoster(window.__lastTeamRosterState.roster, window.__lastTeamRosterState.availableModels);
+  }
+  if (Array.isArray(window.__cloudProviders) && window.__cloudProviders.length > 0 && typeof renderCloudProvidersHub === "function") {
+    renderCloudProvidersHub(window.__cloudProviders, activeModel, window.__cloudHealth);
   }
 }
 
@@ -2005,7 +2054,14 @@ function switchTab(tab) {
     loadTeamRoster();
   }
   if (tab === "skills") {
-    loadSkills();
+    loadSkills(false);
+    loadAgencyCatalog(false).then(() => {
+      if (agencyCatalogLoaded && isSkillsViewActive() && !_agencyDirectoryRendered) {
+        renderAgencyDivisionOptions();
+        renderAgencyDirectory();
+        _agencyDirectoryRendered = true;
+      }
+    });
     loadMcpServers();
   }
   if (tab === "tools") {
@@ -2709,9 +2765,16 @@ let agencyCatalog = [];
 let agencyDivisions = [];
 let agencyCatalogLoaded = false;
 let agencyCatalogInFlight = null;
+let _agencyDirectoryRendered = false;
 let activeMentionIndex = 0;
 let activeMentionDivision = "all";
 let currentMentionRange = null; // { start, end, query }
+
+function isSkillsViewActive() {
+  const view = document.getElementById("view-skills");
+  if (view) return view.classList.contains("active");
+  return currentTab === "skills";
+}
 
 async function loadAgencyCatalog(forceRefresh = false) {
   if (agencyCatalogLoaded && !forceRefresh && agencyCatalog.length > 0) return agencyCatalog;
@@ -2724,8 +2787,13 @@ async function loadAgencyCatalog(forceRefresh = false) {
         agencyCatalog = data.agents;
         agencyDivisions = Array.isArray(data.divisions) ? data.divisions : [];
         agencyCatalogLoaded = true;
-        renderAgencyDivisionOptions();
-        renderAgencyDirectory();
+        if (typeof isSkillsViewActive === "function" ? isSkillsViewActive() : true) {
+          renderAgencyDivisionOptions();
+          renderAgencyDirectory();
+          _agencyDirectoryRendered = true;
+        } else {
+          _agencyDirectoryRendered = false;
+        }
       }
     } catch (err) {
       console.warn("Agency catalog load skipped/failed:", err);
@@ -3397,19 +3465,45 @@ function initChatHistory() {
     }
   }
 
-  const shouldAutoCollapseNarrow = window.innerWidth <= 900;
-  if ((localStorage.getItem("pai_history_collapsed") === "true" || shouldAutoCollapseNarrow) && chatHistorySidebar) {
-    chatHistorySidebar.classList.add("collapsed");
+  function setChatHistoryCollapsed(collapsed, options = {}) {
+    if (!chatHistorySidebar) return;
+    const { persist = false, restoreFocus = true } = options;
+    const shouldCollapse = Boolean(collapsed);
+    const focusWasInsideSidebar =
+      shouldCollapse && chatHistorySidebar.contains(document.activeElement);
+
+    chatHistorySidebar.classList.toggle("collapsed", shouldCollapse);
+    chatHistorySidebar.inert = shouldCollapse;
+    chatHistorySidebar.setAttribute("aria-hidden", shouldCollapse ? "true" : "false");
+
+    if (btnToggleChatHistory) {
+      btnToggleChatHistory.setAttribute("aria-expanded", shouldCollapse ? "false" : "true");
+    }
+
+    if (persist) {
+      localStorage.setItem("pai_history_collapsed", String(shouldCollapse));
+    }
+
+    if (
+      focusWasInsideSidebar &&
+      restoreFocus &&
+      btnToggleChatHistory &&
+      typeof btnToggleChatHistory.focus === "function"
+    ) {
+      btnToggleChatHistory.focus();
+    }
   }
+
+  const shouldAutoCollapseNarrow = window.innerWidth <= 900;
+  const initialCollapsed =
+    localStorage.getItem("pai_history_collapsed") === "true" || shouldAutoCollapseNarrow;
+  setChatHistoryCollapsed(initialCollapsed, { restoreFocus: false });
 
   renderChatHistorySidebar();
 
   const btnCloseHistoryDrawer = document.getElementById("btn-close-history-drawer");
   btnCloseHistoryDrawer?.addEventListener("click", () => {
-    chatHistorySidebar?.classList.add("collapsed");
-    if (window.innerWidth > 900) {
-      localStorage.setItem("pai_history_collapsed", "true");
-    }
+    setChatHistoryCollapsed(true, { persist: window.innerWidth > 900 });
   });
 
   // Live search input
@@ -3489,7 +3583,7 @@ function initChatHistory() {
     closeAllChatExportMenus();
     const isNarrow = window.innerWidth <= 900;
     if (isNarrow && !lastNarrowMode && chatHistorySidebar) {
-      chatHistorySidebar.classList.add("collapsed");
+      setChatHistoryCollapsed(true);
     }
     lastNarrowMode = isNarrow;
   });
@@ -3507,24 +3601,30 @@ function initChatHistory() {
     }
     if (window.innerWidth <= 900 && chatHistorySidebar && !chatHistorySidebar.classList.contains("collapsed")) {
       if (!chatHistorySidebar.contains(e.target) && !btnToggleChatHistory?.contains(e.target)) {
-        chatHistorySidebar.classList.add("collapsed");
+        setChatHistoryCollapsed(true);
       }
     }
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      if (hasOpenChatExportMenu()) {
-        e.preventDefault();
-        closeAllChatExportMenus();
-        return;
-      }
-      if (editingSessionId) {
-        return;
-      }
-      if (window.innerWidth <= 900 && chatHistorySidebar && !chatHistorySidebar.classList.contains("collapsed")) {
-        chatHistorySidebar.classList.add("collapsed");
-      }
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (hasOpenChatExportMenu()) {
+      e.preventDefault();
+      closeAllChatExportMenus();
+      return;
+    }
+    if (editingSessionId) {
+      return;
+    }
+    if (window.innerWidth > 900 || !chatHistorySidebar || chatHistorySidebar.classList.contains("collapsed")) return;
+    const hasOpenModal = Boolean(
+      document.querySelector('.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)')
+    );
+    if (hasOpenModal) return;
+    e.preventDefault();
+    setChatHistoryCollapsed(true);
+    if (btnToggleChatHistory && document.activeElement !== btnToggleChatHistory && typeof btnToggleChatHistory.focus === "function") {
+      btnToggleChatHistory.focus();
     }
   });
 
@@ -3532,7 +3632,7 @@ function initChatHistory() {
     clearChatHistorySearch(false);
     createNewChatSession();
     if (window.innerWidth <= 900) {
-      chatHistorySidebar?.classList.add("collapsed");
+      setChatHistoryCollapsed(true);
     }
   });
 
@@ -3554,8 +3654,7 @@ function initChatHistory() {
   btnToggleChatHistory?.addEventListener("click", () => {
     closeAllChatExportMenus();
     if (chatHistorySidebar) {
-      chatHistorySidebar.classList.toggle("collapsed");
-      localStorage.setItem("pai_history_collapsed", chatHistorySidebar.classList.contains("collapsed"));
+      setChatHistoryCollapsed(!chatHistorySidebar.classList.contains("collapsed"), { persist: true });
     }
   });
 
@@ -5350,7 +5449,6 @@ function setupChat() {
   initChatHistory();
   setupSlashCommands();
   setupMentionAutocomplete();
-  loadAgencyCatalog();
   setupPcControlBar();
   initSkillDistillModal();
   updateChatPlaceholderForActiveModel();
@@ -6052,11 +6150,15 @@ function resetStreamingContainerState(containerEl) {
   if (!containerEl) return;
   _streamContainerStates.delete(containerEl);
   _hybridSlotStates.delete(containerEl);
+  delete containerEl._hugurLastMode;
+  delete containerEl._hugurLastMdRaw;
   if (containerEl.children && containerEl.children.length) {
     for (let i = 0; i < containerEl.children.length; i++) {
       const child = containerEl.children[i];
       _streamContainerStates.delete(child);
       _hybridSlotStates.delete(child);
+      delete child._hugurLastMode;
+      delete child._hugurLastMdRaw;
     }
   }
 }
@@ -6179,8 +6281,20 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
       return false;
     }
     if (host) host.unmountContainer(containerEl);
-    resetStreamingContainerState(containerEl);
-    containerEl.innerHTML = formatMarkdown(raw);
+    const hasPlainDom =
+      (containerEl.childNodes && containerEl.childNodes.length > 0) ||
+      (containerEl.children && containerEl.children.length > 0);
+    const unchangedPlain =
+      !containerState &&
+      containerEl._hugurLastMode === "plain" &&
+      containerEl._hugurLastMdRaw === raw &&
+      (raw === "" || hasPlainDom);
+    if (!unchangedPlain) {
+      resetStreamingContainerState(containerEl);
+      containerEl.innerHTML = formatMarkdown(raw);
+      containerEl._hugurLastMode = "plain";
+      containerEl._hugurLastMdRaw = raw;
+    }
     return false;
   }
 
@@ -6198,10 +6312,27 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
 
   const segments = host.parseHybridSegments(raw, isStreaming, containerState.parseState);
   if (!segments.length) {
-    resetStreamingContainerState(containerEl);
-    containerEl.innerHTML = formatMarkdown(raw);
+    const hasPlainDom =
+      (containerEl.childNodes && containerEl.childNodes.length > 0) ||
+      (containerEl.children && containerEl.children.length > 0);
+    const unchangedPlain =
+      containerEl._hugurLastMode === "plain" &&
+      containerEl._hugurLastMdRaw === raw &&
+      (raw === "" || hasPlainDom);
+    if (!unchangedPlain) {
+      resetStreamingContainerState(containerEl);
+      containerEl.innerHTML = formatMarkdown(raw);
+      containerEl._hugurLastMode = "plain";
+      containerEl._hugurLastMdRaw = raw;
+    }
     return false;
   }
+
+  if (containerEl._hugurLastMode === "plain") {
+    containerEl.innerHTML = "";
+    delete containerEl._hugurLastMdRaw;
+  }
+  containerEl._hugurLastMode = "hybrid";
 
   // Remove excess trailing nodes if segment count shrank
   while (containerEl.children.length > segments.length) {
@@ -6251,7 +6382,6 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
     slot.setAttribute("data-seg-type", seg.type);
 
     const prevSlot = _hybridSlotStates.get(slot);
-
     if (seg.type === "openui") {
       hasOpenUI = true;
       slot.className = "hugur-openui-slot";
@@ -6260,6 +6390,8 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
         opts.initialState && typeof opts.initialState === "object" && Object.prototype.hasOwnProperty.call(opts.initialState, String(idx))
           ? opts.initialState[String(idx)]
           : (idx === 0 ? opts.initialState : undefined);
+      slot._hugurLastContent = seg.content;
+      slot._hugurLastStreaming = segStreaming;
       host.mountOrUpdate(slot, {
         response: seg.content,
         isStreaming: segStreaming,
@@ -6309,6 +6441,13 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
   return hasOpenUI;
 }
 
+function getAdaptiveStreamRenderIntervalMs(textLength) {
+  const len = Number(textLength || 0);
+  if (len >= 4096) return 100;
+  if (len >= 2048) return 75;
+  return 50;
+}
+
 function renderStreamingJobPreview(jobInfo) {
   if (!jobInfo || activeSessionId !== jobInfo.targetSessionId) return;
   const botMsgEl = document.getElementById(jobInfo.botMsgId);
@@ -6324,7 +6463,9 @@ function renderStreamingJobPreview(jobInfo) {
   let statusLine = body.querySelector(".loading-status-line");
   if (statusLine && jobInfo.lastPhase) {
     const noteEl = statusLine.querySelector(".status-note-text");
-    if (noteEl) noteEl.textContent = jobInfo.lastPhase;
+    if (noteEl && noteEl.textContent !== jobInfo.lastPhase) {
+      noteEl.textContent = jobInfo.lastPhase;
+    }
   }
 
   if (jobInfo.streamThink) {
@@ -6336,7 +6477,9 @@ function renderStreamingJobPreview(jobInfo) {
       body.insertBefore(thinkBox, body.firstChild);
     }
     const pre = thinkBox.querySelector("pre");
-    if (pre) pre.textContent = jobInfo.streamThink;
+    if (pre && pre.textContent !== jobInfo.streamThink) {
+      pre.textContent = jobInfo.streamThink;
+    }
   }
 
   if (jobInfo.streamText) {
@@ -6505,14 +6648,67 @@ async function streamChatJobUntilComplete(taskId) {
   const jobInfo = activeChatJobs.get(taskId);
   if (!jobInfo) return;
 
-  let rafPending = false;
+  const nowMs = () =>
+    typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+
+  let rafId = null;
+  let timerId = null;
+  let lastRenderAt = 0;
+  let dirty = false;
+  let finished = false;
+
+  const cancelScheduledRender = () => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    dirty = false;
+  };
+
+  const commitRender = () => {
+    rafId = null;
+    if (!dirty || finished) return;
+    dirty = false;
+    lastRenderAt = nowMs();
+    renderStreamingJobPreview(jobInfo);
+  };
+
+  const scheduleRafCommit = () => {
+    if (rafId !== null || finished) return;
+    rafId = requestAnimationFrame(commitRender);
+  };
+
   const scheduleRender = () => {
-    if (rafPending) return;
-    rafPending = true;
-    requestAnimationFrame(() => {
-      rafPending = false;
+    if (finished) return;
+    dirty = true;
+    if (rafId !== null || timerId !== null) return;
+    const now = nowMs();
+    const intervalMs = getAdaptiveStreamRenderIntervalMs((jobInfo.streamText || "").length);
+    const elapsed = lastRenderAt > 0 ? now - lastRenderAt : intervalMs;
+    if (elapsed >= intervalMs) {
+      scheduleRafCommit();
+    } else {
+      const delay = Math.max(0, intervalMs - elapsed);
+      timerId = setTimeout(() => {
+        timerId = null;
+        scheduleRafCommit();
+      }, delay);
+    }
+  };
+
+  const flushRenderNow = () => {
+    const hadPending = dirty || timerId !== null || rafId !== null;
+    cancelScheduledRender();
+    if (hadPending) {
+      lastRenderAt = nowMs();
       renderStreamingJobPreview(jobInfo);
-    });
+    }
   };
 
   try {
@@ -6529,7 +6725,6 @@ async function streamChatJobUntilComplete(taskId) {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let sseBuf = "";
-    let finished = false;
 
     const handleEvent = (evName, rawData) => {
       if (!rawData) return;
@@ -6545,6 +6740,7 @@ async function streamChatJobUntilComplete(taskId) {
         jobInfo.lastPhase = payload.phase;
         scheduleRender();
       } else if (evName === "reset") {
+        cancelScheduledRender();
         jobInfo.streamText = "";
         jobInfo.streamThink = "";
         const botMsgEl = document.getElementById(jobInfo.botMsgId);
@@ -6553,8 +6749,13 @@ async function streamChatJobUntilComplete(taskId) {
           window.HugurOpenUIHost?.unmountContainer(liveBox);
           resetStreamingContainerState(liveBox);
           liveBox.innerHTML = "";
+          delete liveBox._hugurLastMdRaw;
+          delete liveBox._hugurLastMode;
         }
-        scheduleRender();
+        const thinkPre = botMsgEl?.querySelector(".stream-think-preview pre");
+        if (thinkPre) thinkPre.textContent = "";
+        lastRenderAt = nowMs();
+        renderStreamingJobPreview(jobInfo);
       } else if (evName === "think" && payload.delta) {
         jobInfo.streamThink = (jobInfo.streamThink || "") + payload.delta;
         scheduleRender();
@@ -6563,10 +6764,12 @@ async function streamChatJobUntilComplete(taskId) {
         scheduleRender();
       } else if (evName === "done") {
         finished = true;
+        cancelScheduledRender();
         if (!activeChatJobs.has(taskId)) return;
         finalizeCompletedChatJob(taskId, jobInfo, payload.result || {});
       } else if (evName === "aborted") {
         finished = true;
+        cancelScheduledRender();
         if (!activeChatJobs.has(taskId)) return;
         activeChatJobs.delete(taskId);
         renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
@@ -6574,6 +6777,7 @@ async function streamChatJobUntilComplete(taskId) {
         setSendButtonState("idle");
       } else if (evName === "error") {
         finished = true;
+        cancelScheduledRender();
         if (!activeChatJobs.has(taskId)) return;
         activeChatJobs.delete(taskId);
         const errText = payload.error || "Execution error in background engine";
@@ -6613,10 +6817,15 @@ async function streamChatJobUntilComplete(taskId) {
       }
     }
 
+    if (!finished && dirty) {
+      flushRenderNow();
+    }
+
     if (!finished && activeChatJobs.has(taskId)) {
       await pollChatJobUntilComplete(taskId);
     }
   } catch (err) {
+    cancelScheduledRender();
     if (err && err.name === "AbortError") {
       activeChatJobs.delete(taskId);
       renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
@@ -6626,6 +6835,8 @@ async function streamChatJobUntilComplete(taskId) {
     if (activeChatJobs.has(taskId)) {
       await pollChatJobUntilComplete(taskId);
     }
+  } finally {
+    cancelScheduledRender();
   }
 }
 
@@ -8791,8 +9002,7 @@ async function activateProject(folderPath) {
         showToast(`Workspace set to: ${activeProjectName}`, "success", "Active Project");
         loadProjectFiles(activeProjectPath);
       }
-      loadSkills();
-      syncDynamicMcpPromptsToSlashCommands();
+      invalidateSkillsCache();
       if (!activeProjectPath) {
         showToast("Switched to Global mode (no active project)", "info");
         fileTreeContainer.innerHTML = `
@@ -10294,7 +10504,10 @@ function renderTeamMessages(messages) {
 
 function renderDeliverableTab(tab) {
   if (tab === "plan") {
-    let html = `<pre>${escapeHtml(currentDeliverables.plan || "No WBS plan generated yet.")}</pre>`;
+    let html = renderScrollableCodeRegion(
+      escapeHtml(currentDeliverables.plan || "No WBS plan generated yet."),
+      { label: "WBS plan deliverable" }
+    );
     const crit = currentDeliverables.critical_files || [];
     if (crit.length > 0) {
       html = `<div class="mb-3"><h4>Critical Files for Implementation (${crit.length}):</h4><ul>` +
@@ -10304,7 +10517,10 @@ function renderDeliverableTab(tab) {
     teamDeliverableView.innerHTML = html;
   } else if (tab === "explore") {
     const cites = currentDeliverables.citations || [];
-    let html = `<div class="mb-3"><strong>Scout Findings:</strong><pre>${escapeHtml(currentDeliverables.explorer_findings || "No codebase citations scouted.")}</pre></div>`;
+    let html = `<div class="mb-3"><strong>Scout Findings:</strong>${renderScrollableCodeRegion(
+      escapeHtml(currentDeliverables.explorer_findings || "No codebase citations scouted."),
+      { label: "Scout findings deliverable" }
+    )}</div>`;
     if (cites.length > 0) {
       html += `<h4>Matching Code Citations (${cites.length}):</h4><ul class="citation-list">`;
       cites.forEach(c => {
@@ -10314,7 +10530,10 @@ function renderDeliverableTab(tab) {
     }
     teamDeliverableView.innerHTML = html;
   } else if (tab === "specialist") {
-    teamDeliverableView.innerHTML = `<pre>${escapeHtml(currentDeliverables.specialist || "No specialist assets generated.")}</pre>`;
+    teamDeliverableView.innerHTML = renderScrollableCodeRegion(
+      escapeHtml(currentDeliverables.specialist || "No specialist assets generated."),
+      { label: "Specialist assets deliverable" }
+    );
   } else if (tab === "code") {
     const files = currentDeliverables.code || {};
     const keys = Object.keys(files);
@@ -10325,11 +10544,17 @@ function renderDeliverableTab(tab) {
     let html = "";
     keys.forEach((f) => {
       html += `<h4>File: <code>${escapeHtml(f)}</code></h4>`;
-      html += `<pre><code>${escapeHtml(files[f])}</code></pre>`;
+      html += renderScrollableCodeRegion(escapeHtml(files[f]), {
+        label: `Synthesized code (${f})`,
+        wrapInCode: true,
+      });
     });
     teamDeliverableView.innerHTML = html;
   } else if (tab === "qa") {
-    teamDeliverableView.innerHTML = `<pre>${escapeHtml(currentDeliverables.qa || "No QA verdict available.")}</pre>`;
+    teamDeliverableView.innerHTML = renderScrollableCodeRegion(
+      escapeHtml(currentDeliverables.qa || "No QA verdict available."),
+      { label: "QA verdict deliverable" }
+    );
   } else if (tab === "debug") {
     const dReport = currentDeliverables.debug_report || {};
     const hyps = dReport.hypotheses || [];
@@ -10342,15 +10567,28 @@ function renderDeliverableTab(tab) {
       html += `<div class="mb-3" style="color:var(--accent-color);"><strong>Confirmed Root Cause:</strong> ${escapeHtml(dReport.confirmed_root_cause)}</div>`;
     }
     if (hyps.length > 0) {
-      html += `<h4>Hypothesis Evaluation Table:</h4><table class="data-table mb-3"><thead><tr><th>ID</th><th>Falsifiable Hypothesis</th><th>Status</th></tr></thead><tbody>`;
-      hyps.forEach(h => {
-        const badgeColor = h.status === "CONFIRMED" ? "color:#4ade80;" : "color:#f87171;";
-        html += `<tr><td><strong>${escapeHtml(h.id)}</strong></td><td>${escapeHtml(h.hypothesis)}</td><td style="${badgeColor}"><strong>${escapeHtml(h.status)}</strong></td></tr>`;
+      const hypHeadingId = "deliverable-hypothesis-heading";
+      html += `<h4 id="${hypHeadingId}">Hypothesis Evaluation Table:</h4>`;
+      const hypRows = hyps.map((h) => {
+        const badgeClass = h.status === "CONFIRMED" ? "text-success" : "text-danger";
+        return `<tr><td><strong>${escapeHtml(h.id)}</strong></td><td>${escapeHtml(h.hypothesis)}</td><td class="${badgeClass}"><strong>${escapeHtml(h.status)}</strong></td></tr>`;
       });
-      html += `</tbody></table>`;
+      html += renderAccessibleTable(
+        ["ID", "Falsifiable Hypothesis", "Status"],
+        hypRows,
+        {
+          wrapperClass: "md-table-wrap mb-3",
+          tableClass: "data-table",
+          caption: "Hypothesis Evaluation Table",
+          ariaLabelledBy: hypHeadingId,
+        }
+      );
     }
     if (dReport.fix) {
-      html += `<h4>Verified Fix (Instrumentations Cleaned):</h4><pre><code>${escapeHtml(dReport.fix)}</code></pre>`;
+      html += `<h4>Verified Fix (Instrumentations Cleaned):</h4>${renderScrollableCodeRegion(
+        escapeHtml(dReport.fix),
+        { label: "Verified fix code", wrapInCode: true }
+      )}`;
     }
     teamDeliverableView.innerHTML = html;
   }
@@ -10504,20 +10742,34 @@ const PLUGIN_PRESETS = {
   }
 };
 
+let _mcpPromptsSyncInFlight = null;
+
 async function syncDynamicMcpPromptsToSlashCommands() {
-  try {
-    const pq = encodeURIComponent(activeProjectPath || "");
-    const res = await fetch(`${API_BASE}/api/mcp/prompts?project_path=${pq}`);
-    const data = await res.json();
-    if (!data || !data.success) return;
-    refreshSkillSlashCommands(data.plugin_commands || [], data.prompts || []);
-  } catch (_) {}
+  if (_mcpPromptsSyncInFlight) {
+    return _mcpPromptsSyncInFlight;
+  }
+  const run = (async () => {
+    try {
+      const pq = encodeURIComponent(activeProjectPath || "");
+      const res = await fetch(`${API_BASE}/api/mcp/prompts?project_path=${pq}`);
+      const data = await res.json();
+      if (!data || !data.success) return;
+      refreshSkillSlashCommands(data.plugin_commands || [], data.prompts || []);
+    } catch (_) {
+      // Non-fatal slash-command sync failure; next trigger will retry.
+    } finally {
+      if (_mcpPromptsSyncInFlight === run) {
+        _mcpPromptsSyncInFlight = null;
+      }
+    }
+  })();
+  _mcpPromptsSyncInFlight = run;
+  return run;
 }
 
 function setupSkills() {
   setupMcpForm();
   setupPluginForm();
-  syncDynamicMcpPromptsToSlashCommands();
 
   const btnScanExt = document.getElementById("btn-scan-external-skills");
   if (btnScanExt) {
@@ -10528,7 +10780,7 @@ function setupSkills() {
       }
       _scanExternalWorkspaceSkills = !_scanExternalWorkspaceSkills;
       btnScanExt.textContent = _scanExternalWorkspaceSkills ? "Hide .claude / .cursor Scans" : "Scan .claude / .cursor Skills";
-      loadSkills();
+      invalidateSkillsCache();
     });
   }
 
@@ -10639,6 +10891,7 @@ function renderEccSkillsLibrary(query = "") {
     grid.innerHTML = `<div class="text-muted p-3">No matching ECC skills found.</div>`;
     return;
   }
+  const frag = document.createDocumentFragment();
   shown.forEach((sk) => {
     const card = document.createElement("div");
     card.className = "skill-card active";
@@ -10657,33 +10910,98 @@ function renderEccSkillsLibrary(query = "") {
         <span class="mcp-policy-pill live">${escapeHtml(sk.trust_badge || "VERIFIED")} (${Number(sk.trust_score || 95)})</span>
       </div>
     `;
-    grid.appendChild(card);
+    frag.appendChild(card);
   });
+  grid.appendChild(frag);
 }
 
-async function loadSkills() {
-  try {
-    const pq = encodeURIComponent(activeProjectPath || "");
-    const extQ = _scanExternalWorkspaceSkills ? "1" : "0";
-    const res = await fetch(`${API_BASE}/api/skills?project_path=${pq}&scan_external=${extQ}`);
-    const data = await res.json();
-    if (data.success) {
-      renderSkillsList(data.skills);
-      if (Array.isArray(data.ecc_skills)) {
-        eccSkillsCatalog = data.ecc_skills;
-        const searchEl = document.getElementById("ecc-skills-search-input");
-        if (searchEl && !searchEl._wired) {
-          searchEl._wired = true;
-          searchEl.addEventListener("input", () => renderEccSkillsLibrary(searchEl.value));
-        }
-        renderEccSkillsLibrary(searchEl ? searchEl.value : "");
-      }
-      syncDynamicMcpPromptsToSlashCommands();
+let _skillsCacheData = null;
+let _skillsCacheKey = null;
+let _skillsCacheDirty = true;
+let _skillsRenderedKey = null;
+let _skillsCacheVersion = 0;
+let skillsInFlight = null;
+let _skillsInFlightKey = null;
+
+function _getSkillsCacheKey() {
+  return `${activeProjectPath || ""}::${_scanExternalWorkspaceSkills ? "1" : "0"}`;
+}
+
+function _renderSkillsPayload(data, cacheKey) {
+  renderSkillsList(Array.isArray(data.skills) ? data.skills : []);
+  if (Array.isArray(data.ecc_skills)) {
+    eccSkillsCatalog = data.ecc_skills;
+    const searchEl = document.getElementById("ecc-skills-search-input");
+    if (searchEl && !searchEl._wired) {
+      searchEl._wired = true;
+      searchEl.addEventListener("input", () => renderEccSkillsLibrary(searchEl.value));
     }
-  } catch (err) {
-    console.error("Failed to load skills:", err);
+    renderEccSkillsLibrary(searchEl ? searchEl.value : "");
   }
-  loadAgencyCatalog();
+  _skillsRenderedKey = cacheKey;
+}
+
+function invalidateSkillsCache({ refreshIfActive = true } = {}) {
+  _skillsCacheVersion += 1;
+  _skillsCacheDirty = true;
+  _skillsCacheData = null;
+  _skillsCacheKey = null;
+  _skillsRenderedKey = null;
+  if (refreshIfActive && isSkillsViewActive()) {
+    return loadSkills(true);
+  }
+  return null;
+}
+
+async function loadSkills(forceRefresh = false) {
+  const cacheKey = _getSkillsCacheKey();
+  if (!forceRefresh && !_skillsCacheDirty && _skillsCacheData && _skillsCacheKey === cacheKey) {
+    if (isSkillsViewActive() && _skillsRenderedKey !== cacheKey) {
+      _renderSkillsPayload(_skillsCacheData, cacheKey);
+    }
+    return _skillsCacheData;
+  }
+  if (skillsInFlight && !forceRefresh && _skillsInFlightKey === cacheKey) {
+    return skillsInFlight;
+  }
+
+  const reqVersion = _skillsCacheVersion;
+  const requestPromise = (async () => {
+    try {
+      const pq = encodeURIComponent(activeProjectPath || "");
+      const extQ = _scanExternalWorkspaceSkills ? "1" : "0";
+      const res = await fetch(`${API_BASE}/api/skills?project_path=${pq}&scan_external=${extQ}`);
+      const data = await res.json();
+      if (data && data.success) {
+        if (reqVersion === _skillsCacheVersion && cacheKey === _getSkillsCacheKey()) {
+          _skillsCacheData = data;
+          _skillsCacheKey = cacheKey;
+          _skillsCacheDirty = false;
+          if (isSkillsViewActive()) {
+            _renderSkillsPayload(data, cacheKey);
+          } else {
+            _skillsRenderedKey = null;
+          }
+        }
+        syncDynamicMcpPromptsToSlashCommands();
+        return data;
+      }
+    } catch (err) {
+      console.error("Failed to load skills:", err);
+    }
+    return _skillsCacheData;
+  })();
+
+  skillsInFlight = requestPromise;
+  _skillsInFlightKey = cacheKey;
+  try {
+    return await requestPromise;
+  } finally {
+    if (skillsInFlight === requestPromise) {
+      skillsInFlight = null;
+      _skillsInFlightKey = null;
+    }
+  }
 }
 
 function renderAgencyDivisionOptions() {
@@ -10726,6 +11044,7 @@ function renderAgencyDirectory() {
     grid.innerHTML = `<div class="text-muted p-3">No matching specialist agents found.</div>`;
     return;
   }
+  const frag = document.createDocumentFragment();
   matches.forEach((ag) => {
     const handle = ag.short_alias || ag.id;
     const card = document.createElement("div");
@@ -10769,7 +11088,7 @@ function renderAgencyDirectory() {
         if (d.success) {
           showToast(d.message || `Activated @${handle}`, "success", "Agency Skill Saved");
           btn.textContent = "Activated";
-          loadSkills();
+          invalidateSkillsCache();
         } else {
           showToast(d.error || "Failed to activate agent", "error");
           btn.disabled = false;
@@ -10779,8 +11098,9 @@ function renderAgencyDirectory() {
         btn.disabled = false;
       }
     });
-    grid.appendChild(card);
+    frag.appendChild(card);
   });
+  grid.appendChild(frag);
 }
 
 let mcpVerifiedCatalog = [];
@@ -11822,7 +12142,7 @@ function setupPluginForm() {
         pluginDescInput.value = "";
         const skEl = document.getElementById("plugin-skill-input");
         if (skEl) skEl.value = "";
-        loadSkills();
+        invalidateSkillsCache();
       } else {
         const detail = data.scan && data.scan.findings ? `\n\nFindings:\n- ${data.scan.findings.join("\n- ")}` : "";
         await showPaiAlert({
@@ -11891,7 +12211,7 @@ function initSkillDistillModal() {
           : `Score stayed at ${Math.round((d.baseline_score || 0) * 100)}% (verified against PluginScanner).`;
         showToast(msg, d.improved ? "success" : "info", "AutoResearch Optimize");
         await openSkillDistillModal({ mode: "edit", skill_id: sid, project_path: _skillModalState.projectPath });
-        loadSkills();
+        invalidateSkillsCache();
       } else {
         showToast(d.error || "Optimization failed", "error");
       }
@@ -11948,8 +12268,7 @@ function initSkillDistillModal() {
           _skillModalState.sourceBtn.disabled = true;
         }
         closeModal();
-        loadSkills();
-        syncDynamicMcpPromptsToSlashCommands();
+        invalidateSkillsCache();
       } else {
         const detail = d.scan?.findings?.length ? `\n\nFindings:\n- ${d.scan.findings.join("\n- ")}` : "";
         await showPaiAlert({
@@ -12087,6 +12406,7 @@ function renderSkillsList(skills) {
     const activeCount = skills.filter((s) => s.enabled).length;
     ribbonSkills.textContent = `${activeCount} Active`;
   }
+  const frag = typeof document.createDocumentFragment === "function" ? document.createDocumentFragment() : null;
   skills.forEach((skill) => {
     const card = document.createElement("div");
     card.className = `skill-card ${skill.enabled ? "active" : ""}`;
@@ -12182,7 +12502,7 @@ function renderSkillsList(skills) {
             d.improved ? "success" : "info",
             "AutoResearch Complete"
           );
-          loadSkills();
+          invalidateSkillsCache();
         } else {
           showToast(d.error || "Optimization failed", "error");
         }
@@ -12197,6 +12517,30 @@ function renderSkillsList(skills) {
     const toggle = card.querySelector(".skill-toggle-input");
     toggle.addEventListener("change", async (e) => {
       const val = e.target.checked;
+      if (skill.id === "internet") {
+        if (val) {
+          e.target.checked = false;
+          openOnlineConsentModal("internet");
+          return;
+        }
+        await applyInternetState(false);
+        if (isInternetOnline()) {
+          e.target.checked = true;
+        }
+        return;
+      }
+      if (skill.id === "factcheck") {
+        if (val) {
+          e.target.checked = false;
+          openOnlineConsentModal(isInternetOnline() ? "factcheck" : "factcheck_and_internet");
+          return;
+        }
+        const ok = await applyFactcheckState(false);
+        if (!ok) {
+          e.target.checked = true;
+        }
+        return;
+      }
       try {
         const res = await fetch(`${API_BASE}/api/skills/toggle`, {
           method: "POST",
@@ -12204,7 +12548,7 @@ function renderSkillsList(skills) {
           body: JSON.stringify({ skill: skill.id, enabled: val }),
         });
         const d = await res.json();
-        if (d.success) {
+        if (res.ok && d.success) {
           showToast(`Skill "${skill.name}" ${val ? "activated" : "deactivated"}`, "info", "Skill Updated");
           if (skill.id === "internet") {
             if (toggleInternet) toggleInternet.checked = val;
@@ -12214,9 +12558,13 @@ function renderSkillsList(skills) {
             if (toggleFactcheck) toggleFactcheck.checked = val;
             updateComposerPrivacyBar(Boolean(toggleInternet && toggleInternet.checked), val);
           }
-          loadSkills();
+          invalidateSkillsCache();
+        } else {
+          e.target.checked = !val;
+          showToast(d.error || `Failed to toggle skill "${skill.name}"`, "warning", "Skill Toggle Blocked");
         }
       } catch (err) {
+        e.target.checked = !val;
         showToast(`Failed to toggle skill: ${err.message}`, "error");
       }
     });
@@ -12243,7 +12591,7 @@ function renderSkillsList(skills) {
           const d = await res.json();
           if (d.success) {
             showToast(`Deleted plugin "${skill.name}"`, "success");
-            loadSkills();
+            invalidateSkillsCache();
           }
         } catch (err) {
           showToast(`Failed to delete plugin: ${err.message}`, "error");
@@ -12251,8 +12599,13 @@ function renderSkillsList(skills) {
       });
     }
 
-    skillsCatalogGrid.appendChild(card);
+    if (frag) {
+      frag.appendChild(card);
+    } else {
+      skillsCatalogGrid.appendChild(card);
+    }
   });
+  if (frag) skillsCatalogGrid.appendChild(frag);
 }
 
 // 5b. Local Fine-Tuning Studio (Unsloth 4-bit QLoRA + Secret-Scrubbed ShareGPT + Colab/Modelfile Export)
@@ -13952,6 +14305,12 @@ function populateModelSelectors(models) {
 }
 
 async function switchModel(modelName) {
+  if (!isInternetOnline() && isCloudModelName(modelName)) {
+    openOnlineConsentModal("internet", {
+      onConfirm: () => switchModel(modelName),
+    });
+    return;
+  }
   try {
     const res = await fetch(`${API_BASE}/api/models/switch`, {
       method: "POST",
@@ -14493,6 +14852,11 @@ function setupCloudKeys() {
       return;
     }
 
+    if (!isInternetOnline() && !isLoopbackGw) {
+      openOnlineConsentModal("internet");
+      return;
+    }
+
     btnTestCloudModel.disabled = true;
     if (btnTestCloudLabel) btnTestCloudLabel.textContent = "Pinging...";
     setCloudConnIndicator("testing", "Pinging endpoint...");
@@ -14633,7 +14997,7 @@ function openApiKeyModal(pId, pData) {
   if (helpEl) {
     const linkInfo = PROVIDER_KEY_LINKS[pId.toLowerCase()] || (pData?.signup_url ? { name: pData?.name || pId, url: pData.signup_url } : null);
     if (linkInfo && linkInfo.url) {
-      helpEl.innerHTML = `Need a key? Get one for free at <a href="${escapeHtml(linkInfo.url)}" target="_blank" rel="noopener noreferrer" style="color: #38bdf8; text-decoration: underline;">${escapeHtml(linkInfo.name)}</a>.`;
+      helpEl.innerHTML = `Need a key? Get one for free at <a href="${escapeHtml(linkInfo.url)}" target="_blank" rel="noopener noreferrer" style="color: var(--accent-blue); text-decoration: underline;">${escapeHtml(linkInfo.name)}</a>.`;
     } else {
       helpEl.textContent = "Your API key is encrypted and stored in your local HUGUR configuration.";
     }
@@ -14855,6 +15219,7 @@ async function loadCloudModels() {
         ? data.providers
         : Object.entries(data.providers).map(([k, v]) => ({ id: k, ...v }));
       window.__cloudProviders = providersArr;
+      window.__cloudHealth = data.health;
       renderCloudProvidersHub(data.providers, data.active_model, data.health);
     }
     const customList = data.configured_models || [];
@@ -14891,6 +15256,8 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
     return;
   }
 
+  const online = isInternetOnline();
+
   providerList.forEach((pData) => {
     const pId = pData.id || pData.provider || "custom";
     const card = document.createElement("div");
@@ -14898,7 +15265,10 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
     let statusClass = "status-ready";
     let statusText = "Ready";
     const health = pData.health || {};
-    if (health.rate_limited) {
+    if (!online) {
+      statusClass = "status-offline";
+      statusText = "Offline (Air-Gap)";
+    } else if (health.rate_limited) {
       statusClass = "status-cooldown";
       statusText = `Cooldown (${Math.round(health.cooldown_remaining_sec || 0)}s)`;
     } else if (pData.zero_key && pData.key_count === 0) {
@@ -14909,13 +15279,16 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
       statusText = "No Keys";
     }
 
-    const hasActiveModel = (pData.models || []).includes(activeModel);
-    card.className = `provider-hub-card ${hasActiveModel ? 'active-prov' : ''}`;
+    const hasActiveModel = online && (pData.models || []).includes(activeModel);
+    card.className = `provider-hub-card ${hasActiveModel ? 'active-prov' : ''} ${!online ? 'is-offline-card' : ''}`.trim();
     card.setAttribute("data-provider", pId);
 
     const modelsHtml = (pData.models || []).map((m) => {
-      const isMActive = m === activeModel;
-      return `<span class="phub-model-pill ${isMActive ? 'active' : ''}" data-model="${escapeHtml(m)}" title="Click to activate ${escapeHtml(m)}">${escapeHtml(m)}</span>`;
+      const isMActive = online && m === activeModel;
+      const pillTitle = online
+        ? `Click to activate ${escapeHtml(m)}`
+        : `Offline Air-Gap active — click to review Online consent and activate ${escapeHtml(m)}`;
+      return `<span class="phub-model-pill ${isMActive ? 'active' : ''}" data-model="${escapeHtml(m)}" title="${pillTitle}">${escapeHtml(m)}</span>`;
     }).join("");
 
     const maskedKeys = pData.masked_keys || [];
@@ -14991,9 +15364,14 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
     card.querySelectorAll(".phub-model-pill").forEach((pill) => {
       pill.addEventListener("click", () => {
         const targetModel = pill.getAttribute("data-model");
-        if (targetModel) {
-          switchModel(targetModel);
+        if (!targetModel) return;
+        if (!isInternetOnline()) {
+          openOnlineConsentModal("internet", {
+            onConfirm: () => switchModel(targetModel),
+          });
+          return;
         }
+        switchModel(targetModel);
       });
     });
 
@@ -15040,6 +15418,15 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
     const pingBtn = card.querySelector(".btn-ping-prov");
     if (pingBtn) {
       pingBtn.addEventListener("click", async () => {
+        if (!isInternetOnline()) {
+          openOnlineConsentModal("internet", {
+            onConfirm: () => {
+              const refreshedBtn = document.querySelector(`#cloud-providers-hub .btn-ping-prov[data-provider="${pId}"]`);
+              if (refreshedBtn) refreshedBtn.click();
+            },
+          });
+          return;
+        }
         const latSpan = card.querySelector(`#latency-${pId}`);
         const dotEl = card.querySelector(`#dot-${pId}`);
         pingBtn.disabled = true;
@@ -17950,7 +18337,8 @@ function getUpdateVerificationMeta(mode) {
         floatingReady: "ADR-005 Ed25519 Verified • Restart to finish",
         badgeClass: "badge-success",
         pillToneClass: "tone-verified",
-        accentColor: "#10b981",
+        textToneClass: "text-success",
+        accentColor: "var(--accent-green)",
       };
     case "sha256_only":
       return {
@@ -17959,7 +18347,8 @@ function getUpdateVerificationMeta(mode) {
         floatingReady: "SHA-256 Verified (Unsigned) • Restart to finish",
         badgeClass: "badge-warn",
         pillToneClass: "tone-warn",
-        accentColor: "#f59e0b",
+        textToneClass: "text-warning",
+        accentColor: "var(--accent-amber)",
       };
     case "simulated":
       return {
@@ -17968,7 +18357,8 @@ function getUpdateVerificationMeta(mode) {
         floatingReady: "Simulated Test Update • Restart to finish",
         badgeClass: "badge-info",
         pillToneClass: "tone-simulated",
-        accentColor: "#94a3b8",
+        textToneClass: "text-muted",
+        accentColor: "var(--text-muted)",
       };
     default:
       return {
@@ -17977,7 +18367,8 @@ function getUpdateVerificationMeta(mode) {
         floatingReady: "Unverified Release • Restart to finish",
         badgeClass: "badge-warn",
         pillToneClass: "tone-warn",
-        accentColor: "#f59e0b",
+        textToneClass: "text-warning",
+        accentColor: "var(--accent-amber)",
       };
   }
 }
@@ -18270,6 +18661,7 @@ async function startSoftwareUpdateDownload(options = {}) {
   const floatingPct = document.getElementById("floating-update-pct");
   const floatingBytes = document.getElementById("floating-update-bytes");
   const floatingTitle = document.getElementById("floating-update-title");
+  const floatingPulse = document.getElementById("floating-update-pulse");
   const headerPill = document.getElementById("header-update-pill");
   const progressBar = document.getElementById("update-progress-bar");
   const modalProgressBar = document.getElementById("modal-progress-bar");
@@ -18303,8 +18695,19 @@ async function startSoftwareUpdateDownload(options = {}) {
 
   // Immediate responsive UI feedback so user never sees a stuck 0% state
   if (floatingTitle) floatingTitle.textContent = `Downloading HUGUR v${targetVer}...`;
-  if (floatingPct) floatingPct.textContent = "3%";
-  if (floatingBar) floatingBar.style.width = "3%";
+  if (floatingPct) {
+    floatingPct.textContent = "3%";
+    floatingPct.classList.remove("text-accent", "text-success", "text-warning", "text-muted");
+    floatingPct.style.color = "";
+  }
+  if (floatingBar) {
+    floatingBar.style.width = "3%";
+    floatingBar.style.background = "";
+  }
+  if (floatingPulse) {
+    floatingPulse.style.background = "";
+    floatingPulse.style.animation = "";
+  }
   if (floatingBytes) floatingBytes.textContent = "Connecting... • ~2.3 MB";
   if (progressBar) progressBar.style.width = "3%";
   if (modalProgressBar) modalProgressBar.style.width = "3%";
@@ -18406,6 +18809,15 @@ function applySoftwareUpdateState(state) {
     isSoftwareUpdatePaused = false;
     updatePauseUI(false);
     if (floatingTitle) floatingTitle.textContent = `Downloading HUGUR v${targetVer}...`;
+    if (floatingPct) {
+      floatingPct.classList.remove("text-accent", "text-success", "text-warning", "text-muted");
+      floatingPct.style.color = "";
+    }
+    if (floatingBar) floatingBar.style.background = "";
+    if (floatingPulse) {
+      floatingPulse.style.background = "";
+      floatingPulse.style.animation = "";
+    }
     if (headerText) headerText.textContent = `HUGUR Update: ${pct}%`;
     if (headerPill) headerPill.classList.remove("hidden");
     if (floatingWidget && !floatingWidget.dataset.dismissed) floatingWidget.classList.remove("hidden");
@@ -18457,7 +18869,9 @@ function applySoftwareUpdateState(state) {
     }
     if (floatingPct) {
       floatingPct.textContent = "100%";
-      floatingPct.style.color = verifMeta.accentColor;
+      floatingPct.classList.remove("text-accent", "text-success", "text-warning", "text-muted");
+      if (verifMeta.textToneClass) floatingPct.classList.add(verifMeta.textToneClass);
+      floatingPct.style.color = "";
     }
     if (floatingBytes) floatingBytes.textContent = verifMeta.floatingReady;
     if (floatingRestartBtn) floatingRestartBtn.classList.remove("hidden");
@@ -18527,6 +18941,50 @@ function escapeHtml(text) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#039;");
+}
+
+function renderScrollableCodeRegion(contentHtml, options = {}) {
+  const {
+    label = "Scrollable code block",
+    preClass = "",
+    codeClass = "",
+    wrapInCode = false,
+  } = options || {};
+  const normalizedLabel = String(label || "Scrollable code block").trim() || "Scrollable code block";
+  const classes = ["a11y-scroll-region"];
+  if (preClass) {
+    for (const cls of String(preClass).trim().split(/\s+/)) {
+      if (cls && !classes.includes(cls)) classes.push(cls);
+    }
+  }
+  const inner = wrapInCode
+    ? `<code${codeClass ? ` class="${escapeHtml(codeClass)}"` : ""}>${contentHtml}</code>`
+    : contentHtml;
+  return `<pre class="${escapeHtml(classes.join(" "))}" tabindex="0" role="region" aria-label="${escapeHtml(normalizedLabel)}">${inner}</pre>`;
+}
+
+function renderAccessibleTable(headersHtml, rowsHtml, options = {}) {
+  const {
+    wrapperClass = "md-table-wrap",
+    tableClass = "md-table",
+    caption = "Data table",
+    ariaLabel = "",
+    ariaLabelledBy = "",
+  } = options || {};
+  const safeCaption = String(caption || "Data table").trim() || "Data table";
+  const wrapClasses = ["a11y-scroll-region"];
+  if (wrapperClass) {
+    for (const cls of String(wrapperClass).trim().split(/\s+/)) {
+      if (cls && !wrapClasses.includes(cls)) wrapClasses.push(cls);
+    }
+  }
+  const regionNameAttr = ariaLabelledBy
+    ? `aria-labelledby="${escapeHtml(String(ariaLabelledBy).trim())}"`
+    : `aria-label="${escapeHtml(String(ariaLabel || safeCaption).trim())}"`;
+  const thead = `<thead><tr>${(Array.isArray(headersHtml) ? headersHtml : []).map((h) => `<th scope="col">${h}</th>`).join("")}</tr></thead>`;
+  const tbody = `<tbody>${(Array.isArray(rowsHtml) ? rowsHtml : []).join("")}</tbody>`;
+  const tableClassAttr = tableClass ? ` class="${escapeHtml(String(tableClass).trim())}"` : "";
+  return `<div class="${escapeHtml(wrapClasses.join(" "))}" tabindex="0" role="region" ${regionNameAttr}><table${tableClassAttr}><caption class="sr-only">${escapeHtml(safeCaption)}</caption>${thead}${tbody}</table></div>`;
 }
 
 function _visPctClass(pct, invertHighGood = false) {
@@ -18702,17 +19160,21 @@ function renderRichVisualCard(v) {
     const ok = Number(v.exit_code ?? (v.success ? 0 : 1)) === 0;
     const outText = String(v.stdout || v.output || "").trim();
     const errText = String(v.stderr || "").trim();
+    const shellName = String(v.shell || "TERMINAL").toUpperCase();
     return `
       <div class="hugur-visual-card">
         <div class="vis-card-head">
           <div>
-            <div class="vis-card-title">${SVG_ICONS.dev} ${escapeHtml(String(v.shell || "TERMINAL").toUpperCase())} Task</div>
+            <div class="vis-card-title">${SVG_ICONS.dev} ${escapeHtml(shellName)} Task</div>
             <div class="vis-card-sub font-mono-target">${escapeHtml(v.command || "")}</div>
           </div>
           <span class="vis-pill ${ok ? "good" : "crit"}">EXIT ${escapeHtml(String(v.exit_code ?? (ok ? 0 : 1)))} &bull; ${Number(v.duration_ms || 0)}ms</span>
         </div>
         ${v.cwd ? `<div class="text-xs text-muted mb-2">Directory: <code>${escapeHtml(v.cwd)}</code></div>` : ""}
-        <pre class="vis-terminal-out font-mono-target">${escapeHtml(outText || errText || "(No terminal output)")}</pre>
+        ${renderScrollableCodeRegion(escapeHtml(outText || errText || "(No terminal output)"), {
+          preClass: "vis-terminal-out font-mono-target",
+          label: `${shellName} task output`,
+        })}
       </div>
     `;
   }
@@ -18739,7 +19201,10 @@ function renderRichVisualCard(v) {
           </div>
         </div>
         ${v.cwd ? `<div class="text-xs text-muted mb-2">Directory: <code>${escapeHtml(v.cwd)}</code></div>` : ""}
-        <pre class="vis-terminal-out font-mono-target">${escapeHtml(String(v.stdout || "Dev server started in background."))}</pre>
+        ${renderScrollableCodeRegion(escapeHtml(String(v.stdout || "Dev server started in background.")), {
+          preClass: "vis-terminal-out font-mono-target",
+          label: "Dev server terminal output",
+        })}
       </div>
     `;
   }
@@ -18823,7 +19288,13 @@ function formatMarkdown(text) {
   // Extract fenced code blocks before escaping/block parsing
   const codeBlocks = [];
   const withPlaceholders = String(text).replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
-    const language = escapeHtml((lang || "code").trim());
+    const rawLang = (lang || "").trim();
+    const language = escapeHtml(rawLang || "code");
+    const codeRegion = renderScrollableCodeRegion(escapeHtml(code.trim()), {
+      label: rawLang ? `Code block (${rawLang})` : "Code block",
+      wrapInCode: true,
+      codeClass: `language-${rawLang || "code"} font-mono-target`,
+    });
     const idx = codeBlocks.length;
     codeBlocks.push(`
       <div class="code-block-wrapper">
@@ -18834,7 +19305,7 @@ function formatMarkdown(text) {
             <span>Copy</span>
           </button>
         </div>
-        <pre><code class="language-${language} font-mono-target">${escapeHtml(code.trim())}</code></pre>
+        ${codeRegion}
       </div>
     `);
     return `\n__CODE_BLOCK_${idx}__\n`;
@@ -18869,8 +19340,8 @@ function formatMarkdown(text) {
         rows.push(_splitTableCells(lines[i]));
         i++;
       }
-      const thead = `<thead><tr>${headers.map((h) => `<th>${_applyInlineMd(h)}</th>`).join("")}</tr></thead>`;
-      const tbody = `<tbody>${rows.map((r) => `<tr>${r.map((c, cIdx) => {
+      const headerCells = headers.map((h) => _applyInlineMd(h));
+      const bodyRows = rows.map((r) => `<tr>${r.map((c, cIdx) => {
         const hdr = String(headers[cIdx] || "").toLowerCase();
         const plainCell = String(c || "").replace(/<[^>]+>/g, "").trim();
         const pctOnly = plainCell.match(/^(\d{1,3}(?:\.\d+)?)%$/);
@@ -18879,8 +19350,13 @@ function formatMarkdown(text) {
           return `<td>${_renderColorProgressBar(parseFloat(pctOnly[1]), inv)}</td>`;
         }
         return `<td>${_applyInlineMd(c)}</td>`;
-      }).join("")}</tr>`).join("")}</tbody>`;
-      out.push(`<div class="md-table-wrap"><table class="md-table">${thead}${tbody}</table></div>`);
+      }).join("")}</tr>`);
+      out.push(renderAccessibleTable(headerCells, bodyRows, {
+        wrapperClass: "md-table-wrap",
+        tableClass: "md-table",
+        caption: "Chat data table",
+        ariaLabel: "Chat data table",
+      }));
       continue;
     }
 
