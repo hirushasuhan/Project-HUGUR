@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from research import ast_guard, ingest, net_guard
+    from research.atomic_io import atomic_write_text as _shared_atomic_write_text
     from research.capabilities import (
         Grant,
         PermissionDenied,
@@ -38,6 +39,7 @@ except ModuleNotFoundError:
     import ast_guard
     import ingest
     import net_guard
+    from atomic_io import atomic_write_text as _shared_atomic_write_text
     from capabilities import (
         Grant,
         PermissionDenied,
@@ -311,45 +313,14 @@ def make_project_sync_broker(
 
 def _atomic_write_text(target_path: Path, text: str) -> None:
     """Atomically writes UTF-8 text to `target_path`, rejecting symlink/reparse targets."""
-    target_str = str(target_path)
-    parent_str = str(target_path.parent)
-    if ingest._is_symlink_or_reparse(parent_str):
-        raise ValueError(
-            f"Refusing to write inside symlink/reparse directory: {parent_str}"
-        )
-    if ingest._is_symlink_or_reparse(target_str):
-        raise ValueError(f"Refusing to overwrite symlink/reparse target: {target_str}")
-    if os.path.lexists(target_str) and target_path.is_dir():
-        raise ValueError(f"Refusing to overwrite directory: {target_str}")
-
-    tmp_name = f".{target_path.name}.{os.getpid()}.{time.time_ns()}.tmp"
-    tmp_path = target_path.parent / tmp_name
-    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
-    fd = None
-    try:
-        fd = os.open(str(tmp_path), flags, 0o644)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-            fd = None
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if os.path.lexists(target_str) and ingest._is_symlink_or_reparse(target_str):
-            raise ValueError(
-                f"Refusing to replace symlink/reparse target: {target_str}"
-            )
-        os.replace(str(tmp_path), target_str)
-    except Exception:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        try:
-            if os.path.lexists(str(tmp_path)):
-                os.unlink(str(tmp_path))
-        except OSError:
-            pass
-        raise
+    _shared_atomic_write_text(
+        target_path,
+        text,
+        newline="",
+        create_parents=False,
+        reject_symlinks=True,
+        nofollow=True,
+    )
 
 
 def _validate_workspace_dir(
