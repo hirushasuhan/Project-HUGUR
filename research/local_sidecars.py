@@ -17,7 +17,9 @@ Security Invariants:
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import contextlib
+import http.client
 import json
 import logging
 import math
@@ -951,62 +953,176 @@ class SidecarRuntimeManager:
             target=_reap_loop, name="pai_llama_idle_reaper", daemon=True
         ).start()
 
+    @staticmethod
+    def _loopback_http_get(
+        base: str, path: str, timeout: float, max_bytes: int = 512 * 1024
+    ) -> Tuple[int, bytes]:
+        parsed = urllib.parse.urlparse(base)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        prefix = parsed.path.rstrip("/")
+        req_path = f"{prefix}{path}"
+        conn_cls = (
+            http.client.HTTPSConnection
+            if parsed.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        conn = conn_cls(host, port, timeout=max(0.05, float(timeout)))
+        try:
+            conn.request("GET", req_path, headers={"User-Agent": "PAI-Sidecar/1.0"})
+            resp = conn.getresponse()
+            body = resp.read(max_bytes) if max_bytes > 0 else b""
+            return int(resp.status), body
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
     def is_llama_server_running(self, timeout: float = 0.8) -> bool:
         try:
-            url = _validate_loopback_url(self.llama_endpoint) + "/health"
-            req = urllib.request.Request(url, headers={"User-Agent": "PAI-Sidecar/1.0"})
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener.open(req, timeout=timeout) as resp:
-                return resp.status == 200
+            base = _validate_loopback_url(self.llama_endpoint)
+            status, _ = self._loopback_http_get(
+                base, "/health", timeout, max_bytes=4096
+            )
+            return status == 200
         except Exception:
             return False
 
+    def _fetch_llama_health(self, base: str, timeout: float) -> bool:
+        try:
+            status, _ = self._loopback_http_get(
+                base, "/health", timeout, max_bytes=4096
+            )
+            return status == 200
+        except Exception:
+            return False
+
+    def _fetch_llama_slots(self, base: str, timeout: float) -> List[Any]:
+        try:
+            status, body = self._loopback_http_get(
+                base, "/slots", timeout, max_bytes=512 * 1024
+            )
+            if status != 200:
+                return []
+            raw = json.loads(body.decode("utf-8", errors="replace"))
+            if isinstance(raw, list):
+                return raw[:16]
+        except Exception:
+            return []
+        return []
+
+    def _fetch_llama_metrics(self, base: str, timeout: float) -> Dict[str, float]:
+        try:
+            status, body = self._loopback_http_get(
+                base, "/metrics", timeout, max_bytes=256 * 1024
+            )
+            if status != 200:
+                return {}
+            txt = body.decode("utf-8", errors="replace")
+            excerpt: Dict[str, float] = {}
+            for line in txt.splitlines():
+                if not line or line.startswith("#"):
+                    continue
+                for key in (
+                    "llamacpp:kv_cache_usage_ratio",
+                    "llamacpp:tokens_predicted_seconds_total",
+                    "llamacpp:requests_processing",
+                ):
+                    if line.startswith(key):
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            try:
+                                excerpt[key] = float(parts[-1])
+                            except ValueError:
+                                pass
+            return excerpt
+        except Exception:
+            return {}
+
     def get_llama_runtime_telemetry(self, timeout: float = 0.8) -> Dict[str, Any]:
-        """Polls loopback llama-server `/slots` and `/metrics` for live KV-cache & slot state."""
+        """Polls loopback llama-server `/slots` and `/metrics` in parallel within a shared timeout."""
         out: Dict[str, Any] = {"running": False, "slots": [], "metrics_excerpt": {}}
-        if not self.is_llama_server_running(timeout=timeout):
+        budget = max(0.05, float(timeout))
+        deadline = time.monotonic() + budget
+        base = _validate_loopback_url(self.llama_endpoint)
+        with self._llama_lock:
+            proc = self._llama_proc
+        managed_alive = proc is not None and proc.poll() is None
+
+        if managed_alive:
+            executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=3, thread_name_prefix="pai_sidecar_probe"
+            )
+            try:
+                fut_health = executor.submit(self._fetch_llama_health, base, budget)
+                fut_slots = executor.submit(self._fetch_llama_slots, base, budget)
+                fut_metrics = executor.submit(self._fetch_llama_metrics, base, budget)
+                remaining = max(0.0, deadline - time.monotonic())
+                concurrent.futures.wait(
+                    (fut_health, fut_slots, fut_metrics), timeout=remaining
+                )
+                healthy = False
+                if fut_health.done() and not fut_health.cancelled():
+                    try:
+                        healthy = bool(fut_health.result())
+                    except Exception:
+                        healthy = False
+                if not healthy:
+                    return out
+                out["running"] = True
+                if fut_slots.done() and not fut_slots.cancelled():
+                    try:
+                        slots_val = fut_slots.result()
+                        if isinstance(slots_val, list):
+                            out["slots"] = slots_val
+                    except Exception:
+                        out["slots"] = []
+                if fut_metrics.done() and not fut_metrics.cancelled():
+                    try:
+                        metrics_val = fut_metrics.result()
+                        if isinstance(metrics_val, dict):
+                            out["metrics_excerpt"] = metrics_val
+                    except Exception:
+                        out["metrics_excerpt"] = {}
+                return out
+            finally:
+                executor.shutdown(wait=False, cancel_futures=True)
+
+        if not self.is_llama_server_running(timeout=budget):
             return out
         out["running"] = True
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        base = _validate_loopback_url(self.llama_endpoint)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            return out
+        rem_timeout = max(0.05, remaining)
+        executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=2, thread_name_prefix="pai_sidecar_probe"
+        )
         try:
-            req = urllib.request.Request(
-                f"{base}/slots", headers={"User-Agent": "PAI-Sidecar/1.0"}
+            fut_slots = executor.submit(self._fetch_llama_slots, base, rem_timeout)
+            fut_metrics = executor.submit(self._fetch_llama_metrics, base, rem_timeout)
+            concurrent.futures.wait(
+                (fut_slots, fut_metrics),
+                timeout=max(0.0, deadline - time.monotonic()),
             )
-            with opener.open(req, timeout=timeout) as resp:
-                raw = json.loads(
-                    resp.read(512 * 1024).decode("utf-8", errors="replace")
-                )
-                if isinstance(raw, list):
-                    out["slots"] = raw[:16]
-        except Exception:
-            pass
-        try:
-            req_m = urllib.request.Request(
-                f"{base}/metrics", headers={"User-Agent": "PAI-Sidecar/1.0"}
-            )
-            with opener.open(req_m, timeout=timeout) as resp_m:
-                txt = resp_m.read(256 * 1024).decode("utf-8", errors="replace")
-                excerpt: Dict[str, float] = {}
-                for line in txt.splitlines():
-                    if not line or line.startswith("#"):
-                        continue
-                    for key in (
-                        "llamacpp:kv_cache_usage_ratio",
-                        "llamacpp:tokens_predicted_seconds_total",
-                        "llamacpp:requests_processing",
-                    ):
-                        if line.startswith(key):
-                            parts = line.split()
-                            if len(parts) >= 2:
-                                try:
-                                    excerpt[key] = float(parts[-1])
-                                except ValueError:
-                                    pass
-                out["metrics_excerpt"] = excerpt
-        except Exception:
-            pass
-        return out
+            if fut_slots.done() and not fut_slots.cancelled():
+                try:
+                    slots_val = fut_slots.result()
+                    if isinstance(slots_val, list):
+                        out["slots"] = slots_val
+                except Exception:
+                    out["slots"] = []
+            if fut_metrics.done() and not fut_metrics.cancelled():
+                try:
+                    metrics_val = fut_metrics.result()
+                    if isinstance(metrics_val, dict):
+                        out["metrics_excerpt"] = metrics_val
+                except Exception:
+                    out["metrics_excerpt"] = {}
+            return out
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
     def stop_llama_server(self) -> None:
         with self._llama_lock:
