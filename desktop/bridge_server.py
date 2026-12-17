@@ -44,7 +44,7 @@ import urllib.request
 import uuid
 import webbrowser
 import zipfile
-from collections import deque
+from collections import OrderedDict, deque
 from functools import partial
 from http.server import (
     BaseHTTPRequestHandler,
@@ -2371,6 +2371,44 @@ def _publish_cowork_event(task_id: str, action: str = "update") -> None:
         _log.debug("_publish_cowork_event failed", exc_info=True)
 
 
+class _CachedSessionEntry:
+    """Stat-validated in-memory cache entry for an active ConversationDAG session."""
+
+    __slots__ = (
+        "dag",
+        "dag_stat",
+        "wal_stat",
+        "flat_stat",
+        "flat_meta",
+        "flat_records",
+        "wal_entry_count",
+        "wal_byte_size",
+    )
+
+    def __init__(
+        self,
+        dag: ConversationDAG,
+        *,
+        dag_stat: Optional[Tuple[int, int, int]] = None,
+        wal_stat: Optional[Tuple[int, int, int]] = None,
+        flat_stat: Optional[Tuple[int, int, int]] = None,
+        flat_meta: Optional[Dict[str, Any]] = None,
+        flat_records: Optional[Dict[str, Dict[str, Any]]] = None,
+        wal_entry_count: int = 0,
+        wal_byte_size: int = 0,
+    ) -> None:
+        self.dag = dag
+        self.dag_stat = dag_stat
+        self.wal_stat = wal_stat
+        self.flat_stat = flat_stat
+        self.flat_meta: Dict[str, Any] = dict(flat_meta) if flat_meta else {}
+        self.flat_records: Dict[str, Dict[str, Any]] = (
+            {str(k): dict(v) for k, v in flat_records.items()} if flat_records else {}
+        )
+        self.wal_entry_count = int(wal_entry_count)
+        self.wal_byte_size = int(wal_byte_size)
+
+
 class ChatJobManager:
     """Manages asynchronous background chat queries, live SSE streams, and session persistence.
     Allows long-running thinking, web grounding, model council, and inference
@@ -2384,6 +2422,13 @@ class ChatJobManager:
         self.cond = threading.Condition(self.lock)
         self._session_locks_guard = threading.Lock()
         self._session_locks: Dict[str, threading.RLock] = {}
+        self._session_cache_guard = threading.Lock()
+        self._session_cache: OrderedDict[Tuple[Path, str], _CachedSessionEntry] = (
+            OrderedDict()
+        )
+        self._session_cache_max_entries: int = 32
+        self._wal_max_entries: int = 50
+        self._wal_max_bytes: int = 256 * 1024
         self.sessions_dir = Path.home() / ".pai" / "sessions"
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         self.executor = _create_thread_pool(
@@ -2626,43 +2671,247 @@ class ChatJobManager:
             raise ValueError("Invalid session_id.")
         return clean_sid
 
+    @staticmethod
+    def _stat_sig(path: Path) -> Optional[Tuple[int, int, int]]:
+        """Returns `(st_mtime_ns, st_size, st_ino)` for cache validation, or None if missing."""
+        try:
+            st = os.stat(path)
+            return (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            return None
+
+    def invalidate_session_cache(self, session_id: Optional[str] = None) -> None:
+        """Evicts one session (or all sessions) from the in-memory LRU cache."""
+        with self._session_cache_guard:
+            if session_id is None:
+                self._session_cache.clear()
+                return
+            try:
+                clean_sid = self._validate_session_id(session_id)
+            except ValueError:
+                return
+            base = self.sessions_dir.resolve()
+            self._session_cache.pop((base, clean_sid), None)
+
+    def _get_cached_entry_locked(self, clean_sid: str) -> Optional[_CachedSessionEntry]:
+        """Returns a stat-validated cached entry; caller must hold `get_session_lock(clean_sid)`."""
+        base = self.sessions_dir.resolve()
+        cache_key = (base, clean_sid)
+        dag_path = (base / f"{clean_sid}_dag.json").resolve()
+        wal_path = (base / f"{clean_sid}_dag.wal.jsonl").resolve()
+        flat_path = (base / f"{clean_sid}.json").resolve()
+        dag_stat = self._stat_sig(dag_path)
+        wal_stat = self._stat_sig(wal_path)
+        with self._session_cache_guard:
+            entry = self._session_cache.get(cache_key)
+            if entry is None:
+                return None
+            if entry.dag_stat != dag_stat or entry.wal_stat != wal_stat:
+                self._session_cache.pop(cache_key, None)
+                return None
+            if dag_stat is None and wal_stat is None:
+                flat_stat = self._stat_sig(flat_path)
+                if entry.flat_stat != flat_stat:
+                    self._session_cache.pop(cache_key, None)
+                    return None
+            self._session_cache.move_to_end(cache_key)
+            return entry
+
+    def _store_cached_entry_locked(
+        self, clean_sid: str, entry: _CachedSessionEntry
+    ) -> None:
+        """Stores or refreshes a session cache entry with bounded LRU eviction."""
+        base = self.sessions_dir.resolve()
+        cache_key = (base, clean_sid)
+        with self._session_cache_guard:
+            self._session_cache[cache_key] = entry
+            self._session_cache.move_to_end(cache_key)
+            limit = max(1, int(self._session_cache_max_entries))
+            while len(self._session_cache) > limit:
+                self._session_cache.popitem(last=False)
+
     def load_or_migrate_session_dag(
         self, session_id: str, persist_if_migrated: bool = False
     ) -> ConversationDAG:
-        """Loads `{session_id}_dag.json` or lazily migrates legacy flat `{session_id}.json`."""
+        """Loads `{session_id}_dag.json` (+ WAL) from stat-validated cache or lazily migrates `{session_id}.json`."""
         clean_sid = self._validate_session_id(session_id)
-        base = self.sessions_dir.resolve()
-        dag_path = (base / f"{clean_sid}_dag.json").resolve()
-        if not dag_path.is_relative_to(base):
-            raise ValueError("Unsafe DAG session path rejected.")
-        if dag_path.is_file():
-            return ConversationDAG.load(self.sessions_dir, clean_sid)
+        with self.get_session_lock(clean_sid):
+            base = self.sessions_dir.resolve()
+            dag_path = (base / f"{clean_sid}_dag.json").resolve()
+            wal_path = (base / f"{clean_sid}_dag.wal.jsonl").resolve()
+            flat_path = (base / f"{clean_sid}.json").resolve()
+            if not dag_path.is_relative_to(base) or not wal_path.is_relative_to(base):
+                raise ValueError("Unsafe DAG session path rejected.")
 
-        flat_path = (base / f"{clean_sid}.json").resolve()
-        if flat_path.is_relative_to(base) and flat_path.is_file():
-            try:
-                data = json.loads(flat_path.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    msgs = data.get("messages") or []
-                    title = str(data.get("title") or "")
-                    dag = ConversationDAG.from_legacy_messages(
-                        clean_sid, msgs, title=title
-                    )
-                    if persist_if_migrated and dag.turns:
-                        dag.save(self.sessions_dir)
-                    return dag
-            except Exception:
-                _log.debug(
-                    "ChatJobManager.load_or_migrate_session_dag suppressed exception",
-                    exc_info=True,
+            cached = self._get_cached_entry_locked(clean_sid)
+            if cached is not None:
+                if (
+                    persist_if_migrated
+                    and cached.dag_stat is None
+                    and cached.wal_stat is None
+                    and cached.dag.turns
+                ):
+                    cached.dag.save(self.sessions_dir)
+                    cached.dag_stat = self._stat_sig(dag_path)
+                return cached.dag
+
+            if dag_path.is_file() or wal_path.is_file():
+                (
+                    dag,
+                    wal_flat_records,
+                    wal_meta,
+                    wal_entries,
+                    wal_bytes,
+                ) = ConversationDAG.load_with_wal_metadata(self.sessions_dir, clean_sid)
+                entry = _CachedSessionEntry(
+                    dag,
+                    dag_stat=self._stat_sig(dag_path),
+                    wal_stat=self._stat_sig(wal_path),
+                    flat_stat=self._stat_sig(flat_path),
+                    flat_meta=wal_meta,
+                    flat_records=wal_flat_records,
+                    wal_entry_count=wal_entries,
+                    wal_byte_size=wal_bytes,
                 )
-        return ConversationDAG(session_id=clean_sid)
+                self._store_cached_entry_locked(clean_sid, entry)
+                return dag
+
+            if flat_path.is_relative_to(base) and flat_path.is_file():
+                try:
+                    data = json.loads(flat_path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        msgs = data.get("messages") or []
+                        title = str(data.get("title") or "")
+                        dag = ConversationDAG.from_legacy_messages(
+                            clean_sid, msgs, title=title
+                        )
+                        if persist_if_migrated and dag.turns:
+                            dag.save(self.sessions_dir)
+                        entry = _CachedSessionEntry(
+                            dag,
+                            dag_stat=self._stat_sig(dag_path),
+                            wal_stat=self._stat_sig(wal_path),
+                            flat_stat=self._stat_sig(flat_path),
+                            flat_meta={"title": title} if title else {},
+                        )
+                        self._store_cached_entry_locked(clean_sid, entry)
+                        return dag
+                except Exception:
+                    _log.debug(
+                        "ChatJobManager.load_or_migrate_session_dag suppressed exception",
+                        exc_info=True,
+                    )
+            return ConversationDAG(session_id=clean_sid)
+
+    @staticmethod
+    def _build_flat_session_payload(
+        session_id: str,
+        dag: ConversationDAG,
+        *,
+        existing_data: Optional[Dict[str, Any]] = None,
+        turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
+        meta_overrides: Optional[Dict[str, Any]] = None,
+        now_iso: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Projects a DAG's active path onto a flat session dict preserving rich message metadata."""
+        ts_iso = now_iso or time.strftime("%Y-%m-%dT%H:%M:%SZ")
+        data: Dict[str, Any] = {
+            "id": session_id,
+            "title": "Conversation",
+            "createdAt": ts_iso,
+            "updatedAt": ts_iso,
+            "messages": [],
+        }
+        if isinstance(existing_data, dict):
+            data.update(existing_data)
+
+        existing_msgs = (
+            data.get("messages") if isinstance(data.get("messages"), list) else []
+        )
+        by_turn_id: Dict[str, Dict[str, Any]] = {}
+        by_role_text: Dict[Tuple[str, str], deque] = {}
+        for msg in existing_msgs:
+            if not isinstance(msg, dict):
+                continue
+            tid_key = str(msg.get("turn_id") or "").strip()
+            if tid_key:
+                by_turn_id[tid_key] = msg
+            else:
+                m_role = str(
+                    msg.get("role") or ("user" if msg.get("is_user") else "assistant")
+                ).strip()
+                m_text = str(
+                    msg.get("text")
+                    if msg.get("text") is not None
+                    else msg.get("content") or ""
+                ).strip()
+                by_role_text.setdefault((m_role, m_text), deque()).append(msg)
+
+        active_path = dag.get_active_path()
+        merged_messages: List[Dict[str, Any]] = []
+        for node in active_path:
+            base_rec: Dict[str, Any] = {}
+            if node.turn_id in by_turn_id:
+                base_rec = dict(by_turn_id[node.turn_id])
+            else:
+                fallback_queue = by_role_text.get((node.role, node.content.strip()))
+                if fallback_queue:
+                    base_rec = dict(fallback_queue.popleft())
+            if (
+                turn_records
+                and node.turn_id in turn_records
+                and isinstance(turn_records[node.turn_id], dict)
+            ):
+                base_rec.update(turn_records[node.turn_id])
+            base_rec.update(
+                {
+                    "role": node.role,
+                    "text": node.content,
+                    "turn_id": node.turn_id,
+                    "parent_turn_id": node.parent_turn_id,
+                    "topic_id": node.topic_id,
+                    "edited": bool(node.edited),
+                }
+            )
+            merged_messages.append(base_rec)
+
+        data["messages"] = merged_messages
+        if isinstance(meta_overrides, dict):
+            if meta_overrides.get("title") and data.get("title") in (
+                None,
+                "",
+                "Conversation",
+                "New Conversation",
+            ):
+                data["title"] = str(meta_overrides["title"])
+            if meta_overrides.get("updatedAt"):
+                data["updatedAt"] = str(meta_overrides["updatedAt"])
+            else:
+                data["updatedAt"] = ts_iso
+        else:
+            data["updatedAt"] = ts_iso
+
+        if data.get("title") in ("Conversation", "New Conversation") and active_path:
+            first_user = next(
+                (n.content for n in active_path if n.role == "user" and n.content),
+                "",
+            )
+            if first_user:
+                clean_t = re.sub(r"^[\/\#\*\-\s]+", "", first_user).strip()
+                data["title"] = (
+                    (clean_t[:28] + "...")
+                    if len(clean_t) > 28
+                    else (clean_t or "Conversation")
+                )
+        return data
 
     def sync_flat_session_from_dag(
         self,
         session_id: str,
         dag: ConversationDAG,
         turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
+        *,
+        raise_on_error: bool = False,
     ) -> None:
         """Mirrors the DAG's active path to `{session_id}.json` while preserving rich message metadata."""
         try:
@@ -2673,104 +2922,262 @@ class ChatJobManager:
                 sess_file = (base / f"{clean_sid}.json").resolve()
                 if not sess_file.is_relative_to(base):
                     return
-                now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
-                data: Dict[str, Any] = {
-                    "id": session_id,
-                    "title": "Conversation",
-                    "createdAt": now_iso,
-                    "updatedAt": now_iso,
-                    "messages": [],
-                }
+                existing_data: Optional[Dict[str, Any]] = None
                 if sess_file.is_file():
                     try:
-                        existing = json.loads(sess_file.read_text(encoding="utf-8"))
-                        if isinstance(existing, dict):
-                            data.update(existing)
+                        parsed = json.loads(sess_file.read_text(encoding="utf-8"))
+                        if isinstance(parsed, dict):
+                            existing_data = parsed
                     except Exception:
                         _log.debug(
                             "ChatJobManager.sync_flat_session_from_dag suppressed exception",
                             exc_info=True,
                         )
 
-                existing_msgs = (
-                    data.get("messages")
-                    if isinstance(data.get("messages"), list)
-                    else []
+                data = self._build_flat_session_payload(
+                    session_id,
+                    dag,
+                    existing_data=existing_data,
+                    turn_records=turn_records,
                 )
-                by_turn_id: Dict[str, Dict[str, Any]] = {}
-                by_role_text: Dict[Tuple[str, str], deque] = {}
-                for msg in existing_msgs:
-                    if not isinstance(msg, dict):
-                        continue
-                    tid_key = str(msg.get("turn_id") or "").strip()
-                    if tid_key:
-                        by_turn_id[tid_key] = msg
-                    else:
-                        m_role = str(
-                            msg.get("role")
-                            or ("user" if msg.get("is_user") else "assistant")
-                        ).strip()
-                        m_text = str(
-                            msg.get("text")
-                            if msg.get("text") is not None
-                            else msg.get("content") or ""
-                        ).strip()
-                        by_role_text.setdefault((m_role, m_text), deque()).append(msg)
-
-                active_path = dag.get_active_path()
-                merged_messages: List[Dict[str, Any]] = []
-                for node in active_path:
-                    base_rec: Dict[str, Any] = {}
-                    if node.turn_id in by_turn_id:
-                        base_rec = dict(by_turn_id[node.turn_id])
-                    else:
-                        fallback_queue = by_role_text.get(
-                            (node.role, node.content.strip())
-                        )
-                        if fallback_queue:
-                            base_rec = dict(fallback_queue.popleft())
-                    if (
-                        turn_records
-                        and node.turn_id in turn_records
-                        and isinstance(turn_records[node.turn_id], dict)
-                    ):
-                        base_rec.update(turn_records[node.turn_id])
-                    base_rec.update(
-                        {
-                            "role": node.role,
-                            "text": node.content,
-                            "turn_id": node.turn_id,
-                            "parent_turn_id": node.parent_turn_id,
-                            "topic_id": node.topic_id,
-                            "edited": bool(node.edited),
-                        }
-                    )
-                    merged_messages.append(base_rec)
-
-                data["messages"] = merged_messages
-                data["updatedAt"] = now_iso
-                if (
-                    data.get("title") in ("Conversation", "New Conversation")
-                    and active_path
-                ):
-                    first_user = next(
-                        (
-                            n.content
-                            for n in active_path
-                            if n.role == "user" and n.content
-                        ),
-                        "",
-                    )
-                    if first_user:
-                        clean_t = re.sub(r"^[\/\#\*\-\s]+", "", first_user).strip()
-                        data["title"] = (
-                            (clean_t[:28] + "...")
-                            if len(clean_t) > 28
-                            else (clean_t or "Conversation")
-                        )
                 self._atomic_write_json(sess_file, data)
         except Exception as e:
             append_log(f"[SessionDisk] Error syncing flat session {session_id}: {e}")
+            if raise_on_error:
+                raise
+
+    def compact_session(
+        self,
+        session_id: str,
+        dag: Optional[ConversationDAG] = None,
+        *,
+        turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> bool:
+        """Atomically compacts `{sid}_dag.json` and `{sid}.json`, removing WAL only after both succeed."""
+        clean_sid = self._validate_session_id(session_id)
+        with self.get_session_lock(clean_sid):
+            self.sessions_dir.mkdir(parents=True, exist_ok=True)
+            base = self.sessions_dir.resolve()
+            dag_path = (base / f"{clean_sid}_dag.json").resolve()
+            flat_path = (base / f"{clean_sid}.json").resolve()
+            wal_path = ConversationDAG.wal_path(base, clean_sid)
+
+            cached = self._get_cached_entry_locked(clean_sid)
+            if dag is None:
+                if cached is not None:
+                    dag = cached.dag
+                else:
+                    dag = self.load_or_migrate_session_dag(session_id)
+                    cached = self._get_cached_entry_locked(clean_sid)
+
+            merged_records: Dict[str, Dict[str, Any]] = (
+                dict(cached.flat_records) if cached is not None else {}
+            )
+            if turn_records:
+                for tid, rec in turn_records.items():
+                    if isinstance(rec, dict):
+                        merged_records[str(tid)] = dict(rec)
+
+            # 1. Atomically replace `{sid}_dag.json` without deleting WAL yet
+            dag.save(self.sessions_dir, remove_wal=False)
+            # 2. Atomically replace `{sid}.json`
+            self.sync_flat_session_from_dag(
+                session_id,
+                dag,
+                turn_records=merged_records if merged_records else None,
+                raise_on_error=True,
+            )
+            # 3. Remove WAL only after both atomic snapshot replacements succeeded
+            if wal_path.is_file():
+                for attempt in range(4):
+                    try:
+                        wal_path.unlink(missing_ok=True)
+                        break
+                    except PermissionError:
+                        if attempt == 3:
+                            raise
+                        time.sleep(0.02 * (attempt + 1))
+
+            entry = _CachedSessionEntry(
+                dag,
+                dag_stat=self._stat_sig(dag_path),
+                wal_stat=self._stat_sig(wal_path),
+                flat_stat=self._stat_sig(flat_path),
+                flat_meta=dict(cached.flat_meta) if cached is not None else {},
+                flat_records=merged_records,
+                wal_entry_count=0,
+                wal_byte_size=0,
+            )
+            self._store_cached_entry_locked(clean_sid, entry)
+            return True
+
+    def persist_session_mutation(
+        self,
+        session_id: str,
+        dag: ConversationDAG,
+        *,
+        turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
+        force_compact: bool = False,
+    ) -> bool:
+        """Persists a DAG mutation via O(1) WAL append, compacting when thresholds are reached.
+
+        Returns True if compaction ran, False if appended to WAL only.
+        """
+        clean_sid = self._validate_session_id(session_id)
+        with self.get_session_lock(clean_sid):
+            self.sessions_dir.mkdir(parents=True, exist_ok=True)
+            base = self.sessions_dir.resolve()
+            dag_path = (base / f"{clean_sid}_dag.json").resolve()
+            wal_path = ConversationDAG.wal_path(base, clean_sid)
+            flat_path = (base / f"{clean_sid}.json").resolve()
+
+            is_initial = (not dag_path.is_file()) and (not wal_path.is_file())
+            if force_compact or is_initial:
+                return self.compact_session(
+                    session_id, dag=dag, turn_records=turn_records
+                )
+
+            cached = self._get_cached_entry_locked(clean_sid)
+            if cached is None:
+                cached = _CachedSessionEntry(
+                    dag,
+                    dag_stat=self._stat_sig(dag_path),
+                    wal_stat=self._stat_sig(wal_path),
+                    flat_stat=self._stat_sig(flat_path),
+                )
+            else:
+                cached.dag = dag
+
+            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+            title_update: Optional[str] = None
+            if cached.flat_meta.get("title") in (
+                None,
+                "",
+                "Conversation",
+                "New Conversation",
+            ):
+                active_path = dag.get_active_path()
+                first_user = next(
+                    (n.content for n in active_path if n.role == "user" and n.content),
+                    "",
+                )
+                if first_user:
+                    clean_t = re.sub(r"^[\/\#\*\-\s]+", "", first_user).strip()
+                    title_update = (
+                        (clean_t[:28] + "...")
+                        if len(clean_t) > 28
+                        else (clean_t or "Conversation")
+                    )
+
+            wal_file, written_bytes = dag.append_wal_delta(
+                self.sessions_dir,
+                flat_records=turn_records,
+                title=title_update,
+                updated_at=now_iso,
+            )
+
+            if turn_records:
+                for tid, rec in turn_records.items():
+                    if isinstance(rec, dict):
+                        cached.flat_records[str(tid)] = dict(rec)
+            cached.flat_meta["updatedAt"] = now_iso
+            if title_update:
+                cached.flat_meta["title"] = title_update
+            cached.wal_entry_count += 1
+            new_wal_stat = self._stat_sig(wal_file)
+            cached.wal_stat = new_wal_stat
+            cached.wal_byte_size = (
+                new_wal_stat[1]
+                if new_wal_stat is not None
+                else (cached.wal_byte_size + written_bytes)
+            )
+            self._store_cached_entry_locked(clean_sid, cached)
+
+            if cached.wal_entry_count >= max(
+                1, int(self._wal_max_entries)
+            ) or cached.wal_byte_size >= max(1, int(self._wal_max_bytes)):
+                return self.compact_session(session_id, dag=dag)
+            return False
+
+    def compact_all_sessions(self) -> int:
+        """Compacts all sessions with uncompacted WAL entries in `self.sessions_dir`."""
+        base = self.sessions_dir.resolve()
+        sids: Set[str] = set()
+        with self._session_cache_guard:
+            for (cached_base, clean_sid), entry in list(self._session_cache.items()):
+                if cached_base == base and entry.wal_entry_count > 0:
+                    sids.add(clean_sid)
+        try:
+            if base.is_dir():
+                for wf in base.glob("*_dag.wal.jsonl"):
+                    name = wf.name
+                    if name.endswith("_dag.wal.jsonl"):
+                        raw_sid = name[: -len("_dag.wal.jsonl")]
+                        if raw_sid:
+                            sids.add(raw_sid)
+        except OSError:
+            _log.debug("compact_all_sessions glob failed", exc_info=True)
+
+        compacted = 0
+        for sid in sorted(sids):
+            try:
+                self.compact_session(sid)
+                compacted += 1
+            except Exception:
+                _log.debug(
+                    "compact_all_sessions failed for session %s", sid, exc_info=True
+                )
+        return compacted
+
+    def shutdown(self) -> None:
+        """Compacts uncompacted session journals and shuts down the worker pool."""
+        try:
+            self.compact_all_sessions()
+        except Exception:
+            _log.debug("ChatJobManager.shutdown compaction failed", exc_info=True)
+        self.executor.shutdown(wait=False)
+
+    def load_flat_session(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """Reads a flat session snapshot overlaid with any uncompacted WAL entries."""
+        clean_sid = self._validate_session_id(session_id)
+        with self.get_session_lock(clean_sid):
+            base = self.sessions_dir.resolve()
+            flat_path = (base / f"{clean_sid}.json").resolve()
+            wal_path = (base / f"{clean_sid}_dag.wal.jsonl").resolve()
+            if not flat_path.is_relative_to(base) or not wal_path.is_relative_to(base):
+                return None
+
+            existing_data: Optional[Dict[str, Any]] = None
+            if flat_path.is_file():
+                try:
+                    parsed = json.loads(flat_path.read_text(encoding="utf-8"))
+                    if isinstance(parsed, dict):
+                        existing_data = parsed
+                except Exception:
+                    _log.debug(
+                        "ChatJobManager.load_flat_session flat read failed",
+                        exc_info=True,
+                    )
+
+            if not wal_path.is_file():
+                return existing_data
+
+            dag = self.load_or_migrate_session_dag(clean_sid)
+            cached = self._get_cached_entry_locked(clean_sid)
+            flat_records = cached.flat_records if cached is not None else None
+            flat_meta = cached.flat_meta if cached is not None else None
+            sid_out = (
+                str(existing_data.get("id"))
+                if isinstance(existing_data, dict) and existing_data.get("id")
+                else session_id
+            )
+            return self._build_flat_session_payload(
+                sid_out,
+                dag,
+                existing_data=existing_data,
+                turn_records=flat_records,
+                meta_overrides=flat_meta,
+            )
 
     def save_turn_to_session_disk(
         self,
@@ -2888,12 +3295,11 @@ class ChatJobManager:
                             )
                             turn_records[u_turn.turn_id] = dict(user_record)
                             turn_records[a_turn.turn_id] = dict(assistant_record)
-                        dag.save(self.sessions_dir)
-                        self.sync_flat_session_from_dag(
+                        self.persist_session_mutation(
                             session_id, dag, turn_records=turn_records
                         )
 
-                        tree_snap = dag.serialize_tree_response()
+                        tree_snap = dag.serialize_tree_response(include_turns=False)
                         u_sibs = dag.get_siblings(u_turn.turn_id, topic_id=tid)
                         a_sibs = dag.get_siblings(a_turn.turn_id, topic_id=tid)
                         dag_meta = {
@@ -2930,6 +3336,7 @@ class ChatJobManager:
                                 exc_info=True,
                             )
                     except Exception:
+                        self.invalidate_session_cache(clean_sid)
                         _log.debug(
                             "ChatJobManager.save_turn_to_session_disk (line 912) suppressed exception",
                             exc_info=True,
@@ -2986,15 +3393,13 @@ class ChatJobManager:
     def load_session_history(
         self, session_id: str, max_messages: int = 20
     ) -> List[Dict[str, str]]:
-        """Hydrates prior conversation turns from disk when client history is empty/partial."""
+        """Hydrates prior conversation turns from disk (including uncompacted WAL entries)."""
         if not session_id:
             return []
         try:
-            clean_sid = re.sub(r"[^a-zA-Z0-9_\-]", "_", session_id)
-            sess_file = self.sessions_dir / f"{clean_sid}.json"
-            if not sess_file.is_file():
+            data = self.load_flat_session(session_id)
+            if not isinstance(data, dict):
                 return []
-            data = json.loads(sess_file.read_text(encoding="utf-8"))
             msgs = data.get("messages") or []
             out: List[Dict[str, str]] = []
             for item in msgs[-max_messages:]:
@@ -11257,7 +11662,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(content)
                 return
-        elif path in ("/app.js", "/mcp_app_host.js", "/openui_host.js"):
+        elif path in (
+            "/app.js",
+            "/keyboard_menu_helper.js",
+            "/mcp_app_host.js",
+            "/openui_host.js",
+        ):
             js_file = ui_dir / path.lstrip("/")
             if js_file.is_file():
                 content = js_file.read_bytes()
@@ -12124,16 +12534,43 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 }
             )
         elif path == "/api/sessions":
-            sess_list = []
-            for f in sorted(
-                _chat_job_manager.sessions_dir.glob("*.json"),
-                key=os.path.getmtime,
-                reverse=True,
-            ):
-                if f.name.endswith("_dag.json"):
+            sess_mtimes: Dict[str, float] = {}
+            for f in _chat_job_manager.sessions_dir.glob("*.json"):
+                if f.name.endswith("_dag.json") or f.name.startswith("."):
                     continue
                 try:
-                    sess_list.append(json.loads(f.read_text(encoding="utf-8")))
+                    sid = f.stem
+                    mtime = os.path.getmtime(f)
+                    if sid not in sess_mtimes or mtime > sess_mtimes[sid]:
+                        sess_mtimes[sid] = mtime
+                except OSError:
+                    _log.debug(
+                        "PAIBridgeHandler.do_GET /api/sessions stat failed",
+                        exc_info=True,
+                    )
+            for wf in _chat_job_manager.sessions_dir.glob("*_dag.wal.jsonl"):
+                if wf.name.startswith("."):
+                    continue
+                try:
+                    sid = wf.name[: -len("_dag.wal.jsonl")]
+                    if not sid:
+                        continue
+                    mtime = os.path.getmtime(wf)
+                    if sid not in sess_mtimes or mtime > sess_mtimes[sid]:
+                        sess_mtimes[sid] = mtime
+                except OSError:
+                    _log.debug(
+                        "PAIBridgeHandler.do_GET /api/sessions WAL stat failed",
+                        exc_info=True,
+                    )
+            sess_list = []
+            for sid, _ in sorted(
+                sess_mtimes.items(), key=lambda kv: kv[1], reverse=True
+            ):
+                try:
+                    loaded = _chat_job_manager.load_flat_session(sid)
+                    if isinstance(loaded, dict):
+                        sess_list.append(loaded)
                 except Exception:
                     _log.debug(
                         "PAIBridgeHandler.do_GET (line 4845) suppressed exception",
@@ -12283,10 +12720,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             return
         try:
-            dag = _chat_job_manager.load_or_migrate_session_dag(
-                session_id, persist_if_migrated=False
-            )
-            self._send_json(dag.serialize_tree_response())
+            with _chat_job_manager.get_session_lock(session_id):
+                dag = _chat_job_manager.load_or_migrate_session_dag(
+                    session_id, persist_if_migrated=False
+                )
+                resp = dag.serialize_tree_response()
+            self._send_json(resp)
         except ValueError as exc:
             self._send_json({"success": False, "error": str(exc)}, status=400)
         except Exception as exc:
@@ -12328,15 +12767,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             status=404,
                         )
                         return
-                dag.save(_chat_job_manager.sessions_dir)
-                _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+                _chat_job_manager.persist_session_mutation(session_id, dag)
                 resp = dag.serialize_tree_response()
             self._send_json(resp)
         except KeyError as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
             self._send_json({"success": False, "error": str(exc)}, status=404)
         except ValueError as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
             self._send_json({"success": False, "error": str(exc)}, status=400)
         except Exception as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
             self._send_json(
                 {"success": False, "error": f"Failed to switch branch: {exc}"},
                 status=500,
@@ -12365,16 +12806,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 new_branch = dag.fork_from_turn(
                     turn_id, label=label or None, activate=True
                 )
-                dag.save(_chat_job_manager.sessions_dir)
-                _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+                _chat_job_manager.persist_session_mutation(session_id, dag)
                 resp = dag.serialize_tree_response()
                 resp["branch"] = new_branch.to_dict()
             self._send_json(resp)
         except KeyError as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
             self._send_json({"success": False, "error": str(exc)}, status=404)
         except ValueError as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
             self._send_json({"success": False, "error": str(exc)}, status=400)
         except Exception as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
             self._send_json(
                 {"success": False, "error": f"Failed to fork branch: {exc}"}, status=500
             )
@@ -12403,16 +12846,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     session_id, persist_if_migrated=False
                 )
                 updated_turn = dag.edit_turn_in_place(turn_id, new_content)
-                dag.save(_chat_job_manager.sessions_dir)
-                _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+                _chat_job_manager.persist_session_mutation(session_id, dag)
                 resp = dag.serialize_tree_response()
                 resp["turn"] = updated_turn.to_dict()
             self._send_json(resp)
         except KeyError as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
             self._send_json({"success": False, "error": str(exc)}, status=404)
         except ValueError as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
             self._send_json({"success": False, "error": str(exc)}, status=400)
         except Exception as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
             self._send_json(
                 {"success": False, "error": f"Failed to edit turn: {exc}"}, status=500
             )
@@ -12430,17 +12875,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     session_id, persist_if_migrated=False
                 )
                 reparented_to = dag.delete_turn(turn_id)
-                dag.save(_chat_job_manager.sessions_dir)
-                _chat_job_manager.sync_flat_session_from_dag(session_id, dag)
+                _chat_job_manager.persist_session_mutation(session_id, dag)
                 resp = dag.serialize_tree_response()
                 resp["deleted_turn_id"] = turn_id
                 resp["reparented_to"] = reparented_to
             self._send_json(resp)
         except KeyError as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
             self._send_json({"success": False, "error": str(exc)}, status=404)
         except ValueError as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
             self._send_json({"success": False, "error": str(exc)}, status=400)
         except Exception as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
             self._send_json(
                 {"success": False, "error": f"Failed to delete turn: {exc}"}, status=500
             )
@@ -24266,12 +24713,14 @@ def run_bridge_server():
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
         print("\nShutting down bridge server...")
+        _chat_job_manager.compact_all_sessions()
         _openai_local_server.stop()
         server.server_close()
     except Exception as e:
         log_path = Path.home() / ".pai" / "bridge_error.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.write_text(f"serve_forever error: {e}\n", encoding="utf-8")
+        _chat_job_manager.compact_all_sessions()
         _openai_local_server.stop()
         server.server_close()
 
