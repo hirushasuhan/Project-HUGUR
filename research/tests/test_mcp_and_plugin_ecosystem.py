@@ -219,6 +219,129 @@ class TestMCPPolicyAndTransports(unittest.TestCase):
                     srv1.shutdown()
                     srv2.shutdown()
 
+    def test_streamable_http_and_registry_connect_http_with_make_mcp_broker(
+        self,
+    ) -> None:
+        seen_requests: list[capabilities.ToolRequest] = []
+
+        def _approve(req: capabilities.ToolRequest) -> bool:
+            seen_requests.append(req)
+            return True
+
+        broker = mcp_client.make_mcp_broker(confirm=_approve)
+        transport = mcp_client.StreamableHttpMCPTransport(
+            "http://127.0.0.1:8765/mcp",
+            allow_loopback=True,
+            broker=broker,
+        )
+        self.assertEqual(transport.url, "http://127.0.0.1:8765/mcp")
+        self.assertEqual([r.tool for r in seen_requests], ["mcp_connect"])
+
+        deny_broker = mcp_client.make_mcp_broker(confirm=lambda _r: False)
+        with self.assertRaises(capabilities.PermissionDenied):
+            mcp_client.StreamableHttpMCPTransport(
+                "http://127.0.0.1:8765/mcp",
+                allow_loopback=True,
+                broker=deny_broker,
+            )
+
+        ungranted_broker = mcp_client.make_mcp_broker(
+            confirm=lambda _r: True,
+            allow_connect=False,
+        )
+        with self.assertRaises(capabilities.PermissionDenied):
+            mcp_client.StreamableHttpMCPTransport(
+                "http://127.0.0.1:8765/mcp",
+                allow_loopback=True,
+                broker=ungranted_broker,
+            )
+
+        registry_broker = mcp_client.make_mcp_broker(confirm=lambda _r: True)
+        server_name = "brokered-http-test"
+        try:
+            client = mcp_client.MCPRegistry.connect_http(
+                name=server_name,
+                url="http://127.0.0.1:8765/mcp",
+                allow_loopback=True,
+                broker=registry_broker,
+            )
+            self.assertIs(mcp_client.MCPRegistry.get_server(server_name), client)
+            self.assertIsInstance(
+                client.transport, mcp_client.StreamableHttpMCPTransport
+            )
+        finally:
+            mcp_client.MCPRegistry.unregister_server(server_name)
+
+    def test_streamable_http_handles_null_dict_and_non_dict_jsonrpc_errors(
+        self,
+    ) -> None:
+        import http.server
+        import os
+        import socketserver
+        import threading
+
+        responses = iter(
+            [
+                {"jsonrpc": "2.0", "id": 1, "result": {"tools": []}, "error": None},
+                {"jsonrpc": "2.0", "id": 2, "error": None},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "error": {"code": -32601, "message": "Method not found"},
+                },
+                {"jsonrpc": "2.0", "id": 4, "error": "upstream exploded"},
+                {"jsonrpc": "2.0", "id": 5, "error": 500},
+            ]
+        )
+
+        class _ScriptedHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length:
+                    self.rfile.read(length)
+                payload = json.dumps(next(responses)).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        class _QuietServer(socketserver.ThreadingTCPServer):
+            allow_reuse_address = os.name != "nt"
+
+        with _QuietServer(("127.0.0.1", 0), _ScriptedHandler) as srv:
+            port = srv.server_address[1]
+            thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            try:
+                broker = mcp_client.make_mcp_broker(confirm=lambda _r: True)
+                transport = mcp_client.StreamableHttpMCPTransport(
+                    f"http://127.0.0.1:{port}/mcp",
+                    allow_loopback=True,
+                    broker=broker,
+                )
+                self.assertEqual(transport.send_request("tools/list"), {"tools": []})
+                self.assertEqual(transport.send_request("ping"), {})
+
+                with self.assertRaises(RuntimeError) as ctx_dict:
+                    transport.send_request("unknown/method")
+                self.assertEqual(
+                    str(ctx_dict.exception), "MCP error -32601: Method not found"
+                )
+
+                with self.assertRaises(RuntimeError) as ctx_str:
+                    transport.send_request("broken/str")
+                self.assertEqual(str(ctx_str.exception), "MCP error: upstream exploded")
+
+                with self.assertRaises(RuntimeError) as ctx_int:
+                    transport.send_request("broken/int")
+                self.assertEqual(str(ctx_int.exception), "MCP error: 500")
+            finally:
+                srv.shutdown()
+
     def test_elicitation_rejects_secret_fields_and_tool_redacts_secrets(self) -> None:
         bad_schema = {
             "type": "object",

@@ -4822,6 +4822,7 @@ def cmd_cloud(args) -> int:
             format_cloud_status,
             list_available_cloud_models,
             load_cloud_config,
+            mask_cloud_config,
             remove_provider_key,
             set_active_cloud_model,
             test_provider_connection,
@@ -4832,6 +4833,7 @@ def cmd_cloud(args) -> int:
             format_cloud_status,
             list_available_cloud_models,
             load_cloud_config,
+            mask_cloud_config,
             remove_provider_key,
             set_active_cloud_model,
             test_provider_connection,
@@ -4842,7 +4844,7 @@ def cmd_cloud(args) -> int:
 
     if action == "status":
         if as_json:
-            cfg = load_cloud_config()
+            cfg = mask_cloud_config(load_cloud_config())
             models = list_available_cloud_models()
             print(json.dumps({"config": cfg, "models": models}, indent=2))
         else:
