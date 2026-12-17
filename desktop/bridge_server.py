@@ -5691,24 +5691,7 @@ def _get_or_compile_windows_folder_picker() -> Optional[str]:
 def open_native_folder_dialog(
     title: str = "Select Project Workspace Folder", initial_path: str = ""
 ) -> Optional[str]:
-    """Open native OS folder picker dialog via XDG Portal (Linux) or desktop.platform_ops and return selected path (or None)."""
-    if sys.platform.startswith("linux"):
-        try:
-            try:
-                from desktop import linux_portal
-            except ImportError:
-                import linux_portal
-            selected, portal_status = linux_portal.open_portal_folder_dialog(
-                title=title,
-                initial_path=initial_path,
-                timeout=180.0,
-            )
-            if selected and os.path.isdir(selected):
-                return os.path.normpath(selected)
-            if portal_status in ("selected", "cancelled"):
-                return None
-        except Exception:
-            _log.debug("Linux portal folder dialog failed", exc_info=True)
+    """Open native OS folder picker dialog via desktop.platform_ops and return selected path (or None)."""
     res = platform_ops.open_native_folder_dialog(
         title=title,
         initial_path=initial_path,
