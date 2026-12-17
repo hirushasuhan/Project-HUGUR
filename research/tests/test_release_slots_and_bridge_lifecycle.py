@@ -412,6 +412,67 @@ class TestLauncherAndBridgeReleaseResolution(unittest.TestCase):
                 self.assertEqual(bridge_server._resolve_ui_dir(), slot / "ui")
                 self.assertEqual(bridge_server.get_pai_version(), "1.5.5")
 
+    def test_symlinked_release_dir_rejected_by_bridge_and_launcher(self):
+        """Negative control: symlinked releases/<version> directories are rejected by get_pai_version and resolve_active_version."""
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "HUGUR"
+            (pai_dir / "releases").mkdir(parents=True)
+            (pai_dir / "VERSION").write_text("1.5.0", encoding="utf-8")
+
+            outside_slot = Path(td) / "outside_slot"
+            (outside_slot / "ui").mkdir(parents=True)
+            (outside_slot / "ui" / "index.html").write_text(
+                "<html>outside</html>", encoding="utf-8"
+            )
+            (outside_slot / "bridge_server.py").write_text(
+                "# outside bridge\n", encoding="utf-8"
+            )
+
+            symlink_slot = pai_dir / "releases" / "1.5.5"
+            try:
+                symlink_slot.symlink_to(outside_slot, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("Symlinks not supported on this user/platform")
+
+            (pai_dir / "releases" / "current.json").write_text(
+                json.dumps({"version": "1.5.5", "previous": None}),
+                encoding="utf-8",
+            )
+
+            with patch.dict(
+                os.environ, {"HUGUR_INSTALL_DIR": str(pai_dir)}, clear=False
+            ):
+                os.environ.pop("PAI_ACTIVE_RELEASE_DIR", None)
+                self.assertIsNone(apu.resolve_active_release_dir(pai_dir))
+                self.assertIsNone(
+                    bridge_server._resolve_active_release_dir_from_pointer()
+                )
+                self.assertEqual(
+                    desktop_launcher.resolve_active_version(pai_dir), "1.5.0"
+                )
+                self.assertNotEqual(bridge_server.get_pai_version(), "1.5.5")
+
+    def test_get_pai_install_dir_without_repo_fallback_returns_none(self):
+        with tempfile.TemporaryDirectory() as td:
+            empty_home = Path(td) / "home"
+            empty_home.mkdir()
+            env_overrides = {
+                "HUGUR_INSTALL_DIR": "",
+                "PAI_INSTALL_DIR": "",
+                "LOCALAPPDATA": str(empty_home / "localappdata"),
+                "XDG_DATA_HOME": str(empty_home / "xdg"),
+                "HOME": str(empty_home),
+            }
+            with (
+                patch.dict(os.environ, env_overrides, clear=False),
+                patch.object(Path, "home", return_value=empty_home),
+            ):
+                self.assertIsNone(apu.get_pai_install_dir(fallback_to_repo_root=False))
+                self.assertIsNone(bridge_server._resolve_install_root_for_releases())
+                self.assertIsNotNone(
+                    apu.get_pai_install_dir(fallback_to_repo_root=True)
+                )
+
     def test_launcher_auto_rollbacks_broken_release_and_prunes_old_slots(self):
         with tempfile.TemporaryDirectory() as td:
             pai_dir = Path(td) / "HUGUR"

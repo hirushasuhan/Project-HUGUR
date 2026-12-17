@@ -905,5 +905,369 @@ class TestCloudConfigStatCacheAndReuse(unittest.TestCase):
             self.assertEqual(counts["unprotect_calls"], 0)
 
 
+class TestCloudStatusJsonRedaction(unittest.TestCase):
+    """Verify API keys are redacted via mask_cloud_config in cmd_cloud status --json."""
+
+    def test_mask_cloud_config_preserves_has_key_and_immutability(self):
+        long_list_key = "".join(["sk-", "TESTSECRETKEY", "1234567890"])
+        long_str_key = "".join(["gsk_", "LONGSTRINGKEY", "9876543210"])
+        short_key = "".join(["ab", "cd123456"])  # 10 chars -> ***
+        model_secret = "".join(["sk-", "CUSTOMMODELSECRET", "5555"])
+
+        original = {
+            "active_provider": "openai",
+            "active_model": "gpt-4o",
+            "keys": {
+                "openai": [long_list_key, short_key, "", "   "],
+                "groq": long_str_key,
+                "empty_str": "",
+                "short_str": "tiny",
+            },
+            "configured_models": [
+                {
+                    "model_name": "custom-gpt",
+                    "provider": "custom",
+                    "provider_url": "https://example.invalid/v1",
+                    "api_key": model_secret,
+                },
+                {"model_name": "keyless-model", "provider": "custom"},
+                "non-dict-placeholder",
+            ],
+        }
+
+        masked = cloud_ai.mask_cloud_config(original)
+
+        # Verify masked list keys (blank entries omitted by mask_cloud_config)
+        self.assertEqual(
+            masked["keys"]["openai"],
+            ["sk-TES...7890", "***"],
+        )
+        # Verify masked string keys and edge cases
+        self.assertEqual(masked["keys"]["groq"], "gsk_LO...3210")
+        self.assertEqual(masked["keys"]["empty_str"], "")
+        self.assertEqual(masked["keys"]["short_str"], "***")
+
+        # Verify configured_models strips api_key, sets has_key, and preserves non-dict entries
+        self.assertNotIn("api_key", masked["configured_models"][0])
+        self.assertTrue(masked["configured_models"][0]["has_key"])
+        self.assertEqual(masked["configured_models"][0]["model_name"], "custom-gpt")
+        self.assertNotIn("api_key", masked["configured_models"][1])
+        self.assertFalse(masked["configured_models"][1]["has_key"])
+        self.assertEqual(masked["configured_models"][2], "non-dict-placeholder")
+
+        # Verify raw secrets never appear in serialized masked output
+        serialized = json.dumps(masked)
+        for secret in (long_list_key, long_str_key, short_key, model_secret):
+            self.assertNotIn(secret, serialized)
+
+        # Verify original nested structures were not mutated
+        self.assertEqual(original["keys"]["openai"][0], long_list_key)
+        self.assertEqual(original["keys"]["groq"], long_str_key)
+        self.assertEqual(original["configured_models"][0]["api_key"], model_secret)
+
+    def test_cmd_cloud_status_json_negative_control_no_raw_keys(self):
+        import argparse
+        import io
+        from contextlib import redirect_stdout
+
+        import pai  # noqa: E402
+
+        list_secret = "".join(["sk-", "LISTSECRETKEY", "1234567890"])
+        str_secret = "".join(["gsk_", "STRINGSECRET", "0987654321"])
+        short_secret = "".join(["s", "hortkey"])
+        model_secret = "".join(["sk-", "MODELSECRET", "7777888899"])
+
+        fake_cfg = {
+            "active_provider": "openai",
+            "active_model": "auto",
+            "keys": {
+                "openai": [list_secret, short_secret],
+                "groq": str_secret,
+            },
+            "custom_endpoint": "",
+            "configured_models": [
+                {
+                    "model_name": "my-custom-model",
+                    "provider": "custom",
+                    "provider_url": "https://api.example.invalid/v1",
+                    "api_key": model_secret,
+                },
+                {
+                    "model_name": "my-keyless-model",
+                    "provider": "custom",
+                    "provider_url": "https://api.example.invalid/v1",
+                },
+            ],
+            "key_rotation_strategy": "round-robin",
+        }
+        fake_models = [{"model": "auto", "provider": "virtual", "has_key": True}]
+
+        args = argparse.Namespace(cloud_action="status", json=True)
+        buf = io.StringIO()
+        with (
+            patch.object(cloud_ai, "load_cloud_config", return_value=fake_cfg),
+            patch.object(
+                cloud_ai, "list_available_cloud_models", return_value=fake_models
+            ),
+            redirect_stdout(buf),
+        ):
+            rc = pai.cmd_cloud(args)
+
+        self.assertEqual(rc, 0)
+        raw_out = buf.getvalue()
+
+        # Negative controls: raw keys must never appear in CLI JSON stdout
+        for secret in (list_secret, str_secret, short_secret, model_secret):
+            self.assertNotIn(secret, raw_out)
+
+        payload = json.loads(raw_out)
+        self.assertIn("config", payload)
+        self.assertIn("models", payload)
+        self.assertEqual(payload["models"], fake_models)
+
+        cfg_out = payload["config"]
+        self.assertEqual(cfg_out["keys"]["openai"], ["sk-LIS...7890", "***"])
+        self.assertEqual(cfg_out["keys"]["groq"], "gsk_ST...4321")
+        self.assertEqual(len(cfg_out["configured_models"]), 2)
+        self.assertNotIn("api_key", cfg_out["configured_models"][0])
+        self.assertTrue(cfg_out["configured_models"][0]["has_key"])
+        self.assertEqual(
+            cfg_out["configured_models"][0]["model_name"], "my-custom-model"
+        )
+        self.assertNotIn("api_key", cfg_out["configured_models"][1])
+        self.assertFalse(cfg_out["configured_models"][1]["has_key"])
+
+        # Ensure fake_cfg itself was not mutated
+        self.assertEqual(fake_cfg["keys"]["openai"][0], list_secret)
+        self.assertEqual(fake_cfg["configured_models"][0]["api_key"], model_secret)
+
+    def test_cmd_cloud_status_json_e2e_persisted_config_negative_control(self):
+        import argparse
+        import io
+        import tempfile
+        from contextlib import redirect_stdout
+
+        import pai  # noqa: E402
+
+        provider_secret = "".join(["sk-", "PERSISTEDPROVIDER", "11223344"])
+        model_secret = "".join(["sk-", "PERSISTEDMODEL", "55667788"])
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with patch.dict(os.environ, {"PAI_CONFIG_DIR": tmp_dir}):
+                cloud_ai._invalidate_cloud_config_cache()
+                cloud_ai.save_cloud_config(
+                    {
+                        "active_provider": "openai",
+                        "active_model": "gpt-4o",
+                        "keys": {"openai": [provider_secret]},
+                        "configured_models": [
+                            {
+                                "model_name": "persisted-custom",
+                                "provider": "custom",
+                                "provider_url": "https://api.example.invalid/v1",
+                                "api_key": model_secret,
+                            }
+                        ],
+                    }
+                )
+                args = argparse.Namespace(cloud_action="status", json=True)
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = pai.cmd_cloud(args)
+
+        self.assertEqual(rc, 0)
+        raw_out = buf.getvalue()
+
+        # Negative control: raw keys loaded from persisted config must never appear in stdout
+        self.assertNotIn(provider_secret, raw_out)
+        self.assertNotIn(model_secret, raw_out)
+
+        payload = json.loads(raw_out)
+        cfg_out = payload["config"]
+        self.assertEqual(cfg_out["keys"]["openai"], ["sk-PER...3344"])
+        self.assertNotIn("api_key", cfg_out["configured_models"][0])
+        self.assertTrue(cfg_out["configured_models"][0]["has_key"])
+
+
+class TestCloudEndpointAuthAndOfflineGating(unittest.TestCase):
+    """Tests for centralized endpoint resolution, strict zero_key gating, and Cloudflare config errors."""
+
+    def test_cloudflare_valid_account_id_formats_across_chat_and_ping(self):
+        import urllib.parse
+
+        acct_id = "cf_acct_1234567890"
+        cf_key = "".join(["cf-tok-", "valid12345"])
+        expected_url = (
+            f"https://api.cloudflare.com/client/v4/accounts/{acct_id}"
+            "/ai/v1/chat/completions"
+        )
+        captured_urls = []
+
+        class _OkResp:
+            headers = {"Content-Type": "application/json"}
+
+            def read(self, n=-1):
+                return b'{"choices":[{"message":{"content":"PONG"}}]}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def _fake_urlopen(req, **kwargs):
+            captured_urls.append(req.full_url)
+            return _OkResp()
+
+        with (
+            patch.object(
+                cloud_ai,
+                "load_cloud_config",
+                return_value={"keys": {}, "configured_models": []},
+            ),
+            patch.dict(
+                os.environ,
+                {
+                    "PAI_INTERNET_ENABLED": "1",
+                    "CLOUDFLARE_API_KEY": cf_key,
+                    "CLOUDFLARE_ACCOUNT_ID": acct_id,
+                },
+                clear=True,
+            ),
+            patch.object(
+                cloud_ai,
+                "validate_url",
+                return_value=(
+                    urllib.parse.urlsplit(expected_url),
+                    ["104.19.192.29"],
+                ),
+            ),
+            patch.object(cloud_ai, "_guarded_urlopen", side_effect=_fake_urlopen),
+        ):
+            candidates = cloud_ai._resolve_candidate_chain(
+                "@cf/meta/llama-3.3-70b-instruct", requested_prov="cloudflare"
+            )
+            cf_cands = [c for c in candidates if c["provider"] == "cloudflare"]
+            self.assertTrue(cf_cands)
+            for cand in cf_cands:
+                self.assertEqual(cand["endpoint"], expected_url)
+                self.assertNotIn("{account_id}", cand["endpoint"])
+
+            ok_ping, msg_ping, _ = cloud_ai.test_provider_connection(
+                "cloudflare", key=cf_key
+            )
+            self.assertTrue(ok_ping, msg_ping)
+            self.assertEqual(captured_urls[-1], expected_url)
+            self.assertNotIn("{account_id}", captured_urls[-1])
+
+    def test_cloudflare_missing_or_invalid_account_id_fails_cleanly_without_network(
+        self,
+    ):
+        cf_key = "".join(["cf-tok-", "missingacct"])
+        for bad_acct in ("", "short", "bad/acct!id", "a" * 65):
+            env = {"PAI_INTERNET_ENABLED": "1", "CLOUDFLARE_API_KEY": cf_key}
+            if bad_acct:
+                env["CLOUDFLARE_ACCOUNT_ID"] = bad_acct
+            with (
+                patch.object(
+                    cloud_ai,
+                    "load_cloud_config",
+                    return_value={"keys": {}, "configured_models": []},
+                ),
+                patch.dict(os.environ, env, clear=True),
+                patch.object(
+                    cloud_ai,
+                    "_guarded_urlopen",
+                    side_effect=AssertionError("Network must not be called"),
+                ) as mock_open,
+            ):
+                candidates = cloud_ai._resolve_candidate_chain(
+                    "@cf/meta/llama-3.3-70b-instruct", requested_prov="cloudflare"
+                )
+                self.assertFalse(
+                    any("{account_id}" in (c.get("endpoint") or "") for c in candidates)
+                )
+                self.assertFalse(any(c["provider"] == "cloudflare" for c in candidates))
+
+                ok_q, msg_q = cloud_ai.query_cloud_ai(
+                    "hello",
+                    model="@cf/meta/llama-3.3-70b-instruct",
+                    provider="cloudflare",
+                )
+                self.assertFalse(ok_q)
+                self.assertIn("CLOUDFLARE_ACCOUNT_ID", msg_q)
+
+                ok_exec, msg_exec, code_exec = cloud_ai._execute_single_cloud_request(
+                    candidate={
+                        "provider": "cloudflare",
+                        "model": "@cf/meta/llama-3.3-70b-instruct",
+                        "endpoint": cloud_ai.CLOUD_PROVIDERS["cloudflare"]["endpoint"],
+                        "key": cf_key,
+                    },
+                    prompt="hi",
+                    system_prompt="sys",
+                )
+                self.assertFalse(ok_exec)
+                self.assertEqual(code_exec, 400)
+                self.assertIn("CLOUDFLARE_ACCOUNT_ID", msg_exec)
+
+                ok_p, msg_p, lat_p = cloud_ai.test_provider_connection(
+                    "cloudflare", key=cf_key
+                )
+                self.assertFalse(ok_p)
+                self.assertEqual(lat_p, 0.0)
+                self.assertIn("CLOUDFLARE_ACCOUNT_ID", msg_p)
+                mock_open.assert_not_called()
+
+    def test_unresolved_generic_placeholder_rejected(self):
+        ep, err = cloud_ai._resolve_provider_endpoint(
+            "https://api.example.com/v1/{tenant_id}/chat/completions",
+            provider="custom",
+        )
+        self.assertEqual(ep, "")
+        self.assertIsNotNone(err)
+        self.assertIn("{tenant_id}", err)
+
+    def test_keyed_is_free_providers_never_emit_zero_key_open(self):
+        keyed_free_providers = [
+            prov
+            for prov, meta in cloud_ai.CLOUD_PROVIDERS.items()
+            if meta.get("is_free", False) and not meta.get("zero_key", False)
+        ]
+        self.assertEqual(len(keyed_free_providers), 12)
+
+        with (
+            patch.object(
+                cloud_ai,
+                "load_cloud_config",
+                return_value={"keys": {}, "configured_models": []},
+            ),
+            patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}, clear=True),
+        ):
+            for prov in keyed_free_providers:
+                meta = cloud_ai.CLOUD_PROVIDERS[prov]
+                model = meta.get("default_model") or meta["models"][0]
+                candidates = cloud_ai._resolve_candidate_chain(
+                    model, requested_prov=prov
+                )
+                matching = [c for c in candidates if c["provider"] == prov]
+                self.assertEqual(
+                    matching,
+                    [],
+                    f"Keyed free-tier provider '{prov}' unexpectedly emitted candidate without API key: {matching}",
+                )
+
+            # Positive control: true zero_key provider still emits zero-key-open
+            pol_cands = cloud_ai._resolve_candidate_chain(
+                "openai", requested_prov="pollinations"
+            )
+            self.assertTrue(
+                any(
+                    c["provider"] == "pollinations" and c["key"] == "zero-key-open"
+                    for c in pol_cands
+                )
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
