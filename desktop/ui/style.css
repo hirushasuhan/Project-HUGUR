@@ -2369,6 +2369,59 @@ body.light-theme .code-block-header {
 }
 .stopped-status-pill svg { stroke: var(--accent-red) !important; width: 14px !important; height: 14px !important; }
 
+.stopped-partial-content {
+  margin-bottom: 4px;
+}
+.stopped-notice-bar {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.stopped-notice-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.stopped-notice-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  flex-shrink: 0;
+}
+.stopped-notice-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.btn-stopped-action {
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.btn-stopped-action.btn-continue-msg {
+  color: var(--text-main);
+}
+.btn-stopped-action:hover {
+  background: var(--bg-elevated);
+  border-color: var(--text-dim);
+  color: var(--text-main);
+}
+
 .user-msg-edit-container { display: flex; flex-direction: column; gap: 8px; width: 100%; margin-top: 4px; }
 .edit-msg-textarea {
   width: 100%;

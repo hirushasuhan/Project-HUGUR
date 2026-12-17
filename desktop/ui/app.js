@@ -1291,18 +1291,26 @@ async function applyChatJobLifecycleEvent(payload) {
       } else if (typeof updateAssistantError === "function") {
         updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend);
       }
-      if (typeof setSendButtonState === "function") setSendButtonState("idle");
+      if (typeof syncSendButtonForActiveSession === "function") {
+        syncSendButtonForActiveSession();
+      } else if (typeof setSendButtonState === "function") {
+        setSendButtonState("idle");
+      }
     }
     if (typeof renderChatHistorySidebar === "function") renderChatHistorySidebar();
   } else if (status === "aborted") {
-    activeChatJobs.delete(taskId);
-    if (typeof activeSessionId !== "undefined" && activeSessionId === jobInfo.targetSessionId) {
-      if (typeof renderGenerationStopped === "function") {
-        renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
+    if (typeof finalizeAbortedChatJob === "function") {
+      finalizeAbortedChatJob(jobInfo, payload);
+    } else {
+      activeChatJobs.delete(taskId);
+      if (typeof activeSessionId !== "undefined" && activeSessionId === jobInfo.targetSessionId) {
+        if (typeof renderGenerationStopped === "function") {
+          renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
+        }
+        if (typeof setSendButtonState === "function") setSendButtonState("idle");
       }
-      if (typeof setSendButtonState === "function") setSendButtonState("idle");
+      if (typeof renderChatHistorySidebar === "function") renderChatHistorySidebar();
     }
-    if (typeof renderChatHistorySidebar === "function") renderChatHistorySidebar();
   }
 
   if (isAppWindowHidden() && !hasPendingBackgroundTasks()) {
@@ -3997,6 +4005,7 @@ function initChatHistory() {
   setChatHistoryCollapsed(initialCollapsed, { restoreFocus: false });
 
   renderChatHistorySidebar();
+  reconcileBackendChatJobs();
 
   const btnCloseHistoryDrawer = document.getElementById("btn-close-history-drawer");
   btnCloseHistoryDrawer?.addEventListener("click", () => {
@@ -4685,7 +4694,7 @@ async function fetchAndHydrateSessionDag(sessionId, options = {}) {
 
 async function switchDagBranch({ topic_id = "", turn_id = "" } = {}) {
   if (!activeSessionId) return;
-  if (isGeneratingResponse) {
+  if (isSessionGenerating(activeSessionId)) {
     showToast("Please wait or stop current generation before switching branches", "info");
     return;
   }
@@ -4714,7 +4723,7 @@ async function forkFromTurnId(turnId, previewText = "") {
     showToast("Save or reload this turn before forking a branch", "info");
     return;
   }
-  if (isGeneratingResponse) {
+  if (isSessionGenerating(activeSessionId)) {
     showToast("Please wait or stop current generation before forking", "info");
     return;
   }
@@ -4752,7 +4761,7 @@ async function forkFromTurnId(turnId, previewText = "") {
 
 async function deleteTurnId(turnId, msgEl = null) {
   if (!activeSessionId) return;
-  if (isGeneratingResponse) {
+  if (isSessionGenerating(activeSessionId)) {
     showToast("Please wait or stop current generation before deleting", "info");
     return;
   }
@@ -4802,7 +4811,7 @@ async function deleteTurnId(turnId, msgEl = null) {
 }
 
 function enterAssistantMessageEditMode(msgEl, currentText, extra = {}) {
-  if (isGeneratingResponse) {
+  if (isSessionGenerating(activeSessionId)) {
     showToast("Please wait or stop current generation before editing", "info");
     return;
   }
@@ -4917,7 +4926,7 @@ function enterAssistantMessageEditMode(msgEl, currentText, extra = {}) {
 }
 
 function regenerateAssistantMessage(msgEl, promptForRetry) {
-  if (isGeneratingResponse) {
+  if (isSessionGenerating(activeSessionId)) {
     stopCurrentChatGeneration();
   }
   const parentUserTurnId = msgEl?.getAttribute("data-parent-turn-id") || "";
@@ -5010,6 +5019,7 @@ function createNewChatSession(render = true) {
   if (render) {
     renderChatHistorySidebar();
   }
+  syncSendButtonForActiveSession();
   chatInput?.focus();
 }
 
@@ -5089,6 +5099,14 @@ function loadSessionMessages(session) {
             skipScroll: true,
             turnMeta,
             rawContent: item.text || "",
+          });
+        } else if (item.stopped || item.aborted) {
+          renderGenerationStopped(botId, item.userPrompt || "", {
+            partialText: item.text || "",
+            partialThinking: item.thinking || "",
+            msgEl: botEl,
+            skipScroll: true,
+            turnMeta,
           });
         } else {
           updateAssistantMessage(botId, item.text, item.factcheck, item.grounding, item.userPrompt || "", item.thinking || "", {
@@ -5288,8 +5306,163 @@ function saveTurnToActiveSession(userRecord, assistantRecord) {
   saveTurnToSessionById(activeSessionId, userRecord, assistantRecord);
 }
 
+function getActiveJobForSession(sessionId) {
+  if (!sessionId) return undefined;
+  return Array.from(activeChatJobs.values()).find(j => j.targetSessionId === sessionId);
+}
+
 function isSessionGenerating(sessionId) {
-  return Array.from(activeChatJobs.values()).some(j => j.targetSessionId === sessionId);
+  return Boolean(getActiveJobForSession(sessionId));
+}
+
+function syncSendButtonForActiveSession() {
+  setSendButtonState(isSessionGenerating(activeSessionId) ? "generating" : "idle");
+}
+
+function _sessionHasTurnForJob(session, taskId, userText, assistantText) {
+  if (!session || !Array.isArray(session.messages)) return false;
+  if (taskId && session.messages.some(m => m && m.role === "assistant" && m.task_id === taskId)) {
+    return true;
+  }
+  if (!assistantText) return false;
+  return session.messages.some(
+    m => m && m.role === "assistant" && m.text === assistantText && (!userText || !m.userPrompt || m.userPrompt === userText)
+  );
+}
+
+async function reconcileBackendChatJobs() {
+  try {
+    const res = await fetch(`${API_BASE}/api/chat/jobs`);
+    if (!res.ok) return;
+    const data = await res.json().catch(() => null);
+    if (!data || !data.success || !Array.isArray(data.jobs) || data.jobs.length === 0) return;
+
+    let sessionsChanged = false;
+    const jobsOldestFirst = [...data.jobs].reverse();
+    const reattachedTaskIds = [];
+
+    for (const job of jobsOldestFirst) {
+      if (!job || !job.task_id || !job.session_id) continue;
+      const taskId = job.task_id;
+      const sessionId = job.session_id;
+      const promptText = String(job.prompt || (job.user_record && job.user_record.text) || "").trim();
+      const userRecord = job.user_record || {
+        role: "user",
+        text: promptText,
+        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      };
+
+      let session = chatSessions.find(s => s.id === sessionId);
+      if (!session) {
+        let cleanTitle = promptText.replace(/^[\/\#\*\-\s]+/, "").trim();
+        if (cleanTitle.length > 28) cleanTitle = cleanTitle.substring(0, 28) + "...";
+        session = {
+          id: sessionId,
+          title: cleanTitle || "Conversation",
+          createdAt: job.created_at ? new Date(job.created_at * 1000).toISOString() : new Date().toISOString(),
+          updatedAt: job.updated_at ? new Date(job.updated_at * 1000).toISOString() : new Date().toISOString(),
+          messages: [],
+        };
+        chatSessions.unshift(session);
+        sessionsChanged = true;
+      }
+
+      if (job.status === "running") {
+        if (activeChatJobs.has(taskId)) continue;
+        const msgs = session.messages || [];
+        const lastMsg = msgs[msgs.length - 1];
+        if (promptText && (!lastMsg || lastMsg.role !== "user" || lastMsg.text !== promptText)) {
+          session.messages.push(userRecord);
+          session.updatedAt = new Date().toISOString();
+          sessionsChanged = true;
+        }
+        const botMsgId = "msg-reattached-" + taskId;
+        const hasEventCount = typeof job.event_count === "number" && job.event_count > 0;
+        const jobInfo = {
+          taskId,
+          targetSessionId: sessionId,
+          botMsgId,
+          promptToSend: promptText,
+          userMsgRecord: userRecord,
+          isTeam: false,
+          abortController: new AbortController(),
+          lastPhase: job.phase || "Reasoning and generating in background...",
+          streamText: hasEventCount ? String(job.partial_text || "") : "",
+          streamThink: hasEventCount ? String(job.partial_thinking || "") : "",
+          streamOffset: hasEventCount ? job.event_count : 0,
+          startTime: job.created_at ? job.created_at * 1000 : Date.now(),
+        };
+        activeChatJobs.set(taskId, jobInfo);
+        reattachedTaskIds.push(taskId);
+      } else if (job.status === "completed" && job.result) {
+        const resObj = job.result || {};
+        const assistantText = resObj.response || (resObj.is_image ? `[Generated Image: ${resObj.prompt}]` : `[Action Completed]`);
+        if (!_sessionHasTurnForJob(session, taskId, promptText, assistantText)) {
+          const assistantMsgRecord = {
+            role: "assistant",
+            text: assistantText,
+            factcheck: resObj.factcheck,
+            grounding: resObj.grounding,
+            is_image: !!resObj.is_image,
+            image_url: resObj.image_url,
+            model: resObj.model || job.model || activeModel,
+            filename: resObj.filename,
+            is_team: !!resObj.is_team,
+            teamData: resObj.is_team ? resObj : null,
+            userPrompt: promptText,
+            thinking: resObj.thinking || "",
+            visual_data: resObj.visual_data || null,
+            applied_skills: resObj.applied_skills || [],
+            summoned_agents: resObj.summoned_agents || [],
+            learned_skill: resObj.learned_skill || null,
+            workflow_worthy: !!resObj.workflow_worthy,
+            openui_profile: resObj.openui_profile || "off",
+            openui_state: null,
+            task_id: taskId,
+            timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          };
+          saveTurnToSessionById(sessionId, userRecord, assistantMsgRecord);
+          sessionsChanged = true;
+        }
+      } else if (job.status === "aborted") {
+        const partialText = String(job.partial_text || "");
+        const partialThink = String(job.partial_thinking || "");
+        if ((partialText.trim() || partialThink.trim()) && !_sessionHasTurnForJob(session, taskId, promptText, partialText)) {
+          const partialRecord = {
+            role: "assistant",
+            text: partialText,
+            thinking: partialThink,
+            stopped: true,
+            aborted: true,
+            task_id: taskId,
+            userPrompt: promptText,
+            model: job.model || activeModel,
+            timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          };
+          saveTurnToSessionById(sessionId, userRecord, partialRecord);
+          sessionsChanged = true;
+        }
+      }
+    }
+
+    if (sessionsChanged) {
+      saveChatSessions();
+    }
+
+    if (sessionsChanged || reattachedTaskIds.length > 0) {
+      const curSession = chatSessions.find(s => s.id === activeSessionId);
+      if (curSession) {
+        loadSessionMessages(curSession);
+      }
+      renderChatHistorySidebar();
+    }
+
+    for (const tid of reattachedTaskIds) {
+      streamChatJobUntilComplete(tid);
+    }
+  } catch (e) {
+    console.debug("Could not reconcile backend chat jobs:", e);
+  }
 }
 
 function renderChatHistorySidebar() {
@@ -5430,9 +5603,9 @@ function setupChat() {
     });
   }
 
-  // Direct click interceptor on Send/Stop button for instant cancellation
+  // Direct click interceptor on Send/Stop button for instant per-session cancellation
   btnSend.addEventListener("click", (e) => {
-    if (isGeneratingResponse) {
+    if (isSessionGenerating(activeSessionId)) {
       e.preventDefault();
       e.stopPropagation();
       stopCurrentChatGeneration();
@@ -5596,7 +5769,7 @@ function setupChat() {
       if (!activeProjectPath) return;
     }
 
-    if (isGeneratingResponse) {
+    if (isSessionGenerating(activeSessionId)) {
       stopCurrentChatGeneration();
       return;
     }
@@ -5671,11 +5844,8 @@ function setupChat() {
 }
 
 // -----------------------------------------------------------------------------
-// Chat Generation State & Controller Management (Stop / Abort)
+// Chat Generation State & Controller Management (Per-Session Stop / Abort)
 // -----------------------------------------------------------------------------
-let currentChatAbortController = null;
-let isGeneratingResponse = false;
-let currentGeneratingBotId = null;
 
 function setSendButtonState(state) {
   if (!btnSend) return;
@@ -5703,77 +5873,169 @@ function setSendButtonState(state) {
   }
 }
 
-function stopCurrentChatGeneration() {
-  const activeJob = Array.from(activeChatJobs.values()).find(j => j.targetSessionId === activeSessionId);
-  if (activeJob) {
-    try {
-      activeJob.abortController?.abort();
-    } catch (_) {}
-    try {
-      fetch(`${API_BASE}/api/chat/stop`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task_id: activeJob.taskId })
-      }).catch(() => {});
-    } catch (_) {}
-    activeChatJobs.delete(activeJob.taskId);
-    isGeneratingResponse = false;
-    currentGeneratingBotId = null;
-    renderGenerationStopped(activeJob.botMsgId, activeJob.promptToSend);
-    setSendButtonState("idle");
-    renderChatHistorySidebar();
-    showToast("Generation stopped for this conversation", "info");
-    return;
-  }
-  if (currentChatAbortController) {
-    try {
-      currentChatAbortController.abort();
-    } catch (_) {}
-    currentChatAbortController = null;
-  }
-  try {
-    fetch(`${API_BASE}/api/chat/abort`, { method: "POST" }).catch(() => {});
-  } catch (_) {}
+function finalizeAbortedChatJob(jobInfo, payload = {}) {
+  if (!jobInfo || jobInfo._finalized) return;
+  jobInfo._finalized = true;
 
-  if (currentGeneratingBotId) {
-    renderGenerationStopped(currentGeneratingBotId, lastSentPrompt);
+  if (jobInfo.taskId) {
+    activeChatJobs.delete(jobInfo.taskId);
   }
-  isGeneratingResponse = false;
-  currentGeneratingBotId = null;
-  setSendButtonState("idle");
+  if (jobInfo.pendingKey) {
+    activeChatJobs.delete(jobInfo.pendingKey);
+  }
+
+  const payloadText = typeof payload.partial_text === "string" ? payload.partial_text : "";
+  const payloadThink = typeof payload.partial_thinking === "string" ? payload.partial_thinking : "";
+  const partialText = payloadText.length > (jobInfo.streamText || "").length ? payloadText : (jobInfo.streamText || "");
+  const partialThink = payloadThink.length > (jobInfo.streamThink || "").length ? payloadThink : (jobInfo.streamThink || "");
+
+  if (partialText.trim() || partialThink.trim()) {
+    const partialRecord = {
+      role: "assistant",
+      text: partialText,
+      thinking: partialThink,
+      stopped: true,
+      aborted: true,
+      task_id: jobInfo.isPendingSubmit || jobInfo.isSyncFallback ? undefined : jobInfo.taskId,
+      userPrompt: jobInfo.promptToSend || "",
+      model: activeModel,
+      timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    };
+    saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, partialRecord);
+
+    if (activeSessionId === jobInfo.targetSessionId) {
+      if (jobInfo.promptToSend) {
+        chatHistory.push({ role: "user", content: jobInfo.promptToSend });
+      }
+      chatHistory.push({ role: "assistant", content: partialText });
+    }
+  }
+
+  if (activeSessionId === jobInfo.targetSessionId) {
+    renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend, {
+      partialText,
+      partialThinking: partialThink,
+    });
+  }
+
+  syncSendButtonForActiveSession();
   renderChatHistorySidebar();
-  showToast("Generation stopped by user", "info");
 }
 
-function renderGenerationStopped(id, userPrompt = "") {
-  const msg = document.getElementById(id);
+function stopCurrentChatGeneration() {
+  const activeJob = getActiveJobForSession(activeSessionId);
+  if (!activeJob) {
+    syncSendButtonForActiveSession();
+    return;
+  }
+
+  try {
+    activeJob.abortController?.abort();
+  } catch (_) {}
+
+  if (!activeJob.isPendingSubmit) {
+    try {
+      if (activeJob.isSyncFallback) {
+        fetch(`${API_BASE}/api/chat/abort`, { method: "POST" }).catch(() => {});
+      } else if (activeJob.taskId) {
+        fetch(`${API_BASE}/api/chat/stop`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ task_id: activeJob.taskId }),
+        }).catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  finalizeAbortedChatJob(activeJob);
+  showToast("Generation stopped for this conversation", "info");
+}
+
+function continueFromPartialResponse(partialText, originalPrompt = "") {
+  if (isSessionGenerating(activeSessionId)) {
+    showToast("A response is already generating in this conversation", "info");
+    return;
+  }
+  const snippet = String(partialText || "").trim().slice(-180);
+  const continuationPrompt = snippet
+    ? `Continue your previous response seamlessly from where it stopped without repeating what was already written.`
+    : (originalPrompt || "Continue your previous response.");
+  if (chatInput) {
+    chatInput.value = continuationPrompt;
+    chatForm?.dispatchEvent(new Event("submit"));
+  }
+}
+
+function renderGenerationStopped(id, userPrompt = "", opts = {}) {
+  const msg = opts.msgEl || document.getElementById(id);
   if (!msg) return;
+  if (opts.turnMeta && typeof applyTurnMetaAttributes === "function") {
+    applyTurnMetaAttributes(msg, opts.turnMeta);
+  }
   const body = msg.querySelector(".msg-body");
   if (!body) return;
+
+  const existingLiveEl = body.querySelector(".stream-live-content");
+  const existingThinkEl = body.querySelector(".stream-think-preview pre");
+  const partialText = typeof opts.partialText === "string"
+    ? opts.partialText
+    : (existingLiveEl ? existingLiveEl.innerText : "");
+  const partialThinking = typeof opts.partialThinking === "string"
+    ? opts.partialThinking
+    : (existingThinkEl ? existingThinkEl.textContent : "");
+
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
     window.HugurOpenUIHost.unmountContainer(body);
   }
   body.classList.remove("loading-indicator");
 
   const promptForRetry = userPrompt || lastSentPrompt;
-  body.innerHTML = `
-    <div class="generation-stopped-box">
-      <div class="stopped-status-pill">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"></line></svg>
-        <span>Generation cancelled by user</span>
-      </div>
+  const hasPartialText = Boolean(partialText && partialText.trim());
+  const hasPartialThink = Boolean(partialThinking && partialThinking.trim());
+  const hasAnyPartial = hasPartialText || hasPartialThink;
+
+  body.innerHTML = "";
+
+  if (hasPartialThink) {
+    const thinkBox = document.createElement("details");
+    thinkBox.className = "thinking-accordion mb-2";
+    thinkBox.innerHTML = `<summary class="thinking-summary"><span>Thinking Process (Partial)</span></summary><div class="thinking-body"><pre></pre></div>`;
+    const pre = thinkBox.querySelector("pre");
+    if (pre) pre.textContent = partialThinking;
+    body.appendChild(thinkBox);
+  }
+
+  if (hasPartialText) {
+    const contentDiv = document.createElement("div");
+    contentDiv.className = "stopped-partial-content";
+    renderHybridContentIntoContainer(contentDiv, partialText, { isStreaming: false });
+    body.appendChild(contentDiv);
+  }
+
+  const noticeBar = document.createElement("div");
+  noticeBar.className = "stopped-notice-bar";
+  const statusLabel = hasAnyPartial
+    ? "Stopped by user · Partial response saved"
+    : "Stopped by user";
+
+  noticeBar.innerHTML = `
+    <div class="stopped-notice-status">
+      <span class="stopped-notice-dot"></span>
+      <span>${escapeHtml(statusLabel)}</span>
     </div>
-    <div class="msg-footer-actions">
-      ${promptForRetry ? `
-        <button type="button" class="btn-msg-action btn-regenerate-msg" title="Retry generation">
-          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-          <span>Retry</span>
-        </button>
-      ` : ""}
+    <div class="stopped-notice-actions">
+      ${hasPartialText ? `<button type="button" class="btn-stopped-action btn-continue-msg" title="Continue generating from partial response">Continue</button>` : ""}
+      ${promptForRetry ? `<button type="button" class="btn-stopped-action btn-regenerate-msg" title="Retry generation from scratch">Retry</button>` : ""}
     </div>
   `;
+  body.appendChild(noticeBar);
 
-  const btnRegen = body.querySelector(".btn-regenerate-msg");
+  const btnContinue = noticeBar.querySelector(".btn-continue-msg");
+  if (btnContinue) {
+    btnContinue.addEventListener("click", () => continueFromPartialResponse(partialText, promptForRetry));
+  }
+
+  const btnRegen = noticeBar.querySelector(".btn-regenerate-msg");
   if (btnRegen && promptForRetry) {
     btnRegen.addEventListener("click", () => regeneratePrompt(promptForRetry));
   }
@@ -5785,10 +6047,29 @@ function renderGenerationStopped(id, userPrompt = "") {
 const activeChatJobs = new Map();
 
 async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, userMsgRecord, isTeam, dagOptions = {}) {
-  isGeneratingResponse = true;
-  currentGeneratingBotId = botMsgId;
-  currentChatAbortController = new AbortController();
-  setSendButtonState("generating");
+  const targetSessionId = activeSessionId;
+  const jobAbortController = new AbortController();
+  const pendingKey = `pending_${botMsgId}`;
+
+  const pendingJobInfo = {
+    taskId: pendingKey,
+    pendingKey,
+    isPendingSubmit: true,
+    targetSessionId,
+    botMsgId,
+    promptToSend,
+    userMsgRecord,
+    isTeam,
+    abortController: jobAbortController,
+    lastPhase: "Submitting request...",
+    streamText: "",
+    streamThink: "",
+    streamOffset: 0,
+    startTime: Date.now(),
+  };
+  activeChatJobs.set(pendingKey, pendingJobInfo);
+  syncSendButtonForActiveSession();
+  renderChatHistorySidebar();
 
   const chkDeepThinkMode = document.getElementById("chk-deep-think-mode");
   const chkCouncilMode = document.getElementById("chk-chat-council-mode");
@@ -5797,7 +6078,6 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
   const isDeepThink = (chkDeepThinkMode && chkDeepThinkMode.checked) || trimmedLower.startsWith("/deep") || trimmedLower.startsWith("/tot") || trimmedLower.startsWith("/swarm");
   const isCouncil = (chkCouncilMode && chkCouncilMode.checked) || trimmedLower.startsWith("/council");
   const isPcControl = !!(chkPcControlMode && chkPcControlMode.checked);
-  const targetSessionId = activeSessionId;
 
   // Build reliable history directly from active session (or explicit DAG ancestor history)
   let effectiveHistory = Array.isArray(dagOptions.historyOverride)
@@ -5851,7 +6131,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       const submitRes = await fetch(`${API_BASE}/api/chat/submit`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        signal: currentChatAbortController.signal,
+        signal: jobAbortController.signal,
         body: JSON.stringify(payload)
       });
       if (submitRes.ok) {
@@ -5862,34 +6142,40 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         }
       }
     } catch (e) {
+      if (e && e.name === "AbortError") {
+        finalizeAbortedChatJob(pendingJobInfo);
+        return;
+      }
       console.warn("Async submit failed, falling back to synchronous chat:", e);
     }
 
     if (isAsync && taskId) {
-      activeChatJobs.set(taskId, {
-        taskId,
-        targetSessionId,
-        botMsgId,
-        promptToSend,
-        userMsgRecord,
-        isTeam,
-        abortController: currentChatAbortController,
-        lastPhase: "Reasoning and generating in background...",
-        streamText: "",
-        streamThink: "",
-        streamOffset: 0,
-        startTime: Date.now()
-      });
+      if (jobAbortController.signal.aborted || pendingJobInfo._finalized) {
+        fetch(`${API_BASE}/api/chat/stop`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ task_id: taskId }),
+        }).catch(() => {});
+        finalizeAbortedChatJob(pendingJobInfo);
+        return;
+      }
+      activeChatJobs.delete(pendingKey);
+      pendingJobInfo.taskId = taskId;
+      pendingJobInfo.isPendingSubmit = false;
+      pendingJobInfo.lastPhase = "Reasoning and generating in background...";
+      activeChatJobs.set(taskId, pendingJobInfo);
       renderChatHistorySidebar();
       await streamChatJobUntilComplete(taskId);
       return;
     }
 
-    // Fallback: Synchronous fetch
+    // Fallback: Synchronous fetch (isolated in activeChatJobs under pendingKey)
+    pendingJobInfo.isPendingSubmit = false;
+    pendingJobInfo.isSyncFallback = true;
     const res = await fetch(`${API_BASE}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      signal: currentChatAbortController.signal,
+      signal: jobAbortController.signal,
       body: JSON.stringify(payload),
     });
 
@@ -6002,10 +6288,13 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       }
     } else {
       if (data.aborted) {
-        renderGenerationStopped(botMsgId, promptToSend);
+        finalizeAbortedChatJob(pendingJobInfo);
         return;
       }
-      updateAssistantError(botMsgId, data.error || "Execution error", promptToSend);
+      activeChatJobs.delete(pendingKey);
+      if (activeSessionId === targetSessionId) {
+        updateAssistantError(botMsgId, data.error || "Execution error", promptToSend);
+      }
       const errorRecord = {
         role: "assistant",
         text: `Error: ${data.error || "Execution error"}`,
@@ -6015,11 +6304,14 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       saveTurnToSessionById(targetSessionId, userMsgRecord, errorRecord);
     }
   } catch (err) {
-    if (err.name === "AbortError" || !isGeneratingResponse) {
-      renderGenerationStopped(botMsgId, promptToSend);
+    if ((err && err.name === "AbortError") || jobAbortController.signal.aborted) {
+      finalizeAbortedChatJob(pendingJobInfo);
       return;
     }
-    updateAssistantError(botMsgId, `Server connection error: ${err.message}`, promptToSend);
+    activeChatJobs.delete(pendingKey);
+    if (activeSessionId === targetSessionId) {
+      updateAssistantError(botMsgId, `Server connection error: ${err.message}`, promptToSend);
+    }
     const connErrRecord = {
       role: "assistant",
       text: `Server connection error: ${err.message}`,
@@ -6028,11 +6320,14 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
     };
     saveTurnToSessionById(targetSessionId, userMsgRecord, connErrRecord);
   } finally {
-    isGeneratingResponse = false;
-    currentGeneratingBotId = null;
-    currentChatAbortController = null;
-    setSendButtonState("idle");
-    chatInput.focus();
+    if (pendingJobInfo.isPendingSubmit || pendingJobInfo.isSyncFallback) {
+      activeChatJobs.delete(pendingKey);
+    }
+    syncSendButtonForActiveSession();
+    renderChatHistorySidebar();
+    if (activeSessionId === targetSessionId) {
+      chatInput?.focus();
+    }
   }
 }
 
@@ -6419,6 +6714,7 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     workflow_worthy: !!res.workflow_worthy,
     openui_profile: res.openui_profile || "off",
     openui_state: null,
+    task_id: taskId,
     inference_telemetry: res.inference_telemetry || null,
     context_telemetry: res.context_telemetry || null,
     turn_id: res.assistant_turn_id || undefined,
@@ -6503,7 +6799,7 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
         );
       }
     }
-    setSendButtonState("idle");
+    syncSendButtonForActiveSession();
     if (Array.isArray(res.dag_active_path) && res.dag_active_path.length > 0) {
       applyDagTreeToUi(jobInfo.targetSessionId, {
         active_topic_id: res.topic_routing?.topic_id || activeDagState.activeTopicId,
@@ -6610,7 +6906,7 @@ async function streamChatJobUntilComplete(taskId) {
 
   try {
     const offset = Number(jobInfo.streamOffset || 0);
-    const sig = jobInfo.abortController ? jobInfo.abortController.signal : (currentChatAbortController ? currentChatAbortController.signal : undefined);
+    const sig = jobInfo.abortController ? jobInfo.abortController.signal : undefined;
     const res = await fetch(`${API_BASE}/api/chat/stream?task_id=${encodeURIComponent(taskId)}&offset=${offset}`, {
       signal: sig,
     });
@@ -6668,10 +6964,7 @@ async function streamChatJobUntilComplete(taskId) {
         finished = true;
         cancelScheduledRender();
         if (!activeChatJobs.has(taskId)) return;
-        activeChatJobs.delete(taskId);
-        renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
-        renderChatHistorySidebar();
-        setSendButtonState("idle");
+        finalizeAbortedChatJob(jobInfo, payload);
       } else if (evName === "error") {
         finished = true;
         cancelScheduledRender();
@@ -6687,8 +6980,8 @@ async function streamChatJobUntilComplete(taskId) {
         saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
         if (activeSessionId === jobInfo.targetSessionId) {
           updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend);
-          setSendButtonState("idle");
         }
+        syncSendButtonForActiveSession();
         renderChatHistorySidebar();
       }
     };
@@ -6723,10 +7016,8 @@ async function streamChatJobUntilComplete(taskId) {
     }
   } catch (err) {
     cancelScheduledRender();
-    if (err && err.name === "AbortError") {
-      activeChatJobs.delete(taskId);
-      renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
-      setSendButtonState("idle");
+    if ((err && err.name === "AbortError") || jobInfo.abortController?.signal?.aborted) {
+      finalizeAbortedChatJob(jobInfo);
       return;
     }
     if (activeChatJobs.has(taskId)) {
@@ -6784,18 +7075,20 @@ function pollChatJobUntilComplete(taskId) {
         const task = data.task;
         const status = task.status;
 
-        if (!isGeneratingResponse && currentChatAbortController?.signal?.aborted) {
-          activeChatJobs.delete(taskId);
-          renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
+        if (jobInfo.abortController?.signal?.aborted || jobInfo._finalized) {
+          finalizeAbortedChatJob(jobInfo, {
+            partial_text: task.partial_text,
+            partial_thinking: task.partial_thinking,
+          });
           finish();
           return;
         }
 
         if (status === "aborted") {
-          activeChatJobs.delete(taskId);
-          renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
-          renderChatHistorySidebar();
-          setSendButtonState("idle");
+          finalizeAbortedChatJob(jobInfo, {
+            partial_text: task.partial_text,
+            partial_thinking: task.partial_thinking,
+          });
           finish();
           return;
         }
@@ -6835,9 +7128,9 @@ function pollChatJobUntilComplete(taskId) {
             } else {
               updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend);
             }
-            setSendButtonState("idle");
           }
 
+          syncSendButtonForActiveSession();
           renderChatHistorySidebar();
           finish();
         } else {
@@ -6962,7 +7255,7 @@ function appendUserMessage(text, attachments = [], turnMeta = null, options = {}
 }
 
 function enterUserMessageEditMode(msg, attachments = []) {
-  if (isGeneratingResponse) {
+  if (isSessionGenerating(activeSessionId)) {
     showToast("Please wait or stop current generation before editing", "info");
     return;
   }
@@ -7035,7 +7328,7 @@ function enterUserMessageEditMode(msg, attachments = []) {
 }
 
 function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = []) {
-  if (isGeneratingResponse) {
+  if (isSessionGenerating(activeSessionId)) {
     stopCurrentChatGeneration();
   }
 

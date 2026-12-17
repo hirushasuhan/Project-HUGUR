@@ -1682,7 +1682,10 @@ def _ensure_agency_presets_seeded_once() -> None:
             _PRESET_SEED_DONE = True
 
 
-_chat_abort_event = threading.Event()
+_sync_chat_abort_event = threading.Event()
+# Backwards-compatible alias for anonymous synchronous /api/chat aborts
+# (background /api/chat/submit jobs use per-task events inside ChatJobManager).
+_chat_abort_event = _sync_chat_abort_event
 _TEAM_RUNS_LOCK = threading.Lock()
 _TEAM_RUNS: Dict[str, Dict[str, Any]] = {}
 _TEAM_CANCEL_EVENTS: Dict[str, threading.Event] = {}
@@ -2239,6 +2242,7 @@ class ChatJobManager:
 
     def __init__(self):
         self.jobs: Dict[str, Dict[str, Any]] = {}
+        self._abort_events: Dict[str, threading.Event] = {}
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
         self._session_locks_guard = threading.Lock()
@@ -2273,6 +2277,7 @@ class ChatJobManager:
         user_record: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         with self.lock:
+            self._abort_events[task_id] = threading.Event()
             job = {
                 "task_id": task_id,
                 "session_id": session_id,
@@ -2301,14 +2306,29 @@ class ChatJobManager:
                     self.jobs.keys(), key=lambda k: self.jobs[k]["created_at"]
                 )
                 del self.jobs[oldest_key]
+                self._abort_events.pop(oldest_key, None)
             self.cond.notify_all()
             return dict(job)
+
+    def get_abort_event(self, task_id: str) -> Optional[threading.Event]:
+        with self.lock:
+            return self._abort_events.get(task_id)
+
+    def is_job_aborted(self, task_id: str) -> bool:
+        with self.lock:
+            ev = self._abort_events.get(task_id)
+            if ev is not None and ev.is_set():
+                return True
+            job = self.jobs.get(task_id)
+            return bool(job and job.get("status") == "aborted")
 
     def update_job(self, task_id: str, **kwargs) -> None:
         terminal_payload: Optional[Dict[str, Any]] = None
         with self.lock:
             if task_id in self.jobs:
                 job = self.jobs[task_id]
+                if job.get("status") == "aborted" and kwargs.get("status") != "aborted":
+                    return
                 job.update(kwargs)
                 job["updated_at"] = time.time()
                 st = job.get("status")
@@ -2341,6 +2361,12 @@ class ChatJobManager:
             job = self.jobs.get(task_id)
             if not job:
                 return
+            ev_abort = self._abort_events.get(task_id)
+            is_aborted = job.get("status") == "aborted" or (
+                ev_abort is not None and ev_abort.is_set()
+            )
+            if is_aborted and ev_type != "aborted":
+                return
             if ev_type == "reset":
                 job["partial_text"] = ""
                 job["partial_thinking"] = ""
@@ -2362,37 +2388,78 @@ class ChatJobManager:
             if not job:
                 return None
             out = dict(job)
-            out.pop("events", None)
+            events = out.pop("events", None) or []
+            out["event_count"] = len(events)
             out.pop("terminal_published", None)
             return out
 
     def cancel_job(self, task_id: str) -> bool:
+        persist_payload: Optional[Tuple[str, Dict[str, Any], Dict[str, Any]]] = None
         cancelled_payload: Optional[Dict[str, Any]] = None
         found = False
         with self.lock:
-            if task_id in self.jobs:
-                found = True
-                job = self.jobs[task_id]
-                job["status"] = "aborted"
-                job["phase"] = "Stopped by user"
-                job["error"] = "Task stopped by user"
-                job["updated_at"] = time.time()
-                job.setdefault("events", []).append(
-                    {
-                        "type": "aborted",
-                        "data": {"error": "Task stopped by user"},
+            ev_abort = self._abort_events.get(task_id)
+            if ev_abort is not None:
+                ev_abort.set()
+            job = self.jobs.get(task_id)
+            if not job:
+                return False
+            found = True
+            if job.get("status") == "aborted":
+                return True
+            partial_text = str(job.get("partial_text") or "")
+            partial_thinking = str(job.get("partial_thinking") or "")
+            job["status"] = "aborted"
+            job["phase"] = "Stopped by user"
+            job["error"] = "Task stopped by user"
+            job["updated_at"] = time.time()
+            job.setdefault("events", []).append(
+                {
+                    "type": "aborted",
+                    "data": {
+                        "error": "Task stopped by user",
+                        "partial_text": partial_text,
+                        "partial_thinking": partial_thinking,
+                    },
+                }
+            )
+            if not job.get("terminal_published"):
+                job["terminal_published"] = True
+                cancelled_payload = {
+                    "task_id": task_id,
+                    "session_id": job.get("session_id", ""),
+                    "status": "aborted",
+                    "prompt": job.get("prompt", ""),
+                    "error": "Task stopped by user",
+                    "partial_text": partial_text,
+                    "partial_thinking": partial_thinking,
+                }
+            if job.get("session_id") and (
+                partial_text.strip() or partial_thinking.strip()
+            ):
+                user_rec = dict(
+                    job.get("user_record")
+                    or {
+                        "role": "user",
+                        "text": job.get("prompt", ""),
+                        "timestamp": time.strftime("%I:%M %p"),
                     }
                 )
-                if not job.get("terminal_published"):
-                    job["terminal_published"] = True
-                    cancelled_payload = {
-                        "task_id": task_id,
-                        "session_id": job.get("session_id", ""),
-                        "status": "aborted",
-                        "prompt": job.get("prompt", ""),
-                        "error": "Task stopped by user",
-                    }
-                self.cond.notify_all()
+                assistant_rec = {
+                    "role": "assistant",
+                    "text": partial_text,
+                    "thinking": partial_thinking,
+                    "stopped": True,
+                    "aborted": True,
+                    "task_id": task_id,
+                    "userPrompt": user_rec.get("text", job.get("prompt", "")),
+                    "model": job.get("model", ""),
+                    "timestamp": time.strftime("%I:%M %p"),
+                }
+                persist_payload = (str(job["session_id"]), user_rec, assistant_rec)
+            self.cond.notify_all()
+        if persist_payload is not None:
+            self.save_turn_to_session_disk(*persist_payload)
         if cancelled_payload is not None:
             _bridge_event_bus.publish(
                 "chat_job", cancelled_payload, background_eligible=True
@@ -2406,7 +2473,8 @@ class ChatJobManager:
                 self.jobs.values(), key=lambda x: x["created_at"], reverse=True
             ):
                 d = dict(j)
-                d.pop("events", None)
+                events = d.pop("events", None) or []
+                d["event_count"] = len(events)
                 d.pop("terminal_published", None)
                 out.append(d)
             return out
@@ -12266,11 +12334,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path in ("/api/chat/abort", "/api/chat/stop"):
             task_id = body.get("task_id", "").strip() if body else ""
             if task_id:
-                _chat_job_manager.cancel_job(task_id)
-            _chat_abort_event.set()
-            append_log(
-                f"[Chat] Client requested immediate abort/cancellation of chat (task_id={task_id})."
-            )
+                cancelled = _chat_job_manager.cancel_job(task_id)
+                append_log(
+                    f"[Chat] Client requested task-scoped cancellation of chat (task_id={task_id}, cancelled={cancelled})."
+                )
+            else:
+                _sync_chat_abort_event.set()
+                append_log(
+                    "[Chat] Client requested legacy anonymous synchronous chat abort."
+                )
             self._send_json({"success": True, "aborted": True, "task_id": task_id})
             return
         # 1b. Parse & Persist Uploaded Document/Image Attachment into Local Vault
@@ -19566,8 +19638,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "error": f"Image generation failed: {data_url_or_err}",
                 }
 
-        # Clear any prior cancellation signals
-        _chat_abort_event.clear()
+        # Clear prior anonymous sync cancellation signal only for legacy non-task requests
+        if not task_id:
+            _sync_chat_abort_event.clear()
 
         # Check for natural-language PC automation intent or automation slash commands
         # (WhatsApp, Email compose, YouTube, Web search, Desktop App launches, Notepad, Folders)
@@ -20312,8 +20385,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
         tool_idx_ctx = _mcp_hub.tool_index.compact_index_prompt()
 
-        if _chat_abort_event.is_set():
-            append_log("[Chat] Request cancelled by user prior to model inference.")
+        def _is_job_aborted() -> bool:
+            if task_id:
+                return _chat_job_manager.is_job_aborted(task_id)
+            return _sync_chat_abort_event.is_set()
+
+        if _is_job_aborted():
+            append_log(
+                f"[Chat] Request cancelled by user prior to model inference (task_id={task_id or 'sync'})."
+            )
             return {
                 "success": False,
                 "aborted": True,
@@ -20546,7 +20626,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         _stream_state = {"in_think": False, "buf": ""}
 
         def _on_stream_token(chunk: str) -> None:
-            if not task_id or not chunk:
+            if not task_id or not chunk or _is_job_aborted():
                 return
             _stream_state["buf"] += chunk
             while _stream_state["buf"]:
@@ -20598,7 +20678,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     break
 
         def _flush_stream_tail() -> None:
-            if not task_id or not _stream_state["buf"]:
+            if not task_id or not _stream_state["buf"] or _is_job_aborted():
                 return
             rem = _stream_state["buf"]
             _stream_state["buf"] = ""
@@ -20606,29 +20686,24 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             _chat_job_manager.emit_event(task_id, ev_t, {"delta": rem})
 
         def _reset_stream_state() -> None:
+            if _is_job_aborted():
+                return
             _stream_state["in_think"] = False
             _stream_state["buf"] = ""
             if task_id:
                 _chat_job_manager.emit_event(task_id, "reset", {})
 
-        def _is_job_aborted() -> bool:
-            if _chat_abort_event.is_set():
-                return True
-            if task_id:
-                cur = _chat_job_manager.get_job(task_id)
-                if cur and cur.get("status") == "aborted":
-                    return True
-            return False
-
         stream_cb = _on_stream_token if task_id else None
         reset_cb = _reset_stream_state if task_id else None
-        abort_cb = _is_job_aborted if task_id else None
+        abort_cb = _is_job_aborted
         turn_t0 = time.monotonic()
         local_metrics: Dict[str, Any] = {}
 
         def _invoke_active_llm(
             sys_p: str, usr_p: str, allow_stream: bool = False
         ) -> Tuple[bool, str]:
+            if _is_job_aborted():
+                return False, "Generation cancelled by user"
             combined_p = f"{sys_p}\n\n{usr_p}"
             cb = stream_cb if allow_stream else None
             rcb = reset_cb if allow_stream else None
@@ -20655,9 +20730,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     max_tokens=ctx_budget.max_tokens,
                     images=images_for_ollama or None,
                     on_token=cb,
+                    on_reset=rcb,
+                    abort_fn=abort_cb,
                 )
                 if ok_c and str(rep_c).strip():
                     return True, rep_c
+                if _is_job_aborted():
+                    return False, "Generation cancelled by user"
             if installed_names:
                 tgt = installed_map.get(req_model_lower) or resolve_local_virtual_model(
                     model, installed_names
@@ -20885,6 +20964,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if ok_cloud:
                     reply_text = res_cloud
                     used_cloud = True
+                elif _is_job_aborted():
+                    return {
+                        "success": False,
+                        "aborted": True,
+                        "error": "Generation cancelled by user",
+                    }
                 else:
                     if reset_cb:
                         reset_cb()
@@ -20968,9 +21053,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             temperature=temp_val,
                             images=images_for_ollama or None,
                             on_token=stream_cb,
+                            on_reset=reset_cb,
+                            abort_fn=abort_cb,
                         )
                         if ok_cloud:
                             reply_text = res_cloud
+                        elif _is_job_aborted():
+                            return {
+                                "success": False,
+                                "aborted": True,
+                                "error": "Generation cancelled by user",
+                            }
                         else:
                             error_msg = (
                                 f"{res_cloud}\n\nTip: You can add a free API key (Gemini, Groq, Cerebras) in the Cloud AI tab, "
@@ -21025,6 +21118,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if ok_cloud:
                     reply_text = res_cloud
                     used_cloud = True
+                elif _is_job_aborted():
+                    return {
+                        "success": False,
+                        "aborted": True,
+                        "error": "Generation cancelled by user",
+                    }
                 else:
                     if reset_cb:
                         reset_cb()
@@ -21087,6 +21186,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 error_msg = res_l
 
         _flush_stream_tail()
+
+        if _is_job_aborted():
+            return {
+                "success": False,
+                "aborted": True,
+                "error": "Generation cancelled by user",
+            }
 
         if error_msg and not reply_text:
             return {"success": False, "error": error_msg}
@@ -21701,7 +21807,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     elif st == "aborted":
                         terminal_ev = (
                             "aborted",
-                            {"error": job.get("error") or "Task stopped by user"},
+                            {
+                                "error": job.get("error") or "Task stopped by user",
+                                "partial_text": job.get("partial_text") or "",
+                                "partial_thinking": job.get("partial_thinking") or "",
+                            },
                         )
                     else:
                         terminal_ev = (
@@ -21722,7 +21832,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         elif st == "aborted":
                             terminal_ev = (
                                 "aborted",
-                                {"error": job.get("error") or "Task stopped by user"},
+                                {
+                                    "error": job.get("error") or "Task stopped by user",
+                                    "partial_text": job.get("partial_text") or "",
+                                    "partial_thinking": job.get("partial_thinking")
+                                    or "",
+                                },
                             )
                         else:
                             terminal_ev = (
