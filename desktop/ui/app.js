@@ -21200,8 +21200,29 @@ function setupDesktopContextMenu() {
   let activeTarget = null;
   let activeSelectedText = "";
 
-  function hideContextMenu() {
-    if (ctxMenu) ctxMenu.classList.add("hidden");
+  function getMenuItems() {
+    return ctxMenu ? Array.from(ctxMenu.querySelectorAll(".ctx-item")) : [];
+  }
+
+  function getFocusableItems() {
+    return getMenuItems().filter((btn) => btn.style.display !== "none" && !btn.disabled);
+  }
+
+  function setRovingFocus(targetBtn) {
+    getMenuItems().forEach((btn) => {
+      btn.setAttribute("tabindex", btn === targetBtn ? "0" : "-1");
+    });
+    if (targetBtn) targetBtn.focus();
+  }
+
+  function hideContextMenu(options = {}) {
+    if (!ctxMenu || ctxMenu.classList.contains("hidden")) return;
+    const { restoreFocus = false } = options || {};
+    ctxMenu.classList.add("hidden");
+    getMenuItems().forEach((btn) => btn.setAttribute("tabindex", "-1"));
+    if (restoreFocus && activeTarget && activeTarget.isConnected && typeof activeTarget.focus === "function") {
+      activeTarget.focus();
+    }
   }
 
   // Intercept Right-Click Globally to Eliminate Browser Devtools/Save-As Menu
@@ -21219,7 +21240,7 @@ function setupDesktopContextMenu() {
 
     // If neither editable nor has selected text, keep clean desktop window feel (no popup)
     if (!isEditable && !activeSelectedText) {
-      hideContextMenu();
+      hideContextMenu({ restoreFocus: false });
       return;
     }
 
@@ -21250,21 +21271,73 @@ function setupDesktopContextMenu() {
     let posX = e.clientX;
     let posY = e.clientY;
 
+    // Keyboard-triggered contextmenu (Shift+F10 / ContextMenu key) reports (0, 0)
+    if (posX === 0 && posY === 0 && activeTarget && typeof activeTarget.getBoundingClientRect === "function") {
+      const rect = activeTarget.getBoundingClientRect();
+      posX = rect.left + Math.min(24, rect.width / 2);
+      posY = rect.bottom + 4;
+    }
+
     if (posX + menuWidth > window.innerWidth) posX = window.innerWidth - menuWidth - 8;
     if (posY + menuHeight > window.innerHeight) posY = window.innerHeight - menuHeight - 8;
 
     ctxMenu.style.left = `${Math.max(8, posX)}px`;
     ctxMenu.style.top = `${Math.max(8, posY)}px`;
+
+    // Move roving focus to the first visible enabled item
+    const focusable = getFocusableItems();
+    if (focusable.length > 0) {
+      setRovingFocus(focusable[0]);
+    }
   });
 
-  // Hide context menu on click or blur
-  window.addEventListener("click", hideContextMenu);
-  window.addEventListener("blur", hideContextMenu);
-  window.addEventListener("resize", hideContextMenu);
+  // Keyboard navigation within context menu (WAI-ARIA APG Menu pattern)
+  ctxMenu?.addEventListener("keydown", (e) => {
+    if (ctxMenu.classList.contains("hidden")) return;
+
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      hideContextMenu({ restoreFocus: true });
+      return;
+    }
+
+    if (e.key === "Tab") {
+      e.preventDefault();
+      hideContextMenu({ restoreFocus: true });
+      return;
+    }
+
+    const focusable = getFocusableItems();
+    if (focusable.length === 0) return;
+
+    const currentIndex = focusable.indexOf(document.activeElement);
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      const nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % focusable.length;
+      setRovingFocus(focusable[nextIndex]);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      const prevIndex = currentIndex === -1 ? focusable.length - 1 : (currentIndex - 1 + focusable.length) % focusable.length;
+      setRovingFocus(focusable[prevIndex]);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setRovingFocus(focusable[0]);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setRovingFocus(focusable[focusable.length - 1]);
+    }
+  });
+
+  // Hide context menu on click, blur, or resize
+  window.addEventListener("click", () => hideContextMenu({ restoreFocus: false }));
+  window.addEventListener("blur", () => hideContextMenu({ restoreFocus: false }));
+  window.addEventListener("resize", () => hideContextMenu({ restoreFocus: false }));
 
   // Context Actions
   ctxCopy?.addEventListener("click", () => {
-    hideContextMenu();
+    hideContextMenu({ restoreFocus: true });
     if (activeSelectedText) {
       copyToClipboard(activeSelectedText);
     } else if (activeTarget && typeof activeTarget.value === "string") {
@@ -21273,7 +21346,7 @@ function setupDesktopContextMenu() {
   });
 
   ctxCut?.addEventListener("click", () => {
-    hideContextMenu();
+    hideContextMenu({ restoreFocus: true });
     if (activeTarget && typeof activeTarget.value === "string") {
       const start = activeTarget.selectionStart || 0;
       const end = activeTarget.selectionEnd || activeTarget.value.length;
@@ -21287,7 +21360,7 @@ function setupDesktopContextMenu() {
   });
 
   ctxPaste?.addEventListener("click", async () => {
-    hideContextMenu();
+    hideContextMenu({ restoreFocus: true });
     if (activeTarget && typeof activeTarget.value === "string") {
       try {
         const text = await navigator.clipboard?.readText();
@@ -21304,7 +21377,7 @@ function setupDesktopContextMenu() {
   });
 
   ctxWebSearch?.addEventListener("click", () => {
-    hideContextMenu();
+    hideContextMenu({ restoreFocus: false });
     if (activeSelectedText) {
       switchTab("search");
       if (typeof executeWebSearch === "function") {
@@ -21314,7 +21387,7 @@ function setupDesktopContextMenu() {
   });
 
   ctxSelectAll?.addEventListener("click", () => {
-    hideContextMenu();
+    hideContextMenu({ restoreFocus: true });
     if (activeTarget && typeof activeTarget.select === "function") {
       activeTarget.focus();
       activeTarget.select();

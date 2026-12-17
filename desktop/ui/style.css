@@ -5630,11 +5630,13 @@ body:has(#floating-download-widget:not(.hidden)) .floating-update-widget { botto
   background: transparent; border: none; border-radius: var(--radius-xs);
   color: var(--text-main); font-size: 12.5px; font-family: inherit; cursor: pointer; text-align: left; width: 100%;
 }
-.ctx-item:hover { background: var(--btn-primary-bg); color: var(--btn-primary-fg); }
+.ctx-item:hover,
+.ctx-item:focus-visible { background: var(--btn-primary-bg); color: var(--btn-primary-fg); }
 .ctx-item:disabled { opacity: 0.35; pointer-events: none; }
 .ctx-icon { width: 14px; height: 14px; flex-shrink: 0; stroke: currentColor; }
 .ctx-shortcut { margin-left: auto; font-size: 10.5px; color: var(--text-dim); font-family: var(--font-mono); }
-.ctx-item:hover .ctx-shortcut { color: var(--btn-primary-fg); opacity: 0.8; }
+.ctx-item:hover .ctx-shortcut,
+.ctx-item:focus-visible .ctx-shortcut { color: var(--btn-primary-fg); opacity: 0.8; }
 .ctx-divider { height: 1px; background: var(--border-subtle); margin: 4px 6px; }
 
 .friendly-error-card { padding: 2px 0; line-height: 1.5; color: var(--text-main); }
