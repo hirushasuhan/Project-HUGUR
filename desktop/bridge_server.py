@@ -5341,65 +5341,70 @@ def get_system_preflight() -> Dict[str, Any]:
     }
 
 
+def _sanitize_bounded_int(
+    raw: Any, *, cap: int, default: Optional[int] = None
+) -> Optional[int]:
+    """Return a positive finite int <= cap, or default (Auto) for None/auto/invalid/non-finite."""
+    if raw is None or isinstance(raw, bool):
+        return default
+    if isinstance(raw, str):
+        cleaned = raw.strip().lower()
+        if not cleaned or cleaned == "auto":
+            return default
+        raw = cleaned
+    if isinstance(raw, float) and not math.isfinite(raw):
+        return default
+    try:
+        val = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if val <= 0:
+        return default
+    return min(val, cap)
+
+
+def _sanitize_temperature(raw: Any, *, default: float = 0.3) -> float:
+    """Return a finite temperature clamped to [0.0, 2.0], or default on invalid/non-finite."""
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return default
+    try:
+        t_val = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(t_val):
+        return default
+    return round(max(0.0, min(2.0, t_val)), 4)
+
+
+def _sanitize_top_p(raw: Any, *, default: Optional[float] = 0.9) -> Optional[float]:
+    """Return a finite top_p in (0.0, 1.0], or default on invalid/non-finite/non-positive."""
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return default
+    try:
+        p_val = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(p_val) or p_val <= 0.0:
+        return default
+    return round(min(1.0, p_val), 4)
+
+
 def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """Validate and normalize per-chat inference overrides from API request payload.
 
     Bounds:
       - 0.0 <= temperature <= 2.0 (default 0.3)
       - 0.0 < top_p <= 1.0 (default 0.9)
-      - max_tokens: positive integer or None (Auto)
-      - num_ctx: positive integer or None (Auto)
+      - max_tokens: positive integer <= 131072 or None (Auto)
+      - num_ctx: positive integer <= 262144 or None (Auto)
       - custom_system_prompt: trimmed string up to 8000 chars
     """
     src = body if isinstance(body, dict) else {}
 
-    temperature = 0.3
-    raw_temp = src.get("temperature")
-    if raw_temp is not None and raw_temp != "" and not isinstance(raw_temp, bool):
-        try:
-            t_val = float(raw_temp)
-            if math.isfinite(t_val):
-                temperature = round(max(0.0, min(2.0, t_val)), 4)
-        except (TypeError, ValueError):
-            temperature = 0.3
-
-    top_p = 0.9
-    raw_top_p = src.get("top_p")
-    if raw_top_p is not None and raw_top_p != "" and not isinstance(raw_top_p, bool):
-        try:
-            p_val = float(raw_top_p)
-            if math.isfinite(p_val) and p_val > 0.0:
-                top_p = round(min(1.0, p_val), 4)
-        except (TypeError, ValueError):
-            top_p = 0.9
-
-    max_tokens: Optional[int] = None
-    raw_max_tok = src.get("max_tokens")
-    if (
-        raw_max_tok is not None
-        and raw_max_tok != ""
-        and not isinstance(raw_max_tok, bool)
-    ):
-        try:
-            m_val = int(raw_max_tok)
-            if m_val > 0:
-                max_tokens = min(m_val, 131072)
-        except (TypeError, ValueError):
-            max_tokens = None
-
-    num_ctx: Optional[int] = None
-    raw_num_ctx = src.get("num_ctx")
-    if (
-        raw_num_ctx is not None
-        and raw_num_ctx != ""
-        and not isinstance(raw_num_ctx, bool)
-    ):
-        try:
-            c_val = int(raw_num_ctx)
-            if c_val > 0:
-                num_ctx = min(c_val, 262144)
-        except (TypeError, ValueError):
-            num_ctx = None
+    temperature = _sanitize_temperature(src.get("temperature"), default=0.3)
+    top_p = _sanitize_top_p(src.get("top_p"), default=0.9)
+    max_tokens = _sanitize_bounded_int(src.get("max_tokens"), cap=131072, default=None)
+    num_ctx = _sanitize_bounded_int(src.get("num_ctx"), cap=262144, default=None)
 
     raw_sys = src.get("custom_system_prompt")
     custom_system_prompt = raw_sys.strip()[:8000] if isinstance(raw_sys, str) else ""
@@ -5418,7 +5423,7 @@ def _execute_local_ollama_query(
     prompt: str,
     temperature: float = 0.3,
     images: Optional[List[str]] = None,
-    num_ctx: int = 4096,
+    num_ctx: Optional[int] = 4096,
     timeout: float = 150.0,
     on_token: Optional[Any] = None,
     abort_fn: Optional[Any] = None,
@@ -5432,25 +5437,34 @@ def _execute_local_ollama_query(
     adm = check_runtime_admission(model_name, size_gb=0.0)
     if not adm["allowed"]:
         return False, adm["reason"]
-    num_ctx = min(num_ctx, int(adm["recommended_ctx_size"]))
+    recommended_ctx = max(1, int(adm["recommended_ctx_size"]))
+    safe_temp = _sanitize_temperature(temperature, default=0.3)
+    safe_top_p = _sanitize_top_p(top_p, default=None)
+    safe_max_tokens = _sanitize_bounded_int(max_tokens, cap=131072, default=None)
+    requested_ctx = _sanitize_bounded_int(num_ctx, cap=262144, default=None)
+    safe_num_ctx = (
+        min(requested_ctx, recommended_ctx)
+        if requested_ctx is not None
+        else recommended_ctx
+    )
     if low_m.startswith("ternary-bonsai") or low_m in {
         m["name"].lower() for m in active_sc.list_installed_gguf_models()
     }:
         llama_max_tokens = (
-            int(max_tokens)
-            if (max_tokens is not None and int(max_tokens) > 0)
-            else min(1200, max(512, num_ctx // 2))
+            min(safe_max_tokens, 32768)
+            if safe_max_tokens is not None
+            else min(1200, max(512, safe_num_ctx // 2))
         )
         return active_sc.query_llama_cpp(
             prompt=prompt,
             model_name=model_name,
-            temperature=temperature,
+            temperature=safe_temp,
             max_tokens=llama_max_tokens,
             min_p=0.0,
             timeout=timeout,
             on_token=on_token,
             abort_fn=abort_fn,
-            top_p=top_p,
+            top_p=safe_top_p,
         )
     # Pre-inference swapper: evict resident llama.cpp / unrelated Ollama models before booting new Ollama model
     try:
@@ -5466,13 +5480,13 @@ def _execute_local_ollama_query(
     ollama_url = "http://127.0.0.1:11434/api/generate"
     use_stream = callable(on_token)
     options: Dict[str, Any] = {
-        "temperature": temperature,
-        "num_ctx": num_ctx,
+        "temperature": safe_temp,
+        "num_ctx": safe_num_ctx,
     }
-    if top_p is not None:
-        options["top_p"] = float(top_p)
-    if max_tokens is not None and int(max_tokens) > 0:
-        options["num_predict"] = int(max_tokens)
+    if safe_top_p is not None:
+        options["top_p"] = safe_top_p
+    if safe_max_tokens is not None:
+        options["num_predict"] = safe_max_tokens
     payload: Dict[str, Any] = {
         "model": model_name,
         "prompt": prompt,

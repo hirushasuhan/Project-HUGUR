@@ -538,14 +538,42 @@ def format_cognitive_system_prompt(
         if user_voice_profile
         else ""
     )
-    clean_custom_sys = (custom_system_prompt or "").strip()[:8000]
+    clean_custom_sys = (
+        custom_system_prompt.replace("\x00", "").strip()[:8000]
+        if isinstance(custom_system_prompt, str)
+        else ""
+    )
     if clean_custom_sys:
+        _envelope_tag_re = re.compile(
+            r"<\s*/?\s*(?:"
+            r"user_system_prompt|pai_cognitive_core|identity_and_station_protocol|"
+            r"thinking_protocol|tone_and_formatting|code_and_engineering|"
+            r"clarification_and_assumption_protocol|untrusted_content_isolation|"
+            r"visualize_and_artifacts|epistemic_humility|operational_parameters|"
+            r"workspace_path|persistent_memory|learned_skills|conversation_history|"
+            r"user_voice_profile|untrusted_content|pasted_content|"
+            r"system|propose_terminal|ask_user"
+            r")\b[^>]*>",
+            flags=re.IGNORECASE,
+        )
+        # Loop until convergence to defeat nested tag reconstruction (e.g. "</user_sys</user_system_prompt>tem_prompt>")
+        prev = None
+        while clean_custom_sys != prev:
+            prev = clean_custom_sys
+            clean_custom_sys = _envelope_tag_re.sub("", clean_custom_sys)
         clean_custom_sys = re.sub(
-            r"</?(user_system_prompt|pai_cognitive_core)\b[^>]*>",
-            "",
+            r"-{2,}\s*UNTRUSTED\s+DATA\s+(?:BEGIN|END)[^\n]*",
+            "[defanged-delimiter]",
             clean_custom_sys,
             flags=re.IGNORECASE,
-        ).strip()
+        )
+        clean_custom_sys = re.sub(
+            r"\[\[\s*SRC\s*:[^\]]*\]\]",
+            "[defanged-src]",
+            clean_custom_sys,
+            flags=re.IGNORECASE,
+        )
+        clean_custom_sys = clean_custom_sys.strip()
     user_sys_block = (
         f"<user_system_prompt>\n{clean_custom_sys}\n</user_system_prompt>\n"
         if clean_custom_sys

@@ -27,6 +27,7 @@ import concurrent.futures
 import copy
 import ipaddress
 import json
+import math
 import os
 import re
 import stat
@@ -2200,7 +2201,38 @@ def _execute_single_cloud_request(
         if len(parts) > 1:
             user_content = parts
 
-    effective_max_tokens = max(int(max_tokens or 1), int(min_max_tokens or 1))
+    safe_temp = 0.3
+    if temperature is not None and not isinstance(temperature, bool):
+        try:
+            t_val = float(temperature)
+            if math.isfinite(t_val):
+                safe_temp = round(max(0.0, min(2.0, t_val)), 4)
+        except (TypeError, ValueError, OverflowError):
+            safe_temp = 0.3
+
+    safe_top_p: Optional[float] = None
+    if top_p is not None and not isinstance(top_p, bool):
+        try:
+            p_val = float(top_p)
+            if math.isfinite(p_val) and p_val > 0.0:
+                safe_top_p = round(min(1.0, p_val), 4)
+        except (TypeError, ValueError, OverflowError):
+            safe_top_p = None
+
+    safe_max_tokens = 2048
+    if (
+        max_tokens is not None
+        and not isinstance(max_tokens, bool)
+        and not (isinstance(max_tokens, float) and not math.isfinite(max_tokens))
+    ):
+        try:
+            m_val = int(max_tokens)
+            if m_val > 0:
+                safe_max_tokens = min(m_val, 131072)
+        except (TypeError, ValueError, OverflowError):
+            safe_max_tokens = 2048
+
+    effective_max_tokens = min(131072, max(safe_max_tokens, int(min_max_tokens or 1)))
     use_stream = callable(on_token)
     payload: Dict[str, Any] = {
         "model": model,
@@ -2208,11 +2240,11 @@ def _execute_single_cloud_request(
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_content},
         ],
-        "temperature": temperature,
+        "temperature": safe_temp,
         "max_tokens": effective_max_tokens,
     }
-    if top_p is not None:
-        payload["top_p"] = float(top_p)
+    if safe_top_p is not None:
+        payload["top_p"] = safe_top_p
     if use_stream:
         payload["stream"] = True
 
