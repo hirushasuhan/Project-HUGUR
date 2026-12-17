@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
+import os  # noqa: F401
 import re
 import threading
 import time
@@ -24,9 +24,11 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
     from research import ingest
+    from research.atomic_io import atomic_write_text
     from research.thinking_engine import _extract_topic_salience_terms
 else:
     import ingest
+    from atomic_io import atomic_write_text
     from thinking_engine import _extract_topic_salience_terms
 
 
@@ -896,13 +898,17 @@ class ConversationDAG:
         return dag
 
     def save(self, sessions_dir: Path) -> Path:
-        base = Path(sessions_dir).resolve()
-        base.mkdir(parents=True, exist_ok=True)
-        target = (base / f"{self.session_id}_dag.json").resolve()
-        if not target.is_relative_to(base) or ingest._is_symlink_or_reparse(
-            str(target)
-        ):
+        raw_sessions_dir = Path(sessions_dir)
+        if ingest._is_symlink_or_reparse(str(raw_sessions_dir)):
             raise ValueError("Unsafe DAG session path rejected.")
+        base = raw_sessions_dir.resolve()
+        raw_target = base / f"{self.session_id}_dag.json"
+        if ingest._is_symlink_or_reparse(str(raw_target)):
+            raise ValueError("Unsafe DAG session path rejected.")
+        target = raw_target.resolve()
+        if not target.is_relative_to(base):
+            raise ValueError("Unsafe DAG session path rejected.")
+        base.mkdir(parents=True, exist_ok=True)
 
         # Screen top-level metadata fail-closed (T48)
         meta_json = self._serialize_compact(
@@ -963,20 +969,7 @@ class ConversationDAG:
         self._verified_turn_digests = new_turn_digests
 
         with _DAG_LOCK:
-            tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
-            tmp.write_text(raw_json, encoding="utf-8")
-            for attempt in range(4):
-                try:
-                    os.replace(tmp, target)
-                    break
-                except PermissionError:
-                    if attempt == 3:
-                        try:
-                            tmp.unlink(missing_ok=True)
-                        except OSError:
-                            pass
-                        raise
-                    time.sleep(0.02 * (attempt + 1))
+            atomic_write_text(target, raw_json)
         return target
 
     @classmethod
@@ -985,13 +978,15 @@ class ConversationDAG:
             re.sub(r"[^a-zA-Z0-9_\-]", "_", (session_id or "default").strip())
             or "default"
         )
-        base = Path(sessions_dir).resolve()
-        target = (base / f"{clean_sid}_dag.json").resolve()
-        if (
-            not target.is_relative_to(base)
-            or ingest._is_symlink_or_reparse(str(target))
-            or not target.is_file()
-        ):
+        raw_sessions_dir = Path(sessions_dir)
+        if ingest._is_symlink_or_reparse(str(raw_sessions_dir)):
+            return cls(session_id=clean_sid)
+        base = raw_sessions_dir.resolve()
+        raw_target = base / f"{clean_sid}_dag.json"
+        if ingest._is_symlink_or_reparse(str(raw_target)):
+            return cls(session_id=clean_sid)
+        target = raw_target.resolve()
+        if not target.is_relative_to(base) or not target.is_file():
             return cls(session_id=clean_sid)
         try:
             payload = json.loads(target.read_text(encoding="utf-8"))

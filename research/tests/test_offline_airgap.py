@@ -409,6 +409,8 @@ class TestOfflineAirGapDirect(unittest.TestCase):
                 self.assertEqual(status, 200)
                 _, kwargs = mock_open.call_args
                 self.assertTrue(kwargs.get("allow_loopback"))
+                self.assertTrue(kwargs.get("redirect_allow_loopback"))
+                self.assertEqual(kwargs.get("allowed_loopback_ports"), (11434, 3001))
                 self.assertFalse(kwargs.get("redirect_allow_private"))
 
             with patch.object(
@@ -422,9 +424,114 @@ class TestOfflineAirGapDirect(unittest.TestCase):
                 self.assertTrue(ok_probe)
                 _, probe_kwargs = mock_probe_open.call_args
                 self.assertTrue(probe_kwargs.get("allow_loopback"))
+                self.assertTrue(probe_kwargs.get("redirect_allow_loopback"))
+                self.assertEqual(
+                    probe_kwargs.get("allowed_loopback_ports"), (11434, 3001)
+                )
                 self.assertFalse(probe_kwargs.get("redirect_allow_private"))
 
             mock_dns.assert_not_called()
+
+    def test_query_cloud_ai_and_test_provider_connection_vetted_loopback_offline(self):
+        from research import cloud_ai
+        from research.quota_engine import QuotaLedger
+
+        class _LocalChatResp:
+            headers = {"Content-Type": "application/json"}
+
+            def read(self, n=-1):
+                return b'{"choices":[{"message":{"content":"PONG"}}]}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        fresh_ledger = QuotaLedger(persistent=False)
+
+        with (
+            patch(
+                "socket.getaddrinfo",
+                side_effect=AssertionError("DNS must not be called offline"),
+            ) as mock_dns,
+            patch.object(QuotaLedger, "get_instance", return_value=fresh_ledger),
+            patch.object(
+                cloud_ai, "_guarded_urlopen", return_value=_LocalChatResp()
+            ) as mock_open,
+        ):
+            for vetted_url in (
+                "http://127.0.0.1:11434/v1/chat/completions",
+                "http://127.0.0.1:3001/v1/chat/completions",
+            ):
+                # 1. query_cloud_ai succeeds via custom_endpoint in Offline Mode
+                with patch.object(
+                    cloud_ai,
+                    "load_cloud_config",
+                    return_value={
+                        "keys": {},
+                        "configured_models": [],
+                        "custom_endpoint": vetted_url,
+                    },
+                ):
+                    ok_q, reply_q = cloud_ai.query_cloud_ai(
+                        "Say hi", model="local-gw-model", provider="custom"
+                    )
+                    self.assertTrue(ok_q, reply_q)
+                    self.assertEqual(reply_q, "PONG")
+
+                # 2. test_provider_connection succeeds against vetted loopback URL in Offline Mode
+                ok_p, msg_p, _ = cloud_ai.test_provider_connection(
+                    provider="custom",
+                    provider_url=vetted_url,
+                    model_name="local-gw-model",
+                )
+                self.assertTrue(ok_p, msg_p)
+                self.assertIn("Connection verified", msg_p)
+
+            # Verify no cooldowns were recorded for remote fallback providers skipped in Offline Mode
+            self.assertEqual(fresh_ledger._cooldowns, {})
+            self.assertTrue(mock_open.called)
+
+            # Negative controls: remote endpoints and non-vetted loopback ports fail closed offline
+            mock_open.reset_mock()
+            for blocked_url in (
+                "https://api.openai.com/v1/chat/completions",
+                "http://127.0.0.1:8080/v1/chat/completions",
+            ):
+                ok_bp, msg_bp, lat_bp = cloud_ai.test_provider_connection(
+                    provider="custom",
+                    provider_url=blocked_url,
+                    key="".join(["sk-test-", "offline001"]),
+                )
+                self.assertFalse(ok_bp)
+                self.assertEqual(lat_bp, 0.0)
+                self.assertIn("Offline Mode", msg_bp)
+
+                with patch.object(
+                    cloud_ai,
+                    "load_cloud_config",
+                    return_value={
+                        "keys": {},
+                        "configured_models": [
+                            {
+                                "provider": "custom",
+                                "model_name": "blocked-offline-model",
+                                "provider_url": blocked_url,
+                                "api_key": "".join(["sk-test-", "offline002"]),
+                            }
+                        ],
+                    },
+                ):
+                    ok_bq, msg_bq = cloud_ai.query_cloud_ai(
+                        "Say hi", model="blocked-offline-model"
+                    )
+                    self.assertFalse(ok_bq)
+                    self.assertIn("Offline Mode", msg_bq)
+
+            mock_open.assert_not_called()
+            mock_dns.assert_not_called()
+            self.assertEqual(fresh_ledger._cooldowns, {})
 
     def test_graphql_client_and_tools_fail_closed_offline_without_network(self):
         with (
@@ -1201,6 +1308,51 @@ class TestDesktopLocalFirstDefaultsAndPersistence(unittest.TestCase):
         self.assertIn("Online · Prompts sent to web APIs", app_js)
         self.assertIn(
             "Online + Fact-Check · Prompts and replies sent to web APIs", app_js
+        )
+
+    def test_ui_unified_consent_routing_and_inline_offline_recovery(self):
+        ui_dir = REPO_ROOT / "desktop" / "ui"
+        index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+
+        # 1. Shared top-level consent modal helper accessible across views
+        self.assertIn("\nfunction openOnlineConsentModal(mode, options)", app_js)
+        self.assertIn("\nfunction initOnlineConsentModal()", app_js)
+
+        # 2. Skills tab intercepts internet & factcheck enables via openOnlineConsentModal
+        #    and rolls back failed /api/skills/toggle calls with warning toast
+        self.assertIn('if (skill.id === "internet") {', app_js)
+        self.assertIn('openOnlineConsentModal("internet");', app_js)
+        self.assertIn('if (skill.id === "factcheck") {', app_js)
+        self.assertIn(
+            'openOnlineConsentModal(isInternetOnline() ? "factcheck" : "factcheck_and_internet");',
+            app_js,
+        )
+        self.assertIn("e.target.checked = !val;", app_js)
+        self.assertIn(
+            'showToast(d.error || `Failed to toggle skill "${skill.name}"`, "warning", "Skill Toggle Blocked");',
+            app_js,
+        )
+
+        # 3. Negative control: updateInternetUIState must not disable #toggle-factcheck offline
+        self.assertNotIn("toggleFactcheck.disabled = true;", app_js)
+        self.assertIn("toggleFactcheck.disabled = false;", app_js)
+        self.assertIn('lbl.classList.add("is-offline-dependent");', app_js)
+
+        # 4. Inline recovery CTA in Web Search offline banner and Cloud AI view
+        self.assertIn('id="btn-search-enable-online"', app_js)
+        self.assertIn("Enable Online Mode...", app_js)
+        self.assertIn('id="cloud-offline-banner"', index_html)
+        self.assertIn('id="btn-cloud-enable-online"', index_html)
+        self.assertIn(
+            'cloudOfflineBanner.classList.toggle("hidden", Boolean(isOnline));', app_js
+        )
+
+        # 5. Cloud AI provider hub shows Offline (Air-Gap) badge and gates model switch & ping
+        self.assertIn('statusText = "Offline (Air-Gap)";', app_js)
+        self.assertIn('statusClass = "status-offline";', app_js)
+        self.assertIn(
+            "if (!isInternetOnline() && isCloudModelName(modelName)) {", app_js
         )
 
 
