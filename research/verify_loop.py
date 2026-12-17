@@ -28,7 +28,6 @@ from __future__ import annotations
 import ast
 import hashlib
 import hmac
-import inspect
 import json
 import math
 import os
@@ -37,7 +36,6 @@ import secrets
 import shutil
 import stat
 import sys
-import tempfile
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -47,19 +45,14 @@ _CURR_DIR = os.path.dirname(os.path.abspath(__file__))
 if _CURR_DIR not in sys.path:
     sys.path.insert(0, _CURR_DIR)
 
-from value_codec import (
+from sandbox import get_sandbox, is_sandbox_supported  # noqa: E402
+from value_codec import (  # noqa: E402
     MAX_COLLECTION_LENGTH,
     MAX_INT64,
     MAX_ITEM_COUNT,
     MAX_RECURSION_DEPTH,
     MIN_INT64,
-    CodecError,
-    EqualityHijackError,
-    decode_value,
-    encode_value,
 )
-
-from sandbox import get_sandbox, is_sandbox_supported
 
 MAX_VERDICT_STREAM_BYTES = 1_048_576
 MAX_VERDICT_FRAME_BYTES = 262_144
@@ -67,19 +60,21 @@ MAX_VERDICT_COUNT_VALUE = 1_000_000
 MAX_EXTRACTED_STATEMENTS = 50
 
 
-
 class TestMutationError(RuntimeError):
     """Raised when frozen test code is modified during the verification or repair loop."""
+
     pass
 
 
 class VacuousTestError(ValueError):
     """Raised when a candidate test suite passes against a trivial stub implementation."""
+
     pass
 
 
 class TestSyntaxError(ValueError):
     """Raised when a candidate test suite has invalid Python syntax."""
+
     pass
 
 
@@ -105,6 +100,7 @@ class FrozenTestSuite:
     Immutable representation of a frozen test suite.
     Guarantees test code integrity across repair cycles.
     """
+
     test_code: str
     test_hash: str
     source: str  # "user" or "model"
@@ -126,11 +122,19 @@ class FrozenTestSuite:
 
         # H3: Normalize top-level test function invocations into `if __name__ == '__main__':`
         # Prevents import-time execution crashes during module load while preserving standalone script capability
-        test_func_names = {node.name for node in tree.body if isinstance(node, ast.FunctionDef) and node.name.startswith("test")}
+        test_func_names = {
+            node.name
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name.startswith("test")
+        }
         main_calls = []
         new_body = []
         for stmt in tree.body:
-            if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call) and isinstance(stmt.value.func, ast.Name):
+            if (
+                isinstance(stmt, ast.Expr)
+                and isinstance(stmt.value, ast.Call)
+                and isinstance(stmt.value.func, ast.Name)
+            ):
                 if stmt.value.func.id in test_func_names:
                     main_calls.append(stmt)
                     continue
@@ -161,13 +165,15 @@ class FrozenTestSuite:
                 expected_ids.append(node.name)
             elif isinstance(node, ast.ClassDef):
                 is_tc = any(
-                    (isinstance(base, ast.Name) and base.id == "TestCase") or
-                    (isinstance(base, ast.Attribute) and base.attr == "TestCase")
+                    (isinstance(base, ast.Name) and base.id == "TestCase")
+                    or (isinstance(base, ast.Attribute) and base.attr == "TestCase")
                     for base in node.bases
                 )
                 if is_tc:
                     for sub in node.body:
-                        if isinstance(sub, ast.FunctionDef) and sub.name.startswith("test"):
+                        if isinstance(sub, ast.FunctionDef) and sub.name.startswith(
+                            "test"
+                        ):
                             expected_ids.append(f"{node.name}.{sub.name}")
             elif isinstance(node, ast.Assert):
                 has_module_assert = True
@@ -177,11 +183,15 @@ class FrozenTestSuite:
                 assertions += 1
             elif isinstance(node, ast.Call):
                 # Check for unittest assertions (self.assertEqual, etc.)
-                if isinstance(node.func, ast.Attribute) and node.func.attr.startswith("assert"):
+                if isinstance(node.func, ast.Attribute) and node.func.attr.startswith(
+                    "assert"
+                ):
                     assertions += 1
                 elif isinstance(node.func, ast.Name):
                     symbols.add(node.func.id)
-                elif isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+                elif isinstance(node.func, ast.Attribute) and isinstance(
+                    node.func.value, ast.Name
+                ):
                     if node.func.value.id in ("solution", "sol"):
                         symbols.add(node.func.attr)
 
@@ -218,6 +228,7 @@ class FrozenTestSuite:
 @dataclass
 class StubProbeResult:
     """Outcome of running the stub probe across the stub family."""
+
     passed: bool  # True = non-vacuous (failed with AssertionError across stubs); False = vacuous/invalid
     detail: str
     failing_stub: Optional[str] = None
@@ -228,6 +239,7 @@ class StubProbeResult:
 @dataclass
 class TestExecutionResult:
     """Outcome of running a candidate solution against the frozen test suite."""
+
     passed: bool
     status: str  # "PASS", "FAIL", "ERROR", "timeout", "mutation_error", "INTEGRITY_VIOLATION"
     exit_code: int
@@ -245,6 +257,7 @@ class TestExecutionResult:
 @dataclass
 class RepairIteration:
     """Single iteration of the bounded repair loop."""
+
     iteration: int
     solution_code: str
     test_result: TestExecutionResult
@@ -255,6 +268,7 @@ class RepairIteration:
 @dataclass
 class RepairLoopResult:
     """Outcome of running the bounded repair loop across at most 3 repair attempts."""
+
     success: bool
     final_solution: str
     iterations: List[RepairIteration]
@@ -295,11 +309,42 @@ def generate_stub_code(symbols: Tuple[str, ...], stub_name: str, stub_body: str)
 
 
 _FORBIDDEN_EXAMPLE_NAMES: Set[str] = {
-    "open", "eval", "exec", "compile", "__import__", "system", "popen",
-    "getattr", "setattr", "delattr", "globals", "locals", "vars", "input",
-    "breakpoint", "print", "int", "float", "str", "bytes", "bool", "list",
-    "tuple", "set", "dict", "frozenset", "type", "object", "super",
-    "os", "sys", "subprocess", "shutil", "pathlib", "socket", "urllib",
+    "open",
+    "eval",
+    "exec",
+    "compile",
+    "__import__",
+    "system",
+    "popen",
+    "getattr",
+    "setattr",
+    "delattr",
+    "globals",
+    "locals",
+    "vars",
+    "input",
+    "breakpoint",
+    "print",
+    "int",
+    "float",
+    "str",
+    "bytes",
+    "bool",
+    "list",
+    "tuple",
+    "set",
+    "dict",
+    "frozenset",
+    "type",
+    "object",
+    "super",
+    "os",
+    "sys",
+    "subprocess",
+    "shutil",
+    "pathlib",
+    "socket",
+    "urllib",
 }
 
 
@@ -371,7 +416,9 @@ def _is_safe_literal(
             if not allow_inexact_floats and round(node.value, 2) != node.value:
                 return False
         if isinstance(node.value, str):
-            if "\0" in node.value or any(0xD800 <= ord(c) <= 0xDFFF for c in node.value):
+            if "\0" in node.value or any(
+                0xD800 <= ord(c) <= 0xDFFF for c in node.value
+            ):
                 return False
         if isinstance(node.value, bytes) and b"\0" in node.value:
             return False
@@ -410,7 +457,10 @@ def _is_safe_literal(
     if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
         if len(node.elts) > MAX_COLLECTION_LENGTH:
             return False
-        return all(_is_safe_literal(elt, allowed_vars, allow_inexact_floats, depth + 1) for elt in node.elts)
+        return all(
+            _is_safe_literal(elt, allowed_vars, allow_inexact_floats, depth + 1)
+            for elt in node.elts
+        )
 
     if isinstance(node, ast.Dict):
         if len(node.keys) > MAX_COLLECTION_LENGTH:
@@ -422,7 +472,12 @@ def _is_safe_literal(
             for k, v in zip(node.keys, node.values)
         )
 
-    if allowed_vars and isinstance(node, ast.Name) and node.id in allowed_vars and _is_valid_example_identifier(node.id):
+    if (
+        allowed_vars
+        and isinstance(node, ast.Name)
+        and node.id in allowed_vars
+        and _is_valid_example_identifier(node.id)
+    ):
         return True
 
     return False
@@ -443,36 +498,59 @@ def _is_safe_numeric_literal(node: ast.AST, allowed_vars: Set[str]) -> bool:
             return math.isfinite(node.value)
         return False
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
-        if isinstance(node.operand, ast.Constant) and not isinstance(node.operand.value, bool):
+        if isinstance(node.operand, ast.Constant) and not isinstance(
+            node.operand.value, bool
+        ):
             op_val = node.operand.value
             if isinstance(op_val, int):
                 signed_val = -op_val if isinstance(node.op, ast.USub) else op_val
                 return MIN_INT64 <= signed_val <= MAX_INT64
             if isinstance(op_val, float):
                 return math.isfinite(op_val)
-    if allowed_vars and isinstance(node, ast.Name) and node.id in allowed_vars and _is_valid_example_identifier(node.id):
+    if (
+        allowed_vars
+        and isinstance(node, ast.Name)
+        and node.id in allowed_vars
+        and _is_valid_example_identifier(node.id)
+    ):
         return True
     return False
 
 
-def _is_safe_entry_call(node: ast.AST, entry_point: str, allowed_vars: Set[str]) -> bool:
+def _is_safe_entry_call(
+    node: ast.AST, entry_point: str, allowed_vars: Set[str]
+) -> bool:
     """
     Returns True only if `node` is a direct call `entry_point(...)` where every
     positional and keyword argument is a safe literal, literal container, or allowed variable.
     """
-    if not entry_point or entry_point.startswith("_") or entry_point in _FORBIDDEN_EXAMPLE_NAMES or not _is_valid_example_identifier(entry_point):
+    if (
+        not entry_point
+        or entry_point.startswith("_")
+        or entry_point in _FORBIDDEN_EXAMPLE_NAMES
+        or not _is_valid_example_identifier(entry_point)
+    ):
         return False
     if not isinstance(node, ast.Call):
         return False
-    if not isinstance(node.func, ast.Name) or node.func.id != entry_point or not _is_valid_example_identifier(node.func.id):
+    if (
+        not isinstance(node.func, ast.Name)
+        or node.func.id != entry_point
+        or not _is_valid_example_identifier(node.func.id)
+    ):
         return False
-    if len(node.args) > MAX_COLLECTION_LENGTH or len(node.keywords) > MAX_COLLECTION_LENGTH:
+    if (
+        len(node.args) > MAX_COLLECTION_LENGTH
+        or len(node.keywords) > MAX_COLLECTION_LENGTH
+    ):
         return False
     for arg in node.args:
         if not _is_safe_literal(arg, allowed_vars, allow_inexact_floats=True):
             return False
     for kw in node.keywords:
-        if kw.arg is None or not _is_safe_literal(kw.value, allowed_vars, allow_inexact_floats=True):
+        if kw.arg is None or not _is_safe_literal(
+            kw.value, allowed_vars, allow_inexact_floats=True
+        ):
             return False
     return True
 
@@ -486,8 +564,11 @@ def _infer_entry_point(prompt: str, section: str) -> Optional[str]:
         r"\bfunction\s+`?([^\s()`,]+)`?",
     ):
         matches = [
-            m for m in re.findall(pat, header)
-            if _is_valid_example_identifier(m) and not m.startswith("_") and m not in _FORBIDDEN_EXAMPLE_NAMES
+            m
+            for m in re.findall(pat, header)
+            if _is_valid_example_identifier(m)
+            and not m.startswith("_")
+            and m not in _FORBIDDEN_EXAMPLE_NAMES
         ]
         if matches:
             return matches[0]
@@ -495,7 +576,9 @@ def _infer_entry_point(prompt: str, section: str) -> Optional[str]:
     sec_matches = [
         m
         for m in re.findall(r"^\s*`?([^\s()`,]+)`?\s*\(", section, re.MULTILINE)
-        if _is_valid_example_identifier(m) and not m.startswith("_") and m not in _FORBIDDEN_EXAMPLE_NAMES
+        if _is_valid_example_identifier(m)
+        and not m.startswith("_")
+        and m not in _FORBIDDEN_EXAMPLE_NAMES
     ]
     if sec_matches:
         return sec_matches[0]
@@ -528,7 +611,12 @@ def extract_example_assertions(
 
     if not entry_point:
         entry_point = _infer_entry_point(prompt, section)
-    if not entry_point or entry_point.startswith("_") or entry_point in _FORBIDDEN_EXAMPLE_NAMES or not _is_valid_example_identifier(entry_point):
+    if (
+        not entry_point
+        or entry_point.startswith("_")
+        or entry_point in _FORBIDDEN_EXAMPLE_NAMES
+        or not _is_valid_example_identifier(entry_point)
+    ):
         return []
 
     lines = section.splitlines()
@@ -537,7 +625,12 @@ def extract_example_assertions(
         stripped = line.strip()
         if not stripped:
             continue
-        if not line.startswith(" ") and not line.startswith("\t") and example_lines and ":" in stripped:
+        if (
+            not line.startswith(" ")
+            and not line.startswith("\t")
+            and example_lines
+            and ":" in stripped
+        ):
             break
         example_lines.append(stripped)
 
@@ -594,7 +687,11 @@ def extract_example_assertions(
             continue
 
         # Skip lines marked as approximate in comments
-        if comment_part and re.search(r"\b(approx|approximately|roughly|about|estimate|rounded)\b|~", comment_part, re.IGNORECASE):
+        if comment_part and re.search(
+            r"\b(approx|approximately|roughly|about|estimate|rounded)\b|~",
+            comment_part,
+            re.IGNORECASE,
+        ):
             continue
 
         # Pattern 1: Arrow assertion: `expr -> expected`
@@ -607,16 +704,19 @@ def extract_example_assertions(
                 expected_ast = ast.parse(expected, mode="eval").body
                 if not _is_safe_entry_call(expr_ast, entry_point, allowed_vars):
                     continue
-                if not _is_safe_literal(expected_ast, allowed_vars=None, allow_inexact_floats=False):
+                if not _is_safe_literal(
+                    expected_ast, allowed_vars=None, allow_inexact_floats=False
+                ):
                     continue
                 is_scalar_float = (
-                    (isinstance(expected_ast, ast.Constant) and isinstance(expected_ast.value, float) and not isinstance(expected_ast.value, bool))
-                    or (
-                        isinstance(expected_ast, ast.UnaryOp)
-                        and isinstance(expected_ast.op, (ast.USub, ast.UAdd))
-                        and isinstance(expected_ast.operand, ast.Constant)
-                        and isinstance(expected_ast.operand.value, float)
-                    )
+                    isinstance(expected_ast, ast.Constant)
+                    and isinstance(expected_ast.value, float)
+                    and not isinstance(expected_ast.value, bool)
+                ) or (
+                    isinstance(expected_ast, ast.UnaryOp)
+                    and isinstance(expected_ast.op, (ast.USub, ast.UAdd))
+                    and isinstance(expected_ast.operand, ast.Constant)
+                    and isinstance(expected_ast.operand.value, float)
                 )
                 if is_scalar_float:
                     candidate = (
@@ -628,7 +728,14 @@ def extract_example_assertions(
                 if not _try_append(candidate):
                     break
                 continue
-            except (SyntaxError, ValueError, TypeError, OverflowError, RecursionError, MemoryError):
+            except (
+                SyntaxError,
+                ValueError,
+                TypeError,
+                OverflowError,
+                RecursionError,
+                MemoryError,
+            ):
                 continue
 
         # Pattern 2: Direct comparison assertion: e.g. `call(...) > 0` or `call(...) == ...`
@@ -636,17 +743,33 @@ def extract_example_assertions(
             if entry_point in clean_blk:
                 try:
                     expr_ast = ast.parse(clean_blk, mode="eval").body
-                    if isinstance(expr_ast, ast.Compare) and len(expr_ast.ops) == 1 and len(expr_ast.comparators) == 1:
+                    if (
+                        isinstance(expr_ast, ast.Compare)
+                        and len(expr_ast.ops) == 1
+                        and len(expr_ast.comparators) == 1
+                    ):
                         left_node = expr_ast.left
                         right_node = expr_ast.comparators[0]
-                        has_entry_call = _is_safe_entry_call(left_node, entry_point, allowed_vars) or _is_safe_entry_call(right_node, entry_point, allowed_vars)
+                        has_entry_call = _is_safe_entry_call(
+                            left_node, entry_point, allowed_vars
+                        ) or _is_safe_entry_call(right_node, entry_point, allowed_vars)
                         if not has_entry_call:
                             continue
-                        if isinstance(expr_ast.ops[0], (ast.Gt, ast.Lt, ast.GtE, ast.LtE)):
-                            left_is_call = _is_safe_entry_call(left_node, entry_point, allowed_vars)
-                            right_is_call = _is_safe_entry_call(right_node, entry_point, allowed_vars)
-                            left_ok = left_is_call or _is_safe_numeric_literal(left_node, allowed_vars)
-                            right_ok = right_is_call or _is_safe_numeric_literal(right_node, allowed_vars)
+                        if isinstance(
+                            expr_ast.ops[0], (ast.Gt, ast.Lt, ast.GtE, ast.LtE)
+                        ):
+                            left_is_call = _is_safe_entry_call(
+                                left_node, entry_point, allowed_vars
+                            )
+                            right_is_call = _is_safe_entry_call(
+                                right_node, entry_point, allowed_vars
+                            )
+                            left_ok = left_is_call or _is_safe_numeric_literal(
+                                left_node, allowed_vars
+                            )
+                            right_ok = right_is_call or _is_safe_numeric_literal(
+                                right_node, allowed_vars
+                            )
                             if not (left_ok and right_ok):
                                 continue
                             lhs = ast.get_source_segment(clean_blk, left_node)
@@ -661,43 +784,72 @@ def extract_example_assertions(
                                     break
                                 continue
                         elif isinstance(expr_ast.ops[0], ast.Eq):
-                            left_ok = _is_safe_entry_call(left_node, entry_point, allowed_vars) or _is_safe_literal(left_node, allowed_vars, allow_inexact_floats=False)
-                            right_ok = _is_safe_entry_call(right_node, entry_point, allowed_vars) or _is_safe_literal(right_node, allowed_vars, allow_inexact_floats=False)
+                            left_ok = _is_safe_entry_call(
+                                left_node, entry_point, allowed_vars
+                            ) or _is_safe_literal(
+                                left_node, allowed_vars, allow_inexact_floats=False
+                            )
+                            right_ok = _is_safe_entry_call(
+                                right_node, entry_point, allowed_vars
+                            ) or _is_safe_literal(
+                                right_node, allowed_vars, allow_inexact_floats=False
+                            )
                             if not (left_ok and right_ok):
                                 continue
                             candidate = f"assert {clean_blk}"
                             if not _try_append(candidate):
                                 break
                             continue
-                except (SyntaxError, ValueError, TypeError, OverflowError, RecursionError, MemoryError):
+                except (
+                    SyntaxError,
+                    ValueError,
+                    TypeError,
+                    OverflowError,
+                    RecursionError,
+                    MemoryError,
+                ):
                     continue
 
         # Pattern 3: Variable assignment: `var = <safe_literal_or_container>`
         if "=" in clean_blk and not clean_blk.startswith("assert"):
             try:
                 parsed_stmt = ast.parse(clean_blk)
-                if len(parsed_stmt.body) == 1 and isinstance(parsed_stmt.body[0], ast.Assign):
+                if len(parsed_stmt.body) == 1 and isinstance(
+                    parsed_stmt.body[0], ast.Assign
+                ):
                     assign_node = parsed_stmt.body[0]
-                    if len(assign_node.targets) == 1 and isinstance(assign_node.targets[0], ast.Name):
+                    if len(assign_node.targets) == 1 and isinstance(
+                        assign_node.targets[0], ast.Name
+                    ):
                         var_name = assign_node.targets[0].id
                         if (
                             not var_name.startswith("_")
                             and var_name != entry_point
                             and var_name not in _FORBIDDEN_EXAMPLE_NAMES
                             and _is_valid_example_identifier(var_name)
-                            and _is_safe_literal(assign_node.value, allowed_vars, allow_inexact_floats=False)
+                            and _is_safe_literal(
+                                assign_node.value,
+                                allowed_vars,
+                                allow_inexact_floats=False,
+                            )
                         ):
                             allowed_vars.add(var_name)
                             if not _try_append(clean_blk):
                                 break
                             continue
-            except (SyntaxError, ValueError, TypeError, OverflowError, RecursionError, MemoryError):
+            except (
+                SyntaxError,
+                ValueError,
+                TypeError,
+                OverflowError,
+                RecursionError,
+                MemoryError,
+            ):
                 continue
 
     if not any(s.startswith("assert ") for s in statements):
         return []
     return statements
-
 
 
 def append_canonical_example_tests(
@@ -709,7 +861,11 @@ def append_canonical_example_tests(
     Appends non-droppable canonical example assertions (`test_pai_canonical_examples`)
     extracted from `task_prompt` to `test_code` if valid examples exist (H1).
     """
-    if not test_code or not task_prompt or "def test_pai_canonical_examples" in test_code:
+    if (
+        not test_code
+        or not task_prompt
+        or "def test_pai_canonical_examples" in test_code
+    ):
         return test_code
 
     ep = entry_point
@@ -719,8 +875,11 @@ def append_canonical_example_tests(
         ep = _infer_entry_point(task_prompt, section)
     if not ep:
         imp_matches = [
-            m for m in re.findall(r"\bfrom\s+solution\s+import\s+([^\s(),]+)", test_code)
-            if _is_valid_example_identifier(m) and not m.startswith("_") and m not in _FORBIDDEN_EXAMPLE_NAMES
+            m
+            for m in re.findall(r"\bfrom\s+solution\s+import\s+([^\s(),]+)", test_code)
+            if _is_valid_example_identifier(m)
+            and not m.startswith("_")
+            and m not in _FORBIDDEN_EXAMPLE_NAMES
         ]
         if imp_matches:
             ep = imp_matches[0]
@@ -730,6 +889,7 @@ def append_canonical_example_tests(
 
     if os.environ.get("PAI_USE_RUST_CORE", "0").lower() in ("1", "true", "yes"):
         import pai_core_bridge
+
         stmts = pai_core_bridge.extract_example_assertions(task_prompt, entry_point=ep)
     else:
         stmts = extract_example_assertions(task_prompt, entry_point=ep)
@@ -737,7 +897,9 @@ def append_canonical_example_tests(
         return test_code
 
     body_lines = [f"    from solution import {ep}"] + [f"    {s}" for s in stmts]
-    canonical_fn = "\n\ndef test_pai_canonical_examples():\n" + "\n".join(body_lines) + "\n"
+    canonical_fn = (
+        "\n\ndef test_pai_canonical_examples():\n" + "\n".join(body_lines) + "\n"
+    )
     combined = test_code.rstrip() + canonical_fn
     try:
         ast.parse(combined, filename="test_suite.py")
@@ -746,16 +908,24 @@ def append_canonical_example_tests(
         return test_code
 
 
-def format_authenticated_verdict_frame(verdict_payload: Dict[str, Any], hmac_key: str) -> str:
+def format_authenticated_verdict_frame(
+    verdict_payload: Dict[str, Any], hmac_key: str
+) -> str:
     """
     Signs a verdict payload dictionary using HMAC-SHA256 over canonical sorted-keys JSON
     and wraps it in the single-frame `---PAI_VERDICT_START---` / `---PAI_VERDICT_END---` markers.
     """
     payload_without_mac = {k: v for k, v in verdict_payload.items() if k != "mac"}
     canonical_bytes = json.dumps(payload_without_mac, sort_keys=True).encode("utf-8")
-    mac_sig = hmac.new(hmac_key.encode("utf-8"), canonical_bytes, hashlib.sha256).hexdigest()
+    mac_sig = hmac.new(
+        hmac_key.encode("utf-8"), canonical_bytes, hashlib.sha256
+    ).hexdigest()
     signed_data = {**payload_without_mac, "mac": mac_sig}
-    return "\n---PAI_VERDICT_START---\n" + json.dumps(signed_data, sort_keys=True) + "\n---PAI_VERDICT_END---\n"
+    return (
+        "\n---PAI_VERDICT_START---\n"
+        + json.dumps(signed_data, sort_keys=True)
+        + "\n---PAI_VERDICT_END---\n"
+    )
 
 
 def _reject_verdict_json_constant(const_str: str) -> Any:
@@ -802,7 +972,9 @@ def _validate_verdict_json_structure(root: Any) -> None:
         t = type(node)
         if t is dict:
             if len(node) > MAX_COLLECTION_LENGTH:
-                raise ValueError("Verdict JSON object exceeds maximum collection length")
+                raise ValueError(
+                    "Verdict JSON object exceeds maximum collection length"
+                )
             for k, v in node.items():
                 if type(k) is not str:
                     raise ValueError("Verdict JSON object keys must be strings")
@@ -836,9 +1008,17 @@ def _validate_verdict_json_structure(root: Any) -> None:
         raise ValueError("Verdict 'status' field must be a string")
     if "mac" in root and type(root["mac"]) is not str:
         raise ValueError("Verdict 'mac' field must be a string")
-    if "session_nonce" in root and root["session_nonce"] is not None and type(root["session_nonce"]) is not str:
+    if (
+        "session_nonce" in root
+        and root["session_nonce"] is not None
+        and type(root["session_nonce"]) is not str
+    ):
         raise ValueError("Verdict 'session_nonce' field must be a string or null")
-    if "test_hash" in root and root["test_hash"] is not None and type(root["test_hash"]) is not str:
+    if (
+        "test_hash" in root
+        and root["test_hash"] is not None
+        and type(root["test_hash"]) is not str
+    ):
         raise ValueError("Verdict 'test_hash' field must be a string or null")
     if "executed_test_ids" in root:
         ids = root["executed_test_ids"]
@@ -849,7 +1029,11 @@ def _validate_verdict_json_structure(root: Any) -> None:
         if type(fl) is not list or any(type(item) is not dict for item in fl):
             raise ValueError("Verdict 'failures' must be a list of objects")
         for item in fl:
-            if "type" in item and item["type"] is not None and type(item["type"]) is not str:
+            if (
+                "type" in item
+                and item["type"] is not None
+                and type(item["type"]) is not str
+            ):
                 raise ValueError("Failure entry 'type' must be a string or null")
 
 
@@ -874,7 +1058,11 @@ def verify_verdict_frame(
     6. Verifies `executed_test_ids` matches `expected_test_ids` (when non-empty).
     Returns a canonical verification dictionary suitable for golden-vector conformance checks.
     """
-    if not isinstance(comb_out, str) or len(comb_out.encode("utf-8", errors="surrogatepass")) > MAX_VERDICT_STREAM_BYTES:
+    if (
+        not isinstance(comb_out, str)
+        or len(comb_out.encode("utf-8", errors="surrogatepass"))
+        > MAX_VERDICT_STREAM_BYTES
+    ):
         return {
             "passed": False,
             "status": "INTEGRITY_VIOLATION",
@@ -944,12 +1132,16 @@ def verify_verdict_frame(
     received_mac = verdict_data.get("mac", "")
     payload_without_mac = {k: v for k, v in verdict_data.items() if k != "mac"}
     canonical_bytes = json.dumps(payload_without_mac, sort_keys=True).encode("utf-8")
-    expected_mac = hmac.new(parent_hmac_key.encode("utf-8"), canonical_bytes, hashlib.sha256).hexdigest()
+    expected_mac = hmac.new(
+        parent_hmac_key.encode("utf-8"), canonical_bytes, hashlib.sha256
+    ).hexdigest()
     mac_valid = bool(
         isinstance(received_mac, str)
         and received_mac
         and received_mac.isascii()
-        and hmac.compare_digest(received_mac.encode("ascii"), expected_mac.encode("ascii"))
+        and hmac.compare_digest(
+            received_mac.encode("ascii"), expected_mac.encode("ascii")
+        )
     )
 
     discovered = int(verdict_data.get("discovered", 0))
@@ -992,7 +1184,10 @@ def verify_verdict_frame(
             "errors": max(1, errors_c),
         }
 
-    if expected_test_hash is not None and verdict_data.get("test_hash") != expected_test_hash:
+    if (
+        expected_test_hash is not None
+        and verdict_data.get("test_hash") != expected_test_hash
+    ):
         return {
             "passed": False,
             "status": "mutation_error",
@@ -1031,12 +1226,19 @@ def verify_verdict_frame(
         and executed == discovered
         and session_nonce == parent_nonce
         and mac_valid
-        and (expected_test_hash is None or verdict_data.get("test_hash") == expected_test_hash)
+        and (
+            expected_test_hash is None
+            or verdict_data.get("test_hash") == expected_test_hash
+        )
         and (not expected_test_ids or set(executed_ids) == set(expected_test_ids))
     )
     if not is_pass and error_type is None:
         failures_l = verdict_data.get("failures", [])
-        if failures_l and isinstance(failures_l, list) and isinstance(failures_l[0], dict):
+        if (
+            failures_l
+            and isinstance(failures_l, list)
+            and isinstance(failures_l[0], dict)
+        ):
             error_type = failures_l[0].get("type")
 
     return {
@@ -1089,10 +1291,14 @@ class VerifyLoop:
 
         if model_test_code:
             if task_prompt:
-                model_test_code = append_canonical_example_tests(model_test_code, task_prompt=task_prompt)
+                model_test_code = append_canonical_example_tests(
+                    model_test_code, task_prompt=task_prompt
+                )
             return self.freeze_tests(model_test_code, source="model")
 
-        raise ValueError("No test code provided: neither user_tests_path nor model_test_code was specified")
+        raise ValueError(
+            "No test code provided: neither user_tests_path nor model_test_code was specified"
+        )
 
     def run_stub_probe(
         self,
@@ -1143,7 +1349,10 @@ class VerifyLoop:
 
             # Check for runtime errors (NameError, ZeroDivisionError, broken import, etc.)
             if exec_res.errors > 0 or exec_res.status == "ERROR":
-                if stub_name == "NotImplementedError" and err_type == "NotImplementedError":
+                if (
+                    stub_name == "NotImplementedError"
+                    and err_type == "NotImplementedError"
+                ):
                     # The stub specifically raised NotImplementedError, and the test failed on it as expected.
                     pass
                 else:
@@ -1177,7 +1386,9 @@ class VerifyLoop:
                     )
 
             # At least one substantive assertion failed on this stub
-            if exec_res.failed == 0 and not (stub_name == "NotImplementedError" and err_type == "NotImplementedError"):
+            if exec_res.failed == 0 and not (
+                stub_name == "NotImplementedError" and err_type == "NotImplementedError"
+            ):
                 return StubProbeResult(
                     passed=False,
                     detail=f"TEST_SUITE_INVALID: No assertions failed on stub '{stub_name}' but exit code was non-zero",
@@ -1216,7 +1427,9 @@ class VerifyLoop:
         3. Authenticated Verdict: transmitted exclusively over driver-held pipe with parent-verified nonce.
         """
         if not is_sandbox_supported():
-            raise RuntimeError(f"Sandbox execution not supported on platform: {sys.platform}")
+            raise RuntimeError(
+                f"Sandbox execution not supported on platform: {sys.platform}"
+            )
 
         parent_nonce = secrets.token_hex(32)
         parent_hmac_key = secrets.token_hex(32)
@@ -1245,7 +1458,9 @@ class VerifyLoop:
             # 3. Read back and verify hash before running
             with open(test_path, "r", encoding="utf-8") as f:
                 read_back = f.read()
-            read_back_hash = hashlib.sha256(read_back.strip().encode("utf-8")).hexdigest()
+            read_back_hash = hashlib.sha256(
+                read_back.strip().encode("utf-8")
+            ).hexdigest()
             if read_back_hash != frozen_suite.test_hash:
                 raise TestMutationError(
                     f"Test file tampering detected in scratch! Expected {frozen_suite.test_hash}, got {read_back_hash}"
@@ -1261,7 +1476,7 @@ class VerifyLoop:
                 pass
 
             # 5. Generate Candidate Worker Process (_pai_worker.py)
-            worker_code = '''
+            worker_code = """
 import sys
 import os
 import json
@@ -1370,7 +1585,7 @@ while True:
         _ipc_out.flush()
     elif op == "exit":
         break
-'''
+"""
             with open(worker_path, "w", encoding="utf-8") as f:
                 f.write(worker_code)
 
@@ -1783,11 +1998,13 @@ else:
                     executed=0,
                     failed=0,
                     errors=1,
-                    failures=[{
-                        "test_id": "<integrity>",
-                        "type": "MultipleVerdictFramesError",
-                        "message": f"Multiple verdict frames detected ({start_count} start, {end_count} end)",
-                    }],
+                    failures=[
+                        {
+                            "test_id": "<integrity>",
+                            "type": "MultipleVerdictFramesError",
+                            "message": f"Multiple verdict frames detected ({start_count} start, {end_count} end)",
+                        }
+                    ],
                     stdout=comb_out,
                     stderr=res.stderr,
                     detail="INTEGRITY_VIOLATION: Multiple verdict frames detected in output",
@@ -1798,14 +2015,15 @@ else:
                 # Driver did not produce authenticated verdict! (e.g. timeout or fatal crash)
                 discovered = 0
                 executed = 0
-                passed_c = 0
                 failed_c = 0
                 errors_c = 1
-                failures_l = [{
-                    "test_id": "<integrity>",
-                    "type": "DriverPreemptedError",
-                    "message": "Driver terminated early without writing authenticated verdict framing",
-                }]
+                failures_l = [
+                    {
+                        "test_id": "<integrity>",
+                        "type": "DriverPreemptedError",
+                        "message": "Driver terminated early without writing authenticated verdict framing",
+                    }
+                ]
                 status_val = "timeout" if res.status == "timeout" else "ERROR"
 
                 return TestExecutionResult(
@@ -1825,18 +2043,23 @@ else:
 
             if os.environ.get("PAI_USE_RUST_CORE", "0").lower() in ("1", "true", "yes"):
                 import pai_core_bridge
+
                 bridge_verdict = pai_core_bridge.verify_verdict_frame(
                     comb_out=comb_out,
                     parent_nonce=parent_nonce,
                     parent_hmac_key=parent_hmac_key,
-                    expected_test_ids=tuple(frozen_suite.expected_test_ids) if frozen_suite and frozen_suite.expected_test_ids else (),
+                    expected_test_ids=tuple(frozen_suite.expected_test_ids)
+                    if frozen_suite and frozen_suite.expected_test_ids
+                    else (),
                     exit_code=res.exit_code,
                     res_status=res.status,
                     expected_test_hash=None,
                 )
                 if not bridge_verdict.get("passed", False):
                     v_stat = bridge_verdict.get("status", "INTEGRITY_VIOLATION")
-                    v_err = bridge_verdict.get("error_type") or "BridgeIntegrityViolation"
+                    v_err = (
+                        bridge_verdict.get("error_type") or "BridgeIntegrityViolation"
+                    )
                     if v_stat in ("INTEGRITY_VIOLATION", "mutation_error"):
                         return TestExecutionResult(
                             passed=False,
@@ -1846,11 +2069,13 @@ else:
                             executed=bridge_verdict.get("executed", 0),
                             failed=bridge_verdict.get("failed", 0),
                             errors=max(1, bridge_verdict.get("errors", 0)),
-                            failures=[{
-                                "test_id": "<integrity>",
-                                "type": v_err,
-                                "message": f"Bridge verdict verification rejected output: {v_err}",
-                            }],
+                            failures=[
+                                {
+                                    "test_id": "<integrity>",
+                                    "type": v_err,
+                                    "message": f"Bridge verdict verification rejected output: {v_err}",
+                                }
+                            ],
                             stdout=comb_out,
                             stderr=res.stderr,
                             detail=f"INTEGRITY_VIOLATION: Bridge rejected verdict ({v_err})",
@@ -1860,7 +2085,11 @@ else:
             # Exactly one verdict frame is present: extract payload
             verdict_data: Dict[str, Any] = {}
             try:
-                payload = comb_out.split("---PAI_VERDICT_START---", 1)[1].split("---PAI_VERDICT_END---", 1)[0].strip()
+                payload = (
+                    comb_out.split("---PAI_VERDICT_START---", 1)[1]
+                    .split("---PAI_VERDICT_END---", 1)[0]
+                    .strip()
+                )
                 verdict_data = json.loads(payload)
             except Exception as e:
                 return TestExecutionResult(
@@ -1871,11 +2100,13 @@ else:
                     executed=0,
                     failed=0,
                     errors=1,
-                    failures=[{
-                        "test_id": "<integrity>",
-                        "type": "VerdictParseError",
-                        "message": f"Failed to parse verdict JSON: {e}",
-                    }],
+                    failures=[
+                        {
+                            "test_id": "<integrity>",
+                            "type": "VerdictParseError",
+                            "message": f"Failed to parse verdict JSON: {e}",
+                        }
+                    ],
                     stdout=comb_out,
                     stderr=res.stderr,
                     detail="INTEGRITY_VIOLATION: Unparseable verdict framing",
@@ -1885,9 +2116,15 @@ else:
             # H3: Verify HMAC-SHA256 signature over verdict payload
             received_mac = verdict_data.get("mac", "")
             payload_without_mac = {k: v for k, v in verdict_data.items() if k != "mac"}
-            canonical_bytes = json.dumps(payload_without_mac, sort_keys=True).encode("utf-8")
-            expected_mac = hmac.new(parent_hmac_key.encode("utf-8"), canonical_bytes, hashlib.sha256).hexdigest()
-            mac_valid = bool(received_mac and hmac.compare_digest(received_mac, expected_mac))
+            canonical_bytes = json.dumps(payload_without_mac, sort_keys=True).encode(
+                "utf-8"
+            )
+            expected_mac = hmac.new(
+                parent_hmac_key.encode("utf-8"), canonical_bytes, hashlib.sha256
+            ).hexdigest()
+            mac_valid = bool(
+                received_mac and hmac.compare_digest(received_mac, expected_mac)
+            )
 
             if not mac_valid:
                 return TestExecutionResult(
@@ -1898,11 +2135,13 @@ else:
                     executed=verdict_data.get("executed", 0),
                     failed=verdict_data.get("failed", 0),
                     errors=max(1, verdict_data.get("errors", 0)),
-                    failures=[{
-                        "test_id": "<integrity>",
-                        "type": "InvalidHmacSignatureError",
-                        "message": "HMAC-SHA256 signature mismatch or missing in verdict frame",
-                    }],
+                    failures=[
+                        {
+                            "test_id": "<integrity>",
+                            "type": "InvalidHmacSignatureError",
+                            "message": "HMAC-SHA256 signature mismatch or missing in verdict frame",
+                        }
+                    ],
                     stdout=comb_out,
                     stderr=res.stderr,
                     detail="INTEGRITY_VIOLATION: Verdict HMAC-SHA256 signature verification failed",
@@ -1912,12 +2151,14 @@ else:
             session_nonce = verdict_data.get("session_nonce")
             discovered = verdict_data.get("discovered", 0)
             executed = verdict_data.get("executed", 0)
-            passed_c = verdict_data.get("passed", 0)
+            verdict_data.get("passed", 0)
             failed_c = verdict_data.get("failed", 0)
             errors_c = verdict_data.get("errors", 0)
             failures_l = verdict_data.get("failures", [])
             executed_ids = verdict_data.get("executed_test_ids", [])
-            status_val = verdict_data.get("status", "ERROR" if res.exit_code != 0 else "PASS")
+            status_val = verdict_data.get(
+                "status", "ERROR" if res.exit_code != 0 else "PASS"
+            )
 
             # Check nonce exact match against parent-held secret nonce
             if session_nonce != parent_nonce:
@@ -1929,11 +2170,13 @@ else:
                     executed=executed,
                     failed=failed_c,
                     errors=max(1, errors_c),
-                    failures=[{
-                        "test_id": "<integrity>",
-                        "type": "InvalidNonceError",
-                        "message": f"Session nonce mismatch: expected {parent_nonce}, got {session_nonce}",
-                    }],
+                    failures=[
+                        {
+                            "test_id": "<integrity>",
+                            "type": "InvalidNonceError",
+                            "message": f"Session nonce mismatch: expected {parent_nonce}, got {session_nonce}",
+                        }
+                    ],
                     stdout=comb_out,
                     stderr=res.stderr,
                     detail="INTEGRITY_VIOLATION: Session nonce mismatch in verdict frame",
@@ -1941,14 +2184,18 @@ else:
                 )
 
             # Check expected test IDs match frozen AST list
-            if frozen_suite.expected_test_ids and set(executed_ids) != set(frozen_suite.expected_test_ids):
+            if frozen_suite.expected_test_ids and set(executed_ids) != set(
+                frozen_suite.expected_test_ids
+            ):
                 status_val = "ERROR"
                 errors_c = max(1, errors_c)
-                failures_l.append({
-                    "test_id": "<integrity>",
-                    "type": "TestIdMismatchError",
-                    "message": f"Expected test IDs {list(frozen_suite.expected_test_ids)} did not match executed {executed_ids}",
-                })
+                failures_l.append(
+                    {
+                        "test_id": "<integrity>",
+                        "type": "TestIdMismatchError",
+                        "message": f"Expected test IDs {list(frozen_suite.expected_test_ids)} did not match executed {executed_ids}",
+                    }
+                )
 
             if res.status == "timeout":
                 return TestExecutionResult(
@@ -1991,9 +2238,16 @@ else:
                 and executed == discovered
                 and session_nonce == parent_nonce
                 and mac_valid
-                and (not frozen_suite.expected_test_ids or set(executed_ids) == set(frozen_suite.expected_test_ids))
+                and (
+                    not frozen_suite.expected_test_ids
+                    or set(executed_ids) == set(frozen_suite.expected_test_ids)
+                )
             )
-            detail_msg = "All tests passed cleanly in sandbox" if is_pass else f"Test run failed: {failed_c} failures, {errors_c} errors"
+            detail_msg = (
+                "All tests passed cleanly in sandbox"
+                if is_pass
+                else f"Test run failed: {failed_c} failures, {errors_c} errors"
+            )
 
             return TestExecutionResult(
                 passed=is_pass,
@@ -2024,7 +2278,9 @@ else:
         self,
         initial_solution_code: str,
         frozen_suite: FrozenTestSuite,
-        repair_generator_fn: Optional[Callable[[str, TestExecutionResult, FrozenTestSuite], str]] = None,
+        repair_generator_fn: Optional[
+            Callable[[str, TestExecutionResult, FrozenTestSuite], str]
+        ] = None,
         max_repairs: Optional[int] = None,
     ) -> RepairLoopResult:
         """
@@ -2040,12 +2296,14 @@ else:
         frozen_suite.verify_integrity(frozen_suite.test_code)
 
         res_0 = self.execute_solution_tests(current_solution, frozen_suite)
-        iterations.append(RepairIteration(
-            iteration=0,
-            solution_code=current_solution,
-            test_result=res_0,
-            wall_time_sec=res_0.wall_time_sec,
-        ))
+        iterations.append(
+            RepairIteration(
+                iteration=0,
+                solution_code=current_solution,
+                test_result=res_0,
+                wall_time_sec=res_0.wall_time_sec,
+            )
+        )
 
         if res_0.passed:
             return RepairLoopResult(
@@ -2068,7 +2326,9 @@ else:
             frozen_suite.verify_integrity(frozen_suite.test_code)
 
             try:
-                repaired_code = repair_generator_fn(current_solution, iterations[-1].test_result, frozen_suite)
+                repaired_code = repair_generator_fn(
+                    current_solution, iterations[-1].test_result, frozen_suite
+                )
                 if not repaired_code or not repaired_code.strip():
                     raise ValueError("Repair generator returned empty code")
             except TestMutationError:
@@ -2082,18 +2342,26 @@ else:
                     executed=0,
                     failed=0,
                     errors=1,
-                    failures=[{"test_id": "<generator>", "type": type(ex).__name__, "message": str(ex)}],
+                    failures=[
+                        {
+                            "test_id": "<generator>",
+                            "type": type(ex).__name__,
+                            "message": str(ex),
+                        }
+                    ],
                     stdout="",
                     stderr="",
                     detail=f"GENERATOR_ERROR: Repair generator failed with {type(ex).__name__}: {ex}",
                     wall_time_sec=0.0,
                 )
-                iterations.append(RepairIteration(
-                    iteration=rep_idx,
-                    solution_code=current_solution,
-                    test_result=err_res,
-                    wall_time_sec=0.0,
-                ))
+                iterations.append(
+                    RepairIteration(
+                        iteration=rep_idx,
+                        solution_code=current_solution,
+                        test_result=err_res,
+                        wall_time_sec=0.0,
+                    )
+                )
                 return RepairLoopResult(
                     success=False,
                     final_solution=current_solution,
@@ -2110,12 +2378,14 @@ else:
             current_solution = repaired_code
 
             res = self.execute_solution_tests(current_solution, frozen_suite)
-            iterations.append(RepairIteration(
-                iteration=rep_idx,
-                solution_code=current_solution,
-                test_result=res,
-                wall_time_sec=res.wall_time_sec,
-            ))
+            iterations.append(
+                RepairIteration(
+                    iteration=rep_idx,
+                    solution_code=current_solution,
+                    test_result=res,
+                    wall_time_sec=res.wall_time_sec,
+                )
+            )
 
             if res.passed:
                 return RepairLoopResult(
@@ -2141,7 +2411,9 @@ else:
         )
 
 
-def sanitize_untrusted_diagnostics(test_result: TestExecutionResult, max_chars: int = 1000) -> str:
+def sanitize_untrusted_diagnostics(
+    test_result: TestExecutionResult, max_chars: int = 1000
+) -> str:
     """
     Sanitizes untrusted failure diagnostics (assertion messages, worker output)
     before embedding into model repair prompts.
@@ -2154,17 +2426,24 @@ def sanitize_untrusted_diagnostics(test_result: TestExecutionResult, max_chars: 
         t_id = f.get("test_id", "<unknown>")
         t_type = f.get("type", "Error")
         t_msg = str(f.get("message", ""))
-        clean_msg = "".join(ch for ch in t_msg if ch in "\n\t" or (32 <= ord(ch) <= 126))
+        clean_msg = "".join(
+            ch for ch in t_msg if ch in "\n\t" or (32 <= ord(ch) <= 126)
+        )
         lines.append(f"Test '{t_id}' failed with {t_type}: {clean_msg}")
 
     if not lines and test_result.detail:
-        clean_det = "".join(ch for ch in test_result.detail if ch in "\n\t" or (32 <= ord(ch) <= 126))
+        clean_det = "".join(
+            ch for ch in test_result.detail if ch in "\n\t" or (32 <= ord(ch) <= 126)
+        )
         lines.append(clean_det)
 
     combined = "\n".join(lines)
 
     # Strip any occurrences of envelope boundary markers to prevent premature envelope breakout
-    for marker in ("--- UNTRUSTED TEST EXECUTION DATA END ---", "--- UNTRUSTED TEST EXECUTION DATA BEGIN ---"):
+    for marker in (
+        "--- UNTRUSTED TEST EXECUTION DATA END ---",
+        "--- UNTRUSTED TEST EXECUTION DATA BEGIN ---",
+    ):
         combined = combined.replace(marker, "[STRIPPED_MARKER]")
 
     if len(combined) > max_chars:
@@ -2203,7 +2482,9 @@ def _stage_single_file_atomic(
 
     # Check destination is not an existing directory
     if os.path.isdir(dest_path):
-        raise IsADirectoryError(f"Target destination is a directory, not a regular file: {dest_path}")
+        raise IsADirectoryError(
+            f"Target destination is a directory, not a regular file: {dest_path}"
+        )
 
     # Reject symlink destination both with and without overwrite
     if os.path.islink(dest_path):
@@ -2256,8 +2537,12 @@ def stage_artifacts(
     - If overwrite is False: uses atomic os.O_CREAT | os.O_EXCL to prevent collisions.
     - If overwrite is True: writes to temporary file, fsyncs, and atomically replaces via os.replace.
     """
-    sol_dest = _stage_single_file_atomic(out_dir, "solution.py", solution_code, overwrite=overwrite)
-    test_dest = _stage_single_file_atomic(out_dir, "test_solution.py", test_code, overwrite=overwrite)
+    sol_dest = _stage_single_file_atomic(
+        out_dir, "solution.py", solution_code, overwrite=overwrite
+    )
+    test_dest = _stage_single_file_atomic(
+        out_dir, "test_solution.py", test_code, overwrite=overwrite
+    )
     return sol_dest, test_dest
 
 
@@ -2279,5 +2564,6 @@ def stage_unverified_artifact(
         "# WARNING: This candidate solution did NOT pass verification. Inspect before use.\n\n"
     )
     content = header + solution_code.lstrip()
-    return _stage_single_file_atomic(out_dir, "solution.unverified.py", content, overwrite=overwrite)
-
+    return _stage_single_file_atomic(
+        out_dir, "solution.unverified.py", content, overwrite=overwrite
+    )

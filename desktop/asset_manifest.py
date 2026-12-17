@@ -22,9 +22,11 @@ UI_FILES: tuple[str, ...] = (
 )
 
 # UI files that must never overwrite root install files (ADR-005 launcher manifest.json protection)
-UI_ROOT_PROTECTED_FILES: frozenset[str] = frozenset({
-    "manifest.json",
-})
+UI_ROOT_PROTECTED_FILES: frozenset[str] = frozenset(
+    {
+        "manifest.json",
+    }
+)
 
 # Explicit allowlist of runtime JSON data files shipped from research/
 # (excludes non-runtime artifacts such as research/sandbox_results.json)
@@ -39,10 +41,12 @@ RESEARCH_DATA_FILES: tuple[str, ...] = (
 )
 
 # Forwarding shims in research/ that must never overwrite canonical root desktop modules
-RESEARCH_FLAT_ROOT_EXCLUDED_SHIMS: frozenset[str] = frozenset({
-    "desktop_launcher.py",
-    "apply_pending_update.py",
-})
+RESEARCH_FLAT_ROOT_EXCLUDED_SHIMS: frozenset[str] = frozenset(
+    {
+        "desktop_launcher.py",
+        "apply_pending_update.py",
+    }
+)
 
 # Canonical root desktop backend files shipped from desktop/
 DESKTOP_BACKEND_FILES: tuple[str, ...] = (

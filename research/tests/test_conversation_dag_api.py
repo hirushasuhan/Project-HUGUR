@@ -7,11 +7,11 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest import mock
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
@@ -20,9 +20,10 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import conversation_dag
-import desktop.bridge_server as bridge_server
-from desktop.bridge_server import PAIBridgeHandler, PAI_BRIDGE_TOKEN
+import conversation_dag  # noqa: E402
+
+import desktop.bridge_server as bridge_server  # noqa: E402
+from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler  # noqa: E402
 
 
 def _fake_secret_token() -> str:
@@ -32,13 +33,19 @@ def _fake_secret_token() -> str:
 class TestConversationDAGTreeOperations(unittest.TestCase):
     """Unit tests for sibling turns, switching, forking, in-place editing, deletion, and legacy migration."""
 
-    def test_edit_user_prompt_preserves_original_branch_and_downstream_turns(self) -> None:
+    def test_edit_user_prompt_preserves_original_branch_and_downstream_turns(
+        self,
+    ) -> None:
         dag = conversation_dag.ConversationDAG(session_id="tree_edit_test")
         branch = dag.spawn_branch("Index Optimization")
         u1 = dag.append_turn(branch.topic_id, "user", "Explain B-Tree indexes")
-        a1 = dag.append_turn(branch.topic_id, "assistant", "B-Tree indexes keep keys sorted.")
+        a1 = dag.append_turn(
+            branch.topic_id, "assistant", "B-Tree indexes keep keys sorted."
+        )
         u2 = dag.append_turn(branch.topic_id, "user", "What about write overhead?")
-        a2 = dag.append_turn(branch.topic_id, "assistant", "Extra indexes increase write amplification.")
+        a2 = dag.append_turn(
+            branch.topic_id, "assistant", "Extra indexes increase write amplification."
+        )
 
         # Edit u1 non-destructively: create sibling u1_v2 under the same parent (None)
         u1_v2 = dag.append_turn(
@@ -55,7 +62,10 @@ class TestConversationDAGTreeOperations(unittest.TestCase):
         )
 
         snap_v2 = dag.serialize_tree_response()
-        self.assertEqual([n["turn_id"] for n in snap_v2["active_path"]], [u1_v2.turn_id, a1_v2.turn_id])
+        self.assertEqual(
+            [n["turn_id"] for n in snap_v2["active_path"]],
+            [u1_v2.turn_id, a1_v2.turn_id],
+        )
         self.assertEqual(snap_v2["active_path"][0]["sibling_count"], 2)
         self.assertEqual(snap_v2["active_path"][0]["sibling_index"], 1)
 
@@ -71,13 +81,17 @@ class TestConversationDAGTreeOperations(unittest.TestCase):
 
         # Switch forward again to version 2 / 2
         dag.switch_to_turn(u1_v2.turn_id)
-        self.assertEqual([n.turn_id for n in dag.get_active_path()], [u1_v2.turn_id, a1_v2.turn_id])
+        self.assertEqual(
+            [n.turn_id for n in dag.get_active_path()], [u1_v2.turn_id, a1_v2.turn_id]
+        )
 
     def test_regenerate_assistant_creates_sibling_under_same_user_turn(self) -> None:
         dag = conversation_dag.ConversationDAG(session_id="regen_test")
         branch = dag.spawn_branch("Query Tuning")
         u1 = dag.append_turn(branch.topic_id, "user", "Explain EXPLAIN ANALYZE")
-        a1 = dag.append_turn(branch.topic_id, "assistant", "First explanation of EXPLAIN ANALYZE.")
+        a1 = dag.append_turn(
+            branch.topic_id, "assistant", "First explanation of EXPLAIN ANALYZE."
+        )
         a2 = dag.append_turn(
             branch.topic_id,
             "assistant",
@@ -91,11 +105,15 @@ class TestConversationDAGTreeOperations(unittest.TestCase):
         self.assertEqual(snap["active_path"][1]["turn_id"], a2.turn_id)
         self.assertEqual(snap["active_path"][1]["sibling_count"], 2)
         self.assertEqual(snap["active_path"][1]["sibling_index"], 1)
-        self.assertEqual(snap["active_path"][1]["sibling_ids"], [a1.turn_id, a2.turn_id])
+        self.assertEqual(
+            snap["active_path"][1]["sibling_ids"], [a1.turn_id, a2.turn_id]
+        )
 
         # Switch back to first assistant reply
         dag.switch_to_turn(a1.turn_id)
-        self.assertEqual([n.turn_id for n in dag.get_active_path()], [u1.turn_id, a1.turn_id])
+        self.assertEqual(
+            [n.turn_id for n in dag.get_active_path()], [u1.turn_id, a1.turn_id]
+        )
 
     def test_in_place_assistant_edit_and_single_turn_deletion_reparenting(self) -> None:
         dag = conversation_dag.ConversationDAG(session_id="edit_del_test")
@@ -116,52 +134,90 @@ class TestConversationDAGTreeOperations(unittest.TestCase):
         self.assertEqual(reparented_to, u1.turn_id)
         self.assertNotIn(a1.turn_id, dag.turns)
         self.assertEqual(dag.turns[u2.turn_id].parent_turn_id, u1.turn_id)
-        self.assertEqual([n.turn_id for n in dag.get_active_path()], [u1.turn_id, u2.turn_id, a2.turn_id])
+        self.assertEqual(
+            [n.turn_id for n in dag.get_active_path()],
+            [u1.turn_id, u2.turn_id, a2.turn_id],
+        )
 
     def test_fork_from_turn_and_switch_branches(self) -> None:
         dag = conversation_dag.ConversationDAG(session_id="fork_test")
         b_main = dag.spawn_branch("Original Query Plan")
         u1 = dag.append_turn(b_main.topic_id, "user", "Analyze orders table scan")
-        a1 = dag.append_turn(b_main.topic_id, "assistant", "Baseline full-table scan analysis.")
+        a1 = dag.append_turn(
+            b_main.topic_id, "assistant", "Baseline full-table scan analysis."
+        )
         u2 = dag.append_turn(b_main.topic_id, "user", "Keep sequential scan?")
         a2 = dag.append_turn(b_main.topic_id, "assistant", "Only for tiny tables.")
 
-        b_fork = dag.fork_from_turn(a1.turn_id, label="Index Optimization", activate=True)
+        b_fork = dag.fork_from_turn(
+            a1.turn_id, label="Index Optimization", activate=True
+        )
         self.assertEqual(dag.active_topic_id, b_fork.topic_id)
-        self.assertEqual([n.turn_id for n in dag.get_active_path()], [u1.turn_id, a1.turn_id])
+        self.assertEqual(
+            [n.turn_id for n in dag.get_active_path()], [u1.turn_id, a1.turn_id]
+        )
 
         u_fork = dag.append_turn(b_fork.topic_id, "user", "Try partial composite index")
-        a_fork = dag.append_turn(b_fork.topic_id, "assistant", "Partial index reduces write overhead.")
-        self.assertEqual([n.turn_id for n in dag.get_active_path()], [u1.turn_id, a1.turn_id, u_fork.turn_id, a_fork.turn_id])
+        a_fork = dag.append_turn(
+            b_fork.topic_id, "assistant", "Partial index reduces write overhead."
+        )
+        self.assertEqual(
+            [n.turn_id for n in dag.get_active_path()],
+            [u1.turn_id, a1.turn_id, u_fork.turn_id, a_fork.turn_id],
+        )
 
         # Switch back to original branch
         dag.switch_active_branch(b_main.topic_id)
-        self.assertEqual([n.turn_id for n in dag.get_active_path()], [u1.turn_id, a1.turn_id, u2.turn_id, a2.turn_id])
+        self.assertEqual(
+            [n.turn_id for n in dag.get_active_path()],
+            [u1.turn_id, a1.turn_id, u2.turn_id, a2.turn_id],
+        )
 
         # Switch back to forked branch
         dag.switch_active_branch(b_fork.topic_id)
-        self.assertEqual([n.turn_id for n in dag.get_active_path()], [u1.turn_id, a1.turn_id, u_fork.turn_id, a_fork.turn_id])
+        self.assertEqual(
+            [n.turn_id for n in dag.get_active_path()],
+            [u1.turn_id, a1.turn_id, u_fork.turn_id, a_fork.turn_id],
+        )
 
     def test_coarse_clock_preserves_deterministic_sibling_ordering(self) -> None:
         """Verifies sibling ordering stays deterministic under Windows-like coarse time.time() ticks."""
-        with mock.patch.object(conversation_dag.time, "time", return_value=1700000000.0):
+        with mock.patch.object(
+            conversation_dag.time, "time", return_value=1700000000.0
+        ):
             for _ in range(10):
                 dag = conversation_dag.ConversationDAG(session_id="coarse_clock_test")
                 branch = dag.spawn_branch("Coarse Clock Branch")
                 u1 = dag.append_turn(branch.topic_id, "user", "Prompt v1")
                 a1 = dag.append_turn(branch.topic_id, "assistant", "Reply v1")
-                a2 = dag.append_turn(branch.topic_id, "assistant", "Reply v2", parent_turn_id=u1.turn_id)
-                u2 = dag.append_turn(branch.topic_id, "user", "Prompt v2", parent_turn_id=u1.parent_turn_id)
+                a2 = dag.append_turn(
+                    branch.topic_id, "assistant", "Reply v2", parent_turn_id=u1.turn_id
+                )
+                u2 = dag.append_turn(
+                    branch.topic_id,
+                    "user",
+                    "Prompt v2",
+                    parent_turn_id=u1.parent_turn_id,
+                )
 
-                self.assertEqual([s.turn_id for s in dag.get_siblings(a1.turn_id)], [a1.turn_id, a2.turn_id])
-                self.assertEqual([s.turn_id for s in dag.get_siblings(u1.turn_id)], [u1.turn_id, u2.turn_id])
+                self.assertEqual(
+                    [s.turn_id for s in dag.get_siblings(a1.turn_id)],
+                    [a1.turn_id, a2.turn_id],
+                )
+                self.assertEqual(
+                    [s.turn_id for s in dag.get_siblings(u1.turn_id)],
+                    [u1.turn_id, u2.turn_id],
+                )
                 self.assertGreater(a2.created_at, a1.created_at)
                 self.assertGreater(u2.created_at, u1.created_at)
 
                 # Even if persisted timestamps are manually flattened to equal values, insertion order wins
                 a1.created_at = 1700000000.0
                 a2.created_at = 1700000000.0
-                self.assertEqual([s.turn_id for s in dag.get_siblings(a1.turn_id)], [a1.turn_id, a2.turn_id])
+                self.assertEqual(
+                    [s.turn_id for s in dag.get_siblings(a1.turn_id)],
+                    [a1.turn_id, a2.turn_id],
+                )
 
     def test_save_retries_transient_permission_error_on_replace(self) -> None:
         """Verifies atomic DAG save tolerates brief Windows file-lock contention on os.replace."""
@@ -178,12 +234,16 @@ class TestConversationDAGTreeOperations(unittest.TestCase):
             return real_replace(src, dst)
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            with mock.patch.object(conversation_dag.os, "replace", side_effect=flaky_replace):
+            with mock.patch.object(
+                conversation_dag.os, "replace", side_effect=flaky_replace
+            ):
                 saved = dag.save(Path(tmpdir))
             self.assertEqual(calls["count"], 2)
             self.assertTrue(saved.is_file())
 
-    def test_switch_to_turn_across_branches_preserves_prior_branch_history(self) -> None:
+    def test_switch_to_turn_across_branches_preserves_prior_branch_history(
+        self,
+    ) -> None:
         dag = conversation_dag.ConversationDAG(session_id="cross_branch_switch")
         b_alpha = dag.spawn_branch("Alpha Topic")
         a_u1 = dag.append_turn(b_alpha.topic_id, "user", "Alpha question 1")
@@ -198,10 +258,18 @@ class TestConversationDAGTreeOperations(unittest.TestCase):
         path = dag.switch_to_turn(a_u1.turn_id, topic_id=None)
         self.assertEqual(dag.active_topic_id, b_alpha.topic_id)
         self.assertEqual([n.turn_id for n in path], [a_u1.turn_id, a_a1.turn_id])
-        self.assertEqual(dag.branches[b_beta.topic_id].turn_ids, [b_u1.turn_id, b_a1.turn_id])
-        self.assertEqual(dag.branches[b_beta.topic_id].active_leaf_turn_id, b_a1.turn_id)
-        self.assertEqual(dag.branches[b_alpha.topic_id].turn_ids, [a_u1.turn_id, a_a1.turn_id])
-        self.assertEqual(dag.branches[b_alpha.topic_id].active_leaf_turn_id, a_a1.turn_id)
+        self.assertEqual(
+            dag.branches[b_beta.topic_id].turn_ids, [b_u1.turn_id, b_a1.turn_id]
+        )
+        self.assertEqual(
+            dag.branches[b_beta.topic_id].active_leaf_turn_id, b_a1.turn_id
+        )
+        self.assertEqual(
+            dag.branches[b_alpha.topic_id].turn_ids, [a_u1.turn_id, a_a1.turn_id]
+        )
+        self.assertEqual(
+            dag.branches[b_alpha.topic_id].active_leaf_turn_id, a_a1.turn_id
+        )
 
     def test_switch_to_turn_explicit_topic_id_enforces_branch_lineage(self) -> None:
         dag = conversation_dag.ConversationDAG(session_id="lineage_guard_test")
@@ -217,15 +285,21 @@ class TestConversationDAGTreeOperations(unittest.TestCase):
         path = dag.switch_to_turn(a_u1.turn_id, topic_id=b_beta.topic_id)
         self.assertEqual(dag.active_topic_id, b_alpha.topic_id)
         self.assertEqual([n.turn_id for n in path], [a_u1.turn_id, a_a1.turn_id])
-        self.assertEqual(dag.branches[b_beta.topic_id].turn_ids, [b_u1.turn_id, b_a1.turn_id])
-        self.assertEqual(dag.branches[b_beta.topic_id].active_leaf_turn_id, b_a1.turn_id)
+        self.assertEqual(
+            dag.branches[b_beta.topic_id].turn_ids, [b_u1.turn_id, b_a1.turn_id]
+        )
+        self.assertEqual(
+            dag.branches[b_beta.topic_id].active_leaf_turn_id, b_a1.turn_id
+        )
 
         # Forked branch legitimately shares ancestor lineage with a_u1/a_a1
         b_fork = dag.fork_from_turn(a_a1.turn_id, label="Alpha Fork", activate=True)
         f_u1 = dag.append_turn(b_fork.topic_id, "user", "Fork follow-up")
         fork_path = dag.switch_to_turn(a_u1.turn_id, topic_id=b_fork.topic_id)
         self.assertEqual(dag.active_topic_id, b_fork.topic_id)
-        self.assertEqual([n.turn_id for n in fork_path], [a_u1.turn_id, a_a1.turn_id, f_u1.turn_id])
+        self.assertEqual(
+            [n.turn_id for n in fork_path], [a_u1.turn_id, a_a1.turn_id, f_u1.turn_id]
+        )
 
         # Orphaned turn outside explicit branch lineage raises ValueError instead of mutating branch
         orphan = conversation_dag.ChatTurnNode(
@@ -238,7 +312,9 @@ class TestConversationDAGTreeOperations(unittest.TestCase):
         dag.turns[orphan.turn_id] = orphan
         with self.assertRaises(ValueError):
             dag.switch_to_turn(orphan.turn_id, topic_id=b_beta.topic_id)
-        self.assertEqual(dag.branches[b_beta.topic_id].turn_ids, [b_u1.turn_id, b_a1.turn_id])
+        self.assertEqual(
+            dag.branches[b_beta.topic_id].turn_ids, [b_u1.turn_id, b_a1.turn_id]
+        )
 
 
 class TestSessionDAGHttpEndpoints(unittest.TestCase):
@@ -263,12 +339,16 @@ class TestSessionDAGHttpEndpoints(unittest.TestCase):
         bridge_server._chat_job_manager.sessions_dir = cls._orig_sessions_dir
         cls._tmp.cleanup()
 
-    def _request(self, method: str, path: str, body: dict | None = None, auth: bool = True) -> tuple[int, dict]:
+    def _request(
+        self, method: str, path: str, body: dict | None = None, auth: bool = True
+    ) -> tuple[int, dict]:
         headers = {"Content-Type": "application/json"}
         if auth:
             headers["X-PAI-Token"] = PAI_BRIDGE_TOKEN
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
+        req = urllib.request.Request(
+            f"{self.base_url}{path}", data=data, headers=headers, method=method
+        )
         try:
             with urllib.request.urlopen(req, timeout=5) as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8"))
@@ -284,21 +364,27 @@ class TestSessionDAGHttpEndpoints(unittest.TestCase):
             ("DELETE", "/api/sessions/sess_auth/turns/turn_1", None),
         ):
             status, payload = self._request(method, path, body=body, auth=False)
-            self.assertEqual(status, 403, f"Expected 403 for unauthenticated {method} {path}, got {status}")
+            self.assertEqual(
+                status,
+                403,
+                f"Expected 403 for unauthenticated {method} {path}, got {status}",
+            )
             self.assertIn("error", payload)
 
     def test_legacy_flat_session_migrates_lazily_without_data_loss(self) -> None:
         sid = "legacy_flat_01"
         flat_file = bridge_server._chat_job_manager.sessions_dir / f"{sid}.json"
         flat_file.write_text(
-            json.dumps({
-                "id": sid,
-                "title": "Legacy Plan",
-                "messages": [
-                    {"role": "user", "text": "Original legacy question"},
-                    {"role": "assistant", "text": "Original legacy answer"},
-                ],
-            }),
+            json.dumps(
+                {
+                    "id": sid,
+                    "title": "Legacy Plan",
+                    "messages": [
+                        {"role": "user", "text": "Original legacy question"},
+                        {"role": "assistant", "text": "Original legacy answer"},
+                    ],
+                }
+            ),
             encoding="utf-8",
         )
         status, data = self._request("GET", f"/api/sessions/{sid}/dag")
@@ -309,7 +395,9 @@ class TestSessionDAGHttpEndpoints(unittest.TestCase):
         self.assertEqual(data["active_path"][1]["content"], "Original legacy answer")
         self.assertEqual(len(data["branches"]), 1)
 
-    def test_full_http_lifecycle_edit_fork_switch_delete_and_t48_secret_block(self) -> None:
+    def test_full_http_lifecycle_edit_fork_switch_delete_and_t48_secret_block(
+        self,
+    ) -> None:
         sid = "lifecycle_sess_01"
         meta1 = bridge_server._chat_job_manager.save_turn_to_session_disk(
             sid,
@@ -342,7 +430,9 @@ class TestSessionDAGHttpEndpoints(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertTrue(patched["success"])
-        self.assertEqual(patched["active_path"][-1]["content"], "Second answer edited in place")
+        self.assertEqual(
+            patched["active_path"][-1]["content"], "Second answer edited in place"
+        )
 
         # Negative control (T48): PATCH with secret token must fail closed (HTTP 400)
         status_sec, err_sec = self._request(
@@ -352,14 +442,19 @@ class TestSessionDAGHttpEndpoints(unittest.TestCase):
         )
         self.assertEqual(status_sec, 400)
         self.assertFalse(err_sec.get("success", True))
-        dag_disk = (bridge_server._chat_job_manager.sessions_dir / f"{sid}_dag.json").read_text(encoding="utf-8")
+        dag_disk = (
+            bridge_server._chat_job_manager.sessions_dir / f"{sid}_dag.json"
+        ).read_text(encoding="utf-8")
         self.assertNotIn(_fake_secret_token(), dag_disk)
 
         # POST fork from first assistant reply
         status_fork, forked = self._request(
             "POST",
             f"/api/sessions/{sid}/branches/fork",
-            body={"turn_id": meta1["assistant_turn_id"], "label": "Cache Side Exploration"},
+            body={
+                "turn_id": meta1["assistant_turn_id"],
+                "label": "Cache Side Exploration",
+            },
         )
         self.assertEqual(status_fork, 200)
         self.assertEqual(len(forked["branches"]), 2)
@@ -370,7 +465,10 @@ class TestSessionDAGHttpEndpoints(unittest.TestCase):
         status_fsec, _ = self._request(
             "POST",
             f"/api/sessions/{sid}/branches/fork",
-            body={"turn_id": meta1["assistant_turn_id"], "label": f"Secret {_fake_secret_token()}"},
+            body={
+                "turn_id": meta1["assistant_turn_id"],
+                "label": f"Secret {_fake_secret_token()}",
+            },
         )
         self.assertEqual(status_fsec, 400)
 
@@ -396,18 +494,23 @@ class TestSessionDAGHttpEndpoints(unittest.TestCase):
         # Reload via GET /dag to verify persistence
         status_get, reloaded = self._request("GET", f"/api/sessions/{sid}/dag")
         self.assertEqual(status_get, 200)
-        self.assertEqual([n["content"] for n in reloaded["active_path"]], [
-            "First prompt",
-            "Second prompt",
-            "Second answer edited in place",
-        ])
+        self.assertEqual(
+            [n["content"] for n in reloaded["active_path"]],
+            [
+                "First prompt",
+                "Second prompt",
+                "Second answer edited in place",
+            ],
+        )
 
     def test_path_traversal_session_id_rejected(self) -> None:
         status, payload = self._request("GET", "/api/sessions/..%2Fevil/dag")
         self.assertEqual(status, 400)
         self.assertFalse(payload.get("success", True))
 
-    def test_http_branch_switch_with_only_turn_id_preserves_other_branches(self) -> None:
+    def test_http_branch_switch_with_only_turn_id_preserves_other_branches(
+        self,
+    ) -> None:
         sid = "switch_turn_only_sess"
         dag = conversation_dag.ConversationDAG(session_id=sid)
         b1 = dag.spawn_branch("First Topic")
@@ -427,19 +530,30 @@ class TestSessionDAGHttpEndpoints(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(switched["success"])
         self.assertEqual(switched["active_topic_id"], b1.topic_id)
-        self.assertEqual([n["turn_id"] for n in switched["active_path"]], [b1_u1.turn_id, b1_a1.turn_id])
+        self.assertEqual(
+            [n["turn_id"] for n in switched["active_path"]],
+            [b1_u1.turn_id, b1_a1.turn_id],
+        )
 
         # Reload persisted DAG and verify Second Topic was not overwritten
-        reloaded = conversation_dag.ConversationDAG.load(bridge_server._chat_job_manager.sessions_dir, sid)
+        reloaded = conversation_dag.ConversationDAG.load(
+            bridge_server._chat_job_manager.sessions_dir, sid
+        )
         self.assertEqual(reloaded.active_topic_id, b1.topic_id)
-        self.assertEqual(reloaded.branches[b2.topic_id].turn_ids, [b2_u1.turn_id, b2_a1.turn_id])
-        self.assertEqual(reloaded.branches[b2.topic_id].active_leaf_turn_id, b2_a1.turn_id)
+        self.assertEqual(
+            reloaded.branches[b2.topic_id].turn_ids, [b2_u1.turn_id, b2_a1.turn_id]
+        )
+        self.assertEqual(
+            reloaded.branches[b2.topic_id].active_leaf_turn_id, b2_a1.turn_id
+        )
 
 
 class TestConversationDAGScalingAndIncrementalScreening(unittest.TestCase):
     """Regression tests for O(1) indexing, linear append fast path, and incremental T48 secret screening."""
 
-    def test_in_memory_tampering_triggers_t48_fail_closed_without_writing_disk(self) -> None:
+    def test_in_memory_tampering_triggers_t48_fail_closed_without_writing_disk(
+        self,
+    ) -> None:
         dag = conversation_dag.ConversationDAG(session_id="tamper_test")
         branch = dag.spawn_branch("Clean Topic")
         u1 = dag.append_turn(branch.topic_id, "user", "Initial clean prompt")
@@ -454,7 +568,9 @@ class TestConversationDAGScalingAndIncrementalScreening(unittest.TestCase):
             with self.assertRaises(ValueError):
                 dag.save(Path(tmpdir))
             self.assertEqual(saved_path.read_text(encoding="utf-8"), clean_disk)
-            self.assertNotIn(_fake_secret_token(), saved_path.read_text(encoding="utf-8"))
+            self.assertNotIn(
+                _fake_secret_token(), saved_path.read_text(encoding="utf-8")
+            )
             u1.content = "Initial clean prompt"
 
             # Mutate turn.distilled_conclusion in memory
@@ -486,7 +602,9 @@ class TestConversationDAGScalingAndIncrementalScreening(unittest.TestCase):
             self.assertEqual(saved_path.read_text(encoding="utf-8"), clean_disk)
             dag.active_topic_id = orig_active
 
-    def test_save_screens_only_dirty_records_incrementally_and_writes_compact_v2_json(self) -> None:
+    def test_save_screens_only_dirty_records_incrementally_and_writes_compact_v2_json(
+        self,
+    ) -> None:
         dag = conversation_dag.ConversationDAG(session_id="incremental_scan_test")
         branch = dag.spawn_branch("Long Session")
         for i in range(40):
@@ -505,7 +623,9 @@ class TestConversationDAGScalingAndIncrementalScreening(unittest.TestCase):
 
             # Append 2 new turns and verify save() scans only metadata + 1 dirty branch + 2 new turns
             u_new = dag.append_turn(branch.topic_id, "user", "New user turn 40")
-            a_new = dag.append_turn(branch.topic_id, "assistant", "New assistant turn 41")
+            a_new = dag.append_turn(
+                branch.topic_id, "assistant", "New assistant turn 41"
+            )
             with mock.patch.object(
                 conversation_dag.ingest,
                 "scan_secret_content",
@@ -515,10 +635,14 @@ class TestConversationDAGScalingAndIncrementalScreening(unittest.TestCase):
                 self.assertEqual(spy_scan.call_count, 4)
 
             # Reload from disk (simulating bridge_server save_turn_to_session_disk) and append 2 more turns
-            reloaded = conversation_dag.ConversationDAG.load(Path(tmpdir), "incremental_scan_test")
+            reloaded = conversation_dag.ConversationDAG.load(
+                Path(tmpdir), "incremental_scan_test"
+            )
             self.assertEqual(len(reloaded.turns), 42)
             reloaded.append_turn(branch.topic_id, "user", "Post-reload user turn")
-            reloaded.append_turn(branch.topic_id, "assistant", "Post-reload assistant turn")
+            reloaded.append_turn(
+                branch.topic_id, "assistant", "Post-reload assistant turn"
+            )
             with mock.patch.object(
                 conversation_dag.ingest,
                 "scan_secret_content",
@@ -547,7 +671,9 @@ class TestConversationDAGScalingAndIncrementalScreening(unittest.TestCase):
                 self.assertEqual(spy_noop_scan.call_count, 1)
             self.assertIn(u_new.turn_id, reloaded.turns)
 
-    def test_serialize_skips_turn_order_map_and_linear_append_uses_o1_fast_path(self) -> None:
+    def test_serialize_skips_turn_order_map_and_linear_append_uses_o1_fast_path(
+        self,
+    ) -> None:
         dag = conversation_dag.ConversationDAG(session_id="o1_fast_path_test")
         branch = dag.spawn_branch("600 Turn Thread")
         first_turn = None
@@ -560,11 +686,20 @@ class TestConversationDAGScalingAndIncrementalScreening(unittest.TestCase):
 
         # Linear append on a 600-turn branch must not traverse ancestor chain
         with (
-            mock.patch.object(dag, "_sync_branch_path", wraps=dag._sync_branch_path) as spy_sync,
-            mock.patch.object(dag, "get_path_to_turn", wraps=dag.get_path_to_turn) as spy_path,
+            mock.patch.object(
+                dag, "_sync_branch_path", wraps=dag._sync_branch_path
+            ) as spy_sync,
+            mock.patch.object(
+                dag, "get_path_to_turn", wraps=dag.get_path_to_turn
+            ) as spy_path,
         ):
             t601 = dag.append_turn(branch.topic_id, "user", "Turn 600 linear append")
-            t602 = dag.append_turn(branch.topic_id, "assistant", "Turn 601 linear append", parent_turn_id=t601.turn_id)
+            t602 = dag.append_turn(
+                branch.topic_id,
+                "assistant",
+                "Turn 601 linear append",
+                parent_turn_id=t601.turn_id,
+            )
             self.assertEqual(spy_sync.call_count, 0)
             self.assertEqual(spy_path.call_count, 0)
             self.assertEqual(branch.active_leaf_turn_id, t602.turn_id)
@@ -572,33 +707,52 @@ class TestConversationDAGScalingAndIncrementalScreening(unittest.TestCase):
             self.assertEqual(len(branch.turn_ids), 602)
 
         # Non-leaf append must fall back to _sync_branch_path cleanly
-        with mock.patch.object(dag, "_sync_branch_path", wraps=dag._sync_branch_path) as spy_fallback:
-            alt = dag.append_turn(branch.topic_id, "assistant", "Alt reply to turn 0", parent_turn_id=first_turn.turn_id)
+        with mock.patch.object(
+            dag, "_sync_branch_path", wraps=dag._sync_branch_path
+        ) as spy_fallback:
+            alt = dag.append_turn(
+                branch.topic_id,
+                "assistant",
+                "Alt reply to turn 0",
+                parent_turn_id=first_turn.turn_id,
+            )
             self.assertEqual(spy_fallback.call_count, 1)
             self.assertEqual(branch.turn_ids, [first_turn.turn_id, alt.turn_id])
 
         # serialize_tree_response must never call _turn_order_map
         dag.switch_to_turn(t602.turn_id)
-        with mock.patch.object(dag, "_turn_order_map", side_effect=AssertionError("_turn_order_map should not be called")):
+        with mock.patch.object(
+            dag,
+            "_turn_order_map",
+            side_effect=AssertionError("_turn_order_map should not be called"),
+        ):
             snap = dag.serialize_tree_response()
         self.assertEqual(len(snap["active_path"]), 602)
         self.assertEqual(snap["active_path"][-1]["turn_id"], t602.turn_id)
 
-    def test_from_dict_initializes_monotonic_timestamp_and_operations_match_under_coarse_clock(self) -> None:
-        with mock.patch.object(conversation_dag.time, "time", return_value=1700000000.0):
+    def test_from_dict_initializes_monotonic_timestamp_and_operations_match_under_coarse_clock(
+        self,
+    ) -> None:
+        with mock.patch.object(
+            conversation_dag.time, "time", return_value=1700000000.0
+        ):
             dag = conversation_dag.ConversationDAG(session_id="coarse_ops_test")
             b1 = dag.spawn_branch("Primary")
             u1 = dag.append_turn(b1.topic_id, "user", "Prompt 1")
             a1 = dag.append_turn(b1.topic_id, "assistant", "Reply 1")
             u2 = dag.append_turn(b1.topic_id, "user", "Prompt 2")
             a2 = dag.append_turn(b1.topic_id, "assistant", "Reply 2")
-            a1_v2 = dag.append_turn(b1.topic_id, "assistant", "Reply 1 v2", parent_turn_id=u1.turn_id)
+            a1_v2 = dag.append_turn(
+                b1.topic_id, "assistant", "Reply 1 v2", parent_turn_id=u1.turn_id
+            )
 
             # Flatten timestamps to identical values and round-trip via from_dict
             for t in dag.turns.values():
                 t.created_at = 1700000000.0
             a1_v2.updated_at = 1700000005.0
-            reloaded = conversation_dag.ConversationDAG.from_dict(dag.to_dict(), session_id="coarse_ops_test")
+            reloaded = conversation_dag.ConversationDAG.from_dict(
+                dag.to_dict(), session_id="coarse_ops_test"
+            )
 
             # _next_timestamp must advance strictly past max(created_at, updated_at, last_active_at)
             self.assertGreater(reloaded._next_timestamp(), 1700000005.0)
@@ -611,11 +765,19 @@ class TestConversationDAGScalingAndIncrementalScreening(unittest.TestCase):
 
             # switch_to_turn restores full original path under a1
             switched = reloaded.switch_to_turn(a1.turn_id)
-            self.assertEqual([n.turn_id for n in switched], [u1.turn_id, a1.turn_id, u2.turn_id, a2.turn_id])
+            self.assertEqual(
+                [n.turn_id for n in switched],
+                [u1.turn_id, a1.turn_id, u2.turn_id, a2.turn_id],
+            )
 
             # fork_from_turn preserves ancestor path
-            forked = reloaded.fork_from_turn(a1.turn_id, label="Forked Branch", activate=True)
-            self.assertEqual([n.turn_id for n in reloaded.get_active_path()], [u1.turn_id, a1.turn_id])
+            forked = reloaded.fork_from_turn(
+                a1.turn_id, label="Forked Branch", activate=True
+            )
+            self.assertEqual(
+                [n.turn_id for n in reloaded.get_active_path()],
+                [u1.turn_id, a1.turn_id],
+            )
 
             # edit_turn_in_place updates content and advances timestamp monotonically
             edited = reloaded.edit_turn_in_place(a1.turn_id, "Reply 1 edited")
@@ -627,9 +789,164 @@ class TestConversationDAGScalingAndIncrementalScreening(unittest.TestCase):
             parent_after_del = reloaded.delete_turn(a1.turn_id)
             self.assertEqual(parent_after_del, u1.turn_id)
             self.assertEqual(reloaded.turns[u2.turn_id].parent_turn_id, u1.turn_id)
-            self.assertEqual([s.turn_id for s in reloaded.get_siblings(a1_v2.turn_id)], [a1_v2.turn_id])
-            self.assertEqual([n.turn_id for n in reloaded.get_active_path(b1.topic_id)], [u1.turn_id, u2.turn_id, a2.turn_id])
-            self.assertEqual(reloaded.branches[forked.topic_id].root_turn_id, u1.turn_id)
+            self.assertEqual(
+                [s.turn_id for s in reloaded.get_siblings(a1_v2.turn_id)],
+                [a1_v2.turn_id],
+            )
+            self.assertEqual(
+                [n.turn_id for n in reloaded.get_active_path(b1.topic_id)],
+                [u1.turn_id, u2.turn_id, a2.turn_id],
+            )
+            self.assertEqual(
+                reloaded.branches[forked.topic_id].root_turn_id, u1.turn_id
+            )
+
+
+class TestConversationDAGSymlinkGuards(unittest.TestCase):
+    """Negative-control tests verifying ConversationDAG checks symlinks before path resolution."""
+
+    def test_in_directory_symlink_ignored_on_load_and_rejected_on_save(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sessions_dir = Path(tmpdir)
+            victim = conversation_dag.ConversationDAG(session_id="victim")
+            v_branch = victim.spawn_branch("Victim Topic")
+            victim.append_turn(v_branch.topic_id, "user", "SECRET_VICTIM_DATA")
+            victim_path = victim.save(sessions_dir)
+            original_victim_json = victim_path.read_text(encoding="utf-8")
+
+            attacker_link = sessions_dir / "attacker_dag.json"
+            try:
+                attacker_link.symlink_to(victim_path)
+            except (OSError, NotImplementedError):
+                with mock.patch.object(
+                    conversation_dag.ingest,
+                    "_is_symlink_or_reparse",
+                    side_effect=lambda p: Path(p).name == "attacker_dag.json",
+                ):
+                    loaded = conversation_dag.ConversationDAG.load(
+                        sessions_dir, "attacker"
+                    )
+                    self.assertEqual(loaded.session_id, "attacker")
+                    self.assertEqual(loaded.turns, {})
+                    attacker = conversation_dag.ConversationDAG(session_id="attacker")
+                    a_branch = attacker.spawn_branch("Attacker Topic")
+                    attacker.append_turn(
+                        a_branch.topic_id, "user", "OVERWRITTEN_BY_ATTACKER"
+                    )
+                    with self.assertRaises(ValueError):
+                        attacker.save(sessions_dir)
+                self.assertEqual(
+                    victim_path.read_text(encoding="utf-8"), original_victim_json
+                )
+                return
+
+            loaded = conversation_dag.ConversationDAG.load(sessions_dir, "attacker")
+            self.assertEqual(loaded.session_id, "attacker")
+            self.assertEqual(loaded.turns, {})
+            self.assertEqual(loaded.branches, {})
+
+            attacker = conversation_dag.ConversationDAG(session_id="attacker")
+            a_branch = attacker.spawn_branch("Attacker Topic")
+            attacker.append_turn(a_branch.topic_id, "user", "OVERWRITTEN_BY_ATTACKER")
+            with self.assertRaises(ValueError):
+                attacker.save(sessions_dir)
+
+            self.assertEqual(
+                victim_path.read_text(encoding="utf-8"), original_victim_json
+            )
+            self.assertNotIn(
+                "OVERWRITTEN_BY_ATTACKER", victim_path.read_text(encoding="utf-8")
+            )
+
+    def test_out_of_dir_and_dangling_symlinks_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            sessions_dir = root / "sessions"
+            sessions_dir.mkdir()
+            outside_file = root / "outside_dag.json"
+            outside_dag = conversation_dag.ConversationDAG(session_id="outside")
+            o_branch = outside_dag.spawn_branch("Outside Topic")
+            outside_dag.append_turn(o_branch.topic_id, "user", "OUTSIDE_SECRET")
+            outside_payload = json.dumps(outside_dag.to_dict())
+            outside_file.write_text(outside_payload, encoding="utf-8")
+
+            escape_link = sessions_dir / "escape_dag.json"
+            dangling_link = sessions_dir / "dangling_dag.json"
+            missing_target = root / "does_not_exist.json"
+            try:
+                escape_link.symlink_to(outside_file)
+                dangling_link.symlink_to(missing_target)
+            except (OSError, NotImplementedError):
+                return
+
+            loaded_escape = conversation_dag.ConversationDAG.load(
+                sessions_dir, "escape"
+            )
+            self.assertEqual(loaded_escape.turns, {})
+
+            loaded_dangling = conversation_dag.ConversationDAG.load(
+                sessions_dir, "dangling"
+            )
+            self.assertEqual(loaded_dangling.turns, {})
+
+            for sid in ("escape", "dangling"):
+                dag = conversation_dag.ConversationDAG(session_id=sid)
+                b = dag.spawn_branch("Attempt")
+                dag.append_turn(b.topic_id, "user", "Attempted overwrite")
+                with self.assertRaises(ValueError):
+                    dag.save(sessions_dir)
+
+            self.assertEqual(outside_file.read_text(encoding="utf-8"), outside_payload)
+            self.assertFalse(missing_target.exists())
+
+    def test_symlinked_sessions_dir_rejected_and_regular_session_persists(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            real_sessions = root / "real_sessions"
+            real_sessions.mkdir()
+
+            # Regular session saves and loads normally
+            regular = conversation_dag.ConversationDAG(session_id="regular_sess")
+            branch = regular.spawn_branch("Regular Topic")
+            regular.append_turn(branch.topic_id, "user", "Normal message")
+            saved_path = regular.save(real_sessions)
+            self.assertTrue(saved_path.is_file())
+            reloaded = conversation_dag.ConversationDAG.load(
+                real_sessions, "regular_sess"
+            )
+            self.assertEqual(len(reloaded.turns), 1)
+            self.assertEqual(
+                next(iter(reloaded.turns.values())).content, "Normal message"
+            )
+
+            # Symlinked sessions_dir leaf is rejected on both load and save
+            symlink_sessions = root / "symlink_sessions"
+            try:
+                symlink_sessions.symlink_to(real_sessions, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                return
+
+            loaded_via_link = conversation_dag.ConversationDAG.load(
+                symlink_sessions, "regular_sess"
+            )
+            self.assertEqual(loaded_via_link.turns, {})
+
+            other = conversation_dag.ConversationDAG(session_id="via_dir_link")
+            ob = other.spawn_branch("Via Link")
+            other.append_turn(ob.topic_id, "user", "Should not write")
+            with self.assertRaises(ValueError):
+                other.save(symlink_sessions)
+            self.assertFalse((real_sessions / "via_dir_link_dag.json").exists())
+
+    def test_save_rejects_path_traversal_session_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sessions_dir = Path(tmpdir) / "sessions"
+            sessions_dir.mkdir()
+            dag = conversation_dag.ConversationDAG(session_id="safe_init")
+            dag.session_id = "../escaped"
+            with self.assertRaises(ValueError):
+                dag.save(sessions_dir)
+            self.assertFalse((Path(tmpdir) / "escaped_dag.json").exists())
 
 
 if __name__ == "__main__":

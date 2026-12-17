@@ -31,20 +31,24 @@ if str(REPO_ROOT) not in sys.path:
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from check_release_version import main as check_version_main
-from check_release_version import verify_release_versions
-from package_release import main as package_main
-from package_release import package_release, smoke_test_release
+from check_release_version import main as check_version_main  # noqa: E402
+from check_release_version import verify_release_versions  # noqa: E402
+from package_release import main as package_main  # noqa: E402
+from package_release import package_release, smoke_test_release  # noqa: E402
 
 
-def _create_mock_repo(root: Path, version: str = "1.5.4-beta.1", core_version: str = "0.1.0") -> None:
+def _create_mock_repo(
+    root: Path, version: str = "1.5.4-beta.1", core_version: str = "0.1.0"
+) -> None:
     """Populate a minimal mock repository with canonical version files and dummy binaries."""
     (root / "VERSION").write_text(f"{version}\n", encoding="utf-8")
 
     ui_dir = root / "desktop" / "ui"
     ui_dir.mkdir(parents=True, exist_ok=True)
     (ui_dir / "VERSION").write_text(f"{version}\n", encoding="utf-8")
-    (ui_dir / "index.html").write_text("<html><body>HUGUR Studio</body></html>\n", encoding="utf-8")
+    (ui_dir / "index.html").write_text(
+        "<html><body>HUGUR Studio</body></html>\n", encoding="utf-8"
+    )
 
     tauri_dir = root / "desktop" / "src-tauri"
     tauri_dir.mkdir(parents=True, exist_ok=True)
@@ -76,15 +80,26 @@ def _create_mock_repo(root: Path, version: str = "1.5.4-beta.1", core_version: s
 
     # Shared artifact manifest & fail-closed required desktop/research assets
     import shutil
+
     (root / "packaging").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(REPO_ROOT / "packaging" / "release_artifacts.json", root / "packaging" / "release_artifacts.json")
-    (root / "packaging" / "update_path.ps1").write_text("# path helper\n", encoding="utf-8")
+    shutil.copy2(
+        REPO_ROOT / "packaging" / "release_artifacts.json",
+        root / "packaging" / "release_artifacts.json",
+    )
+    (root / "packaging" / "update_path.ps1").write_text(
+        "# path helper\n", encoding="utf-8"
+    )
 
     bin_dir = root / "desktop" / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     (bin_dir / "pai_folder_picker.exe").write_bytes(b"MZ-folder-picker")
     (bin_dir / "pai_ui_agent.exe").write_bytes(b"MZ-ui-agent")
-    for fname in ("bridge_server.py", "apply_pending_update.py", "desktop_launcher.py", "launch_desktop.bat"):
+    for fname in (
+        "bridge_server.py",
+        "apply_pending_update.py",
+        "desktop_launcher.py",
+        "launch_desktop.bat",
+    ):
         (root / "desktop" / fname).write_text(f"# {fname}\n", encoding="utf-8")
 
     (ui_dir / "app.js").write_text("console.log('ok');", encoding="utf-8")
@@ -92,27 +107,50 @@ def _create_mock_repo(root: Path, version: str = "1.5.4-beta.1", core_version: s
     (ui_dir / "manifest.json").write_text('{"name":"HUGUR Studio"}', encoding="utf-8")
     (ui_dir / "assets" / "openui").mkdir(parents=True, exist_ok=True)
     (ui_dir / "assets" / "hugur.ico").write_bytes(b"ICO")
-    (ui_dir / "assets" / "openui" / "openui-bundle.min.js").write_text("window.OpenUI={};", encoding="utf-8")
-    (ui_dir / "assets" / "openui" / "openui-styles.css").write_text(".openui{}", encoding="utf-8")
+    (ui_dir / "assets" / "openui" / "openui-bundle.min.js").write_text(
+        "window.OpenUI={};", encoding="utf-8"
+    )
+    (ui_dir / "assets" / "openui" / "openui-styles.css").write_text(
+        ".openui{}", encoding="utf-8"
+    )
 
     research_dir = root / "research"
     research_dir.mkdir(parents=True, exist_ok=True)
     (research_dir / "hugur.py").write_text("print('hugur')\n", encoding="utf-8")
     (research_dir / "pai.py").write_text("print('pai')\n", encoding="utf-8")
-    manifest = json.loads((root / "packaging" / "release_artifacts.json").read_text(encoding="utf-8"))
+    manifest = json.loads(
+        (root / "packaging" / "release_artifacts.json").read_text(encoding="utf-8")
+    )
     for fname in manifest["research_data_files"]:
         (research_dir / fname).write_text(json.dumps({"file": fname}), encoding="utf-8")
     shutil.copy2(REPO_ROOT / "research" / "trust.json", research_dir / "trust.json")
     (root / "docs").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(REPO_ROOT / "docs" / "CONSTITUTION.md", root / "docs" / "CONSTITUTION.md")
+    shutil.copy2(
+        REPO_ROOT / "docs" / "CONSTITUTION.md", root / "docs" / "CONSTITUTION.md"
+    )
 
 
 def _init_clean_git_repo(root: Path) -> None:
     subprocess.run(["git", "init"], cwd=str(root), check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(root), check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.name", "Test Maintainer"], cwd=str(root), check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"],
+        cwd=str(root),
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Test Maintainer"],
+        cwd=str(root),
+        check=True,
+        capture_output=True,
+    )
     subprocess.run(["git", "add", "."], cwd=str(root), check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "initial commit"], cwd=str(root), check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "initial commit"],
+        cwd=str(root),
+        check=True,
+        capture_output=True,
+    )
 
 
 class TestReleaseVersionCheck(unittest.TestCase):
@@ -135,10 +173,16 @@ class TestReleaseVersionCheck(unittest.TestCase):
             root = Path(tmp)
             _create_mock_repo(root, version="2.0.0", core_version="0.1.0")
 
-            passed, _, _, errors = verify_release_versions("2.0.0", repo_root=root, include_core_crate=False)
-            self.assertTrue(passed, f"Expected pass when core/Cargo.toml is independent: {errors}")
+            passed, _, _, errors = verify_release_versions(
+                "2.0.0", repo_root=root, include_core_crate=False
+            )
+            self.assertTrue(
+                passed, f"Expected pass when core/Cargo.toml is independent: {errors}"
+            )
 
-            passed_opt, _, _, errors_opt = verify_release_versions("2.0.0", repo_root=root, include_core_crate=True)
+            passed_opt, _, _, errors_opt = verify_release_versions(
+                "2.0.0", repo_root=root, include_core_crate=True
+            )
             self.assertFalse(passed_opt)
             self.assertTrue(any("core/Cargo.toml" in e for e in errors_opt))
 
@@ -146,9 +190,13 @@ class TestReleaseVersionCheck(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _create_mock_repo(root, version="1.5.4-beta.1")
-            (root / "desktop" / "ui" / "VERSION").write_text("1.5.3\n", encoding="utf-8")
+            (root / "desktop" / "ui" / "VERSION").write_text(
+                "1.5.3\n", encoding="utf-8"
+            )
 
-            rc = check_version_main(["--version", "v1.5.4-beta.1", "--repo-root", str(root)])
+            rc = check_version_main(
+                ["--version", "v1.5.4-beta.1", "--repo-root", str(root)]
+            )
             self.assertEqual(rc, 1)
 
 
@@ -177,17 +225,38 @@ class TestPackageReleaseGates(unittest.TestCase):
             out_dir = root / "dist"
 
             rc = package_main(
-                ["--version", "1.5.4-beta.1", "--channel", "beta", "--output-dir", str(out_dir), "--repo-root", str(root)]
+                [
+                    "--version",
+                    "1.5.4-beta.1",
+                    "--channel",
+                    "beta",
+                    "--output-dir",
+                    str(out_dir),
+                    "--repo-root",
+                    str(root),
+                ]
             )
             self.assertEqual(rc, 0)
-            self.assertTrue((out_dir / "pai-payload-1.5.4-beta.1-win-x64.zip").is_file())
-            self.assertTrue((out_dir / "pai-desktop-1.5.4-beta.1-win-x64.zip").is_file())
+            self.assertTrue(
+                (out_dir / "pai-payload-1.5.4-beta.1-win-x64.zip").is_file()
+            )
+            self.assertTrue(
+                (out_dir / "pai-desktop-1.5.4-beta.1-win-x64.zip").is_file()
+            )
             self.assertTrue((out_dir / "SHA256SUMS.txt").is_file())
             self.assertTrue((out_dir / "manifest.json").is_file())
 
             # Standalone verify-only should also succeed
             rc_verify = package_main(
-                ["--version", "1.5.4-beta.1", "--output-dir", str(out_dir), "--repo-root", str(root), "--verify-only"]
+                [
+                    "--version",
+                    "1.5.4-beta.1",
+                    "--output-dir",
+                    str(out_dir),
+                    "--repo-root",
+                    str(root),
+                    "--verify-only",
+                ]
             )
             self.assertEqual(rc_verify, 0)
 
@@ -195,14 +264,27 @@ class TestPackageReleaseGates(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _create_mock_repo(root, version="1.5.4-beta.1")
-            (root / "desktop" / "ui" / "VERSION").write_text("1.0.0\n", encoding="utf-8")
+            (root / "desktop" / "ui" / "VERSION").write_text(
+                "1.0.0\n", encoding="utf-8"
+            )
             out_dir = root / "dist"
 
             rc = package_main(
-                ["--version", "1.5.4-beta.1", "--channel", "beta", "--output-dir", str(out_dir), "--repo-root", str(root)]
+                [
+                    "--version",
+                    "1.5.4-beta.1",
+                    "--channel",
+                    "beta",
+                    "--output-dir",
+                    str(out_dir),
+                    "--repo-root",
+                    str(root),
+                ]
             )
             self.assertEqual(rc, 1)
-            self.assertFalse((out_dir / "pai-payload-1.5.4-beta.1-win-x64.zip").exists())
+            self.assertFalse(
+                (out_dir / "pai-payload-1.5.4-beta.1-win-x64.zip").exists()
+            )
 
     def test_negative_control_corrupted_archive_fails_smoke_test(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -216,11 +298,21 @@ class TestPackageReleaseGates(unittest.TestCase):
             payload_zip.write_bytes(b"NOT-A-VALID-ZIP-ARCHIVE")
 
             rc_verify = package_main(
-                ["--version", "1.5.4-beta.1", "--output-dir", str(out_dir), "--repo-root", str(root), "--verify-only"]
+                [
+                    "--version",
+                    "1.5.4-beta.1",
+                    "--output-dir",
+                    str(out_dir),
+                    "--repo-root",
+                    str(root),
+                    "--verify-only",
+                ]
             )
             self.assertEqual(rc_verify, 1)
 
-    def test_negative_control_missing_manifest_inside_zip_fails_smoke_test(self) -> None:
+    def test_negative_control_missing_manifest_inside_zip_fails_smoke_test(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _create_mock_repo(root, version="1.5.4-beta.1")
@@ -230,7 +322,10 @@ class TestPackageReleaseGates(unittest.TestCase):
             # Rebuild desktop zip without manifest.json and update checksums to isolate inner zip check
             desktop_zip = out_dir / "pai-desktop-1.5.4-beta.1-win-x64.zip"
             tmp_zip = out_dir / "tmp_no_manifest.zip"
-            with zipfile.ZipFile(desktop_zip, "r") as zin, zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zout:
+            with (
+                zipfile.ZipFile(desktop_zip, "r") as zin,
+                zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zout,
+            ):
                 for info in zin.infolist():
                     if info.filename.replace("\\", "/") == "manifest.json":
                         continue
@@ -247,10 +342,16 @@ class TestPackageReleaseGates(unittest.TestCase):
                 encoding="utf-8",
                 newline="\n",
             )
-            outer_manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+            outer_manifest = json.loads(
+                (out_dir / "manifest.json").read_text(encoding="utf-8")
+            )
             outer_manifest["files"][desktop_zip.name]["sha256"] = h_desk
-            outer_manifest["files"][desktop_zip.name]["size"] = desktop_zip.stat().st_size
-            (out_dir / "manifest.json").write_text(json.dumps(outer_manifest, indent=2), encoding="utf-8")
+            outer_manifest["files"][desktop_zip.name]["size"] = (
+                desktop_zip.stat().st_size
+            )
+            (out_dir / "manifest.json").write_text(
+                json.dumps(outer_manifest, indent=2), encoding="utf-8"
+            )
 
             with self.assertRaises(ValueError) as ctx:
                 smoke_test_release("1.5.4-beta.1", out_dir)
@@ -258,7 +359,9 @@ class TestPackageReleaseGates(unittest.TestCase):
 
 
 class TestPublishReleasePreflight(unittest.TestCase):
-    def _run_publish_dry_run(self, root: Path, version: str) -> subprocess.CompletedProcess[str]:
+    def _run_publish_dry_run(
+        self, root: Path, version: str
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [
                 sys.executable,
@@ -281,7 +384,9 @@ class TestPublishReleasePreflight(unittest.TestCase):
             _init_clean_git_repo(root)
 
             res = self._run_publish_dry_run(root, "1.5.4-beta.1")
-            self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+            self.assertEqual(
+                res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}"
+            )
 
     def test_negative_control_dirty_working_tree_fails_dry_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -310,7 +415,9 @@ class TestPublishReleasePreflight(unittest.TestCase):
             _create_mock_repo(root, version="1.5.4-beta.1")
             # Construct test token dynamically at runtime per AGENTS.md secret hygiene rule
             synthetic_token = "".join(["ghp_", "A" * 36])
-            (root / "leaked.txt").write_text(f"token={synthetic_token}\n", encoding="utf-8")
+            (root / "leaked.txt").write_text(
+                f"token={synthetic_token}\n", encoding="utf-8"
+            )
             _init_clean_git_repo(root)
 
             res = self._run_publish_dry_run(root, "1.5.4-beta.1")
@@ -320,7 +427,9 @@ class TestPublishReleasePreflight(unittest.TestCase):
 
 class TestWorkflowContracts(unittest.TestCase):
     def test_windows_ci_has_workflow_call_and_preserves_existing_jobs(self) -> None:
-        text = (REPO_ROOT / ".github" / "workflows" / "windows-ci.yml").read_text(encoding="utf-8")
+        text = (REPO_ROOT / ".github" / "workflows" / "windows-ci.yml").read_text(
+            encoding="utf-8"
+        )
         self.assertIn("workflow_call:", text)
         self.assertIn("branches: [ master, main, build-stage ]", text)
         self.assertIn("python-research:", text)
@@ -330,7 +439,9 @@ class TestWorkflowContracts(unittest.TestCase):
         self.assertIn("tools/check_release_version.py", text)
 
     def test_release_workflow_structure_and_least_privilege(self) -> None:
-        text = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        text = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
         # Workflow-level permissions must be contents: read
         self.assertRegex(text, r"(?m)^permissions:\n  contents: read$")
         # Top-level jobs must be build-desktop, verify, build-and-release

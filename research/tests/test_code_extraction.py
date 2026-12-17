@@ -8,11 +8,11 @@ RESEARCH_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if RESEARCH_DIR not in sys.path:
     sys.path.insert(0, RESEARCH_DIR)
 
-import code_extraction
-import eval_m1
-import pai
-import run_bakeoff
-from code_extraction import extract_python_code
+import code_extraction  # noqa: E402
+import eval_m1  # noqa: E402
+import pai  # noqa: E402
+import run_bakeoff  # noqa: E402
+from code_extraction import extract_python_code  # noqa: E402
 
 
 class TestCodeExtraction(unittest.TestCase):
@@ -20,7 +20,9 @@ class TestCodeExtraction(unittest.TestCase):
         """All research modules re-export the same canonical extract_python_code function."""
         self.assertIs(pai.extract_python_code, code_extraction.extract_python_code)
         self.assertIs(eval_m1.extract_python_code, code_extraction.extract_python_code)
-        self.assertIs(run_bakeoff.extract_python_code, code_extraction.extract_python_code)
+        self.assertIs(
+            run_bakeoff.extract_python_code, code_extraction.extract_python_code
+        )
 
     def test_standard_python_fence(self):
         raw = "Here is the code:\n```python\ndef add(a, b):\n    return a + b\n```\nHope it helps!"
@@ -32,7 +34,9 @@ class TestCodeExtraction(unittest.TestCase):
 
     def test_case_insensitive_python_fence(self):
         raw = "```Python\ndef greet(name):\n    return f'Hello, {name}'\n```"
-        self.assertEqual(extract_python_code(raw), "def greet(name):\n    return f'Hello, {name}'")
+        self.assertEqual(
+            extract_python_code(raw), "def greet(name):\n    return f'Hello, {name}'"
+        )
 
     def test_untagged_generic_fence(self):
         raw = "```\ndef sub(a, b):\n    return a - b\n```"
@@ -120,14 +124,7 @@ class TestCodeExtraction(unittest.TestCase):
         )
 
     def test_unclosed_py_fence_after_closed_non_python_fence(self):
-        raw = (
-            "```bash\n"
-            "echo setup\n"
-            "```\n"
-            "```py\n"
-            "def answer():\n"
-            "    return 42"
-        )
+        raw = "```bash\necho setup\n```\n```py\ndef answer():\n    return 42"
         self.assertEqual(extract_python_code(raw), "def answer():\n    return 42")
 
     def test_unclosed_generic_fence_truncated_response(self):
