@@ -1407,9 +1407,28 @@ def _get_enriched_mcp_servers() -> List[Dict[str, Any]]:
         item["tools_count"] = len(client.available_tools) if client else 0
         item["resources_count"] = len(client.available_resources) if client else 0
         item["prompts_count"] = len(client.available_prompts) if client else 0
-        item["has_vault_secret"] = bool(
+        secret_env_refs = item.get("secret_env_refs")
+        if not isinstance(secret_env_refs, dict):
+            secret_env_refs = {}
+        secret_header_refs = item.get("secret_header_refs")
+        if not isinstance(secret_header_refs, dict):
+            secret_header_refs = {}
+        has_primary_vault = bool(
             item.get("credential_ref") and item["credential_ref"] in vault_refs
         )
+        item["has_vault_secret"] = bool(
+            has_primary_vault
+            or any(ref in vault_refs for ref in secret_env_refs.values())
+            or any(ref in vault_refs for ref in secret_header_refs.values())
+        )
+        vaulted_keys = list(secret_env_refs.keys())
+        if (
+            has_primary_vault
+            and item.get("secret_env_var")
+            and item["secret_env_var"] not in vaulted_keys
+        ):
+            vaulted_keys.append(str(item["secret_env_var"]))
+        item["vaulted_env_keys"] = vaulted_keys
         item["enabled"] = bool(item.get("enabled", True))
         item["read_only"] = bool(item.get("read_only", False))
         item["lockdown_mode"] = bool(item.get("lockdown_mode", False))
@@ -3262,6 +3281,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/mcp/vault_secret"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/mcp/config_json"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/mcp/probe"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/import"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/mcp/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/mcp/toggle"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/mcp/connect"): _WORKSPACE_FREE_POLICY,
@@ -11334,10 +11354,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/mcp/tools":
             q = query_params.get("q", [""])[0]
             srv = query_params.get("server", [""])[0] or None
+            default_lim = "100" if srv else "60"
             try:
-                lim = max(1, min(int(query_params.get("limit", ["60"])[0]), 100))
+                lim = max(1, min(int(query_params.get("limit", [default_lim])[0]), 100))
             except ValueError:
-                lim = 60
+                lim = 100 if srv else 60
             tools = _mcp_hub.tool_index.search_tools(
                 query=q, server=srv, limit=lim, include_schema=True
             )
@@ -13813,14 +13834,48 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         )
                         return
 
+                try:
+                    safe_env, secret_env = _mcp_hub_mod.split_mcp_env_secrets(
+                        body.get("env")
+                    )
+                except Exception as exc:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": f"Invalid MCP environment variables: {exc}",
+                        },
+                        status=400,
+                    )
+                    return
+
+                safe_slug = (
+                    re.sub(r"[^a-z0-9_]+", "_", name.lower()).strip("_") or "server"
+                )
                 cred_ref = str(body.get("credential_ref") or "").strip()
                 secret_val = str(body.get("secret_value") or "").strip()
+                secret_env_var = str(body.get("secret_env_var") or "").strip()
+                secret_env_refs: Dict[str, str] = {}
+
                 if secret_val:
-                    cred_ref = (
-                        cred_ref
-                        or f"mcp_{re.sub(r'[^a-z0-9_]+', '_', name.lower()).strip('_')}"
-                    )
+                    cred_ref = cred_ref or f"mcp_{safe_slug}"
                     _mcp_vault.set_secret(cred_ref, secret_val)
+                    if secret_env_var:
+                        secret_env_refs[secret_env_var] = cred_ref
+
+                for env_k, env_v in secret_env.items():
+                    if not env_v:
+                        continue
+                    env_slug = (
+                        re.sub(r"[^a-z0-9_]+", "_", env_k.lower()).strip("_")
+                        or "secret"
+                    )
+                    ref_id = f"mcp_{safe_slug}_{env_slug}"
+                    _mcp_vault.set_secret(ref_id, env_v)
+                    secret_env_refs[env_k] = ref_id
+                    if not cred_ref:
+                        cred_ref = ref_id
+                    if not secret_env_var:
+                        secret_env_var = env_k
 
                 toolsets = [
                     str(x).strip()
@@ -13837,7 +13892,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "lockdown_mode": bool(body.get("lockdown_mode", False)),
                     "dynamic_discovery": bool(body.get("dynamic_discovery", True)),
                     "credential_ref": cred_ref,
-                    "secret_env_var": str(body.get("secret_env_var") or "").strip(),
+                    "secret_env_var": secret_env_var,
+                    "secret_env_refs": secret_env_refs,
+                    "env": safe_env,
                     "enabled": True,
                 }
                 servers = load_mcp_servers()
@@ -13995,6 +14052,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "reconnect_results": reconnect_results,
                 }
             )
+        # 14b. MCP Ephemeral Pre-Save Probe (15s bounded, zero persistence)
         elif path == "/api/mcp/probe":
             is_confirm = bool(body.get("confirm") or body.get("confirmed"))
             if not is_confirm:
@@ -14007,7 +14065,85 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            target_servers: List[Dict[str, Any]] = []
+            raw_mcp_json = body.get("mcp_json")
+            raw_mcp_servers = body.get("mcpServers")
+            if raw_mcp_json is not None or isinstance(raw_mcp_servers, dict):
+                payload = (
+                    raw_mcp_json
+                    if raw_mcp_json is not None
+                    else {"mcpServers": raw_mcp_servers}
+                )
+                try:
+                    parsed = _mcp_hub_mod.parse_mcp_json_config(
+                        payload, allow_unpinned=True
+                    )
+                except Exception as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=400)
+                    return
+                if len(parsed) > 10:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": "Probe supports at most 10 servers per request.",
+                        },
+                        status=400,
+                    )
+                    return
+                probe_targets: List[Tuple[Dict[str, Any], Dict[str, str]]] = []
+                results: List[Dict[str, Any]] = []
+                for item in parsed:
+                    if not item.get("valid"):
+                        results.append(
+                            {
+                                "name": item.get("name", ""),
+                                "transport": item.get("transport", "stdio"),
+                                "ok": False,
+                                "tools_count": 0,
+                                "tools": [],
+                                "error": item.get(
+                                    "error", "Invalid server configuration"
+                                ),
+                            }
+                        )
+                        continue
+                    overrides: Dict[str, str] = {}
+                    for sk, sv in (item.get("secret_env") or {}).items():
+                        overrides[sk] = sv
+                    for hk, hv in (item.get("secret_headers") or {}).items():
+                        overrides[f"header:{hk}"] = hv
+                    probe_targets.append((item, overrides))
+                for cfg, overrides in probe_targets:
+                    try:
+                        p_res = _mcp_hub.probe_server_config(
+                            cfg,
+                            secret_overrides=overrides,
+                            confirm_fn=lambda _req: True,
+                            allow_unpinned=True,
+                            timeout_sec=15.0,
+                        )
+                        p_res["transport"] = cfg.get("transport", "stdio")
+                        results.append(p_res)
+                    except Exception as exc:
+                        results.append(
+                            {
+                                "name": cfg.get("name", ""),
+                                "transport": cfg.get("transport", "stdio"),
+                                "ok": False,
+                                "tools_count": 0,
+                                "tools": [],
+                                "error": str(exc),
+                            }
+                        )
+                any_ok = any(r.get("ok") for r in results)
+                self._send_json(
+                    {
+                        "success": any_ok,
+                        "probed_count": len(results),
+                        "results": results,
+                    }
+                )
+                return
+
             raw_cfg = body.get("config")
             if raw_cfg is None and isinstance(body.get("config_text"), str):
                 try:
@@ -14064,23 +14200,148 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         target_servers = [
                             s for s in parsed_servers if s.get("enabled", True)
                         ]
-            else:
-                srv_name = str(body.get("name") or "").strip()
-                saved = load_mcp_servers()
-                if srv_name:
-                    match = next((s for s in saved if s.get("name") == srv_name), None)
-                    if not match:
+                if len(target_servers) > 10:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": "Probe supports at most 10 servers per request.",
+                        },
+                        status=400,
+                    )
+                    return
+                probe_results: List[Dict[str, Any]] = []
+                for srv_cfg in target_servers:
+                    s_name = str(srv_cfg.get("name") or "")
+                    try:
+                        res = _mcp_hub.probe_server_config(
+                            srv_cfg,
+                            confirm_fn=lambda _req: True,
+                            allow_unpinned=True,
+                            timeout_sec=15.0,
+                        )
+                        probe_results.append(res)
+                    except Exception as exc:
+                        probe_results.append(
+                            {
+                                "name": s_name,
+                                "transport": str(srv_cfg.get("transport") or "stdio"),
+                                "ok": False,
+                                "tools_count": 0,
+                                "tools": [],
+                                "error": str(exc),
+                            }
+                        )
+                self._send_json(
+                    {
+                        "success": True,
+                        "probed_count": len(probe_results),
+                        "results": probe_results,
+                    }
+                )
+                return
+
+            cmd = str(body.get("command") or "").strip()
+            if cmd:
+                name = str(body.get("name") or "").strip() or "preview-mcp"
+                trans = str(body.get("transport") or "stdio").strip().lower()
+                if trans in ("http", "sse", "streamable_http"):
+                    is_loopback = mcp_client._is_loopback_http_url(cmd)
+                    try:
+                        net_guard.validate_url(cmd, allow_private=is_loopback)
+                    except Exception as exc:
                         self._send_json(
                             {
                                 "success": False,
-                                "error": f"Unknown MCP server: {srv_name}",
+                                "error": f"Invalid MCP endpoint URL: {exc}",
                             },
-                            status=404,
+                            status=400,
                         )
                         return
-                    target_servers = [match]
                 else:
-                    target_servers = [s for s in saved if s.get("enabled", True)]
+                    try:
+                        mcp_client.parse_mcp_command_string(cmd, allow_unpinned=True)
+                    except Exception as exc:
+                        self._send_json(
+                            {"success": False, "error": f"Invalid MCP command: {exc}"},
+                            status=400,
+                        )
+                        return
+                try:
+                    safe_env, secret_env = _mcp_hub_mod.split_mcp_env_secrets(
+                        body.get("env")
+                    )
+                except Exception as exc:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": f"Invalid MCP environment variables: {exc}",
+                        },
+                        status=400,
+                    )
+                    return
+
+                overrides = dict(secret_env)
+                secret_val = str(body.get("secret_value") or "").strip()
+                secret_env_var = str(body.get("secret_env_var") or "").strip()
+                if secret_val:
+                    if secret_env_var:
+                        overrides[secret_env_var] = secret_val
+                    else:
+                        overrides["__primary__"] = secret_val
+                toolsets = [
+                    str(x).strip()
+                    for x in (body.get("toolsets") or [])
+                    if str(x).strip()
+                ]
+                probe_cfg = {
+                    "name": name,
+                    "command": cmd,
+                    "transport": trans,
+                    "toolsets": toolsets,
+                    "read_only": bool(body.get("read_only", False)),
+                    "lockdown_mode": bool(body.get("lockdown_mode", True)),
+                    "dynamic_discovery": bool(body.get("dynamic_discovery", True)),
+                    "credential_ref": str(body.get("credential_ref") or "").strip(),
+                    "secret_env_var": secret_env_var,
+                    "env": safe_env,
+                }
+                try:
+                    p_res = _mcp_hub.probe_server_config(
+                        probe_cfg,
+                        secret_overrides=overrides,
+                        confirm_fn=lambda _req: True,
+                        allow_unpinned=True,
+                        timeout_sec=15.0,
+                    )
+                    p_res["transport"] = trans
+                    self._send_json(
+                        {
+                            "success": True,
+                            "probed_count": 1,
+                            "result": p_res,
+                            "results": [p_res],
+                        }
+                    )
+                except Exception as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=400)
+                return
+
+            srv_name = str(body.get("name") or "").strip()
+            saved = load_mcp_servers()
+            if srv_name:
+                match = next((s for s in saved if s.get("name") == srv_name), None)
+                if not match:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": f"Unknown MCP server: {srv_name}",
+                        },
+                        status=404,
+                    )
+                    return
+                target_servers = [match]
+            else:
+                target_servers = [s for s in saved if s.get("enabled", True)]
 
             if len(target_servers) > 10:
                 self._send_json(
@@ -14092,7 +14353,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            probe_results: List[Dict[str, Any]] = []
+            probe_results = []
             for srv_cfg in target_servers:
                 s_name = str(srv_cfg.get("name") or "")
                 try:
@@ -14120,6 +14381,164 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "probed_count": len(probe_results),
                     "results": probe_results,
                 }
+            )
+        # 14c. MCP Batch Import from standard mcp.json (DPAPI vaulting + optional live connect)
+        elif path == "/api/mcp/import":
+            is_confirm = bool(body.get("confirm") or body.get("confirmed"))
+            if not is_confirm:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Explicit user confirmation required (confirm: true).",
+                    },
+                    status=403,
+                )
+                return
+
+            raw_mcp_json = body.get("mcp_json")
+            raw_mcp_servers = body.get("mcpServers")
+            payload = (
+                raw_mcp_json
+                if raw_mcp_json is not None
+                else (
+                    {"mcpServers": raw_mcp_servers}
+                    if isinstance(raw_mcp_servers, dict)
+                    else None
+                )
+            )
+            if payload is None:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": 'Provide "mcp_json" or "mcpServers" payload.',
+                    },
+                    status=400,
+                )
+                return
+
+            try:
+                parsed = _mcp_hub_mod.parse_mcp_json_config(
+                    payload, allow_unpinned=True
+                )
+            except Exception as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
+                return
+
+            connect_now = bool(body.get("connect_now", True))
+            servers = load_mcp_servers()
+            by_name: Dict[str, Dict[str, Any]] = {
+                str(s.get("name")): s for s in servers if s.get("name")
+            }
+            import_results: List[Dict[str, Any]] = []
+            imported_count = 0
+            connected_count = 0
+
+            for item in parsed:
+                name = str(item.get("name") or "").strip()
+                if not item.get("valid"):
+                    import_results.append(
+                        {
+                            "name": name,
+                            "transport": item.get("transport", "stdio"),
+                            "saved": False,
+                            "connected": False,
+                            "error": item.get("error", "Invalid server configuration"),
+                        }
+                    )
+                    continue
+
+                safe_slug = (
+                    re.sub(r"[^a-z0-9_]+", "_", name.lower()).strip("_") or "server"
+                )
+                secret_env_refs: Dict[str, str] = {}
+                secret_header_refs: Dict[str, str] = {}
+                primary_cred_ref = ""
+                primary_secret_env_var = ""
+
+                for env_k, env_v in (item.get("secret_env") or {}).items():
+                    if not env_v:
+                        continue
+                    env_slug = (
+                        re.sub(r"[^a-z0-9_]+", "_", env_k.lower()).strip("_")
+                        or "secret"
+                    )
+                    ref_id = f"mcp_{safe_slug}_{env_slug}"
+                    _mcp_vault.set_secret(ref_id, env_v)
+                    secret_env_refs[env_k] = ref_id
+                    if not primary_cred_ref:
+                        primary_cred_ref = ref_id
+                        primary_secret_env_var = env_k
+
+                for hdr_k, hdr_v in (item.get("secret_headers") or {}).items():
+                    if not hdr_v:
+                        continue
+                    hdr_slug = (
+                        re.sub(r"[^a-z0-9_]+", "_", hdr_k.lower()).strip("_")
+                        or "header"
+                    )
+                    ref_id = f"mcp_{safe_slug}_hdr_{hdr_slug}"
+                    _mcp_vault.set_secret(ref_id, hdr_v)
+                    secret_header_refs[hdr_k] = ref_id
+                    if not primary_cred_ref:
+                        primary_cred_ref = ref_id
+
+                entry: Dict[str, Any] = {
+                    "name": name,
+                    "command": item["command"],
+                    "transport": item["transport"],
+                    "description": item.get("description")
+                    or f"Imported {item['transport'].upper()} MCP server",
+                    "toolsets": item.get("toolsets") or [],
+                    "read_only": bool(item.get("read_only", False)),
+                    "lockdown_mode": bool(item.get("lockdown_mode", True)),
+                    "dynamic_discovery": True,
+                    "credential_ref": primary_cred_ref,
+                    "secret_env_var": primary_secret_env_var,
+                    "secret_env_refs": secret_env_refs,
+                    "secret_header_refs": secret_header_refs,
+                    "env": item.get("env") or {},
+                    "headers": item.get("headers") or {},
+                    "enabled": True,
+                }
+                by_name[name] = entry
+                imported_count += 1
+
+                live_info: Dict[str, Any] = {"connected": False}
+                if connect_now:
+                    try:
+                        live_info = _mcp_hub.connect_server_config(
+                            entry, confirm_fn=lambda _req: True, allow_unpinned=True
+                        )
+                        if live_info.get("connected"):
+                            connected_count += 1
+                    except Exception as exc:
+                        live_info = {"connected": False, "error": str(exc)}
+
+                import_results.append(
+                    {
+                        "name": name,
+                        "transport": entry["transport"],
+                        "saved": True,
+                        "connected": bool(live_info.get("connected")),
+                        "tools_count": int(live_info.get("tools_count") or 0),
+                        "vaulted_env_vars": list(secret_env_refs.keys()),
+                        "vaulted_headers": list(secret_header_refs.keys()),
+                        "safe_env_vars": list((entry.get("env") or {}).keys()),
+                        "error": str(live_info.get("error") or ""),
+                    }
+                )
+
+            final_servers = list(by_name.values())
+            ok_save = save_mcp_servers(final_servers) if imported_count > 0 else False
+            self._send_json(
+                {
+                    "success": bool(ok_save and imported_count > 0),
+                    "imported_count": imported_count,
+                    "connected_count": connected_count,
+                    "results": import_results,
+                    "servers": final_servers,
+                },
+                status=200 if imported_count > 0 else 400,
             )
         # 15. MCP Delete Server
         elif path == "/api/mcp/delete":
