@@ -1140,7 +1140,7 @@
               <div class="rec-card-header-row">
                 <div>
                   <h3 class="card-title flex-center-gap" style="margin-bottom: 4px;">
-                    <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+                    <svg class="title-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
                     <span>Recommended Models for Coding, Reasoning &amp; Vision (1-Click Install)</span>
                   </h3>
                   <p class="text-muted mb-0">High-performance open weights calibrated for coding, fast chat, deep multi-agent reasoning, and multimodal computer vision.</p>
@@ -1148,7 +1148,7 @@
                 <div class="rec-header-actions">
                   <span class="rec-sync-status font-mono-target" id="recommended-sync-status">Cached defaults</span>
                   <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-refresh-recommended" title="Fetch latest remote catalog and refresh recommended models">
-                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                    <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
                     <span>Check for Updates</span>
                   </button>
                 </div>
@@ -1157,7 +1157,7 @@
               <!-- Compact Filter Toolbar -->
               <div class="rec-filter-toolbar">
                 <div class="rec-filter-search-wrap">
-                  <svg class="rec-filter-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+                  <svg class="rec-filter-search-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
                   <input type="text" id="recommended-filter-input" class="form-input font-mono-target rec-filter-input" placeholder="Filter models by name or tag..." aria-label="Filter recommended models by name, tag, or description" />
                 </div>
                 <div class="rec-category-pills" id="recommended-category-pills" role="group" aria-label="Model categories">
@@ -1170,6 +1170,31 @@
 
               <div class="recommended-models-grid" id="recommended-models-grid">
                 <div class="loading-spinner">Checking models...</div>
+              </div>
+            </div>
+
+            <!-- Direct Hugging Face GGUF Live Search & Hardware Fit Explorer -->
+            <div class="glass-card mt-4" id="discover-models-card">
+              <div class="flex-between mb-3" style="flex-wrap: wrap; gap: 10px;">
+                <h3 class="card-title flex-center-gap" style="margin-bottom: 0;">
+                  <svg class="title-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><path d="M21 21l-4.35-4.35"></path></svg>
+                  <span>Discover &amp; Search GGUF Models</span>
+                </h3>
+                <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-discover-refresh" title="Refresh catalog and re-run active search">
+                  <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                  <span>Check for Updates</span>
+                </button>
+              </div>
+              <div class="hf-search-bar mb-3">
+                <input type="text" id="hf-search-input" class="form-input font-mono-target" placeholder="Search Hugging Face GGUF models... (e.g. qwen2.5-coder, llama-3.2)" aria-label="Search Hugging Face GGUF models" />
+                <button type="button" id="btn-hf-search" class="btn btn-primary btn-sm">Search</button>
+              </div>
+              <div id="hf-offline-notice" class="hf-offline-notice hidden" role="status">
+                <span class="hf-offline-dot"></span>
+                <span id="hf-offline-notice-text">Offline Mode is active. Enable Internet in the top bar to search Hugging Face GGUF models.</span>
+              </div>
+              <div id="hf-search-results" class="hf-search-results">
+                <div class="text-muted text-xs font-mono">Search Hugging Face for GGUF repositories to compare quantizations and live GPU/RAM fit badges.</div>
               </div>
             </div>
           </div>
@@ -1202,8 +1227,13 @@
                 <div class="hub-storage-controls">
                   <span class="storage-free-badge" id="storage-free-display">-- GB Free</span>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-change-model-path">Change Storage Folder</button>
+                  <button type="button" class="btn btn-secondary btn-xs flex-center-gap" id="btn-import-local-gguf" title="Link an existing local folder of .gguf weights without copying files">
+                    <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                    <span>Import Local GGUF</span>
+                  </button>
                 </div>
               </div>
+              <div class="linked-gguf-roots-bar" id="linked-gguf-roots-bar" aria-label="Linked External GGUF Folders"></div>
             </div>
 
             <!-- Indexed External GGUF Models -->

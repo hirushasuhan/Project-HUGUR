@@ -1460,7 +1460,7 @@ class SidecarRuntimeManager:
                     if bin_path is None:
                         return False, (
                             f"llama-server executable not found for {'PrismML ternary' if is_ternary else 'llama.cpp'}. "
-                            "Click Install Model on ternary-bonsai-2.5-27b-q2_0 (or ptq1_0) to auto-provision."
+                            "Install a GGUF model from Model Manager to auto-provision llama-server."
                         )
 
                     if not target_gguf.is_file() or ingest._is_symlink_or_reparse(

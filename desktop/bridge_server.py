@@ -1150,6 +1150,9 @@ probe_hardware_fit_inputs = _LazySymbolProxy(
 check_runtime_admission = _LazySymbolProxy(
     _local_sidecars_mod, "check_runtime_admission"
 )
+find_llama_server_binary = _LazySymbolProxy(
+    _local_sidecars_mod, "find_llama_server_binary"
+)
 find_sd_cpp_binary = _LazySymbolProxy(_local_sidecars_mod, "find_sd_cpp_binary")
 get_gguf_models_dir = _LazySymbolProxy(_local_sidecars_mod, "get_gguf_models_dir")
 get_image_models_dir = _LazySymbolProxy(_local_sidecars_mod, "get_image_models_dir")
@@ -1158,11 +1161,6 @@ parse_gguf_quantization = _LazySymbolProxy(
     _local_sidecars_mod, "parse_gguf_quantization"
 )
 _iter_safe_gguf_files = _LazySymbolProxy(_local_sidecars_mod, "_iter_safe_gguf_files")
-
-_model_resource_manager_mod = _LazyModuleProxy("model_resource_manager")
-inspect_gguf_metadata = _LazySymbolProxy(
-    _model_resource_manager_mod, "inspect_gguf_metadata"
-)
 
 _sidecar_installer_mod = _LazyModuleProxy("sidecar_installer")
 provision_runtime_and_model = _LazySymbolProxy(
@@ -1204,6 +1202,11 @@ agent_trace_otel = _LazyModuleProxy("agent_trace_otel")
 ast_chassis_verifier = _LazyModuleProxy("ast_chassis_verifier")
 hardware_deep_probe = _LazyModuleProxy("hardware_deep_probe")
 model_resource_manager = _LazyModuleProxy("model_resource_manager")
+_hardware_deep_probe_mod = hardware_deep_probe
+_model_resource_manager_mod = model_resource_manager
+inspect_gguf_metadata = _LazySymbolProxy(
+    _model_resource_manager_mod, "inspect_gguf_metadata"
+)
 openui_catalog = _LazyModuleProxy("openui_catalog")
 openui_tools = _LazyModuleProxy("openui_tools")
 replay_simulator = _LazyModuleProxy("replay_simulator")
@@ -2915,6 +2918,8 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/models"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/installed-models"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/models/recommended"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/models/search"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/models/hf_files"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/models/gguf_roots"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/cloud/config"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/projects"): _WORKSPACE_FREE_POLICY,
@@ -4867,18 +4872,19 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
     ):
         return False, (
             f"'{m_name}' belongs to linked external folder '{matched_gguf.get('source_root', '')}'. "
-            "Unlink the folder to remove it without deleting your local files."
+            "Unlink the folder from the Storage banner to remove it without deleting your local files."
         )
 
     spec = get_model_spec(clean_target)
+    managed_gguf_dirs = (
+        get_gguf_models_dir(get_model_storage_path()),
+        get_image_models_dir(get_model_storage_path()),
+        Path.home() / ".pai" / "models" / "gguf",
+        Path.home() / ".pai" / "models" / "image",
+    )
     if spec or clean_target.startswith("ternary-bonsai") or matched_gguf is not None:
         _sidecar_mgr.stop_llama_server()
-        for base_d in (
-            get_gguf_models_dir(get_model_storage_path()),
-            get_image_models_dir(get_model_storage_path()),
-            Path.home() / ".pai" / "models" / "gguf",
-            Path.home() / ".pai" / "models" / "image",
-        ):
+        for base_d in managed_gguf_dirs:
             if not base_d.is_dir():
                 continue
             man_f = base_d / f"{clean_target}.manifest.json"
@@ -5461,153 +5467,6 @@ def _validate_gguf_path_safety(raw_path: str) -> Tuple[bool, Optional[Path], str
     if not p.exists():
         return False, None, f"Path does not exist: {p_str}"
     return True, p, ""
-
-
-def get_external_gguf_roots(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
-    """Returns persisted external GGUF directories from ~/.pai/desktop_config.json."""
-    roots: List[str] = []
-    d = cfg
-    if d is None:
-        p = get_pai_config_path()
-        if p.is_file():
-            try:
-                d = json.loads(p.read_text(encoding="utf-8"))
-            except Exception:
-                _log.debug(
-                    "get_external_gguf_roots suppressed exception", exc_info=True
-                )
-                return roots
-    if isinstance(d, dict):
-        try:
-            seen_norm: set[str] = set()
-            for r in d.get("external_gguf_roots") or []:
-                r_s = str(r or "").strip()
-                if not r_s:
-                    continue
-                ok, p_raw, _ = _validate_gguf_path_safety(r_s)
-                if not ok or p_raw is None or not p_raw.is_dir():
-                    continue
-                norm = os.path.normcase(str(p_raw.resolve()))
-                if norm not in seen_norm:
-                    seen_norm.add(norm)
-                    roots.append(str(p_raw.resolve()))
-        except Exception:
-            _log.debug("get_external_gguf_roots suppressed exception", exc_info=True)
-    return roots
-
-
-def save_external_gguf_roots(roots: List[str]) -> bool:
-    """Atomically persists external_gguf_roots list into ~/.pai/desktop_config.json."""
-    try:
-        cfg_path = get_pai_config_path()
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        data: Dict[str, Any] = {}
-        if cfg_path.is_file():
-            try:
-                loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    data = loaded
-            except Exception:
-                data = {}
-        data["external_gguf_roots"] = list(roots)
-        _atomic_io_mod.atomic_write_json(cfg_path, data, indent=2)
-        return True
-    except Exception:
-        _log.debug("save_external_gguf_roots suppressed exception", exc_info=True)
-        return False
-
-
-def list_external_gguf_roots_info() -> List[Dict[str, Any]]:
-    """Lists all persisted external GGUF roots with valid GGUF counts."""
-    info: List[Dict[str, Any]] = []
-    for root_str in get_external_gguf_roots():
-        root_p = Path(root_str)
-        valid_cnt = 0
-        if root_p.is_dir() and not ingest._is_symlink_or_reparse(str(root_p)):
-            for f in _iter_safe_gguf_files(root_p, max_depth=3):
-                meta = inspect_gguf_metadata(f)
-                if meta.get("valid"):
-                    valid_cnt += 1
-        info.append(
-            {
-                "path": root_str,
-                "name": root_p.name or root_str,
-                "gguf_count": valid_cnt,
-                "exists": root_p.is_dir(),
-            }
-        )
-    return info
-
-
-def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
-    """Unlinks an external GGUF folder from desktop_config.json without deleting any files on disk."""
-    clean = (raw_path or "").strip()
-    if not clean:
-        return 400, {"success": False, "error": "Folder path is required to unlink."}
-
-    existing = get_external_gguf_roots()
-    target_variants: set[str] = {
-        os.path.normcase(os.path.abspath(os.path.expanduser(clean)))
-    }
-    try:
-        target_variants.add(os.path.normcase(str(Path(clean).expanduser().resolve())))
-    except OSError:
-        _log.debug(
-            "unlink_external_gguf_root: resolve failed for target %r",
-            clean,
-            exc_info=True,
-        )
-
-    remaining: List[str] = []
-    removed: Optional[str] = None
-    for r in existing:
-        r_variants: set[str] = {os.path.normcase(os.path.abspath(r))}
-        try:
-            r_variants.add(os.path.normcase(str(Path(r).resolve())))
-        except OSError:
-            _log.debug(
-                "unlink_external_gguf_root: resolve failed for root %r",
-                r,
-                exc_info=True,
-            )
-        if r_variants & target_variants:
-            removed = r
-        else:
-            remaining.append(r)
-
-    if removed is None:
-        return 404, {
-            "success": False,
-            "error": f"Linked GGUF folder not found: {clean}",
-        }
-
-    if not save_external_gguf_roots(remaining):
-        return 500, {
-            "success": False,
-            "error": "Failed to persist unlinked GGUF folder in desktop_config.json.",
-            "roots": list_external_gguf_roots_info(),
-        }
-
-    invalidate_local_models_cache()
-
-    try:
-        active_gguf = getattr(_sidecar_mgr, "_loaded_model_path", None) or getattr(
-            _sidecar_mgr, "_active_gguf_path", None
-        )
-        if active_gguf is not None and Path(active_gguf).resolve().is_relative_to(
-            Path(removed).resolve()
-        ):
-            _sidecar_mgr.stop_llama_server()
-    except Exception as exc:
-        append_log(
-            f"[GGUFImport] Failed to stop active llama-server after unlinking {removed}: {exc}"
-        )
-
-    return 200, {
-        "success": True,
-        "removed": removed,
-        "roots": list_external_gguf_roots_info(),
-    }
 
 
 def inspect_local_gguf_target(target_path: str) -> Dict[str, Any]:
@@ -6276,6 +6135,578 @@ def set_model_storage_path(new_path: str) -> bool:
         return True
     except Exception:
         return False
+
+
+# ---------------------------------------------------------------------------
+# External GGUF Folder Import & Hugging Face GGUF Discovery
+# ---------------------------------------------------------------------------
+
+_HF_REPO_ID_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+_HF_PARAM_RE = re.compile(r"(?:^|[-_/])(\d+(?:\.\d+)?[bB])(?:$|[-_/])")
+_HF_SPLIT_SHARD_RE = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
+_HF_MAX_API_BYTES = 2 * 1024 * 1024  # 2 MiB cap for HF JSON API responses
+
+
+def _has_symlink_or_reparse_component(path: Path) -> bool:
+    """Return True if `path` or any of its ancestor directories is a symlink or reparse point."""
+    candidates: List[Path] = []
+    seen: Set[str] = set()
+
+    def _collect(p: Path) -> None:
+        for item in (p, *p.parents):
+            s = str(item)
+            if not s or s in seen:
+                continue
+            seen.add(s)
+            candidates.append(item)
+
+    _collect(path)
+    if not path.is_absolute():
+        _collect(Path.cwd() / path)
+    _collect(Path(os.path.abspath(str(path))))
+
+    for item in candidates:
+        if item.is_symlink() or ingest._is_symlink_or_reparse(str(item)):
+            return True
+    return False
+
+
+def _validate_external_gguf_path(raw_path: str) -> Tuple[bool, str, Optional[Path]]:
+    """Validates an external GGUF file or directory path against symlinks/reparse ancestors, UNC, ADS, and control chars."""
+    clean = (raw_path or "").strip()
+    if not clean:
+        return False, "Path cannot be empty.", None
+    if any(ord(c) < 32 for c in clean):
+        return False, "Path contains disallowed control characters.", None
+    if clean.startswith("\\\\") or clean.startswith("//"):
+        return False, "Network UNC paths are rejected for local GGUF import.", None
+    if (len(clean) > 2 and ":" in clean[2:]) or ingest.has_ads_colon(clean):
+        return False, "Alternate Data Stream (ADS) colon syntax is rejected.", None
+    p_raw = Path(clean).expanduser()
+    if ingest.is_reserved_device_name(p_raw.name):
+        return False, "Reserved OS device names are rejected.", None
+    if _has_symlink_or_reparse_component(p_raw):
+        return (
+            False,
+            "Symlinked or reparse-point paths are rejected for security.",
+            None,
+        )
+    if not p_raw.exists():
+        return False, f"Path does not exist: {clean}", None
+    return True, "", p_raw
+
+
+def get_external_gguf_roots(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Returns persisted external GGUF directories from ~/.pai/desktop_config.json."""
+    roots: List[str] = []
+    d = cfg
+    if d is None:
+        p = get_pai_config_path()
+        if p.is_file():
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                _log.debug(
+                    "get_external_gguf_roots suppressed exception", exc_info=True
+                )
+                return roots
+    if isinstance(d, dict):
+        try:
+            seen_norm: Set[str] = set()
+            for r in d.get("external_gguf_roots") or []:
+                r_s = str(r or "").strip()
+                if not r_s:
+                    continue
+                ok, _, p_raw = _validate_external_gguf_path(r_s)
+                if not ok or p_raw is None or not p_raw.is_dir():
+                    continue
+                norm = os.path.normcase(str(p_raw.resolve()))
+                if norm not in seen_norm:
+                    seen_norm.add(norm)
+                    roots.append(str(p_raw.resolve()))
+        except Exception:
+            _log.debug("get_external_gguf_roots suppressed exception", exc_info=True)
+    return roots
+
+
+def save_external_gguf_roots(roots: List[str]) -> bool:
+    """Atomically persists external_gguf_roots list into ~/.pai/desktop_config.json."""
+    cfg_path = get_pai_config_path()
+    with _DESKTOP_CONFIG_LOCK:
+        try:
+            data = _load_desktop_config()
+            data["external_gguf_roots"] = list(roots)
+            _atomic_io_mod.atomic_write_json(
+                cfg_path, data, indent=2, ensure_ascii=False
+            )
+            return True
+        except Exception:
+            _log.debug(
+                "save_external_gguf_roots failed to persist %s",
+                cfg_path,
+                exc_info=True,
+            )
+            return False
+
+
+def list_external_gguf_roots_info() -> List[Dict[str, Any]]:
+    """Lists all persisted external GGUF roots with valid GGUF counts."""
+    info: List[Dict[str, Any]] = []
+    for root_str in get_external_gguf_roots():
+        root_p = Path(root_str)
+        valid_cnt = 0
+        if root_p.is_dir() and not ingest._is_symlink_or_reparse(str(root_p)):
+            for f in _iter_safe_gguf_files(root_p, max_depth=3):
+                meta = _model_resource_manager_mod.inspect_gguf_metadata(f)
+                if meta.get("valid"):
+                    valid_cnt += 1
+        info.append(
+            {
+                "path": root_str,
+                "name": root_p.name or root_str,
+                "gguf_count": valid_cnt,
+                "exists": root_p.is_dir(),
+            }
+        )
+    return info
+
+
+def _normalize_fit_badge(fit_mode: str) -> str:
+    """Normalizes solver fit_mode into UI badge categories: GPU_FULL, HYBRID, or LOW_HEADROOM_WARN."""
+    fm = (fit_mode or "").upper()
+    if fm == "GPU_FULL":
+        return "GPU_FULL"
+    if fm == "LOW_HEADROOM_WARN":
+        return "LOW_HEADROOM_WARN"
+    return "HYBRID"
+
+
+def import_external_gguf_path(
+    raw_path: str, *, persist: bool = True
+) -> Tuple[int, Dict[str, Any]]:
+    """Validates and optionally registers an external local GGUF file or directory (zero-copy)."""
+    ok, err, p_raw = _validate_external_gguf_path(raw_path)
+    if not ok or p_raw is None:
+        return 400, {"success": False, "error": err}
+
+    snap = None
+    try:
+        snap = _hardware_deep_probe_mod.get_deep_hardware_snapshot(cpu_sample_ms=10)
+    except Exception:
+        snap = None
+
+    def _enrich_valid(f_path: Path, meta: Dict[str, Any]) -> Dict[str, Any]:
+        size_gb = float(meta.get("file_size_gb") or 0.0)
+        fit_info: Dict[str, Any] = {}
+        try:
+            prof = _model_resource_manager_mod.solve_optimal_runtime_profile(
+                f_path.stem, max(size_gb, 0.1), hw_snapshot=snap, gguf_path=f_path
+            )
+            fit_info = {
+                "fit_mode": prof.get("fit_mode", "HYBRID_GPU_RAM_OFFLOAD"),
+                "fit_badge": _normalize_fit_badge(str(prof.get("fit_mode", ""))),
+                "recommended_ctx_size": prof.get(
+                    "recommended_ctx_size", meta.get("native_ctx", 8192)
+                ),
+                "advisory": prof.get("advisory", ""),
+            }
+        except Exception as exc:
+            append_log(
+                f"[GGUFImport] Failed to compute runtime fit profile for {f_path.name}: {exc}"
+            )
+        fit_dict: Dict[str, Any] = {}
+        try:
+            fit_dict = assess_model_hardware_fit(
+                str(meta.get("name") or f_path.stem), max(0.1, size_gb)
+            ).to_dict()
+        except Exception:
+            fit_dict = {}
+        return {
+            "name": f_path.stem.lower(),
+            "filename": f_path.name,
+            "path": str(f_path.resolve()),
+            "suggested_tag": _sanitize_ollama_model_tag(f_path.stem),
+            "arch": meta.get("arch", "llama"),
+            "num_layers": int(meta.get("num_layers") or 0),
+            "native_ctx": meta.get("native_ctx", 8192),
+            "version": int(meta.get("version") or 0),
+            "file_size_gb": size_gb,
+            "file_size_bytes": meta.get("file_size_bytes", 0),
+            "quantization": parse_gguf_quantization(f_path.name),
+            "vram_fit": fit_dict,
+            **fit_info,
+        }
+
+    imported: List[Dict[str, Any]] = []
+    rejected: List[Dict[str, str]] = []
+
+    if p_raw.is_file():
+        if p_raw.suffix.lower() != ".gguf":
+            return 400, {
+                "success": False,
+                "error": f"Selected file '{p_raw.name}' does not have a .gguf extension.",
+            }
+        parent_dir = p_raw.parent
+        ok_p, err_p, _ = _validate_external_gguf_path(str(parent_dir))
+        if not ok_p:
+            return 400, {"success": False, "error": f"Parent folder rejected: {err_p}"}
+        meta = _model_resource_manager_mod.inspect_gguf_metadata(p_raw)
+        if not meta.get("valid"):
+            return 400, {
+                "success": False,
+                "error": f"Invalid GGUF file '{p_raw.name}': {meta.get('error', 'Header validation failed')}",
+                "rejected": [
+                    {
+                        "filename": p_raw.name,
+                        "error": str(meta.get("error", "Invalid GGUF")),
+                    }
+                ],
+            }
+        imported.append(_enrich_valid(p_raw, meta))
+        target_root = parent_dir.resolve()
+    elif p_raw.is_dir():
+        target_root = p_raw.resolve()
+        candidates = _iter_safe_gguf_files(target_root, max_depth=3)
+        if not candidates:
+            return 400, {
+                "success": False,
+                "error": f"No readable non-symlink .gguf files found in '{target_root}'.",
+            }
+        for f in candidates:
+            meta = _model_resource_manager_mod.inspect_gguf_metadata(f)
+            if meta.get("valid"):
+                imported.append(_enrich_valid(f, meta))
+            else:
+                rejected.append(
+                    {
+                        "filename": f.name,
+                        "path": str(f),
+                        "error": str(meta.get("error", "Corrupted or non-GGUF header")),
+                    }
+                )
+        if not imported:
+            reasons = "; ".join(f"{r['filename']}: {r['error']}" for r in rejected[:5])
+            return 400, {
+                "success": False,
+                "error": f"All .gguf files in '{target_root}' failed header validation ({reasons}).",
+                "rejected": rejected,
+            }
+    else:
+        return 400, {
+            "success": False,
+            "error": "Selected path is neither a regular file nor a directory.",
+        }
+
+    if not persist:
+        return 200, {
+            "success": True,
+            "action": "inspect",
+            "is_directory": p_raw.is_dir(),
+            "root": str(target_root),
+            "models": imported,
+            "imported": imported,
+            "rejected": rejected,
+        }
+
+    existing_roots = get_external_gguf_roots()
+    norm_target = os.path.normcase(str(target_root))
+    if not any(os.path.normcase(r) == norm_target for r in existing_roots):
+        existing_roots.append(str(target_root))
+        if not save_external_gguf_roots(existing_roots):
+            return 500, {
+                "success": False,
+                "error": "Failed to persist external GGUF folder in desktop_config.json.",
+            }
+
+    invalidate_local_models_cache()
+    return 200, {
+        "success": True,
+        "action": "link_root",
+        "runtime": "llamacpp",
+        "persistence": "desktop_config.external_gguf_roots",
+        "root": str(target_root),
+        "imported": imported,
+        "registered": imported,
+        "rejected": rejected,
+        "roots": list_external_gguf_roots_info(),
+    }
+
+
+def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
+    """Unlinks an external GGUF folder from desktop_config.json without deleting any files on disk."""
+    clean = (raw_path or "").strip()
+    if not clean:
+        return 400, {"success": False, "error": "Folder path is required to unlink."}
+
+    existing = get_external_gguf_roots()
+    target_variants: Set[str] = {
+        os.path.normcase(os.path.abspath(os.path.expanduser(clean)))
+    }
+    try:
+        target_variants.add(os.path.normcase(str(Path(clean).expanduser().resolve())))
+    except OSError:
+        _log.debug(
+            "unlink_external_gguf_root: resolve failed for target %r",
+            clean,
+            exc_info=True,
+        )
+
+    remaining: List[str] = []
+    removed: Optional[str] = None
+    for r in existing:
+        r_variants: Set[str] = {os.path.normcase(os.path.abspath(r))}
+        try:
+            r_variants.add(os.path.normcase(str(Path(r).resolve())))
+        except OSError:
+            _log.debug(
+                "unlink_external_gguf_root: resolve failed for root %r",
+                r,
+                exc_info=True,
+            )
+        if r_variants & target_variants:
+            removed = r
+        else:
+            remaining.append(r)
+
+    if removed is None:
+        return 404, {
+            "success": False,
+            "error": f"Linked GGUF folder not found: {clean}",
+        }
+
+    if not save_external_gguf_roots(remaining):
+        return 500, {
+            "success": False,
+            "error": "Failed to persist updated external GGUF folders in desktop_config.json.",
+            "roots": list_external_gguf_roots_info(),
+        }
+
+    invalidate_local_models_cache()
+
+    try:
+        active_gguf = getattr(_sidecar_mgr, "_loaded_model_path", None) or getattr(
+            _sidecar_mgr, "_active_gguf_path", None
+        )
+        if active_gguf is not None and Path(active_gguf).resolve().is_relative_to(
+            Path(removed).resolve()
+        ):
+            _sidecar_mgr.stop_llama_server()
+    except Exception as exc:
+        append_log(
+            f"[GGUFImport] Failed to stop active llama-server after unlinking {removed}: {exc}"
+        )
+
+    return 200, {
+        "success": True,
+        "removed": removed,
+        "roots": list_external_gguf_roots_info(),
+    }
+
+
+def _extract_param_badge(repo_id: str, tags: List[str]) -> str:
+    m = _HF_PARAM_RE.search(repo_id or "")
+    if m:
+        return m.group(1).upper()
+    for t in tags or []:
+        m2 = _HF_PARAM_RE.search(str(t))
+        if m2:
+            return m2.group(1).upper()
+    return ""
+
+
+def _hf_api_get_json(url: str, timeout: float = 15.0) -> Any:
+    """Performs an outbound Hugging Face Hub API GET request guarded by Offline Mode and net_guard."""
+    if not is_internet_enabled():
+        raise PermissionError("Internet access is disabled (Offline Mode active).")
+    net_guard.validate_url(url, allow_private=False)
+    headers = {"User-Agent": "HUGUR-Studio/1.5", "Accept": "application/json"}
+    hf_tok = get_provider_key("huggingface")
+    if hf_tok and hf_tok.strip():
+        headers["Authorization"] = f"Bearer {hf_tok.strip()}"
+    with _sidecar_installer_mod._validated_open(
+        url, headers=headers, timeout=timeout
+    ) as resp:
+        raw = resp.read(_HF_MAX_API_BYTES)
+    return json.loads(raw.decode("utf-8", errors="replace"))
+
+
+def search_huggingface_gguf_models(
+    query: str, limit: int = 12
+) -> Tuple[int, Dict[str, Any]]:
+    """Queries Hugging Face Hub API for GGUF repositories."""
+    q = (query or "").strip()
+    if not is_internet_enabled():
+        return 200, {
+            "success": False,
+            "offline": True,
+            "error": "Internet access is disabled (Offline Mode active). Enable Internet in the top bar to search Hugging Face.",
+            "query": q,
+            "results": [],
+        }
+
+    safe_limit = max(1, min(int(limit or 12), 25))
+    params: Dict[str, str] = {
+        "filter": "gguf",
+        "sort": "downloads",
+        "direction": "-1",
+        "limit": str(safe_limit),
+    }
+    if q:
+        params["search"] = q
+    url = "https://huggingface.co/api/models?" + urllib.parse.urlencode(params)
+    try:
+        payload = _hf_api_get_json(url, timeout=15.0)
+    except net_guard.UrlRejected as exc:
+        return 400, {
+            "success": False,
+            "error": f"URL blocked by net_guard: {exc}",
+            "results": [],
+        }
+    except PermissionError as exc:
+        return 200, {
+            "success": False,
+            "offline": True,
+            "error": str(exc),
+            "results": [],
+        }
+    except Exception as exc:
+        return 502, {
+            "success": False,
+            "error": f"Hugging Face search failed: {exc}",
+            "results": [],
+        }
+
+    results: List[Dict[str, Any]] = []
+    if isinstance(payload, list):
+        for item in payload:
+            if not isinstance(item, dict):
+                continue
+            repo_id = str(item.get("id") or item.get("modelId") or "").strip()
+            if not repo_id or not _HF_REPO_ID_RE.match(repo_id):
+                continue
+            author = str(item.get("author") or repo_id.split("/", 1)[0])
+            tags = [str(t) for t in (item.get("tags") or []) if isinstance(t, str)][:12]
+            results.append(
+                {
+                    "repo_id": repo_id,
+                    "author": author,
+                    "downloads": int(item.get("downloads") or 0),
+                    "likes": int(item.get("likes") or 0),
+                    "tags": tags,
+                    "param_badge": _extract_param_badge(repo_id, tags),
+                    "last_modified": str(item.get("lastModified") or ""),
+                }
+            )
+    return 200, {
+        "success": True,
+        "offline": False,
+        "query": q,
+        "results": results,
+    }
+
+
+def list_huggingface_gguf_files(repo_id: str) -> Tuple[int, Dict[str, Any]]:
+    """Lists single-file .gguf quantizations in a Hugging Face repo with live hardware fit badges."""
+    clean_repo = (repo_id or "").strip()
+    if not clean_repo or ".." in clean_repo or not _HF_REPO_ID_RE.match(clean_repo):
+        return 400, {
+            "success": False,
+            "error": "Invalid Hugging Face repository ID (expected 'owner/repo').",
+            "files": [],
+        }
+
+    if not is_internet_enabled():
+        return 200, {
+            "success": False,
+            "offline": True,
+            "error": "Internet access is disabled (Offline Mode active).",
+            "repo_id": clean_repo,
+            "files": [],
+        }
+
+    url = f"https://huggingface.co/api/models/{clean_repo}/tree/main"
+    try:
+        entries = _hf_api_get_json(url, timeout=15.0)
+    except net_guard.UrlRejected as exc:
+        return 400, {
+            "success": False,
+            "error": f"URL blocked by net_guard: {exc}",
+            "files": [],
+        }
+    except PermissionError as exc:
+        return 200, {"success": False, "offline": True, "error": str(exc), "files": []}
+    except Exception as exc:
+        return 502, {
+            "success": False,
+            "error": f"Failed to fetch repository files: {exc}",
+            "files": [],
+        }
+
+    snap = None
+    try:
+        snap = _hardware_deep_probe_mod.get_deep_hardware_snapshot(cpu_sample_ms=10)
+    except Exception:
+        snap = None
+
+    files_out: List[Dict[str, Any]] = []
+    if isinstance(entries, list):
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("type") != "file":
+                continue
+            rel_path = str(entry.get("path") or "").strip()
+            if not rel_path or not rel_path.lower().endswith(".gguf"):
+                continue
+            fname = Path(rel_path).name
+            if "mmproj" in fname.lower() or _HF_SPLIT_SHARD_RE.search(fname):
+                continue
+            lfs = entry.get("lfs") if isinstance(entry.get("lfs"), dict) else {}
+            size_bytes = int(lfs.get("size") or entry.get("size") or 0)
+            size_gb = round(size_bytes / (1024**3), 2) if size_bytes > 0 else 0.0
+            quant = parse_gguf_quantization(fname)
+
+            hw_fit = assess_model_hardware_fit(fname, max(size_gb, 0.1)).to_dict()
+            profile = _model_resource_manager_mod.solve_optimal_runtime_profile(
+                fname,
+                max(size_gb, 0.1),
+                hw_snapshot=snap,
+            )
+            fit_mode = str(
+                profile.get("fit_mode")
+                or hw_fit.get("fit_mode")
+                or "HYBRID_GPU_RAM_OFFLOAD"
+            )
+            fit_badge = _normalize_fit_badge(fit_mode)
+            dl_url = f"https://huggingface.co/{clean_repo}/resolve/main/{urllib.parse.quote(rel_path, safe='/')}"
+            files_out.append(
+                {
+                    "filename": fname,
+                    "path": rel_path,
+                    "quantization": quant,
+                    "size_bytes": size_bytes,
+                    "size_gb": size_gb,
+                    "download_url": dl_url,
+                    "fit_mode": fit_mode,
+                    "fit_badge": fit_badge,
+                    "hardware_fit": hw_fit,
+                    "recommended_ctx_size": int(
+                        profile.get("recommended_ctx_size") or 8192
+                    ),
+                    "n_gpu_layers": int(profile.get("n_gpu_layers") or 0),
+                    "advisory": str(
+                        profile.get("advisory") or hw_fit.get("advisory") or ""
+                    ),
+                }
+            )
+
+    files_out.sort(key=lambda x: (x["size_bytes"] or 0, x["quantization"]))
+    return 200, {
+        "success": True,
+        "offline": False,
+        "repo_id": clean_repo,
+        "files": files_out,
+    }
 
 
 def _validate_safe_cli_dir(raw_dir: Path) -> Optional[Path]:
@@ -10982,6 +11413,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             readiness = assess_install_and_run_readiness(m_tag, target_path=target_p)
             self._send_json({"success": True, **readiness})
+        elif path == "/api/models/search":
+            q = (query_params.get("q", [""])[0] or "").strip()
+            try:
+                lim = int(query_params.get("limit", ["12"])[0] or 12)
+            except ValueError:
+                lim = 12
+            status_code, payload = search_huggingface_gguf_models(q, limit=lim)
+            self._send_json(payload, status=status_code)
+        elif path == "/api/models/hf_files":
+            repo_id = (query_params.get("repo_id", [""])[0] or "").strip()
+            status_code, payload = list_huggingface_gguf_files(repo_id)
+            self._send_json(payload, status=status_code)
         elif path == "/api/models/gguf_roots":
             self._send_json({"success": True, "roots": list_external_gguf_roots_info()})
         # 11c. Unified Model Hub APIs (Search, Detail, Watch Folders, Queue)
@@ -11749,28 +12192,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/models/recommended/refresh":
             recs, sync_meta = refresh_recommended_catalog_with_status()
             self._send_json({"success": True, "recommended": recs, "sync": sync_meta})
-        # 2c-ii. Local GGUF Inspection & Registration (unified contract with PR #103 external_gguf_roots)
-        elif path == "/api/models/import_gguf":
-            target_p = str(body.get("path") or "").strip()
-            action = str(body.get("action") or "register").strip().lower()
-            if action == "inspect":
-                res = inspect_local_gguf_target(target_p)
-                self._send_json(res, status=200 if res.get("success") else 400)
-            elif action == "register":
-                runtime = str(body.get("runtime") or "llamacpp").strip().lower()
-                custom_name = str(body.get("name") or "").strip()
-                res = import_local_gguf_models(
-                    target_p, runtime=runtime, custom_name=custom_name
-                )
-                self._send_json(res, status=200 if res.get("success") else 400)
-            else:
-                self._send_json(
-                    {
-                        "success": False,
-                        "error": "Invalid action. Use 'inspect' or 'register'.",
-                    },
-                    status=400,
-                )
         # 2d. Model Storage Path Update
         elif path == "/api/models/storage":
             custom_p = body.get("path", "").strip()
@@ -11798,6 +12219,51 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     ):
                         resp_payload["remediation"] = switch_info["remediation"]
                 self._send_json(resp_payload)
+        # 2d-bis. Unified Local GGUF Inspection, Zero-Copy External Root Linking & Ollama Registration
+        elif path == "/api/models/import_gguf":
+            import_p = str(body.get("path") or "").strip()
+            action = str(body.get("action") or "link_root").strip().lower()
+            runtime = str(body.get("runtime") or "llamacpp").strip().lower()
+            custom_name = str(body.get("name") or "").strip()
+            if action == "inspect":
+                status_code, payload = import_external_gguf_path(
+                    import_p, persist=False
+                )
+            elif action == "link_root":
+                if runtime in ("llamacpp", "llama.cpp", "external_root"):
+                    status_code, payload = import_external_gguf_path(
+                        import_p, persist=True
+                    )
+                else:
+                    status_code = 400
+                    payload = {
+                        "success": False,
+                        "error": "action='link_root' only supports runtime='llamacpp'; use action='register' for runtime='ollama'.",
+                    }
+            elif action == "register":
+                if runtime in ("llamacpp", "llama.cpp", "external_root"):
+                    status_code, payload = import_external_gguf_path(
+                        import_p, persist=True
+                    )
+                elif runtime == "ollama":
+                    res = import_local_gguf_models(
+                        import_p, runtime="ollama", custom_name=custom_name
+                    )
+                    status_code = 200 if res.get("success") else 400
+                    payload = res
+                else:
+                    status_code = 400
+                    payload = {
+                        "success": False,
+                        "error": "Unsupported target runtime. Use 'ollama' or 'llamacpp'.",
+                    }
+            else:
+                status_code = 400
+                payload = {
+                    "success": False,
+                    "error": "Invalid action. Use 'inspect', 'link_root', or 'register'.",
+                }
+            self._send_json(payload, status=status_code)
         # 2e. Validate or Create Project Directory Path (fail-closed workspace guard; no implicit makedirs)
         elif path == "/api/projects/validate_path":
             target_p = str(body.get("path") or "").strip()
@@ -17142,6 +17608,195 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 _emit_sse({"status": "success", "message": msg_prov})
             elif not dl_abort.is_set():
                 _emit_sse({"status": "error", "error": msg_prov})
+            return
+
+        # 2b. Direct Hugging Face .gguf URL Download into managed GGUF directory (auto-provisions llama-server)
+        hf_url = str(body.get("hf_url") or "").strip()
+        if (
+            not hf_url
+            and model_name.lower().startswith("https://")
+            and model_name.lower().endswith(".gguf")
+        ):
+            hf_url = model_name
+        if hf_url:
+            _begin_sse()
+            if not is_internet_enabled():
+                _emit_sse(
+                    {
+                        "status": "error",
+                        "error": "Internet access is disabled (Offline Mode active). Enable Internet to download from Hugging Face.",
+                    }
+                )
+                return
+            try:
+                net_guard.validate_url(hf_url, allow_private=False)
+                if not _sidecar_installer_mod._is_allowed_provision_host(hf_url):
+                    raise ValueError(
+                        "Only trusted Hugging Face hosts (huggingface.co / hf.co) are permitted."
+                    )
+            except Exception as exc:
+                _emit_sse(
+                    {
+                        "status": "error",
+                        "error": f"Blocked Hugging Face download URL: {exc}",
+                    }
+                )
+                return
+
+            raw_fname = str(body.get("filename") or "").strip()
+            if not raw_fname:
+                raw_fname = urllib.parse.unquote(
+                    urllib.parse.urlsplit(hf_url).path.rsplit("/", 1)[-1]
+                )
+            safe_fname = Path(raw_fname).name.strip()
+            if (
+                not safe_fname
+                or not safe_fname.lower().endswith(".gguf")
+                or any(ord(c) < 32 for c in safe_fname)
+                or ingest.has_ads_colon(safe_fname)
+                or ingest.is_reserved_device_name(safe_fname)
+            ):
+                _emit_sse(
+                    {
+                        "status": "error",
+                        "error": f"Invalid GGUF filename: '{raw_fname}'.",
+                    }
+                )
+                return
+
+            size_bytes = int(body.get("size_bytes") or 0)
+            if size_bytes > 0:
+                disk_info = get_disk_free_for_path(target_storage)
+                need_gb = round(size_bytes / (1024**3), 2)
+                if float(disk_info.get("free_gb") or 0.0) < need_gb:
+                    _emit_sse(
+                        {
+                            "status": "error",
+                            "error": f"Insufficient disk space on {disk_info.get('drive', 'target drive')}: need ~{need_gb} GB, have {disk_info.get('free_gb', 0)} GB free.",
+                        }
+                    )
+                    return
+
+            try:
+                if (
+                    find_llama_server_binary(ternary_fork="ptq1" in safe_fname.lower())
+                    is None
+                ):
+                    _emit_sse(
+                        {
+                            "status": "Auto-provisioning llama-server runtime...",
+                            "completed": 1,
+                            "total": 100,
+                        }
+                    )
+                    ok_bin, msg_bin = _sidecar_installer_mod.ensure_sidecar_binary(
+                        runtime="llama.cpp-ternary"
+                        if "ptq1" in safe_fname.lower()
+                        else "llama.cpp",
+                        progress_cb=lambda st_msg, comp, tot: _emit_sse(
+                            {
+                                "status": st_msg,
+                                "completed": max(int(comp), 1),
+                                "total": max(
+                                    int(tot)
+                                    if tot
+                                    else max(int(comp), 10 * 1024 * 1024),
+                                    1,
+                                ),
+                            }
+                        ),
+                        offline_check_fn=is_internet_enabled,
+                        abort_event=dl_abort,
+                    )
+                    if not ok_bin:
+                        _emit_sse({"status": "error", "error": msg_bin})
+                        return
+
+                gguf_dir = get_gguf_models_dir(target_storage)
+                dest_path = gguf_dir / safe_fname
+                hf_tok = get_provider_key("huggingface")
+                req_headers = (
+                    {"Authorization": f"Bearer {hf_tok.strip()}"}
+                    if hf_tok and hf_tok.strip()
+                    else None
+                )
+
+                _emit_sse(
+                    {
+                        "status": f"Connecting to Hugging Face for {safe_fname}...",
+                        "completed": 1,
+                        "total": max(size_bytes, 1024),
+                    }
+                )
+                downloaded_path = _sidecar_installer_mod._stream_download_resumable(
+                    hf_url,
+                    dest_path,
+                    progress_cb=lambda st_msg, comp, tot: _emit_sse(
+                        {
+                            "status": st_msg,
+                            "completed": max(int(comp), 1),
+                            "total": max(
+                                int(tot)
+                                if tot
+                                else max(int(comp), size_bytes, 10 * 1024 * 1024),
+                                1,
+                            ),
+                        }
+                    ),
+                    status_prefix=f"Downloading {safe_fname}",
+                    headers=req_headers,
+                    abort_event=dl_abort,
+                )
+                gguf_meta = _model_resource_manager_mod.inspect_gguf_metadata(
+                    downloaded_path
+                )
+                if not gguf_meta.get("valid"):
+                    try:
+                        downloaded_path.unlink(missing_ok=True)
+                    except OSError:
+                        _log.debug(
+                            "Failed to remove invalid downloaded GGUF file %s",
+                            downloaded_path,
+                            exc_info=True,
+                        )
+                    _emit_sse(
+                        {
+                            "status": "error",
+                            "error": f"Downloaded file failed GGUF header validation: {gguf_meta.get('error', 'corrupted file')}",
+                        }
+                    )
+                    return
+
+                model_tag_slug = Path(safe_fname).stem.lower()
+                manifest = {
+                    "name": model_tag_slug,
+                    "tag": model_tag_slug,
+                    "repo_id": str(body.get("repo_id") or ""),
+                    "runtime": "llama.cpp",
+                    "model_type": "text",
+                    "storage_dir": str(gguf_dir),
+                    "files": [safe_fname],
+                    "installed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                }
+                (gguf_dir / f"{model_tag_slug}.manifest.json").write_text(
+                    json.dumps(manifest, indent=2), encoding="utf-8"
+                )
+                invalidate_local_models_cache()
+                _emit_sse(
+                    {
+                        "status": "success",
+                        "message": f"Downloaded '{safe_fname}' into {gguf_dir}.",
+                    }
+                )
+            except InterruptedError:
+                if not dl_abort.is_set():
+                    _emit_sse(
+                        {"status": "error", "error": "Download paused or cancelled."}
+                    )
+            except BaseException as exc:
+                append_log(f"[HFGGUFPull] Exception during '{safe_fname}': {exc}")
+                if not dl_abort.is_set():
+                    _emit_sse({"status": "error", "error": str(exc)})
             return
 
         # 3. Standard Ollama pull with Gate 1 disk check

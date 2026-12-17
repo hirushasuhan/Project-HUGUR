@@ -12822,7 +12822,7 @@ function setupModels() {
     }
     clearGgufError();
     const lines = models.slice(0, 5).map((m) => {
-      const fitMode = m.vram_fit && m.vram_fit.fit_mode ? m.vram_fit.fit_mode : "";
+      const fitMode = (m.vram_fit && m.vram_fit.fit_mode) || m.fit_mode || "";
       const fitHtml = fitMode
         ? `<span class="gguf-preview-sep">&middot;</span><span class="rec-fit-badge ${formatFitBadgeClass(fitMode)}">${escapeHtml(fitMode)}</span>`
         : "";
@@ -12965,6 +12965,7 @@ function setupModels() {
         const data = await res.json();
         if (data.success) {
           showToast(data.message || "Local GGUF model registered successfully.", "success", "Model Registered");
+          await loadExternalGgufRoots();
           await loadInstalledModels();
           await loadRecommendedModels();
         } else {
@@ -12981,6 +12982,71 @@ function setupModels() {
     });
   }
 
+  // Hugging Face GGUF Search & Discover
+  const hfSearchInput = document.getElementById("hf-search-input");
+  const btnHfSearch = document.getElementById("btn-hf-search");
+  const btnDiscoverRefresh = document.getElementById("btn-discover-refresh");
+  if (btnHfSearch) {
+    btnHfSearch.addEventListener("click", () => {
+      runHuggingFaceModelSearch(hfSearchInput ? hfSearchInput.value.trim() : "");
+    });
+  }
+  if (hfSearchInput) {
+    hfSearchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        runHuggingFaceModelSearch(hfSearchInput.value.trim());
+      }
+    });
+  }
+  if (btnDiscoverRefresh) {
+    btnDiscoverRefresh.addEventListener("click", async () => {
+      btnDiscoverRefresh.disabled = true;
+      try {
+        const res = await fetch(`${API_BASE}/api/models/recommended/refresh`, { method: "POST" });
+        const data = await res.json();
+        if (data.recommended) {
+          renderRecommendedModels(data.recommended);
+        }
+        if (data.sync && typeof updateRecommendedSyncStatus === "function") {
+          updateRecommendedSyncStatus(data.sync);
+        }
+        const q = hfSearchInput ? hfSearchInput.value.trim() : "";
+        if (q) {
+          await runHuggingFaceModelSearch(q);
+        } else {
+          showToast("Catalog refreshed.", "success", "Catalog Synced");
+        }
+      } catch (err) {
+        showToast(`Refresh failed: ${err.message}`, "error");
+      } finally {
+        btnDiscoverRefresh.disabled = false;
+      }
+    });
+  }
+
+  // Import Local GGUF Folder / File (zero-copy)
+  const btnImportLocalGguf = document.getElementById("btn-import-local-gguf");
+  if (btnImportLocalGguf) {
+    btnImportLocalGguf.addEventListener("click", async () => {
+      const origHtml = btnImportLocalGguf.innerHTML;
+      btnImportLocalGguf.disabled = true;
+      btnImportLocalGguf.textContent = "Selecting...";
+      try {
+        const picked = await openNativeFolderDialog("Select Local GGUF Folder", "");
+        if (picked && picked.path) {
+          await importExternalGgufFolder(picked.path);
+        }
+      } catch (err) {
+        showToast(`Import error: ${err.message}`, "error");
+      } finally {
+        btnImportLocalGguf.disabled = false;
+        btnImportLocalGguf.innerHTML = origHtml;
+      }
+    });
+  }
+
+  loadExternalGgufRoots();
   const btnChangePath = document.getElementById("btn-change-model-path");
   if (btnChangePath) {
     btnChangePath.addEventListener("click", async () => {
@@ -13451,6 +13517,247 @@ async function loadInstalledModels() {
   }
 }
 
+function formatHfDownloads(count) {
+  const n = Number(count) || 0;
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M downloads`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k downloads`;
+  return `${n} downloads`;
+}
+
+function getFitBadgeClass(badge) {
+  const b = (badge || "").toUpperCase();
+  if (b === "GPU_FULL") return "fit-badge-gpu-full";
+  if (b === "LOW_HEADROOM_WARN") return "fit-badge-warn";
+  return "fit-badge-hybrid";
+}
+
+async function loadExternalGgufRoots() {
+  const bar = document.getElementById("linked-gguf-roots-bar");
+  if (!bar) return;
+  try {
+    const res = await fetch(`${API_BASE}/api/models/gguf_roots`);
+    const data = await res.json();
+    renderExternalGgufRoots(data.roots || []);
+  } catch (err) {
+    console.warn("Failed to load external GGUF roots:", err);
+  }
+}
+
+function renderExternalGgufRoots(roots) {
+  const bar = document.getElementById("linked-gguf-roots-bar");
+  if (!bar) return;
+  bar.innerHTML = "";
+  (roots || []).forEach((r) => {
+    const chip = document.createElement("span");
+    chip.className = "gguf-root-chip";
+    const count = Number(r.gguf_count) || 0;
+    const label = document.createElement("span");
+    label.textContent = `${r.path} · ${count} GGUF${count === 1 ? "" : "s"}`;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "gguf-root-chip-unlink";
+    btn.title = "Unlink folder (keeps original files on disk)";
+    btn.setAttribute("aria-label", `Unlink ${r.path}`);
+    btn.textContent = "×";
+    btn.addEventListener("click", () => unlinkExternalGgufFolder(r.path));
+    chip.appendChild(label);
+    chip.appendChild(btn);
+    bar.appendChild(chip);
+  });
+}
+
+async function importExternalGgufFolder(targetPath) {
+  const res = await fetch(`${API_BASE}/api/models/import_gguf`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path: targetPath, action: "link_root", runtime: "llamacpp" }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.success) {
+    showToast(data.error || "Failed to import local GGUF folder.", "error", "Import Rejected");
+    return;
+  }
+  const importedCount = (data.imported || []).length;
+  const rejectedCount = (data.rejected || []).length;
+  let msg = `Linked ${importedCount} GGUF model${importedCount === 1 ? "" : "s"} from ${data.root} (zero-copy).`;
+  if (rejectedCount > 0) {
+    const reasons = data.rejected.slice(0, 2).map((r) => `${r.filename}: ${r.error}`).join("; ");
+    msg += ` Skipped ${rejectedCount} invalid file(s): ${reasons}`;
+  }
+  showToast(msg, rejectedCount > 0 ? "warning" : "success", "Local GGUF Linked");
+  renderExternalGgufRoots(data.roots || []);
+  await loadInstalledModels();
+}
+
+async function unlinkExternalGgufFolder(rootPath) {
+  try {
+    const res = await fetch(`${API_BASE}/api/models/gguf_roots?path=${encodeURIComponent(rootPath)}`, {
+      method: "DELETE",
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast(`Unlinked '${rootPath}'. Original files were not modified.`, "info", "Folder Unlinked");
+      renderExternalGgufRoots(data.roots || []);
+      await loadInstalledModels();
+    } else {
+      showToast(data.error || "Failed to unlink folder.", "error");
+    }
+  } catch (err) {
+    showToast(`Error unlinking folder: ${err.message}`, "error");
+  }
+}
+
+async function runHuggingFaceModelSearch(query) {
+  const resultsEl = document.getElementById("hf-search-results");
+  const offlineNotice = document.getElementById("hf-offline-notice");
+  const offlineText = document.getElementById("hf-offline-notice-text");
+  const btnSearch = document.getElementById("btn-hf-search");
+  if (!resultsEl) return;
+
+  if (btnSearch) btnSearch.disabled = true;
+  if (offlineNotice) offlineNotice.classList.add("hidden");
+  resultsEl.innerHTML = `<div class="loading-spinner">Searching Hugging Face GGUF models...</div>`;
+
+  try {
+    const res = await fetch(`${API_BASE}/api/models/search?q=${encodeURIComponent(query || "")}`);
+    const data = await res.json();
+    if (data.offline) {
+      if (offlineNotice) offlineNotice.classList.remove("hidden");
+      if (offlineText) offlineText.textContent = data.error || "Offline Mode is active. Enable Internet to search Hugging Face.";
+      resultsEl.innerHTML = "";
+      return;
+    }
+    if (!res.ok || !data.success) {
+      resultsEl.innerHTML = `<div class="text-muted text-xs font-mono">${escapeHtml(data.error || "Search failed.")}</div>`;
+      return;
+    }
+    renderHuggingFaceSearchResults(data.results || []);
+  } catch (err) {
+    resultsEl.innerHTML = `<div class="text-muted text-xs font-mono">Search error: ${escapeHtml(err.message)}</div>`;
+  } finally {
+    if (btnSearch) btnSearch.disabled = false;
+  }
+}
+
+function renderHuggingFaceSearchResults(repos) {
+  const resultsEl = document.getElementById("hf-search-results");
+  if (!resultsEl) return;
+  resultsEl.innerHTML = "";
+  if (!repos || repos.length === 0) {
+    resultsEl.innerHTML = `<div class="text-muted text-xs font-mono">No matching Hugging Face GGUF repositories found.</div>`;
+    return;
+  }
+
+  repos.forEach((repo) => {
+    const item = document.createElement("div");
+    item.className = "hf-repo-item";
+    item.dataset.repoId = repo.repo_id;
+
+    const paramHtml = repo.param_badge
+      ? `<span class="hf-param-pill">${escapeHtml(repo.param_badge)}</span>`
+      : "";
+
+    const headerBtn = document.createElement("button");
+    headerBtn.type = "button";
+    headerBtn.className = "hf-repo-header";
+    headerBtn.innerHTML = `
+      <span class="hf-repo-left">
+        <svg class="hf-repo-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"></path></svg>
+        <span class="hf-repo-id">${escapeHtml(repo.repo_id)}</span>
+        ${paramHtml}
+      </span>
+      <span class="hf-repo-meta">
+        <span>${escapeHtml(formatHfDownloads(repo.downloads))}</span>
+        <span>GGUF</span>
+      </span>
+    `;
+
+    const filesContainer = document.createElement("div");
+    filesContainer.className = "hf-quant-table hidden";
+
+    let loaded = false;
+    headerBtn.addEventListener("click", async () => {
+      const willExpand = !item.classList.contains("expanded");
+      item.classList.toggle("expanded", willExpand);
+      filesContainer.classList.toggle("hidden", !willExpand);
+      if (willExpand && !loaded) {
+        loaded = true;
+        filesContainer.innerHTML = `<div class="hf-quant-row"><span class="text-muted text-xs font-mono">Loading GGUF quantizations &amp; VRAM fit...</span></div>`;
+        try {
+          const res = await fetch(`${API_BASE}/api/models/hf_files?repo_id=${encodeURIComponent(repo.repo_id)}`);
+          const data = await res.json();
+          if (data.offline) {
+            const offlineNotice = document.getElementById("hf-offline-notice");
+            if (offlineNotice) offlineNotice.classList.remove("hidden");
+            filesContainer.innerHTML = `<div class="hf-quant-row"><span class="text-muted text-xs font-mono">${escapeHtml(data.error || "Offline Mode active.")}</span></div>`;
+            loaded = false;
+            return;
+          }
+          if (!res.ok || !data.success) {
+            filesContainer.innerHTML = `<div class="hf-quant-row"><span class="text-muted text-xs font-mono">${escapeHtml(data.error || "Failed to load files.")}</span></div>`;
+            loaded = false;
+            return;
+          }
+          renderHuggingFaceQuantRows(filesContainer, repo.repo_id, data.files || []);
+        } catch (err) {
+          filesContainer.innerHTML = `<div class="hf-quant-row"><span class="text-muted text-xs font-mono">Error: ${escapeHtml(err.message)}</span></div>`;
+          loaded = false;
+        }
+      }
+    });
+
+    item.appendChild(headerBtn);
+    item.appendChild(filesContainer);
+    resultsEl.appendChild(item);
+  });
+}
+
+function renderHuggingFaceQuantRows(container, repoId, files) {
+  container.innerHTML = "";
+  if (!files || files.length === 0) {
+    container.innerHTML = `<div class="hf-quant-row"><span class="text-muted text-xs font-mono">No single-file .gguf weights found in this repository.</span></div>`;
+    return;
+  }
+
+  files.forEach((f, idx) => {
+    const row = document.createElement("div");
+    row.className = "hf-quant-row";
+    const badge = f.fit_badge || "HYBRID";
+    const badgeCls = getFitBadgeClass(badge);
+    const btnCls = idx === 0 && badge === "GPU_FULL" ? "btn btn-primary btn-xs" : "btn btn-secondary btn-xs";
+    const sizeText = f.size_gb ? `${Number(f.size_gb).toFixed(2)} GB` : "-- GB";
+
+    row.innerHTML = `
+      <div class="hf-quant-info">
+        <span class="hf-quant-label" title="${escapeHtml(f.filename)}">${escapeHtml(f.quantization || "GGUF")}</span>
+        <span class="hf-quant-size">${escapeHtml(sizeText)}</span>
+        <span class="fit-badge ${badgeCls}" title="${escapeHtml(f.advisory || f.fit_mode || badge)}">${escapeHtml(badge)}</span>
+      </div>
+      <button type="button" class="${btnCls} btn-hf-install-quant">Install</button>
+    `;
+
+    const installBtn = row.querySelector(".btn-hf-install-quant");
+    if (installBtn) {
+      installBtn.addEventListener("click", () => {
+        const slug = (f.filename || "").replace(/\.gguf$/i, "").toLowerCase();
+        startModelDownload(
+          {
+            tag: slug,
+            name: f.filename,
+            hf_url: f.download_url,
+            repo_id: repoId,
+            filename: f.filename,
+            size_bytes: f.size_bytes || 0,
+            size: sizeText,
+          },
+          currentInstallTargetPath || ""
+        );
+      });
+    }
+    container.appendChild(row);
+  });
+}
+
 function renderInstalledModels(models) {
   if (!installedModelsList) return;
   installedModelsList.innerHTML = "";
@@ -13467,20 +13774,38 @@ function renderInstalledModels(models) {
   managedModels.forEach((m) => {
     const card = document.createElement("div");
     card.className = `model-card ${m.is_active ? "active" : ""}`;
+    const isExternal = !!m.is_external;
+    const isGguf = (m.runtime || "").toLowerCase().includes("llama.cpp");
+    const sizeVal = m.file_size_gb || m.size_gb || 0;
+    const metaParts = [`${sizeVal} GB`];
+    if (isGguf) metaParts.push("llama.cpp");
+    else if (m.model_type !== "image") metaParts.push("Ollama Engine");
+    if (m.arch) metaParts.push(m.arch);
+    if (isExternal) metaParts.push("Imported");
+    if (m.native_ctx) metaParts.push(`Context ${m.native_ctx}`);
+
+    const statusBadge = m.is_active
+      ? `<span class="active-badge">Active</span>`
+      : (isExternal ? `<span class="imported-badge">Imported</span>` : "");
+
+    const removeBtnHtml = isExternal
+      ? `<button class="btn btn-sm btn-unlink-model" data-root="${escapeHtml(m.source_root || "")}" title="Unlink external folder without deleting files on disk">Unlink Folder</button>`
+      : `<button class="btn btn-sm btn-delete-model" data-name="${escapeHtml(m.name)}" title="Uninstall and remove model to free disk space">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+          Uninstall
+        </button>`;
+
     card.innerHTML = `
       <div class="model-card-header">
         <span class="model-name font-mono-target">${escapeHtml(m.name)}</span>
-        ${m.is_active ? `<span class="active-badge">Active</span>` : ""}
+        ${statusBadge}
       </div>
-      <div class="model-meta">
-        <span>Size: ${m.size_gb} GB</span>
+      <div class="model-meta font-mono-target">
+        <span>${escapeHtml(metaParts.join(" · "))}</span>
       </div>
       <div class="model-actions">
-        ${!m.is_active ? `<button class="btn btn-secondary btn-sm btn-activate-model" data-name="${escapeHtml(m.name)}">Activate</button>` : ""}
-        <button class="btn btn-sm btn-delete-model" data-name="${escapeHtml(m.name)}" title="Uninstall and remove model to free disk space">
-          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-          Uninstall
-        </button>
+        ${!m.is_active ? `<button class="btn btn-primary btn-sm btn-activate-model" data-name="${escapeHtml(m.name)}">Activate</button>` : ""}
+        ${removeBtnHtml}
       </div>
     `;
 
@@ -13488,6 +13813,14 @@ function renderInstalledModels(models) {
     if (actBtn) {
       actBtn.addEventListener("click", async () => {
         await switchModel(m.name);
+      });
+    }
+
+    const unlinkBtn = card.querySelector(".btn-unlink-model");
+    if (unlinkBtn) {
+      unlinkBtn.addEventListener("click", async () => {
+        const root = unlinkBtn.getAttribute("data-root");
+        if (root) await unlinkExternalGgufFolder(root);
       });
     }
 
@@ -14901,6 +15234,10 @@ function startModelDownload(modelInfo, targetPath = "") {
 
   const payload = { model: modelName };
   if (targetPath) payload.path = targetPath;
+  if (modelInfo.hf_url) payload.hf_url = modelInfo.hf_url;
+  if (modelInfo.repo_id) payload.repo_id = modelInfo.repo_id;
+  if (modelInfo.filename) payload.filename = modelInfo.filename;
+  if (modelInfo.size_bytes) payload.size_bytes = modelInfo.size_bytes;
 
   fetch(`${API_BASE}/api/models/pull`, {
     method: "POST",
