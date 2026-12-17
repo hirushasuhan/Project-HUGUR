@@ -23,7 +23,7 @@ _PARENT = os.path.dirname(_DIR)
 if _PARENT not in sys.path:
     sys.path.insert(0, _PARENT)
 
-from forecast_engine import (
+from forecast_engine import (  # noqa: E402
     InsufficientDataError,
     MalformedDataError,
     run_forecast_pipeline,
@@ -84,7 +84,9 @@ class TestForecastEngine(unittest.TestCase):
         self.assertTrue(report.success)
         self.assertEqual(len(report.forecasts), 5)
         self.assertIn("Forecasts are mathematical extrapolations", report.disclaimer)
-        self.assertTrue(any("Irregular timestamp gaps detected" in w for w in report.data_warnings))
+        self.assertTrue(
+            any("Irregular timestamp gaps detected" in w for w in report.data_warnings)
+        )
 
     def test_insufficient_data_refusal(self):
         csv_path = os.path.join(FIXTURES_DIR, "series_too_short.csv")
@@ -104,7 +106,9 @@ class TestForecastEngine(unittest.TestCase):
 
     def test_invalid_calendar_date_refusal(self):
         # Finding 1: Strict calendar validation using strptime rejects invalid days (e.g. 2026-02-29, 2026-02-30)
-        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, newline="") as tf:
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".csv", delete=False, newline=""
+        ) as tf:
             tf.write("date,value\n")
             tf.write("2026-02-27,10.0\n")
             tf.write("2026-02-28,11.0\n")
@@ -123,7 +127,9 @@ class TestForecastEngine(unittest.TestCase):
 
     def test_non_date_label_ordering_preserved(self):
         # Finding 2: Non-date labels like x0..x29 must remain in original sequence order, not sorted lexicographically
-        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, newline="") as tf:
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".csv", delete=False, newline=""
+        ) as tf:
             tf.write("step,val\n")
             for i in range(30):
                 tf.write(f"x{i},{float(i * 2)}\n")
@@ -131,6 +137,7 @@ class TestForecastEngine(unittest.TestCase):
 
         try:
             from forecast_engine import parse_csv_series
+
             dates, vals, _, is_dt, _ = parse_csv_series(tf_path)
             self.assertFalse(is_dt)
             # Ensure order is x0, x1, x2 ... not x0, x1, x10, x11
@@ -143,7 +150,9 @@ class TestForecastEngine(unittest.TestCase):
 
     def test_duplicate_timestamp_refusal(self):
         # Finding 3: Exact duplicate timestamps must raise MalformedDataError rather than inventing step_0d frequency
-        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, newline="") as tf:
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".csv", delete=False, newline=""
+        ) as tf:
             tf.write("date,value\n")
             for d in range(1, 10):
                 tf.write(f"2026-01-0{d},{10.0 + d}\n")
@@ -165,11 +174,15 @@ class TestForecastEngine(unittest.TestCase):
         for bad_h in [0, -1, 100000, None]:
             with self.assertRaises(MalformedDataError) as ctx:
                 run_forecast_pipeline(csv_path, horizon=bad_h)  # type: ignore
-            self.assertIn("Horizon must be an integer between 1 and 100", str(ctx.exception))
+            self.assertIn(
+                "Horizon must be an integer between 1 and 100", str(ctx.exception)
+            )
 
     def test_empty_cell_refusal(self):
         # Finding 6: Empty cells raise MalformedDataError to prevent time-index shifting
-        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, newline="") as tf:
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".csv", delete=False, newline=""
+        ) as tf:
             tf.write("date,value\n")
             for d in range(1, 6):
                 tf.write(f"2026-01-0{d},{10.0 + d}\n")
@@ -188,7 +201,9 @@ class TestForecastEngine(unittest.TestCase):
 
     def test_rolling_origin_validation_and_residual_floor(self):
         # Finding 5: Rolling origin validation, distinct training vs holdout, and non-zero interval floor
-        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, newline="") as tf:
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".csv", delete=False, newline=""
+        ) as tf:
             tf.write("date,value\n")
             # Perfectly deterministic linear sequence
             for d in range(1, 31):
@@ -199,9 +214,13 @@ class TestForecastEngine(unittest.TestCase):
             report = run_forecast_pipeline(tf_path, horizon=5)
             self.assertTrue(report.success)
             self.assertGreaterEqual(report.backtest.validation_origins, 1)
-            self.assertGreaterEqual(report.backtest.residual_sample_size, report.backtest.holdout_size)
+            self.assertGreaterEqual(
+                report.backtest.residual_sample_size, report.backtest.holdout_size
+            )
             self.assertIsNotNone(report.backtest.uncertainty_notes)
-            self.assertIn("zero residual variance", report.backtest.uncertainty_notes.lower())
+            self.assertIn(
+                "zero residual variance", report.backtest.uncertainty_notes.lower()
+            )
 
             # Monotonicity and non-zero intervals even on deterministic series
             for fp in report.forecasts:
@@ -214,7 +233,9 @@ class TestForecastEngine(unittest.TestCase):
 
     def test_daily_five_day_gap_warning(self):
         # Reviewer defect 2: Daily series with a 5-day gap must emit an irregular timestamp gap warning
-        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, newline="") as tf:
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".csv", delete=False, newline=""
+        ) as tf:
             tf.write("date,value\n")
             for d in range(1, 10):
                 tf.write(f"2026-01-{d:02d},{float(10 + d)}\n")
@@ -226,8 +247,15 @@ class TestForecastEngine(unittest.TestCase):
         try:
             report = run_forecast_pipeline(tf_path, horizon=3)
             self.assertTrue(report.success)
-            self.assertTrue(any("Irregular timestamp gaps detected" in w for w in report.data_warnings))
-            self.assertTrue(any("2026-01-09 to 2026-01-15" in w for w in report.data_warnings))
+            self.assertTrue(
+                any(
+                    "Irregular timestamp gaps detected" in w
+                    for w in report.data_warnings
+                )
+            )
+            self.assertTrue(
+                any("2026-01-09 to 2026-01-15" in w for w in report.data_warnings)
+            )
         finally:
             if os.path.exists(tf_path):
                 os.remove(tf_path)

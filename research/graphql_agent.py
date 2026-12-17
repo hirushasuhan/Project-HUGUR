@@ -11,15 +11,56 @@ import os
 import re
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 try:
-    from http_guard import guarded_urlopen, read_bounded
-    from net_guard import UrlRejected, validate_url
+    from net_guard import (
+        SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
+    )
+    from net_guard import (
+        GuardedRedirect,
+        OfflineModeRejected,  # noqa: F401
+        UrlRejected,
+        guarded_urlopen,
+        validate_url,
+    )
+    from net_guard import (
+        read_bounded as _read_bounded,
+    )
 except ModuleNotFoundError:
-    from research.http_guard import guarded_urlopen, read_bounded
-    from research.net_guard import UrlRejected, validate_url
+    from research.net_guard import (
+        GuardedRedirect,
+        UrlRejected,
+        guarded_urlopen,
+        validate_url,
+    )
+    from research.net_guard import (
+        read_bounded as _read_bounded,
+    )
+
+
+class _GuardedRedirect(GuardedRedirect):
+    """Validates every redirect target against net_guard and strips auth on cross-origin hops."""
+
+    def _validate_target(self, url: str) -> None:
+        self._validator = validate_url
+        super()._validate_target(url)
+
+
+def _guarded_urlopen(
+    req_or_url: Any,
+    timeout: float = 15.0,
+    allow_private: bool = False,
+    allow_loopback: bool = False,
+) -> Any:
+    """Validate URL via net_guard and enforce offline air-gap policy before opening."""
+    return guarded_urlopen(
+        req_or_url,
+        timeout=timeout,
+        allow_private=allow_private,
+        allow_loopback=allow_loopback,
+        validator=validate_url,
+    )
 
 
 INTROSPECTION_QUERY = """
@@ -68,6 +109,7 @@ class GraphQLClient:
     """
     Client for interacting with local or remote GraphQL services and Apollo Supergraphs.
     """
+
     def __init__(
         self,
         endpoint: str = "http://127.0.0.1:4000/graphql",
@@ -97,21 +139,35 @@ class GraphQLClient:
         data = json.dumps(payload).encode("utf-8")
         try:
             validate_url(self.endpoint, allow_private=self.allow_private)
-            req = urllib.request.Request(self.endpoint, data=data, headers=self.headers, method="POST")
-            with guarded_urlopen(req, timeout=timeout, allow_private=self.allow_private) as resp:
-                raw_bytes, truncated = read_bounded(resp, max_bytes)
+            req = urllib.request.Request(
+                self.endpoint, data=data, headers=self.headers, method="POST"
+            )
+            with _guarded_urlopen(
+                req, timeout=timeout, allow_private=self.allow_private
+            ) as resp:
+                raw_bytes, truncated = _read_bounded(resp, max_bytes)
                 if truncated:
-                    return {"errors": [{"message": f"Response exceeded maximum size limit ({max_bytes} bytes)"}]}
+                    return {
+                        "errors": [
+                            {
+                                "message": f"Response exceeded maximum size limit ({max_bytes} bytes)"
+                            }
+                        ]
+                    }
                 return json.loads(raw_bytes.decode("utf-8"))
         except UrlRejected as ue:
             return {"errors": [{"message": f"URL rejected by outbound policy: {ue}"}]}
         except urllib.error.HTTPError as he:
-            err_bytes, _ = read_bounded(he, 256 * 1024)
+            err_bytes, _ = _read_bounded(he, 256 * 1024)
             err_body = err_bytes.decode("utf-8", errors="replace")
             try:
                 return json.loads(err_body)
             except Exception:
-                return {"errors": [{"message": f"HTTP {he.code}: {he.reason}", "body": err_body}]}
+                return {
+                    "errors": [
+                        {"message": f"HTTP {he.code}: {he.reason}", "body": err_body}
+                    ]
+                }
         except Exception as e:
             return {"errors": [{"message": f"Connection error: {e}"}]}
 
@@ -131,7 +187,9 @@ class GraphQLClient:
 
         schema_data = raw.get("data", {}).get("__schema", {})
         query_type_name = (schema_data.get("queryType") or {}).get("name", "Query")
-        mutation_type_name = (schema_data.get("mutationType") or {}).get("name", "Mutation")
+        mutation_type_name = (schema_data.get("mutationType") or {}).get(
+            "name", "Mutation"
+        )
 
         types = schema_data.get("types", [])
         lines = [
@@ -157,7 +215,9 @@ class GraphQLClient:
                 f_type = _format_type_name(f.get("type"))
                 args = f.get("args") or []
                 if args:
-                    arg_str = ", ".join(f"{a['name']}: {_format_type_name(a['type'])}" for a in args)
+                    arg_str = ", ".join(
+                        f"{a['name']}: {_format_type_name(a['type'])}" for a in args
+                    )
                     field_signatures.append(f"  {f_name}({arg_str}): {f_type}")
                 else:
                     field_signatures.append(f"  {f_name}: {f_type}")
@@ -211,8 +271,16 @@ class GraphQLClient:
         # Basic operation check
         clean = re.sub(r"#.*", "", stripped)
         clean = clean.strip()
-        if not (clean.startswith("{") or clean.startswith("query") or clean.startswith("mutation") or clean.startswith("subscription")):
-            return False, "Invalid GraphQL root operation. Must start with query, mutation, or '{'."
+        if not (
+            clean.startswith("{")
+            or clean.startswith("query")
+            or clean.startswith("mutation")
+            or clean.startswith("subscription")
+        ):
+            return (
+                False,
+                "Invalid GraphQL root operation. Must start with query, mutation, or '{'.",
+            )
 
         return True, None
 
@@ -225,7 +293,9 @@ def execute_graphql_tool(
     """
     PAI Agent Callable Tool: Executes a validated GraphQL query against target endpoint.
     """
-    ep = endpoint or os.environ.get("PAI_GRAPHQL_ENDPOINT", "http://127.0.0.1:4000/graphql")
+    ep = endpoint or os.environ.get(
+        "PAI_GRAPHQL_ENDPOINT", "http://127.0.0.1:4000/graphql"
+    )
     client = GraphQLClient(endpoint=ep)
     vars_dict = None
     if variables_json:
@@ -241,6 +311,8 @@ def introspect_graphql_tool(endpoint: Optional[str] = None) -> str:
     """
     PAI Agent Callable Tool: Introspects target GraphQL schema and returns sparse token-efficient SDL.
     """
-    ep = endpoint or os.environ.get("PAI_GRAPHQL_ENDPOINT", "http://127.0.0.1:4000/graphql")
+    ep = endpoint or os.environ.get(
+        "PAI_GRAPHQL_ENDPOINT", "http://127.0.0.1:4000/graphql"
+    )
     client = GraphQLClient(endpoint=ep)
     return client.get_sparse_schema_summary()

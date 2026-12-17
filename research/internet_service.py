@@ -20,28 +20,53 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 try:
     from data_verifier import DataVerifier
-    from http_guard import guarded_urlopen, read_bounded
     from ingest import (
         generate_envelope_nonce,
         sanitize_header,
         sanitize_text_content,
         wrap_untrusted_envelope,
     )
-    from net_guard import UrlRejected
+    from net_guard import (
+        SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
+    )
+    from net_guard import (
+        GuardedRedirect,
+        OfflineModeRejected,  # noqa: F401
+        PinnedHTTPHandler,
+        PinnedHTTPSHandler,
+        UrlRejected,
+        build_safe_opener,  # noqa: F401
+        guarded_urlopen,
+        is_internet_enabled,
+        validate_url,
+    )
+    from net_guard import (
+        read_bounded as _read_bounded,
+    )
 except ModuleNotFoundError:
     from research.data_verifier import DataVerifier
-    from research.http_guard import guarded_urlopen, read_bounded
     from research.ingest import (
         generate_envelope_nonce,
         sanitize_header,
         sanitize_text_content,
         wrap_untrusted_envelope,
     )
-    from research.net_guard import UrlRejected
+    from research.net_guard import (
+        GuardedRedirect,
+        PinnedHTTPHandler,
+        PinnedHTTPSHandler,
+        UrlRejected,
+        guarded_urlopen,
+        is_internet_enabled,
+        validate_url,
+    )
+    from research.net_guard import (
+        read_bounded as _read_bounded,
+    )
 
 USER_AGENT = "PAIAssistantApp/1.1 (Interactive AI Assistant; Windows x64; contact: pai-dev@localdomain.org)"
 _SPAM_REJECTION_PREFIXES = (
@@ -53,15 +78,71 @@ _SPAM_REJECTION_PREFIXES = (
 )
 
 
+class _GuardedRedirect(GuardedRedirect):
+    """Validates redirect targets with net_guard and strips auth headers cross-origin."""
+
+    def _resolve_validator(self) -> Callable[..., Any]:
+        return validate_url
+
+
 def _read_json_bounded(resp: Any, max_bytes: int = 512 * 1024) -> Any:
     """Decode bounded JSON payload and fail closed if the response exceeded max_bytes."""
-    raw_bytes, truncated = read_bounded(resp, max_bytes)
+    raw_bytes, truncated = _read_bounded(resp, max_bytes)
     if truncated:
         raise ValueError(f"Response exceeded maximum byte limit ({max_bytes} bytes)")
     return json.loads(raw_bytes.decode("utf-8"))
 
 
-def _is_safe_grounding_text(verifier: DataVerifier, text: str, source: str = "") -> Tuple[bool, str]:
+_GUARDED_OPENERS: Dict[bool, urllib.request.OpenerDirector] = {}
+_GUARDED_OPENERS_LOCK = threading.Lock()
+
+
+def _get_guarded_opener(allow_private: bool = False) -> urllib.request.OpenerDirector:
+    """Return a cached OpenerDirector configured with _GuardedRedirect for allow_private."""
+    key = bool(allow_private)
+    opener = _GUARDED_OPENERS.get(key)
+    if opener is None:
+        with _GUARDED_OPENERS_LOCK:
+            opener = _GUARDED_OPENERS.get(key)
+            if opener is None:
+                opener = urllib.request.build_opener(
+                    urllib.request.ProxyHandler({}),
+                    PinnedHTTPHandler(
+                        allow_private=key,
+                        validator=lambda url, **kw: validate_url(url, **kw),
+                    ),
+                    PinnedHTTPSHandler(
+                        allow_private=key,
+                        validator=lambda url, **kw: validate_url(url, **kw),
+                    ),
+                    _GuardedRedirect(allow_private=key),
+                )
+                _GUARDED_OPENERS[key] = opener
+    return opener
+
+
+def _guarded_urlopen(
+    req_or_url: Any,
+    timeout: float = 8.0,
+    allow_private: bool = False,
+    allow_loopback: bool = False,
+) -> Any:
+    """Enforce net_guard validation and offline air-gap policy before opening."""
+    return guarded_urlopen(
+        req_or_url,
+        timeout=timeout,
+        allow_private=allow_private,
+        allow_loopback=allow_loopback,
+        validator=validate_url,
+        opener=None
+        if allow_loopback
+        else _get_guarded_opener(allow_private=allow_private),
+    )
+
+
+def _is_safe_grounding_text(
+    verifier: DataVerifier, text: str, source: str = ""
+) -> Tuple[bool, str]:
     """Screen grounding text via DataVerifier for prompt-injection and spam payloads."""
     if not text or not text.strip():
         return False, ""
@@ -75,10 +156,13 @@ def _is_safe_grounding_text(verifier: DataVerifier, text: str, source: str = "")
     res = verifier.sanitize_and_verify(clean, source=source)
     if res.injection_flags:
         return False, ""
-    if not res.is_valid and any(res.rejection_reason.startswith(p) for p in _SPAM_REJECTION_PREFIXES):
+    if not res.is_valid and any(
+        res.rejection_reason.startswith(p) for p in _SPAM_REJECTION_PREFIXES
+    ):
         return False, ""
     normalized = sanitize_text_content(clean.encode("utf-8", errors="replace"))
     return True, normalized
+
 
 _WEATHER_CODE_MAP: Dict[int, Tuple[str, str, str]] = {
     0: ("Clear sky", "පැහැදිලි අහස", "☀"),
@@ -105,18 +189,14 @@ _WEATHER_CODE_MAP: Dict[int, Tuple[str, str, str]] = {
 }
 
 
-def is_internet_enabled() -> bool:
-    """Check if internet access is permitted by user/environment."""
-    flag = os.environ.get("PAI_INTERNET_ENABLED", "1").strip().lower()
-    return flag not in ("0", "false", "no", "off")
-
-
 def set_internet_enabled(enabled: bool) -> None:
     """Toggle internet access on or off."""
     os.environ["PAI_INTERNET_ENABLED"] = "1" if enabled else "0"
 
 
-def geocode_location(location_name: str, timeout: float = 5.0) -> Optional[Tuple[float, float, str, str]]:
+def geocode_location(
+    location_name: str, timeout: float = 5.0
+) -> Optional[Tuple[float, float, str, str]]:
     """Geocode a city or country name to (latitude, longitude, resolved_name, country)."""
     if not is_internet_enabled():
         return None
@@ -125,13 +205,15 @@ def geocode_location(location_name: str, timeout: float = 5.0) -> Optional[Tuple
         # Default to Colombo, Sri Lanka
         return 6.9271, 79.8612, "Colombo", "Sri Lanka"
 
-    clean_name = re.sub(r"(?i)\b(in|for|at|city|town|sri lanka|lanka)\b", " ", loc).strip()
+    clean_name = re.sub(
+        r"(?i)\b(in|for|at|city|town|sri lanka|lanka)\b", " ", loc
+    ).strip()
     encoded = urllib.parse.quote_plus(clean_name or loc)
     url = f"https://geocoding-api.open-meteo.com/v1/search?name={encoded}&count=1"
 
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
+        with _guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
             data = _read_json_bounded(resp, max_bytes=256 * 1024)
             results = data.get("results")
             if results and len(results) > 0:
@@ -148,13 +230,19 @@ def geocode_location(location_name: str, timeout: float = 5.0) -> Optional[Tuple
     return 6.9271, 79.8612, fallback_city, "Sri Lanka"
 
 
-def fetch_live_weather(query: str = "", timeout: float = 6.0) -> Tuple[bool, str, Dict[str, Any]]:
+def fetch_live_weather(
+    query: str = "", timeout: float = 6.0
+) -> Tuple[bool, str, Dict[str, Any]]:
     """Fetch live real-time weather and 7-day forecast from Open-Meteo API.
 
     Returns (success, formatted_message, raw_data_dict).
     """
     if not is_internet_enabled():
-        return False, "Internet access is disabled in HUGUR settings (/internet on to enable).", {}
+        return (
+            False,
+            "Internet access is disabled in HUGUR settings (/internet on to enable).",
+            {},
+        )
 
     # Extract location from query if provided (strip conversational, analysis, and time-window words)
     raw_loc = ""
@@ -181,7 +269,7 @@ def fetch_live_weather(query: str = "", timeout: float = 6.0) -> Tuple[bool, str
 
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
+        with _guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
             data = _read_json_bounded(resp, max_bytes=256 * 1024)
     except urllib.error.URLError as exc:
         return False, f"Weather connection error: {exc}", {}
@@ -223,19 +311,51 @@ def fetch_live_weather(query: str = "", timeout: float = 6.0) -> Tuple[bool, str
         if isinstance(dates, list) and dates:
             msg_lines.append("  • 7-Day Daily Forecast (Open-Meteo):")
             for idx, day_str in enumerate(dates[:7]):
-                hi = float(tmax[idx]) if idx < len(tmax) and tmax[idx] is not None else None
-                lo = float(tmin[idx]) if idx < len(tmin) and tmin[idx] is not None else None
-                dc = int(dcodes[idx]) if idx < len(dcodes) and dcodes[idx] is not None else 0
-                pr = float(precip[idx]) if idx < len(precip) and precip[idx] is not None else None
-                pp = int(pprob[idx]) if idx < len(pprob) and pprob[idx] is not None else None
-                wm = float(wmax[idx]) if idx < len(wmax) and wmax[idx] is not None else None
-                d_desc, _d_si, _d_emoji = _WEATHER_CODE_MAP.get(dc, ("Cloudy", "වලාකුළු සහිත", "☁"))
-                temp_part = f"{lo:.1f}–{hi:.1f}°C" if (lo is not None and hi is not None) else "N/A"
+                hi = (
+                    float(tmax[idx])
+                    if idx < len(tmax) and tmax[idx] is not None
+                    else None
+                )
+                lo = (
+                    float(tmin[idx])
+                    if idx < len(tmin) and tmin[idx] is not None
+                    else None
+                )
+                dc = (
+                    int(dcodes[idx])
+                    if idx < len(dcodes) and dcodes[idx] is not None
+                    else 0
+                )
+                pr = (
+                    float(precip[idx])
+                    if idx < len(precip) and precip[idx] is not None
+                    else None
+                )
+                pp = (
+                    int(pprob[idx])
+                    if idx < len(pprob) and pprob[idx] is not None
+                    else None
+                )
+                wm = (
+                    float(wmax[idx])
+                    if idx < len(wmax) and wmax[idx] is not None
+                    else None
+                )
+                d_desc, _d_si, _d_emoji = _WEATHER_CODE_MAP.get(
+                    dc, ("Cloudy", "වලාකුළු සහිත", "☁")
+                )
+                temp_part = (
+                    f"{lo:.1f}–{hi:.1f}°C"
+                    if (lo is not None and hi is not None)
+                    else "N/A"
+                )
                 rain_part = f"rain {pr:.1f}mm" if pr is not None else "rain N/A"
                 if pp is not None:
                     rain_part += f" ({pp}%)"
                 wind_part = f", max wind {wm:.1f} km/h" if wm is not None else ""
-                msg_lines.append(f"    - {day_str}: {d_desc}, {temp_part}, {rain_part}{wind_part}")
+                msg_lines.append(
+                    f"    - {day_str}: {d_desc}, {temp_part}, {rain_part}{wind_part}"
+                )
                 daily_rows.append(
                     {
                         "date": str(day_str),
@@ -267,14 +387,67 @@ def fetch_live_weather(query: str = "", timeout: float = 6.0) -> Tuple[bool, str
     return True, msg, result_data
 
 
-_RELEVANCE_STOPWORDS = frozenset({
-    "the", "and", "for", "with", "that", "this", "from", "are", "was", "were", "have",
-    "has", "had", "not", "but", "what", "who", "when", "where", "why", "how", "which",
-    "you", "your", "yours", "can", "could", "would", "should", "will", "did", "does",
-    "tell", "give", "show", "about", "into", "over", "after", "before", "current",
-    "today", "now", "please", "mama", "mage", "oya", "oyage", "eka", "eeka", "mokakda",
-    "kawda", "denna", "kiyanna", "balanna", "model", "aye",
-})
+_RELEVANCE_STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "are",
+        "was",
+        "were",
+        "have",
+        "has",
+        "had",
+        "not",
+        "but",
+        "what",
+        "who",
+        "when",
+        "where",
+        "why",
+        "how",
+        "which",
+        "you",
+        "your",
+        "yours",
+        "can",
+        "could",
+        "would",
+        "should",
+        "will",
+        "did",
+        "does",
+        "tell",
+        "give",
+        "show",
+        "about",
+        "into",
+        "over",
+        "after",
+        "before",
+        "current",
+        "today",
+        "now",
+        "please",
+        "mama",
+        "mage",
+        "oya",
+        "oyage",
+        "eka",
+        "eeka",
+        "mokakda",
+        "kawda",
+        "denna",
+        "kiyanna",
+        "balanna",
+        "model",
+        "aye",
+    }
+)
 
 
 def _clean_html_text(text: str) -> str:
@@ -342,8 +515,12 @@ def filter_relevant_citations(
     return [tup[2] for tup in scored[:max_items]]
 
 
-def search_duckduckgo_lite(query: str, max_results: int = 5, timeout: float = 6.0) -> List[Dict[str, str]]:
+def search_duckduckgo_lite(
+    query: str, max_results: int = 5, timeout: float = 6.0
+) -> List[Dict[str, str]]:
     """Performs live web search using DuckDuckGo Lite to retrieve real, current web snippets."""
+    if not is_internet_enabled():
+        return []
     url = "https://lite.duckduckgo.com/lite/"
     data = urllib.parse.urlencode({"q": query}).encode("utf-8")
     req = urllib.request.Request(
@@ -353,16 +530,21 @@ def search_duckduckgo_lite(query: str, max_results: int = 5, timeout: float = 6.
             "User-Agent": USER_AGENT,
             "Content-Type": "application/x-www-form-urlencoded",
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        }
+        },
     )
     results = []
     try:
-        with guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
-            raw_ddg, _ = read_bounded(resp, max_bytes=1024 * 1024)
+        with _guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
+            raw_ddg, _ = _read_bounded(resp, max_bytes=1024 * 1024)
             ddg_html = raw_ddg.decode("utf-8", errors="ignore")
-            links = re.findall(r"<a\b(?=[^>]*class=['\"]result-link['\"])(?=[^>]*href=['\"]([^'\"]+)['\"])[^>]*>([\s\S]*?)</a>", ddg_html)
-            snippets = re.findall(r"<td[^>]+class=['\"]result-snippet['\"][^>]*>([\s\S]*?)</td>", ddg_html)
-            
+            links = re.findall(
+                r"<a\b(?=[^>]*class=['\"]result-link['\"])(?=[^>]*href=['\"]([^'\"]+)['\"])[^>]*>([\s\S]*?)</a>",
+                ddg_html,
+            )
+            snippets = re.findall(
+                r"<td[^>]+class=['\"]result-snippet['\"][^>]*>([\s\S]*?)</td>", ddg_html
+            )
+
             for i in range(min(len(links), len(snippets))):
                 raw_href, raw_title = links[i]
                 raw_snippet = snippets[i]
@@ -373,17 +555,19 @@ def search_duckduckgo_lite(query: str, max_results: int = 5, timeout: float = 6.
                         clean_url = urllib.parse.unquote(m.group(1))
                 if not clean_url.lower().startswith(("http://", "https://")):
                     continue
-                        
+
                 clean_title = _clean_html_text(raw_title)
                 clean_snippet = _clean_html_text(raw_snippet)
-                
+
                 if clean_title and clean_snippet:
-                    results.append({
-                        "title": clean_title,
-                        "url": clean_url,
-                        "snippet": clean_snippet,
-                        "source": "Live Web Search",
-                    })
+                    results.append(
+                        {
+                            "title": clean_title,
+                            "url": clean_url,
+                            "snippet": clean_snippet,
+                            "source": "Live Web Search",
+                        }
+                    )
                 if len(results) >= max_results:
                     break
     except Exception:
@@ -391,8 +575,12 @@ def search_duckduckgo_lite(query: str, max_results: int = 5, timeout: float = 6.
     return results
 
 
-def search_wikidata_entities(query: str, max_results: int = 3, timeout: float = 4.0) -> List[Dict[str, str]]:
+def search_wikidata_entities(
+    query: str, max_results: int = 3, timeout: float = 4.0
+) -> List[Dict[str, str]]:
     """Query Wikidata Knowledge Graph for structured, authoritative entity definitions and relations."""
+    if not is_internet_enabled():
+        return []
     q = (query or "").strip()
     if not q:
         return []
@@ -400,26 +588,32 @@ def search_wikidata_entities(query: str, max_results: int = 3, timeout: float = 
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     results = []
     try:
-        with guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
+        with _guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
             data = _read_json_bounded(resp, max_bytes=512 * 1024)
             for item in data.get("search", []):
                 label = item.get("label") or ""
                 desc = item.get("description") or ""
                 qid = item.get("id") or ""
                 if label and desc:
-                    results.append({
-                        "title": f"{label} (Wikidata {qid})",
-                        "url": f"https://www.wikidata.org/wiki/{qid}",
-                        "snippet": f"{label}: {desc}",
-                        "source": "Wikidata Knowledge Base",
-                    })
+                    results.append(
+                        {
+                            "title": f"{label} (Wikidata {qid})",
+                            "url": f"https://www.wikidata.org/wiki/{qid}",
+                            "snippet": f"{label}: {desc}",
+                            "source": "Wikidata Knowledge Base",
+                        }
+                    )
     except Exception:
         pass
     return results
 
 
-def search_openalex_works(query: str, max_results: int = 3, timeout: float = 4.0) -> List[Dict[str, str]]:
+def search_openalex_works(
+    query: str, max_results: int = 3, timeout: float = 4.0
+) -> List[Dict[str, str]]:
     """Query OpenAlex global scholarly graph for verified peer-reviewed publications and research."""
+    if not is_internet_enabled():
+        return []
     q = (query or "").strip()
     if not q:
         return []
@@ -427,31 +621,45 @@ def search_openalex_works(query: str, max_results: int = 3, timeout: float = 4.0
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     results = []
     try:
-        with guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
+        with _guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
             data = _read_json_bounded(resp, max_bytes=512 * 1024)
             for item in data.get("results", []):
                 title = item.get("title") or ""
                 year = item.get("publication_year") or ""
                 doi = item.get("doi") or item.get("id") or "https://openalex.org"
-                authors = [a.get("author", {}).get("display_name") for a in item.get("authorships", [])[:3] if a.get("author")]
+                authors = [
+                    a.get("author", {}).get("display_name")
+                    for a in item.get("authorships", [])[:3]
+                    if a.get("author")
+                ]
                 author_str = f"Authors: {', '.join(authors)}" if authors else ""
-                snippet = f"'{title}' (Published: {year}). {author_str}. Scholarly DOI: {doi}"
+                snippet = (
+                    f"'{title}' (Published: {year}). {author_str}. Scholarly DOI: {doi}"
+                )
                 if title:
-                    results.append({
-                        "title": title,
-                        "url": doi,
-                        "snippet": snippet,
-                        "source": "OpenAlex Scholarly Index",
-                    })
+                    results.append(
+                        {
+                            "title": title,
+                            "url": doi,
+                            "snippet": snippet,
+                            "source": "OpenAlex Scholarly Index",
+                        }
+                    )
     except Exception:
         pass
     return results
 
 
-def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[bool, str, List[Dict[str, str]]]:
+def search_web(
+    query: str, max_results: int = 5, timeout: float = 6.0
+) -> Tuple[bool, str, List[Dict[str, str]]]:
     """Perform multi-source verified web search using DuckDuckGo Lite, Wikipedia, and Tech News."""
     if not is_internet_enabled():
-        return False, "Internet access is disabled in HUGUR settings (/internet on to enable).", []
+        return (
+            False,
+            "Internet access is disabled in HUGUR settings (/internet on to enable).",
+            [],
+        )
 
     q = (query or "").strip()
     if not q:
@@ -466,27 +674,50 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
         if not clean_t or not clean_s or clean_t.lower() in seen_titles:
             return
         seen_titles.add(clean_t.lower())
-        results.append({
-            "title": clean_t,
-            "url": url or f"https://duckduckgo.com/?q={urllib.parse.quote_plus(clean_t)}",
-            "snippet": clean_s[:800],
-            "source": source,
-        })
+        results.append(
+            {
+                "title": clean_t,
+                "url": url
+                or f"https://duckduckgo.com/?q={urllib.parse.quote_plus(clean_t)}",
+                "snippet": clean_s[:800],
+                "source": source,
+            }
+        )
 
     # Expand query abbreviations and clean
-    clean_q = re.sub(r"(?i)\b(who is|who was|what is|tell me about|can you tell me|do you know|the|of|a|an)\b", " ", q)
+    clean_q = re.sub(
+        r"(?i)\b(who is|who was|what is|tell me about|can you tell me|do you know|the|of|a|an)\b",
+        " ",
+        q,
+    )
     clean_q = re.sub(r"(?i)\bus\b", "United States", clean_q)
     clean_q = re.sub(r"\s+", " ", clean_q).strip()
 
     search_queries = [q]
     if clean_q and clean_q.lower() != q.lower():
         search_queries.append(clean_q)
-    if any(k in q.lower() for k in ("president", "prime minister", "governor", "leader", "chancellor", "king")):
-        if "president" in q.lower() and any(u in q.lower() for u in ("sri lanka", "lanka")):
+    if any(
+        k in q.lower()
+        for k in (
+            "president",
+            "prime minister",
+            "governor",
+            "leader",
+            "chancellor",
+            "king",
+        )
+    ):
+        if "president" in q.lower() and any(
+            u in q.lower() for u in ("sri lanka", "lanka")
+        ):
             search_queries.append("current President of Sri Lanka")
-        elif "president" in q.lower() and any(u in q.lower() for u in ("us", "united states", "u.s.", "america")):
+        elif "president" in q.lower() and any(
+            u in q.lower() for u in ("us", "united states", "u.s.", "america")
+        ):
             search_queries.append("current President of the United States")
-        elif "prime minister" in q.lower() and any(u in q.lower() for u in ("uk", "united kingdom", "u.k.", "britain")):
+        elif "prime minister" in q.lower() and any(
+            u in q.lower() for u in ("uk", "united kingdom", "u.k.", "britain")
+        ):
             search_queries.append("current Prime Minister of the United Kingdom")
 
     def _format_search_results() -> Tuple[bool, str, List[Dict[str, str]]]:
@@ -494,7 +725,9 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
         lines = [f" Web Search Results for '{q}':"]
         for i, r in enumerate(trimmed, 1):
             lines.append(f"[{i}] {r['title']} ({r['source']})")
-            lines.append(f"    {r['snippet'][:250]}{'...' if len(r['snippet']) > 250 else ''}")
+            lines.append(
+                f"    {r['snippet'][:250]}{'...' if len(r['snippet']) > 250 else ''}"
+            )
             lines.append(f"    Link: {r['url']}")
         msg = "\n".join(lines)
         return True, msg, trimmed
@@ -507,7 +740,9 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
         return _format_search_results()
 
     if len(results) < 3 and clean_q and clean_q.lower() != q.lower():
-        ddg_clean = search_duckduckgo_lite(f"current {clean_q}", max_results=3, timeout=timeout)
+        ddg_clean = search_duckduckgo_lite(
+            f"current {clean_q}", max_results=3, timeout=timeout
+        )
         for r in ddg_clean:
             add_result(r["title"], r["url"], r["snippet"], r["source"])
         if max_results > 0 and len(results) >= max_results:
@@ -536,23 +771,34 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
                 break
             try:
                 summary_url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{urllib.parse.quote(sq.replace(' ', '_'))}"
-                req_sum = urllib.request.Request(summary_url, headers={"User-Agent": USER_AGENT})
-                with guarded_urlopen(req_sum, timeout=req_timeout, allow_private=False) as resp:
+                req_sum = urllib.request.Request(
+                    summary_url, headers={"User-Agent": USER_AGENT}
+                )
+                with _guarded_urlopen(
+                    req_sum, timeout=req_timeout, allow_private=False
+                ) as resp:
                     data = _read_json_bounded(resp, max_bytes=512 * 1024)
                     if "title" in data and "extract" in data:
-                        items.append((
-                            data["title"],
-                            data.get("content_urls", {}).get("desktop", {}).get("page") or f"https://en.wikipedia.org/wiki/{urllib.parse.quote(data['title'].replace(' ', '_'))}",
-                            data["extract"],
-                            "Wikipedia",
-                        ))
+                        items.append(
+                            (
+                                data["title"],
+                                data.get("content_urls", {})
+                                .get("desktop", {})
+                                .get("page")
+                                or f"https://en.wikipedia.org/wiki/{urllib.parse.quote(data['title'].replace(' ', '_'))}",
+                                data["extract"],
+                                "Wikipedia",
+                            )
+                        )
                         break
             except Exception:
                 pass
         return items
 
     # Tier 2b: Wikipedia Query Search API (per query)
-    def _make_wiki_search_task(sq: str) -> Callable[[], List[Tuple[str, str, str, str]]]:
+    def _make_wiki_search_task(
+        sq: str,
+    ) -> Callable[[], List[Tuple[str, str, str, str]]]:
         def _fetch_wiki_search() -> List[Tuple[str, str, str, str]]:
             req_timeout = _remaining_timeout()
             if req_timeout <= 0:
@@ -560,22 +806,29 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
             items: List[Tuple[str, str, str, str]] = []
             try:
                 srch_url = f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={urllib.parse.quote_plus(sq)}&utf8=&format=json"
-                req_srch = urllib.request.Request(srch_url, headers={"User-Agent": USER_AGENT})
-                with guarded_urlopen(req_srch, timeout=req_timeout, allow_private=False) as resp:
+                req_srch = urllib.request.Request(
+                    srch_url, headers={"User-Agent": USER_AGENT}
+                )
+                with _guarded_urlopen(
+                    req_srch, timeout=req_timeout, allow_private=False
+                ) as resp:
                     srch_data = _read_json_bounded(resp, max_bytes=512 * 1024)
                     for item in srch_data.get("query", {}).get("search", [])[:3]:
                         t = item.get("title", "")
                         snip = item.get("snippet", "")
                         if t and snip:
-                            items.append((
-                                t,
-                                f"https://en.wikipedia.org/wiki/{urllib.parse.quote(t.replace(' ', '_'))}",
-                                snip,
-                                "Wikipedia",
-                            ))
+                            items.append(
+                                (
+                                    t,
+                                    f"https://en.wikipedia.org/wiki/{urllib.parse.quote(t.replace(' ', '_'))}",
+                                    snip,
+                                    "Wikipedia",
+                                )
+                            )
             except Exception:
                 pass
             return items
+
         return _fetch_wiki_search
 
     # Tier 3: Wikidata Knowledge Graph (per query)
@@ -586,12 +839,15 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
                 return []
             items: List[Tuple[str, str, str, str]] = []
             try:
-                w_items = search_wikidata_entities(sq, max_results=2, timeout=req_timeout)
+                w_items = search_wikidata_entities(
+                    sq, max_results=2, timeout=req_timeout
+                )
                 for w in w_items:
                     items.append((w["title"], w["url"], w["snippet"], w["source"]))
             except Exception:
                 pass
             return items
+
         return _fetch_wikidata
 
     # Tier 4: Tech News & Community Intelligence (Hacker News Algolia API)
@@ -603,15 +859,25 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
         try:
             hn_url = f"https://hn.algolia.com/api/v1/search?query={urllib.parse.quote_plus(clean_q or q)}&tags=story&hitsPerPage=4"
             req_hn = urllib.request.Request(hn_url, headers={"User-Agent": USER_AGENT})
-            with guarded_urlopen(req_hn, timeout=req_timeout, allow_private=False) as resp:
+            with _guarded_urlopen(
+                req_hn, timeout=req_timeout, allow_private=False
+            ) as resp:
                 hn_data = _read_json_bounded(resp, max_bytes=512 * 1024)
                 for h in hn_data.get("hits", []):
                     t = h.get("title")
-                    url_link = h.get("url") or f"https://news.ycombinator.com/item?id={h.get('objectID')}"
+                    url_link = (
+                        h.get("url")
+                        or f"https://news.ycombinator.com/item?id={h.get('objectID')}"
+                    )
                     pts = h.get("points") or 0
                     author = h.get("author") or "Community"
                     created = (h.get("created_at") or "")[:10]
-                    if t and (pts > 2 or "ai" in q_lower or "llm" in q_lower or "news" in q_lower):
+                    if t and (
+                        pts > 2
+                        or "ai" in q_lower
+                        or "llm" in q_lower
+                        or "news" in q_lower
+                    ):
                         snip = f"{t} (Published: {created} | Author: {author} | Points: {pts})"
                         items.append((t, url_link, snip, "Tech News & Releases"))
         except Exception:
@@ -627,21 +893,29 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
         try:
             arxiv_q = clean_q or q
             arxiv_url = f"https://export.arxiv.org/api/query?search_query=all:{urllib.parse.quote_plus(arxiv_q)}&start=0&max_results=3"
-            req_ar = urllib.request.Request(arxiv_url, headers={"User-Agent": USER_AGENT})
-            with guarded_urlopen(req_ar, timeout=req_timeout, allow_private=False) as resp:
-                raw_xml, truncated = read_bounded(resp, max_bytes=512 * 1024)
+            req_ar = urllib.request.Request(
+                arxiv_url, headers={"User-Agent": USER_AGENT}
+            )
+            with _guarded_urlopen(
+                req_ar, timeout=req_timeout, allow_private=False
+            ) as resp:
+                raw_xml, truncated = _read_bounded(resp, max_bytes=512 * 1024)
                 if not truncated:
                     xml_text = raw_xml.decode("utf-8", errors="ignore")
-                    entries = re.findall(r'<entry>([\s\S]*?)</entry>', xml_text)
+                    entries = re.findall(r"<entry>([\s\S]*?)</entry>", xml_text)
                     for entry in entries:
-                        t_m = re.search(r'<title>([\s\S]*?)</title>', entry)
-                        s_m = re.search(r'<summary>([\s\S]*?)</summary>', entry)
-                        id_m = re.search(r'<id>([\s\S]*?)</id>', entry)
+                        t_m = re.search(r"<title>([\s\S]*?)</title>", entry)
+                        s_m = re.search(r"<summary>([\s\S]*?)</summary>", entry)
+                        id_m = re.search(r"<id>([\s\S]*?)</id>", entry)
                         if t_m:
                             title_str = t_m.group(1).strip()
                             sum_str = s_m.group(1).strip() if s_m else ""
-                            link_str = id_m.group(1).strip() if id_m else "https://arxiv.org"
-                            items.append((title_str, link_str, sum_str, "arXiv AI Preprints"))
+                            link_str = (
+                                id_m.group(1).strip() if id_m else "https://arxiv.org"
+                            )
+                            items.append(
+                                (title_str, link_str, sum_str, "arXiv AI Preprints")
+                            )
         except Exception:
             pass
         return items
@@ -653,7 +927,9 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
             return []
         items: List[Tuple[str, str, str, str]] = []
         try:
-            alex_items = search_openalex_works(clean_q or q, max_results=2, timeout=req_timeout)
+            alex_items = search_openalex_works(
+                clean_q or q, max_results=2, timeout=req_timeout
+            )
             for a in alex_items:
                 items.append((a["title"], a["url"], a["snippet"], a["source"]))
         except Exception:
@@ -669,37 +945,91 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
         try:
             ddg_encoded = urllib.parse.quote_plus(q)
             ddg_url = f"https://api.duckduckgo.com/?q={ddg_encoded}&format=json&no_html=1&skip_disambig=1"
-            req_ddg = urllib.request.Request(ddg_url, headers={"User-Agent": USER_AGENT})
-            with guarded_urlopen(req_ddg, timeout=req_timeout, allow_private=False) as resp:
+            req_ddg = urllib.request.Request(
+                ddg_url, headers={"User-Agent": USER_AGENT}
+            )
+            with _guarded_urlopen(
+                req_ddg, timeout=req_timeout, allow_private=False
+            ) as resp:
                 d_data = _read_json_bounded(resp, max_bytes=512 * 1024)
                 abstract = (d_data.get("AbstractText") or "").strip()
                 heading = (d_data.get("Heading") or q).strip()
-                abs_url = d_data.get("AbstractURL") or f"https://duckduckgo.com/?q={ddg_encoded}"
+                abs_url = (
+                    d_data.get("AbstractURL")
+                    or f"https://duckduckgo.com/?q={ddg_encoded}"
+                )
                 if abstract:
                     items.append((heading, abs_url, abstract, "DuckDuckGo"))
                 for rel in d_data.get("RelatedTopics", [])[:2]:
                     if isinstance(rel, dict) and "Text" in rel and "FirstURL" in rel:
-                        rel_title = rel.get("FirstURL", "").split("/")[-1].replace("_", " ")
+                        rel_title = (
+                            rel.get("FirstURL", "").split("/")[-1].replace("_", " ")
+                        )
                         if rel_title:
-                            items.append((rel_title, rel.get("FirstURL", ""), rel.get("Text", ""), "DuckDuckGo"))
+                            items.append(
+                                (
+                                    rel_title,
+                                    rel.get("FirstURL", ""),
+                                    rel.get("Text", ""),
+                                    "DuckDuckGo",
+                                )
+                            )
         except Exception:
             pass
         return items
 
-    fallback_tasks: List[Callable[[], List[Tuple[str, str, str, str]]]] = [_fetch_wiki_summary]
+    fallback_tasks: List[Callable[[], List[Tuple[str, str, str, str]]]] = [
+        _fetch_wiki_summary
+    ]
     if len(results) < 3:
         for sq in search_queries[:2]:
             fallback_tasks.append(_make_wiki_search_task(sq))
     for sq in search_queries[:2]:
         fallback_tasks.append(_make_wikidata_task(sq))
     fallback_tasks.append(_fetch_hacker_news)
-    if any(k in q_lower for k in ("ai", "llm", "language model", "deep learning", "machine learning", "breakthrough", "neural", "vision", "quantum", "algorithm", "paper", "research", "gpt")):
+    if any(
+        k in q_lower
+        for k in (
+            "ai",
+            "llm",
+            "language model",
+            "deep learning",
+            "machine learning",
+            "breakthrough",
+            "neural",
+            "vision",
+            "quantum",
+            "algorithm",
+            "paper",
+            "research",
+            "gpt",
+        )
+    ):
         fallback_tasks.append(_fetch_arxiv)
-    if any(k in q_lower for k in ("ai", "llm", "paper", "research", "quantum", "study", "algorithm", "science", "medical", "discovery", "physics", "biology", "attention")):
+    if any(
+        k in q_lower
+        for k in (
+            "ai",
+            "llm",
+            "paper",
+            "research",
+            "quantum",
+            "study",
+            "algorithm",
+            "science",
+            "medical",
+            "discovery",
+            "physics",
+            "biology",
+            "attention",
+        )
+    ):
         fallback_tasks.append(_fetch_openalex)
     fallback_tasks.append(_fetch_ddg_instant)
 
-    executor = concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(fallback_tasks)))
+    executor = concurrent.futures.ThreadPoolExecutor(
+        max_workers=min(4, len(fallback_tasks))
+    )
     futures: List[concurrent.futures.Future[List[Tuple[str, str, str, str]]]] = []
     try:
         for task in fallback_tasks:
@@ -754,23 +1084,52 @@ def search_web(query: str, max_results: int = 5, timeout: float = 6.0) -> Tuple[
         executor.shutdown(wait=False, cancel_futures=True)
 
     if not results:
-        return False, f"No verified web results found online for '{q}'. Please check your search terms.", []
+        return (
+            False,
+            f"No verified web results found online for '{q}'. Please check your search terms.",
+            [],
+        )
 
     return _format_search_results()
 
 
-def fetch_live_currency_rate(query: str, timeout: float = 5.0) -> Tuple[bool, str, Dict[str, Any]]:
+def fetch_live_currency_rate(
+    query: str, timeout: float = 5.0
+) -> Tuple[bool, str, Dict[str, Any]]:
     """Fetch live authoritative foreign exchange rates for currencies mentioned in query."""
     q_low = (query or "").lower()
     currency_keywords = (
-        "usd", "lkr", "eur", "gbp", "jpy", "inr", "aud", "cad", "cny", "sgd", "aed", "qar", "sar",
-        "currency", "exchange rate", "dollar rate", "dollar to rupee", "rate eka", "mudal", "forex", "fx"
+        "usd",
+        "lkr",
+        "eur",
+        "gbp",
+        "jpy",
+        "inr",
+        "aud",
+        "cad",
+        "cny",
+        "sgd",
+        "aed",
+        "qar",
+        "sar",
+        "currency",
+        "exchange rate",
+        "dollar rate",
+        "dollar to rupee",
+        "rate eka",
+        "mudal",
+        "forex",
+        "fx",
     )
     if not any(k in q_low for k in currency_keywords):
         return False, "", {}
 
     # Target currency resolution (default to LKR if Sri Lanka / rupee / lkr or generic query)
-    target = "LKR" if any(k in q_low for k in ("lkr", "rupee", "sri lanka", "rate eka")) else "EUR"
+    target = (
+        "LKR"
+        if any(k in q_low for k in ("lkr", "rupee", "sri lanka", "rate eka"))
+        else "EUR"
+    )
     base = "USD"
     for c in ("eur", "gbp", "jpy", "inr", "aud", "cad", "cny", "sgd", "aed"):
         if f"{c} to" in q_low or f"from {c}" in q_low:
@@ -780,7 +1139,7 @@ def fetch_live_currency_rate(query: str, timeout: float = 5.0) -> Tuple[bool, st
     try:
         url = f"https://open.er-api.com/v6/latest/{base}"
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        with guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
+        with _guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
             data = _read_json_bounded(resp, max_bytes=256 * 1024)
             rates = data.get("rates", {})
             rate_val = rates.get(target)
@@ -790,20 +1149,26 @@ def fetch_live_currency_rate(query: str, timeout: float = 5.0) -> Tuple[bool, st
                     f"1 {base} = {rate_val:.2f} {target} (Foreign Exchange Market Rate as of {last_update}). "
                     f"Key related rates: 1 USD = {rates.get('LKR', 0):.2f} LKR, 1 EUR = {rates.get('EUR', 1):.2f} USD, 1 GBP = {rates.get('GBP', 1):.2f} USD."
                 )
-                return True, summary, {
-                    "base": base,
-                    "target": target,
-                    "rate": rate_val,
-                    "updated": last_update,
-                    "url": "https://open.er-api.com/"
-                }
+                return (
+                    True,
+                    summary,
+                    {
+                        "base": base,
+                        "target": target,
+                        "rate": rate_val,
+                        "updated": last_update,
+                        "url": "https://open.er-api.com/",
+                    },
+                )
     except Exception:
         pass
 
     return False, "", {}
 
 
-def get_live_grounding_context(query: str, timeout: float = 6.0) -> Tuple[bool, str, List[Dict[str, str]]]:
+def get_live_grounding_context(
+    query: str, timeout: float = 6.0
+) -> Tuple[bool, str, List[Dict[str, str]]]:
     """Retrieve screened, untrusted-envelope-wrapped real-time context for prompt grounding."""
     if not is_internet_enabled():
         return False, "", []
@@ -818,7 +1183,9 @@ def get_live_grounding_context(query: str, timeout: float = 6.0) -> Tuple[bool, 
     # 1. Check if query is currency / foreign exchange related
     ok_c, msg_c, data_c = fetch_live_currency_rate(q, timeout=timeout)
     if ok_c:
-        safe_ok, safe_msg = _is_safe_grounding_text(verifier, msg_c, source="open.er-api.com")
+        safe_ok, safe_msg = _is_safe_grounding_text(
+            verifier, msg_c, source="open.er-api.com"
+        )
         if not safe_ok:
             return False, "", []
         nonce = generate_envelope_nonce()
@@ -832,34 +1199,52 @@ def get_live_grounding_context(query: str, timeout: float = 6.0) -> Tuple[bool, 
             header=f"Live Foreign Exchange Data (retrieved {cur_date_str}; passive reference only)",
             nonce=nonce,
         )
-        cites = [{
-            "title": f"Live Forex Rate ({data_c.get('base')}/{data_c.get('target')})",
-            "url": data_c.get("url", "https://open.er-api.com/"),
-            "snippet": safe_msg,
-            "source": "Open Exchange Rates API",
-        }]
+        cites = [
+            {
+                "title": f"Live Forex Rate ({data_c.get('base')}/{data_c.get('target')})",
+                "url": data_c.get("url", "https://open.er-api.com/"),
+                "snippet": safe_msg,
+                "source": "Open Exchange Rates API",
+            }
+        ]
         return True, ctx, cites
 
     # 2. Check if query is weather related
-    if any(k in q.lower() for k in ("weather", "kaalaguna", "forecast", "temperature", "rain in", "climate in")):
+    if any(
+        k in q.lower()
+        for k in (
+            "weather",
+            "kaalaguna",
+            "forecast",
+            "temperature",
+            "rain in",
+            "climate in",
+        )
+    ):
         ok_w, msg_w, data_w = fetch_live_weather(q, timeout=timeout)
         if ok_w:
-            safe_ok, safe_msg = _is_safe_grounding_text(verifier, msg_w, source="open-meteo.com")
+            safe_ok, safe_msg = _is_safe_grounding_text(
+                verifier, msg_w, source="open-meteo.com"
+            )
             if not safe_ok:
                 return False, "", []
             nonce = generate_envelope_nonce()
-            body = f"Retrieved Date: {cur_date_str}\n{html.escape(safe_msg, quote=True)}"
+            body = (
+                f"Retrieved Date: {cur_date_str}\n{html.escape(safe_msg, quote=True)}"
+            )
             ctx = wrap_untrusted_envelope(
                 body,
                 header=f"Live Weather Data (retrieved {cur_date_str}; passive reference only)",
                 nonce=nonce,
             )
-            cites = [{
-                "title": f"Open-Meteo Weather ({data_w.get('location', 'Global')})",
-                "url": "https://open-meteo.com/",
-                "snippet": safe_msg,
-                "source": "Open-Meteo API",
-            }]
+            cites = [
+                {
+                    "title": f"Open-Meteo Weather ({data_w.get('location', 'Global')})",
+                    "url": "https://open-meteo.com/",
+                    "snippet": safe_msg,
+                    "source": "Open-Meteo API",
+                }
+            ]
             return True, ctx, cites
 
     # 3. Perform real-time web search
@@ -887,12 +1272,14 @@ def get_live_grounding_context(query: str, timeout: float = 6.0) -> Tuple[bool, 
         xml_snippets.append(f'  <source id="{idx}" title="{s_title}" url="{s_url}">')
         xml_snippets.append(f"    <snippet>{s_snip}</snippet>")
         xml_snippets.append("  </source>")
-        safe_results.append({
-            "title": sanitize_header(raw_title),
-            "url": sanitize_header(raw_url),
-            "snippet": clean_sn,
-            "source": str(r.get("source", "Web Search")),
-        })
+        safe_results.append(
+            {
+                "title": sanitize_header(raw_title),
+                "url": sanitize_header(raw_url),
+                "snippet": clean_sn,
+                "source": str(r.get("source", "Web Search")),
+            }
+        )
 
     if not safe_results:
         return False, "", []
@@ -927,7 +1314,9 @@ def get_live_grounding_context(query: str, timeout: float = 6.0) -> Tuple[bool, 
     return True, wrapped + reference_note, filtered_results
 
 
-def fetch_url_text(url: str, max_chars: int = 6000, timeout: float = 8.0) -> Tuple[bool, str]:
+def fetch_url_text(
+    url: str, max_chars: int = 6000, timeout: float = 8.0
+) -> Tuple[bool, str]:
     """Safely fetch a webpage and extract clean readable text."""
     if not is_internet_enabled():
         return False, "Internet access is disabled in HUGUR settings."
@@ -936,7 +1325,10 @@ def fetch_url_text(url: str, max_chars: int = 6000, timeout: float = 8.0) -> Tup
     if target.lower().startswith("www."):
         target = "https://" + target
     if not target.startswith(("http://", "https://")):
-        return False, f"Invalid URL scheme: '{url}' (must begin with http:// or https://)"
+        return (
+            False,
+            f"Invalid URL scheme: '{url}' (must begin with http:// or https://)",
+        )
 
     req = urllib.request.Request(
         target,
@@ -946,8 +1338,8 @@ def fetch_url_text(url: str, max_chars: int = 6000, timeout: float = 8.0) -> Tup
         },
     )
     try:
-        with guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
-            raw_bytes, _ = read_bounded(resp, 256 * 1024)
+        with _guarded_urlopen(req, timeout=timeout, allow_private=False) as resp:
+            raw_bytes, _ = _read_bounded(resp, 256 * 1024)
             encoding = "utf-8"
             if resp.headers and hasattr(resp.headers, "get_content_charset"):
                 encoding = resp.headers.get_content_charset() or "utf-8"
@@ -965,7 +1357,13 @@ def fetch_url_text(url: str, max_chars: int = 6000, timeout: float = 8.0) -> Tup
     # Strip HTML tags
     cleaned = re.sub(r"<[^>]+>", " ", cleaned)
     # Unescape HTML entities
-    cleaned = cleaned.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
+    cleaned = (
+        cleaned.replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", '"')
+    )
     # Collapse whitespace
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
 

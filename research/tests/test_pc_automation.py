@@ -23,7 +23,7 @@ RESEARCH_DIR = Path(__file__).resolve().parent.parent
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-import automation as auto_mod
+import automation as auto_mod  # noqa: E402
 
 
 class TestPCAutomation(unittest.TestCase):
@@ -35,17 +35,23 @@ class TestPCAutomation(unittest.TestCase):
     def test_whatsapp_quoted_message_and_contact(self) -> None:
         """Asserts quoted message and recipient are accurately extracted."""
         # Case 1: Direct user prompt with quotes
-        res = auto_mod.parse_whatsapp_intent('can you open whatsapp and send message to chanaka "moko karanne?"')
+        res = auto_mod.parse_whatsapp_intent(
+            'can you open whatsapp and send message to chanaka "moko karanne?"'
+        )
         self.assertEqual(res["contact"], "chanaka")
         self.assertEqual(res["message"], "moko karanne?")
 
         # Case 2: Single quotes
-        res2 = auto_mod.parse_whatsapp_intent("send whatsapp message to kasun 'meeting eka thiyenawa'")
+        res2 = auto_mod.parse_whatsapp_intent(
+            "send whatsapp message to kasun 'meeting eka thiyenawa'"
+        )
         self.assertEqual(res2["contact"], "kasun")
         self.assertEqual(res2["message"], "meeting eka thiyenawa")
 
         # Case 3: Singlish phrasing with recipient suffix 'ta'
-        res3 = auto_mod.parse_whatsapp_intent('chanaka ta "moko karanne?" kiyala whatsapp msg ekak danna')
+        res3 = auto_mod.parse_whatsapp_intent(
+            'chanaka ta "moko karanne?" kiyala whatsapp msg ekak danna'
+        )
         self.assertEqual(res3["contact"], "chanaka")
         self.assertEqual(res3["message"], "moko karanne?")
 
@@ -56,11 +62,13 @@ class TestPCAutomation(unittest.TestCase):
 
     def test_whatsapp_execution(self) -> None:
         """Asserts open_whatsapp copies message to clipboard and launches WhatsApp."""
-        with patch.object(auto_mod, "copy_to_clipboard", return_value=True) as mock_clip, \
-             patch.object(auto_mod.webbrowser, "open", return_value=True), \
-             patch.object(auto_mod.os, "startfile", create=True), \
-             patch.object(auto_mod.subprocess, "run"), \
-             patch.object(auto_mod.subprocess, "Popen"):
+        with (
+            patch.object(auto_mod, "copy_to_clipboard", return_value=True) as mock_clip,
+            patch.object(auto_mod.webbrowser, "open", return_value=True),
+            patch.object(auto_mod.os, "startfile", create=True),
+            patch.object(auto_mod.subprocess, "run"),
+            patch.object(auto_mod.subprocess, "Popen"),
+        ):
             ok, msg = auto_mod.open_whatsapp(
                 contact="chanaka",
                 message="moko karanne?",
@@ -76,7 +84,9 @@ class TestPCAutomation(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_email_leave_request_intent_and_fallback(self) -> None:
         """Asserts role recipient 'Boss' and leave request body are synthesized cleanly."""
-        prompt = "can you open my mail box and write a mail to my boss i want leave tomorrow"
+        prompt = (
+            "can you open my mail box and write a mail to my boss i want leave tomorrow"
+        )
         parsed = auto_mod.parse_email_intent(prompt)
 
         self.assertEqual(parsed["recipient_role"], "Boss")
@@ -92,8 +102,14 @@ class TestPCAutomation(unittest.TestCase):
     def test_email_compose_execution_and_url(self) -> None:
         """Asserts browser compose window is opened with pre-filled subject and body."""
         opened_urls = []
-        with patch.object(auto_mod.webbrowser, "open", side_effect=lambda url, new=2: opened_urls.append(url) or True), \
-             patch.object(auto_mod, "copy_to_clipboard", return_value=True):
+        with (
+            patch.object(
+                auto_mod.webbrowser,
+                "open",
+                side_effect=lambda url, new=2: opened_urls.append(url) or True,
+            ),
+            patch.object(auto_mod, "copy_to_clipboard", return_value=True),
+        ):
             ok, msg = auto_mod.execute_automation_task(
                 "can you open my mail box and write a mail to my boss i want leave tomorrow",
                 stream=io.StringIO(),
@@ -106,6 +122,7 @@ class TestPCAutomation(unittest.TestCase):
 
     def test_email_ai_drafting_with_model_fn(self) -> None:
         """Asserts model_fn callback is used when available to compose email."""
+
         def fake_model(p: str) -> str:
             return "SUBJECT: Urgent Leave Notification\nBODY:\nHi Boss,\n\nI will not be able to attend office tomorrow.\n\nBest regards,"
 
@@ -144,7 +161,9 @@ class TestPCAutomation(unittest.TestCase):
 
     def test_web_search_intent(self) -> None:
         """Asserts web and google search routing."""
-        s1 = auto_mod.parse_automation_intent("google eke search karanna python async tutorial")
+        s1 = auto_mod.parse_automation_intent(
+            "google eke search karanna python async tutorial"
+        )
         self.assertIsNotNone(s1)
         self.assertEqual(s1["kind"], "web_search")
         self.assertEqual(s1["engine"], "google")
@@ -160,7 +179,15 @@ class TestPCAutomation(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_app_allowlist_expansion(self) -> None:
         """Asserts productivity apps and browsers are recognized in allowlist."""
-        for app in ("chrome", "edge", "spotify", "vscode", "notepad", "calculator", "paint"):
+        for app in (
+            "chrome",
+            "edge",
+            "spotify",
+            "vscode",
+            "notepad",
+            "calculator",
+            "paint",
+        ):
             intent = auto_mod.parse_automation_intent(f"open {app}")
             self.assertIsNotNone(intent, f"Failed for app '{app}'")
             self.assertEqual(intent["kind"], "open_app")
@@ -184,7 +211,9 @@ class TestPCAutomation(unittest.TestCase):
         ]
         for bad in dangerous_inputs:
             # Must either return None or fail safe in execute_automation_task
-            ok, msg = auto_mod.execute_automation_task(bad, sub_action="auto", stream=io.StringIO())
+            ok, msg = auto_mod.execute_automation_task(
+                bad, sub_action="auto", stream=io.StringIO()
+            )
             self.assertFalse(ok, f"Expected rejection for '{bad}' but succeeded")
             self.assertIn("Unsupported automation request", msg)
 
@@ -200,7 +229,9 @@ class TestPCAutomation(unittest.TestCase):
         ]
         for q in technical_queries:
             intent = auto_mod.parse_automation_intent(q)
-            self.assertIsNone(intent, f"Technical query '{q}' was incorrectly hijacked as automation!")
+            self.assertIsNone(
+                intent, f"Technical query '{q}' was incorrectly hijacked as automation!"
+            )
 
     def test_weather_chat_queries_stay_in_app_and_7day_forecast(self) -> None:
         """Natural-language weather analysis/forecast queries stay in HUGUR chat instead of launching a browser."""
@@ -217,7 +248,9 @@ class TestPCAutomation(unittest.TestCase):
                 f"Weather prompt '{q}' should stay in HUGUR chat instead of opening a browser!",
             )
 
-        slash_weather = auto_mod.parse_automation_intent("/weather Colombo", sub_action="weather")
+        slash_weather = auto_mod.parse_automation_intent(
+            "/weather Colombo", sub_action="weather"
+        )
         self.assertEqual(slash_weather, {"kind": "weather", "query": "Colombo"})
 
         explicit_google = auto_mod.parse_automation_intent("google weather in Colombo")
@@ -226,6 +259,7 @@ class TestPCAutomation(unittest.TestCase):
 
         # Negative control + 7-day Open-Meteo parsing check
         import json as _json
+
         try:
             import internet_service as net_svc
         except ImportError:
@@ -233,7 +267,13 @@ class TestPCAutomation(unittest.TestCase):
 
         fake_open_meteo = _json.dumps(
             {
-                "current_weather": {"temperature": 29.4, "windspeed": 12.0, "weathercode": 2, "time": "2026-12-10T12:00", "is_day": 1},
+                "current_weather": {
+                    "temperature": 29.4,
+                    "windspeed": 12.0,
+                    "weathercode": 2,
+                    "time": "2026-12-10T12:00",
+                    "is_day": 1,
+                },
                 "daily": {
                     "time": ["2026-12-10", "2026-12-11"],
                     "weathercode": [2, 61],
@@ -248,17 +288,24 @@ class TestPCAutomation(unittest.TestCase):
 
         class _FakeResp:
             status = 200
+
             def read(self, _n: int = -1) -> bytes:
                 return fake_open_meteo
+
             def __enter__(self):
                 return self
+
             def __exit__(self, *_a):
                 return False
 
-        with patch.object(net_svc, "is_internet_enabled", return_value=True), \
-             patch.object(net_svc, "geocode_location", return_value=None) as mock_geo, \
-             patch.object(net_svc, "guarded_urlopen", return_value=_FakeResp()):
-            ok_w, msg_w, data_w = net_svc.fetch_live_weather("hi can you analyze and  weather report next 7 days")
+        with (
+            patch.object(net_svc, "is_internet_enabled", return_value=True),
+            patch.object(net_svc, "geocode_location", return_value=None) as mock_geo,
+            patch.object(net_svc, "_guarded_urlopen", return_value=_FakeResp()),
+        ):
+            ok_w, msg_w, data_w = net_svc.fetch_live_weather(
+                "hi can you analyze and  weather report next 7 days"
+            )
             self.assertTrue(ok_w)
             self.assertEqual(mock_geo.call_args[0][0], "")
             self.assertEqual(data_w.get("location"), "Colombo, Sri Lanka")
@@ -275,6 +322,7 @@ class TestPCAutomation(unittest.TestCase):
             from desktop.bridge_server import PAIBridgeHandler
         except ImportError:
             import importlib.util
+
             spec = importlib.util.spec_from_file_location(
                 "bridge_server",
                 str(RESEARCH_DIR.parent / "desktop" / "bridge_server.py"),
@@ -286,33 +334,47 @@ class TestPCAutomation(unittest.TestCase):
         # Mock handler instance
         handler = MagicMock(spec=PAIBridgeHandler)
 
-        with patch.object(auto_mod.webbrowser, "open", return_value=True), \
-             patch.object(auto_mod, "copy_to_clipboard", return_value=True), \
-             patch.object(auto_mod.os, "startfile", create=True), \
-             patch.object(auto_mod.subprocess, "run"), \
-             patch.object(auto_mod.subprocess, "Popen"):
+        with (
+            patch.object(auto_mod.webbrowser, "open", return_value=True),
+            patch.object(auto_mod, "copy_to_clipboard", return_value=True),
+            patch.object(auto_mod.os, "startfile", create=True),
+            patch.object(auto_mod.subprocess, "run"),
+            patch.object(auto_mod.subprocess, "Popen"),
+        ):
             # Test WhatsApp via bridge
             res_wa = PAIBridgeHandler._execute_chat_pipeline_sync(
                 handler,
-                {"prompt": 'can you open whatsapp and send message to chanaka "moko karanne?"', "model": "llama3.2:3b"}
+                {
+                    "prompt": 'can you open whatsapp and send message to chanaka "moko karanne?"',
+                    "model": "llama3.2:3b",
+                },
             )
             self.assertTrue(res_wa.get("success"))
             self.assertTrue(res_wa.get("is_automation"))
             self.assertEqual(res_wa.get("automation_kind"), "whatsapp")
-            self.assertIn(res_wa.get("model"), ("HUGUR PC Automation Assistant", "HUGUR Desktop Orchestrator"))
+            self.assertIn(
+                res_wa.get("model"),
+                ("HUGUR PC Automation Assistant", "HUGUR Desktop Orchestrator"),
+            )
             self.assertIn("WhatsApp Automation", res_wa.get("response", ""))
             self.assertIsNotNone(res_wa.get("pending_confirmation"))
 
             # Test Email via bridge
             res_em = PAIBridgeHandler._execute_chat_pipeline_sync(
                 handler,
-                {"prompt": "can you open my mail box and write a mail to my boss i want leave tomorrow", "model": "llama3.2:3b"}
+                {
+                    "prompt": "can you open my mail box and write a mail to my boss i want leave tomorrow",
+                    "model": "llama3.2:3b",
+                },
             )
             self.assertTrue(res_em.get("success"))
             self.assertTrue(res_em.get("is_automation"))
             self.assertEqual(res_em.get("automation_kind"), "email")
             self.assertIn("Email Compose Automation", res_em.get("response", ""))
-            self.assertTrue("Leave" in res_em.get("response", "") or "leave" in res_em.get("response", "").lower())
+            self.assertTrue(
+                "Leave" in res_em.get("response", "")
+                or "leave" in res_em.get("response", "").lower()
+            )
 
 
 if __name__ == "__main__":
