@@ -71,6 +71,8 @@ FULL_SUITE_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
         "Linux root drive check",
         "POSIX live process teardown test",
         "POSIX parent-PID watchdog test",
+        "playwright is not installed in this environment",
+        "Chromium unavailable for Playwright",
     ),
     "linux": (
         "Win32 sandbox tests run only on Windows",
@@ -81,6 +83,8 @@ FULL_SUITE_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
         "Win32 telemetry parity is Windows-specific",
         "Windows %LOCALAPPDATA% official path check requires Windows",
         "Process tree kill test requires Windows taskkill",
+        "playwright is not installed in this environment",
+        "Chromium unavailable for Playwright",
     ),
 }
 
