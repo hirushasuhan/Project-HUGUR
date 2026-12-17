@@ -232,7 +232,8 @@ class TestDesktopUiAccessibility(unittest.TestCase):
 
         for cls_name in (
             "toast-close",
-            "att-remove",
+            "aid-remove-btn",
+            "aid-collapse-btn",
             "btn-delete-session",
             "btn-remove-key",
         ):

@@ -52,7 +52,6 @@ class TestDesktopAccessibility(unittest.TestCase):
         select_ids = [
             "header-model-select",
             "header-project-select",
-            "mcp-transport-select",
             "agency-division-filter",
             "ft-recipe-select",
             "setting-hw-profile",
