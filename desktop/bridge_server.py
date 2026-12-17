@@ -2752,6 +2752,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/weather"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/search"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/mcp/list"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp/config_json"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/mcp/registry"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/mcp/tools"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/mcp/resources"): _WORKSPACE_FREE_POLICY,
@@ -2910,6 +2911,9 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/desktop/verify_webapp"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/openui/tool_call"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/mcp/save"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/vault_secret"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/config_json"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/probe"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/mcp/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/mcp/toggle"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/mcp/connect"): _WORKSPACE_FREE_POLICY,
@@ -4826,6 +4830,8 @@ def load_mcp_servers() -> List[Dict[str, Any]]:
             data = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(data, list):
                 return data
+            if isinstance(data, dict) and isinstance(data.get("mcpServers"), dict):
+                return _mcp_hub_mod.mcp_json_to_servers_list(data, allow_unpinned=True)
         except Exception:
             _log.debug(
                 "load_mcp_servers (line 2090) suppressed exception", exc_info=True
@@ -9132,6 +9138,51 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 enriched.append(item)
             self._send_json({"success": True, "servers": enriched})
+        elif path == "/api/mcp/config_json":
+            servers = load_mcp_servers()
+            live = _mcp_hub.get_live_clients()
+            vault_refs = set(_mcp_vault.list_refs())
+            enriched = []
+            for s in servers:
+                item = dict(s)
+                client = live.get(s.get("name", ""))
+                item["live_connected"] = client is not None
+                item["tools_count"] = len(client.available_tools) if client else 0
+                item["resources_count"] = (
+                    len(client.available_resources) if client else 0
+                )
+                item["prompts_count"] = len(client.available_prompts) if client else 0
+                env_vals = (
+                    (s.get("env") or {}).values()
+                    if isinstance(s.get("env"), dict)
+                    else ()
+                )
+                hdr_vals = (
+                    (s.get("headers") or {}).values()
+                    if isinstance(s.get("headers"), dict)
+                    else ()
+                )
+                has_placeholder = any(
+                    _mcp_hub_mod.VAULT_PLACEHOLDER_SEARCH_RE.search(str(cfg_val))
+                    for cfg_val in (*env_vals, *hdr_vals)
+                )
+                item["has_vault_secret"] = bool(
+                    (
+                        item.get("credential_ref")
+                        and item["credential_ref"] in vault_refs
+                    )
+                    or has_placeholder
+                )
+                enriched.append(item)
+            canonical_cfg = _mcp_hub_mod.servers_list_to_mcp_json(servers)
+            self._send_json(
+                {
+                    "success": True,
+                    "config": canonical_cfg,
+                    "vault_refs": sorted(vault_refs),
+                    "servers": enriched,
+                }
+            )
         elif path == "/api/mcp/registry":
             q = query_params.get("q", [""])[0]
             do_refresh = query_params.get("refresh", ["0"])[0] in ("1", "true", "yes")
@@ -9156,7 +9207,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/mcp/tools":
             q = query_params.get("q", [""])[0]
             srv = query_params.get("server", [""])[0] or None
-            tools = _mcp_hub.tool_index.search_tools(query=q, server=srv, limit=25)
+            try:
+                lim = max(1, min(int(query_params.get("limit", ["60"])[0]), 100))
+            except ValueError:
+                lim = 60
+            tools = _mcp_hub.tool_index.search_tools(
+                query=q, server=srv, limit=lim, include_schema=True
+            )
             self._send_json(
                 {
                     "success": True,
@@ -11263,6 +11320,271 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     {"success": ok_s, "servers": existing, "live": live_info}
                 )
+        elif path == "/api/mcp/vault_secret":
+            raw_ref = str(body.get("ref") or "").strip()
+            secret_val = str(body.get("value") or "").strip()
+            clean_ref = re.sub(r"[^a-zA-Z0-9_\-:.]", "_", raw_ref).strip("_")
+            if not clean_ref or not secret_val:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Vault reference name and secret value are required.",
+                    },
+                    status=400,
+                )
+                return
+            try:
+                _mcp_vault.set_secret(clean_ref, secret_val)
+                self._send_json(
+                    {
+                        "success": True,
+                        "ref": clean_ref,
+                        "placeholder": f"${{VAULT:{clean_ref}}}",
+                        "vault_refs": _mcp_vault.list_refs(),
+                    }
+                )
+            except Exception as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
+        elif path == "/api/mcp/config_json":
+            raw_cfg = body.get("config")
+            if raw_cfg is None and isinstance(body.get("config_text"), str):
+                try:
+                    raw_cfg = json.loads(body["config_text"])
+                except json.JSONDecodeError as exc:
+                    self._send_json(
+                        {"success": False, "error": f"Invalid JSON syntax: {exc}"},
+                        status=400,
+                    )
+                    return
+            if not isinstance(raw_cfg, dict) or not isinstance(
+                raw_cfg.get("mcpServers"), dict
+            ):
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Config must be a JSON object with an 'mcpServers' object.",
+                    },
+                    status=400,
+                )
+                return
+
+            secret_findings = _mcp_hub_mod.detect_plaintext_secrets_in_mcp_config(
+                raw_cfg
+            )
+            if secret_findings:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": secret_findings[0]["reason"],
+                        "secret_findings": secret_findings,
+                    },
+                    status=400,
+                )
+                return
+
+            try:
+                new_servers = _mcp_hub_mod.mcp_json_to_servers_list(
+                    raw_cfg, allow_unpinned=True
+                )
+            except Exception as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
+                return
+
+            old_servers = load_mcp_servers()
+            diff = _mcp_hub_mod.diff_mcp_server_configs(old_servers, new_servers)
+            if bool(body.get("dry_run", False)):
+                self._send_json(
+                    {
+                        "success": True,
+                        "valid": True,
+                        "diff": diff,
+                        "servers_count": len(new_servers),
+                    }
+                )
+                return
+
+            is_confirm = bool(body.get("confirm") or body.get("confirmed"))
+            if not is_confirm:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Explicit user confirmation required (confirm: true).",
+                        "diff": diff,
+                    },
+                    status=403,
+                )
+                return
+
+            ok_save = save_mcp_servers(new_servers)
+            if not ok_save:
+                self._send_json(
+                    {"success": False, "error": "Failed to persist mcp_servers.json."},
+                    status=500,
+                )
+                return
+
+            new_by_name = {s["name"]: s for s in new_servers}
+            for removed_name in diff["removed"]:
+                _mcp_hub.disconnect_server(removed_name)
+            for mod_name in diff["modified"]:
+                if not new_by_name.get(mod_name, {}).get("enabled", True):
+                    _mcp_hub.disconnect_server(mod_name)
+
+            reconnect_results: Dict[str, Any] = {}
+            connect_changed = bool(body.get("connect_changed", True))
+            if connect_changed:
+                changed_names = list(diff["added"]) + list(diff["modified"])
+                for srv_name in changed_names:
+                    srv_cfg = new_by_name.get(srv_name)
+                    if not srv_cfg or not srv_cfg.get("enabled", True):
+                        continue
+                    try:
+                        reconnect_results[srv_name] = _mcp_hub.connect_server_config(
+                            srv_cfg,
+                            confirm_fn=lambda _req: True,
+                            allow_unpinned=True,
+                        )
+                    except Exception as exc:
+                        reconnect_results[srv_name] = {
+                            "connected": False,
+                            "error": str(exc),
+                        }
+
+            self._send_json(
+                {
+                    "success": True,
+                    "diff": diff,
+                    "config": _mcp_hub_mod.servers_list_to_mcp_json(new_servers),
+                    "servers": new_servers,
+                    "reconnect_results": reconnect_results,
+                }
+            )
+        elif path == "/api/mcp/probe":
+            is_confirm = bool(body.get("confirm") or body.get("confirmed"))
+            if not is_confirm:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Explicit user confirmation required (confirm: true).",
+                    },
+                    status=403,
+                )
+                return
+
+            target_servers: List[Dict[str, Any]] = []
+            raw_cfg = body.get("config")
+            if raw_cfg is None and isinstance(body.get("config_text"), str):
+                try:
+                    raw_cfg = json.loads(body["config_text"])
+                except json.JSONDecodeError as exc:
+                    self._send_json(
+                        {"success": False, "error": f"Invalid JSON syntax: {exc}"},
+                        status=400,
+                    )
+                    return
+
+            if raw_cfg is not None:
+                secret_findings = _mcp_hub_mod.detect_plaintext_secrets_in_mcp_config(
+                    raw_cfg
+                )
+                if secret_findings:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": secret_findings[0]["reason"],
+                            "secret_findings": secret_findings,
+                        },
+                        status=400,
+                    )
+                    return
+                try:
+                    parsed_servers = _mcp_hub_mod.mcp_json_to_servers_list(
+                        raw_cfg, allow_unpinned=True
+                    )
+                except Exception as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=400)
+                    return
+                requested_names = body.get("servers")
+                if isinstance(requested_names, list) and requested_names:
+                    req_set = {
+                        str(n).strip() for n in requested_names if str(n).strip()
+                    }
+                    target_servers = [
+                        s for s in parsed_servers if s.get("name") in req_set
+                    ]
+                else:
+                    old_servers = load_mcp_servers()
+                    diff = _mcp_hub_mod.diff_mcp_server_configs(
+                        old_servers, parsed_servers
+                    )
+                    changed_set = set(diff["added"]) | set(diff["modified"])
+                    if changed_set:
+                        target_servers = [
+                            s
+                            for s in parsed_servers
+                            if s.get("name") in changed_set and s.get("enabled", True)
+                        ]
+                    else:
+                        target_servers = [
+                            s for s in parsed_servers if s.get("enabled", True)
+                        ]
+            else:
+                srv_name = str(body.get("name") or "").strip()
+                saved = load_mcp_servers()
+                if srv_name:
+                    match = next((s for s in saved if s.get("name") == srv_name), None)
+                    if not match:
+                        self._send_json(
+                            {
+                                "success": False,
+                                "error": f"Unknown MCP server: {srv_name}",
+                            },
+                            status=404,
+                        )
+                        return
+                    target_servers = [match]
+                else:
+                    target_servers = [s for s in saved if s.get("enabled", True)]
+
+            if len(target_servers) > 10:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Probe supports at most 10 servers per request.",
+                    },
+                    status=400,
+                )
+                return
+
+            probe_results: List[Dict[str, Any]] = []
+            for srv_cfg in target_servers:
+                s_name = str(srv_cfg.get("name") or "")
+                try:
+                    res = _mcp_hub.probe_server_config(
+                        srv_cfg,
+                        confirm_fn=lambda _req: True,
+                        allow_unpinned=True,
+                        timeout_sec=15.0,
+                    )
+                    probe_results.append(res)
+                except Exception as exc:
+                    probe_results.append(
+                        {
+                            "name": s_name,
+                            "transport": str(srv_cfg.get("transport") or "stdio"),
+                            "ok": False,
+                            "tools_count": 0,
+                            "tools": [],
+                            "error": str(exc),
+                        }
+                    )
+            self._send_json(
+                {
+                    "success": True,
+                    "probed_count": len(probe_results),
+                    "results": probe_results,
+                }
+            )
         # 15. MCP Delete Server
         elif path == "/api/mcp/delete":
             name = body.get("name", "").strip()

@@ -690,59 +690,94 @@
               <button type="button" class="preset-pill-btn btn-mcp-preset" data-preset="sse">Remote HTTP/SSE</button>
             </div>
 
-            <!-- Add MCP Server Form -->
-            <form id="form-add-mcp" class="mcp-add-form mb-4">
-              <div class="form-row-grid">
-                <div class="form-group">
-                  <label class="form-label">Server Name</label>
-                  <input type="text" id="mcp-name-input" class="form-input" placeholder="e.g. github-mcp, filesystem-tools" required />
+            <!-- Split-Pane MCP Studio: Canonical mcp.json Editor + Live Server & Tool Inspector -->
+            <div class="mcp-studio-split mb-4" id="mcp-studio-split">
+              <!-- Left Pane: mcp.json Configuration Editor -->
+              <div class="mcp-studio-pane mcp-editor-pane">
+                <div class="mcp-pane-header">
+                  <div class="mcp-pane-title-group">
+                    <span class="mcp-pane-title">mcp.json Configuration</span>
+                    <span class="mcp-status-badge valid" id="mcp-json-status-badge">VALID</span>
+                  </div>
+                  <div class="mcp-pane-toolbar-actions">
+                    <button type="button" id="btn-mcp-import-file" class="mcp-toolbar-btn" title="Import servers from an external mcp.json file into the editor">Import File</button>
+                    <input type="file" id="mcp-json-file-input" accept=".json,application/json" class="hidden" aria-label="Import external mcp.json file" />
+                    <button type="button" id="btn-mcp-format-json" class="mcp-toolbar-btn" title="Pretty-print mcp.json">Format JSON</button>
+                    <button type="button" id="btn-mcp-vault-secret" class="mcp-toolbar-btn" title="Encrypt a token in DPAPI Vault and insert ${VAULT:<ref>}">Vault Secret</button>
+                  </div>
                 </div>
-                <div class="form-group">
-                  <label for="mcp-transport-select" class="form-label">Transport</label>
-                  <select id="mcp-transport-select" class="form-input">
-                    <option value="stdio">STDIO (Local Subprocess)</option>
-                    <option value="sse">Streamable HTTP / SSE (Remote)</option>
-                  </select>
+                <!-- Plaintext Secret Warning Banner (shown on paste/lint when raw secrets are found) -->
+                <div class="mcp-secret-warning hidden" id="mcp-secret-warning-banner" role="alert">
+                  <div class="mcp-secret-warning-text" id="mcp-secret-warning-text">
+                    Plaintext secret detected in mcp.json. Move it to DPAPI Vault before applying.
+                  </div>
+                  <button type="button" id="btn-mcp-move-to-vault" class="btn btn-primary btn-xs">Move to DPAPI Vault</button>
                 </div>
-              </div>
-              <div class="form-group mb-2">
-                <label class="form-label">Execution Command / Endpoint URL</label>
-                <input type="text" id="mcp-cmd-input" class="form-input font-mono-target" placeholder="e.g. github-mcp-server stdio or https://api.githubcopilot.com/mcp/" required />
-              </div>
-              <div class="form-row-grid mb-2">
-                <div class="form-group">
-                  <label class="form-label">Toolsets (Optional, comma-separated)</label>
-                  <input type="text" id="mcp-toolsets-input" class="form-input font-mono-target" placeholder="e.g. repos,issues,pull_requests" />
-                </div>
-                <div class="form-group">
-                  <label class="form-label">DPAPI Vault Token (Optional, encrypted at rest)</label>
-                  <input type="password" id="mcp-secret-input" class="form-input" placeholder="Token/PAT stored encrypted (never in mcp_servers.json)" />
-                </div>
-              </div>
-              <div class="form-group mb-2">
-                <label class="form-label">Description (Optional)</label>
-                <input type="text" id="mcp-desc-input" class="form-input" placeholder="e.g. Local workspace sandboxed file inspection" />
-              </div>
-              <div class="flex-between mb-3">
-                <div class="flex-center-gap">
-                  <label class="flex-center-gap text-muted" style="font-size: 12px; cursor: pointer;">
-                    <input type="checkbox" id="mcp-readonly-check" />
-                    <span>Read-Only Mode</span>
-                  </label>
-                  <label class="flex-center-gap text-muted" style="font-size: 12px; cursor: pointer;">
-                    <input type="checkbox" id="mcp-lockdown-check" checked />
-                    <span>Lockdown Guard (Taint HITL)</span>
-                  </label>
-                </div>
-                <button type="submit" class="btn btn-primary btn-sm flex-center-gap">
-                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-                  <span>Save & Connect MCP Server</span>
-                </button>
-              </div>
-            </form>
 
-            <div class="mcp-servers-grid" id="mcp-servers-grid">
-              <div class="loading-spinner">Loading MCP servers...</div>
+                <!-- Monospace JSON Editor -->
+                <div class="mcp-editor-body">
+                  <textarea
+                    id="mcp-json-editor"
+                    class="mcp-json-textarea"
+                    spellcheck="false"
+                    autocomplete="off"
+                    autocorrect="off"
+                    autocapitalize="off"
+                    aria-label="mcp.json Configuration Editor"
+                    placeholder='{\n  "mcpServers": {}\n}'
+                  ></textarea>
+                  <div class="mcp-json-error hidden" id="mcp-json-error-bar" role="status"></div>
+                </div>
+
+                <!-- Editor Footer Actions -->
+                <div class="mcp-pane-footer">
+                  <span class="mcp-footer-note">DPAPI Vault references encrypted at rest</span>
+                  <div class="mcp-footer-actions">
+                    <button type="button" id="btn-mcp-probe-changes" class="btn btn-secondary btn-xs" title="Run a read-only pre-save handshake and tool discovery probe">Probe Changes</button>
+                    <button type="button" id="btn-mcp-validate-apply" class="btn btn-primary btn-xs" title="Validate mcp.json, review diff, persist, and reconnect changed servers">Validate &amp; Apply</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Right Pane: Live Server & Tool Inspector -->
+              <div class="mcp-studio-pane mcp-inspector-pane">
+                <div class="mcp-pane-header">
+                  <span class="mcp-pane-title">Live Server &amp; Tool Inspector</span>
+                  <span class="mcp-inspector-meta" id="mcp-inspector-summary">0 servers · 0 tools</span>
+                </div>
+
+                <!-- Server Selector Strip -->
+                <div class="mcp-server-strip" id="mcp-inspector-server-strip" role="tablist" aria-label="Configured MCP Servers">
+                  <div class="mcp-inspector-empty-inline">Loading MCP servers...</div>
+                </div>
+
+                <!-- Selected Server Metadata & Quick Connect Bar -->
+                <div class="mcp-inspector-server-bar hidden" id="mcp-inspector-server-bar">
+                  <div class="mcp-inspector-server-badges" id="mcp-inspector-server-badges"></div>
+                  <div class="mcp-inspector-server-actions">
+                    <button type="button" id="btn-mcp-inspector-connect" class="mcp-toolbar-btn" title="Connect or refresh selected server">Connect</button>
+                  </div>
+                </div>
+
+                <!-- Probe Before Apply Status Summary -->
+                <div class="mcp-probe-banner hidden" id="mcp-probe-status-banner" role="status">
+                  <div class="mcp-probe-banner-content" id="mcp-probe-status-content"></div>
+                  <button type="button" id="btn-mcp-dismiss-probe" class="mcp-toolbar-btn" title="Dismiss probe summary">&times;</button>
+                </div>
+
+                <!-- Tool Filter Search -->
+                <div class="mcp-tool-search-row">
+                  <div class="mcp-tool-search-wrap">
+                    <svg class="mcp-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><path d="M21 21l-4.35-4.35"></path></svg>
+                    <input type="text" id="mcp-tool-filter-input" class="mcp-tool-search-input" placeholder="Filter discovered tools..." aria-label="Filter discovered tools" />
+                  </div>
+                </div>
+
+                <!-- Scrollable Discovered Tools & Schemas List -->
+                <div class="mcp-tools-list" id="mcp-inspector-tools-list">
+                  <div class="mcp-inspector-empty">Select a server or click <strong>Probe Changes</strong> / <strong>Validate &amp; Apply</strong> to inspect discovered tools and JSON schemas.</div>
+                </div>
+              </div>
             </div>
 
             <!-- GitHub Verified & High-Star MCP Marketplace -->
