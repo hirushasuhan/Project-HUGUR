@@ -3229,7 +3229,7 @@
     width: 460px;
     max-width: 92vw;
     bottom: 0;
-    z-index: 9000;
+    z-index: var(--z-drawer);
     background: var(--bg-surface);
     color: var(--text-main);
     border-left: 1px solid var(--border-frost);

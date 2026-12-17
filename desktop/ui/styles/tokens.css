@@ -141,6 +141,18 @@
     --font-main: var(--font-sans);
     --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', Consolas, Monaco, monospace;
     --trans-fast: 0.15s ease;
+
+    /* Overlay Layering Scale */
+    --z-drawer: 9000;
+    --z-floating: 9100;
+    --z-floating-top: 9110;
+    --z-popover: 9200;
+    --z-submenu: 9210;
+    --z-modal: 10000;
+    --z-dialog: 10050;
+    --z-toast: 10100;
+    --z-titlebar: 10200;
+    --z-context-menu: 10300;
   }
 
   /* Pure Light Mode Polarity — Black Text on Pure White Background */
