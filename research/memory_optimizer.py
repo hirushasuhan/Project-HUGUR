@@ -410,9 +410,17 @@ def prepare_memory_for_engine(
     after = get_host_ram_stats()
     freed_mb = round(max(0.0, after["avail_ram_mb"] - before["avail_ram_mb"]), 1)
     vram_stats = local_sidecars._detect_nvidia_vram_stats()
-    vram_total_mb = vram_stats["vram_total_mb"] if isinstance(vram_stats, dict) else local_sidecars._detect_nvidia_vram_mb()
-    vram_used_mb = vram_stats.get("vram_used_mb") if isinstance(vram_stats, dict) else None
-    vram_free_mb = vram_stats.get("vram_free_mb") if isinstance(vram_stats, dict) else None
+    vram_total_mb = (
+        vram_stats["vram_total_mb"]
+        if isinstance(vram_stats, dict)
+        else local_sidecars._detect_nvidia_vram_mb()
+    )
+    vram_used_mb = (
+        vram_stats.get("vram_used_mb") if isinstance(vram_stats, dict) else None
+    )
+    vram_free_mb = (
+        vram_stats.get("vram_free_mb") if isinstance(vram_stats, dict) else None
+    )
 
     advisory = ""
     if after["avail_ram_mb"] < 1500.0:
@@ -450,6 +458,7 @@ def get_memory_optimizer_status(
 ) -> Dict[str, Any]:
     """Returns live RAM, VRAM (used/free/total), resident model allocations, and optional heavy-app advisory."""
     ram = get_host_ram_stats()
+
     def _probe_vram() -> Tuple[Optional[int], Optional[int], Optional[int]]:
         vram_stats = local_sidecars._detect_nvidia_vram_stats()
         if isinstance(vram_stats, dict):
@@ -503,7 +512,9 @@ def get_memory_optimizer_status(
         top_apps_raw = _safe_future_result(f_apps, []) if f_apps is not None else []
         top_apps = list(top_apps_raw) if isinstance(top_apps_raw, list) else []
 
-    ollama_loaded = [m["name"] for m in ollama_details if isinstance(m, dict) and m.get("name")]
+    ollama_loaded = [
+        m["name"] for m in ollama_details if isinstance(m, dict) and m.get("name")
+    ]
 
     if vram_total_mb is not None and vram_used_mb is None:
         ollama_vram_sum = round(
