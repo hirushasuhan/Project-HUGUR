@@ -25,6 +25,6 @@ On Windows, run `tools/register_stitch_pr_review_task.ps1` to register a 09:30 l
 
 ## Scheduled GitHub Actions sync
 
-`.github/workflows/stitch-pr-review-sync.yml` runs daily at 04:00 UTC and on manual dispatch. Set a repository Actions secret named `STITCH_API_KEY` before expecting live sync. The workflow skips the upload when the secret is absent. Its `GITHUB_TOKEN` has read-only `actions`, `contents`, and `pull-requests` permissions. It runs the privacy tests before installing the pinned Stitch CLI and sending data, then requests suggestions from the existing **Safeguard pull request merges** Loop (`FIQQU6jQ5KU`).
+`.github/workflows/stitch-pr-review-sync.yml` runs daily at 04:00 UTC and on manual dispatch. Set a repository Actions secret named `STITCH_API_KEY` before expecting live sync. The workflow skips the upload when the secret is absent. Its `GITHUB_TOKEN` has read-only `actions`, `contents`, and `pull-requests` permissions. It runs the privacy tests, installs the pinned Stitch CLI, enables Loop on the fresh runner, sends data, then requests suggestions from the existing **Safeguard pull request merges** Loop (`FIQQU6jQ5KU`).
 
 The script does not approve, merge, close, or comment on PRs. Recheck live GitHub state and required local tests before any integration decision. The 48-hour context expiry limits stale data if scheduled sync stops or the number of batches decreases.
