@@ -19,27 +19,31 @@ blocks secret files via `ingest.is_secret_file()`, and bounds graph payload size
 from __future__ import annotations
 
 import ast
+import bisect
 import concurrent.futures
 import hashlib
+import heapq
 import json
 import multiprocessing
 import os
 import pickle
 import re
 import stat
+import sys
 import threading
 import time
-import uuid
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 if __package__ == "research":
     from research import ingest
+    from research.atomic_io import atomic_write_bytes
     from research.memory_reflector import ReflectionStore
 else:
     import ingest
+    from atomic_io import atomic_write_bytes
     from memory_reflector import ReflectionStore
 
 
@@ -48,6 +52,11 @@ HARD_MAX_GRAPH_BYTES = 512 * 1024 * 1024
 _STAT_CACHE_SAFETY_WINDOW_NS = 2_000_000_000
 _PARALLEL_PYTHON_THRESHOLD = 24
 _MAX_PARSE_WORKERS = 4
+_DELTA_COMPACT_MAX_ENTRIES = 64
+_DELTA_COMPACT_MAX_BYTES = 2 * 1024 * 1024
+_SECRET_FILENAMES = frozenset(
+    {".env", "cloud_ai.json", "credentials.json", "tokens.json"}
+)
 _POP_SCOPE = object()
 _LEAF_NODE_TYPES = frozenset(
     {
@@ -209,32 +218,48 @@ def _max_graph_bytes_limit() -> int:
 
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     raw_bytes = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode(
         "utf-8"
     )
     if len(raw_bytes) > _max_graph_bytes_limit():
         raise ValueError("Graph payload exceeds configured max graph byte limit.")
-    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    tmp.write_bytes(raw_bytes)
-    os.replace(tmp, path)
+    atomic_write_bytes(path, raw_bytes)
+
+
+def _node_topo_hash(nid: str) -> int:
+    return int.from_bytes(
+        hashlib.sha256(f"N:{nid}".encode("utf-8")).digest()[:16], "big"
+    )
+
+
+def _edge_topo_hash(u: str, v: str, rel: str) -> int:
+    a, b = (u, v) if u <= v else (v, u)
+    return int.from_bytes(
+        hashlib.sha256(f"E:{a}|{b}|{rel}".encode("utf-8")).digest()[:16], "big"
+    )
 
 
 def _topology_hash(nodes: Iterable[str], edges: Iterable[Tuple[str, str, str]]) -> str:
     """Order-independent XOR SHA-256 fingerprint (matching `graphify/cluster.py`)."""
     acc = 0
     for nid in nodes:
-        h = int.from_bytes(
-            hashlib.sha256(f"N:{nid}".encode("utf-8")).digest()[:16], "big"
-        )
-        acc ^= h
+        acc ^= _node_topo_hash(nid)
     for u, v, rel in edges:
-        a, b = (u, v) if u <= v else (v, u)
-        h = int.from_bytes(
-            hashlib.sha256(f"E:{a}|{b}|{rel}".encode("utf-8")).digest()[:16], "big"
-        )
-        acc ^= h
+        acc ^= _edge_topo_hash(u, v, rel)
     return f"{acc:032x}"
+
+
+def _walk_order_key(rel_path: str) -> Tuple[Tuple[int, str], ...]:
+    """Deterministic key matching sorted top-down directory traversal order."""
+    parts = rel_path.split("/")
+    return tuple((1, p) for p in parts[:-1]) + ((0, parts[-1]),)
+
+
+def _unique_ngrams(text: str, n: int) -> Set[str]:
+    length = len(text)
+    if length < n:
+        return set()
+    return {text[i : i + n] for i in range(length - n + 1)}
 
 
 def _extract_generic_file_text(
@@ -943,9 +968,11 @@ class WorkspaceGraphBridge:
         self.graph_path = self.storage_dir / "graph.json"
         self.cache_path = self.storage_dir / "file_cache.json"
         self.partition_cache_path = self.storage_dir / "partition_cache.json"
+        self.delta_path = self.storage_dir / "delta.jsonl"
         self.reflector = ReflectionStore(self.storage_dir)
 
         self._lock = threading.RLock()
+        self._io_lock = threading.Lock()
         self.nodes: Dict[str, Dict[str, Any]] = {}
         self.edges: List[Dict[str, Any]] = []
         self.adj_out: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
@@ -953,7 +980,50 @@ class WorkspaceGraphBridge:
         self.communities: Dict[str, int] = {}
         self._file_cache: Dict[str, Any] = {}
         self._file_cache_loaded: bool = False
+
+        # In-memory search indexes for O(candidates) query_context
+        self._exact_label: Dict[str, Set[str]] = {}
+        self._label_bigrams: Dict[str, Set[str]] = {}
+        self._label_trigrams: Dict[str, Set[str]] = {}
+        self._path_bigrams: Dict[str, Set[str]] = {}
+        self._path_trigrams: Dict[str, Set[str]] = {}
+        self._node_search_meta: Dict[str, Tuple[str, str, bool]] = {}
+
+        # Per-file incremental resolution & reverse dependency state
+        self._file_nodes: Dict[str, List[str]] = {}
+        self._node_order: Dict[str, Tuple[Tuple[Tuple[int, str], ...], int]] = {}
+        self._file_resolved_edges: Dict[str, List[Dict[str, Any]]] = {}
+        self._file_edge_spans: Dict[str, Tuple[int, int]] = {}
+        self._ordered_files: List[str] = []
+        self._ordered_file_keys: List[Tuple[Tuple[int, str], ...]] = []
+        self._by_label: Dict[str, List[str]] = {}
+        self._stem_files: Dict[str, List[str]] = {}
+        self._sym_dependents: Dict[str, Set[str]] = {}
+        self._mod_dependents: Dict[str, Set[str]] = {}
+        self._direct_dependents: Dict[str, Set[str]] = {}
+        self._file_sym_refs: Dict[str, Set[str]] = {}
+        self._file_mod_refs: Dict[str, Set[str]] = {}
+        self._file_direct_refs: Dict[str, Set[str]] = {}
+        self._topo_acc: int = 0
+        self._last_topo_hash: str = ""
+        self._incremental_ready: bool = False
+        self._secret_file_cache: Dict[str, bool] = {}
+
+        # Non-blocking delta persistence & compaction state
+        self._persist_gen: int = 0
+        self._delta_entries: int = 0
+        self._delta_bytes: int = 0
+        self._compact_thread: Optional[threading.Thread] = None
+
         self._load_existing()
+
+    def _is_secret_rel_cached(self, rel: str, name: str) -> bool:
+        cached = self._secret_file_cache.get(rel)
+        if cached is not None:
+            return cached
+        is_sec = bool(name.lower() in _SECRET_FILENAMES or ingest.is_secret_file(rel))
+        self._secret_file_cache[rel] = is_sec
+        return is_sec
 
     def _safe_rel_path(self, candidate: Path) -> Optional[str]:
         if ingest._is_symlink_or_reparse(str(candidate)):
@@ -965,14 +1035,657 @@ class WorkspaceGraphBridge:
         if not resolved.is_relative_to(self.root):
             return None
         rel = resolved.relative_to(self.root).as_posix()
-        if ingest.is_secret_file(rel) or candidate.name.lower() in (
-            ".env",
-            "cloud_ai.json",
-            "credentials.json",
-            "tokens.json",
-        ):
+        if self._is_secret_rel_cached(rel, candidate.name):
             return None
         return rel
+
+    # --- In-memory search index maintenance ---
+
+    def _clear_search_indexes(self) -> None:
+        self._exact_label.clear()
+        self._label_bigrams.clear()
+        self._label_trigrams.clear()
+        self._path_bigrams.clear()
+        self._path_trigrams.clear()
+        self._node_search_meta.clear()
+
+    def _index_node_search(self, nid: str, nd: Dict[str, Any]) -> None:
+        lbl_low = str(nd.get("label") or "").lower()
+        sf_low = str(nd.get("source_file") or "").lower()
+        is_doc = nd.get("kind") == "doc_section"
+        meta = (lbl_low, sf_low, is_doc)
+        prev = self._node_search_meta.get(nid)
+        if prev == meta:
+            return
+        if prev is not None:
+            self._unindex_node_search(nid)
+        self._node_search_meta[nid] = meta
+        if lbl_low:
+            bucket = self._exact_label.get(lbl_low)
+            if bucket is None:
+                self._exact_label[lbl_low] = {nid}
+            else:
+                bucket.add(nid)
+            for bg in _unique_ngrams(lbl_low, 2):
+                b = self._label_bigrams.get(bg)
+                if b is None:
+                    self._label_bigrams[bg] = {nid}
+                else:
+                    b.add(nid)
+            for tg in _unique_ngrams(lbl_low, 3):
+                b = self._label_trigrams.get(tg)
+                if b is None:
+                    self._label_trigrams[tg] = {nid}
+                else:
+                    b.add(nid)
+        if sf_low:
+            for bg in _unique_ngrams(sf_low, 2):
+                b = self._path_bigrams.get(bg)
+                if b is None:
+                    self._path_bigrams[bg] = {nid}
+                else:
+                    b.add(nid)
+            for tg in _unique_ngrams(sf_low, 3):
+                b = self._path_trigrams.get(tg)
+                if b is None:
+                    self._path_trigrams[tg] = {nid}
+                else:
+                    b.add(nid)
+
+    def _unindex_node_search(self, nid: str) -> None:
+        prev = self._node_search_meta.pop(nid, None)
+        if prev is None:
+            return
+        lbl_low, sf_low, _is_doc = prev
+        if lbl_low:
+            bucket = self._exact_label.get(lbl_low)
+            if bucket is not None:
+                bucket.discard(nid)
+                if not bucket:
+                    self._exact_label.pop(lbl_low, None)
+            for bg in _unique_ngrams(lbl_low, 2):
+                b = self._label_bigrams.get(bg)
+                if b is not None:
+                    b.discard(nid)
+                    if not b:
+                        self._label_bigrams.pop(bg, None)
+            for tg in _unique_ngrams(lbl_low, 3):
+                b = self._label_trigrams.get(tg)
+                if b is not None:
+                    b.discard(nid)
+                    if not b:
+                        self._label_trigrams.pop(tg, None)
+        if sf_low:
+            for bg in _unique_ngrams(sf_low, 2):
+                b = self._path_bigrams.get(bg)
+                if b is not None:
+                    b.discard(nid)
+                    if not b:
+                        self._path_bigrams.pop(bg, None)
+            for tg in _unique_ngrams(sf_low, 3):
+                b = self._path_trigrams.get(tg)
+                if b is not None:
+                    b.discard(nid)
+                    if not b:
+                        self._path_trigrams.pop(tg, None)
+
+    def _rebuild_search_indexes(self) -> None:
+        self._clear_search_indexes()
+        for nid, nd in self.nodes.items():
+            self._index_node_search(nid, nd)
+
+    @staticmethod
+    def _ngram_candidates(
+        bigrams: Dict[str, Set[str]],
+        trigrams: Dict[str, Set[str]],
+        term: str,
+    ) -> Optional[Set[str]]:
+        tlen = len(term)
+        if tlen < 2:
+            return None
+        if tlen == 2:
+            return bigrams.get(term)
+        if tlen == 3:
+            return trigrams.get(term)
+        tris = _unique_ngrams(term, 3)
+        postings: List[Set[str]] = []
+        for tg in tris:
+            p = trigrams.get(tg)
+            if not p:
+                return None
+            postings.append(p)
+        if len(postings) == 1:
+            return postings[0]
+        postings.sort(key=len)
+        cand = set(postings[0])
+        for p in postings[1:]:
+            cand.intersection_update(p)
+            if not cand:
+                return None
+        return cand
+
+    # --- Incremental resolution & reverse dependency maintenance ---
+
+    def _reset_incremental_state(self) -> None:
+        self._file_nodes.clear()
+        self._node_order.clear()
+        self._file_resolved_edges.clear()
+        self._file_edge_spans.clear()
+        self._ordered_files.clear()
+        self._ordered_file_keys.clear()
+        self._by_label.clear()
+        self._stem_files.clear()
+        self._sym_dependents.clear()
+        self._mod_dependents.clear()
+        self._direct_dependents.clear()
+        self._file_sym_refs.clear()
+        self._file_mod_refs.clear()
+        self._file_direct_refs.clear()
+        self._topo_acc = 0
+        self._last_topo_hash = ""
+        self._incremental_ready = False
+
+    def _update_file_raw_edge_refs(
+        self, rel: str, raw_edges: Optional[Sequence[Dict[str, Any]]]
+    ) -> None:
+        old_syms = self._file_sym_refs.pop(rel, None)
+        if old_syms:
+            for s in old_syms:
+                b = self._sym_dependents.get(s)
+                if b is not None:
+                    b.discard(rel)
+                    if not b:
+                        self._sym_dependents.pop(s, None)
+        old_mods = self._file_mod_refs.pop(rel, None)
+        if old_mods:
+            for m in old_mods:
+                b = self._mod_dependents.get(m)
+                if b is not None:
+                    b.discard(rel)
+                    if not b:
+                        self._mod_dependents.pop(m, None)
+        old_direct = self._file_direct_refs.pop(rel, None)
+        if old_direct:
+            for d in old_direct:
+                b = self._direct_dependents.get(d)
+                if b is not None:
+                    b.discard(rel)
+                    if not b:
+                        self._direct_dependents.pop(d, None)
+
+        if not raw_edges:
+            return
+        new_syms: Set[str] = set()
+        new_mods: Set[str] = set()
+        new_direct: Set[str] = set()
+        for ed in raw_edges:
+            tgt = ed["target"]
+            if tgt.startswith("sym::"):
+                tname = str(ed.get("target_name") or tgt[5:]).lower()
+                new_syms.add(tname)
+            elif tgt.startswith("mod::"):
+                mname = (
+                    str(ed.get("target_name") or tgt[5:])
+                    .lstrip("./")
+                    .replace("/", ".")
+                    .lower()
+                )
+                stem = mname.split(".")[-1]
+                new_mods.add(mname)
+                new_mods.add(stem)
+            else:
+                new_direct.add(tgt)
+        if new_syms:
+            self._file_sym_refs[rel] = new_syms
+            for s in new_syms:
+                self._sym_dependents.setdefault(s, set()).add(rel)
+        if new_mods:
+            self._file_mod_refs[rel] = new_mods
+            for m in new_mods:
+                self._mod_dependents.setdefault(m, set()).add(rel)
+        if new_direct:
+            self._file_direct_refs[rel] = new_direct
+            for d in new_direct:
+                self._direct_dependents.setdefault(d, set()).add(rel)
+
+    def _resolve_file_edges(
+        self, raw_edges: Sequence[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        resolved: List[Dict[str, Any]] = []
+        edge_dedup: Set[Tuple[str, str, str]] = set()
+        by_label = self._by_label
+        stem_files = self._stem_files
+        all_nodes = self.nodes
+        for ed in raw_edges:
+            src = ed["source"]
+            tgt = ed["target"]
+            rel_kind = ed["relation"]
+            conf = ed.get("confidence", "EXTRACTED")
+            if tgt.startswith("sym::"):
+                tname = str(ed.get("target_name") or tgt[5:]).lower()
+                hits = [h for h in by_label.get(tname, ()) if h != src]
+                if not hits:
+                    continue
+                for h in hits[:3]:
+                    key = (src, h, rel_kind)
+                    if key not in edge_dedup:
+                        edge_dedup.add(key)
+                        resolved.append(
+                            {
+                                "source": src,
+                                "target": h,
+                                "relation": rel_kind,
+                                "confidence": conf if len(hits) == 1 else "AMBIGUOUS",
+                            }
+                        )
+            elif tgt.startswith("mod::"):
+                mname = (
+                    str(ed.get("target_name") or tgt[5:])
+                    .lstrip("./")
+                    .replace("/", ".")
+                    .lower()
+                )
+                stem = mname.split(".")[-1]
+                m_hits = stem_files.get(mname)
+                if m_hits:
+                    hit_file = m_hits[-1]
+                else:
+                    s_hits = stem_files.get(stem)
+                    hit_file = s_hits[-1] if s_hits else None
+                if hit_file and hit_file != src:
+                    key = (src, hit_file, rel_kind)
+                    if key not in edge_dedup:
+                        edge_dedup.add(key)
+                        resolved.append(
+                            {
+                                "source": src,
+                                "target": hit_file,
+                                "relation": rel_kind,
+                                "confidence": conf,
+                            }
+                        )
+            elif tgt in all_nodes:
+                key = (src, tgt, rel_kind)
+                if key not in edge_dedup:
+                    edge_dedup.add(key)
+                    resolved.append(
+                        {
+                            "source": src,
+                            "target": tgt,
+                            "relation": rel_kind,
+                            "confidence": conf,
+                        }
+                    )
+        return resolved
+
+    def _build_full_from_cache(self, cache: Dict[str, Any]) -> None:
+        """Rebuilds all graph structures, search indexes, and incremental maps from file_cache."""
+        self._reset_incremental_state()
+        self._clear_search_indexes()
+        self.nodes = {}
+        self.edges = []
+        self.adj_out = defaultdict(list)
+        self.adj_in = defaultdict(list)
+
+        ordered_rels = sorted(cache.keys(), key=_walk_order_key)
+        self._ordered_files = ordered_rels
+        self._ordered_file_keys = [_walk_order_key(r) for r in ordered_rels]
+
+        topo_acc = 0
+        for rel, wk in zip(ordered_rels, self._ordered_file_keys):
+            entry = cache[rel]
+            file_node_map: Dict[str, Dict[str, Any]] = {}
+            for nd in entry.get("nodes") or ():
+                file_node_map[nd["id"]] = nd
+            f_nids: List[str] = []
+            for idx, (nid, nd) in enumerate(file_node_map.items()):
+                self.nodes[nid] = nd
+                f_nids.append(nid)
+                self._node_order[nid] = (wk, idx)
+                topo_acc ^= _node_topo_hash(nid)
+                self._index_node_search(nid, nd)
+                lbl = str(nd.get("label") or "")
+                kind = nd.get("kind")
+                if lbl and kind != "file":
+                    self._by_label.setdefault(lbl.lower(), []).append(nid)
+                elif kind == "file":
+                    sf = str(nd.get("source_file") or "")
+                    stem_k = Path(sf).stem.lower()
+                    dot_k = sf.replace("/", ".").removesuffix(".py").lower()
+                    self._stem_files.setdefault(stem_k, []).append(nid)
+                    if dot_k != stem_k:
+                        self._stem_files.setdefault(dot_k, []).append(nid)
+            self._file_nodes[rel] = f_nids
+            self._update_file_raw_edge_refs(rel, entry.get("edges") or ())
+
+        cursor = 0
+        for rel in ordered_rels:
+            raw_edges = cache[rel].get("edges") or ()
+            resolved = self._resolve_file_edges(raw_edges)
+            self._file_resolved_edges[rel] = resolved
+            self._file_edge_spans[rel] = (cursor, cursor + len(resolved))
+            cursor += len(resolved)
+            self.edges.extend(resolved)
+            for ed in resolved:
+                u, v, r = ed["source"], ed["target"], ed["relation"]
+                topo_acc ^= _edge_topo_hash(u, v, r)
+                self.adj_out[u].append((v, r))
+                self.adj_in[v].append((u, r))
+
+        self._topo_acc = topo_acc
+        self._file_cache = dict(cache)
+        self._file_cache_loaded = True
+        self._incremental_ready = True
+
+    def _apply_delta_updates(
+        self, upserts: Dict[str, Dict[str, Any]], deletes: Set[str]
+    ) -> None:
+        """Patches nodes, edges, adjacency, search indexes, and XOR topology hash in place."""
+        dirty_labels: Set[str] = set()
+        dirty_stems: Set[str] = set()
+        dirty_direct_nodes: Set[str] = set()
+        files_to_reresolve: Set[str] = set()
+
+        touched_files = set(deletes) | set(upserts.keys())
+
+        # Phase 1: Remove old nodes and raw-edge references for touched files
+        for rel in touched_files:
+            self._update_file_raw_edge_refs(rel, None)
+            old_nids = self._file_nodes.pop(rel, ())
+            for nid in old_nids:
+                old_nd = self.nodes.pop(nid, None)
+                if old_nd is None:
+                    continue
+                self._topo_acc ^= _node_topo_hash(nid)
+                self._unindex_node_search(nid)
+                self._node_order.pop(nid, None)
+                dirty_direct_nodes.add(nid)
+                lbl = str(old_nd.get("label") or "")
+                kind = old_nd.get("kind")
+                if lbl and kind != "file":
+                    lbl_low = lbl.lower()
+                    bucket = self._by_label.get(lbl_low)
+                    if bucket is not None:
+                        try:
+                            bucket.remove(nid)
+                        except ValueError:
+                            pass
+                        dirty_labels.add(lbl_low)
+                elif kind == "file":
+                    sf = str(old_nd.get("source_file") or "")
+                    stem_k = Path(sf).stem.lower()
+                    dot_k = sf.replace("/", ".").removesuffix(".py").lower()
+                    for sk in (stem_k, dot_k):
+                        bucket = self._stem_files.get(sk)
+                        if bucket is not None:
+                            try:
+                                bucket.remove(nid)
+                            except ValueError:
+                                pass
+                            dirty_stems.add(sk)
+            if rel in deletes:
+                files_to_reresolve.add(rel)
+                self._file_cache.pop(rel, None)
+
+        # Phase 2: Insert new nodes and raw-edge references for upserted files
+        for rel, entry in upserts.items():
+            self._file_cache[rel] = entry
+            wk = _walk_order_key(rel)
+            if rel not in self._file_edge_spans:
+                pos = bisect.bisect_left(self._ordered_file_keys, wk)
+                if pos >= len(self._ordered_files) or self._ordered_files[pos] != rel:
+                    self._ordered_files.insert(pos, rel)
+                    self._ordered_file_keys.insert(pos, wk)
+
+            file_node_map: Dict[str, Dict[str, Any]] = {}
+            for nd in entry.get("nodes") or ():
+                file_node_map[nd["id"]] = nd
+            f_nids: List[str] = []
+            for idx, (nid, nd) in enumerate(file_node_map.items()):
+                self.nodes[nid] = nd
+                f_nids.append(nid)
+                self._node_order[nid] = (wk, idx)
+                self._topo_acc ^= _node_topo_hash(nid)
+                self._index_node_search(nid, nd)
+                dirty_direct_nodes.add(nid)
+                lbl = str(nd.get("label") or "")
+                kind = nd.get("kind")
+                if lbl and kind != "file":
+                    lbl_low = lbl.lower()
+                    self._by_label.setdefault(lbl_low, []).append(nid)
+                    dirty_labels.add(lbl_low)
+                elif kind == "file":
+                    sf = str(nd.get("source_file") or "")
+                    stem_k = Path(sf).stem.lower()
+                    dot_k = sf.replace("/", ".").removesuffix(".py").lower()
+                    self._stem_files.setdefault(stem_k, []).append(nid)
+                    dirty_stems.add(stem_k)
+                    if dot_k != stem_k:
+                        self._stem_files.setdefault(dot_k, []).append(nid)
+                        dirty_stems.add(dot_k)
+            self._file_nodes[rel] = f_nids
+            self._update_file_raw_edge_refs(rel, entry.get("edges") or ())
+            files_to_reresolve.add(rel)
+
+        # Phase 3: Re-sort dirty symbol/stem buckets and collect dependent files
+        for lbl_low in dirty_labels:
+            bucket = self._by_label.get(lbl_low)
+            if bucket:
+                if len(bucket) > 1:
+                    bucket.sort(key=self._node_order.__getitem__)
+            else:
+                self._by_label.pop(lbl_low, None)
+            deps = self._sym_dependents.get(lbl_low)
+            if deps:
+                files_to_reresolve.update(deps)
+
+        for sk in dirty_stems:
+            bucket = self._stem_files.get(sk)
+            if bucket:
+                if len(bucket) > 1:
+                    bucket.sort(key=self._node_order.__getitem__)
+            else:
+                self._stem_files.pop(sk, None)
+            deps = self._mod_dependents.get(sk)
+            if deps:
+                files_to_reresolve.update(deps)
+
+        for nid in dirty_direct_nodes:
+            deps = self._direct_dependents.get(nid)
+            if deps:
+                files_to_reresolve.update(deps)
+
+        # Phase 4: Re-resolve affected files and patch edges, adj_out, adj_in, _topo_acc
+        ordered_reresolve = sorted(files_to_reresolve, key=_walk_order_key)
+        touched_in_targets: Set[str] = set()
+        span_changes: List[Tuple[str, List[Dict[str, Any]]]] = []
+
+        for rel in ordered_reresolve:
+            old_edges = self._file_resolved_edges.get(rel, [])
+            is_deleted = rel in deletes or rel not in self._file_cache
+            if is_deleted:
+                new_edges: List[Dict[str, Any]] = []
+                self._file_resolved_edges.pop(rel, None)
+            else:
+                new_edges = self._resolve_file_edges(
+                    self._file_cache[rel].get("edges") or ()
+                )
+                self._file_resolved_edges[rel] = new_edges
+
+            if old_edges == new_edges and not is_deleted:
+                continue
+
+            for ed in old_edges:
+                u, v, r = ed["source"], ed["target"], ed["relation"]
+                self._topo_acc ^= _edge_topo_hash(u, v, r)
+                self.adj_out.pop(u, None)
+                in_list = self.adj_in.get(v)
+                if in_list:
+                    try:
+                        in_list.remove((u, r))
+                    except ValueError:
+                        pass
+                    if not in_list:
+                        self.adj_in.pop(v, None)
+
+            for ed in new_edges:
+                u, v, r = ed["source"], ed["target"], ed["relation"]
+                self._topo_acc ^= _edge_topo_hash(u, v, r)
+                self.adj_out[u].append((v, r))
+                self.adj_in[v].append((u, r))
+                touched_in_targets.add(v)
+
+            span_changes.append((rel, new_edges))
+
+        if span_changes or deletes:
+            # Map file -> index in _ordered_files for reverse-order in-place splicing
+            pos_map = {f: i for i, f in enumerate(self._ordered_files)}
+            earliest_idx = len(self._ordered_files)
+            for rel, new_edges in reversed(span_changes):
+                idx = pos_map.get(rel)
+                if idx is not None and idx < earliest_idx:
+                    earliest_idx = idx
+                span = self._file_edge_spans.get(rel)
+                if span is not None:
+                    start, end = span
+                    self.edges[start:end] = new_edges
+                    self._file_edge_spans[rel] = (start, start + len(new_edges))
+                else:
+                    # Newly added file: locate start of next existing file in walk order
+                    ins_pos = len(self.edges)
+                    if idx is not None:
+                        for nxt_idx in range(idx + 1, len(self._ordered_files)):
+                            nxt_span = self._file_edge_spans.get(
+                                self._ordered_files[nxt_idx]
+                            )
+                            if nxt_span is not None:
+                                ins_pos = nxt_span[0]
+                                break
+                    self.edges[ins_pos:ins_pos] = new_edges
+                    self._file_edge_spans[rel] = (ins_pos, ins_pos + len(new_edges))
+
+            if deletes:
+                for rel in sorted(deletes, key=_walk_order_key, reverse=True):
+                    self._file_edge_spans.pop(rel, None)
+                    idx = pos_map.get(rel)
+                    if idx is not None:
+                        if idx < earliest_idx:
+                            earliest_idx = idx
+                        del self._ordered_files[idx]
+                        del self._ordered_file_keys[idx]
+
+            # Recompute edge spans from earliest_idx forward
+            if earliest_idx < len(self._ordered_files):
+                if earliest_idx == 0:
+                    cursor = 0
+                else:
+                    prev_span = self._file_edge_spans.get(
+                        self._ordered_files[earliest_idx - 1]
+                    )
+                    cursor = prev_span[1] if prev_span is not None else 0
+                for idx in range(earliest_idx, len(self._ordered_files)):
+                    f = self._ordered_files[idx]
+                    elen = len(self._file_resolved_edges.get(f, ()))
+                    self._file_edge_spans[f] = (cursor, cursor + elen)
+                    cursor += elen
+
+        for v in touched_in_targets:
+            in_list = self.adj_in.get(v)
+            if in_list and len(in_list) > 1:
+                in_list.sort(key=lambda item: self._node_order.get(item[0], ((), 0)))
+
+    # --- Fast os.scandir traversal ---
+
+    def _scandir_workspace(
+        self, max_files: int
+    ) -> Tuple[List[Tuple[str, str, str, os.stat_result]], int]:
+        """Walks workspace using os.scandir with directory-level symlink/reparse guards."""
+        found: List[Tuple[str, str, str, os.stat_result]] = []
+        skipped_cnt = 0
+        # Stack items: (abs_dir_path, rel_dir_posix)
+        stack: List[Tuple[str, str]] = [(str(self.root), "")]
+        is_win = sys.platform == "win32"
+        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+        while stack and len(found) < max_files:
+            cur_dir, rel_dir = stack.pop()
+            try:
+                with os.scandir(cur_dir) as it:
+                    entries = list(it)
+            except OSError:
+                continue
+
+            sub_dirs: List[Tuple[str, str]] = []
+            reg_files: List[os.DirEntry[str]] = []
+            for entry in entries:
+                name = entry.name
+                try:
+                    is_link = entry.is_symlink()
+                except OSError:
+                    skipped_cnt += 1
+                    continue
+                if is_link:
+                    # Only count non-directory symlinks as skipped files if code ext
+                    try:
+                        if not entry.is_dir(follow_symlinks=False):
+                            skipped_cnt += 1
+                    except OSError:
+                        skipped_cnt += 1
+                    continue
+                try:
+                    is_dir = entry.is_dir(follow_symlinks=False)
+                except OSError:
+                    skipped_cnt += 1
+                    continue
+                if is_dir:
+                    if (
+                        name.lower() in _EXCLUDED_DIRS
+                        or name.startswith(".")
+                        or ingest.is_junk_dir(name)
+                        or ingest._is_symlink_or_reparse(entry.path)
+                    ):
+                        continue
+                    try:
+                        if not Path(entry.path).resolve().is_relative_to(self.root):
+                            continue
+                    except OSError:
+                        continue
+                    child_rel = f"{rel_dir}/{name}" if rel_dir else name
+                    sub_dirs.append((entry.path, child_rel))
+                else:
+                    reg_files.append(entry)
+
+            reg_files.sort(key=lambda e: e.name)
+            for entry in reg_files:
+                if len(found) >= max_files:
+                    break
+                name = entry.name
+                _, ext = os.path.splitext(name)
+                suffix = ext.lower()
+                if suffix not in _CODE_EXTS:
+                    skipped_cnt += 1
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    skipped_cnt += 1
+                    continue
+                if stat.S_ISLNK(st.st_mode) or (
+                    is_win and (getattr(st, "st_file_attributes", 0) & reparse_flag)
+                ):
+                    skipped_cnt += 1
+                    continue
+                if not stat.S_ISREG(st.st_mode) or st.st_size > 512_000:
+                    skipped_cnt += 1
+                    continue
+                rel = f"{rel_dir}/{name}" if rel_dir else name
+                found.append((entry.path, rel, suffix, st))
+
+            if len(found) < max_files and sub_dirs:
+                sub_dirs.sort(key=lambda item: item[1], reverse=True)
+                stack.extend(sub_dirs)
+
+        return found, skipped_cnt
 
     def _extract_python_file(
         self, rel_path: str, text: str
@@ -984,8 +1697,67 @@ class WorkspaceGraphBridge:
     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         return _extract_generic_file_text(rel_path, text, lang=lang)
 
+    def _load_file_cache_from_disk(self) -> Dict[str, Any]:
+        if self.cache_path.is_file() and not ingest._is_symlink_or_reparse(
+            str(self.cache_path)
+        ):
+            try:
+                loaded = json.loads(self.cache_path.read_text(encoding="utf-8"))
+                return loaded if isinstance(loaded, dict) else {}
+            except Exception:
+                return {}
+        return {}
+
+    def _parse_python_tasks(
+        self, pending_py_tasks: Sequence[Tuple[str, str, int, int, str]]
+    ) -> List[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]:
+        py_results: Optional[
+            List[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]
+        ] = None
+        worker_count = min(_MAX_PARSE_WORKERS, os.cpu_count() or 1)
+        is_daemon = bool(getattr(multiprocessing.current_process(), "daemon", False))
+        if (
+            len(pending_py_tasks) >= _PARALLEL_PYTHON_THRESHOLD
+            and worker_count > 1
+            and not is_daemon
+        ):
+            chunks = _partition_python_tasks(pending_py_tasks, worker_count * 2)
+            try:
+                ordered_results: List[
+                    Optional[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]
+                ] = [None] * len(pending_py_tasks)
+                with concurrent.futures.ProcessPoolExecutor(
+                    max_workers=worker_count
+                ) as pool:
+                    for chunk_out in pool.map(_extract_python_batch_worker, chunks):
+                        for idx, f_nodes, f_edges in chunk_out:
+                            ordered_results[idx] = (f_nodes, f_edges)
+                py_results = [res for res in ordered_results if res is not None]
+                if len(py_results) != len(pending_py_tasks):
+                    py_results = None
+            except (
+                OSError,
+                RuntimeError,
+                EOFError,
+                ImportError,
+                ValueError,
+                pickle.PicklingError,
+                concurrent.futures.BrokenExecutor,
+            ):
+                py_results = None
+
+        if py_results is None:
+            py_results = [
+                self._extract_python_file(rel, text)
+                for rel, text, _mtime_ns, _size, _digest in pending_py_tasks
+            ]
+        return py_results
+
     def ensure_index(
-        self, incremental: bool = True, max_files: int = 1200
+        self,
+        incremental: bool = True,
+        max_files: int = 1200,
+        changed_paths: Optional[Sequence[str]] = None,
     ) -> GraphBuildReport:
         """Builds or incrementally updates AST + doc graph with SHA-256 cache."""
         t0 = time.perf_counter()
@@ -993,62 +1765,193 @@ class WorkspaceGraphBridge:
             raise FileNotFoundError(f"Workspace path not found: {self.root}")
 
         file_cache: Dict[str, Any] = {}
+        use_delta_path = False
         if incremental:
             with self._lock:
                 if not self._file_cache_loaded:
-                    if self.cache_path.is_file() and not ingest._is_symlink_or_reparse(
-                        str(self.cache_path)
-                    ):
-                        try:
-                            loaded = json.loads(
-                                self.cache_path.read_text(encoding="utf-8")
-                            )
-                            self._file_cache = (
-                                loaded if isinstance(loaded, dict) else {}
-                            )
-                        except Exception:
-                            self._file_cache = {}
-                    else:
-                        self._file_cache = {}
+                    self._file_cache = self._load_file_cache_from_disk()
                     self._file_cache_loaded = True
+                if not self._incremental_ready and self._file_cache:
+                    self._build_full_from_cache(self._file_cache)
                 file_cache = dict(self._file_cache)
+                use_delta_path = bool(self._incremental_ready and self.nodes)
 
-        new_cache: Dict[str, Any] = {}
-        pending_py_tasks: List[Tuple[str, str, int, int, str]] = []
-        parsed_cnt = cached_cnt = skipped_cnt = seen_files = 0
         now_ns = time.time_ns()
+        parsed_cnt = cached_cnt = skipped_cnt = 0
+        upserts: Dict[str, Dict[str, Any]] = {}
+        deletes: Set[str] = set()
+        stat_refreshed: Dict[str, Any] = {}
+        pending_py_tasks: List[Tuple[str, str, int, int, str]] = []
 
-        for walk_root, dirs, files in os.walk(self.root, followlinks=False):
-            dirs[:] = [
-                d
-                for d in sorted(dirs)
-                if d.lower() not in _EXCLUDED_DIRS
-                and not d.startswith(".")
-                and not ingest.is_junk_dir(d)
-                and not ingest._is_symlink_or_reparse(os.path.join(walk_root, d))
-            ]
-            for fname in sorted(files):
-                if seen_files >= max_files:
-                    break
-                p = Path(walk_root) / fname
+        # Fast path when WorkspaceGraphWatcher provides exact changed paths
+        if (
+            incremental
+            and use_delta_path
+            and changed_paths is not None
+            and len(file_cache) + len(changed_paths) <= max_files
+        ):
+            norm_changed: List[str] = []
+            seen_norm: Set[str] = set()
+            for raw_p in changed_paths:
+                if not raw_p:
+                    continue
+                cand = Path(raw_p)
+                if cand.is_absolute():
+                    try:
+                        rel_str = cand.resolve().relative_to(self.root).as_posix()
+                    except Exception:
+                        continue
+                else:
+                    rel_str = str(raw_p).replace("\\", "/").lstrip("./")
+                if rel_str and rel_str not in seen_norm:
+                    seen_norm.add(rel_str)
+                    norm_changed.append(rel_str)
+
+            for rel_hint in norm_changed:
+                p = self.root / rel_hint
                 suffix = p.suffix.lower()
                 if suffix not in _CODE_EXTS:
+                    if rel_hint in file_cache:
+                        deletes.add(rel_hint)
                     skipped_cnt += 1
+                    continue
+                if not p.exists() and not p.is_symlink():
+                    if rel_hint in file_cache:
+                        deletes.add(rel_hint)
                     continue
                 rel = self._safe_rel_path(p)
                 if not rel:
+                    if rel_hint in file_cache:
+                        deletes.add(rel_hint)
                     skipped_cnt += 1
                     continue
                 try:
                     st = os.lstat(p)
                 except OSError:
+                    if rel in file_cache:
+                        deletes.add(rel)
                     skipped_cnt += 1
                     continue
                 if not stat.S_ISREG(st.st_mode) or st.st_size > 512_000:
+                    if rel in file_cache:
+                        deletes.add(rel)
                     skipped_cnt += 1
                     continue
 
-                cached = file_cache.get(rel) if incremental else None
+                cached = file_cache.get(rel)
+                if (
+                    isinstance(cached, dict)
+                    and cached.get("secret_clean") is True
+                    and cached.get("mtime_ns") == st.st_mtime_ns
+                    and cached.get("size") == st.st_size
+                    and (now_ns - st.st_mtime_ns) >= _STAT_CACHE_SAFETY_WINDOW_NS
+                    and isinstance(cached.get("sha256"), str)
+                ):
+                    cached_cnt += 1
+                    continue
+
+                try:
+                    raw_bytes = p.read_bytes()
+                except OSError:
+                    if rel in file_cache:
+                        deletes.add(rel)
+                    skipped_cnt += 1
+                    continue
+                if b"\x00" in raw_bytes or len(raw_bytes) > 512_000:
+                    if rel in file_cache:
+                        deletes.add(rel)
+                    skipped_cnt += 1
+                    continue
+
+                digest = hashlib.sha256(raw_bytes).hexdigest()
+                if (
+                    isinstance(cached, dict)
+                    and cached.get("secret_clean") is True
+                    and cached.get("sha256") == digest
+                ):
+                    cached_cnt += 1
+                    file_cache[rel] = {
+                        "mtime_ns": st.st_mtime_ns,
+                        "size": st.st_size,
+                        "sha256": digest,
+                        "secret_clean": True,
+                        "nodes": cached.get("nodes") or [],
+                        "edges": cached.get("edges") or [],
+                    }
+                    continue
+
+                text = raw_bytes.decode("utf-8", errors="replace")
+                if ingest.scan_secret_content(text, file_path=rel) is not None:
+                    if rel in file_cache:
+                        deletes.add(rel)
+                    skipped_cnt += 1
+                    continue
+
+                if suffix == ".py":
+                    pending_py_tasks.append(
+                        (rel, text, st.st_mtime_ns, st.st_size, digest)
+                    )
+                else:
+                    f_nodes, f_edges = self._extract_generic_file(
+                        rel, text, lang=suffix.lstrip(".")
+                    )
+                    parsed_cnt += 1
+                    upserts[rel] = {
+                        "mtime_ns": st.st_mtime_ns,
+                        "size": st.st_size,
+                        "sha256": digest,
+                        "secret_clean": True,
+                        "nodes": f_nodes,
+                        "edges": f_edges,
+                    }
+
+            cached_cnt += max(
+                0, len(file_cache) - len(upserts) - len(deletes) - cached_cnt
+            )
+            if pending_py_tasks:
+                py_results = self._parse_python_tasks(pending_py_tasks)
+                for (rel, _text, mtime_ns, size, digest), (f_nodes, f_edges) in zip(
+                    pending_py_tasks, py_results
+                ):
+                    parsed_cnt += 1
+                    upserts[rel] = {
+                        "mtime_ns": mtime_ns,
+                        "size": size,
+                        "sha256": digest,
+                        "secret_clean": True,
+                        "nodes": f_nodes,
+                        "edges": f_edges,
+                    }
+
+            if not upserts and not deletes:
+                with self._lock:
+                    self._file_cache.update(
+                        {
+                            k: file_cache[k]
+                            for k in norm_changed
+                            if k in file_cache and k in self._file_cache
+                        }
+                    )
+                    dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                    return GraphBuildReport(
+                        workspace=str(self.root),
+                        total_nodes=len(self.nodes),
+                        total_edges=len(self.edges),
+                        total_communities=len(set(self.communities.values())),
+                        parsed_files=0,
+                        cached_files=cached_cnt,
+                        skipped_files=skipped_cnt,
+                        build_ms=dt_ms,
+                        graph_path=str(self.graph_path),
+                    )
+        else:
+            # Full os.scandir workspace traversal
+            entries, skipped_cnt = self._scandir_workspace(max_files)
+            new_cache: Dict[str, Any] = {}
+            seen_rels: Set[str] = set()
+
+            for abs_path, rel_fast, suffix, st in entries:
+                cached = file_cache.get(rel_fast) if incremental else None
                 if (
                     incremental
                     and isinstance(cached, dict)
@@ -1057,12 +1960,22 @@ class WorkspaceGraphBridge:
                     and cached.get("size") == st.st_size
                     and (now_ns - st.st_mtime_ns) >= _STAT_CACHE_SAFETY_WINDOW_NS
                     and isinstance(cached.get("sha256"), str)
+                    and not self._is_secret_rel_cached(
+                        rel_fast, os.path.basename(rel_fast)
+                    )
                 ):
-                    seen_files += 1
                     cached_cnt += 1
-                    new_cache[rel] = cached
+                    seen_rels.add(rel_fast)
+                    new_cache[rel_fast] = cached
                     continue
 
+                p = Path(abs_path)
+                rel = self._safe_rel_path(p)
+                if not rel:
+                    skipped_cnt += 1
+                    continue
+
+                cached = file_cache.get(rel) if incremental else None
                 try:
                     raw_bytes = p.read_bytes()
                 except OSError:
@@ -1079,8 +1992,8 @@ class WorkspaceGraphBridge:
                     and cached.get("secret_clean") is True
                     and cached.get("sha256") == digest
                 ):
-                    seen_files += 1
                     cached_cnt += 1
+                    seen_rels.add(rel)
                     new_cache[rel] = {
                         "mtime_ns": st.st_mtime_ns,
                         "size": st.st_size,
@@ -1096,9 +2009,8 @@ class WorkspaceGraphBridge:
                     skipped_cnt += 1
                     continue
 
-                seen_files += 1
+                seen_rels.add(rel)
                 if suffix == ".py":
-                    # Reserve deterministic walk-order slot before batched extraction.
                     new_cache[rel] = None
                     pending_py_tasks.append(
                         (rel, text, st.st_mtime_ns, st.st_size, digest)
@@ -1108,7 +2020,7 @@ class WorkspaceGraphBridge:
                         rel, text, lang=suffix.lstrip(".")
                     )
                     parsed_cnt += 1
-                    new_cache[rel] = {
+                    entry_dict = {
                         "mtime_ns": st.st_mtime_ns,
                         "size": st.st_size,
                         "sha256": digest,
@@ -1116,178 +2028,147 @@ class WorkspaceGraphBridge:
                         "nodes": f_nodes,
                         "edges": f_edges,
                     }
+                    new_cache[rel] = entry_dict
+                    upserts[rel] = entry_dict
 
-        if pending_py_tasks:
-            py_results: Optional[
-                List[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]
-            ] = None
-            worker_count = min(_MAX_PARSE_WORKERS, os.cpu_count() or 1)
-            is_daemon = bool(
-                getattr(multiprocessing.current_process(), "daemon", False)
-            )
-            if (
-                len(pending_py_tasks) >= _PARALLEL_PYTHON_THRESHOLD
-                and worker_count > 1
-                and not is_daemon
-            ):
-                chunks = _partition_python_tasks(pending_py_tasks, worker_count * 2)
-                try:
-                    ordered_results: List[
-                        Optional[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]
-                    ] = [None] * len(pending_py_tasks)
-                    with concurrent.futures.ProcessPoolExecutor(
-                        max_workers=worker_count
-                    ) as pool:
-                        for chunk_out in pool.map(_extract_python_batch_worker, chunks):
-                            for idx, f_nodes, f_edges in chunk_out:
-                                ordered_results[idx] = (f_nodes, f_edges)
-                    py_results = [res for res in ordered_results if res is not None]
-                    if len(py_results) != len(pending_py_tasks):
-                        py_results = None
-                except (
-                    OSError,
-                    RuntimeError,
-                    EOFError,
-                    ImportError,
-                    ValueError,
-                    pickle.PicklingError,
-                    concurrent.futures.BrokenExecutor,
+            if pending_py_tasks:
+                py_results = self._parse_python_tasks(pending_py_tasks)
+                for (rel, _text, mtime_ns, size, digest), (f_nodes, f_edges) in zip(
+                    pending_py_tasks, py_results
                 ):
-                    py_results = None
+                    parsed_cnt += 1
+                    entry_dict = {
+                        "mtime_ns": mtime_ns,
+                        "size": size,
+                        "sha256": digest,
+                        "secret_clean": True,
+                        "nodes": f_nodes,
+                        "edges": f_edges,
+                    }
+                    new_cache[rel] = entry_dict
+                    upserts[rel] = entry_dict
 
-            if py_results is None:
-                py_results = [
-                    self._extract_python_file(rel, text)
-                    for rel, text, _mtime_ns, _size, _digest in pending_py_tasks
-                ]
-
-            for (rel, _text, mtime_ns, size, digest), (f_nodes, f_edges) in zip(
-                pending_py_tasks, py_results
+            if (
+                incremental
+                and parsed_cnt == 0
+                and new_cache.keys() == file_cache.keys()
             ):
-                parsed_cnt += 1
-                new_cache[rel] = {
-                    "mtime_ns": mtime_ns,
-                    "size": size,
-                    "sha256": digest,
-                    "secret_clean": True,
-                    "nodes": f_nodes,
-                    "edges": f_edges,
-                }
+                with self._lock:
+                    if self.nodes:
+                        self._file_cache = new_cache
+                        self._file_cache_loaded = True
+                        total_nodes = len(self.nodes)
+                        total_edges = len(self.edges)
+                        total_communities = len(set(self.communities.values()))
+                        dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                        return GraphBuildReport(
+                            workspace=str(self.root),
+                            total_nodes=total_nodes,
+                            total_edges=total_edges,
+                            total_communities=total_communities,
+                            parsed_files=0,
+                            cached_files=cached_cnt,
+                            skipped_files=skipped_cnt,
+                            build_ms=dt_ms,
+                            graph_path=str(self.graph_path),
+                        )
 
-        if incremental and parsed_cnt == 0 and new_cache.keys() == file_cache.keys():
-            with self._lock:
-                if self.nodes:
-                    self._file_cache = new_cache
-                    self._file_cache_loaded = True
+            stat_refreshed: Dict[str, Any] = {}
+            if incremental and use_delta_path:
+                deletes = set(file_cache.keys()) - seen_rels
+                for rel, entry in new_cache.items():
+                    if (
+                        rel not in upserts
+                        and rel in file_cache
+                        and entry is not file_cache[rel]
+                    ):
+                        stat_refreshed[rel] = entry
+            else:
+                # Full rebuild path
+                partition_to_write: Optional[Tuple[str, Dict[str, int]]] = None
+                with self._lock:
+                    self._build_full_from_cache(new_cache)
+                    topo = f"{self._topo_acc:032x}"
+                    self.communities, partition_to_write = (
+                        self._compute_or_load_communities(topo=topo, write_disk=False)
+                    )
+                    self._last_topo_hash = topo
+                    self.reflector.prune_stale_nodes(self.nodes.keys())
+                    self._persist_gen += 1
+                    gen = self._persist_gen
+                    cache_snap = dict(self._file_cache)
+                    nodes_snap = dict(self.nodes)
+                    edges_snap = list(self.edges)
+                    comms_snap = dict(self.communities)
                     total_nodes = len(self.nodes)
                     total_edges = len(self.edges)
                     total_communities = len(set(self.communities.values()))
-                    dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-                    return GraphBuildReport(
-                        workspace=str(self.root),
-                        total_nodes=total_nodes,
-                        total_edges=total_edges,
-                        total_communities=total_communities,
-                        parsed_files=0,
-                        cached_files=cached_cnt,
-                        skipped_files=skipped_cnt,
-                        build_ms=dt_ms,
-                        graph_path=str(self.graph_path),
-                    )
 
-        all_nodes: Dict[str, Dict[str, Any]] = {}
-        raw_edges: List[Dict[str, Any]] = []
-        for entry in new_cache.values():
-            for nd in entry.get("nodes") or ():
-                all_nodes[nd["id"]] = nd
-            raw_edges.extend(entry.get("edges") or ())
-
-        # Resolve symbolic call/import targets to real concrete AST nodes when unique/matched
-        by_label: Dict[str, List[str]] = defaultdict(list)
-        file_by_stem: Dict[str, str] = {}
-        for nid, nd in all_nodes.items():
-            lbl = str(nd.get("label") or "")
-            if lbl and nd.get("kind") != "file":
-                by_label[lbl.lower()].append(nid)
-            elif nd.get("kind") == "file":
-                sf = str(nd.get("source_file") or "")
-                file_by_stem[Path(sf).stem.lower()] = nid
-                file_by_stem[sf.replace("/", ".").removesuffix(".py").lower()] = nid
-
-        resolved_edges: List[Dict[str, Any]] = []
-        edge_dedup: Set[Tuple[str, str, str]] = set()
-        for ed in raw_edges:
-            src = ed["source"]
-            tgt = ed["target"]
-            rel_kind = ed["relation"]
-            conf = ed.get("confidence", "EXTRACTED")
-            if tgt.startswith("sym::"):
-                tname = str(ed.get("target_name") or tgt[5:]).lower()
-                hits = [h for h in by_label.get(tname, ()) if h != src]
-                if not hits:
-                    continue
-                for h in hits[:3]:
-                    key = (src, h, rel_kind)
-                    if key not in edge_dedup:
-                        edge_dedup.add(key)
-                        resolved_edges.append(
-                            {
-                                "source": src,
-                                "target": h,
-                                "relation": rel_kind,
-                                "confidence": conf if len(hits) == 1 else "AMBIGUOUS",
-                            }
-                        )
-            elif tgt.startswith("mod::"):
-                mname = (
-                    str(ed.get("target_name") or tgt[5:])
-                    .lstrip("./")
-                    .replace("/", ".")
-                    .lower()
+                self._write_full_snapshots(
+                    gen,
+                    cache_snap,
+                    nodes_snap,
+                    edges_snap,
+                    comms_snap,
+                    partition_to_write,
                 )
-                stem = mname.split(".")[-1]
-                hit_file = file_by_stem.get(mname) or file_by_stem.get(stem)
-                if hit_file and hit_file != src:
-                    key = (src, hit_file, rel_kind)
-                    if key not in edge_dedup:
-                        edge_dedup.add(key)
-                        resolved_edges.append(
-                            {
-                                "source": src,
-                                "target": hit_file,
-                                "relation": rel_kind,
-                                "confidence": conf,
-                            }
-                        )
-            elif tgt in all_nodes:
-                key = (src, tgt, rel_kind)
-                if key not in edge_dedup:
-                    edge_dedup.add(key)
-                    resolved_edges.append(
-                        {
-                            "source": src,
-                            "target": tgt,
-                            "relation": rel_kind,
-                            "confidence": conf,
-                        }
-                    )
+                dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                return GraphBuildReport(
+                    workspace=str(self.root),
+                    total_nodes=total_nodes,
+                    total_edges=total_edges,
+                    total_communities=total_communities,
+                    parsed_files=parsed_cnt,
+                    cached_files=cached_cnt,
+                    skipped_files=skipped_cnt,
+                    build_ms=dt_ms,
+                    graph_path=str(self.graph_path),
+                )
 
+        # Incremental delta patch path
+        partition_to_write = None
+        need_full_snapshot = False
         with self._lock:
-            self.nodes = all_nodes
-            self.edges = resolved_edges
-            self._file_cache = new_cache
-            self._file_cache_loaded = True
-            self._rebuild_adjacency()
-            self.communities = self._compute_or_load_communities()
-            self._save_graph_files(new_cache)
+            if stat_refreshed:
+                self._file_cache.update(stat_refreshed)
+            self._apply_delta_updates(upserts, deletes)
+            topo = f"{self._topo_acc:032x}"
+            if topo != self._last_topo_hash or not self.communities:
+                self.communities, partition_to_write = (
+                    self._compute_or_load_communities(topo=topo, write_disk=False)
+                )
+                self._last_topo_hash = topo
             self.reflector.prune_stale_nodes(self.nodes.keys())
+            self._persist_gen += 1
+            gen = self._persist_gen
+            total_nodes = len(self.nodes)
+            total_edges = len(self.edges)
+            total_communities = len(set(self.communities.values()))
+            if not self.graph_path.is_file() or not self.cache_path.is_file():
+                need_full_snapshot = True
+                cache_snap = dict(self._file_cache)
+                nodes_snap = dict(self.nodes)
+                edges_snap = list(self.edges)
+                comms_snap = dict(self.communities)
+
+        if need_full_snapshot:
+            self._write_full_snapshots(
+                gen,
+                cache_snap,
+                nodes_snap,
+                edges_snap,
+                comms_snap,
+                partition_to_write,
+            )
+        else:
+            self._append_delta_journal(upserts, deletes, partition_to_write)
 
         dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return GraphBuildReport(
             workspace=str(self.root),
-            total_nodes=len(self.nodes),
-            total_edges=len(self.edges),
-            total_communities=len(set(self.communities.values())),
+            total_nodes=total_nodes,
+            total_edges=total_edges,
+            total_communities=total_communities,
             parsed_files=parsed_cnt,
             cached_files=cached_cnt,
             skipped_files=skipped_cnt,
@@ -1303,11 +2184,21 @@ class WorkspaceGraphBridge:
             self.adj_out[u].append((v, r))
             self.adj_in[v].append((u, r))
 
-    def _compute_or_load_communities(self) -> Dict[str, int]:
-        topo = _topology_hash(
-            self.nodes.keys(),
-            ((e["source"], e["target"], e["relation"]) for e in self.edges),
-        )
+    def _compute_or_load_communities(
+        self,
+        *,
+        topo: Optional[str] = None,
+        write_disk: bool = True,
+    ) -> Tuple[Dict[str, int], Optional[Tuple[str, Dict[str, int]]]]:
+        if topo is None:
+            topo = (
+                f"{self._topo_acc:032x}"
+                if self._incremental_ready
+                else _topology_hash(
+                    self.nodes.keys(),
+                    ((e["source"], e["target"], e["relation"]) for e in self.edges),
+                )
+            )
         if self.partition_cache_path.is_file() and not ingest._is_symlink_or_reparse(
             str(self.partition_cache_path)
         ):
@@ -1316,11 +2207,14 @@ class WorkspaceGraphBridge:
                 if pc.get("topology_hash") == topo and isinstance(
                     pc.get("partition"), dict
                 ):
-                    return {
-                        str(k): int(v)
-                        for k, v in pc["partition"].items()
-                        if k in self.nodes
-                    }
+                    return (
+                        {
+                            str(k): int(v)
+                            for k, v in pc["partition"].items()
+                            if k in self.nodes
+                        },
+                        None,
+                    )
             except Exception:
                 pass
 
@@ -1342,21 +2236,168 @@ class WorkspaceGraphBridge:
         except Exception:
             # Pure-Python connected-component / directory grouping fallback
             dir_groups: Dict[str, List[str]] = defaultdict(list)
+            parent_cache: Dict[str, str] = {}
             for nid, nd in sorted(self.nodes.items()):
-                parent = str(Path(nd.get("source_file") or "").parent)
+                sf = nd.get("source_file") or ""
+                parent = parent_cache.get(sf)
+                if parent is None:
+                    parent = str(Path(sf).parent)
+                    parent_cache[sf] = parent
                 dir_groups[parent].append(nid)
             for cid, (_dir, members) in enumerate(sorted(dir_groups.items())):
                 for m in members:
                     partition[m] = cid
 
-        try:
+        if write_disk:
+            try:
+                _atomic_write_json(
+                    self.partition_cache_path,
+                    {"topology_hash": topo, "partition": partition},
+                )
+            except Exception:
+                pass
+            return partition, None
+        return partition, (topo, partition)
+
+    def _write_full_snapshots(
+        self,
+        gen: int,
+        file_cache: Dict[str, Any],
+        nodes: Dict[str, Dict[str, Any]],
+        edges: List[Dict[str, Any]],
+        communities: Dict[str, int],
+        partition_to_write: Optional[Tuple[str, Dict[str, int]]] = None,
+    ) -> None:
+        with self._io_lock:
+            if partition_to_write is not None:
+                try:
+                    _atomic_write_json(
+                        self.partition_cache_path,
+                        {
+                            "topology_hash": partition_to_write[0],
+                            "partition": partition_to_write[1],
+                        },
+                    )
+                except Exception:
+                    pass
+            _atomic_write_json(self.cache_path, file_cache)
             _atomic_write_json(
-                self.partition_cache_path,
-                {"topology_hash": topo, "partition": partition},
+                self.graph_path,
+                {
+                    "version": 1,
+                    "workspace": str(self.root),
+                    "nodes": [
+                        {"id": nid, **nd, "community": communities.get(nid, 0)}
+                        for nid, nd in nodes.items()
+                    ],
+                    "links": edges,
+                },
+            )
+            with self._lock:
+                if self._persist_gen == gen:
+                    try:
+                        if (
+                            self.delta_path.is_file()
+                            and not ingest._is_symlink_or_reparse(str(self.delta_path))
+                        ):
+                            self.delta_path.unlink()
+                    except OSError:
+                        pass
+                    self._delta_entries = 0
+                    self._delta_bytes = 0
+
+    def _append_delta_journal(
+        self,
+        upserts: Dict[str, Dict[str, Any]],
+        deletes: Set[str],
+        partition_to_write: Optional[Tuple[str, Dict[str, int]]] = None,
+    ) -> None:
+        record = {
+            "v": 1,
+            "upserts": upserts,
+            "deletes": sorted(deletes),
+        }
+        line_bytes = (
+            json.dumps(record, separators=(",", ":"), ensure_ascii=False) + "\n"
+        ).encode("utf-8")
+        limit = _max_graph_bytes_limit()
+        if len(line_bytes) > limit:
+            raise ValueError(
+                "Graph delta payload exceeds configured max graph byte limit."
+            )
+
+        should_compact = False
+        with self._io_lock:
+            if partition_to_write is not None:
+                try:
+                    _atomic_write_json(
+                        self.partition_cache_path,
+                        {
+                            "topology_hash": partition_to_write[0],
+                            "partition": partition_to_write[1],
+                        },
+                    )
+                except Exception:
+                    pass
+            self.storage_dir.mkdir(parents=True, exist_ok=True)
+            if ingest._is_symlink_or_reparse(str(self.storage_dir)):
+                raise ValueError(
+                    "Refusing symlink/reparse graph storage directory (T49)."
+                )
+            if self.delta_path.exists() and ingest._is_symlink_or_reparse(
+                str(self.delta_path)
+            ):
+                raise ValueError("Refusing symlink/reparse graph delta journal (T49).")
+            existing_size = (
+                self.delta_path.stat().st_size if self.delta_path.is_file() else 0
+            )
+            if existing_size + len(line_bytes) > limit:
+                should_compact = True
+            else:
+                with open(self.delta_path, "ab") as fh:
+                    fh.write(line_bytes)
+                self._delta_entries += 1
+                self._delta_bytes = existing_size + len(line_bytes)
+                if (
+                    self._delta_entries >= _DELTA_COMPACT_MAX_ENTRIES
+                    or self._delta_bytes >= _DELTA_COMPACT_MAX_BYTES
+                ):
+                    should_compact = True
+
+        if should_compact:
+            self._schedule_background_compaction()
+
+    def _schedule_background_compaction(self) -> None:
+        with self._lock:
+            if self._compact_thread is not None and self._compact_thread.is_alive():
+                return
+            t = threading.Thread(
+                target=self._compact_snapshots_safe,
+                daemon=True,
+                name="hugur_graph_compact",
+            )
+            self._compact_thread = t
+            t.start()
+
+    def _compact_snapshots_safe(self) -> None:
+        try:
+            with self._lock:
+                gen = self._persist_gen
+                cache_snap = dict(self._file_cache)
+                nodes_snap = dict(self.nodes)
+                edges_snap = list(self.edges)
+                comms_snap = dict(self.communities)
+            self._write_full_snapshots(
+                gen, cache_snap, nodes_snap, edges_snap, comms_snap
             )
         except Exception:
             pass
-        return partition
+
+    def flush_compaction(self, timeout: float = 5.0) -> None:
+        """Waits for any in-flight background snapshot compaction to finish."""
+        t = self._compact_thread
+        if t is not None and t.is_alive():
+            t.join(timeout=timeout)
 
     def _save_graph_files(self, file_cache: Dict[str, Any]) -> None:
         _atomic_write_json(self.cache_path, file_cache)
@@ -1373,7 +2414,59 @@ class WorkspaceGraphBridge:
             },
         )
 
+    def _replay_delta_journal(self) -> bool:
+        """Replays any uncompacted delta.jsonl entries on top of file_cache.json."""
+        if not self.delta_path.is_file() or ingest._is_symlink_or_reparse(
+            str(self.delta_path)
+        ):
+            return False
+        try:
+            size = self.delta_path.stat().st_size
+            if size <= 0 or size > _max_graph_bytes_limit():
+                return False
+            raw_text = self.delta_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+
+        cache = self._load_file_cache_from_disk()
+        applied = 0
+        for line in raw_text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except Exception:
+                # Tolerate a partial trailing line from an interrupted write
+                continue
+            if not isinstance(rec, dict):
+                continue
+            for rel in rec.get("deletes") or ():
+                if isinstance(rel, str):
+                    cache.pop(rel, None)
+            upserts = rec.get("upserts")
+            if isinstance(upserts, dict):
+                for rel, entry in upserts.items():
+                    if isinstance(rel, str) and isinstance(entry, dict):
+                        cache[rel] = entry
+            applied += 1
+
+        if applied == 0:
+            return False
+
+        self._delta_entries = applied
+        self._delta_bytes = size
+        self._build_full_from_cache(cache)
+        topo = f"{self._topo_acc:032x}"
+        self.communities, _ = self._compute_or_load_communities(
+            topo=topo, write_disk=False
+        )
+        self._last_topo_hash = topo
+        return True
+
     def _load_existing(self) -> None:
+        if self._replay_delta_journal():
+            return
         if not self.graph_path.is_file() or ingest._is_symlink_or_reparse(
             str(self.graph_path)
         ):
@@ -1382,18 +2475,29 @@ class WorkspaceGraphBridge:
             if self.graph_path.stat().st_size > _max_graph_bytes_limit():
                 return
             data = json.loads(self.graph_path.read_text(encoding="utf-8"))
+            topo_acc = 0
             for raw in data.get("nodes") or []:
                 nid = str(raw.get("id") or "")
                 if nid:
-                    self.nodes[nid] = dict(raw)
+                    nd = dict(raw)
+                    self.nodes[nid] = nd
                     self.communities[nid] = int(raw.get("community") or 0)
+                    topo_acc ^= _node_topo_hash(nid)
+                    self._index_node_search(nid, nd)
             self.edges = [
                 dict(e) for e in (data.get("links") or []) if isinstance(e, dict)
             ]
+            for ed in self.edges:
+                topo_acc ^= _edge_topo_hash(ed["source"], ed["target"], ed["relation"])
+            self._topo_acc = topo_acc
+            self._last_topo_hash = f"{topo_acc:032x}"
             self._rebuild_adjacency()
         except Exception:
             self.nodes = {}
             self.edges = []
+            self._clear_search_indexes()
+            self._topo_acc = 0
+            self._last_topo_hash = ""
 
     def all_symbol_names(self) -> List[str]:
         return [
@@ -1540,23 +2644,62 @@ class WorkspaceGraphBridge:
         if seeds:
             seed_ids = [s for s in seeds if s in self.nodes]
         else:
-            for nid, nd in self.nodes.items():
-                lbl = str(nd.get("label") or "").lower()
-                sf = str(nd.get("source_file") or "").lower()
-                sc = 0.0
-                for term in terms:
-                    if lbl == term:
-                        sc += 5.0
-                    elif term in lbl:
-                        sc += 2.5
-                    if term in sf:
-                        sc += 1.5
-                if sc > 0:
-                    if nd.get("kind") == "doc_section":
-                        sc *= 0.8
-                    scores[nid] = sc
-            ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
-            seed_ids = [nid for nid, _ in ranked[:6]]
+            if len(self._node_search_meta) != len(self.nodes):
+                self._rebuild_search_indexes()
+            term_counts = Counter(terms)
+            meta = self._node_search_meta
+            exact_idx = self._exact_label
+            lbl_bi = self._label_bigrams
+            lbl_tri = self._label_trigrams
+            path_bi = self._path_bigrams
+            path_tri = self._path_trigrams
+
+            for term, cnt in term_counts.items():
+                tlen = len(term)
+                exact_hits = exact_idx.get(term)
+                if exact_hits:
+                    add_exact = 5.0 * cnt
+                    for nid in exact_hits:
+                        scores[nid] = scores.get(nid, 0.0) + add_exact
+
+                lbl_cands = self._ngram_candidates(lbl_bi, lbl_tri, term)
+                if lbl_cands:
+                    add_lbl = 2.5 * cnt
+                    if tlen <= 3:
+                        if exact_hits:
+                            for nid in lbl_cands:
+                                if nid not in exact_hits:
+                                    scores[nid] = scores.get(nid, 0.0) + add_lbl
+                        else:
+                            for nid in lbl_cands:
+                                scores[nid] = scores.get(nid, 0.0) + add_lbl
+                    else:
+                        if exact_hits:
+                            for nid in lbl_cands:
+                                if nid not in exact_hits and term in meta[nid][0]:
+                                    scores[nid] = scores.get(nid, 0.0) + add_lbl
+                        else:
+                            for nid in lbl_cands:
+                                if term in meta[nid][0]:
+                                    scores[nid] = scores.get(nid, 0.0) + add_lbl
+
+                path_cands = self._ngram_candidates(path_bi, path_tri, term)
+                if path_cands:
+                    add_path = 1.5 * cnt
+                    if tlen <= 3:
+                        for nid in path_cands:
+                            scores[nid] = scores.get(nid, 0.0) + add_path
+                    else:
+                        for nid in path_cands:
+                            if term in meta[nid][1]:
+                                scores[nid] = scores.get(nid, 0.0) + add_path
+
+            for nid in scores:
+                if meta[nid][2]:
+                    scores[nid] *= 0.8
+
+            top6 = heapq.nsmallest(6, scores.items(), key=lambda kv: (-kv[1], kv[0]))
+            seed_ids = [nid for nid, _ in top6]
 
         if not seed_ids:
             return GraphQueryPack(
@@ -1675,36 +2818,89 @@ class WorkspaceGraphWatcher:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._last_sig: Optional[Tuple[int, float]] = None
+        self._last_stats: Dict[str, Tuple[int, int]] = {}
 
-    def _workspace_mtime_sig(self) -> Tuple[int, float]:
-        count = 0
-        latest = 0.0
-        for r, dirs, files in os.walk(self.bridge.root, followlinks=False):
-            dirs[:] = [
-                d
-                for d in dirs
-                if d.lower() not in _EXCLUDED_DIRS and not d.startswith(".")
-            ]
-            for fn in files:
-                p = Path(r) / fn
-                if p.suffix.lower() not in _CODE_EXTS or ingest._is_symlink_or_reparse(
-                    str(p)
-                ):
-                    continue
+    def _scan_workspace_stats(self) -> Dict[str, Tuple[int, int]]:
+        stats_map: Dict[str, Tuple[int, int]] = {}
+        stack: List[Tuple[str, str]] = [(str(self.bridge.root), "")]
+        is_win = sys.platform == "win32"
+        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+        while stack:
+            cur_dir, rel_dir = stack.pop()
+            try:
+                with os.scandir(cur_dir) as it:
+                    entries = list(it)
+            except OSError:
+                continue
+            for entry in entries:
+                name = entry.name
                 try:
-                    st = p.stat()
-                    count += 1
-                    if st.st_mtime > latest:
-                        latest = st.st_mtime
+                    if entry.is_symlink():
+                        continue
+                    is_dir = entry.is_dir(follow_symlinks=False)
                 except OSError:
                     continue
-        return (count, latest)
+                if is_dir:
+                    if (
+                        name.lower() in _EXCLUDED_DIRS
+                        or name.startswith(".")
+                        or ingest._is_symlink_or_reparse(entry.path)
+                    ):
+                        continue
+                    child_rel = f"{rel_dir}/{name}" if rel_dir else name
+                    stack.append((entry.path, child_rel))
+                    continue
+                _, ext = os.path.splitext(name)
+                if ext.lower() not in _CODE_EXTS:
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISLNK(st.st_mode) or (
+                    is_win and (getattr(st, "st_file_attributes", 0) & reparse_flag)
+                ):
+                    continue
+                rel = f"{rel_dir}/{name}" if rel_dir else name
+                stats_map[rel] = (st.st_mtime_ns, st.st_size)
+        return stats_map
+
+    def _workspace_mtime_sig(self) -> Tuple[int, float]:
+        stats_map = self._scan_workspace_stats()
+        if not stats_map:
+            return (0, 0.0)
+        latest_ns = max(v[0] for v in stats_map.values())
+        return (len(stats_map), latest_ns / 1e9)
+
+    def _poll_changed_paths(self) -> List[str]:
+        cur_stats = self._scan_workspace_stats()
+        prev_stats = self._last_stats
+        changed: List[str] = []
+        for rel, sig in cur_stats.items():
+            if prev_stats.get(rel) != sig:
+                changed.append(rel)
+        for rel in prev_stats:
+            if rel not in cur_stats:
+                changed.append(rel)
+        self._last_stats = cur_stats
+        if cur_stats:
+            latest_ns = max(v[0] for v in cur_stats.values())
+            self._last_sig = (len(cur_stats), latest_ns / 1e9)
+        else:
+            self._last_sig = (0, 0.0)
+        return changed
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
-        self._last_sig = self._workspace_mtime_sig()
+        self._last_stats = self._scan_workspace_stats()
+        if self._last_stats:
+            latest_ns = max(v[0] for v in self._last_stats.values())
+            self._last_sig = (len(self._last_stats), latest_ns / 1e9)
+        else:
+            self._last_sig = (0, 0.0)
         self._thread = threading.Thread(
             target=self._loop, daemon=True, name="hugur_graph_watcher"
         )
@@ -1714,13 +2910,13 @@ class WorkspaceGraphWatcher:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=2.0)
+        self.bridge.flush_compaction(timeout=2.0)
 
     def _loop(self) -> None:
         while not self._stop.wait(self.debounce_sec):
             try:
-                cur = self._workspace_mtime_sig()
-                if cur != self._last_sig:
-                    self._last_sig = cur
-                    self.bridge.ensure_index(incremental=True)
+                changed = self._poll_changed_paths()
+                if changed:
+                    self.bridge.ensure_index(incremental=True, changed_paths=changed)
             except Exception:
                 pass

@@ -23,7 +23,6 @@ import json
 import logging
 import os
 import signal
-import stat
 import subprocess
 import sys
 import time
@@ -31,7 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 try:
     from research.subprocess_win32 import no_window_kwargs
@@ -92,57 +91,34 @@ _LINUX_TRUSTED_BIN_ROOTS: Tuple[str, ...] = (
 )
 
 
-def _is_within_roots(resolved_path: str, allowed_roots: Sequence[str]) -> bool:
-    norm = os.path.normpath(resolved_path)
-    for root in allowed_roots:
-        r_norm = os.path.normpath(root)
-        if norm == r_norm or norm.startswith(r_norm + os.sep):
-            return True
-    return False
+def _get_linux_portal():
+    """Import desktop.linux_portal lazily with flat-root and repo-root fallbacks."""
+    try:
+        from desktop import linux_portal
 
-
-def _resolve_trusted_linux_binary(
-    candidates: Sequence[str],
-    allowed_roots: Sequence[str] = _LINUX_TRUSTED_BIN_ROOTS,
-    require_root_owner: bool = True,
-) -> Optional[Path]:
-    """T53-safe Linux executable resolution rejecting symlinks outside trusted roots."""
-    for raw in candidates:
-        cand = Path(raw)
+        return linux_portal
+    except ImportError:
         try:
-            if not cand.exists():
-                continue
-            resolved = os.path.realpath(str(cand))
-            if not _is_within_roots(resolved, allowed_roots):
-                logger.warning(
-                    "T53 rejected symlink outside trusted roots: %s -> %s",
-                    cand,
-                    resolved,
-                )
-                continue
-            st = os.stat(resolved)
-            if not stat.S_ISREG(st.st_mode):
-                continue
-            if st.st_mode & stat.S_IWOTH:
-                logger.warning("T53 rejected world-writable binary: %s", resolved)
-                continue
-            if require_root_owner and hasattr(st, "st_uid") and st.st_uid != 0:
-                logger.warning(
-                    "T53 rejected non-root-owned binary: %s (uid=%s)",
-                    resolved,
-                    st.st_uid,
-                )
-                continue
-            if not os.access(resolved, os.X_OK):
-                continue
-            return Path(resolved)
-        except OSError:
-            continue
-    return None
+            import linux_portal
+
+            return linux_portal
+        except ImportError:
+            repo_root = Path(__file__).resolve().parent.parent
+            if (repo_root / "desktop" / "linux_portal.py").is_file():
+                repo_root_str = str(repo_root)
+                if repo_root_str not in sys.path:
+                    sys.path.insert(0, repo_root_str)
+            from desktop import linux_portal
+
+            return linux_portal
 
 
 def _get_linux_systemctl_path() -> Optional[Path]:
-    return _resolve_trusted_linux_binary(("/usr/bin/systemctl", "/bin/systemctl"))
+    linux_portal = _get_linux_portal()
+    return linux_portal.resolve_trusted_linux_binary_candidates(
+        ("/usr/bin/systemctl", "/bin/systemctl"),
+        allowed_roots=_LINUX_TRUSTED_BIN_ROOTS,
+    )
 
 
 def is_systemd_available() -> bool:
@@ -232,24 +208,26 @@ def get_official_ollama_path() -> Path:
     - Linux: T53-validated pinned paths (/usr/local/bin/ollama, /usr/bin/ollama, /opt/ollama/bin/ollama, ~/.local/bin/ollama)
     """
     if sys.platform.startswith("linux"):
-        sys_bin = _resolve_trusted_linux_binary(_LINUX_OLLAMA_CANDIDATES)
+        linux_portal = _get_linux_portal()
+        sys_bin = linux_portal.resolve_trusted_linux_binary_candidates(
+            _LINUX_OLLAMA_CANDIDATES,
+            allowed_roots=_LINUX_TRUSTED_BIN_ROOTS,
+        )
         if sys_bin is not None:
             return sys_bin
         # Allow user-installed ~/.local/bin/ollama if owned by current user and not world-writable
         user_bin = Path.home() / ".local" / "bin" / "ollama"
         try:
-            if user_bin.exists():
-                resolved = os.path.realpath(str(user_bin))
-                local_root = str((Path.home() / ".local").resolve())
-                if _is_within_roots(resolved, (local_root,)):
-                    st = os.stat(resolved)
-                    if (
-                        stat.S_ISREG(st.st_mode)
-                        and not (st.st_mode & stat.S_IWOTH)
-                        and os.access(resolved, os.X_OK)
-                    ):
-                        if not hasattr(os, "getuid") or st.st_uid == os.getuid():
-                            return Path(resolved)
+            local_root = str((Path.home() / ".local").resolve())
+            expected_uid = os.getuid() if hasattr(os, "getuid") else None
+            user_resolved = linux_portal.resolve_trusted_linux_binary_candidates(
+                (str(user_bin),),
+                allowed_roots=(local_root,),
+                require_root_owner=False,
+                allowed_uid=expected_uid,
+            )
+            if user_resolved is not None:
+                return user_resolved
         except OSError:
             pass
         return Path("/usr/local/bin/ollama")
@@ -862,15 +840,11 @@ class OllamaServiceManager:
             "stdout": subprocess.DEVNULL,
             "stderr": subprocess.DEVNULL,
         }
-        if sys.platform == "win32":
-            popen_kwargs["creationflags"] = getattr(
-                subprocess, "CREATE_NO_WINDOW", 0x08000000
-            )
-        else:
+        if sys.platform != "win32":
             popen_kwargs["start_new_session"] = True
 
         try:
-            proc = subprocess.Popen(cmd, **popen_kwargs)
+            proc = subprocess.Popen(cmd, **no_window_kwargs(popen_kwargs))
             self.child_process = proc
             self.child_pid = proc.pid
 

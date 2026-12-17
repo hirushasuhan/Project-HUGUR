@@ -16,15 +16,20 @@ high-speed endpoints for the HUGUR Studio Desktop UI:
 from __future__ import annotations
 
 import base64
+import collections
 import errno
 import hmac
 import io
 import json
 import logging
+import logging.handlers
+import math
 import os
 import platform
+import queue
 import re
 import secrets
+import select
 import shutil
 import socket
 import subprocess
@@ -37,6 +42,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
+import zipfile
 from collections import deque
 from functools import partial
 from http.server import (
@@ -45,9 +51,500 @@ from http.server import (
     ThreadingHTTPServer,
 )
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 _log = logging.getLogger(__name__)
+if _log.level == logging.NOTSET:
+    _log.setLevel(logging.INFO)
+
+_LOG_RING_BUFFER_MAX = 2000
+_LOG_FILE_MAX_BYTES = 5 * 1024 * 1024  # 5 MB per rotating log file
+_LOG_FILE_BACKUP_COUNT = 3
+_MAX_LOG_STREAM_CLIENTS = 8
+_DIAGNOSTICS_LOG_TAIL_BYTES = 512 * 1024
+
+_LOG_LEVEL_MAP = {
+    "DEBUG": "DEBUG",
+    "INFO": "INFO",
+    "WARN": "WARN",
+    "WARNING": "WARN",
+    "ERROR": "ERROR",
+    "CRITICAL": "ERROR",
+    "FATAL": "ERROR",
+}
+
+_SENSITIVE_DIAG_KEYS = frozenset(
+    {
+        "api_key",
+        "apikey",
+        "api_keys",
+        "secret",
+        "secrets",
+        "password",
+        "passwd",
+        "authorization",
+        "token",
+        "access_token",
+        "refresh_token",
+        "bridge_token",
+        "pai_bridge_token",
+        "hugur_bridge_token",
+        "private_key",
+        "prompt",
+        "prompts",
+        "messages",
+        "chat_history",
+        "conversations",
+        "system_prompt",
+        "user_prompt",
+        "input_redacted",
+        "output_redacted",
+    }
+)
+
+_SECRET_TEXT_PATTERNS = [
+    (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._\-+/=]{8,}"), r"\1[REDACTED]"),
+    (
+        re.compile(
+            r"(?i)((?:X-PAI-Token|X-HUGUR-Token|Authorization)\s*[:=]\s*)[^\s,;\"']+"
+        ),
+        r"\1[REDACTED]",
+    ),
+    (
+        re.compile(r"\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_\-]{12,}\b"),
+        "[REDACTED_API_KEY]",
+    ),
+    (re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\bhf_[A-Za-z0-9]{16,}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bgsk_[A-Za-z0-9]{16,}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_KEY]"),
+    (re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b"), "[REDACTED_TOKEN]"),
+    (
+        re.compile(
+            r"(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|pai_bridge_token|hugur_bridge_token)\b\s*[:=]\s*['\"]?)([^'\"\s,;}{]+)"
+        ),
+        r"\1[REDACTED]",
+    ),
+]
+
+_HOME_PATH_PATTERNS = [
+    re.compile(r"(?i)[A-Za-z]:\\\\Users\\\\[^\\/\s\"']+"),
+    re.compile(r"(?i)[A-Za-z]:\\Users\\[^\\/\s\"']+"),
+    re.compile(r"(?i)[A-Za-z]:/Users/[^\\/\s\"']+"),
+    re.compile(r"/(?:Users|home)/[^/\s\"']+"),
+]
+
+
+def _normalize_log_level(raw: Optional[str]) -> str:
+    if not raw:
+        return "INFO"
+    return _LOG_LEVEL_MAP.get(str(raw).strip().upper(), "INFO")
+
+
+def _infer_log_level_and_source(
+    msg: str, level: Optional[str] = None, source: Optional[str] = None
+) -> Tuple[str, str, str]:
+    text = str(msg or "").strip()
+    inferred_source = (source or "").strip()
+    if not inferred_source:
+        m_src = re.match(r"^\[([A-Za-z0-9_.\-/: ]{2,40})\]\s*(.*)$", text)
+        if m_src:
+            cand = m_src.group(1).strip()
+            if cand.upper() not in _LOG_LEVEL_MAP:
+                inferred_source = cand.lower().replace(" ", "-")
+                text = m_src.group(2).strip() or text
+    if not inferred_source:
+        inferred_source = "bridge-server"
+
+    if level:
+        resolved_level = _normalize_log_level(level)
+    else:
+        upper = text.upper()
+        if any(
+            tok in upper
+            for tok in (
+                "[ERROR]",
+                "ERROR:",
+                "EXCEPTION",
+                "TRACEBACK",
+                "FAILED TO",
+                "FATAL",
+            )
+        ):
+            resolved_level = "ERROR"
+        elif any(
+            tok in upper
+            for tok in (
+                "[WARN]",
+                "[WARNING]",
+                "WARN:",
+                "WARNING:",
+                "FALLBACK",
+                "DEGRADED",
+            )
+        ):
+            resolved_level = "WARN"
+        elif "[DEBUG]" in upper or upper.startswith("DEBUG:"):
+            resolved_level = "DEBUG"
+        else:
+            resolved_level = "INFO"
+
+    return resolved_level, inferred_source, text
+
+
+def redact_diagnostics_text(
+    text: str, extra_secrets: Optional[List[str]] = None
+) -> str:
+    """Redact bridge tokens, API keys, bearer credentials, and OS home paths from text."""
+    if not isinstance(text, str) or not text:
+        return ""
+    out = text
+
+    # 1. Exact known secrets (bridge token + configured provider keys)
+    tokens_to_strip: List[str] = []
+    for tok_name in ("PAI_BRIDGE_TOKEN", "HUGUR_BRIDGE_TOKEN"):
+        tok_val = globals().get(tok_name)
+        if isinstance(tok_val, str) and len(tok_val) >= 6:
+            tokens_to_strip.append(tok_val)
+    if extra_secrets:
+        for s in extra_secrets:
+            if isinstance(s, str) and len(s) >= 6:
+                tokens_to_strip.append(s)
+    for secret_val in sorted(set(tokens_to_strip), key=len, reverse=True):
+        out = out.replace(secret_val, "[REDACTED_TOKEN]")
+
+    # 2. Pattern-based secret redaction
+    for pattern, repl in _SECRET_TEXT_PATTERNS:
+        out = pattern.sub(repl, out)
+
+    # 3. OS home directory redaction
+    try:
+        home_str = str(Path.home())
+        if home_str and len(home_str) > 1:
+            out = out.replace(home_str.replace("\\", "\\\\"), "~")
+            out = out.replace(home_str, "~")
+            out = out.replace(home_str.replace("\\", "/"), "~")
+            out = out.replace(home_str.replace("/", "\\"), "~")
+    except (RuntimeError, OSError):
+        _log.debug("redact_diagnostics_text: Path.home() unavailable", exc_info=True)
+    for h_pat in _HOME_PATH_PATTERNS:
+        out = h_pat.sub("~", out)
+
+    return out
+
+
+def redact_diagnostics_value(
+    val: Any, extra_secrets: Optional[List[str]] = None, _depth: int = 0
+) -> Any:
+    """Recursively redact secrets, chat prompts, and home paths from JSON-serializable values."""
+    if _depth > 20:
+        return "[TRUNCATED]"
+    if isinstance(val, str):
+        return redact_diagnostics_text(val, extra_secrets=extra_secrets)
+    if isinstance(val, dict):
+        cleaned: Dict[str, Any] = {}
+        for k, v in val.items():
+            k_str = str(k)
+            if k_str.lower() in _SENSITIVE_DIAG_KEYS:
+                cleaned[k_str] = "[REDACTED]"
+            else:
+                cleaned[k_str] = redact_diagnostics_value(
+                    v, extra_secrets=extra_secrets, _depth=_depth + 1
+                )
+        return cleaned
+    if isinstance(val, list):
+        return [
+            redact_diagnostics_value(
+                item, extra_secrets=extra_secrets, _depth=_depth + 1
+            )
+            for item in val
+        ]
+    if isinstance(val, tuple):
+        return [
+            redact_diagnostics_value(
+                item, extra_secrets=extra_secrets, _depth=_depth + 1
+            )
+            for item in val
+        ]
+    return val
+
+
+def _collect_known_runtime_secrets() -> List[str]:
+    """Best-effort collection of live runtime API keys so diagnostics redaction strips them."""
+    found: List[str] = []
+    for env_key in (
+        "PAI_BRIDGE_TOKEN",
+        "HUGUR_BRIDGE_TOKEN",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GROQ_API_KEY",
+        "HUGGINGFACE_API_KEY",
+        "HF_TOKEN",
+        "OPENROUTER_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "MISTRAL_API_KEY",
+        "XAI_API_KEY",
+        "CLOUDFLARE_API_TOKEN",
+    ):
+        v = os.environ.get(env_key, "").strip()
+        if len(v) >= 6:
+            found.append(v)
+    try:
+        providers = globals().get("CLOUD_PROVIDERS") or {}
+        get_keys_fn = globals().get("get_provider_keys")
+        if callable(get_keys_fn):
+            for p_id in providers:
+                try:
+                    for k_val in get_keys_fn(p_id) or []:
+                        if isinstance(k_val, str) and len(k_val.strip()) >= 6:
+                            found.append(k_val.strip())
+                except Exception:
+                    continue
+    except Exception:
+        _log.debug(
+            "_collect_known_runtime_secrets: failed to inspect provider keys",
+            exc_info=True,
+        )
+    return found
+
+
+class _BridgeLogStore:
+    """Thread-safe bounded ring buffer + rotating file sink + bounded SSE fanout."""
+
+    def __init__(
+        self, log_file: Optional[Path] = None, max_entries: int = _LOG_RING_BUFFER_MAX
+    ) -> None:
+        self._lock = threading.Lock()
+        self._entries: collections.deque = collections.deque(maxlen=max_entries)
+        self._next_id: int = 0
+        self._subscribers: Set[queue.Queue] = set()
+        self._file_handler: Optional[logging.handlers.RotatingFileHandler] = None
+        self._log_file: Path = log_file or (
+            Path.home() / ".pai" / "logs" / "bridge.log"
+        )
+        self._init_file_handler()
+
+    @property
+    def log_file(self) -> Path:
+        return self._log_file
+
+    def _is_safe_log_path(self, path: Path) -> bool:
+        try:
+            # Check is_symlink() without gating on exists() so dangling symlinks are also rejected.
+            if path.is_symlink():
+                return False
+            if path.parent.is_symlink():
+                return False
+            return True
+        except OSError:
+            return False
+
+    def _init_file_handler(self) -> None:
+        if self._file_handler is not None:
+            try:
+                self._file_handler.close()
+            except (OSError, ValueError):
+                pass
+            self._file_handler = None
+        try:
+            if not self._is_safe_log_path(self._log_file):
+                return
+            self._log_file.parent.mkdir(parents=True, exist_ok=True)
+            if not self._is_safe_log_path(self._log_file):
+                return
+            handler = logging.handlers.RotatingFileHandler(
+                str(self._log_file),
+                maxBytes=_LOG_FILE_MAX_BYTES,
+                backupCount=_LOG_FILE_BACKUP_COUNT,
+                encoding="utf-8",
+                delay=True,
+            )
+            handler.setFormatter(logging.Formatter("%(message)s"))
+            self._file_handler = handler
+        except Exception:
+            self._file_handler = None
+
+    def configure_log_file(self, path: Path) -> None:
+        """Reconfigure rotating log file destination (used by tests)."""
+        with self._lock:
+            self._log_file = Path(path)
+            self._init_file_handler()
+
+    def record(
+        self, message: str, level: str = "INFO", source: str = "bridge-server"
+    ) -> Dict[str, Any]:
+        now = time.time()
+        lt = time.localtime(now)
+        ms = int((now - int(now)) * 1000)
+        ts_display = f"{time.strftime('%H:%M:%S', lt)}.{ms:03d}"
+        ts_iso = time.strftime("%Y-%m-%dT%H:%M:%S", lt) + f".{ms:03d}"
+        norm_level = _normalize_log_level(level)
+        clean_source = (source or "bridge-server").strip() or "bridge-server"
+        clean_msg = str(message or "").rstrip("\r\n")
+
+        with self._lock:
+            self._next_id += 1
+            entry: Dict[str, Any] = {
+                "id": self._next_id,
+                "ts": ts_display,
+                "ts_iso": ts_iso,
+                "epoch": round(now, 3),
+                "level": norm_level,
+                "source": clean_source,
+                "message": clean_msg,
+            }
+            self._entries.append(entry)
+            if self._file_handler is not None and self._is_safe_log_path(
+                self._log_file
+            ):
+                try:
+                    safe_file_msg = (
+                        clean_msg.replace("\x00", "")
+                        .replace("\r\n", "\\n")
+                        .replace("\r", "\\r")
+                        .replace("\n", "\\n")
+                    )
+                    line = f"[{ts_iso}] [{norm_level}] [{clean_source}] {safe_file_msg}"
+                    rec = logging.LogRecord(
+                        name="hugur.bridge",
+                        level=logging.INFO,
+                        pathname=__file__,
+                        lineno=0,
+                        msg=line,
+                        args=(),
+                        exc_info=None,
+                    )
+                    self._file_handler.emit(rec)
+                except (OSError, ValueError):
+                    self._file_handler = None
+            subscribers = list(self._subscribers)
+
+        for sub_q in subscribers:
+            try:
+                sub_q.put_nowait(entry)
+            except queue.Full:
+                try:
+                    sub_q.get_nowait()
+                    sub_q.put_nowait(entry)
+                except (queue.Empty, queue.Full):
+                    pass
+        return entry
+
+    def query(
+        self,
+        *,
+        level: str = "",
+        source: str = "",
+        q: str = "",
+        limit: int = 200,
+        after_id: int = 0,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        norm_lvl = (
+            _normalize_log_level(level)
+            if level and level.strip().upper() != "ALL"
+            else ""
+        )
+        src_q = (source or "").strip().lower()
+        text_q = (q or "").strip().lower()
+        capped_limit = max(1, min(int(limit or 200), _LOG_RING_BUFFER_MAX))
+
+        with self._lock:
+            snapshot = list(self._entries)
+            total = len(snapshot)
+
+        matched: List[Dict[str, Any]] = []
+        for entry in snapshot:
+            if after_id and entry["id"] <= after_id:
+                continue
+            if norm_lvl and entry["level"] != norm_lvl:
+                continue
+            if src_q and src_q not in entry["source"].lower():
+                continue
+            if text_q:
+                hay = f"{entry['level']} {entry['source']} {entry['message']}".lower()
+                if text_q not in hay:
+                    continue
+            matched.append(entry)
+
+        if len(matched) > capped_limit:
+            matched = matched[-capped_limit:]
+        return matched, total
+
+    def subscribe(self) -> Optional[queue.Queue]:
+        with self._lock:
+            if len(self._subscribers) >= _MAX_LOG_STREAM_CLIENTS:
+                return None
+            sub_q: queue.Queue = queue.Queue(maxsize=256)
+            self._subscribers.add(sub_q)
+            return sub_q
+
+    def unsubscribe(self, sub_q: queue.Queue) -> None:
+        with self._lock:
+            self._subscribers.discard(sub_q)
+
+    def active_subscriber_count(self) -> int:
+        with self._lock:
+            return len(self._subscribers)
+
+    def tail_log_file(self, max_bytes: int = _DIAGNOSTICS_LOG_TAIL_BYTES) -> str:
+        with self._lock:
+            if self._file_handler is not None:
+                try:
+                    self._file_handler.flush()
+                except (OSError, ValueError):
+                    pass
+            log_path = self._log_file
+            ring_snapshot = list(self._entries)
+
+        if self._is_safe_log_path(log_path) and log_path.is_file():
+            try:
+                size = log_path.stat().st_size
+                with log_path.open("rb") as fh:
+                    if size > max_bytes:
+                        fh.seek(size - max_bytes)
+                    raw = fh.read(max_bytes)
+                text = raw.decode("utf-8", errors="replace")
+                if text.strip():
+                    return text
+            except OSError:
+                pass
+
+        return "\n".join(
+            f"[{e['ts_iso']}] [{e['level']}] [{e['source']}] {e['message']}"
+            for e in ring_snapshot
+        )
+
+
+class _BridgeLoggingHandler(logging.Handler):
+    """Forwards Python logging records from _log into _BridgeLogStore."""
+
+    def __init__(self, store: _BridgeLogStore) -> None:
+        super().__init__(level=logging.DEBUG)
+        self._store = store
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            msg = record.getMessage()
+            if record.exc_info and record.exc_info[1] is not None:
+                msg = (
+                    f"{msg} ({type(record.exc_info[1]).__name__}: {record.exc_info[1]})"
+                )
+            lvl = _normalize_log_level(record.levelname)
+            src = record.name.split(".")[-1] if record.name else "bridge-server"
+            if src in ("__main__", "bridge_server"):
+                src = "bridge-server"
+            self._store.record(msg, level=lvl, source=src)
+        except Exception:
+            self.handleError(record)
+
+
+_bridge_log_store = _BridgeLogStore()
+_bridge_log_handler = _BridgeLoggingHandler(_bridge_log_store)
+_log.addHandler(_bridge_log_handler)
 
 
 def _safe_asdict(val: Any) -> Any:
@@ -80,22 +577,32 @@ for p in [str(CURR_DIR), str(RESEARCH_DIR), str(REPO_ROOT), str(CURR_DIR / "rese
 if sys.stdout is None:
     try:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
-    except Exception:
+    except OSError:
         pass
 if sys.stderr is None:
     try:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
-    except Exception:
+    except OSError:
         pass
 
 
-def append_log(msg: str) -> None:
-    """Safe console and diagnostic logger."""
+def append_log(
+    msg: str, level: Optional[str] = None, source: Optional[str] = None
+) -> None:
+    """Safe structured logger persisting to ring buffer, rotating file, and stderr."""
+    resolved_level, resolved_source, clean_msg = _infer_log_level_and_source(
+        msg, level=level, source=source
+    )
+    entry = _bridge_log_store.record(
+        clean_msg, level=resolved_level, source=resolved_source
+    )
     try:
-        ts = time.strftime("%Y-%m-%d %H:%M:%S")
-        sys.stderr.write(f"[{ts}] {msg}\n")
-        sys.stderr.flush()
-    except Exception:
+        if sys.stderr is not None:
+            sys.stderr.write(
+                f"[{entry['ts_iso']}] [{entry['level']}] [{entry['source']}] {entry['message']}\n"
+            )
+            sys.stderr.flush()
+    except (OSError, ValueError):
         pass
 
 
@@ -363,6 +870,9 @@ def _create_thread_pool(max_workers: int, thread_name_prefix: str) -> Any:
 
 
 workspace_guard = _LazyModuleProxy("workspace_guard", loader=_import_desktop_module)
+_atomic_io_mod = _LazyModuleProxy("atomic_io")
+_subprocess_win32_mod = _LazyModuleProxy("subprocess_win32")
+no_window_kwargs = _LazySymbolProxy(_subprocess_win32_mod, "no_window_kwargs")
 _cloud_ai_mod = _LazyModuleProxy("cloud_ai")
 _service_manager_mod = _LazyModuleProxy("service_manager")
 OLLAMA_LOOPBACK_ENDPOINT = _LazySymbolProxy(
@@ -468,6 +978,41 @@ resolve_conversational_coreference = _LazySymbolProxy(
 score_query_complexity = _LazySymbolProxy(
     _thinking_engine_mod, "score_query_complexity"
 )
+
+try:
+    from desktop.attachment_vault import (
+        IMAGE_EXTENSIONS as _VAULT_IMAGE_EXTENSIONS,
+    )
+    from desktop.attachment_vault import (
+        VaultSecurityError,
+        get_attachment_vault,
+    )
+    from desktop.attachment_vault import (
+        estimate_tokens as _vault_estimate_tokens,
+    )
+    from desktop.attachment_vault import (
+        parse_document_full as _vault_parse_document_full,
+    )
+    from desktop.attachment_vault import (
+        verify_mime_and_magic as _vault_verify_mime,
+    )
+except ImportError:
+    from attachment_vault import (  # type: ignore
+        IMAGE_EXTENSIONS as _VAULT_IMAGE_EXTENSIONS,
+    )
+    from attachment_vault import (  # type: ignore
+        VaultSecurityError,
+        get_attachment_vault,
+    )
+    from attachment_vault import (  # type: ignore
+        estimate_tokens as _vault_estimate_tokens,
+    )
+    from attachment_vault import (  # type: ignore
+        parse_document_full as _vault_parse_document_full,
+    )
+    from attachment_vault import (  # type: ignore
+        verify_mime_and_magic as _vault_verify_mime,
+    )
 
 _auto_memory_mod = _LazyModuleProxy("auto_memory")
 AutoMemoryManager = _LazySymbolProxy(_auto_memory_mod, "AutoMemoryManager")
@@ -607,6 +1152,7 @@ provision_runtime_and_model = _LazySymbolProxy(
     _sidecar_installer_mod, "provision_runtime_and_model"
 )
 memory_optimizer = _LazyModuleProxy("memory_optimizer")
+_model_hub_mod = _LazyModuleProxy("model_hub")
 
 _office_control_plane_mod = _LazyModuleProxy("office_control_plane")
 BudgetPolicy = _LazySymbolProxy(_office_control_plane_mod, "BudgetPolicy")
@@ -907,6 +1453,14 @@ _backlog_ticket_board = _LazySingletonProxy(
     lambda: TicketBoard(goal_title="Office Task & Issue Queue")
 )
 _sidecar_mgr = _LazySingletonProxy(lambda: SidecarRuntimeManager())
+_gguf_indexer = _LazySingletonProxy(lambda: _model_hub_mod.LocalGGUFIndexer())
+_hub_download_mgr = _LazySingletonProxy(
+    lambda: _model_hub_mod.HubDownloadManager(
+        storage_root_fn=lambda: Path(get_model_storage_path()),
+        internet_enabled_fn=lambda: is_internet_enabled(),
+        indexer=_gguf_indexer._lazy_resolve(),
+    )
+)
 
 _PRESET_SEED_LOCK = threading.Lock()
 _PRESET_SEED_DONE = False
@@ -1322,6 +1876,59 @@ def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
 
 
 _MAX_STATUS_SSE_CLIENTS = 16
+_SSE_WAIT_SLICE_SEC = 0.5
+_SSE_FG_KEEPALIVE_SEC = 15.0
+_SSE_BG_KEEPALIVE_SEC = 25.0
+_SSE_PERIODIC_REFRESH_SEC = 20.0
+
+
+def _is_socket_closed(sock: Any) -> bool:
+    """Non-blocking EOF/error probe for a client socket without consuming buffered bytes."""
+    if sock is None:
+        return True
+    if not hasattr(sock, "fileno") or not hasattr(sock, "recv"):
+        return False
+    try:
+        if sock.fileno() < 0:
+            return True
+        readable, _, errored = select.select([sock], [], [sock], 0.0)
+    except (OSError, ValueError, TypeError):
+        return True
+    if errored:
+        return True
+    if not readable:
+        return False
+    prev_timeout = None
+    timeout_changed = False
+    try:
+        if hasattr(sock, "gettimeout") and hasattr(sock, "settimeout"):
+            prev_timeout = sock.gettimeout()
+            if prev_timeout != 0.0:
+                sock.settimeout(0.0)
+                timeout_changed = True
+        flags = socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0)
+        data = sock.recv(1, flags)
+        return data == b""
+    except (BlockingIOError, InterruptedError):
+        return False
+    except OSError as exc:
+        err_no = getattr(exc, "errno", None) or getattr(exc, "winerror", None)
+        if err_no in (
+            errno.EAGAIN,
+            errno.EWOULDBLOCK,
+            errno.EINTR,
+            10035,  # WSAEWOULDBLOCK on Windows
+        ):
+            return False
+        return True
+    except Exception:
+        return True
+    finally:
+        if timeout_changed:
+            try:
+                sock.settimeout(prev_timeout)
+            except OSError:
+                pass
 
 
 class BridgeEventBus:
@@ -1458,24 +2065,7 @@ class ChatJobManager:
     @staticmethod
     def _atomic_write_json(target: Path, payload: Dict[str, Any]) -> None:
         """Atomically writes JSON to a dot-prefixed temp file in target.parent and replaces target."""
-        raw_json = json.dumps(payload, indent=2, ensure_ascii=False)
-        tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
-        try:
-            tmp.write_text(raw_json, encoding="utf-8")
-            for attempt in range(4):
-                try:
-                    os.replace(tmp, target)
-                    return
-                except PermissionError:
-                    if attempt == 3:
-                        raise
-                    time.sleep(0.02 * (attempt + 1))
-        except Exception:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise
+        _atomic_io_mod.atomic_write_json(target, payload, indent=2, ensure_ascii=False)
 
     def register_job(
         self,
@@ -1500,6 +2090,7 @@ class ChatJobManager:
                 "events": [],
                 "result": None,
                 "error": None,
+                "terminal_published": False,
                 "user_record": user_record
                 or {
                     "role": "user",
@@ -1520,23 +2111,27 @@ class ChatJobManager:
         terminal_payload: Optional[Dict[str, Any]] = None
         with self.lock:
             if task_id in self.jobs:
-                self.jobs[task_id].update(kwargs)
-                self.jobs[task_id]["updated_at"] = time.time()
-                st = self.jobs[task_id].get("status")
+                job = self.jobs[task_id]
+                job.update(kwargs)
+                job["updated_at"] = time.time()
+                st = job.get("status")
                 if "phase" in kwargs and st == "running":
-                    self.jobs[task_id]["events"].append(
+                    job["events"].append(
                         {
                             "type": "phase",
                             "data": {"phase": str(kwargs["phase"])},
                         }
                     )
-                if st in ("completed", "error", "aborted"):
+                if st in ("completed", "error", "aborted") and not job.get(
+                    "terminal_published"
+                ):
+                    job["terminal_published"] = True
                     terminal_payload = {
                         "task_id": task_id,
-                        "session_id": self.jobs[task_id].get("session_id", ""),
+                        "session_id": job.get("session_id", ""),
                         "status": st,
-                        "prompt": self.jobs[task_id].get("prompt", ""),
-                        "error": self.jobs[task_id].get("error"),
+                        "prompt": job.get("prompt", ""),
+                        "error": job.get("error"),
                     }
                 self.cond.notify_all()
         if terminal_payload is not None:
@@ -1545,7 +2140,6 @@ class ChatJobManager:
             )
 
     def emit_event(self, task_id: str, ev_type: str, data: Dict[str, Any]) -> None:
-        terminal_payload: Optional[Dict[str, Any]] = None
         with self.lock:
             job = self.jobs.get(task_id)
             if not job:
@@ -1563,19 +2157,7 @@ class ChatJobManager:
                 )
             job.setdefault("events", []).append({"type": ev_type, "data": data})
             job["updated_at"] = time.time()
-            if ev_type in ("done", "error", "aborted"):
-                terminal_payload = {
-                    "task_id": task_id,
-                    "session_id": job.get("session_id", ""),
-                    "status": "completed" if ev_type == "done" else ev_type,
-                    "prompt": job.get("prompt", ""),
-                    "error": data.get("error") if isinstance(data, dict) else None,
-                }
             self.cond.notify_all()
-        if terminal_payload is not None:
-            _bridge_event_bus.publish(
-                "chat_job", terminal_payload, background_eligible=True
-            )
 
     def get_job(self, task_id: str) -> Optional[Dict[str, Any]]:
         with self.lock:
@@ -1584,36 +2166,41 @@ class ChatJobManager:
                 return None
             out = dict(job)
             out.pop("events", None)
+            out.pop("terminal_published", None)
             return out
 
     def cancel_job(self, task_id: str) -> bool:
         cancelled_payload: Optional[Dict[str, Any]] = None
+        found = False
         with self.lock:
             if task_id in self.jobs:
-                self.jobs[task_id]["status"] = "aborted"
-                self.jobs[task_id]["phase"] = "Stopped by user"
-                self.jobs[task_id]["error"] = "Task stopped by user"
-                self.jobs[task_id]["updated_at"] = time.time()
-                self.jobs[task_id].setdefault("events", []).append(
+                found = True
+                job = self.jobs[task_id]
+                job["status"] = "aborted"
+                job["phase"] = "Stopped by user"
+                job["error"] = "Task stopped by user"
+                job["updated_at"] = time.time()
+                job.setdefault("events", []).append(
                     {
                         "type": "aborted",
                         "data": {"error": "Task stopped by user"},
                     }
                 )
-                cancelled_payload = {
-                    "task_id": task_id,
-                    "session_id": self.jobs[task_id].get("session_id", ""),
-                    "status": "aborted",
-                    "prompt": self.jobs[task_id].get("prompt", ""),
-                    "error": "Task stopped by user",
-                }
+                if not job.get("terminal_published"):
+                    job["terminal_published"] = True
+                    cancelled_payload = {
+                        "task_id": task_id,
+                        "session_id": job.get("session_id", ""),
+                        "status": "aborted",
+                        "prompt": job.get("prompt", ""),
+                        "error": "Task stopped by user",
+                    }
                 self.cond.notify_all()
         if cancelled_payload is not None:
             _bridge_event_bus.publish(
                 "chat_job", cancelled_payload, background_eligible=True
             )
-            return True
-        return False
+        return found
 
     def list_jobs(self) -> List[Dict[str, Any]]:
         with self.lock:
@@ -1623,6 +2210,7 @@ class ChatJobManager:
             ):
                 d = dict(j)
                 d.pop("events", None)
+                d.pop("terminal_published", None)
                 out.append(d)
             return out
 
@@ -2085,6 +2673,317 @@ def _resolve_registered_workspace(
         connected_folders_mgr=_connected_folders_mgr,
         require_existing_dir=require_existing_dir,
     )
+
+
+class WorkspaceRoutePolicy(NamedTuple):
+    """Declarative workspace boundary policy for a bridge HTTP API route."""
+
+    mode: str  # "workspace" | "registration" | "workspace_free"
+    param_names: Tuple[str, ...] = ()
+    require_existing_dir: bool = True
+    nested_param_paths: Tuple[Tuple[str, ...], ...] = ()
+    error_extra: Tuple[Tuple[str, Any], ...] = ()
+
+
+_DEFAULT_WORKSPACE_PARAM_NAMES: Tuple[str, ...] = (
+    "project_dir",
+    "workspace_dir",
+    "folder",
+    "project_path",
+    "path",
+)
+_WORKSPACE_FREE_POLICY = WorkspaceRoutePolicy(mode="workspace_free")
+
+
+BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
+    # --- GET routes: workspace-validated ---
+    ("GET", "/api/projects/files"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("path",), error_extra=(("files", ()),)
+    ),
+    ("GET", "/api/projects/file/content"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("path",)
+    ),
+    ("GET", "/api/team/office_control"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("GET", "/api/graph/overview"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/skills"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/skills/read"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/mcp/prompts"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/skills/learned"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/github/status"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/github/ci"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("GET", "/api/github/prs"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    # --- GET routes: workspace-free ---
+    ("GET", "/api/health"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/events/stream"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/models"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/installed-models"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/models/recommended"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cloud/config"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/projects"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/team/roster"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/team/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp_apps/list"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp_apps/resource"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/weather"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/search"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp/list"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp/config_json"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp/registry"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp/tools"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp/resources"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/mcp/firewall"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/context/budget"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/finetune/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/desktop/capabilities"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/desktop/dev_server_status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/tools/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/plugins/list"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/agents/catalog"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/diagnostics"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/desktop/dev_servers"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/github/config"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/runbooks"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/doctor"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/hardware"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/capabilities"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/hardware/deep_status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/hardware/model_fit_matrix"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/traces/recent"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/traces/detail"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/finetune/telemetry"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/sidecars"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/logs"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/logs/stream"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/diagnostics/bundle"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/memory_status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/models/storage"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/models/preflight_fit"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/preflight"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/utils/select_folder"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/tasks"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/tasks/graph"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/folders"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/memory"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/voice"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/chat/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/chat/stream"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/chat/jobs"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/update/check"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/update/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/sessions"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/local-server/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/local-server/logs"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/hub/search"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/hub/model_detail"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/hub/watch_folders"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/hub/queue"): _WORKSPACE_FREE_POLICY,
+    # --- POST routes: workspace-validated ---
+    ("POST", "/api/chat"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/chat/submit"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/projects/validate_path"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("path",), require_existing_dir=False
+    ),
+    ("POST", "/api/projects/set_active"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("path",)
+    ),
+    ("POST", "/api/projects/file/save"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("path",)
+    ),
+    ("POST", "/api/team/run"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/team/explore"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/team/plan"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/team/debug"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/team/routine"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/graph/query"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/graph/affected"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/graph/reflect"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/antigravity/run"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/desktop/open_preview"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_dir",)
+    ),
+    ("POST", "/api/mcp_apps/call"): WorkspaceRoutePolicy(
+        mode="workspace", nested_param_paths=(("arguments", "project_path"),)
+    ),
+    ("POST", "/api/skills/optimize"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/plugins/delete"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/skills/preview_distill"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/skills/save_distilled"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/skills/update"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/skills/learn_from_chat"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/cowork/tasks/create"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("workspace_dir", "folder")
+    ),
+    # --- POST routes: explicit workspace registration ---
+    ("POST", "/api/projects/save"): WorkspaceRoutePolicy(
+        mode="registration", param_names=("path",), require_existing_dir=False
+    ),
+    ("POST", "/api/cowork/folders/connect"): WorkspaceRoutePolicy(
+        mode="registration", param_names=("path",), require_existing_dir=True
+    ),
+    ("POST", "/api/hub/watch_folders"): WorkspaceRoutePolicy(
+        mode="registration", param_names=("path",), require_existing_dir=False
+    ),
+    # --- POST routes: workspace-free ---
+    ("POST", "/api/chat/abort"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/chat/stop"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/chat/parse_file"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/pull"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/recommended/refresh"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/storage"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/switch"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cloud/save_model"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cloud/delete_model"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cloud/add_key"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cloud/remove_key"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cloud/test_connection"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/image/generate"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/image/save_as"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/projects/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/assign"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/cancel"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/ticket"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/hire"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/budget"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/team/para_memory"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/skills/toggle"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/settings/toggle"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/factcheck"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/utils/select_folder"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/control_toggle"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/state"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/confirm_action"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/stop_dev_server"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/open_url"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/abort"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/desktop/verify_webapp"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/openui/tool_call"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/save"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/vault_secret"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/config_json"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/probe"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/toggle"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/connect"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/call_tool"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/resource_read"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/elicitation_check"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/finetune/dataset"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/finetune/build_splits"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/finetune/generate"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/finetune/run"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/hardware/tune_profile"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/eval/replay_compare"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/plugins/save"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/agents/activate"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/system/optimize_memory"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/run_auto"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/progress"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/complete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/pause"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/resume"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/cancel"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/folders/disconnect"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/memory/save"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/memory/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/github/token"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/voice/analyze"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/voice/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/council"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/tasks/handoff"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/check"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/download"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/apply"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/simulate_test"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/pause"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/resume"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/update/cancel"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/tools/detect"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/tools/humanize"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/tools/grammar"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/tools/plagiarism"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/tools/extract_file"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/local-server/start"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/local-server/stop"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/local-server/config"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/local-server/logs/clear"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/hub/reindex"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/hub/queue"): _WORKSPACE_FREE_POLICY,
+}
+
+BRIDGE_API_WORKSPACE_PREFIX_POLICIES: Tuple[
+    Tuple[str, str, WorkspaceRoutePolicy], ...
+] = (
+    ("GET", "/api/sessions/", _WORKSPACE_FREE_POLICY),
+    ("POST", "/api/sessions/", _WORKSPACE_FREE_POLICY),
+)
+
+
+def get_bridge_route_workspace_policy(
+    method: str, path: str
+) -> Optional[WorkspaceRoutePolicy]:
+    """Return the declared WorkspaceRoutePolicy for (method, path), or None if unmapped."""
+    method_upper = method.upper()
+    direct = BRIDGE_API_WORKSPACE_POLICIES.get((method_upper, path))
+    if direct is not None:
+        return direct
+    for p_method, prefix, policy in BRIDGE_API_WORKSPACE_PREFIX_POLICIES:
+        if p_method == method_upper and path.startswith(prefix):
+            return policy
+    return None
 
 
 def _get_workspace_graph_bridge(project_path: str) -> Optional[WorkspaceGraphBridge]:
@@ -2967,13 +3866,163 @@ def set_installed_image_model(model_tag: str, is_installed: bool = True) -> None
         )
 
 
+_LOCAL_VISION_MODEL_PATTERNS = (
+    "llava",
+    "moondream",
+    "vision",
+    "bakllava",
+    "gemma3",
+    "gemma-3",
+    "qwen2.5vl",
+    "qwen2.5-vl",
+    "qwen2-vl",
+    "qwen2vl",
+    "qwen3-vl",
+    "qwen3vl",
+    "minicpm-v",
+    "pixtral",
+    "mistral-small3.1",
+    "mistral-small-3.1",
+    "internvl",
+    "phi-3.5-vision",
+    "phi3.5-vision",
+    "granite3.2-vision",
+    "llama3.2-vision",
+    "llama-3.2-vision",
+    "llama4",
+    "llama-4",
+    "smolvlm",
+    "paligemma",
+    "yi-vl",
+    "cogvlm",
+    "deepseek-vl",
+    "molmo",
+    "kimi-vl",
+)
+
+_CLOUD_VISION_MODEL_PATTERNS = (
+    "gemini-",
+    "gpt-4o",
+    "gpt-4-turbo",
+    "gpt-4.1",
+    "gpt-4.5",
+    "gpt-5",
+    "o1",
+    "o3",
+    "o4",
+    "claude-3",
+    "claude-4",
+    "claude-sonnet",
+    "claude-opus",
+    "claude-haiku",
+    "llama-3.2-11b-vision",
+    "llama-3.2-90b-vision",
+    "llama-4-scout",
+    "llama-4-maverick",
+    "qwen2.5-vl",
+    "qwen-vl",
+    "pixtral",
+    "grok-2-vision",
+    "grok-vision",
+    "vision",
+)
+
+_OLLAMA_VISION_CAP_CACHE: Dict[str, Tuple[bool, float]] = {}
+_OLLAMA_VISION_CACHE_TTL = 300.0
+
+
+def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optional[bool]:
+    """Dynamically inspect an Ollama model via ``POST /api/show`` for vision capabilities."""
+    clean = str(model_name or "").strip()
+    if not clean:
+        return None
+    cache_key = clean.lower()
+    now = time.time()
+    cached = _OLLAMA_VISION_CAP_CACHE.get(cache_key)
+    if cached and (now - cached[1]) < _OLLAMA_VISION_CACHE_TTL:
+        return cached[0]
+
+    try:
+        payload = json.dumps({"name": clean}).encode("utf-8")
+        req = urllib.request.Request(
+            "http://127.0.0.1:11434/api/show",
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "HUGUR-Desktop/1.5",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            info = json.loads(resp.read().decode("utf-8"))
+        caps = info.get("capabilities")
+        if isinstance(caps, list):
+            has_vis = any(str(c).lower() == "vision" for c in caps)
+            _OLLAMA_VISION_CAP_CACHE[cache_key] = (has_vis, now)
+            return has_vis
+        model_info = info.get("model_info")
+        if isinstance(model_info, dict):
+            has_vis = any(
+                (
+                    "vision" in str(k).lower()
+                    or "projector" in str(k).lower()
+                    or "mmproj" in str(k).lower()
+                )
+                for k in model_info.keys()
+            )
+            if has_vis:
+                _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
+                return True
+        details = info.get("details")
+        if isinstance(details, dict):
+            fams = details.get("families") or []
+            if isinstance(fams, list) and any(
+                str(f).lower() in ("clip", "mllama", "qwen2vl", "gemma3") for f in fams
+            ):
+                _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
+                return True
+        _OLLAMA_VISION_CAP_CACHE[cache_key] = (False, now)
+        return False
+    except Exception:
+        return None
+
+
+def is_model_vision_capable(
+    model_name: str, *, allow_ollama_probe: bool = True
+) -> bool:
+    """Return True if ``model_name`` supports multimodal vision via dynamic Ollama inspection or expanded registry."""
+    clean = str(model_name or "").strip()
+    low = clean.lower()
+    if not low:
+        return False
+    # Exclude text-only small gemma3:1b (Google's 1B text-only variant) unless Ollama reports vision
+    if allow_ollama_probe and not is_cloud_model(clean):
+        probed = _probe_ollama_model_vision(clean)
+        if probed is not None:
+            return probed
+    if is_cloud_model(clean):
+        return any(tok in low for tok in _CLOUD_VISION_MODEL_PATTERNS)
+    if low.startswith("gemma3:1b") or low.startswith("gemma-3:1b"):
+        return False
+    return any(tok in low for tok in _LOCAL_VISION_MODEL_PATTERNS)
+
+
 def is_vision_model_installed() -> bool:
-    """Returns True if any multimodal vision model (llava, moondream) is installed locally."""
-    models, _ = get_all_installed_local_models()
+    """Returns True if any local or configured cloud multimodal vision model is available."""
+    models, ollama_online = get_all_installed_local_models()
     for m in models:
-        name = m.get("name", "").lower()
-        if any(tok in name for tok in ("llava", "moondream", "vision", "bakllava")):
+        name = m.get("name", "")
+        if is_model_vision_capable(name, allow_ollama_probe=ollama_online):
             return True
+    if is_internet_enabled() and has_usable_cloud_keys():
+        try:
+            for cm in list_available_cloud_models():
+                if cm.get("has_key") and is_model_vision_capable(
+                    cm.get("id") or cm.get("name") or "", allow_ollama_probe=False
+                ):
+                    return True
+        except Exception as exc:
+            append_log(f"[Vision] Cloud model vision capability probe skipped: {exc}")
     return False
 
 
@@ -3132,7 +4181,7 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "category": im.get("category", "Image Synthesis (Local)"),
             }
 
-    # 4. Merge local Ternary Bonsai 2.5 GGUF models managed for llama.cpp sidecar
+    # 4. Merge local Ternary Bonsai 2.5 & indexed external GGUF models managed for llama.cpp sidecar
     for gm in active_sc.list_installed_gguf_models():
         gname = gm.get("name", "")
         if gname and gname.lower() not in models_dict:
@@ -3146,6 +4195,11 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "category": gm.get(
                     "category", "Coding & Agentic Reasoning (Ternary 27B)"
                 ),
+                "path": gm.get("path", ""),
+                "quantization": gm.get("quantization", ""),
+                "mmproj_path": gm.get("mmproj_path", ""),
+                "watch_folder": gm.get("watch_folder", ""),
+                "external": bool(gm.get("external", False)),
             }
 
     model_list = sorted(list(models_dict.values()), key=lambda x: x["name"])
@@ -3784,6 +4838,8 @@ def load_mcp_servers() -> List[Dict[str, Any]]:
             data = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(data, list):
                 return data
+            if isinstance(data, dict) and isinstance(data.get("mcpServers"), dict):
+                return _mcp_hub_mod.mcp_json_to_servers_list(data, allow_unpinned=True)
         except Exception:
             _log.debug(
                 "load_mcp_servers (line 2090) suppressed exception", exc_info=True
@@ -3880,43 +4936,18 @@ def _load_desktop_config() -> Dict[str, Any]:
 def _save_desktop_config(updates: Dict[str, Any]) -> bool:
     """Atomically merge and persist updates into desktop_config.json using os.replace."""
     cfg_path = get_pai_config_path()
-    tmp_path: Optional[str] = None
     with _DESKTOP_CONFIG_LOCK:
         try:
-            cfg_path.parent.mkdir(parents=True, exist_ok=True)
             data = _load_desktop_config()
             data.update(updates)
-            fd, tmp_path = tempfile.mkstemp(
-                prefix=".desktop_config_",
-                suffix=".tmp",
-                dir=str(cfg_path.parent),
+            _atomic_io_mod.atomic_write_json(
+                cfg_path, data, indent=2, ensure_ascii=True
             )
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
-                    json.dump(data, tmp_file, indent=2)
-                    tmp_file.flush()
-                    os.fsync(tmp_file.fileno())
-            except Exception:
-                _log.debug(
-                    "_save_desktop_config failed while writing temp file", exc_info=True
-                )
-                raise
-            os.replace(tmp_path, cfg_path)
-            tmp_path = None
             return True
         except Exception:
             _log.debug(
                 "_save_desktop_config failed to persist %s", cfg_path, exc_info=True
             )
-            if tmp_path:
-                try:
-                    os.unlink(tmp_path)
-                except Exception:
-                    _log.debug(
-                        "_save_desktop_config failed to clean up temp file %s",
-                        tmp_path,
-                        exc_info=True,
-                    )
             return False
 
 
@@ -4440,13 +5471,15 @@ def detect_system_hardware() -> Dict[str, Any]:
             } | ConvertTo-Json
             """
             enc = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
-            flags = 0x08000000  # CREATE_NO_WINDOW
             raw = subprocess.check_output(
                 ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
-                creationflags=flags,
-                stdin=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=12.0,
+                **no_window_kwargs(
+                    {
+                        "stdin": subprocess.DEVNULL,
+                        "stderr": subprocess.DEVNULL,
+                        "timeout": 12.0,
+                    }
+                ),
             ).decode("utf-8", errors="replace")
             idx = raw.find("{")
             if idx != -1:
@@ -4617,24 +5650,7 @@ def _get_or_compile_windows_folder_picker() -> Optional[str]:
 def open_native_folder_dialog(
     title: str = "Select Project Workspace Folder", initial_path: str = ""
 ) -> Optional[str]:
-    """Open native OS folder picker dialog via XDG Portal (Linux) or desktop.platform_ops and return selected path (or None)."""
-    if sys.platform.startswith("linux"):
-        try:
-            try:
-                from desktop import linux_portal
-            except ImportError:
-                import linux_portal
-            selected, portal_status = linux_portal.open_portal_folder_dialog(
-                title=title,
-                initial_path=initial_path,
-                timeout=180.0,
-            )
-            if selected and os.path.isdir(selected):
-                return os.path.normpath(selected)
-            if portal_status in ("selected", "cancelled"):
-                return None
-        except Exception:
-            _log.debug("Linux portal folder dialog failed", exc_info=True)
+    """Open native OS folder picker dialog via desktop.platform_ops and return selected path (or None)."""
     res = platform_ops.open_native_folder_dialog(
         title=title,
         initial_path=initial_path,
@@ -4699,226 +5715,78 @@ def _read_zip_member_bounded(
 
 
 def parse_uploaded_file_content(
-    filename: str, raw_bytes: bytes, max_chars: int = 40000
+    filename: str,
+    raw_bytes: bytes,
+    max_chars: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Extract readable text from txt, md, pdf, docx, xlsx, csv, and code files."""
-    import io
+    """Extract full structured text from txt, md, pdf, docx, xlsx, csv, and code files without 3-sheet or 40k cutoffs."""
+    import base64
     import os
-    import re
-    import xml.etree.ElementTree as ET
-    import zipfile
 
     ext = os.path.splitext(filename)[1].lower().lstrip(".")
-    text = ""
     try:
-        # 1. Plain text, markdown, CSV, JSON, code files
-        if ext in (
-            "txt",
-            "md",
-            "csv",
-            "json",
-            "py",
-            "js",
-            "ts",
-            "html",
-            "css",
-            "xml",
-            "yaml",
-            "yml",
-            "sh",
-            "bat",
-            "log",
-        ):
-            try:
-                text = raw_bytes.decode("utf-8")
-            except UnicodeDecodeError:
-                text = raw_bytes.decode("latin-1", errors="replace")
-
-        # 2. Word documents (.docx, .doc)
-        elif ext in ("docx", "doc"):
-            try:
-                _MAX_DECOMP = 10 * 1024 * 1024
-                with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
-                    if "word/document.xml" in z.namelist():
-                        xml_bytes = _read_zip_member_bounded(
-                            z, "word/document.xml", _MAX_DECOMP
-                        )
-                        tree = ET.fromstring(xml_bytes)
-                        paras = []
-                        for p in tree.iter():
-                            if p.tag.endswith("p"):
-                                p_text = "".join(
-                                    node.text
-                                    for node in p.iter()
-                                    if node.text and node.tag.endswith("t")
-                                )
-                                if p_text.strip():
-                                    paras.append(p_text.strip())
-                        text = "\n\n".join(paras)
-            except Exception:
-                runs = re.findall(rb"[\x20-\x7E\r\n]{4,}", raw_bytes)
-                text = "\n".join(
-                    r.decode("latin-1", errors="ignore")
-                    for r in runs
-                    if not r.startswith(rb"PK")
-                )
-
-        # 3. Excel Spreadsheets (.xlsx, .xls)
-        elif ext in ("xlsx", "xls"):
-            try:
-                _MAX_DECOMP = 10 * 1024 * 1024
-                remaining_budget = _MAX_DECOMP
-                with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
-                    shared_strings = []
-                    if "xl/sharedStrings.xml" in z.namelist():
-                        ss_bytes = _read_zip_member_bounded(
-                            z, "xl/sharedStrings.xml", remaining_budget
-                        )
-                        remaining_budget -= len(ss_bytes)
-                        stree = ET.fromstring(ss_bytes)
-                        for si in stree.iter():
-                            if si.tag.endswith("si"):
-                                item_text = "".join(
-                                    t.text
-                                    for t in si.iter()
-                                    if t.tag.endswith("t") and t.text
-                                )
-                                shared_strings.append(item_text.strip())
-
-                    sheets = [
-                        n
-                        for n in z.namelist()
-                        if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")
-                    ]
-                    sheet_rows = []
-                    for sheet_name in sheets[:3]:  # read up to 3 sheets
-                        sheet_bytes = _read_zip_member_bounded(
-                            z, sheet_name, remaining_budget
-                        )
-                        remaining_budget -= len(sheet_bytes)
-                        stree = ET.fromstring(sheet_bytes)
-                        for row in stree.iter():
-                            if row.tag.endswith("row"):
-                                cols = []
-                                for c in row.iter():
-                                    if c.tag.endswith("c"):
-                                        t_attr = c.attrib.get("t")
-                                        val = "".join(
-                                            node.text
-                                            for node in c.iter()
-                                            if node.tag.endswith("v") and node.text
-                                        ).strip()
-                                        if (
-                                            t_attr == "s"
-                                            and val.isdigit()
-                                            and int(val) < len(shared_strings)
-                                        ):
-                                            cols.append(shared_strings[int(val)])
-                                        elif val:
-                                            cols.append(val)
-                                if cols:
-                                    sheet_rows.append(" | ".join(cols))
-                    text = "\n".join(sheet_rows)
-            except Exception:
-                runs = re.findall(rb"[\x20-\x7E\r\n]{4,}", raw_bytes)
-                text = "\n".join(
-                    r.decode("latin-1", errors="ignore")
-                    for r in runs
-                    if not r.startswith(rb"PK")
-                )
-
-        # 4. PDF Documents (.pdf)
-        elif ext == "pdf":
-
-            def _decode_pdf_str(raw_s: bytes) -> str:
-                raw_s = (
-                    raw_s.replace(rb"\(", b"(")
-                    .replace(rb"\)", b")")
-                    .replace(rb"\\", b"\\")
-                    .replace(rb"\n", b" ")
-                    .replace(rb"\r", b" ")
-                    .replace(rb"\t", b" ")
-                )
-                if raw_s.startswith(b"\xfe\xff"):
-                    return raw_s[2:].decode("utf-16-be", errors="replace")
-                return raw_s.decode("utf-8", errors="replace")
-
-            text_pieces = []
-            streams = re.findall(rb"stream[\r\n]+([\s\S]*?)[\r\n]+endstream", raw_bytes)
-            for s in streams:
-                try:
-                    import zlib
-
-                    decomp = zlib.decompress(s, max_length=10 * 1024 * 1024)
-                except Exception:
-                    decomp = s[: 10 * 1024 * 1024]
-                # Match both (text) Tj and [(text) -15 (more)] TJ arrays
-                for tok in re.finditer(
-                    rb"(\[(?:[^\[\]]|\((?:\\.|[^\)])*\))+\]\s*TJ|\((?:\\.|[^\)\\])*\)\s*T[jJ])",
-                    decomp,
-                ):
-                    seg = tok.group(0)
-                    parts = re.findall(rb"\(([^\)\\]*(?:\\.[^\)\\]*)*)\)", seg)
-                    joined = "".join(_decode_pdf_str(p) for p in parts).strip()
-                    if joined:
-                        text_pieces.append(joined)
-            if text_pieces:
-                text = " ".join(text_pieces)
-                text = re.sub(r"-\s+", "", text)
-            else:
-                runs = re.findall(rb"[\x20-\x7E\r\n]{5,}", raw_bytes)
-                text = "\n".join(
-                    r.decode("latin-1", errors="ignore")
-                    for r in runs
-                    if not r.startswith(rb"%PDF") and not r.startswith(rb"/")
-                )
-
-        # 5. Image Files (.png, .jpg, .jpeg, .webp, .gif, .bmp) for Multimodal Vision (LLaVA / Moondream)
-        elif ext in ("png", "jpg", "jpeg", "webp", "gif", "bmp"):
+        # Image files (.png, .jpg, .jpeg, .webp, .gif, .bmp) for local & cloud multimodal vision
+        if ext in _VAULT_IMAGE_EXTENSIONS:
             if not is_vision_model_installed():
                 return {
                     "success": False,
                     "filename": filename,
                     "error": (
-                        "Image attachment disabled: No Vision Model is currently installed. "
-                        "Please install LLaVA 7B or Moondream 2 from the Local AI Models tab "
-                        "before attaching images."
+                        "Image attachment disabled: No Vision Model is currently available. "
+                        "Install a local vision model (e.g. gemma3:12b, qwen2.5vl, llama3.2-vision, llava) "
+                        "or configure a cloud vision API key before attaching images."
                     ),
                     "code": "VISION_MODEL_REQUIRED",
                 }
-            import base64
-
+            try:
+                _ext_v, verified_mime = _vault_verify_mime(filename, raw_bytes)
+            except VaultSecurityError as exc:
+                return {
+                    "success": False,
+                    "filename": filename,
+                    "error": str(exc),
+                    "code": "INVALID_MIME",
+                }
             b64_img = base64.b64encode(raw_bytes).decode("ascii")
             return {
                 "success": True,
                 "filename": filename,
                 "type": "image",
+                "mime_type": verified_mime,
                 "size": len(raw_bytes),
                 "char_count": len(b64_img),
+                "token_estimate": _vault_estimate_tokens(
+                    "", is_image=True, byte_size=len(raw_bytes)
+                ),
                 "content": f"[ATTACHED IMAGE: {filename} (Multimodal visual data)]",
                 "image_base64": b64_img,
                 "preview": f"[Attached Image: {filename} - {round(len(raw_bytes) / 1024, 1)} KB]",
             }
 
-        else:
-            try:
-                text = raw_bytes.decode("utf-8")
-            except Exception:
-                runs = re.findall(rb"[\x20-\x7E\r\n]{4,}", raw_bytes)
-                text = "\n".join(r.decode("latin-1", errors="ignore") for r in runs)
+        # Documents: parse all sheets and full PDF/document text into structured sections
+        parsed = _vault_parse_document_full(
+            filename,
+            raw_bytes,
+            max_decomp_bytes=_MAX_DECOMPRESSED_ARCHIVE_BYTES,
+        )
+        clean_text = parsed["text"]
+        if max_chars is not None and int(max_chars) > 0:
+            clean_text = clean_text[: max(1000, int(max_chars))]
+        return {
+            "success": True,
+            "filename": parsed["filename"],
+            "type": parsed["ext"],
+            "size": len(raw_bytes),
+            "char_count": len(clean_text),
+            "token_estimate": parsed["token_estimate"],
+            "page_count": parsed["page_count"],
+            "sheet_count": parsed["sheet_count"],
+            "sections": parsed["sections"],
+            "content": clean_text,
+            "preview": clean_text[:240] + ("..." if len(clean_text) > 240 else ""),
+        }
     except Exception as e:
         return {"success": False, "error": f"Failed to parse {filename}: {e}"}
-
-    clean_text = text.strip()[: max(1000, int(max_chars or 40000))]
-    return {
-        "success": True,
-        "filename": filename,
-        "type": ext,
-        "size": len(raw_bytes),
-        "char_count": len(clean_text),
-        "content": clean_text,
-        "preview": clean_text[:200] + ("..." if len(clean_text) > 200 else ""),
-    }
 
 
 def get_system_preflight() -> Dict[str, Any]:
@@ -4951,9 +5819,22 @@ def get_system_preflight() -> Dict[str, Any]:
     models_list, _ = get_all_installed_local_models()
     model_count = len(models_list)
 
-    # 3. Recommended models catalog
+    # 3. Recommended models catalog & vision capability metadata
+    for m in models_list:
+        m["supports_vision"] = is_model_vision_capable(
+            m.get("name", ""), allow_ollama_probe=ollama_online
+        )
     installed_names = {m["name"].lower() for m in models_list}
     recommended_models = load_recommended_catalog(installed_names)
+    active_m = get_current_model()
+    try:
+        active_ctx = _get_adaptive_budget(
+            is_cloud=bool(is_cloud_model(active_m)),
+            deep_mode=False,
+            has_project=False,
+        ).num_ctx
+    except Exception:
+        active_ctx = 16384
 
     # 4. Hardware telemetry
     hw = detect_system_hardware()
@@ -4981,7 +5862,9 @@ def get_system_preflight() -> Dict[str, Any]:
             "count": model_count,
             "installed": models_list,
             "recommended": recommended_models,
-            "active_model": get_current_model(),
+            "active_model": active_m,
+            "vision_ready": is_vision_model_installed(),
+            "active_context_window": active_ctx,
             "storage_path": get_model_storage_path(),
             "storage": get_disk_free_for_path(get_model_storage_path()),
         },
@@ -4998,13 +5881,28 @@ def _execute_local_ollama_query(
     timeout: float = 150.0,
     on_token: Optional[Any] = None,
     abort_fn: Optional[Any] = None,
+    metrics_out: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, str]:
-    """Execute inference against local Ollama server on 127.0.0.1:11434 or llama.cpp sidecar for Ternary Bonsai GGUF."""
+    """Execute inference against local Ollama server on 127.0.0.1:11434 or llama.cpp sidecar for GGUF models."""
     low_m = (model_name or "").strip().lower()
     active_sc = _get_active_sidecar_manager()
-    if low_m.startswith("ternary-bonsai") or low_m in {
-        m["name"].lower() for m in active_sc.list_installed_gguf_models()
-    }:
+    gguf_models = active_sc.list_installed_gguf_models()
+    matched_gguf = next((m for m in gguf_models if m["name"].lower() == low_m), None)
+    preferred_rt = _gguf_indexer.get_model_runtime(low_m, default="llama.cpp")
+    use_llama_cpp = low_m.startswith("ternary-bonsai") or (
+        matched_gguf is not None and preferred_rt != "ollama"
+    )
+    if use_llama_cpp:
+        m_path = (
+            Path(matched_gguf["path"])
+            if matched_gguf and matched_gguf.get("path")
+            else None
+        )
+        mm_path = (
+            Path(matched_gguf["mmproj_path"])
+            if matched_gguf and matched_gguf.get("mmproj_path")
+            else None
+        )
         return active_sc.query_llama_cpp(
             prompt=prompt,
             model_name=model_name,
@@ -5014,11 +5912,21 @@ def _execute_local_ollama_query(
             timeout=timeout,
             on_token=on_token,
             abort_fn=abort_fn,
+            metrics_out=metrics_out,
+            model_path=m_path,
+            mmproj_path=mm_path,
         )
     # Pre-inference swapper: evict resident llama.cpp / unrelated Ollama models before booting new Ollama model
+    ollama_online = False
     try:
-        memory_optimizer.prepare_memory_for_engine(
-            "ollama", sidecar_mgr=active_sc, target_model=model_name
+        prep_res = memory_optimizer.prepare_memory_for_engine(
+            "ollama",
+            sidecar_mgr=active_sc,
+            target_model=model_name,
+            include_post_telemetry=False,
+        )
+        ollama_online = bool(
+            isinstance(prep_res, dict) and prep_res.get("ollama_online")
         )
     except Exception:
         _log.debug(
@@ -5030,7 +5938,14 @@ def _execute_local_ollama_query(
     if not adm["allowed"]:
         return False, adm["reason"]
     num_ctx = min(num_ctx, int(adm["recommended_ctx_size"]))
-    ensure_ollama_server(timeout=8.0)
+    if not ollama_online:
+        server_ok = ensure_ollama_server(timeout=8.0)
+        if server_ok is False:
+            return (
+                False,
+                "Local AI service (Ollama) is not running on 127.0.0.1:11434 and could not be started automatically. "
+                "Please ensure Ollama is running, or switch to a Cloud AI model in the Cloud AI tab.",
+            )
     ollama_url = "http://127.0.0.1:11434/api/generate"
     use_stream = callable(on_token)
     payload: Dict[str, Any] = {
@@ -5046,17 +5961,31 @@ def _execute_local_ollama_query(
         payload["images"] = images
     req_data = json.dumps(payload).encode("utf-8")
 
+    _OLLAMA_METRIC_KEYS = (
+        "eval_count",
+        "eval_duration",
+        "prompt_eval_count",
+        "prompt_eval_duration",
+        "load_duration",
+        "total_duration",
+    )
+
     for attempt in range(2):
+        if isinstance(metrics_out, dict):
+            metrics_out.clear()
         req = urllib.request.Request(
             ollama_url,
             data=req_data,
             headers={"Content-Type": "application/json"},
             method="POST",
         )
+        t_start = time.monotonic()
+        first_token_ts: Optional[float] = None
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 if use_stream and hasattr(resp, "readline"):
                     chunks: List[str] = []
+                    done_obj: Dict[str, Any] = {}
                     while True:
                         if callable(abort_fn) and abort_fn():
                             return False, "Generation cancelled by user"
@@ -5069,9 +5998,15 @@ def _execute_local_ollama_query(
                         try:
                             obj = json.loads(ln)
                         except Exception:
+                            _log.debug(
+                                "_execute_local_ollama_query stream line JSON parse failed",
+                                exc_info=True,
+                            )
                             continue
                         tok = obj.get("response") or ""
                         if tok:
+                            if first_token_ts is None:
+                                first_token_ts = time.monotonic()
                             chunks.append(tok)
                             try:
                                 on_token(tok)
@@ -5081,9 +6016,34 @@ def _execute_local_ollama_query(
                                     exc_info=True,
                                 )
                         if obj.get("done"):
+                            done_obj = obj
                             break
+                    if isinstance(metrics_out, dict):
+                        metrics_out["engine"] = "ollama"
+                        metrics_out["model"] = model_name
+                        metrics_out["streamed"] = True
+                        metrics_out["wall_elapsed_ms"] = round(
+                            (time.monotonic() - t_start) * 1000.0, 2
+                        )
+                        if first_token_ts is not None:
+                            metrics_out["ttft_ms"] = round(
+                                (first_token_ts - t_start) * 1000.0, 2
+                            )
+                        for mk in _OLLAMA_METRIC_KEYS:
+                            if mk in done_obj and done_obj[mk] is not None:
+                                metrics_out[mk] = done_obj[mk]
                     return True, "".join(chunks)
                 d = json.loads(resp.read().decode("utf-8"))
+                if isinstance(metrics_out, dict):
+                    metrics_out["engine"] = "ollama"
+                    metrics_out["model"] = model_name
+                    metrics_out["streamed"] = False
+                    metrics_out["wall_elapsed_ms"] = round(
+                        (time.monotonic() - t_start) * 1000.0, 2
+                    )
+                    for mk in _OLLAMA_METRIC_KEYS:
+                        if mk in d and d[mk] is not None:
+                            metrics_out[mk] = d[mk]
                 return True, d.get("response", "")
         except urllib.error.HTTPError as exc:
             err_detail = ""
@@ -5452,9 +6412,16 @@ def _execute_local_ollama_chat(
         }
 
     # Pre-inference memory swapper & runtime admission gate before loading Ollama model
+    ollama_online = False
     try:
-        memory_optimizer.prepare_memory_for_engine(
-            "ollama", sidecar_mgr=active_sc, target_model=model_name
+        prep_res = memory_optimizer.prepare_memory_for_engine(
+            "ollama",
+            sidecar_mgr=active_sc,
+            target_model=model_name,
+            include_post_telemetry=False,
+        )
+        ollama_online = bool(
+            isinstance(prep_res, dict) and prep_res.get("ollama_online")
         )
     except Exception:
         _log.debug(
@@ -5466,7 +6433,8 @@ def _execute_local_ollama_chat(
     if not adm["allowed"]:
         return False, {"error": adm["reason"], "status": 503}
     num_ctx = min(num_ctx, int(adm["recommended_ctx_size"]))
-    ensure_ollama_server(timeout=8.0)
+    if not ollama_online:
+        ensure_ollama_server(timeout=8.0)
 
     ollama_url = "http://127.0.0.1:11434/api/chat"
     options: Dict[str, Any] = {
@@ -5718,9 +6686,16 @@ def _execute_local_ollama_embeddings(
         )
 
     # Pre-inference memory swapper & runtime admission gate before loading Ollama embedding model
+    ollama_online = False
     try:
-        memory_optimizer.prepare_memory_for_engine(
-            "ollama", sidecar_mgr=active_sc, target_model=model_name
+        prep_res = memory_optimizer.prepare_memory_for_engine(
+            "ollama",
+            sidecar_mgr=active_sc,
+            target_model=model_name,
+            include_post_telemetry=False,
+        )
+        ollama_online = bool(
+            isinstance(prep_res, dict) and prep_res.get("ollama_online")
         )
     except Exception:
         _log.debug(
@@ -5731,7 +6706,8 @@ def _execute_local_ollama_embeddings(
     adm = check_runtime_admission(model_name, size_gb=0.0)
     if not adm["allowed"]:
         return False, {"error": adm["reason"], "status": 503}
-    ensure_ollama_server(timeout=8.0)
+    if not ollama_online:
+        ensure_ollama_server(timeout=8.0)
 
     embed_url = "http://127.0.0.1:11434/api/embed"
     payload: Dict[str, Any] = {
@@ -5961,8 +6937,11 @@ def _execute_local_with_failover(
     on_reset: Optional[Any] = None,
     abort_fn: Optional[Any] = None,
     virtual_route: bool = True,
+    metrics_out: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, str, str]:
     """Run local inference and seamlessly fail over to fitting models on RAM/VRAM headroom blocks."""
+    if isinstance(metrics_out, dict):
+        metrics_out.clear()
     ok, res = _execute_local_ollama_query(
         primary_model,
         prompt,
@@ -5972,6 +6951,7 @@ def _execute_local_with_failover(
         timeout=timeout,
         on_token=on_token,
         abort_fn=abort_fn,
+        metrics_out=metrics_out,
     )
     if ok:
         return True, res, primary_model
@@ -6014,6 +6994,8 @@ def _execute_local_with_failover(
                         "_execute_local_with_failover (line 3221) suppressed exception",
                         exc_info=True,
                     )
+            if isinstance(metrics_out, dict):
+                metrics_out.clear()
             ok_fb, res_fb = _execute_local_ollama_query(
                 cand,
                 prompt,
@@ -6023,6 +7005,7 @@ def _execute_local_with_failover(
                 timeout=timeout,
                 on_token=on_token,
                 abort_fn=abort_fn,
+                metrics_out=metrics_out,
             )
             if ok_fb:
                 label = (
@@ -6039,6 +7022,148 @@ def _execute_local_with_failover(
             "Close heavy background apps, pick a smaller local model (such as `qwen3.5:4b` or `llama3.2:3b`), or enable Cloud AI."
         )
     return False, res, primary_model
+
+
+def _safe_pos_float(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num <= 0.0:
+        return None
+    return num
+
+
+def _safe_nonneg_int(val: Any) -> Optional[int]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = int(val)
+    except (TypeError, ValueError):
+        return None
+    return num if num >= 0 else None
+
+
+def _normalize_inference_telemetry(
+    raw_metrics: Optional[Dict[str, Any]],
+    *,
+    fallback_elapsed_ms: Optional[float] = None,
+    model: str = "",
+    engine: str = "",
+) -> Optional[Dict[str, Any]]:
+    """Normalize raw Ollama/llama.cpp timing metrics into a consistent inference_telemetry payload."""
+    raw = raw_metrics if isinstance(raw_metrics, dict) else {}
+    resolved_engine = str(raw.get("engine") or engine or "").strip()
+    resolved_model = str(raw.get("model") or model or "").strip()
+
+    tokens_per_sec: Optional[float] = None
+    ttft_ms: Optional[float] = None
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    load_duration_ms: Optional[float] = None
+    total_duration_ms: Optional[float] = None
+
+    wall_ms = _safe_pos_float(raw.get("wall_elapsed_ms"))
+    fb_ms = _safe_pos_float(fallback_elapsed_ms)
+
+    if resolved_engine == "ollama" or any(
+        k in raw for k in ("eval_count", "eval_duration", "total_duration")
+    ):
+        resolved_engine = resolved_engine or "ollama"
+        eval_count = _safe_nonneg_int(raw.get("eval_count"))
+        prompt_eval_count = _safe_nonneg_int(raw.get("prompt_eval_count"))
+        eval_dur_ns = _safe_pos_float(raw.get("eval_duration"))
+        prompt_dur_ns = _safe_pos_float(raw.get("prompt_eval_duration"))
+        load_dur_ns = _safe_pos_float(raw.get("load_duration"))
+        total_dur_ns = _safe_pos_float(raw.get("total_duration"))
+
+        if eval_count is not None and eval_count > 0:
+            completion_tokens = eval_count
+        if prompt_eval_count is not None:
+            prompt_tokens = prompt_eval_count
+        if completion_tokens is not None and eval_dur_ns is not None:
+            tps = completion_tokens / (eval_dur_ns / 1e9)
+            if math.isfinite(tps) and tps > 0.0:
+                tokens_per_sec = round(tps, 1)
+        if load_dur_ns is not None:
+            load_duration_ms = round(load_dur_ns / 1e6, 1)
+        if total_dur_ns is not None:
+            total_duration_ms = round(total_dur_ns / 1e6, 1)
+        elif wall_ms is not None:
+            total_duration_ms = round(wall_ms, 1)
+
+        raw_ttft = _safe_pos_float(raw.get("ttft_ms"))
+        if raw_ttft is not None:
+            ttft_ms = round(raw_ttft, 1)
+        elif prompt_dur_ns is not None or load_dur_ns is not None:
+            ttft_ms = round(((prompt_dur_ns or 0.0) + (load_dur_ns or 0.0)) / 1e6, 1)
+
+    elif resolved_engine == "llama.cpp" or "timings" in raw or "usage" in raw:
+        resolved_engine = resolved_engine or "llama.cpp"
+        timings = raw.get("timings") if isinstance(raw.get("timings"), dict) else {}
+        usage = raw.get("usage") if isinstance(raw.get("usage"), dict) else {}
+
+        u_comp = _safe_nonneg_int(usage.get("completion_tokens"))
+        t_pred = _safe_nonneg_int(timings.get("predicted_n"))
+        comp_tok = (
+            u_comp
+            if (u_comp is not None and u_comp > 0)
+            else (t_pred if (t_pred is not None and t_pred > 0) else None)
+        )
+        completion_tokens = comp_tok
+
+        u_prompt = _safe_nonneg_int(usage.get("prompt_tokens"))
+        t_prompt = _safe_nonneg_int(timings.get("prompt_n"))
+        prompt_tokens = u_prompt if u_prompt is not None else t_prompt
+
+        tps_direct = _safe_pos_float(timings.get("predicted_per_second"))
+        pred_ms = _safe_pos_float(timings.get("predicted_ms"))
+        prompt_ms = _safe_pos_float(timings.get("prompt_ms"))
+        if tps_direct is not None:
+            tokens_per_sec = round(tps_direct, 1)
+        elif completion_tokens is not None and pred_ms is not None:
+            tps_calc = completion_tokens / (pred_ms / 1000.0)
+            if math.isfinite(tps_calc) and tps_calc > 0.0:
+                tokens_per_sec = round(tps_calc, 1)
+
+        raw_ttft = _safe_pos_float(raw.get("ttft_ms"))
+        if raw_ttft is not None:
+            ttft_ms = round(raw_ttft, 1)
+        elif prompt_ms is not None:
+            ttft_ms = round(prompt_ms, 1)
+
+        if wall_ms is not None:
+            total_duration_ms = round(wall_ms, 1)
+        elif prompt_ms is not None or pred_ms is not None:
+            total_duration_ms = round((prompt_ms or 0.0) + (pred_ms or 0.0), 1)
+
+    if total_duration_ms is None:
+        if wall_ms is not None:
+            total_duration_ms = round(wall_ms, 1)
+        elif fb_ms is not None:
+            total_duration_ms = round(fb_ms, 1)
+
+    if (
+        tokens_per_sec is None
+        and ttft_ms is None
+        and completion_tokens is None
+        and prompt_tokens is None
+        and total_duration_ms is None
+    ):
+        return None
+
+    return {
+        "tokens_per_sec": tokens_per_sec,
+        "ttft_ms": ttft_ms,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "load_duration_ms": load_duration_ms,
+        "total_duration_ms": total_duration_ms,
+        "engine": resolved_engine or "unknown",
+        "model": resolved_model,
+    }
 
 
 def run_local_model_fusion(
@@ -6108,29 +7233,82 @@ GITHUB_REPO_OWNER = "hirushasuhan"
 GITHUB_REPO_NAME = "Project-HUGUR"
 
 
-def _parse_semver_tuple(v: str) -> Tuple[int, int, int, str]:
-    cleaned = v.strip().lstrip("vV")
-    m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?", cleaned)
-    if not m:
-        return (0, 0, 0, "")
-    maj, minr, pat, pre = m.groups()
-    return (int(maj), int(minr), int(pat), pre or "")
+try:
+    from desktop.apply_pending_update import (
+        _MAX_UNCOMPRESSED_ZIP_BYTES as _MAX_UPDATE_ZIP_BYTES,
+    )
+    from desktop.apply_pending_update import (
+        _STRICT_SEMVER_RE as _STRICT_SEMVER_RE,
+    )
+    from desktop.apply_pending_update import (
+        _extract_zip_bounded as _extract_update_zip_bounded,
+    )
+    from desktop.apply_pending_update import (
+        _find_trust_root as _apu_find_trust_root,
+    )
+    from desktop.apply_pending_update import (
+        _is_valid_semver as _apu_is_valid_semver,
+    )
+    from desktop.apply_pending_update import (
+        _parse_semver as _parse_semver_tuple,
+    )
+    from desktop.apply_pending_update import (
+        _read_legacy_version as _apu_read_legacy_version,
+    )
+    from desktop.apply_pending_update import (
+        _semver_sort_key,
+    )
+    from desktop.apply_pending_update import (
+        _validate_zip_safety as _apu_validate_zip_safety,
+    )
+    from desktop.apply_pending_update import (
+        get_pai_install_dir as _apu_get_pai_install_dir,
+    )
+    from desktop.apply_pending_update import (
+        resolve_active_release_dir as _apu_resolve_active_release_dir,
+    )
+except ImportError:
+    from apply_pending_update import (
+        _MAX_UNCOMPRESSED_ZIP_BYTES as _MAX_UPDATE_ZIP_BYTES,
+    )
+    from apply_pending_update import (
+        _STRICT_SEMVER_RE as _STRICT_SEMVER_RE,
+    )
+    from apply_pending_update import (
+        _extract_zip_bounded as _extract_update_zip_bounded,
+    )
+    from apply_pending_update import (
+        _find_trust_root as _apu_find_trust_root,
+    )
+    from apply_pending_update import (
+        _is_valid_semver as _apu_is_valid_semver,
+    )
+    from apply_pending_update import (
+        _parse_semver as _parse_semver_tuple,
+    )
+    from apply_pending_update import (
+        _read_legacy_version as _apu_read_legacy_version,
+    )
+    from apply_pending_update import (
+        _semver_sort_key,
+    )
+    from apply_pending_update import (
+        _validate_zip_safety as _apu_validate_zip_safety,
+    )
+    from apply_pending_update import (
+        get_pai_install_dir as _apu_get_pai_install_dir,
+    )
+    from apply_pending_update import (
+        resolve_active_release_dir as _apu_resolve_active_release_dir,
+    )
 
 
-def _semver_sort_key(v: str) -> Tuple[int, int, int, int, Tuple[Tuple[int, Any], ...]]:
-    """SemVer 2.0.0 comparison key handling numeric prerelease parts (beta.10 > beta.3)."""
-    maj, minr, pat, pre = _parse_semver_tuple(v)
-    is_stable = 1 if not pre else 0
-    pre_parts: List[Tuple[int, Any]] = []
-    if pre:
-        for tok in re.split(r"[.-]", pre):
-            if not tok:
-                continue
-            if tok.isdigit():
-                pre_parts.append((0, int(tok)))
-            else:
-                pre_parts.append((1, tok.lower()))
-    return (maj, minr, pat, is_stable, tuple(pre_parts))
+def _strip_v_prefix(tag: str) -> str:
+    """Strip a single optional leading 'v' or 'V' prefix from a GitHub release tag."""
+    cleaned = str(tag or "").strip()
+    if len(cleaned) >= 2 and cleaned[0] in ("v", "V"):
+        return cleaned[1:]
+    return cleaned
 
 
 def _is_version_newer(remote_v: str, current_v: str) -> bool:
@@ -6148,32 +7326,7 @@ def _defang_release_text(text: str) -> str:
 
 
 def _resolve_install_root_for_releases() -> Optional[Path]:
-    for env_key in ("HUGUR_INSTALL_DIR", "PAI_INSTALL_DIR"):
-        env_val = os.environ.get(env_key, "").strip()
-        if env_val:
-            return Path(env_val)
-    local_app = os.environ.get("LOCALAPPDATA", "").strip()
-    if local_app:
-        for prog_name in ("HUGUR", "PAI"):
-            cand = Path(local_app) / "Programs" / prog_name
-            if cand.is_dir():
-                return cand
-    if sys.platform == "darwin":
-        app_support = Path.home() / "Library" / "Application Support"
-        for prog_name in ("HUGUR", "PAI"):
-            cand = app_support / prog_name
-            if cand.is_dir():
-                return cand
-    elif sys.platform != "win32":
-        xdg_data = Path(
-            os.environ.get("XDG_DATA_HOME", "").strip()
-            or (Path.home() / ".local" / "share")
-        )
-        for prog_name in ("HUGUR", "PAI"):
-            cand = xdg_data / prog_name
-            if cand.is_dir():
-                return cand
-    return None
+    return _apu_get_pai_install_dir(fallback_to_repo_root=False)
 
 
 def _resolve_active_release_dir_from_pointer() -> Optional[Path]:
@@ -6185,68 +7338,28 @@ def _resolve_active_release_dir_from_pointer() -> Optional[Path]:
     install_root = _resolve_install_root_for_releases()
     if install_root is None:
         return None
-    curr_json = install_root / "releases" / "current.json"
-    if not curr_json.is_file():
-        return None
-    try:
-        doc = json.loads(curr_json.read_text(encoding="utf-8"))
-        ver = str(doc.get("version") or "").strip() if isinstance(doc, dict) else ""
-        if ver and ".." not in ver and "/" not in ver and "\\" not in ver:
-            rel_dir = install_root / "releases" / ver
-            if rel_dir.is_dir() and not rel_dir.is_symlink():
-                return rel_dir
-    except Exception:
-        _log.debug(
-            "_resolve_active_release_dir_from_pointer suppressed exception",
-            exc_info=True,
-        )
-    return None
+    return _apu_resolve_active_release_dir(install_root)
 
 
 def get_pai_version() -> str:
     install_root = _resolve_install_root_for_releases()
     if install_root is not None:
-        curr_json = install_root / "releases" / "current.json"
-        if curr_json.is_file():
-            try:
-                doc = json.loads(curr_json.read_text(encoding="utf-8"))
-                ver = (
-                    str(doc.get("version") or "").strip()
-                    if isinstance(doc, dict)
-                    else ""
-                )
-                if ver and ".." not in ver and "/" not in ver and "\\" not in ver:
-                    rel_dir = install_root / "releases" / ver
-                    if rel_dir.is_dir():
-                        return ver
-            except Exception:
-                _log.debug(
-                    "get_pai_version current.json suppressed exception", exc_info=True
-                )
+        rel_dir = _apu_resolve_active_release_dir(install_root)
+        if rel_dir is not None:
+            return rel_dir.name
 
-    curr_dir = Path(__file__).resolve().parent
-    candidates = [curr_dir / "ui" / "VERSION", curr_dir / "VERSION"]
+    search_roots = [Path(__file__).resolve().parent]
     local_app = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app:
         for prog_name in ("HUGUR", "PAI"):
-            installed_root = Path(local_app) / "Programs" / prog_name
-            candidates.extend(
-                [installed_root / "ui" / "VERSION", installed_root / "VERSION"]
-            )
-    for base_v in candidates:
-        if base_v.is_file():
-            try:
-                v = base_v.read_text(encoding="utf-8").strip()
-                if v:
-                    return v
-            except Exception:
-                _log.debug(
-                    "get_pai_version (line 3362) suppressed exception", exc_info=True
-                )
+            search_roots.append(Path(local_app) / "Programs" / prog_name)
+    for root in search_roots:
+        v = _apu_read_legacy_version(root)
+        if v:
+            return v
     return PAI_CURRENT_VERSION
 
 
-_STRICT_SEMVER_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z")
 _TRUSTED_UPDATE_RELEASE_HOSTS = frozenset(
     {
         "github.com",
@@ -6254,15 +7367,14 @@ _TRUSTED_UPDATE_RELEASE_HOSTS = frozenset(
         "release-assets.githubusercontent.com",
     }
 )
-_MAX_UPDATE_ZIP_BYTES = 250 * 1024 * 1024
 
 
 def _validate_strict_semver(version: Any) -> str:
     """Validate that a release version string strictly matches SemVer without path/injection characters."""
     if (
         not isinstance(version, str)
-        or ".." in version
-        or not _STRICT_SEMVER_RE.fullmatch(version)
+        or len(version) > 128
+        or not _apu_is_valid_semver(version)
     ):
         raise ValueError(f"Invalid target_version: {version!r}")
     return version
@@ -6407,37 +7519,10 @@ class PAIUpdateManager:
         return Path(__file__).resolve().parent.parent
 
     def _find_trust_root(self, pai_dir: Path) -> Optional[Path]:
-        candidates = [
-            pai_dir / "research",
-            pai_dir,
-            Path(__file__).resolve().parent.parent / "research",
-            Path(__file__).resolve().parent.parent,
-        ]
-        for cand in candidates:
-            if (cand / "trust.json").is_file():
-                return cand
-        return None
+        return _apu_find_trust_root(pai_dir)
 
     def _validate_zip_safety(self, zf) -> None:
-        import stat as _stat
-
-        total_size = 0
-        for member in zf.namelist():
-            norm = member.replace("\\", "/")
-            if (
-                ".." in norm.split("/")
-                or norm.startswith("/")
-                or re.match(r"^[A-Za-z]:", norm)
-            ):
-                raise ValueError(f"Illegal traversal entry in update archive: {member}")
-            info = zf.getinfo(member)
-            if (info.external_attr >> 16) & _stat.S_IFLNK == _stat.S_IFLNK:
-                raise ValueError(f"Symlink rejected in update archive: {member}")
-            total_size += max(0, int(info.file_size))
-            if total_size > _MAX_UPDATE_ZIP_BYTES:
-                raise ValueError(
-                    f"Update archive exceeds uncompressed size cap ({total_size} > {_MAX_UPDATE_ZIP_BYTES})"
-                )
+        _apu_validate_zip_safety(zf)
 
     def _verify_staged_release_signature(
         self,
@@ -6472,15 +7557,6 @@ class PAIUpdateManager:
             from research.updater import Updater as _Updater
         except ImportError:
             from updater import Updater as _Updater
-
-        try:
-            from desktop.apply_pending_update import (
-                _extract_zip_bounded as _extract_update_zip_bounded,
-            )
-        except ImportError:
-            from apply_pending_update import (
-                _extract_zip_bounded as _extract_update_zip_bounded,
-            )
 
         updater = _Updater(str(trust_root), str(pai_dir), product="pai-desktop")
         with tempfile.TemporaryDirectory(prefix="pai_verify_") as verify_tmp:
@@ -6543,7 +7619,7 @@ class PAIUpdateManager:
             if not raw_tag or not re.fullmatch(r"[A-Za-z0-9vV._-]+", raw_tag):
                 continue
 
-            ver_tag = raw_tag.lstrip("vV")
+            ver_tag = _strip_v_prefix(raw_tag)
             is_pre = bool(
                 re.search(r"-(?:beta|alpha|rc|dev|preview)\b", ver_tag, re.IGNORECASE)
             )
@@ -6576,7 +7652,10 @@ class PAIUpdateManager:
             )
 
         results.sort(
-            key=lambda rel: _semver_sort_key(str(rel.get("tag_name", ""))), reverse=True
+            key=lambda rel: _semver_sort_key(
+                _strip_v_prefix(str(rel.get("tag_name", "")))
+            ),
+            reverse=True,
         )
         # Fetch expanded_assets HTML only for the top matching release
         if results:
@@ -6782,11 +7861,12 @@ class PAIUpdateManager:
             return info
 
         candidate_releases.sort(
-            key=lambda r: _semver_sort_key(str(r.get("tag_name", ""))), reverse=True
+            key=lambda r: _semver_sort_key(_strip_v_prefix(str(r.get("tag_name", "")))),
+            reverse=True,
         )
         target_release = candidate_releases[0]
-        raw_tag = target_release.get("tag_name", "").strip()
-        ver_tag = raw_tag.lstrip("vV")
+        raw_tag = str(target_release.get("tag_name", "")).strip()
+        ver_tag = _strip_v_prefix(raw_tag)
 
         is_newer = _is_version_newer(ver_tag, self.current_version)
 
@@ -7473,17 +8553,15 @@ class PAIUpdateManager:
             popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
             if sys.platform == "win32":
                 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
-                CREATE_NO_WINDOW = 0x08000000
                 CREATE_NEW_PROCESS_GROUP = 0x00000200
                 popen_kwargs["creationflags"] = (
-                    CREATE_BREAKAWAY_FROM_JOB
-                    | CREATE_NO_WINDOW
-                    | CREATE_NEW_PROCESS_GROUP
+                    CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP
                 )
             else:
                 popen_kwargs["start_new_session"] = True
             subprocess.Popen(
-                [str(py_bin), str(applicator), "--restart"], **popen_kwargs
+                [str(py_bin), str(applicator), "--restart"],
+                **no_window_kwargs(popen_kwargs),
             )
             append_log(f"[Updater] Launched background applicator for v{target_v}.")
         except Exception as exc:
@@ -7821,13 +8899,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
-    def _read_json_body(self) -> Optional[Dict[str, Any]]:
+    def _read_json_body(
+        self, max_bytes: Optional[int] = None
+    ) -> Optional[Dict[str, Any]]:
         """Read and parse JSON object body with FINDING-12 body size cap.
 
         Returns ``{}`` when ``Content-Length`` is missing or ``0``.
         Sends an HTTP 413/400 error response and returns ``None`` on rejected
         or malformed payloads so callers stop route dispatch immediately.
         """
+        limit = int(max_bytes) if max_bytes is not None else _MAX_REQUEST_BODY
         raw_len = self.headers.get("Content-Length")
         if raw_len is None:
             return {}
@@ -7839,7 +8920,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if length < 0:
             self._send_error_response(400, "Invalid Content-Length")
             return None
-        if length > _MAX_REQUEST_BODY:
+        if length > limit:
             self._send_error_response(413, "Payload Too Large")
             return None
         if length == 0:
@@ -7861,6 +8942,111 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return None
         return parsed
 
+    def _validate_workspace_value_for_policy(
+        self, raw_val: Any, policy: WorkspaceRoutePolicy
+    ) -> Tuple[Optional[str], bool]:
+        """Validate a single parameter value against policy; returns (canonical_or_none, ok)."""
+        if raw_val is None:
+            return None, True
+        if not isinstance(raw_val, str):
+            self._send_json(
+                {"success": False, "error": "Workspace path must be a string."},
+                status=400,
+            )
+            return None, False
+        stripped = raw_val.strip()
+        if not stripped:
+            return None, True
+        if policy.mode == "registration":
+            resolved, ws_status, ws_err = (
+                workspace_guard.validate_registration_workspace_path(
+                    stripped, require_existing_dir=policy.require_existing_dir
+                )
+            )
+        else:
+            resolved, ws_status, ws_err = _resolve_registered_workspace(
+                stripped, require_existing_dir=policy.require_existing_dir
+            )
+        if resolved is None:
+            err_payload: Dict[str, Any] = {
+                "success": False,
+                "error": ws_err
+                or "Access denied: path is outside registered project workspaces and connected folders.",
+            }
+            for extra_k, extra_v in policy.error_extra:
+                err_payload[extra_k] = (
+                    list(extra_v) if isinstance(extra_v, tuple) else extra_v
+                )
+            self._send_json(err_payload, status=ws_status)
+            return None, False
+        return str(resolved), True
+
+    def _enforce_workspace_boundary(
+        self,
+        method: str,
+        path: str,
+        *,
+        query_params: Optional[Dict[str, List[str]]] = None,
+        body: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """Centralized fail-closed workspace boundary gate invoked before route dispatch."""
+        policy = get_bridge_route_workspace_policy(method, path)
+        if policy is None:
+            policy = WorkspaceRoutePolicy(
+                mode="workspace", param_names=_DEFAULT_WORKSPACE_PARAM_NAMES
+            )
+        if policy.mode == "workspace_free":
+            return True
+
+        if query_params is not None:
+            for param_name in policy.param_names:
+                values = query_params.get(param_name)
+                if not values:
+                    continue
+                normalized_vals: List[str] = []
+                for item in values:
+                    canonical, ok = self._validate_workspace_value_for_policy(
+                        item, policy
+                    )
+                    if not ok:
+                        return False
+                    normalized_vals.append(canonical if canonical is not None else item)
+                query_params[param_name] = normalized_vals
+
+        if body is not None:
+            for param_name in policy.param_names:
+                if param_name not in body:
+                    continue
+                canonical, ok = self._validate_workspace_value_for_policy(
+                    body.get(param_name), policy
+                )
+                if not ok:
+                    return False
+                if canonical is not None:
+                    body[param_name] = canonical
+
+            for nested_path in policy.nested_param_paths:
+                if not nested_path:
+                    continue
+                cur: Any = body
+                for key in nested_path[:-1]:
+                    if isinstance(cur, dict) and key in cur:
+                        cur = cur[key]
+                    else:
+                        cur = None
+                        break
+                leaf_key = nested_path[-1]
+                if isinstance(cur, dict) and leaf_key in cur:
+                    canonical, ok = self._validate_workspace_value_for_policy(
+                        cur.get(leaf_key), policy
+                    )
+                    if not ok:
+                        return False
+                    if canonical is not None:
+                        cur[leaf_key] = canonical
+
+        return True
+
     def do_GET(self) -> None:
         if not self._validate_request():
             return
@@ -7870,6 +9056,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # FINDING-01: Require token on API routes
         if path.startswith("/api/") or path.startswith("/generated_images/"):
             if not self._validate_api_token():
+                return
+        if path.startswith("/api/"):
+            if not self._enforce_workspace_boundary(
+                "GET", path, query_params=query_params
+            ):
                 return
 
         # Static assets
@@ -8155,6 +9346,51 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 enriched.append(item)
             self._send_json({"success": True, "servers": enriched})
+        elif path == "/api/mcp/config_json":
+            servers = load_mcp_servers()
+            live = _mcp_hub.get_live_clients()
+            vault_refs = set(_mcp_vault.list_refs())
+            enriched = []
+            for s in servers:
+                item = dict(s)
+                client = live.get(s.get("name", ""))
+                item["live_connected"] = client is not None
+                item["tools_count"] = len(client.available_tools) if client else 0
+                item["resources_count"] = (
+                    len(client.available_resources) if client else 0
+                )
+                item["prompts_count"] = len(client.available_prompts) if client else 0
+                env_vals = (
+                    (s.get("env") or {}).values()
+                    if isinstance(s.get("env"), dict)
+                    else ()
+                )
+                hdr_vals = (
+                    (s.get("headers") or {}).values()
+                    if isinstance(s.get("headers"), dict)
+                    else ()
+                )
+                has_placeholder = any(
+                    _mcp_hub_mod.VAULT_PLACEHOLDER_SEARCH_RE.search(str(cfg_val))
+                    for cfg_val in (*env_vals, *hdr_vals)
+                )
+                item["has_vault_secret"] = bool(
+                    (
+                        item.get("credential_ref")
+                        and item["credential_ref"] in vault_refs
+                    )
+                    or has_placeholder
+                )
+                enriched.append(item)
+            canonical_cfg = _mcp_hub_mod.servers_list_to_mcp_json(servers)
+            self._send_json(
+                {
+                    "success": True,
+                    "config": canonical_cfg,
+                    "vault_refs": sorted(vault_refs),
+                    "servers": enriched,
+                }
+            )
         elif path == "/api/mcp/registry":
             q = query_params.get("q", [""])[0]
             do_refresh = query_params.get("refresh", ["0"])[0] in ("1", "true", "yes")
@@ -8179,7 +9415,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/mcp/tools":
             q = query_params.get("q", [""])[0]
             srv = query_params.get("server", [""])[0] or None
-            tools = _mcp_hub.tool_index.search_tools(query=q, server=srv, limit=25)
+            try:
+                lim = max(1, min(int(query_params.get("limit", ["60"])[0]), 100))
+            except ValueError:
+                lim = 60
+            tools = _mcp_hub.tool_index.search_tools(
+                query=q, server=srv, limit=lim, include_schema=True
+            )
             self._send_json(
                 {
                     "success": True,
@@ -8188,10 +9430,26 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 }
             )
         elif path == "/api/mcp/resources":
-            res_list = [asdict(r) for r in mcp_client.MCPRegistry.list_all_resources()]
+            do_refresh = query_params.get("refresh", ["0"])[0].strip().lower() in (
+                "1",
+                "true",
+                "yes",
+            )
+            res_list = [
+                asdict(r)
+                for r in mcp_client.MCPRegistry.list_all_resources(refresh=do_refresh)
+            ]
             self._send_json({"success": True, "resources": res_list})
         elif path == "/api/mcp/prompts":
-            prompts = [asdict(p) for p in mcp_client.MCPRegistry.list_all_prompts()]
+            do_refresh = query_params.get("refresh", ["0"])[0].strip().lower() in (
+                "1",
+                "true",
+                "yes",
+            )
+            prompts = [
+                asdict(p)
+                for p in mcp_client.MCPRegistry.list_all_prompts(refresh=do_refresh)
+            ]
             proj_q = query_params.get("project_path", [""])[0].strip()
             plugin_cmds = _plugin_mgr.collect_plugin_slash_commands(project_path=proj_q)
             self._send_json(
@@ -8453,6 +9711,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     **_get_active_sidecar_manager().sidecar_status_summary(),
                 }
             )
+        elif path == "/api/logs":
+            self._handle_logs_query(query_params)
+        elif path == "/api/logs/stream":
+            self._handle_logs_stream(query_params)
+        elif path == "/api/diagnostics/bundle":
+            self._handle_diagnostics_bundle(query_params)
         elif path == "/api/system/memory_status":
             inc_apps = query_params.get("apps", ["0"])[0] == "1"
             st_mem = memory_optimizer.get_memory_optimizer_status(
@@ -8483,6 +9747,63 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             readiness = assess_install_and_run_readiness(m_tag, target_path=target_p)
             self._send_json({"success": True, **readiness})
+        # 11c. Unified Model Hub APIs (Search, Detail, Watch Folders, Queue)
+        elif path == "/api/hub/search":
+            q = query_params.get("q", [""])[0].strip()
+            reg = query_params.get("registry", ["all"])[0].strip().lower()
+            cap = query_params.get("capability", ["all"])[0].strip().lower()
+            fits_raw = query_params.get("fits_hardware", ["0"])[0].strip().lower()
+            fits_hw = fits_raw in ("1", "true", "yes", "on")
+            try:
+                lim = int(query_params.get("limit", ["24"])[0])
+            except ValueError:
+                lim = 24
+            res = _model_hub_mod.search_models(
+                query=q,
+                registry=reg,
+                capability=cap,
+                fits_hardware=fits_hw,
+                limit=lim,
+                internet_enabled_fn=is_internet_enabled,
+            )
+            self._send_json(res)
+        elif path == "/api/hub/model_detail":
+            mid = (
+                query_params.get("id", [""])[0].strip()
+                or query_params.get("model_id", [""])[0].strip()
+            )
+            reg = query_params.get("registry", ["huggingface"])[0].strip().lower()
+            res = _model_hub_mod.get_model_detail(
+                mid,
+                registry=reg,
+                internet_enabled_fn=is_internet_enabled,
+            )
+            self._send_json(res, status=200 if res.get("success") else 400)
+        elif path == "/api/hub/watch_folders":
+            self._send_json(
+                {
+                    "success": True,
+                    "watch_folders": _gguf_indexer.list_watch_folders(),
+                    "detected_folders": _model_hub_mod.detect_known_external_folders(),
+                    "models": _gguf_indexer.list_indexed_models(),
+                }
+            )
+        elif path == "/api/hub/queue":
+            stream_flag = query_params.get("stream", ["0"])[0].strip().lower() in (
+                "1",
+                "true",
+                "yes",
+            )
+            accept_hdr = (self.headers.get("Accept") or "").lower()
+            if stream_flag or "text/event-stream" in accept_hdr:
+                self._handle_hub_queue_stream()
+            else:
+                self._send_json(
+                    {
+                        "success": True,
+                        "jobs": _hub_download_mgr.list_jobs(),
+                    }
+                )
         # 12. Preflight system health check
         elif path == "/api/system/preflight":
             self._handle_system_preflight()
@@ -8555,6 +9876,54 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_chat_stream(task_id, offset=offset)
         elif path == "/api/chat/jobs":
             self._send_json({"success": True, "jobs": _chat_job_manager.list_jobs()})
+        elif path.startswith("/api/chat/attachments/"):
+            # Authenticated loopback endpoints for cached attachment thumbnails & previews
+            parts = [p for p in path[len("/api/chat/attachments/") :].split("/") if p]
+            if len(parts) == 3 and parts[2] in ("thumbnail", "preview"):
+                sess_id, att_id, kind = parts
+                vault = get_attachment_vault()
+                try:
+                    if kind == "thumbnail":
+                        thumb = vault.load_thumbnail_bytes(sess_id, att_id)
+                        if not thumb:
+                            self._send_json(
+                                {
+                                    "success": False,
+                                    "error": "Attachment thumbnail not found",
+                                },
+                                status=404,
+                            )
+                            return
+                        img_bytes, mime_t = thumb
+                        self.send_response(200)
+                        self.send_header("Content-Type", mime_t)
+                        self.send_header("Content-Length", str(len(img_bytes)))
+                        self.send_header("Cache-Control", "private, max-age=3600")
+                        self._send_cors_headers()
+                        self.end_headers()
+                        self.wfile.write(img_bytes)
+                        return
+                    else:
+                        meta = vault.get_metadata(sess_id, att_id)
+                        if not meta:
+                            self._send_json(
+                                {"success": False, "error": "Attachment not found"},
+                                status=404,
+                            )
+                            return
+                        safe_meta = {
+                            k: v
+                            for k, v in meta.items()
+                            if k not in ("original_file", "thumb_file")
+                        }
+                        self._send_json({"success": True, "attachment": safe_meta})
+                        return
+                except VaultSecurityError as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=400)
+                    return
+            self._send_json(
+                {"success": False, "error": "Invalid attachment endpoint"}, status=404
+            )
         # 15. Software Updates
         elif path == "/api/update/check":
             channel = query_params.get("channel", ["stable"])[0]
@@ -8849,9 +10218,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/"):
             if not self._validate_api_token():
                 return
-        body = self._read_json_body()
+        # Allow up to 72 MiB JSON body for /api/chat/parse_file (50 MiB raw file base64-encoded),
+        # while keeping _MAX_REQUEST_BODY (16 MiB) for all other endpoints (FINDING-12).
+        body_limit = (
+            72 * 1024 * 1024 if path == "/api/chat/parse_file" else _MAX_REQUEST_BODY
+        )
+        body = self._read_json_body(max_bytes=body_limit)
         if body is None:
             return
+        if path.startswith("/api/"):
+            if not self._enforce_workspace_boundary("POST", path, body=body):
+                return
 
         # 1. Chat Completion & Grounding
         if path == "/api/chat":
@@ -8868,11 +10245,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             self._send_json({"success": True, "aborted": True, "task_id": task_id})
             return
-            # 1b. Parse Uploaded Document Attachment (docs, txt, pdf, excel, md)
+        # 1b. Parse & Persist Uploaded Document/Image Attachment into Local Vault
         elif path == "/api/chat/parse_file":
             import base64
 
             fname = body.get("name") or body.get("filename") or "document.txt"
+            session_id = body.get("session_id") or "default_session"
+            source = body.get("source") or "picker"
+            declared_mime = body.get("mime_type") or body.get("type") or None
+            req_model = str(body.get("model") or get_current_model() or "").strip()
             b64_data = body.get("base64") or body.get("data") or ""
             if b64_data:
                 if "," in b64_data:
@@ -8889,8 +10270,134 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 raw_text = body.get("content", "")
                 raw_bytes = raw_text.encode("utf-8")
 
-            res = parse_uploaded_file_content(fname, raw_bytes)
-            self._send_json(res)
+            ext = os.path.splitext(fname)[1].lower().lstrip(".")
+            if ext in _VAULT_IMAGE_EXTENSIONS and not is_vision_model_installed():
+                self._send_json(
+                    {
+                        "success": False,
+                        "filename": fname,
+                        "error": (
+                            "Image attachment disabled: No Vision Model is currently available. "
+                            "Install a local vision model (e.g. gemma3:12b, qwen2.5vl, llama3.2-vision, llava) "
+                            "or configure a cloud vision API key before attaching images."
+                        ),
+                        "code": "VISION_MODEL_REQUIRED",
+                    },
+                    status=400,
+                )
+                return
+
+            try:
+                active_ctx = _get_adaptive_budget(
+                    is_cloud=bool(is_cloud_model(req_model)),
+                    deep_mode=False,
+                    has_project=False,
+                ).num_ctx
+            except Exception:
+                active_ctx = 16384
+
+            try:
+                vault = get_attachment_vault()
+                meta = vault.save_attachment(
+                    session_id=session_id,
+                    filename=fname,
+                    raw_bytes=raw_bytes,
+                    declared_mime=declared_mime,
+                    context_window=active_ctx,
+                    source=source,
+                )
+                self._send_json(
+                    {
+                        "success": True,
+                        "attachment_id": meta["attachment_id"],
+                        "session_id": meta["session_id"],
+                        "filename": meta["filename"],
+                        "type": meta["type"],
+                        "mime_type": meta["mime_type"],
+                        "size": meta["size"],
+                        "char_count": meta["char_count"],
+                        "token_estimate": meta["token_estimate"],
+                        "page_count": meta["page_count"],
+                        "sheet_count": meta["sheet_count"],
+                        "chunk_count": meta["chunk_count"],
+                        "fit_mode": meta["fit_mode"],
+                        "recommended_fit_mode": meta["recommended_fit_mode"],
+                        "exceeds_window": meta["exceeds_window"],
+                        "context_window": meta["context_window"],
+                        "thumbnail_url": meta["thumbnail_url"],
+                        "preview_url": meta["preview_url"],
+                        "preview": meta["preview"],
+                        "source": meta["source"],
+                        "vault_saved": True,
+                    }
+                )
+            except VaultSecurityError as exc:
+                self._send_json(
+                    {"success": False, "filename": fname, "error": str(exc)}, status=400
+                )
+            except Exception as exc:
+                self._send_json(
+                    {
+                        "success": False,
+                        "filename": fname,
+                        "error": f"Failed to persist attachment: {exc}",
+                    },
+                    status=500,
+                )
+        # 1c. Delete / Cleanup Vault Attachments (single attachment, session, or clear all)
+        elif path == "/api/chat/attachments/delete":
+            vault = get_attachment_vault()
+            session_id = body.get("session_id")
+            attachment_id = body.get("attachment_id")
+            clear_all = bool(body.get("clear_all", False))
+            keep_ids = body.get("keep_session_ids")
+            explicit_confirm = body.get("confirm") is True
+            try:
+                if clear_all:
+                    if not explicit_confirm:
+                        self._send_json(
+                            {
+                                "success": False,
+                                "needs_confirmation": True,
+                                "error": "Explicit confirmation required (confirm: true) to clear all attachment vaults.",
+                            },
+                            status=403,
+                        )
+                        return
+                    removed = vault.clear_all_sessions(
+                        keep_session_ids=keep_ids
+                        if isinstance(keep_ids, list)
+                        else None
+                    )
+                    self._send_json({"success": True, "removed_sessions": removed})
+                elif session_id and attachment_id:
+                    deleted = vault.delete_attachment(
+                        str(session_id), str(attachment_id)
+                    )
+                    self._send_json({"success": True, "deleted": deleted})
+                elif session_id:
+                    if not explicit_confirm:
+                        self._send_json(
+                            {
+                                "success": False,
+                                "needs_confirmation": True,
+                                "error": "Explicit confirmation required (confirm: true) to delete an entire session attachment vault.",
+                            },
+                            status=403,
+                        )
+                        return
+                    removed = vault.delete_session(str(session_id))
+                    self._send_json({"success": True, "removed_attachments": removed})
+                else:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": "Specify session_id, attachment_id, or clear_all",
+                        },
+                        status=400,
+                    )
+            except VaultSecurityError as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
         # 2. Local Model Pull (Download)
         elif path == "/api/models/pull":
             self._handle_pull_model(body)
@@ -9032,11 +10539,118 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/models/switch":
             m = body.get("model", "").strip()
             if m:
+                prev_m = get_current_model()
                 set_current_model(m)
+                try:
+                    if prev_m and prev_m.lower() != m.lower():
+                        active_sc = _get_active_sidecar_manager()
+                        gguf_names = {
+                            gm["name"].lower()
+                            for gm in active_sc.list_installed_gguf_models()
+                        }
+                        pref_rt = _gguf_indexer.get_model_runtime(
+                            m.lower(), default="llama.cpp"
+                        )
+                        target_engine = (
+                            "llama.cpp"
+                            if (
+                                m.lower().startswith("ternary-bonsai")
+                                or (m.lower() in gguf_names and pref_rt != "ollama")
+                            )
+                            else "ollama"
+                        )
+                        memory_optimizer.prepare_memory_for_engine(
+                            target_engine, sidecar_mgr=active_sc, target_model=m
+                        )
+                except Exception:
+                    _log.debug(
+                        "PAIBridgeHandler.do_POST /api/models/switch memory prep suppressed",
+                        exc_info=True,
+                    )
                 self._send_json({"success": True, "active_model": m})
             else:
                 self._send_json(
                     {"success": False, "error": "Model name required"}, status=400
+                )
+        # 3b. Unified Model Hub POST endpoints (Watch Folders, Reindex, Download Queue)
+        elif path == "/api/hub/watch_folders":
+            action = str(body.get("action") or "add").strip().lower()
+            if action == "add":
+                folder_p = str(body.get("path") or "").strip()
+                label = str(body.get("label") or "").strip()
+                res = _gguf_indexer.add_watch_folder(
+                    folder_p, label=label, scan_now=True
+                )
+                if res.get("success"):
+                    invalidate_local_models_cache()
+                self._send_json(res, status=200 if res.get("success") else 400)
+            elif action in ("remove", "unlink"):
+                folder_p = str(body.get("path") or "").strip()
+                res = _gguf_indexer.remove_watch_folder(folder_p)
+                if res.get("success"):
+                    invalidate_local_models_cache()
+                self._send_json(res, status=200 if res.get("success") else 400)
+            elif action == "set_runtime":
+                m_name = str(body.get("model") or body.get("name") or "").strip()
+                rt = str(body.get("runtime") or "").strip().lower()
+                res = _gguf_indexer.set_model_runtime(m_name, rt)
+                if res.get("success"):
+                    invalidate_local_models_cache()
+                self._send_json(res, status=200 if res.get("success") else 400)
+            else:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": f"Unknown watch_folders action: {action}",
+                    },
+                    status=400,
+                )
+        elif path == "/api/hub/reindex":
+            force = bool(body.get("force", False))
+            folders = (
+                body.get("folders") if isinstance(body.get("folders"), list) else None
+            )
+            res = _gguf_indexer.reindex(folders=folders, force=force)
+            invalidate_local_models_cache()
+            self._send_json(res)
+        elif path == "/api/hub/queue":
+            action = str(body.get("action") or "enqueue").strip().lower()
+            if action == "enqueue":
+                model_id = str(body.get("model_id") or body.get("id") or "").strip()
+                files = body.get("files") if isinstance(body.get("files"), list) else []
+                registry = str(body.get("registry") or "huggingface").strip().lower()
+                quant = str(body.get("quantization") or "").strip()
+                runtime = str(body.get("runtime") or "llama.cpp").strip().lower()
+                target_dir = str(body.get("target_dir") or "").strip() or None
+                res = _hub_download_mgr.enqueue(
+                    model_id=model_id,
+                    files=files,
+                    registry=registry,
+                    quantization=quant,
+                    runtime=runtime,
+                    target_dir=target_dir,
+                )
+                self._send_json(res, status=200 if res.get("success") else 400)
+            elif action == "pause":
+                jid = str(body.get("job_id") or "").strip()
+                res = _hub_download_mgr.pause(jid)
+                self._send_json(res, status=200 if res.get("success") else 404)
+            elif action == "resume":
+                jid = str(body.get("job_id") or "").strip()
+                res = _hub_download_mgr.resume(jid)
+                self._send_json(res, status=200 if res.get("success") else 400)
+            elif action == "cancel":
+                jid = str(body.get("job_id") or "").strip()
+                res = _hub_download_mgr.cancel(jid)
+                self._send_json(res, status=200 if res.get("success") else 404)
+            elif action == "remove":
+                jid = str(body.get("job_id") or "").strip()
+                res = _hub_download_mgr.remove(jid)
+                self._send_json(res, status=200 if res.get("success") else 400)
+            else:
+                self._send_json(
+                    {"success": False, "error": f"Unknown queue action: {action}"},
+                    status=400,
                 )
         # 4. Save Cloud Model (Dynamic Form)
         elif path == "/api/cloud/save_model":
@@ -10094,6 +11708,271 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     {"success": ok_s, "servers": existing, "live": live_info}
                 )
+        elif path == "/api/mcp/vault_secret":
+            raw_ref = str(body.get("ref") or "").strip()
+            secret_val = str(body.get("value") or "").strip()
+            clean_ref = re.sub(r"[^a-zA-Z0-9_\-:.]", "_", raw_ref).strip("_")
+            if not clean_ref or not secret_val:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Vault reference name and secret value are required.",
+                    },
+                    status=400,
+                )
+                return
+            try:
+                _mcp_vault.set_secret(clean_ref, secret_val)
+                self._send_json(
+                    {
+                        "success": True,
+                        "ref": clean_ref,
+                        "placeholder": f"${{VAULT:{clean_ref}}}",
+                        "vault_refs": _mcp_vault.list_refs(),
+                    }
+                )
+            except Exception as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
+        elif path == "/api/mcp/config_json":
+            raw_cfg = body.get("config")
+            if raw_cfg is None and isinstance(body.get("config_text"), str):
+                try:
+                    raw_cfg = json.loads(body["config_text"])
+                except json.JSONDecodeError as exc:
+                    self._send_json(
+                        {"success": False, "error": f"Invalid JSON syntax: {exc}"},
+                        status=400,
+                    )
+                    return
+            if not isinstance(raw_cfg, dict) or not isinstance(
+                raw_cfg.get("mcpServers"), dict
+            ):
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Config must be a JSON object with an 'mcpServers' object.",
+                    },
+                    status=400,
+                )
+                return
+
+            secret_findings = _mcp_hub_mod.detect_plaintext_secrets_in_mcp_config(
+                raw_cfg
+            )
+            if secret_findings:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": secret_findings[0]["reason"],
+                        "secret_findings": secret_findings,
+                    },
+                    status=400,
+                )
+                return
+
+            try:
+                new_servers = _mcp_hub_mod.mcp_json_to_servers_list(
+                    raw_cfg, allow_unpinned=True
+                )
+            except Exception as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
+                return
+
+            old_servers = load_mcp_servers()
+            diff = _mcp_hub_mod.diff_mcp_server_configs(old_servers, new_servers)
+            if bool(body.get("dry_run", False)):
+                self._send_json(
+                    {
+                        "success": True,
+                        "valid": True,
+                        "diff": diff,
+                        "servers_count": len(new_servers),
+                    }
+                )
+                return
+
+            is_confirm = bool(body.get("confirm") or body.get("confirmed"))
+            if not is_confirm:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Explicit user confirmation required (confirm: true).",
+                        "diff": diff,
+                    },
+                    status=403,
+                )
+                return
+
+            ok_save = save_mcp_servers(new_servers)
+            if not ok_save:
+                self._send_json(
+                    {"success": False, "error": "Failed to persist mcp_servers.json."},
+                    status=500,
+                )
+                return
+
+            new_by_name = {s["name"]: s for s in new_servers}
+            for removed_name in diff["removed"]:
+                _mcp_hub.disconnect_server(removed_name)
+            for mod_name in diff["modified"]:
+                if not new_by_name.get(mod_name, {}).get("enabled", True):
+                    _mcp_hub.disconnect_server(mod_name)
+
+            reconnect_results: Dict[str, Any] = {}
+            connect_changed = bool(body.get("connect_changed", True))
+            if connect_changed:
+                changed_names = list(diff["added"]) + list(diff["modified"])
+                for srv_name in changed_names:
+                    srv_cfg = new_by_name.get(srv_name)
+                    if not srv_cfg or not srv_cfg.get("enabled", True):
+                        continue
+                    try:
+                        reconnect_results[srv_name] = _mcp_hub.connect_server_config(
+                            srv_cfg,
+                            confirm_fn=lambda _req: True,
+                            allow_unpinned=True,
+                        )
+                    except Exception as exc:
+                        reconnect_results[srv_name] = {
+                            "connected": False,
+                            "error": str(exc),
+                        }
+
+            self._send_json(
+                {
+                    "success": True,
+                    "diff": diff,
+                    "config": _mcp_hub_mod.servers_list_to_mcp_json(new_servers),
+                    "servers": new_servers,
+                    "reconnect_results": reconnect_results,
+                }
+            )
+        elif path == "/api/mcp/probe":
+            is_confirm = bool(body.get("confirm") or body.get("confirmed"))
+            if not is_confirm:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Explicit user confirmation required (confirm: true).",
+                    },
+                    status=403,
+                )
+                return
+
+            target_servers: List[Dict[str, Any]] = []
+            raw_cfg = body.get("config")
+            if raw_cfg is None and isinstance(body.get("config_text"), str):
+                try:
+                    raw_cfg = json.loads(body["config_text"])
+                except json.JSONDecodeError as exc:
+                    self._send_json(
+                        {"success": False, "error": f"Invalid JSON syntax: {exc}"},
+                        status=400,
+                    )
+                    return
+
+            if raw_cfg is not None:
+                secret_findings = _mcp_hub_mod.detect_plaintext_secrets_in_mcp_config(
+                    raw_cfg
+                )
+                if secret_findings:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": secret_findings[0]["reason"],
+                            "secret_findings": secret_findings,
+                        },
+                        status=400,
+                    )
+                    return
+                try:
+                    parsed_servers = _mcp_hub_mod.mcp_json_to_servers_list(
+                        raw_cfg, allow_unpinned=True
+                    )
+                except Exception as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=400)
+                    return
+                requested_names = body.get("servers")
+                if isinstance(requested_names, list) and requested_names:
+                    req_set = {
+                        str(n).strip() for n in requested_names if str(n).strip()
+                    }
+                    target_servers = [
+                        s for s in parsed_servers if s.get("name") in req_set
+                    ]
+                else:
+                    old_servers = load_mcp_servers()
+                    diff = _mcp_hub_mod.diff_mcp_server_configs(
+                        old_servers, parsed_servers
+                    )
+                    changed_set = set(diff["added"]) | set(diff["modified"])
+                    if changed_set:
+                        target_servers = [
+                            s
+                            for s in parsed_servers
+                            if s.get("name") in changed_set and s.get("enabled", True)
+                        ]
+                    else:
+                        target_servers = [
+                            s for s in parsed_servers if s.get("enabled", True)
+                        ]
+            else:
+                srv_name = str(body.get("name") or "").strip()
+                saved = load_mcp_servers()
+                if srv_name:
+                    match = next((s for s in saved if s.get("name") == srv_name), None)
+                    if not match:
+                        self._send_json(
+                            {
+                                "success": False,
+                                "error": f"Unknown MCP server: {srv_name}",
+                            },
+                            status=404,
+                        )
+                        return
+                    target_servers = [match]
+                else:
+                    target_servers = [s for s in saved if s.get("enabled", True)]
+
+            if len(target_servers) > 10:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Probe supports at most 10 servers per request.",
+                    },
+                    status=400,
+                )
+                return
+
+            probe_results: List[Dict[str, Any]] = []
+            for srv_cfg in target_servers:
+                s_name = str(srv_cfg.get("name") or "")
+                try:
+                    res = _mcp_hub.probe_server_config(
+                        srv_cfg,
+                        confirm_fn=lambda _req: True,
+                        allow_unpinned=True,
+                        timeout_sec=15.0,
+                    )
+                    probe_results.append(res)
+                except Exception as exc:
+                    probe_results.append(
+                        {
+                            "name": s_name,
+                            "transport": str(srv_cfg.get("transport") or "stdio"),
+                            "ok": False,
+                            "tools_count": 0,
+                            "tools": [],
+                            "error": str(exc),
+                        }
+                    )
+            self._send_json(
+                {
+                    "success": True,
+                    "probed_count": len(probe_results),
+                    "results": probe_results,
+                }
+            )
         # 15. MCP Delete Server
         elif path == "/api/mcp/delete":
             name = body.get("name", "").strip()
@@ -10502,7 +12381,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 t_obj = _cowork_orchestrator._tasks.get(task_id)
                 if t_obj is not None:
                     task_summary = asdict(t_obj)
-                    proj_p = proj_p or t_obj.workspace_dir or ""
+                    if not proj_p and t_obj.workspace_dir:
+                        resolved_ws, ws_status, ws_err = _resolve_registered_workspace(
+                            str(t_obj.workspace_dir), require_existing_dir=True
+                        )
+                        if resolved_ws is None:
+                            self._send_json(
+                                {
+                                    "success": False,
+                                    "error": ws_err
+                                    or "Access denied: path is outside registered project workspaces and connected folders.",
+                                },
+                                status=ws_status,
+                            )
+                            return
+                        proj_p = str(resolved_ws)
             if not hist and sess_id and not task_summary:
                 hist = _chat_job_manager.load_session_history(sess_id, max_messages=12)
 
@@ -11417,12 +13310,26 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _build_status_payload(self) -> Dict[str, Any]:
         p_data = load_projects_data()
+        active_m = get_current_model()
+        try:
+            active_ctx = _get_adaptive_budget(
+                is_cloud=bool(is_cloud_model(active_m)),
+                deep_mode=False,
+                has_project=bool(p_data.get("active_project", "")),
+            ).num_ctx
+        except Exception:
+            active_ctx = 16384
         return {
             "version": get_pai_version(),
-            "active_model": get_current_model(),
+            "active_model": active_m,
             "active_project": p_data.get("active_project", ""),
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
+            "vision_ready": is_vision_model_installed(),
+            "active_model_vision": is_model_vision_capable(
+                active_m, allow_ollama_probe=False
+            ),
+            "active_context_window": active_ctx,
             "status": "ready",
         }
 
@@ -11529,14 +13436,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.wfile.write(b": background-ready\n\n")
                 self.wfile.flush()
 
-            wait_timeout = 25.0 if is_background else 15.0
+            keepalive_interval = (
+                _SSE_BG_KEEPALIVE_SEC if is_background else _SSE_FG_KEEPALIVE_SEC
+            )
+            last_write_at = time.monotonic()
             while True:
+                if _is_socket_closed(self.connection):
+                    return
+
                 batch, cursor, closed = _bridge_event_bus.wait_for_events(
                     after_seq=cursor,
-                    timeout=wait_timeout,
+                    timeout=_SSE_WAIT_SLICE_SEC,
                     background_only=is_background,
                 )
                 if closed:
+                    return
+                if _is_socket_closed(self.connection):
                     return
 
                 wrote_any = False
@@ -11550,7 +13465,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     wrote_any = True
 
                 now = time.monotonic()
-                if not is_background and (now - last_periodic_refresh) >= 20.0:
+                if (
+                    not is_background
+                    and (now - last_periodic_refresh) >= _SSE_PERIODIC_REFRESH_SEC
+                ):
                     last_periodic_refresh = now
                     health_payload = self._build_status_payload()
                     h_json = json.dumps(
@@ -11587,9 +13505,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         self.wfile.flush()
                         wrote_any = True
 
-                if not wrote_any:
+                if wrote_any:
+                    last_write_at = time.monotonic()
+                elif (now - last_write_at) >= keepalive_interval:
                     self.wfile.write(b": keepalive\n\n")
                     self.wfile.flush()
+                    last_write_at = time.monotonic()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             _log.debug("_handle_events_stream client disconnected", exc_info=True)
             return
@@ -11598,14 +13519,37 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _handle_get_models(self) -> None:
         local_models, ollama_online = get_all_installed_local_models()
+        for m in local_models:
+            m["supports_vision"] = is_model_vision_capable(
+                m.get("name", ""), allow_ollama_probe=ollama_online
+            )
         # Return only cloud models that have active API keys configured
         cloud_models = [cm for cm in list_available_cloud_models() if cm.get("has_key")]
+        for cm in cloud_models:
+            cm["supports_vision"] = is_model_vision_capable(
+                cm.get("id") or cm.get("name") or "", allow_ollama_probe=False
+            )
+        active_m = get_current_model()
+        vision_ready = any(m.get("supports_vision") for m in local_models) or (
+            is_internet_enabled()
+            and any(cm.get("supports_vision") for cm in cloud_models)
+        )
+        try:
+            active_ctx = _get_adaptive_budget(
+                is_cloud=bool(is_cloud_model(active_m)),
+                deep_mode=False,
+                has_project=False,
+            ).num_ctx
+        except Exception:
+            active_ctx = 16384
         self._send_json(
             {
                 "ollama_online": ollama_online,
                 "local_models": local_models,
                 "cloud_models": cloud_models,
-                "active_model": get_current_model(),
+                "active_model": active_m,
+                "vision_ready": vision_ready,
+                "active_context_window": active_ctx,
             }
         )
 
@@ -11688,7 +13632,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             }
         )
 
-    def _handle_doctor(self) -> None:
+    def _collect_doctor_payload(self) -> Dict[str, Any]:
         # Live Deep Hardware inspection (Physical RAM, Commit Charge, VRAM, CPU ISA)
         hw = detect_system_hardware()
         deep = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
@@ -11698,25 +13642,328 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if mem.get("avail_phys_mb") is not None
             else hw.get("ram_avail_gb", hw["ram_total_gb"])
         )
+        return {
+            "platform": hw["os"],
+            "platform_os": platform_ops.get_platform_os(),
+            "python_version": sys.version.split()[0],
+            "ram": {
+                "total_gb": hw["ram_total_gb"],
+                "available_gb": avail_gb,
+                "commit_total_mb": mem.get("commit_total_mb"),
+                "commit_limit_mb": mem.get("commit_limit_mb"),
+                "commit_pct": mem.get("commit_pct"),
+            },
+            "hardware": hw,
+            "deep_hardware": deep,
+            "internet_enabled": is_internet_enabled(),
+            "factcheck_enabled": is_factcheck_enabled(),
+            "active_model": get_current_model(),
+        }
+
+    def _handle_doctor(self) -> None:
+        self._send_json(self._collect_doctor_payload())
+
+    def _redact_log_entry(
+        self, entry: Dict[str, Any], extra_secrets: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        safe_entry = dict(entry)
+        safe_entry["message"] = redact_diagnostics_text(
+            str(entry.get("message", "")), extra_secrets=extra_secrets
+        )
+        safe_entry["source"] = redact_diagnostics_text(
+            str(entry.get("source", "bridge-server")), extra_secrets=extra_secrets
+        )
+        return safe_entry
+
+    def _handle_logs_query(self, query_params: Dict[str, List[str]]) -> None:
+        level = (query_params.get("level", [""])[0] or "").strip()
+        source = (query_params.get("source", [""])[0] or "").strip()
+        q_text = (query_params.get("q", [""])[0] or "").strip()
+        try:
+            limit = int(query_params.get("limit", ["200"])[0] or 200)
+        except (ValueError, TypeError):
+            limit = 200
+        try:
+            after_id = int(query_params.get("after_id", ["0"])[0] or 0)
+        except (ValueError, TypeError):
+            after_id = 0
+
+        entries, total = _bridge_log_store.query(
+            level=level,
+            source=source,
+            q=q_text,
+            limit=limit,
+            after_id=after_id,
+        )
+        extra_secrets = _collect_known_runtime_secrets()
+        safe_entries = [
+            self._redact_log_entry(entry, extra_secrets=extra_secrets)
+            for entry in entries
+        ]
         self._send_json(
             {
-                "platform": hw["os"],
-                "platform_os": platform_ops.get_platform_os(),
-                "python_version": sys.version.split()[0],
-                "ram": {
-                    "total_gb": hw["ram_total_gb"],
-                    "available_gb": avail_gb,
-                    "commit_total_mb": mem.get("commit_total_mb"),
-                    "commit_limit_mb": mem.get("commit_limit_mb"),
-                    "commit_pct": mem.get("commit_pct"),
-                },
-                "hardware": hw,
-                "deep_hardware": deep,
-                "internet_enabled": is_internet_enabled(),
-                "factcheck_enabled": is_factcheck_enabled(),
-                "active_model": get_current_model(),
+                "success": True,
+                "entries": safe_entries,
+                "total_buffered": total,
+                "log_file": "~/.pai/logs/bridge.log",
             }
         )
+
+    def _handle_logs_stream(self, query_params: Dict[str, List[str]]) -> None:
+        sub_q = _bridge_log_store.subscribe()
+        if sub_q is None:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": f"Too many concurrent log stream clients (max {_MAX_LOG_STREAM_CLIENTS})",
+                },
+                status=429,
+            )
+            return
+
+        level = (query_params.get("level", [""])[0] or "").strip()
+        norm_lvl = (
+            _normalize_log_level(level) if level and level.upper() != "ALL" else ""
+        )
+        source_f = (query_params.get("source", [""])[0] or "").strip().lower()
+        q_f = (query_params.get("q", [""])[0] or "").strip().lower()
+        try:
+            after_id = int(query_params.get("after_id", ["0"])[0] or 0)
+        except (ValueError, TypeError):
+            after_id = 0
+        try:
+            tail = max(0, min(int(query_params.get("tail", ["100"])[0] or 100), 500))
+        except (ValueError, TypeError):
+            tail = 100
+
+        def _matches(entry: Dict[str, Any]) -> bool:
+            if norm_lvl and entry.get("level") != norm_lvl:
+                return False
+            if source_f and source_f not in str(entry.get("source", "")).lower():
+                return False
+            if q_f:
+                hay = f"{entry.get('level', '')} {entry.get('source', '')} {entry.get('message', '')}".lower()
+                if q_f not in hay:
+                    return False
+            return True
+
+        extra_secrets = _collect_known_runtime_secrets()
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self._send_cors_headers()
+            self.end_headers()
+            self.close_connection = True
+
+            last_sent_id = after_id
+            if tail > 0:
+                initial_entries, _ = _bridge_log_store.query(
+                    level=level,
+                    source=source_f,
+                    q=q_f,
+                    limit=tail,
+                    after_id=after_id,
+                )
+                for item in initial_entries:
+                    safe_item = self._redact_log_entry(
+                        item, extra_secrets=extra_secrets
+                    )
+                    payload = (
+                        f"data: {json.dumps(safe_item, ensure_ascii=False)}\n\n".encode(
+                            "utf-8"
+                        )
+                    )
+                    self.wfile.write(payload)
+                    last_sent_id = max(last_sent_id, int(item.get("id", 0)))
+                self.wfile.flush()
+            else:
+                self.wfile.write(b": connected\n\n")
+                self.wfile.flush()
+
+            last_keepalive = time.monotonic()
+            while True:
+                if getattr(self.server, "_BaseServer__shutdown_request", False):
+                    break
+                # Detect peer disconnect promptly without waiting for next keepalive
+                try:
+                    rlist, _, xlist = select.select(
+                        [self.connection], [], [self.connection], 0
+                    )
+                    if xlist:
+                        break
+                    if rlist:
+                        peek = self.connection.recv(1, socket.MSG_PEEK)
+                        if not peek:
+                            break
+                except OSError:
+                    break
+                try:
+                    entry = sub_q.get(timeout=0.25)
+                except queue.Empty:
+                    now_m = time.monotonic()
+                    if now_m - last_keepalive >= 15.0:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                        last_keepalive = now_m
+                    continue
+                eid = int(entry.get("id", 0))
+                if eid <= last_sent_id:
+                    continue
+                if not _matches(entry):
+                    continue
+                safe_entry = self._redact_log_entry(entry, extra_secrets=extra_secrets)
+                payload = (
+                    f"data: {json.dumps(safe_entry, ensure_ascii=False)}\n\n".encode(
+                        "utf-8"
+                    )
+                )
+                self.wfile.write(payload)
+                self.wfile.flush()
+                last_sent_id = eid
+                last_keepalive = time.monotonic()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            _bridge_log_store.unsubscribe(sub_q)
+
+    def _handle_diagnostics_bundle(
+        self, query_params: Optional[Dict[str, List[str]]] = None
+    ) -> None:
+        extra_secrets = _collect_known_runtime_secrets()
+        fmt = ((query_params or {}).get("format", [""])[0] or "").strip().lower()
+
+        try:
+            doctor_data = redact_diagnostics_value(
+                self._collect_doctor_payload(), extra_secrets=extra_secrets
+            )
+        except Exception as exc:
+            doctor_data = {
+                "error": redact_diagnostics_text(str(exc), extra_secrets=extra_secrets)
+            }
+
+        try:
+            sidecars_raw = {
+                "success": True,
+                **_get_active_sidecar_manager().sidecar_status_summary(),
+            }
+            sidecars_data = redact_diagnostics_value(
+                sidecars_raw, extra_secrets=extra_secrets
+            )
+        except Exception as exc:
+            sidecars_data = {
+                "error": redact_diagnostics_text(str(exc), extra_secrets=extra_secrets)
+            }
+
+        try:
+            traces_raw = _trace_collector.query_recent_spans(limit=60)
+            traces_data = redact_diagnostics_value(
+                {"success": True, "spans": traces_raw}, extra_secrets=extra_secrets
+            )
+        except Exception as exc:
+            traces_data = {
+                "error": redact_diagnostics_text(str(exc), extra_secrets=extra_secrets),
+                "spans": [],
+            }
+
+        metadata = redact_diagnostics_value(
+            {
+                "bundle_schema": "hugur-diagnostics-v1",
+                "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "app_version": get_pai_version(),
+                "platform": platform.system(),
+                "python_version": sys.version.split()[0],
+                "files": [
+                    "doctor.json",
+                    "sidecars.json",
+                    "traces.json",
+                    "bridge.log",
+                    "metadata.json",
+                ],
+            },
+            extra_secrets=extra_secrets,
+        )
+
+        if fmt == "json":
+            recent_logs, total_buffered = _bridge_log_store.query(limit=500)
+            redacted_logs = [
+                self._redact_log_entry(entry, extra_secrets=extra_secrets)
+                for entry in recent_logs
+            ]
+            json_payload = {
+                "success": True,
+                "schema_version": "1.0",
+                "bundle_schema": "hugur-diagnostics-v1",
+                "generated_at": metadata.get("generated_at", ""),
+                "app_version": metadata.get("app_version", ""),
+                "doctor": doctor_data,
+                "sidecars": sidecars_data,
+                "traces": traces_data.get("spans", []),
+                "logs": redacted_logs,
+                "log_meta": {
+                    "exported_count": len(redacted_logs),
+                    "total_buffered": total_buffered,
+                    "log_file": "~/.pai/logs/bridge.log",
+                },
+                "metadata": metadata,
+            }
+            body = json.dumps(json_payload, indent=2, ensure_ascii=False).encode(
+                "utf-8"
+            )
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(body)
+            except (
+                BrokenPipeError,
+                ConnectionResetError,
+                ConnectionAbortedError,
+                OSError,
+            ):
+                pass
+            return
+
+        raw_log_text = _bridge_log_store.tail_log_file(
+            max_bytes=_DIAGNOSTICS_LOG_TAIL_BYTES
+        )
+        redacted_log_text = redact_diagnostics_text(
+            raw_log_text, extra_secrets=extra_secrets
+        )
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(
+                "doctor.json", json.dumps(doctor_data, indent=2, ensure_ascii=False)
+            )
+            zf.writestr(
+                "sidecars.json", json.dumps(sidecars_data, indent=2, ensure_ascii=False)
+            )
+            zf.writestr(
+                "traces.json", json.dumps(traces_data, indent=2, ensure_ascii=False)
+            )
+            zf.writestr("bridge.log", redacted_log_text)
+            zf.writestr(
+                "metadata.json", json.dumps(metadata, indent=2, ensure_ascii=False)
+            )
+
+        zip_bytes = buf.getvalue()
+        fname = f"hugur-diagnostics-{time.strftime('%Y%m%d-%H%M%S')}.zip"
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+            self.send_header("Content-Length", str(len(zip_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self._send_cors_headers()
+            self.end_headers()
+            self.wfile.write(zip_bytes)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
 
     def _handle_projects_list(self) -> None:
         data = load_projects_data()
@@ -11791,21 +14038,57 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         )
 
     def _handle_project_set_active(self, body: Dict[str, Any]) -> None:
-        target = (body.get("path") or body.get("name") or "").strip()
+        target = str(body.get("path") or body.get("name") or "").strip()
         data = load_projects_data()
         matched_path = ""
         if target:
             target_norm = os.path.normcase(os.path.normpath(target))
+            try:
+                target_resolved = Path(os.path.expanduser(target)).resolve()
+            except (OSError, ValueError):
+                target_resolved = None
             for p in data.get("projects", []):
-                p_norm = os.path.normcase(os.path.normpath(p.get("path", "")))
+                if not isinstance(p, dict):
+                    continue
+                proj_path = str(p.get("path") or "").strip()
+                p_norm = (
+                    os.path.normcase(os.path.normpath(proj_path)) if proj_path else ""
+                )
+                try:
+                    p_resolved = (
+                        Path(os.path.expanduser(proj_path)).resolve()
+                        if proj_path
+                        else None
+                    )
+                except (OSError, ValueError):
+                    p_resolved = None
                 if (
-                    p_norm == target_norm
-                    or p.get("name", "").strip().lower() == target.lower()
+                    (p_norm and p_norm == target_norm)
+                    or str(p.get("name") or "").strip().lower() == target.lower()
+                    or (
+                        target_resolved is not None
+                        and p_resolved is not None
+                        and p_resolved == target_resolved
+                    )
                 ):
-                    matched_path = p.get("path", "")
+                    matched_path = proj_path
                     break
-            if not matched_path and Path(target).is_dir():
-                matched_path = str(Path(target).resolve())
+
+            candidate_to_verify = matched_path or target
+            resolved, ws_status, ws_err = _resolve_registered_workspace(
+                candidate_to_verify, require_existing_dir=True
+            )
+            if resolved is None:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": ws_err
+                        or "Access denied: path is outside registered project workspaces and connected folders.",
+                    },
+                    status=ws_status,
+                )
+                return
+            matched_path = str(resolved)
         data["active_project"] = matched_path
         save_projects_data(data)
         self._send_json({"success": True, "active_project": matched_path})
@@ -13212,6 +15495,42 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
         self._send_json({"success": True, "skill": s_id, "enabled": val})
 
+    def _handle_hub_queue_stream(self) -> None:
+        """Streams Model Hub download queue progress & SHA-256 verification events via SSE."""
+        import queue as _queue
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self._send_cors_headers()
+        self.end_headers()
+        self.close_connection = True
+
+        sub_q = _hub_download_mgr.subscribe()
+        try:
+            init_payload = {
+                "type": "snapshot",
+                "jobs": _hub_download_mgr.list_jobs(),
+                "ts": time.time(),
+            }
+            self.wfile.write(f"data: {json.dumps(init_payload)}\n\n".encode("utf-8"))
+            self.wfile.flush()
+            deadline = time.time() + 120.0
+            while time.time() < deadline:
+                try:
+                    ev = sub_q.get(timeout=5.0)
+                    self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                except _queue.Empty:
+                    # Heartbeat comment to keep stream alive and detect client disconnect
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except Exception as exc:
+            append_log(f"[HubQueueSSE] Stream closed: {exc}")
+        finally:
+            _hub_download_mgr.unsubscribe(sub_q)
+
     def _handle_pull_model(self, body: Dict[str, Any]) -> None:
         """Stream model download progress back to frontend via SSE."""
         model_name = body.get("model", "").strip()
@@ -13823,35 +16142,53 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if not raw_prompt:
             raw_prompt = "Please analyze and summarize the attached document(s)."
 
-        # Inject attached documents & images into prompt context
-        images_for_ollama = []
+        # Resolve attached images server-side from local vault (or legacy inline image_base64)
+        # and stage document attachments for context-budget-aware inline/auto-chunk injection.
+        images_for_ollama: List[str] = []
+        image_att_notes: List[str] = []
+        pending_doc_attachments: List[Dict[str, Any]] = []
         attachments = body.get("attachments", [])
+        req_session_id = str(body.get("session_id") or "default_session")
+        vault = get_attachment_vault()
         if attachments and isinstance(attachments, list):
-            att_blocks = []
             for att in attachments:
+                if not isinstance(att, dict):
+                    continue
                 a_name = att.get("name") or att.get("filename") or "document"
-                a_type = att.get("type", "file")
+                a_type = str(att.get("type") or "file").lower()
+                att_id = att.get("attachment_id") or ""
+                att_sid = str(att.get("session_id") or req_session_id)
                 b64_img = att.get("image_base64")
+                if (
+                    not b64_img
+                    and att_id
+                    and (a_type == "image" or a_type in _VAULT_IMAGE_EXTENSIONS)
+                ):
+                    loaded = vault.load_image_base64(att_sid, att_id)
+                    if loaded:
+                        b64_img = loaded[0]
                 if b64_img:
                     images_for_ollama.append(b64_img)
-                    att_blocks.append(
-                        f"[ATTACHED IMAGE: {a_name}] (Visual inspection data)"
+                    image_att_notes.append(
+                        f"[ATTACHED IMAGE: {a_name}] (Full-resolution visual inspection data attached)"
                     )
                 else:
-                    a_content = (att.get("content") or "").strip()
-                    if a_content:
-                        att_blocks.append(
-                            f"[ATTACHED DOCUMENT: {a_name} (Format: {a_type})]\n"
-                            f"--- Content Begin ---\n"
-                            f"{a_content}\n"
-                            f"--- Content End ---"
-                        )
-            if att_blocks:
-                raw_prompt = (
-                    f"The user has attached the following file(s) for your review:\n\n"
-                    f"{chr(10).join(att_blocks)}\n\n"
-                    f"User Instruction / Query:\n{raw_prompt}"
-                )
+                    pending_doc_attachments.append(
+                        {
+                            "attachment_id": att_id,
+                            "session_id": att_sid,
+                            "name": a_name,
+                            "type": a_type,
+                            "fit_mode": str(
+                                att.get("fit_mode")
+                                or att.get("recommended_fit_mode")
+                                or ""
+                            ).lower(),
+                            "token_estimate": int(att.get("token_estimate") or 0),
+                            "content": (att.get("content") or "").strip(),
+                        }
+                    )
+        attachment_retrieval_query = raw_prompt
 
         # Resolve ECC workflow slash commands (/tdd, /code-review, /build-fix, /plan, etc.)
         ecc_cmd_eval = resolve_ecc_slash_command(raw_prompt)
@@ -15075,6 +17412,93 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             has_project=bool(project_path),
         )
         ctx_size = ctx_budget.num_ctx
+
+        # Resolve document attachments against ctx_budget.num_ctx (Inline vs Local Auto-Chunk Retrieval)
+        resolved_att_blocks: List[str] = list(image_att_notes)
+        if pending_doc_attachments:
+            total_doc_tokens = 0
+            for d_att in pending_doc_attachments:
+                d_toks = d_att["token_estimate"]
+                if d_toks <= 0:
+                    if d_att["attachment_id"]:
+                        d_meta = vault.get_metadata(
+                            d_att["session_id"], d_att["attachment_id"]
+                        )
+                        if d_meta:
+                            d_toks = int(d_meta.get("token_estimate") or 0)
+                    elif d_att["content"]:
+                        d_toks = _vault_estimate_tokens(d_att["content"])
+                d_att["token_estimate"] = d_toks
+                total_doc_tokens += d_toks
+
+            doc_budget_total = max(1500, int(ctx_size * 0.55))
+            per_doc_budget = max(
+                1000, doc_budget_total // max(1, len(pending_doc_attachments))
+            )
+            exceeds_window_total = total_doc_tokens > ctx_size
+
+            for d_att in pending_doc_attachments:
+                a_name = d_att["name"]
+                a_type = d_att["type"]
+                att_id = d_att["attachment_id"]
+                att_sid = d_att["session_id"]
+                use_chunking = (
+                    d_att["fit_mode"] == "auto_chunk"
+                    or d_att["token_estimate"] > ctx_size
+                    or exceeds_window_total
+                )
+                if att_id and use_chunking:
+                    chunks = vault.retrieve_relevant_chunks(
+                        att_sid,
+                        att_id,
+                        query=attachment_retrieval_query,
+                        token_budget=per_doc_budget,
+                        top_k=8,
+                    )
+                    if chunks:
+                        chunk_texts = []
+                        for ch in chunks:
+                            sec_lbl = (
+                                ch.get("section")
+                                or f"Chunk {ch.get('chunk_id', 0) + 1}"
+                            )
+                            chunk_texts.append(f"[{sec_lbl}]\n{ch.get('text', '')}")
+                        resolved_att_blocks.append(
+                            f"[ATTACHED DOCUMENT (Auto-Chunk Retrieved {len(chunks)} relevant passages): {a_name} (Format: {a_type})]\n"
+                            f"--- Relevant Excerpts Begin ---\n"
+                            + "\n\n".join(chunk_texts)
+                            + "\n--- Relevant Excerpts End ---"
+                        )
+                        continue
+                # Inline mode (or small document fitting within context budget)
+                a_content = ""
+                if att_id:
+                    a_content = (
+                        vault.load_document_text(att_sid, att_id) or ""
+                    ).strip()
+                if not a_content:
+                    a_content = d_att["content"]
+                if a_content:
+                    max_inline_chars = max(4000, per_doc_budget * 4)
+                    if len(a_content) > max_inline_chars and not use_chunking:
+                        a_content = a_content[:max_inline_chars]
+                    resolved_att_blocks.append(
+                        f"[ATTACHED DOCUMENT: {a_name} (Format: {a_type})]\n"
+                        f"--- Content Begin ---\n"
+                        f"{a_content}\n"
+                        f"--- Content End ---"
+                    )
+
+        if resolved_att_blocks:
+            att_prefix = (
+                "The user has attached the following file(s) for your review:\n\n"
+                + "\n\n".join(resolved_att_blocks)
+                + "\n\nUser Instruction / Query:\n"
+            )
+            raw_prompt = f"{att_prefix}{raw_prompt}"
+            if not effective_history:
+                contextual_prompt = f"{att_prefix}{contextual_prompt}"
+
         temp_val = float(body.get("temperature", 0.3))
         deep_graph_mermaid = ""
 
@@ -15222,6 +17646,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         stream_cb = _on_stream_token if task_id else None
         reset_cb = _reset_stream_state if task_id else None
         abort_cb = _is_job_aborted if task_id else None
+        turn_t0 = time.monotonic()
+        local_metrics: Dict[str, Any] = {}
 
         def _invoke_active_llm(
             sys_p: str, usr_p: str, allow_stream: bool = False
@@ -15241,6 +17667,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     on_reset=rcb,
                     abort_fn=abort_cb,
                     virtual_route=False,
+                    metrics_out=local_metrics,
                 )
                 return ok_d, rep_d
             if can_use_cloud and (is_cloud_model(model) or is_virtual):
@@ -15249,6 +17676,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     model=model,
                     temperature=temp_val,
                     max_tokens=ctx_budget.max_tokens,
+                    images=images_for_ollama or None,
                     on_token=cb,
                 )
                 if ok_c and str(rep_c).strip():
@@ -15268,6 +17696,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     on_reset=rcb,
                     abort_fn=abort_cb,
                     virtual_route=True,
+                    metrics_out=local_metrics,
                 )
                 return ok_v, rep_v
             return False, ""
@@ -15455,6 +17884,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 on_reset=reset_cb,
                 abort_fn=abort_cb,
                 virtual_route=False,
+                metrics_out=local_metrics,
             )
             if ok_l:
                 reply_text = res_l
@@ -15470,6 +17900,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     prompt=prompt,
                     model=model,
                     temperature=temp_val,
+                    images=images_for_ollama or None,
                     on_token=stream_cb,
                     on_reset=reset_cb,
                     abort_fn=abort_cb,
@@ -15487,7 +17918,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not used_cloud and not reply_text:
                 # If no cloud keys or cloud failed/throttled or offline: engage Local Model Intelligence Algorithm
                 if installed_names:
-                    if req_model_lower == "fusion" and len(installed_names) >= 2:
+                    if (
+                        req_model_lower == "fusion"
+                        and len(installed_names) >= 2
+                        and not images_for_ollama
+                    ):
                         fast_m = resolve_local_virtual_model(
                             "auto:fast", installed_names
                         )
@@ -15510,6 +17945,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         local_target = resolve_local_virtual_model(
                             model, installed_names
                         )
+                        if images_for_ollama and not is_model_vision_capable(
+                            local_target, allow_ollama_probe=False
+                        ):
+                            vision_local = next(
+                                (
+                                    n
+                                    for n in installed_names
+                                    if is_model_vision_capable(
+                                        n, allow_ollama_probe=False
+                                    )
+                                ),
+                                None,
+                            )
+                            if vision_local:
+                                local_target = vision_local
                         ok_l, res_l, actual_model_used = _execute_local_with_failover(
                             local_target,
                             installed_names,
@@ -15521,6 +17971,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             on_reset=reset_cb,
                             abort_fn=abort_cb,
                             virtual_route=True,
+                            metrics_out=local_metrics,
                         )
                         if ok_l:
                             reply_text = res_l
@@ -15538,6 +17989,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             prompt=prompt,
                             model=model,
                             temperature=temp_val,
+                            images=images_for_ollama or None,
                             on_token=stream_cb,
                         )
                         if ok_cloud:
@@ -15571,6 +18023,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         on_reset=reset_cb,
                         abort_fn=abort_cb,
                         virtual_route=True,
+                        metrics_out=local_metrics,
                     )
                     actual_model_used = f"{used_fb} (offline fallback)"
                     if ok_l:
@@ -15587,6 +18040,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     prompt=prompt,
                     model=model,
                     temperature=temp_val,
+                    images=images_for_ollama or None,
                     on_token=stream_cb,
                     on_reset=reset_cb,
                     abort_fn=abort_cb,
@@ -15621,6 +18075,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             on_reset=reset_cb,
                             abort_fn=abort_cb,
                             virtual_route=True,
+                            metrics_out=local_metrics,
                         )
                         actual_model_used = f"{used_fb} (local fallback)"
                         if ok_l:
@@ -15632,16 +18087,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         else:
             # 4. Other Local Ollama Model
-            server_ok = ensure_ollama_server(timeout=8.0)
-            if not server_ok:
-                return {
-                    "success": False,
-                    "error": (
-                        "Local AI service (Ollama) is not running on 127.0.0.1:11434 and could not be started automatically. "
-                        "Please ensure Ollama is running, or switch to a Cloud AI model in the Cloud AI tab."
-                    ),
-                }
-
             if installed_names and model not in installed_names:
                 model = resolve_local_virtual_model("auto", installed_names)
                 set_current_model(model)
@@ -15657,6 +18102,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 on_reset=reset_cb,
                 abort_fn=abort_cb,
                 virtual_route=False,
+                metrics_out=local_metrics,
             )
             if ok_l:
                 reply_text = res_l
@@ -16128,6 +18574,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     exc_info=True,
                 )
 
+        fallback_elapsed_ms = (
+            round((time.monotonic() - turn_t0) * 1000.0, 1)
+            if "turn_t0" in locals()
+            else None
+        )
+        inferred_engine = (
+            "cloud" if (not local_metrics and is_cloud_model(actual_model_used)) else ""
+        )
+        inference_telemetry = _normalize_inference_telemetry(
+            local_metrics if "local_metrics" in locals() else None,
+            fallback_elapsed_ms=fallback_elapsed_ms,
+            model=actual_model_used,
+            engine=inferred_engine,
+        )
+
         return {
             "success": True,
             "response": reply_text,
@@ -16142,6 +18603,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "context_telemetry": _safe_asdict(ctx_telemetry)
             if "ctx_telemetry" in locals()
             else None,
+            "inference_telemetry": inference_telemetry,
             "context_mode": context_mode_eval.mode
             if "context_mode_eval" in locals()
             else "chat",
@@ -16481,6 +18943,8 @@ def _persist_chat_turn_and_enrich(
         "workspace_attached": bool(_tr_meta.get("attach_workspace", False)),
         "model": res.get("model", fallback_model),
         "openui_profile": res.get("openui_profile", "off"),
+        "inference_telemetry": res.get("inference_telemetry"),
+        "context_telemetry": res.get("context_telemetry"),
         "timestamp": time.strftime("%I:%M %p"),
     }
     dag_parent = body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
@@ -18041,7 +20505,6 @@ class OpenAILocalServer:
 
     def _save_config(self) -> None:
         try:
-            self._config_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
                 "port": self.port,
                 "require_auth": self.require_auth,
@@ -18050,14 +20513,13 @@ class OpenAILocalServer:
                 "cors_allowed_origins": list(self.cors_allowed_origins),
                 "auto_start": self.auto_start,
             }
-            tmp_path = self._config_path.with_suffix(".json.tmp")
-            tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-            try:
-                if os.name != "nt":
-                    os.chmod(tmp_path, 0o600)
-            except OSError:
-                pass
-            os.replace(tmp_path, self._config_path)
+            _atomic_io_mod.atomic_write_json(
+                self._config_path,
+                payload,
+                indent=2,
+                ensure_ascii=True,
+                mode=0o600,
+            )
         except Exception:
             _log.warning("OpenAILocalServer._save_config failed", exc_info=True)
 
@@ -18200,6 +20662,111 @@ class OpenAILocalServer:
                 "log_count": len(self._logs),
             }
 
+    @staticmethod
+    def _stop_listener(
+        httpd: Optional[_LoopbackOpenAIHTTPServer],
+        thread: Optional[threading.Thread],
+    ) -> None:
+        if httpd is not None:
+            try:
+                httpd.shutdown()
+            except Exception:
+                _log.debug(
+                    "OpenAILocalServer._stop_listener: httpd.shutdown failed",
+                    exc_info=True,
+                )
+            try:
+                httpd.server_close()
+            except Exception:
+                _log.debug(
+                    "OpenAILocalServer._stop_listener: httpd.server_close failed",
+                    exc_info=True,
+                )
+        if (
+            thread is not None
+            and thread.is_alive()
+            and thread is not threading.current_thread()
+        ):
+            thread.join(timeout=2.0)
+
+    def _apply_staged_config(self, staged_config: Dict[str, Any]) -> None:
+        if "require_auth" in staged_config:
+            self.require_auth = bool(staged_config["require_auth"])
+        if "cors_enabled" in staged_config:
+            self.cors_enabled = bool(staged_config["cors_enabled"])
+        if "cors_allowed_origins" in staged_config:
+            self.cors_allowed_origins = list(staged_config["cors_allowed_origins"])
+        if "auto_start" in staged_config:
+            self.auto_start = bool(staged_config["auto_start"])
+        if "api_key" in staged_config:
+            self.api_key = str(staged_config["api_key"])
+
+    def _unlocked_start(
+        self,
+        target_port: int,
+        staged_config: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Bind target_port before stopping any active listener (caller holds self._lock)."""
+        if self.is_running and self._bound_port == target_port:
+            if staged_config is not None:
+                self._apply_staged_config(staged_config)
+                self._save_config()
+            self._last_error = ""
+            self._suggested_port = None
+            return self._unlocked_status()
+
+        try:
+            new_httpd = _LoopbackOpenAIHTTPServer(
+                (self.host, target_port), OpenAILocalHandler, self
+            )
+        except OSError as exc:
+            is_conflict = (
+                exc.errno in (errno.EADDRINUSE, 10048, 10013)
+                or getattr(exc, "winerror", None) in (10048, 10013)
+                or "address already in use" in str(exc).lower()
+            )
+            alt_port = _find_free_loopback_port(target_port) if is_conflict else None
+            err_msg = (
+                f"Port {target_port} is already in use on {self.host}. Switch to port {alt_port}?"
+                if is_conflict and alt_port
+                else f"Failed to bind {self.host}:{target_port}: {exc}"
+            )
+            self._last_error = err_msg
+            self._suggested_port = alt_port
+            status = self._unlocked_status()
+            status.update(
+                {
+                    "success": False,
+                    "port_conflict": is_conflict,
+                    "suggested_port": alt_port,
+                    "error": err_msg,
+                }
+            )
+            return status
+
+        old_httpd = self._httpd
+        old_thread = self._thread
+
+        if staged_config is not None:
+            self._apply_staged_config(staged_config)
+        self.port = target_port
+        self._bound_port = int(new_httpd.server_address[1])
+        self._httpd = new_httpd
+        self._last_error = ""
+        self._suggested_port = None
+        new_thread = threading.Thread(
+            target=new_httpd.serve_forever,
+            name=f"hugur-openai-loopback-{self._bound_port}",
+            daemon=True,
+        )
+        self._thread = new_thread
+        new_thread.start()
+        self._save_config()
+
+        # Close the superseded listener cleanly after swapping references
+        self._stop_listener(old_httpd, old_thread)
+        return self._unlocked_status()
+
     def start(self, port: Optional[Any] = None) -> Dict[str, Any]:
         with self._lock:
             target_port = self.port
@@ -18220,55 +20787,7 @@ class OpenAILocalServer:
                         "error": "Port must be a valid integer.",
                     }
 
-            if self.is_running:
-                if self._bound_port == target_port:
-                    self._last_error = ""
-                    self._suggested_port = None
-                    return self._unlocked_status()
-                self._unlocked_stop()
-
-            try:
-                httpd = _LoopbackOpenAIHTTPServer(
-                    (self.host, target_port), OpenAILocalHandler, self
-                )
-            except OSError as exc:
-                is_conflict = (
-                    exc.errno in (errno.EADDRINUSE, 10048, 10013)
-                    or getattr(exc, "winerror", None) in (10048, 10013)
-                    or "address already in use" in str(exc).lower()
-                )
-                alt_port = (
-                    _find_free_loopback_port(target_port) if is_conflict else None
-                )
-                err_msg = (
-                    f"Port {target_port} is already in use on {self.host}. Switch to port {alt_port}?"
-                    if is_conflict and alt_port
-                    else f"Failed to bind {self.host}:{target_port}: {exc}"
-                )
-                self._last_error = err_msg
-                self._suggested_port = alt_port
-                return {
-                    "success": False,
-                    "running": False,
-                    "port_conflict": is_conflict,
-                    "port": target_port,
-                    "suggested_port": alt_port,
-                    "error": err_msg,
-                }
-
-            self.port = target_port
-            self._bound_port = int(httpd.server_address[1])
-            self._httpd = httpd
-            self._last_error = ""
-            self._suggested_port = None
-            self._thread = threading.Thread(
-                target=httpd.serve_forever,
-                name=f"hugur-openai-loopback-{self._bound_port}",
-                daemon=True,
-            )
-            self._thread.start()
-            self._save_config()
-            return self._unlocked_status()
+            return self._unlocked_start(target_port)
 
     def _unlocked_stop(self) -> None:
         httpd = self._httpd
@@ -18276,27 +20795,7 @@ class OpenAILocalServer:
         self._httpd = None
         self._thread = None
         self._bound_port = None
-        if httpd is not None:
-            try:
-                httpd.shutdown()
-            except Exception:
-                _log.debug(
-                    "OpenAILocalServer._unlocked_stop: httpd.shutdown failed",
-                    exc_info=True,
-                )
-            try:
-                httpd.server_close()
-            except Exception:
-                _log.debug(
-                    "OpenAILocalServer._unlocked_stop: httpd.server_close failed",
-                    exc_info=True,
-                )
-        if (
-            thread is not None
-            and thread.is_alive()
-            and thread is not threading.current_thread()
-        ):
-            thread.join(timeout=2.0)
+        self._stop_listener(httpd, thread)
 
     def _unlocked_status(self) -> Dict[str, Any]:
         running = self.is_running
@@ -18326,11 +20825,10 @@ class OpenAILocalServer:
             return self._unlocked_status()
 
     def update_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
-        port_changed = False
-        new_port = self.port
-        was_running = False
         with self._lock:
             was_running = self.is_running
+            new_port = self.port
+            port_changed = False
             if (
                 "port" in updates
                 and updates["port"] is not None
@@ -18354,37 +20852,35 @@ class OpenAILocalServer:
                         "error": "Port must be a valid integer.",
                     }
 
+            staged_config: Dict[str, Any] = {}
             if "require_auth" in updates:
-                self.require_auth = bool(updates["require_auth"])
+                staged_config["require_auth"] = bool(updates["require_auth"])
             if "cors_enabled" in updates:
-                self.cors_enabled = bool(updates["cors_enabled"])
+                staged_config["cors_enabled"] = bool(updates["cors_enabled"])
             if "cors_allowed_origins" in updates and isinstance(
                 updates["cors_allowed_origins"], list
             ):
-                self.cors_allowed_origins = [
+                staged_config["cors_allowed_origins"] = [
                     str(o).strip()
                     for o in updates["cors_allowed_origins"]
                     if isinstance(o, str) and _parse_http_origin(o) is not None
                 ]
             if "auto_start" in updates:
-                self.auto_start = bool(updates["auto_start"])
+                staged_config["auto_start"] = bool(updates["auto_start"])
             if updates.get("rotate_key"):
-                self.api_key = _generate_local_openai_api_key()
+                staged_config["api_key"] = _generate_local_openai_api_key()
 
-            if not port_changed:
-                self._save_config()
-                return self._unlocked_status()
+            if was_running and port_changed:
+                # Bind-before-swap under the same lock; commit staged fields only on bind success
+                return self._unlocked_start(new_port, staged_config=staged_config)
 
-            if not was_running:
+            self._apply_staged_config(staged_config)
+            if port_changed:
                 self.port = new_port
                 self._last_error = ""
                 self._suggested_port = None
-                self._save_config()
-                return self._unlocked_status()
-
-        # Running and port changed: restart on new port
-        res = self.start(port=new_port)
-        return res
+            self._save_config()
+            return self._unlocked_status()
 
 
 _openai_local_server = _LazySingletonProxy(lambda: OpenAILocalServer())
@@ -18440,6 +20936,11 @@ def run_bridge_server():
 
     actual_port = server.server_address[1]
     PORT = actual_port
+    append_log(
+        f"HUGUR Desktop Bridge Server active on http://{HOST}:{actual_port} (loopback verified)",
+        level="INFO",
+        source="bridge-server",
+    )
     # FINDING-01: Readiness marker for Tauri/desktop_launcher port discovery (no token in stdout)
     print(f'PAI_BRIDGE_READY {{"port": {actual_port}}}', flush=True)
     threading.Thread(

@@ -314,6 +314,18 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
         import research.multi_agent as research_ma
 
         with contextlib.ExitStack() as stack:
+            ws_str = str(getattr(orch, "workspace_path", "") or "")
+            if ws_str:
+                stack.enter_context(
+                    patch.object(
+                        bridge_server,
+                        "load_projects_data",
+                        return_value={
+                            "active_project": ws_str,
+                            "projects": [{"name": "CoworkTestWS", "path": ws_str}],
+                        },
+                    )
+                )
             stack.enter_context(
                 patch.object(bridge_server, "_cowork_orchestrator", orch)
             )
@@ -448,6 +460,7 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory() as td:
             orch = MagicMock()
+            orch.workspace_path = td
             orch.complete_task.side_effect = RuntimeError("disk full")
 
             with self._patch_team_sprint_env(orch, warn_mock=True) as mock_warn:

@@ -18,6 +18,7 @@ from desktop.asset_manifest import (  # noqa: E402
     UI_FILES,
     UI_ROOT_PROTECTED_FILES,
 )
+from research.subprocess_win32 import no_window_kwargs  # noqa: E402
 
 _log = logging.getLogger(__name__)
 
@@ -88,18 +89,23 @@ def update_pai_installation():
             import subprocess
             import time
 
-            flags = 0x08000000  # CREATE_NO_WINDOW
             subprocess.run(
                 ["taskkill", "/F", "/IM", "hugur-desktop.exe"],
-                shell=False,
-                creationflags=flags,
-                capture_output=True,
+                **no_window_kwargs(
+                    {
+                        "shell": False,
+                        "capture_output": True,
+                    }
+                ),
             )
             subprocess.run(
                 ["taskkill", "/F", "/IM", "pai-desktop.exe"],
-                shell=False,
-                creationflags=flags,
-                capture_output=True,
+                **no_window_kwargs(
+                    {
+                        "shell": False,
+                        "capture_output": True,
+                    }
+                ),
             )
             out = subprocess.check_output(
                 [
@@ -109,9 +115,12 @@ def update_pai_installation():
                     "-Command",
                     "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*bridge_server.py*' } | ForEach-Object { $_.ProcessId }",
                 ],
-                shell=False,
-                creationflags=flags,
-                text=True,
+                **no_window_kwargs(
+                    {
+                        "shell": False,
+                        "text": True,
+                    }
+                ),
             )
             pids = set()
             for line in out.splitlines():
@@ -123,9 +132,12 @@ def update_pai_installation():
             for pid in pids:
                 subprocess.run(
                     ["taskkill", "/F", "/PID", str(pid)],
-                    shell=False,
-                    creationflags=flags,
-                    capture_output=True,
+                    **no_window_kwargs(
+                        {
+                            "shell": False,
+                            "capture_output": True,
+                        }
+                    ),
                 )
             time.sleep(0.4)
         except Exception as e:
