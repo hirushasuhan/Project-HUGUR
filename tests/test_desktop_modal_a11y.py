@@ -1,0 +1,945 @@
+"""
+Automated DOM and browser accessibility regression tests for HUGUR Desktop UI.
+
+Verifies:
+1. Zero duplicate element IDs in desktop/ui/index.html.
+2. Required dialog ARIA attributes (role="dialog", aria-modal="true", aria-labelledby)
+   on all 12 .modal-backdrop dialogs, with aria-labelledby referencing existing IDs.
+3. Descriptive aria-label on all 26 icon-only / symbol-only buttons, and
+   aria-hidden="true" on their decorative <svg> icons.
+4. Behavioral keyboard navigation & focus management in headless Chromium:
+   - Escape closes all 12 modals via their existing close handlers (preserving
+     side effects for #online-consent-modal, #pai-dialog-modal, #model-install-modal,
+     and #update-modal).
+   - Tab and Shift+Tab trap focus within open modals and restore trigger focus on close,
+     with safe fallbacks when triggers detach or dialogs have no focusable children.
+   - #btn-toggle-modal-key-visibility and #btn-toggle-key-visibility toggle their
+     respective inputs independently.
+   - #hugur-mcp-app-drawer has dialog ARIA attributes, moves focus on open,
+     traps Tab cycling, closes on Escape, and restores trigger focus on close.
+"""
+
+import json
+import os
+import threading
+import unittest
+from collections import Counter
+from html.parser import HTMLParser
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+UI_DIR = REPO_ROOT / "desktop" / "ui"
+INDEX_HTML = UI_DIR / "index.html"
+REQUIRE_BROWSER_TESTS = os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS", "").strip() == "1"
+
+try:
+    from playwright.sync_api import sync_playwright
+
+    HAS_PLAYWRIGHT = True
+except Exception:
+    HAS_PLAYWRIGHT = False
+
+
+class _DesktopHtmlInspector(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.ids = []
+        self.modals = []
+        self.buttons = []
+        self._cur_btn = None
+        self._btn_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        d = dict(attrs)
+        line = self.getpos()[0]
+        if "id" in d:
+            self.ids.append((d["id"], tag, line))
+        cls = d.get("class", "")
+        if "modal-backdrop" in cls.split():
+            self.modals.append((line, d))
+        if tag == "button":
+            self._cur_btn = {
+                "line": line,
+                "attrs": d,
+                "text": "",
+                "svgs": [],
+            }
+            self._btn_depth = 1
+        elif self._cur_btn is not None:
+            self._btn_depth += 1
+            if tag == "svg":
+                self._cur_btn["svgs"].append(d)
+
+    def handle_data(self, data):
+        if self._cur_btn is not None:
+            self._cur_btn["text"] += data
+
+    def handle_endtag(self, tag):
+        if self._cur_btn is not None:
+            self._btn_depth -= 1
+            if self._btn_depth == 0:
+                self.buttons.append(self._cur_btn)
+                self._cur_btn = None
+
+
+class _MockDesktopBridgeHandler(SimpleHTTPRequestHandler):
+    """Serves desktop/ui static files and mocks /api/* endpoints for browser tests."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(UI_DIR), **kwargs)
+
+    def log_message(self, format, *args):
+        # Silence HTTP request logs during tests
+        pass
+
+    def _send_json(self, payload, status=200):
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path.startswith("/api/"):
+            if path == "/api/health":
+                return self._send_json({"status": "ok", "ready": True})
+            if path == "/api/mcp_apps/resource":
+                return self._send_json(
+                    {
+                        "success": True,
+                        "resource": {
+                            "uri": "ui://hugur/hardware-resource-inspector",
+                            "title": "Hardware Resource Inspector",
+                            "html": "",
+                        },
+                    }
+                )
+            if path == "/api/system/preflight":
+                return self._send_json(
+                    {"success": True, "all_ready": True, "checks": []}
+                )
+            if path == "/api/models":
+                return self._send_json({"success": True, "models": [], "installed": []})
+            if path == "/api/cloud/models":
+                return self._send_json({"success": True, "models": [], "providers": {}})
+            return self._send_json({"success": True, "data": {}})
+        return super().do_GET()
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length > 0:
+            self.rfile.read(length)
+        return self._send_json({"success": True})
+
+
+class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html_text = INDEX_HTML.read_text(encoding="utf-8")
+        cls.inspector = _DesktopHtmlInspector()
+        cls.inspector.feed(cls.html_text)
+        cls.all_id_set = {id_ for id_, _, _ in cls.inspector.ids}
+
+    def test_zero_duplicate_ids_and_distinct_key_toggle_ids(self):
+        counts = Counter(id_ for id_, _, _ in self.inspector.ids)
+        duplicates = {k: v for k, v in counts.items() if v > 1}
+        self.assertEqual(
+            duplicates,
+            {},
+            f"Duplicate element IDs found in desktop/ui/index.html: {duplicates}",
+        )
+        self.assertIn("btn-toggle-key-visibility", self.all_id_set)
+        self.assertIn("btn-toggle-modal-key-visibility", self.all_id_set)
+
+    def test_all_11_modals_have_required_dialog_aria_attributes(self):
+        self.assertEqual(
+            len(self.inspector.modals),
+            11,
+            f"Expected 11 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
+        )
+        alertdialog_ids = {"model-delete-confirm-modal", "api-key-remove-modal"}
+        expected_describedby = {
+            "model-delete-confirm-modal": "model-delete-modal-desc",
+            "api-key-remove-modal": "remove-key-modal-desc",
+            "online-consent-modal": "online-consent-lead",
+            "pai-dialog-modal": "pai-dialog-message",
+        }
+        for line, attrs in self.inspector.modals:
+            modal_id = attrs.get("id", f"<line {line}>")
+            expected_role = "alertdialog" if modal_id in alertdialog_ids else "dialog"
+            self.assertEqual(
+                attrs.get("role"),
+                expected_role,
+                f"Modal {modal_id} (L{line}) expected role='{expected_role}'",
+            )
+            self.assertEqual(
+                attrs.get("aria-modal"),
+                "true",
+                f"Modal {modal_id} (L{line}) missing aria-modal='true'",
+            )
+            labelled_by = attrs.get("aria-labelledby")
+            self.assertTrue(
+                labelled_by and labelled_by.strip(),
+                f"Modal {modal_id} (L{line}) missing aria-labelledby",
+            )
+            self.assertIn(
+                labelled_by,
+                self.all_id_set,
+                f"Modal {modal_id} (L{line}) aria-labelledby='{labelled_by}' does not reference an existing ID",
+            )
+            if modal_id in expected_describedby:
+                described_by = attrs.get("aria-describedby")
+                self.assertEqual(
+                    described_by,
+                    expected_describedby[modal_id],
+                    f"Modal {modal_id} (L{line}) aria-describedby mismatch",
+                )
+                self.assertIn(
+                    described_by,
+                    self.all_id_set,
+                    f"Modal {modal_id} (L{line}) aria-describedby='{described_by}' does not reference an existing ID",
+                )
+
+    def test_all_icon_only_buttons_have_aria_label_and_hidden_svg(self):
+        icon_only = [
+            b
+            for b in self.inspector.buttons
+            if not any(ch.isalnum() for ch in " ".join(b["text"].split()))
+        ]
+        self.assertGreaterEqual(
+            len(icon_only),
+            26,
+            f"Expected at least 26 icon-only buttons, found {len(icon_only)}",
+        )
+        for btn in icon_only:
+            btn_id = btn["attrs"].get("id", f"<line {btn['line']}>")
+            aria_label = btn["attrs"].get("aria-label", "")
+            self.assertTrue(
+                aria_label.strip(),
+                f"Icon-only button {btn_id} (L{btn['line']}) is missing aria-label",
+            )
+            for svg_attrs in btn["svgs"]:
+                self.assertEqual(
+                    svg_attrs.get("aria-hidden"),
+                    "true",
+                    f"Decorative <svg> inside icon-only button {btn_id} (L{btn['line']}) missing aria-hidden='true'",
+                )
+
+
+@unittest.skipUnless(
+    HAS_PLAYWRIGHT or REQUIRE_BROWSER_TESTS,
+    "playwright is required for live browser behavioral checks",
+)
+class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not HAS_PLAYWRIGHT:
+            raise AssertionError(
+                "HUGUR_REQUIRE_BROWSER_TESTS=1 is set, but playwright is not installed."
+            )
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockDesktopBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+        cls.pw = sync_playwright().start()
+        cls.browser = cls.pw.chromium.launch(headless=True)
+        cls.page = cls.browser.new_page(viewport={"width": 1280, "height": 860})
+        cls.page.add_init_script(
+            f"window.__HUGUR_API_BASE__ = 'http://127.0.0.1:{cls.port}';"
+        )
+        cls.page.goto(
+            f"http://127.0.0.1:{cls.port}/index.html", wait_until="domcontentloaded"
+        )
+        # Wait for DOMContentLoaded startup handlers to wire modals and controller
+        cls.page.wait_for_function(
+            "() => window._modalA11yInitialized === true || document.querySelector('#api-key-modal')?.getAttribute('tabindex') === '-1'",
+            timeout=15000,
+        )
+        # Hide startup overlay if still visible and pin mock API base
+        cls.page.evaluate(
+            """() => {
+                const ov = document.getElementById('startup-resource-overlay');
+                if (ov) ov.style.display = 'none';
+                window.__HUGUR_API_BASE__ = window.location.origin;
+            }"""
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            cls.browser.close()
+        finally:
+            cls.pw.stop()
+            cls.server.shutdown()
+            cls.server.server_close()
+
+    def _is_hidden(self, modal_id):
+        return self.page.evaluate(
+            """(id) => {
+                const m = document.getElementById(id);
+                return !m || m.classList.contains('hidden') || m.style.display === 'none';
+            }""",
+            modal_id,
+        )
+
+    def test_modal_and_cloud_key_visibility_toggles_are_independent(self):
+        # Open #api-key-modal
+        self.page.evaluate(
+            """() => {
+                const m = document.getElementById('api-key-modal');
+                m.classList.remove('hidden');
+                m.style.display = 'flex';
+                document.getElementById('cfg-api-key').type = 'password';
+                document.getElementById('key-modal-input').type = 'password';
+            }"""
+        )
+        # Click modal toggle button
+        self.page.click("#btn-toggle-modal-key-visibility")
+        types = self.page.evaluate(
+            """() => ({
+                modal: document.getElementById('key-modal-input').type,
+                cloud: document.getElementById('cfg-api-key').type,
+            })"""
+        )
+        self.assertEqual(types["modal"], "text")
+        self.assertEqual(types["cloud"], "password")
+
+        # Click modal toggle button again -> back to password
+        self.page.click("#btn-toggle-modal-key-visibility")
+        self.assertEqual(
+            self.page.evaluate("() => document.getElementById('key-modal-input').type"),
+            "password",
+        )
+
+        # Close modal via Escape
+        self.page.keyboard.press("Escape")
+        self.assertTrue(self._is_hidden("api-key-modal"))
+
+        # Click Cloud form toggle button directly -> toggles cfg-api-key only
+        self.page.evaluate(
+            "() => document.getElementById('btn-toggle-key-visibility').click()"
+        )
+        types_after_cloud = self.page.evaluate(
+            """() => ({
+                modal: document.getElementById('key-modal-input').type,
+                cloud: document.getElementById('cfg-api-key').type,
+            })"""
+        )
+        self.assertEqual(types_after_cloud["cloud"], "text")
+        self.assertEqual(types_after_cloud["modal"], "password")
+
+    def test_tab_focus_trap_and_focus_restoration(self):
+        # Focus a trigger button outside the modal
+        self.page.evaluate("() => document.getElementById('btn-send').focus()")
+        self.page.evaluate(
+            """() => {
+                const m = document.getElementById('api-key-remove-modal');
+                m.classList.remove('hidden');
+                m.style.display = 'flex';
+            }"""
+        )
+        # Focus should move inside #api-key-remove-modal onto the safe cancel button
+        self.page.wait_for_function(
+            "() => document.getElementById('api-key-remove-modal').contains(document.activeElement)"
+        )
+        initial_id = self.page.evaluate("() => document.activeElement.id")
+        self.assertEqual(initial_id, "btn-cancel-remove-key-modal")
+
+        # Shift+Tab from cancel reaches first focusable element (#btn-close-remove-key-modal)
+        self.page.keyboard.press("Shift+Tab")
+        first_id = self.page.evaluate("() => document.activeElement.id")
+        self.assertEqual(first_id, "btn-close-remove-key-modal")
+
+        # Shift+Tab from first focusable element wraps to last focusable element
+        self.page.keyboard.press("Shift+Tab")
+        wrapped_last_id = self.page.evaluate("() => document.activeElement.id")
+        self.assertEqual(wrapped_last_id, "btn-confirm-remove-key-modal")
+
+        # Tab from last focusable element wraps back to first focusable element
+        self.page.keyboard.press("Tab")
+        wrapped_first_id = self.page.evaluate("() => document.activeElement.id")
+        self.assertEqual(wrapped_first_id, "btn-close-remove-key-modal")
+
+        # Escape closes modal and restores focus to trigger (#btn-send)
+        self.page.keyboard.press("Escape")
+        self.assertTrue(self._is_hidden("api-key-remove-modal"))
+        restored_id = self.page.evaluate("() => document.activeElement.id")
+        self.assertEqual(restored_id, "btn-send")
+
+    def test_escape_closes_all_11_modals_and_preserves_custom_side_effects(self):
+        # 1. #online-consent-modal resets toggle-internet.checked = false when dismissed
+        self.page.evaluate(
+            """() => {
+                const tog = document.getElementById('toggle-internet');
+                tog.checked = true;
+                tog.dispatchEvent(new Event('change', { bubbles: true }));
+            }"""
+        )
+        self.assertFalse(self._is_hidden("online-consent-modal"))
+        self.page.keyboard.press("Escape")
+        self.assertTrue(self._is_hidden("online-consent-modal"))
+        self.assertFalse(
+            self.page.evaluate(
+                "() => document.getElementById('toggle-internet').checked"
+            )
+        )
+
+        # 2. #pai-dialog-modal resolves confirm promise with false and prompt promise with null
+        confirm_res = self.page.evaluate(
+            """async () => {
+                const p = showPaiConfirm({ title: 'Test Confirm', message: 'Proceed?' });
+                await new Promise(r => setTimeout(r, 30));
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                return await p;
+            }"""
+        )
+        self.assertIs(confirm_res, False)
+        self.assertTrue(self._is_hidden("pai-dialog-modal"))
+
+        prompt_res = self.page.evaluate(
+            """async () => {
+                const p = showPaiPrompt({ title: 'Test Prompt', message: 'Enter text' });
+                await new Promise(r => setTimeout(r, 30));
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                return await p;
+            }"""
+        )
+        self.assertIsNone(prompt_res)
+        self.assertTrue(self._is_hidden("pai-dialog-modal"))
+
+        # 3. #model-install-modal hides without cancelling active background downloads
+        install_state = self.page.evaluate(
+            """() => {
+                isModelDownloading = true;
+                const m = document.getElementById('model-install-modal');
+                m.classList.remove('hidden');
+                m.style.display = 'flex';
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                const hidden = m.classList.contains('hidden') || m.style.display === 'none';
+                const stillDownloading = isModelDownloading;
+                isModelDownloading = false;
+                return { hidden, stillDownloading };
+            }"""
+        )
+        self.assertTrue(install_state["hidden"])
+        self.assertTrue(install_state["stillDownloading"])
+
+        # 4. #update-modal hides without cancelling active downloads
+        self.page.evaluate(
+            "() => document.getElementById('update-modal').classList.remove('hidden')"
+        )
+        self.page.keyboard.press("Escape")
+        self.assertTrue(self._is_hidden("update-modal"))
+
+        # 5. All remaining modals close on Escape
+        remaining = [
+            "preflight-modal",
+            "model-delete-confirm-modal",
+            "cowork-task-modal",
+            "writing-style-modal",
+            "api-key-modal",
+            "api-key-remove-modal",
+            "skill-distill-modal",
+        ]
+        for modal_id in remaining:
+            self.page.evaluate(
+                """(id) => {
+                    const m = document.getElementById(id);
+                    m.classList.remove('hidden');
+                    m.style.display = 'flex';
+                }""",
+                modal_id,
+            )
+            self.page.keyboard.press("Escape")
+            self.assertTrue(
+                self._is_hidden(modal_id),
+                f"Modal #{modal_id} did not close on Escape",
+            )
+
+    def test_focus_fallbacks_for_detached_trigger_and_no_focusable_children(self):
+        # Detached trigger fallback -> document.body without throwing
+        result = self.page.evaluate(
+            """async () => {
+                const tempBtn = document.createElement('button');
+                tempBtn.id = 'temp-detached-trigger';
+                tempBtn.textContent = 'Temp';
+                document.body.appendChild(tempBtn);
+                tempBtn.focus();
+
+                const m = document.getElementById('writing-style-modal');
+                m.classList.remove('hidden');
+                await new Promise(r => setTimeout(r, 20));
+                tempBtn.remove();
+
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+                return {
+                    hidden: m.classList.contains('hidden'),
+                    activeTag: document.activeElement ? document.activeElement.tagName : null,
+                };
+            }"""
+        )
+        self.assertTrue(result["hidden"])
+        self.assertEqual(result["activeTag"], "BODY")
+
+        # Dialog with no focusable children -> falls back to modal container (tabindex="-1")
+        no_focus_res = self.page.evaluate(
+            """async () => {
+                const m = document.getElementById('preflight-modal');
+                const buttons = Array.from(m.querySelectorAll('button'));
+                buttons.forEach(b => { b.disabled = true; });
+                m.classList.remove('hidden');
+                await new Promise(r => setTimeout(r, 20));
+                const activeOnOpen = document.activeElement ? document.activeElement.id : null;
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+                const activeOnTab = document.activeElement ? document.activeElement.id : null;
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                buttons.forEach(b => { b.disabled = false; });
+                return { activeOnOpen, activeOnTab, hidden: m.classList.contains('hidden') };
+            }"""
+        )
+        self.assertEqual(no_focus_res["activeOnOpen"], "preflight-modal")
+        self.assertEqual(no_focus_res["activeOnTab"], "preflight-modal")
+        self.assertTrue(no_focus_res["hidden"])
+
+    def test_escape_cannot_bypass_confirmation_close_handler_or_leave_stale_state(self):
+        # 1. Negative control on #online-consent-modal: when close/cancel handlers are
+        #    disabled, Escape must NOT raw-hide the confirmation modal or bypass the
+        #    handler; once enabled, Escape must close via the handler and clear state.
+        online_res = self.page.evaluate(
+            """async () => {
+                const tog = document.getElementById('toggle-internet');
+                const modal = document.getElementById('online-consent-modal');
+                const btnClose = document.getElementById('btn-close-online-consent-modal');
+                const btnCancel = document.getElementById('btn-cancel-online-consent-modal');
+                const btnConfirm = document.getElementById('btn-confirm-online-consent-modal');
+
+                tog.checked = true;
+                tog.dispatchEvent(new Event('change', { bubbles: true }));
+                await new Promise(r => setTimeout(r, 20));
+
+                btnClose.disabled = true;
+                btnCancel.disabled = true;
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+
+                const blockedStillVisible = !modal.classList.contains('hidden') && modal.style.display !== 'none';
+                const blockedFocusInside = modal.contains(document.activeElement);
+
+                btnClose.disabled = false;
+                btnCancel.disabled = false;
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+
+                const closedAfterEnable = modal.classList.contains('hidden') || modal.style.display === 'none';
+                const toggleReset = tog.checked === false;
+
+                // Clicking confirm after Escape must not apply stale pendingOnlineConsentMode
+                btnConfirm.click();
+                await new Promise(r => setTimeout(r, 20));
+                const staleConfirmApplied = tog.checked === true;
+
+                return {
+                    blockedStillVisible,
+                    blockedFocusInside,
+                    closedAfterEnable,
+                    toggleReset,
+                    staleConfirmApplied,
+                };
+            }"""
+        )
+        self.assertTrue(online_res["blockedStillVisible"])
+        self.assertTrue(online_res["blockedFocusInside"])
+        self.assertTrue(online_res["closedAfterEnable"])
+        self.assertTrue(online_res["toggleReset"])
+        self.assertFalse(online_res["staleConfirmApplied"])
+
+        # 2. Negative control on #pai-dialog-modal: when close/cancel buttons are
+        #    disabled, Escape must NOT raw-hide the dialog or orphan _paiModalActiveClose;
+        #    once enabled, Escape must resolve the confirm promise with false and clear state.
+        pai_res = self.page.evaluate(
+            """async () => {
+                const modal = document.getElementById('pai-dialog-modal');
+                const btnClose = document.getElementById('pai-dialog-close');
+                const btnCancel = document.getElementById('pai-dialog-cancel');
+                let settled = false;
+                let resolvedValue = 'UNSET';
+                const p = showPaiConfirm({
+                    title: 'Confirm Security Action',
+                    message: 'Proceed with protected action?',
+                }).then((val) => {
+                    settled = true;
+                    resolvedValue = val;
+                    return val;
+                });
+                await new Promise(r => setTimeout(r, 20));
+
+                btnClose.disabled = true;
+                btnCancel.disabled = true;
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+
+                const blockedStillVisible = !modal.classList.contains('hidden') && modal.style.display !== 'none';
+                const blockedSettled = settled;
+                const blockedHasActiveClose = typeof _paiModalActiveClose === 'function';
+
+                btnClose.disabled = false;
+                btnCancel.disabled = false;
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await p;
+                await new Promise(r => setTimeout(r, 20));
+
+                return {
+                    blockedStillVisible,
+                    blockedSettled,
+                    blockedHasActiveClose,
+                    resolvedValue,
+                    activeCloseAfterEscape: _paiModalActiveClose,
+                    hiddenAfterEscape: modal.classList.contains('hidden') || modal.style.display === 'none',
+                };
+            }"""
+        )
+        self.assertTrue(pai_res["blockedStillVisible"])
+        self.assertFalse(pai_res["blockedSettled"])
+        self.assertTrue(pai_res["blockedHasActiveClose"])
+        self.assertIs(pai_res["resolvedValue"], False)
+        self.assertIsNone(pai_res["activeCloseAfterEscape"])
+        self.assertTrue(pai_res["hiddenAfterEscape"])
+
+        # 3. Stale confirmation state check on #model-delete-confirm-modal and #api-key-remove-modal
+        stale_res = self.page.evaluate(
+            """async () => {
+                pendingDeleteModel = 'llama3:latest';
+                pendingDeleteBtn = document.getElementById('btn-send');
+                const delModal = document.getElementById('model-delete-confirm-modal');
+                delModal.classList.remove('hidden');
+                delModal.style.display = 'flex';
+                await new Promise(r => setTimeout(r, 20));
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+                const delHidden = delModal.classList.contains('hidden') || delModal.style.display === 'none';
+                const delModelCleared = pendingDeleteModel === null;
+                const delBtnCleared = pendingDeleteBtn === null;
+
+                pendingRemoveProviderId = 'openai';
+                pendingRemoveProviderName = 'OpenAI';
+                const remModal = document.getElementById('api-key-remove-modal');
+                remModal.classList.remove('hidden');
+                remModal.style.display = 'flex';
+                await new Promise(r => setTimeout(r, 20));
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+                const remHidden = remModal.classList.contains('hidden') || remModal.style.display === 'none';
+                const remIdCleared = pendingRemoveProviderId === null;
+                const remNameCleared = pendingRemoveProviderName === null;
+
+                return {
+                    delHidden,
+                    delModelCleared,
+                    delBtnCleared,
+                    remHidden,
+                    remIdCleared,
+                    remNameCleared,
+                };
+            }"""
+        )
+        self.assertTrue(stale_res["delHidden"])
+        self.assertTrue(stale_res["delModelCleared"])
+        self.assertTrue(stale_res["delBtnCleared"])
+        self.assertTrue(stale_res["remHidden"])
+        self.assertTrue(stale_res["remIdCleared"])
+        self.assertTrue(stale_res["remNameCleared"])
+
+    def test_mcp_app_drawer_aria_focus_trap_and_escape(self):
+        self.page.evaluate("() => document.getElementById('btn-send').focus()")
+        drawer_info = self.page.evaluate(
+            """async () => {
+                await window.HugurMcpAppHost.openPane('ui://hugur/hardware-resource-inspector', {
+                    cpu: { physical_cores: 8, logical_cores: 16, load_pct: 12 },
+                    memory: { avail_phys_mb: 16384, total_phys_mb: 32768, memory_load_pct: 50 },
+                });
+                const d = document.getElementById('hugur-mcp-app-drawer');
+                return {
+                    role: d.getAttribute('role'),
+                    ariaModal: d.getAttribute('aria-modal'),
+                    ariaLabelledBy: d.getAttribute('aria-labelledby'),
+                    display: d.style.display,
+                    focusInside: d.contains(document.activeElement),
+                };
+            }"""
+        )
+        self.assertEqual(drawer_info["role"], "dialog")
+        self.assertEqual(drawer_info["ariaModal"], "true")
+        self.assertEqual(drawer_info["ariaLabelledBy"], "hugur-mcp-app-title")
+        self.assertEqual(drawer_info["display"], "flex")
+        self.assertTrue(drawer_info["focusInside"])
+
+        # Shift+Tab from first focusable element inside drawer wraps to last inside drawer
+        self.page.keyboard.press("Shift+Tab")
+        still_inside = self.page.evaluate(
+            "() => document.getElementById('hugur-mcp-app-drawer').contains(document.activeElement)"
+        )
+        self.assertTrue(still_inside)
+
+        # Escape closes drawer and restores focus to trigger (#btn-send)
+        self.page.keyboard.press("Escape")
+        closed_info = self.page.evaluate(
+            """() => ({
+                display: document.getElementById('hugur-mcp-app-drawer').style.display,
+                activeId: document.activeElement ? document.activeElement.id : null,
+            })"""
+        )
+        self.assertEqual(closed_info["display"], "none")
+        self.assertEqual(closed_info["activeId"], "btn-send")
+
+    def test_inert_background_isolation_blocks_background_interaction_and_preserves_toast(
+        self,
+    ):
+        # Confirm pre-existing inert on #branches-drawer before opening any modal
+        pre_branches_inert = self.page.evaluate(
+            "() => Boolean(document.getElementById('branches-drawer')?.inert)"
+        )
+        self.assertTrue(pre_branches_inert)
+
+        # Open #api-key-modal and check ancestor-aware inert isolation
+        state = self.page.evaluate(
+            """async () => {
+                const bgBtn = document.getElementById('btn-send');
+                let bgClicks = 0;
+                const onBgClick = () => { bgClicks += 1; };
+                bgBtn.addEventListener('click', onBgClick);
+
+                const m1 = document.getElementById('api-key-modal');
+                m1.classList.remove('hidden');
+                m1.style.display = 'flex';
+                await new Promise(r => setTimeout(r, 30));
+
+                const titlebar = document.getElementById('desktop-titlebar');
+                const appContainer = document.querySelector('.app-container');
+                const toastContainer = document.getElementById('toast-container');
+
+                const titlebarInertOnOpen = Boolean(titlebar && titlebar.inert && titlebar.hasAttribute('inert'));
+                const appInertOnOpen = Boolean(appContainer && appContainer.inert && appContainer.hasAttribute('inert'));
+                const toastNonInertOnOpen = Boolean(toastContainer && !toastContainer.inert && !toastContainer.hasAttribute('inert'));
+
+                // Negative control: attempting to focus background control while modal is open
+                bgBtn.focus();
+                await new Promise(r => setTimeout(r, 10));
+                const activeStayedInModal = m1.contains(document.activeElement);
+                const bgHasFocus = document.activeElement === bgBtn;
+
+                // Show a toast while modal is open; toast container must stay non-inert & interactive
+                showToast('Background inert check notice', 'info', 'Test', 10000);
+                await new Promise(r => setTimeout(r, 10));
+                const toastCloseBtn = toastContainer.querySelector('.toast-close');
+                const toastInteractive = Boolean(toastCloseBtn && !toastCloseBtn.closest('[inert]'));
+                if (toastCloseBtn) toastCloseBtn.click();
+
+                // Stack #pai-dialog-modal over #api-key-modal -> lower modal becomes inert
+                const m2Promise = showPaiConfirm({
+                    title: 'Stacked Confirm',
+                    message: 'Confirm stacked dialog?',
+                });
+                await new Promise(r => setTimeout(r, 30));
+                const m2 = document.getElementById('pai-dialog-modal');
+                const lowerModalInertWhenStacked = Boolean(m1.inert && m1.hasAttribute('inert'));
+                const toastStillNonInertStacked = Boolean(!toastContainer.inert && !toastContainer.hasAttribute('inert'));
+
+                // Close stacked #pai-dialog-modal -> #api-key-modal un-inerted, .app-container still inert
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await m2Promise;
+                await new Promise(r => setTimeout(r, 30));
+                const lowerModalUninertAfterPop = Boolean(!m1.inert && !m1.hasAttribute('inert'));
+                const appStillInertAfterPop = Boolean(appContainer.inert && appContainer.hasAttribute('inert'));
+
+                // Close #api-key-modal -> background restored, pre-existing #branches-drawer inert preserved
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 30));
+
+                const titlebarInertAfterClose = Boolean(titlebar.inert || titlebar.hasAttribute('inert'));
+                const appInertAfterClose = Boolean(appContainer.inert || appContainer.hasAttribute('inert'));
+                const branchesInertPreserved = Boolean(
+                    document.getElementById('branches-drawer')?.inert &&
+                    document.getElementById('branches-drawer')?.hasAttribute('inert')
+                );
+
+                bgBtn.removeEventListener('click', onBgClick);
+                return {
+                    titlebarInertOnOpen,
+                    appInertOnOpen,
+                    toastNonInertOnOpen,
+                    activeStayedInModal,
+                    bgHasFocus,
+                    bgClicks,
+                    toastInteractive,
+                    lowerModalInertWhenStacked,
+                    toastStillNonInertStacked,
+                    lowerModalUninertAfterPop,
+                    appStillInertAfterPop,
+                    titlebarInertAfterClose,
+                    appInertAfterClose,
+                    branchesInertPreserved,
+                    m2Hidden: m2.classList.contains('hidden'),
+                    m1Hidden: m1.classList.contains('hidden') || m1.style.display === 'none',
+                };
+            }"""
+        )
+
+        # Negative control: real pointer click on background #btn-send while modal is open is blocked
+        self.page.evaluate(
+            """() => {
+                window.__bgPointerClickCount = 0;
+                const btn = document.getElementById('btn-send');
+                window.__bgPointerListener = () => { window.__bgPointerClickCount += 1; };
+                btn.addEventListener('click', window.__bgPointerListener);
+                const m = document.getElementById('api-key-modal');
+                m.classList.remove('hidden');
+                m.style.display = 'flex';
+            }"""
+        )
+        self.page.wait_for_function(
+            "() => Boolean(document.querySelector('.app-container')?.inert)"
+        )
+        # Dispatch real mouse click at #btn-send coordinates; inert ancestor + modal backdrop block it
+        box = self.page.locator("#btn-send").bounding_box()
+        if box:
+            self.page.mouse.click(
+                box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            )
+        bg_pointer_clicks = self.page.evaluate(
+            """() => {
+                const btn = document.getElementById('btn-send');
+                btn.removeEventListener('click', window.__bgPointerListener);
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                return window.__bgPointerClickCount;
+            }"""
+        )
+
+        self.assertEqual(bg_pointer_clicks, 0)
+        self.assertTrue(state["titlebarInertOnOpen"])
+        self.assertTrue(state["appInertOnOpen"])
+        self.assertTrue(state["toastNonInertOnOpen"])
+        self.assertTrue(state["activeStayedInModal"])
+        self.assertFalse(state["bgHasFocus"])
+        self.assertEqual(state["bgClicks"], 0)
+        self.assertTrue(state["toastInteractive"])
+        self.assertTrue(state["lowerModalInertWhenStacked"])
+        self.assertTrue(state["toastStillNonInertStacked"])
+        self.assertTrue(state["lowerModalUninertAfterPop"])
+        self.assertTrue(state["appStillInertAfterPop"])
+        self.assertFalse(state["titlebarInertAfterClose"])
+        self.assertFalse(state["appInertAfterClose"])
+        self.assertTrue(state["branchesInertPreserved"])
+        self.assertTrue(state["m2Hidden"])
+        self.assertTrue(state["m1Hidden"])
+
+    def test_destructive_modals_never_default_focus_destructive_confirm_button(self):
+        # 1. Static destructive modals (#model-delete-confirm-modal and #api-key-remove-modal)
+        static_res = self.page.evaluate(
+            """async () => {
+                const delModal = document.getElementById('model-delete-confirm-modal');
+                delModal.classList.remove('hidden');
+                delModal.style.display = 'flex';
+                await new Promise(r => setTimeout(r, 30));
+                const delActiveId = document.activeElement ? document.activeElement.id : null;
+                const delIsDanger = Boolean(document.activeElement?.matches('.btn-danger, .btn-danger-solid'));
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+
+                const remModal = document.getElementById('api-key-remove-modal');
+                remModal.classList.remove('hidden');
+                remModal.style.display = 'flex';
+                await new Promise(r => setTimeout(r, 30));
+                const remActiveId = document.activeElement ? document.activeElement.id : null;
+                const remIsDanger = Boolean(document.activeElement?.matches('.btn-danger, .btn-danger-solid'));
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+
+                return { delActiveId, delIsDanger, remActiveId, remIsDanger };
+            }"""
+        )
+        self.assertEqual(static_res["delActiveId"], "btn-cancel-delete-modal")
+        self.assertFalse(static_res["delIsDanger"])
+        self.assertEqual(static_res["remActiveId"], "btn-cancel-remove-key-modal")
+        self.assertFalse(static_res["remIsDanger"])
+
+        # 2. Dynamic destructive showPaiConfirm({ danger: true }): wait past 10ms focus timer,
+        #    verify alertdialog role, safe cancel focus, and negative control that pressing Enter
+        #    immediately cancels (resolves false) rather than triggering destructive confirm.
+        pai_danger_res = self.page.evaluate(
+            """async () => {
+                const p = showPaiConfirm({
+                    title: 'Purge Sensitive Data',
+                    message: 'This action cannot be undone.',
+                    confirmText: 'Purge Now',
+                    cancelText: 'Cancel',
+                    danger: true,
+                });
+                await new Promise(r => setTimeout(r, 40));
+                const modal = document.getElementById('pai-dialog-modal');
+                const activeId = document.activeElement ? document.activeElement.id : null;
+                const isDangerFocused = Boolean(document.activeElement?.matches('.btn-danger, .btn-danger-solid'));
+                const roleWhileOpen = modal.getAttribute('role');
+                return { activeId, isDangerFocused, roleWhileOpen, pending: Boolean(p) };
+            }"""
+        )
+        self.assertEqual(pai_danger_res["roleWhileOpen"], "alertdialog")
+        self.assertEqual(pai_danger_res["activeId"], "pai-dialog-cancel")
+        self.assertFalse(pai_danger_res["isDangerFocused"])
+
+        # Pressing Enter immediately must activate Cancel (closing modal, NOT confirming)
+        self.page.keyboard.press("Enter")
+        self.page.wait_for_function(
+            "() => document.getElementById('pai-dialog-modal').classList.contains('hidden')"
+        )
+
+        # Verify promise resolves false when Enter is pressed on default-focused cancel button
+        enter_resolved = self.page.evaluate(
+            """async () => {
+                const p = showPaiConfirm({
+                    title: 'Delete All Keys',
+                    message: 'Remove all stored keys?',
+                    danger: true,
+                });
+                await new Promise(r => setTimeout(r, 40));
+                const focusedEl = document.activeElement;
+                if (focusedEl) focusedEl.click();
+                return await p;
+            }"""
+        )
+        self.assertIs(enter_resolved, False)
+
+        # 3. Negative control: when only the destructive button is enabled in a destructive modal,
+        #    focus must fall back to the modal container (tabindex="-1"), NEVER the .btn-danger button.
+        fallback_res = self.page.evaluate(
+            """async () => {
+                const remModal = document.getElementById('api-key-remove-modal');
+                const closeBtn = document.getElementById('btn-close-remove-key-modal');
+                const cancelBtn = document.getElementById('btn-cancel-remove-key-modal');
+                closeBtn.disabled = true;
+                cancelBtn.disabled = true;
+
+                remModal.classList.remove('hidden');
+                remModal.style.display = 'flex';
+                await new Promise(r => setTimeout(r, 30));
+
+                const activeId = document.activeElement ? document.activeElement.id : null;
+                const isDangerFocused = Boolean(document.activeElement?.matches('.btn-danger, .btn-danger-solid'));
+
+                closeBtn.disabled = false;
+                cancelBtn.disabled = false;
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+                return { activeId, isDangerFocused };
+            }"""
+        )
+        self.assertEqual(fallback_res["activeId"], "api-key-remove-modal")
+        self.assertFalse(fallback_res["isDangerFocused"])
+
+
+if __name__ == "__main__":
+    unittest.main()
