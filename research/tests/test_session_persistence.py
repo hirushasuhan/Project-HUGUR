@@ -115,7 +115,7 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
                 )
                 self.assertEqual(saved_asst_1[key], asst_rec_1[key])
 
-            # Save second turn and ensure first turn's metadata is preserved alongside second turn's metadata
+            # Save second turn: warm turn appends to WAL without rewriting the full flat snapshot yet
             user_rec_2 = {
                 "role": "user",
                 "text": "What about write amplification?",
@@ -131,6 +131,24 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
                     sid, user_rec_2, asst_rec_2, topic_id=meta1["topic_id"]
                 )
 
+            # Warm second turn used WAL instead of full flat rewrite
+            self.assertEqual(flat_replace_count["count"], 1)
+            # Uncompacted read overlays WAL cleanly with all 10 rich assistant keys intact
+            pre_compact = mgr.load_flat_session(sid)
+            self.assertIsNotNone(pre_compact)
+            assert pre_compact is not None
+            self.assertEqual(len(pre_compact["messages"]), 4)
+            for idx_msg, expected in ((1, asst_rec_1), (3, asst_rec_2)):
+                for key in RICH_ASSISTANT_KEYS:
+                    self.assertEqual(
+                        pre_compact["messages"][idx_msg][key], expected[key]
+                    )
+
+            # Compacting writes the flat snapshot atomically once more and preserves all 10 keys on disk
+            with mock.patch.object(
+                bridge_server.os, "replace", side_effect=counting_replace
+            ):
+                mgr.compact_session(sid)
             self.assertEqual(flat_replace_count["count"], 2)
             data2 = json.loads(flat_path.read_text(encoding="utf-8"))
             self.assertEqual(len(data2["messages"]), 4)
@@ -223,14 +241,21 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
                 self.assertTrue(m.get("user_turn_id"))
                 self.assertTrue(m.get("assistant_turn_id"))
 
+            # Before compaction, cold ConversationDAG.load and load_flat_session see all 24 messages
+            dag_loaded = conversation_dag.ConversationDAG.load(mgr.sessions_dir, sid)
+            self.assertEqual(len(dag_loaded.turns), 24)
+            self.assertEqual(len(dag_loaded.get_active_path()), 24)
+            pre_compact_flat = mgr.load_flat_session(sid)
+            self.assertIsNotNone(pre_compact_flat)
+            assert pre_compact_flat is not None
+            self.assertEqual(len(pre_compact_flat["messages"]), 24)
+
+            # After compaction, flat JSON on disk has all 24 messages with all 10 rich keys
+            mgr.compact_session(sid)
             flat_data = json.loads(
                 (Path(td) / f"{sid}.json").read_text(encoding="utf-8")
             )
-            dag_loaded = conversation_dag.ConversationDAG.load(mgr.sessions_dir, sid)
-
             self.assertEqual(len(flat_data["messages"]), 24)
-            self.assertEqual(len(dag_loaded.turns), 24)
-            self.assertEqual(len(dag_loaded.get_active_path()), 24)
 
             assistant_msgs = [
                 m for m in flat_data["messages"] if m.get("role") == "assistant"
@@ -242,9 +267,10 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
                         key, msg, f"Missing {key} in concurrent assistant message"
                     )
 
-            # No leftover temp files
+            # No leftover temp files or WAL after compaction
             leftover_tmps = [p for p in Path(td).iterdir() if p.name.endswith(".tmp")]
             self.assertEqual(leftover_tmps, [])
+            self.assertFalse((Path(td) / f"{sid}_dag.wal.jsonl").exists())
 
     def test_per_session_lock_does_not_block_unrelated_sessions_and_survives_sessions_dir_swap(
         self,
@@ -361,7 +387,225 @@ class TestSessionPersistenceAndLocks(unittest.TestCase):
                 _make_rich_assistant_record("Acknowledged", idx=0),
             )
             self.assertFalse((Path(td) / f"{sid}_dag.json").exists())
+            self.assertFalse((Path(td) / f"{sid}_dag.wal.jsonl").exists())
             self.assertFalse((Path(td) / f"{sid}.json").exists())
+
+    def test_automatic_compaction_at_threshold_and_rich_metadata_across_cold_restart(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            mgr = ChatJobManager()
+            self.addCleanup(mgr.executor.shutdown, wait=False)
+            mgr.sessions_dir = Path(td)
+            mgr._wal_max_entries = 4
+            sid = "auto_compact_sess"
+            wal_path = Path(td) / f"{sid}_dag.wal.jsonl"
+            flat_path = Path(td) / f"{sid}.json"
+            dag_path = Path(td) / f"{sid}_dag.json"
+
+            # Turn 1 writes initial snapshot
+            m0 = mgr.save_turn_to_session_disk(
+                sid,
+                {"role": "user", "text": "Prompt 0", "timestamp": "09:00 PM"},
+                _make_rich_assistant_record("Answer 0", idx=0),
+            )
+            tid = m0["topic_id"]
+            self.assertTrue(dag_path.is_file())
+            self.assertTrue(flat_path.is_file())
+            self.assertFalse(wal_path.exists())
+
+            # Turns 2..4 append to WAL without compacting yet
+            for i in range(1, 4):
+                mgr.save_turn_to_session_disk(
+                    sid,
+                    {"role": "user", "text": f"Prompt {i}", "timestamp": f"09:0{i} PM"},
+                    _make_rich_assistant_record(f"Answer {i}", idx=i),
+                    topic_id=tid,
+                )
+            self.assertTrue(wal_path.is_file())
+
+            # Cold restart before compaction must hydrate all 8 messages and all 10 rich keys
+            cold_mgr = ChatJobManager()
+            self.addCleanup(cold_mgr.executor.shutdown, wait=False)
+            cold_mgr.sessions_dir = Path(td)
+            cold_flat = cold_mgr.load_flat_session(sid)
+            self.assertIsNotNone(cold_flat)
+            assert cold_flat is not None
+            self.assertEqual(len(cold_flat["messages"]), 8)
+            for idx in range(4):
+                asst_msg = cold_flat["messages"][idx * 2 + 1]
+                expected = _make_rich_assistant_record(f"Answer {idx}", idx=idx)
+                for key in RICH_ASSISTANT_KEYS:
+                    self.assertEqual(asst_msg[key], expected[key])
+            cold_hist = cold_mgr.load_session_history(sid, max_messages=20)
+            self.assertEqual(len(cold_hist), 8)
+            self.assertEqual(cold_hist[-1]["content"], "Answer 3")
+
+            # Turn 5 hits _wal_max_entries=4 -> compacts automatically and unlinks WAL
+            mgr.save_turn_to_session_disk(
+                sid,
+                {"role": "user", "text": "Prompt 4", "timestamp": "09:04 PM"},
+                _make_rich_assistant_record("Answer 4", idx=4),
+                topic_id=tid,
+            )
+            self.assertFalse(wal_path.exists())
+            disk_flat = json.loads(flat_path.read_text(encoding="utf-8"))
+            disk_dag = json.loads(dag_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(disk_flat["messages"]), 10)
+            self.assertEqual(len(disk_dag["turns"]), 10)
+            for idx in range(5):
+                asst_msg = disk_flat["messages"][idx * 2 + 1]
+                expected = _make_rich_assistant_record(f"Answer {idx}", idx=idx)
+                for key in RICH_ASSISTANT_KEYS:
+                    self.assertEqual(asst_msg[key], expected[key])
+
+    def test_compaction_keeps_wal_if_flat_snapshot_replace_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            mgr = ChatJobManager()
+            self.addCleanup(mgr.executor.shutdown, wait=False)
+            mgr.sessions_dir = Path(td)
+            sid = "partial_compact_fail"
+            wal_path = Path(td) / f"{sid}_dag.wal.jsonl"
+
+            m0 = mgr.save_turn_to_session_disk(
+                sid,
+                {"role": "user", "text": "Prompt 0"},
+                _make_rich_assistant_record("Answer 0", idx=0),
+            )
+            mgr.save_turn_to_session_disk(
+                sid,
+                {"role": "user", "text": "Prompt 1"},
+                _make_rich_assistant_record("Answer 1", idx=1),
+                topic_id=m0["topic_id"],
+            )
+            self.assertTrue(wal_path.is_file())
+
+            with mock.patch.object(
+                mgr,
+                "sync_flat_session_from_dag",
+                side_effect=OSError("simulated flat snapshot failure"),
+            ):
+                with self.assertRaises(OSError):
+                    mgr.compact_session(sid)
+
+            # WAL must still exist so rich flat metadata is not lost
+            self.assertTrue(wal_path.is_file())
+
+            # Clean shutdown compacts remaining WAL cleanly
+            mgr.compact_all_sessions()
+            self.assertFalse(wal_path.exists())
+            flat_after = json.loads(
+                (Path(td) / f"{sid}.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(len(flat_after["messages"]), 4)
+
+    def test_cache_invalidation_on_external_file_edit_and_sessions_dir_swap(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td1, tempfile.TemporaryDirectory() as td2:
+            mgr = ChatJobManager()
+            self.addCleanup(mgr.executor.shutdown, wait=False)
+            mgr.sessions_dir = Path(td1)
+            sid = "cache_inval_sess"
+
+            m1 = mgr.save_turn_to_session_disk(
+                sid,
+                {"role": "user", "text": "Dir1 prompt"},
+                _make_rich_assistant_record("Dir1 answer", idx=1),
+            )
+            dag_cached_1 = mgr.load_or_migrate_session_dag(sid)
+            self.assertEqual(len(dag_cached_1.turns), 2)
+
+            # External edit to {sid}_dag.json must invalidate cache immediately
+            dag_file = Path(td1) / f"{sid}_dag.json"
+            ext_dag = conversation_dag.ConversationDAG.load(Path(td1), sid)
+            ext_dag.append_turn(m1["topic_id"], "user", "External user edit")
+            ext_dag.save(Path(td1))
+            self.assertTrue(dag_file.is_file())
+
+            dag_reloaded = mgr.load_or_migrate_session_dag(sid)
+            self.assertIsNot(dag_reloaded, dag_cached_1)
+            self.assertEqual(len(dag_reloaded.turns), 3)
+
+            # Swapping sessions_dir must not serve cached entry from td1
+            mgr.sessions_dir = Path(td2)
+            dag_td2 = mgr.load_or_migrate_session_dag(sid)
+            self.assertEqual(len(dag_td2.turns), 0)
+
+    def test_warm_per_turn_persistence_skips_dag_load_and_untouched_turn_serialization(
+        self,
+    ) -> None:
+        """Performance regression guard: warm turn persistence must be O(1) without reloading or re-serializing history."""
+        with tempfile.TemporaryDirectory() as td:
+            mgr = ChatJobManager()
+            self.addCleanup(mgr.executor.shutdown, wait=False)
+            mgr.sessions_dir = Path(td)
+            sid = "perf_guard_sess"
+
+            m0 = mgr.save_turn_to_session_disk(
+                sid,
+                {"role": "user", "text": "Historical prompt 0"},
+                _make_rich_assistant_record("Historical answer 0", idx=0),
+            )
+            tid = m0["topic_id"]
+            for i in range(1, 20):
+                mgr.save_turn_to_session_disk(
+                    sid,
+                    {"role": "user", "text": f"Historical prompt {i}"},
+                    _make_rich_assistant_record(f"Historical answer {i}", idx=i),
+                    topic_id=tid,
+                )
+
+            cached_dag = mgr.load_or_migrate_session_dag(sid)
+            historical_turn_ids = set(cached_dag.turns.keys())
+            self.assertEqual(len(historical_turn_ids), 40)
+
+            serialized_turn_ids: list[str] = []
+            orig_to_dict = bridge_server._conversation_dag_mod.ChatTurnNode.to_dict
+
+            def spy_to_dict(node_self):
+                serialized_turn_ids.append(node_self.turn_id)
+                return orig_to_dict(node_self)
+
+            with (
+                mock.patch.object(
+                    bridge_server.ConversationDAG,
+                    "load",
+                    side_effect=AssertionError(
+                        "Warm turn must not call ConversationDAG.load"
+                    ),
+                ),
+                mock.patch.object(
+                    bridge_server.ConversationDAG,
+                    "load_with_wal_metadata",
+                    side_effect=AssertionError(
+                        "Warm turn must not call ConversationDAG.load_with_wal_metadata"
+                    ),
+                ),
+                mock.patch.object(
+                    bridge_server._conversation_dag_mod.ChatTurnNode,
+                    "to_dict",
+                    autospec=True,
+                    side_effect=spy_to_dict,
+                ),
+            ):
+                # Warm load + warm save must hit cache and never re-serialize untouched historical turns
+                mgr.load_or_migrate_session_dag(sid)
+                mgr.save_turn_to_session_disk(
+                    sid,
+                    {"role": "user", "text": "Warm prompt 20"},
+                    _make_rich_assistant_record("Warm answer 20", idx=20),
+                    topic_id=tid,
+                )
+
+            untouched_re_serialized = historical_turn_ids.intersection(
+                serialized_turn_ids
+            )
+            self.assertEqual(
+                untouched_re_serialized,
+                set(),
+                f"Untouched historical turns were re-serialized: {untouched_re_serialized}",
+            )
 
 
 class TestConcurrentSessionHttpAndWorkerMutations(unittest.TestCase):
@@ -548,8 +792,18 @@ class TestConcurrentSessionHttpAndWorkerMutations(unittest.TestCase):
 
         self.assertEqual(errors, [])
 
-        # Verify both flat JSON and DAG JSON parse cleanly with zero lost turns:
+        # Verify uncompacted replay via ConversationDAG.load and GET /api/sessions sees all 13 turns & 2 branches:
         # 6 initial turns + 8 concurrent turns - 1 deleted turn = 13 turns in DAG
+        reloaded_dag = conversation_dag.ConversationDAG.load(
+            bridge_server._chat_job_manager.sessions_dir, sid
+        )
+        self.assertEqual(len(reloaded_dag.turns), 13)
+        self.assertNotIn(m2["assistant_turn_id"], reloaded_dag.turns)
+        self.assertIn(m3["assistant_turn_id"], reloaded_dag.turns)
+        self.assertEqual(len(reloaded_dag.branches), 2)
+
+        # Compact and verify both flat JSON and DAG JSON on disk parse cleanly with zero lost turns
+        bridge_server._chat_job_manager.compact_session(sid)
         flat_path = bridge_server._chat_job_manager.sessions_dir / f"{sid}.json"
         dag_path = bridge_server._chat_job_manager.sessions_dir / f"{sid}_dag.json"
         flat_data = json.loads(flat_path.read_text(encoding="utf-8"))

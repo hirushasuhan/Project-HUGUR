@@ -133,10 +133,9 @@ class TestDesktopAccessibility(unittest.TestCase):
     def test_mcp_app_host_hardware_profile_select_is_associated_with_label(
         self,
     ) -> None:
-        self.assertIn('profSel.id = "hugur-mcp-hw-profile-select";', self.mcp_host_js)
-        self.assertIn(
-            'profLabel.htmlFor = "hugur-mcp-hw-profile-select";', self.mcp_host_js
-        )
+        self.assertIn('id: "hugur-mcp-hw-profile-select"', self.mcp_host_js)
+        self.assertIn("labelEl.htmlFor = id;", self.mcp_host_js)
+        self.assertIn("selectEl.id = id;", self.mcp_host_js)
 
     def test_runtime_enhancer_targets_real_containers_and_excludes_streaming_list(
         self,
@@ -206,12 +205,10 @@ class TestDesktopAccessibility(unittest.TestCase):
         self,
     ) -> None:
         self.assertIn(
-            '<button type="button" class="chat-history-item-content"', self.app_js
+            '<button type="button" class="chat-history-item-content', self.app_js
         )
-        self.assertIn(
-            'class="btn-delete-session" title="Delete conversation" aria-label=',
-            self.app_js,
-        )
+        self.assertIn('className: "btn-delete-session"', self.app_js)
+        self.assertIn('title: "Delete conversation"', self.app_js)
         self.assertNotIn(
             'item.addEventListener("click", () => switchChatSession(', self.app_js
         )
@@ -301,6 +298,9 @@ const tierConstSnippet = src.slice(tierConstStart + 1, tierConstEnd);
 
 const bundle = [
   extractFn("escapeHtml"),
+  extractFn("_assertSafeA11yAttrName"),
+  extractFn("_markSvgDecorativeHtml"),
+  extractFn("renderAccessibleIconButtonHtml"),
   extractFn("sanitizeImageDataUrl"),
   extractFn("isInternetOnline"),
   extractFn("isCloudModelName"),
@@ -654,6 +654,9 @@ function extractFn(name) {
 
 const bundle = [
   extractFn("escapeHtml"),
+  extractFn("_assertSafeA11yAttrName"),
+  extractFn("_markSvgDecorativeHtml"),
+  extractFn("renderAccessibleIconButtonHtml"),
   extractFn("renderChatHistorySidebar"),
   extractFn("renderFileTree"),
   extractFn("openProjectFile"),
@@ -792,10 +795,10 @@ vm.runInContext(bundle, ctx);
   assert.strictEqual(historyList.children.length, 2);
   const [row1, row2] = historyList.children;
   assert.strictEqual(row1.hasClickListener(), false, "Container .chat-history-item must not bind click listener");
-  assert.ok(row1.innerHTML.includes('<button type="button" class="chat-history-item-content"'));
+  assert.ok(row1.innerHTML.includes('<button type="button" class="chat-history-item-content'));
   assert.ok(row1.innerHTML.includes('aria-current="true"'));
   assert.ok(row2.innerHTML.includes('aria-current="false"'));
-  assert.ok(row2.innerHTML.includes('aria-label="Delete conversation Beta Session"'));
+  assert.ok(row2.innerHTML.includes('aria-label="Delete conversation: Beta Session"'));
 
   // Clicking container does nothing; clicking select button switches; clicking delete deletes without switching
   row2.click();
