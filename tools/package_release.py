@@ -452,10 +452,11 @@ def package_release(
         json.dumps(
             {
                 "format": 1,
-                "product": "hugur",
+                "product": "pai-desktop",
                 "version": version,
                 "tag": f"v{version}",
                 "platform": "win-x64",
+                "constitution_sha256": sha256_file(const_src),
                 "files": runtime_files,
             },
             indent=2,

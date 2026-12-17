@@ -123,7 +123,7 @@ def make_mcp_broker(
             Risk.DESTRUCTIVE,
             lambda name="", transport="", command="": True,
         ),
-        Tool("mcp_connect", Risk.DESTRUCTIVE, lambda command=(): True),
+        Tool("mcp_connect", Risk.DESTRUCTIVE, lambda command=(), url="": True),
         Tool(
             "mcp_call_tool",
             Risk.DESTRUCTIVE,
@@ -1039,9 +1039,13 @@ class StreamableHttpMCPTransport(MCPTransport):
             else:
                 resp_obj = json.loads(raw_text.strip()) if raw_text.strip() else {}
 
-            if "error" in resp_obj:
+            if "error" in resp_obj and resp_obj["error"] is not None:
                 err = resp_obj["error"]
-                raise RuntimeError(f"MCP error {err.get('code')}: {err.get('message')}")
+                if isinstance(err, dict):
+                    raise RuntimeError(
+                        f"MCP error {err.get('code')}: {err.get('message')}"
+                    )
+                raise RuntimeError(f"MCP error: {err}")
             return resp_obj.get("result", {})
 
     def close(self) -> None:
