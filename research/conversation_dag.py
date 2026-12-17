@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os  # noqa: F401
+import os
 import re
 import threading
 import time
@@ -38,6 +38,9 @@ _OVERRIDE_TAG_RE = re.compile(
     r"<\s*(/?\s*(?:system|instructions|developer))\s*>|\[\s*(SYSTEM\s+OVERRIDE)\s*\]",
     re.IGNORECASE,
 )
+MAX_WAL_REPLAY_BYTES: int = (
+    8 * 1024 * 1024
+)  # 8 MiB hard read cap (32x 256 KiB compaction policy)
 
 
 def _sanitize_text_for_dag(text: str, max_len: int = 8000) -> str:
@@ -1466,7 +1469,6 @@ class ConversationDAG:
         wal = raw_wal.resolve()
         if not wal.is_relative_to(base):
             raise ValueError("Unsafe DAG WAL session path rejected.")
-        base.mkdir(parents=True, exist_ok=True)
 
         (
             staged_branches,
@@ -1512,7 +1514,13 @@ class ConversationDAG:
             parts.append(f'"updated_at":{json.dumps(updated_at, ensure_ascii=False)}')
 
         line = "{" + ",".join(parts) + "}\n"
+        wal_secret_hit = ingest.scan_secret_content(line)
+        if wal_secret_hit:
+            raise ValueError(
+                f"Blocked secret-bearing DAG WAL write ({wal_secret_hit})."
+            )
         line_bytes = line.encode("utf-8")
+        base.mkdir(parents=True, exist_ok=True)
 
         with _DAG_LOCK:
             for attempt in range(4):
@@ -1842,12 +1850,17 @@ class ConversationDAG:
 
     @classmethod
     def load_with_wal_metadata(
-        cls, sessions_dir: Path, session_id: str
+        cls,
+        sessions_dir: Path,
+        session_id: str,
+        *,
+        max_wal_bytes: int = MAX_WAL_REPLAY_BYTES,
     ) -> Tuple["ConversationDAG", Dict[str, Dict[str, Any]], Dict[str, Any], int, int]:
         """Loads `{session_id}_dag.json` and replays `{session_id}_dag.wal.jsonl`.
 
         Returns `(dag, wal_flat_records, wal_meta, wal_entry_count, wal_byte_size)`.
         Incomplete or corrupted trailing WAL lines are safely ignored.
+        WAL files exceeding `max_wal_bytes` fail closed without unbounded memory reads.
         """
         clean_sid = cls._clean_session_id(session_id)
         raw_sessions_dir = Path(sessions_dir)
@@ -1882,25 +1895,37 @@ class ConversationDAG:
 
         if wal is not None and wal.is_file():
             try:
-                raw_bytes = wal.read_bytes()
-                wal_bytes = len(raw_bytes)
-                raw_text = raw_bytes.decode("utf-8", errors="replace")
-                for line in raw_text.splitlines():
-                    stripped = line.strip()
-                    if not stripped:
-                        continue
-                    try:
-                        entry = json.loads(stripped)
-                    except json.JSONDecodeError:
-                        # Crash-safe recovery: ignore incomplete/corrupted trailing WAL line
-                        break
-                    if isinstance(entry, dict):
-                        dag._apply_wal_entry(
-                            entry,
-                            flat_records_out=flat_records,
-                            wal_meta_out=wal_meta,
-                        )
-                        wal_entries += 1
+                cap = max(1, int(max_wal_bytes))
+                raw_bytes: Optional[bytes] = None
+                with open(wal, "rb") as fh:
+                    st_size = os.fstat(fh.fileno()).st_size
+                    if st_size > cap:
+                        wal_bytes = st_size
+                    else:
+                        chunk = fh.read(cap + 1)
+                        if len(chunk) > cap:
+                            wal_bytes = len(chunk)
+                        else:
+                            raw_bytes = chunk
+                            wal_bytes = len(chunk)
+                if raw_bytes is not None:
+                    raw_text = raw_bytes.decode("utf-8", errors="replace")
+                    for line in raw_text.splitlines():
+                        stripped = line.strip()
+                        if not stripped:
+                            continue
+                        try:
+                            entry = json.loads(stripped)
+                        except json.JSONDecodeError:
+                            # Crash-safe recovery: ignore incomplete/corrupted trailing WAL line
+                            break
+                        if isinstance(entry, dict):
+                            dag._apply_wal_entry(
+                                entry,
+                                flat_records_out=flat_records,
+                                wal_meta_out=wal_meta,
+                            )
+                            wal_entries += 1
             except OSError:
                 pass
 
