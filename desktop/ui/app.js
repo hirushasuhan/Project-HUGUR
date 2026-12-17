@@ -1427,8 +1427,31 @@ function evictToastEntry(entry) {
   entry.toast.remove();
 }
 
-function showToast(message, type = "info", title = "", duration = 4000) {
+function showToast(message, type = "info", title = "", duration = null) {
   if (!toastContainer) return;
+
+  const DEFAULT_TOAST_DURATION_MS = 4000;
+  const MIN_RESUME_MS = 1000;
+
+  let autoDismissDisabled = false;
+  try {
+    autoDismissDisabled =
+      typeof localStorage !== "undefined" &&
+      localStorage !== null &&
+      localStorage.getItem("pai_toast_auto_dismiss") === "false";
+  } catch (_) {
+    autoDismissDisabled = false;
+  }
+
+  let effectiveDuration = null;
+  if (!autoDismissDisabled) {
+    if (duration !== null && duration !== undefined) {
+      const numericDuration = Number(duration);
+      effectiveDuration = Number.isFinite(numericDuration) && numericDuration > 0 ? numericDuration : null;
+    } else if (type !== "error") {
+      effectiveDuration = DEFAULT_TOAST_DURATION_MS;
+    }
+  }
 
   const iconSvg = type === "success" ? SVG_ICONS.check :
                   type === "error" ? SVG_ICONS.alert :
@@ -1440,15 +1463,19 @@ function showToast(message, type = "info", title = "", duration = 4000) {
 
   const resolvedTitle = title || defaultTitle;
   const resolvedMessage = String(message ?? "");
-  const timeoutMs = Number(duration) > 0 ? Number(duration) : 4000;
   const key = `${type}|${resolvedTitle}|${resolvedMessage}`;
 
   const existing = activeToasts.get(key);
   if (existing && !existing.dismissed && existing.toast.isConnected) {
-    if (existing.dismissTimer) {
+    existing.effectiveDuration = effectiveDuration;
+    existing.remainingMs = effectiveDuration;
+    if (existing.dismissTimer !== null) {
       clearTimeout(existing.dismissTimer);
+      existing.dismissTimer = null;
     }
-    existing.dismissTimer = setTimeout(existing.dismiss, timeoutMs);
+    if (effectiveDuration !== null && !existing.isHovered && !existing.isFocused) {
+      existing.startTimer(effectiveDuration);
+    }
     return;
   }
 
@@ -1485,13 +1512,19 @@ function showToast(message, type = "info", title = "", duration = 4000) {
     dismissTimer: null,
     removeTimer: null,
     dismissed: false,
+    startedAt: 0,
+    effectiveDuration,
+    remainingMs: effectiveDuration,
+    isHovered: false,
+    isFocused: false,
     dismiss: null,
+    startTimer: null,
   };
 
   entry.dismiss = () => {
     if (entry.dismissed) return;
     entry.dismissed = true;
-    if (entry.dismissTimer) {
+    if (entry.dismissTimer !== null) {
       clearTimeout(entry.dismissTimer);
       entry.dismissTimer = null;
     }
@@ -1505,12 +1538,80 @@ function showToast(message, type = "info", title = "", duration = 4000) {
     }, 250);
   };
 
+  entry.startTimer = (delay) => {
+    if (entry.dismissed || delay === null) return;
+    entry.startedAt = Date.now();
+    entry.dismissTimer = setTimeout(entry.dismiss, delay);
+  };
+
+  const pauseTimer = () => {
+    if (entry.dismissTimer !== null) {
+      clearTimeout(entry.dismissTimer);
+      entry.dismissTimer = null;
+      const elapsed = Math.max(0, Date.now() - entry.startedAt);
+      entry.remainingMs = Math.max(0, entry.remainingMs - elapsed);
+    }
+  };
+
+  const resumeTimer = () => {
+    if (
+      entry.dismissed ||
+      entry.isHovered ||
+      entry.isFocused ||
+      entry.remainingMs === null ||
+      entry.dismissTimer !== null
+    ) {
+      return;
+    }
+    const minResume = Math.min(MIN_RESUME_MS, entry.effectiveDuration);
+    const delay = Math.max(entry.remainingMs, minResume);
+    entry.remainingMs = delay;
+    entry.startTimer(delay);
+  };
+
   const closeBtn = toast.querySelector(".toast-close");
-  closeBtn.addEventListener("click", entry.dismiss);
+  if (closeBtn) {
+    closeBtn.addEventListener("click", entry.dismiss);
+  }
+
+  if (typeof toast.addEventListener === "function") {
+    toast.addEventListener("mouseenter", () => {
+      entry.isHovered = true;
+      pauseTimer();
+    });
+
+    toast.addEventListener("mouseleave", () => {
+      entry.isHovered = false;
+      resumeTimer();
+    });
+
+    toast.addEventListener("focusin", () => {
+      entry.isFocused = true;
+      pauseTimer();
+    });
+
+    toast.addEventListener("focusout", (event) => {
+      if (event && event.relatedTarget && toast.contains(event.relatedTarget)) {
+        return;
+      }
+      entry.isFocused = false;
+      resumeTimer();
+    });
+
+    toast.addEventListener("keydown", (event) => {
+      if (event && event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        entry.dismiss();
+      }
+    });
+  }
 
   activeToasts.set(key, entry);
   toastContainer.appendChild(toast);
-  entry.dismissTimer = setTimeout(entry.dismiss, timeoutMs);
+  if (effectiveDuration !== null) {
+    entry.startTimer(effectiveDuration);
+  }
 }
 
 // 1. Navigation & Global Controls
