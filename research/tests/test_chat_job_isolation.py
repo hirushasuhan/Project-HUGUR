@@ -311,6 +311,58 @@ class TestLiveBridgeChatJobEndpoints(unittest.TestCase):
         self.assertIn("event: aborted", sse_body)
         self.assertIn("Hello from A", sse_body)
 
+    def test_cancelling_session_a_cannot_stop_session_b_or_discard_partial_stream(self):
+        """Negative control: cancelling session A must not stop session B or discard B's partial stream."""
+        bridge_server._sync_chat_abort_event.clear()
+        self.mgr.register_job("neg_a", "sess_neg_a", "Prompt A", "auto")
+        self.mgr.register_job("neg_b", "sess_neg_b", "Prompt B", "auto")
+
+        self.mgr.emit_event("neg_a", "think", {"delta": "A thinking..."})
+        self.mgr.emit_event("neg_a", "token", {"delta": "Partial A"})
+        self.mgr.emit_event("neg_b", "think", {"delta": "B thinking..."})
+        self.mgr.emit_event("neg_b", "token", {"delta": "Partial B part 1"})
+
+        # Cancel session A via /api/chat/stop
+        st, _ = self._req("/api/chat/stop", method="POST", body={"task_id": "neg_a"})
+        self.assertEqual(st, 200)
+
+        # Session A is aborted with its partial stream preserved
+        job_a = self.mgr.get_job("neg_a")
+        self.assertEqual(job_a["status"], "aborted")
+        self.assertTrue(self.mgr.is_job_aborted("neg_a"))
+        self.assertEqual(job_a["partial_text"], "Partial A")
+        self.assertEqual(job_a["partial_thinking"], "A thinking...")
+
+        # Negative control: session B must remain running and retain its partial stream
+        self.assertFalse(self.mgr.is_job_aborted("neg_b"))
+        job_b_mid = self.mgr.get_job("neg_b")
+        self.assertEqual(job_b_mid["status"], "running")
+        self.assertEqual(job_b_mid["partial_text"], "Partial B part 1")
+        self.assertEqual(job_b_mid["partial_thinking"], "B thinking...")
+
+        # Session B must continue accepting tokens after session A is cancelled
+        self.mgr.emit_event("neg_b", "token", {"delta": " + part 2"})
+        st, raw = self._req("/api/chat/jobs", method="GET")
+        self.assertEqual(st, 200)
+        jobs = {j["task_id"]: j for j in json.loads(raw)["jobs"]}
+        self.assertEqual(jobs["neg_b"]["status"], "running")
+        self.assertEqual(jobs["neg_b"]["partial_text"], "Partial B part 1 + part 2")
+        self.assertEqual(jobs["neg_b"]["partial_thinking"], "B thinking...")
+
+        # Complete session B and verify its SSE stream contains the full partial + post-cancel output
+        self.mgr.update_job(
+            "neg_b",
+            status="completed",
+            result={"reply": "Partial B part 1 + part 2"},
+        )
+        self.mgr.emit_event("neg_b", "done", {"reply": "Partial B part 1 + part 2"})
+        st, sse_b = self._req("/api/chat/stream?task_id=neg_b&offset=0", method="GET")
+        self.assertEqual(st, 200)
+        self.assertIn("Partial B part 1", sse_b)
+        self.assertIn(" + part 2", sse_b)
+        self.assertIn("event: done", sse_b)
+        self.assertNotIn("event: aborted", sse_b)
+
 
 class TestFrontendIsolationContract(unittest.TestCase):
     def test_app_js_has_no_global_generation_flags_and_supports_reattach(self):
