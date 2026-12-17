@@ -298,42 +298,51 @@ class TestMultimodalAttachments(unittest.TestCase):
         self.assertFalse(res["exceeds_window"])
         self.assertFalse(res["vault_saved"])
 
-        # Verify POST /api/chat/parse_file returns PR #153 shared envelope fields
+        # Verify POST /api/chat/parse_file returns PR #153 vault-backed shared envelope fields
+        import tempfile
+
+        from desktop.attachment_vault import AttachmentVault
+
         server = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
         port = server.server_address[1]
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            payload = json.dumps(
-                {
-                    "name": "notes.txt",
-                    "size": 12,
-                    "mime_type": "text/plain",
-                    "session_id": "sess-153-compat",
-                    "model": "llama3.2:3b",
-                    "source": "picker",
-                    "base64": base64.b64encode(b"hello world!").decode("ascii"),
-                }
-            ).encode("utf-8")
-            req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/chat/parse_file",
-                data=payload,
-                method="POST",
-                headers={
-                    "Content-Type": "application/json",
-                    "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
-                },
-            )
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                self.assertEqual(resp.status, 200)
-                data = json.loads(resp.read().decode("utf-8"))
+            with tempfile.TemporaryDirectory() as tmpdir:
+                tmp_vault = AttachmentVault(root_dir=tmpdir)
+                with mock.patch.object(
+                    bridge_server, "get_attachment_vault", return_value=tmp_vault
+                ):
+                    payload = json.dumps(
+                        {
+                            "name": "notes.txt",
+                            "size": 12,
+                            "mime_type": "text/plain",
+                            "session_id": "sess-153-compat",
+                            "model": "llama3.2:3b",
+                            "source": "picker",
+                            "base64": base64.b64encode(b"hello world!").decode("ascii"),
+                        }
+                    ).encode("utf-8")
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/chat/parse_file",
+                        data=payload,
+                        method="POST",
+                        headers={
+                            "Content-Type": "application/json",
+                            "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                        },
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        data = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(data["success"])
             self.assertEqual(data["session_id"], "sess-153-compat")
             self.assertEqual(data["source"], "picker")
-            self.assertEqual(data["attachment_id"], "")
-            self.assertEqual(data["thumbnail_url"], "")
-            self.assertEqual(data["preview_url"], "")
-            self.assertFalse(data["vault_saved"])
+            self.assertTrue(data["attachment_id"])
+            self.assertIsInstance(data["thumbnail_url"], str)
+            self.assertIsInstance(data["preview_url"], str)
+            self.assertTrue(data["vault_saved"])
             self.assertEqual(data["token_estimate"], data["estimated_tokens"])
             self.assertGreaterEqual(data["context_window"], 2048)
             self.assertIsInstance(data["exceeds_window"], bool)
@@ -548,13 +557,13 @@ vm.runInNewContext({json.dumps(funcs)} + `
         self.assertEqual(sanitized_att["token_estimate"], 512)
         self.assertEqual(sanitized_att["fit_mode"], "inline")
 
-        # 2. Backend enforces _MAX_REQUEST_BODY (HTTP 413) on oversized base64 payloads
+        # 2. Backend enforces _MAX_PARSE_FILE_BODY (HTTP 413) on oversized base64 payloads
         server = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
         port = server.server_address[1]
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            with mock.patch.object(bridge_server, "_MAX_REQUEST_BODY", 1024):
+            with mock.patch.object(bridge_server, "_MAX_PARSE_FILE_BODY", 1024):
                 oversized = json.dumps(
                     {
                         "name": "huge.png",

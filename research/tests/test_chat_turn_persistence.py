@@ -49,6 +49,8 @@ EXPECTED_ASSISTANT_KEYS = frozenset(
         "workspace_attached",
         "model",
         "openui_profile",
+        "inference_telemetry",
+        "context_telemetry",
         "timestamp",
     }
 )
@@ -80,6 +82,12 @@ def _make_rich_pipeline_result(**overrides: Any) -> Dict[str, Any]:
         },
         "model": "qwen2.5-coder:7b",
         "openui_profile": "compact",
+        "inference_telemetry": {
+            "tokens_per_sec": 42.5,
+            "ttft_ms": 310,
+            "completion_tokens": 128,
+        },
+        "context_telemetry": {"used_tokens": 2048, "num_ctx": 8192, "fill_pct": 25.0},
     }
     res.update(overrides)
     return res
@@ -220,7 +228,7 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
         self.assertEqual(submit_sid, "parity_submit_sess")
         self.assertEqual(sync_user, submit_user)
 
-        self.assertEqual(len(sync_asst), 14)
+        self.assertEqual(len(sync_asst), len(EXPECTED_ASSISTANT_KEYS))
         self.assertEqual(set(sync_asst.keys()), EXPECTED_ASSISTANT_KEYS)
         self.assertEqual(sync_asst, submit_asst)
 
