@@ -1233,31 +1233,207 @@ _LOCAL_VISION_HINTS = (
 )
 
 
+def _default_update_verification(pai_dir: Optional[Path] = None) -> Dict[str, Any]:
+    trust_root: Optional[Path] = None
+    try:
+        base_dir = pai_dir or Path(os.path.dirname(os.path.abspath(__file__)))
+        trust_root = _apu_find_trust_root(base_dir)
+    except Exception as exc:
+        _log.debug("_default_update_verification trust root probe failed: %s", exc)
+    return {
+        "verified": False,
+        "mode": "idle",
+        "signature": {
+            "status": "pending",
+            "label": "Not Checked",
+            "detail": "No update package staged yet.",
+        },
+        "digest": {
+            "status": "pending",
+            "label": "Not Checked",
+            "sha256": None,
+            "detail": "No update payload hashed yet.",
+        },
+        "trust_root": {
+            "status": "ready" if trust_root else "missing",
+            "label": "Local Key Ready" if trust_root else "Trust Root Missing",
+            "path": str(trust_root / "trust.json") if trust_root else None,
+        },
+        "error": None,
+    }
+
+
+def _build_update_verification_snapshot(
+    *,
+    verified: bool,
+    mode: str,
+    signature_status: str,
+    signature_label: str,
+    signature_detail: str,
+    digest_status: str,
+    digest_label: str,
+    digest_detail: str,
+    digest_sha256: Optional[str] = None,
+    trust_root: Optional[Path] = None,
+    trust_root_verified: bool = False,
+    error: Optional[str] = None,
+) -> Dict[str, Any]:
+    if trust_root_verified and trust_root:
+        tr_status = "verified"
+        tr_label = "Trust Root Verified"
+    elif trust_root:
+        tr_status = "ready"
+        tr_label = "Local Key Ready"
+    else:
+        tr_status = "missing"
+        tr_label = "Trust Root Missing"
+    return {
+        "verified": bool(verified),
+        "mode": mode,
+        "signature": {
+            "status": signature_status,
+            "label": signature_label,
+            "detail": signature_detail,
+        },
+        "digest": {
+            "status": digest_status,
+            "label": digest_label,
+            "sha256": digest_sha256,
+            "detail": digest_detail,
+        },
+        "trust_root": {
+            "status": tr_status,
+            "label": tr_label,
+            "path": str(trust_root / "trust.json") if trust_root else None,
+        },
+        "error": error,
+    }
+
+
 def _store_pending_hitl(action: Optional[Dict[str, Any]]) -> None:
     if not action or not action.get("action_id"):
         return
+    enriched = dict(action)
+    enriched.setdefault("created_at", time.time())
+    if not enriched.get("safety_note"):
+        kind = str(enriched.get("kind") or "desktop_action")
+        if kind == "terminal_command":
+            enriched["safety_note"] = (
+                "Mutating command can overwrite local artifacts and run package scripts."
+            )
+        elif kind == "github_action":
+            enriched["safety_note"] = (
+                "GitHub mutation modifies remote repository state using your vaulted PAT."
+            )
+        else:
+            enriched["safety_note"] = (
+                "Desktop automation action interacts with active workstation UI and requires explicit approval."
+            )
     with _pending_hitl_lock:
         if len(_pending_hitl_actions) >= 50:
             oldest_key = next(iter(_pending_hitl_actions))
             _pending_hitl_actions.pop(oldest_key, None)
-        _pending_hitl_actions[action["action_id"]] = action
+        _pending_hitl_actions[enriched["action_id"]] = enriched
 
 
-def _record_resolved_hitl(action_id: str, outcome: Dict[str, Any]) -> None:
+def _record_resolved_hitl(
+    action_id: str,
+    pending: Optional[Dict[str, Any]] = None,
+    status: Optional[str] = None,
+    summary: Optional[str] = None,
+    *,
+    approved: bool = False,
+    error: Optional[str] = None,
+) -> Dict[str, Any]:
     if not action_id:
-        return
+        return {}
+    if (
+        status is None
+        and summary is None
+        and isinstance(pending, dict)
+        and ("status" in pending or "summary" in pending or "success" in pending)
+        and "action_id" not in pending
+    ):
+        outcome = pending
+        rec: Dict[str, Any] = {
+            "action_id": action_id,
+            "kind": outcome.get("kind", "desktop_action"),
+            "app": outcome.get("app", "Desktop Action"),
+            "command": outcome.get("command", ""),
+            "step_description": outcome.get("step_description", ""),
+            "safety_note": outcome.get("safety_note", ""),
+            "approved": bool(outcome.get("approved", outcome.get("success", False))),
+            "status": outcome.get("status") or "resolved",
+            "summary": outcome.get("summary") or "Action already resolved.",
+            "success": bool(outcome.get("success", True)),
+            "error": outcome.get("error"),
+            "resolved_at": time.time(),
+        }
+    else:
+        spec = (pending or {}).get("spec") if isinstance(pending, dict) else {}
+        rec = {
+            "action_id": action_id,
+            "kind": (pending or {}).get("kind", "desktop_action"),
+            "app": (pending or {}).get("app", "Desktop Action"),
+            "command": (spec or {}).get("command") if isinstance(spec, dict) else "",
+            "step_description": (pending or {}).get("step_description", ""),
+            "safety_note": (pending or {}).get("safety_note", ""),
+            "approved": bool(approved),
+            "status": status or "resolved",
+            "summary": summary or "Action already resolved.",
+            "success": status != "failed",
+            "error": error,
+            "resolved_at": time.time(),
+        }
     with _pending_hitl_lock:
         if action_id in _resolved_hitl_actions:
             _resolved_hitl_actions.pop(action_id, None)
         elif len(_resolved_hitl_actions) >= _MAX_RESOLVED_HITL_ACTIONS:
             oldest_key = next(iter(_resolved_hitl_actions))
             _resolved_hitl_actions.pop(oldest_key, None)
-        _resolved_hitl_actions[action_id] = {
-            "status": outcome.get("status") or "resolved",
-            "summary": outcome.get("summary") or "Action already resolved.",
-            "success": bool(outcome.get("success", True)),
-            "resolved_at": time.time(),
-        }
+        _resolved_hitl_actions[action_id] = rec
+    return rec
+
+
+def _get_enriched_mcp_servers() -> List[Dict[str, Any]]:
+    servers = load_mcp_servers()
+    live = _mcp_hub.get_live_clients()
+    vault_refs = set(_mcp_vault.list_refs())
+    enriched: List[Dict[str, Any]] = []
+    for s in servers:
+        item = dict(s)
+        client = live.get(s.get("name", ""))
+        item["live_connected"] = client is not None
+        item["tools_count"] = len(client.available_tools) if client else 0
+        item["resources_count"] = len(client.available_resources) if client else 0
+        item["prompts_count"] = len(client.available_prompts) if client else 0
+        secret_env_refs = item.get("secret_env_refs")
+        if not isinstance(secret_env_refs, dict):
+            secret_env_refs = {}
+        secret_header_refs = item.get("secret_header_refs")
+        if not isinstance(secret_header_refs, dict):
+            secret_header_refs = {}
+        has_primary_vault = bool(
+            item.get("credential_ref") and item["credential_ref"] in vault_refs
+        )
+        item["has_vault_secret"] = bool(
+            has_primary_vault
+            or any(ref in vault_refs for ref in secret_env_refs.values())
+            or any(ref in vault_refs for ref in secret_header_refs.values())
+        )
+        vaulted_keys = list(secret_env_refs.keys())
+        if (
+            has_primary_vault
+            and item.get("secret_env_var")
+            and item["secret_env_var"] not in vaulted_keys
+        ):
+            vaulted_keys.append(str(item["secret_env_var"]))
+        item["vaulted_env_keys"] = vaulted_keys
+        item["enabled"] = bool(item.get("enabled", True))
+        item["read_only"] = bool(item.get("read_only", False))
+        item["lockdown_mode"] = bool(item.get("lockdown_mode", False))
+        enriched.append(item)
+    return enriched
 
 
 def _can_route_model_via_cloud(model_name: str) -> bool:
@@ -1509,7 +1685,10 @@ def _ensure_agency_presets_seeded_once() -> None:
             _PRESET_SEED_DONE = True
 
 
-_chat_abort_event = threading.Event()
+_sync_chat_abort_event = threading.Event()
+# Backwards-compatible alias for anonymous synchronous /api/chat aborts
+# (background /api/chat/submit jobs use per-task events inside ChatJobManager).
+_chat_abort_event = _sync_chat_abort_event
 _TEAM_RUNS_LOCK = threading.Lock()
 _TEAM_RUNS: Dict[str, Dict[str, Any]] = {}
 _TEAM_CANCEL_EVENTS: Dict[str, threading.Event] = {}
@@ -2066,6 +2245,7 @@ class ChatJobManager:
 
     def __init__(self):
         self.jobs: Dict[str, Dict[str, Any]] = {}
+        self._abort_events: Dict[str, threading.Event] = {}
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
         self._session_locks_guard = threading.Lock()
@@ -2100,6 +2280,7 @@ class ChatJobManager:
         user_record: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         with self.lock:
+            self._abort_events[task_id] = threading.Event()
             job = {
                 "task_id": task_id,
                 "session_id": session_id,
@@ -2128,14 +2309,29 @@ class ChatJobManager:
                     self.jobs.keys(), key=lambda k: self.jobs[k]["created_at"]
                 )
                 del self.jobs[oldest_key]
+                self._abort_events.pop(oldest_key, None)
             self.cond.notify_all()
             return dict(job)
+
+    def get_abort_event(self, task_id: str) -> Optional[threading.Event]:
+        with self.lock:
+            return self._abort_events.get(task_id)
+
+    def is_job_aborted(self, task_id: str) -> bool:
+        with self.lock:
+            ev = self._abort_events.get(task_id)
+            if ev is not None and ev.is_set():
+                return True
+            job = self.jobs.get(task_id)
+            return bool(job and job.get("status") == "aborted")
 
     def update_job(self, task_id: str, **kwargs) -> None:
         terminal_payload: Optional[Dict[str, Any]] = None
         with self.lock:
             if task_id in self.jobs:
                 job = self.jobs[task_id]
+                if job.get("status") == "aborted" and kwargs.get("status") != "aborted":
+                    return
                 job.update(kwargs)
                 job["updated_at"] = time.time()
                 st = job.get("status")
@@ -2168,6 +2364,12 @@ class ChatJobManager:
             job = self.jobs.get(task_id)
             if not job:
                 return
+            ev_abort = self._abort_events.get(task_id)
+            is_aborted = job.get("status") == "aborted" or (
+                ev_abort is not None and ev_abort.is_set()
+            )
+            if is_aborted and ev_type != "aborted":
+                return
             if ev_type == "reset":
                 job["partial_text"] = ""
                 job["partial_thinking"] = ""
@@ -2189,37 +2391,78 @@ class ChatJobManager:
             if not job:
                 return None
             out = dict(job)
-            out.pop("events", None)
+            events = out.pop("events", None) or []
+            out["event_count"] = len(events)
             out.pop("terminal_published", None)
             return out
 
     def cancel_job(self, task_id: str) -> bool:
+        persist_payload: Optional[Tuple[str, Dict[str, Any], Dict[str, Any]]] = None
         cancelled_payload: Optional[Dict[str, Any]] = None
         found = False
         with self.lock:
-            if task_id in self.jobs:
-                found = True
-                job = self.jobs[task_id]
-                job["status"] = "aborted"
-                job["phase"] = "Stopped by user"
-                job["error"] = "Task stopped by user"
-                job["updated_at"] = time.time()
-                job.setdefault("events", []).append(
-                    {
-                        "type": "aborted",
-                        "data": {"error": "Task stopped by user"},
+            ev_abort = self._abort_events.get(task_id)
+            if ev_abort is not None:
+                ev_abort.set()
+            job = self.jobs.get(task_id)
+            if not job:
+                return False
+            found = True
+            if job.get("status") == "aborted":
+                return True
+            partial_text = str(job.get("partial_text") or "")
+            partial_thinking = str(job.get("partial_thinking") or "")
+            job["status"] = "aborted"
+            job["phase"] = "Stopped by user"
+            job["error"] = "Task stopped by user"
+            job["updated_at"] = time.time()
+            job.setdefault("events", []).append(
+                {
+                    "type": "aborted",
+                    "data": {
+                        "error": "Task stopped by user",
+                        "partial_text": partial_text,
+                        "partial_thinking": partial_thinking,
+                    },
+                }
+            )
+            if not job.get("terminal_published"):
+                job["terminal_published"] = True
+                cancelled_payload = {
+                    "task_id": task_id,
+                    "session_id": job.get("session_id", ""),
+                    "status": "aborted",
+                    "prompt": job.get("prompt", ""),
+                    "error": "Task stopped by user",
+                    "partial_text": partial_text,
+                    "partial_thinking": partial_thinking,
+                }
+            if job.get("session_id") and (
+                partial_text.strip() or partial_thinking.strip()
+            ):
+                user_rec = dict(
+                    job.get("user_record")
+                    or {
+                        "role": "user",
+                        "text": job.get("prompt", ""),
+                        "timestamp": time.strftime("%I:%M %p"),
                     }
                 )
-                if not job.get("terminal_published"):
-                    job["terminal_published"] = True
-                    cancelled_payload = {
-                        "task_id": task_id,
-                        "session_id": job.get("session_id", ""),
-                        "status": "aborted",
-                        "prompt": job.get("prompt", ""),
-                        "error": "Task stopped by user",
-                    }
-                self.cond.notify_all()
+                assistant_rec = {
+                    "role": "assistant",
+                    "text": partial_text,
+                    "thinking": partial_thinking,
+                    "stopped": True,
+                    "aborted": True,
+                    "task_id": task_id,
+                    "userPrompt": user_rec.get("text", job.get("prompt", "")),
+                    "model": job.get("model", ""),
+                    "timestamp": time.strftime("%I:%M %p"),
+                }
+                persist_payload = (str(job["session_id"]), user_rec, assistant_rec)
+            self.cond.notify_all()
+        if persist_payload is not None:
+            self.save_turn_to_session_disk(*persist_payload)
         if cancelled_payload is not None:
             _bridge_event_bus.publish(
                 "chat_job", cancelled_payload, background_eligible=True
@@ -2233,7 +2476,8 @@ class ChatJobManager:
                 self.jobs.values(), key=lambda x: x["created_at"], reverse=True
             ):
                 d = dict(j)
-                d.pop("events", None)
+                events = d.pop("events", None) or []
+                d["event_count"] = len(events)
                 d.pop("terminal_published", None)
                 out.append(d)
             return out
@@ -2917,6 +3161,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     # --- GET routes: workspace-free ---
     ("GET", "/api/health"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/security/status"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/events/stream"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/models"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/installed-models"): _WORKSPACE_FREE_POLICY,
@@ -3107,6 +3352,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/mcp/vault_secret"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/mcp/config_json"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/mcp/probe"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/mcp/import"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/mcp/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/mcp/toggle"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/mcp/connect"): _WORKSPACE_FREE_POLICY,
@@ -9605,6 +9851,7 @@ class PAIUpdateManager:
             "release_notes": None,
             "staged_path": None,
             "is_simulated": False,
+            "verification": _default_update_verification(),
             "verification_mode": "unverified",  # "ed25519_verified", "sha256_only", "simulated", "unverified"
         }
         self._download_thread: Optional[threading.Thread] = None
@@ -9613,11 +9860,14 @@ class PAIUpdateManager:
         self.current_version = get_pai_version()
         with self.lock:
             state = dict(self.download_state)
+            verif = dict(state.get("verification") or _default_update_verification())
+            state["verification"] = verif
             cached = dict(self.cached_update_info) if self.cached_update_info else None
             return {
                 "success": True,
                 "current_version": self.current_version,
                 "download_state": state,
+                "verification": verif,
                 "cached_update": cached,
                 "last_checked_time": self.last_checked_time,
             }
@@ -10304,6 +10554,7 @@ class PAIUpdateManager:
                     "signature_path": None,
                     "expected_sha256": None,
                     "is_simulated": is_simulated,
+                    "verification": _default_update_verification(),
                     "verification_mode": "simulated" if is_simulated else "unverified",
                 }
             )
@@ -10350,7 +10601,19 @@ class PAIUpdateManager:
                     self._publish_update_event()
                     time.sleep(0.5)
 
+                    sim_verif = _build_update_verification_snapshot(
+                        verified=True,
+                        mode="simulated",
+                        signature_status="simulated",
+                        signature_label="Simulated (Dev Test)",
+                        signature_detail="Developer simulation flow - no release signature checked.",
+                        digest_status="simulated",
+                        digest_label="Simulated",
+                        digest_detail="Developer simulation flow - no archive payload hashed.",
+                        trust_root=self._find_trust_root(self._resolve_install_dir()),
+                    )
                     with self.lock:
+                        self.download_state["verification"] = sim_verif
                         self.download_state["status"] = "ready"
                         self.download_state["staged_path"] = (
                             f"%LOCALAPPDATA%\\Programs\\PAI\\releases\\v{target_version}"
@@ -10552,29 +10815,120 @@ class PAIUpdateManager:
                             self.download_state["percentage"] = 100
                         self._publish_update_event()
 
+                        pai_dir = self._resolve_install_dir()
+                        trust_root = self._find_trust_root(pai_dir)
                         actual_sha256 = sha_h.hexdigest().lower()
                         if expected_size is not None and dl_so_far != expected_size:
-                            raise ValueError(
-                                f"Size mismatch for update payload: expected {expected_size}B, got {dl_so_far}B"
-                            )
+                            size_err = f"Size mismatch for update payload: expected {expected_size}B, got {dl_so_far}B"
+                            with self.lock:
+                                self.download_state["verification"] = (
+                                    _build_update_verification_snapshot(
+                                        verified=False,
+                                        mode="failed",
+                                        signature_status="pending",
+                                        signature_label="Not Checked",
+                                        signature_detail="Aborted after payload size mismatch.",
+                                        digest_status="failed",
+                                        digest_label="Size Mismatch",
+                                        digest_detail=size_err,
+                                        digest_sha256=actual_sha256,
+                                        trust_root=trust_root,
+                                        error=size_err,
+                                    )
+                                )
+                            raise ValueError(size_err)
                         if expected_sha256 and not hmac.compare_digest(
                             actual_sha256, expected_sha256
                         ):
-                            raise ValueError(
-                                f"SHA-256 digest mismatch for update payload ({actual_sha256[:12]} != {expected_sha256[:12]})"
-                            )
+                            hash_err = f"SHA-256 digest mismatch for update payload ({actual_sha256[:12]} != {expected_sha256[:12]})"
+                            with self.lock:
+                                self.download_state["verification"] = (
+                                    _build_update_verification_snapshot(
+                                        verified=False,
+                                        mode="failed",
+                                        signature_status="pending",
+                                        signature_label="Not Checked",
+                                        signature_detail="Aborted after SHA-256 digest mismatch.",
+                                        digest_status="failed",
+                                        digest_label="Digest Mismatch",
+                                        digest_detail=hash_err,
+                                        digest_sha256=actual_sha256,
+                                        trust_root=trust_root,
+                                        error=hash_err,
+                                    )
+                                )
+                            raise ValueError(hash_err)
                         if not _zipfile.is_zipfile(pkg_path):
-                            raise ValueError(
+                            zip_err = (
                                 "Downloaded update payload is not a valid zip archive"
                             )
+                            with self.lock:
+                                self.download_state["verification"] = (
+                                    _build_update_verification_snapshot(
+                                        verified=False,
+                                        mode="failed",
+                                        signature_status="pending",
+                                        signature_label="Not Checked",
+                                        signature_detail="Aborted: archive is not a valid zip.",
+                                        digest_status="failed",
+                                        digest_label="Archive Rejected",
+                                        digest_detail=zip_err,
+                                        digest_sha256=actual_sha256,
+                                        trust_root=trust_root,
+                                        error=zip_err,
+                                    )
+                                )
+                            raise ValueError(zip_err)
 
                         # Enforce Ed25519 signature + Constitution verification against trust.json before staging
-                        self._verify_staged_release_signature(
-                            pkg_path, manifest_local_path, sig_local_path
+                        try:
+                            self._verify_staged_release_signature(
+                                pkg_path, manifest_local_path, sig_local_path
+                            )
+                        except Exception as sig_err:
+                            with self.lock:
+                                self.download_state["verification"] = (
+                                    _build_update_verification_snapshot(
+                                        verified=False,
+                                        mode="failed",
+                                        signature_status="failed",
+                                        signature_label="Verification Failed",
+                                        signature_detail=str(sig_err),
+                                        digest_status="verified"
+                                        if expected_sha256
+                                        else "pending",
+                                        digest_label="Verified"
+                                        if expected_sha256
+                                        else "Not Checked",
+                                        digest_detail=f"SHA-256 computed ({actual_sha256[:12]}...)"
+                                        if actual_sha256
+                                        else "",
+                                        digest_sha256=actual_sha256,
+                                        trust_root=trust_root,
+                                        error=str(sig_err),
+                                    )
+                                )
+                            raise
+
+                        verif_result = _build_update_verification_snapshot(
+                            verified=True,
+                            mode="ed25519_signed",
+                            signature_status="verified",
+                            signature_label="Verified (Ed25519)",
+                            signature_detail="Ed25519 manifest signature verified against trust.json.",
+                            digest_status="verified",
+                            digest_label="Verified",
+                            digest_detail=f"SHA-256 verified ({actual_sha256[:12]}...)"
+                            if actual_sha256
+                            else "Manifest file digests verified.",
+                            digest_sha256=actual_sha256,
+                            trust_root=trust_root,
+                            trust_root_verified=True,
                         )
                         computed_verification_mode = "ed25519_verified"
 
                         with self.lock:
+                            self.download_state["verification"] = verif_result
                             self.download_state["status"] = "ready"
                             self.download_state["staged_path"] = pkg_path
                             self.download_state["manifest_path"] = manifest_local_path
@@ -11495,24 +11849,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": ok, "message": msg, "results": res})
         # 10b. MCP Servers List & Live Hub Endpoints
         elif path == "/api/mcp/list":
-            servers = load_mcp_servers()
-            live = _mcp_hub.get_live_clients()
-            vault_refs = set(_mcp_vault.list_refs())
-            enriched = []
-            for s in servers:
-                item = dict(s)
-                client = live.get(s.get("name", ""))
-                item["live_connected"] = client is not None
-                item["tools_count"] = len(client.available_tools) if client else 0
-                item["resources_count"] = (
-                    len(client.available_resources) if client else 0
-                )
-                item["prompts_count"] = len(client.available_prompts) if client else 0
-                item["has_vault_secret"] = bool(
-                    item.get("credential_ref") and item["credential_ref"] in vault_refs
-                )
-                enriched.append(item)
-            self._send_json({"success": True, "servers": enriched})
+            self._send_json({"success": True, "servers": _get_enriched_mcp_servers()})
         elif path == "/api/mcp/config_json":
             servers = load_mcp_servers()
             live = _mcp_hub.get_live_clients()
@@ -11582,10 +11919,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/mcp/tools":
             q = query_params.get("q", [""])[0]
             srv = query_params.get("server", [""])[0] or None
+            default_lim = "100" if srv else "60"
             try:
-                lim = max(1, min(int(query_params.get("limit", ["60"])[0]), 100))
+                lim = max(1, min(int(query_params.get("limit", [default_lim])[0]), 100))
             except ValueError:
-                lim = 60
+                lim = 100 if srv else 60
             tools = _mcp_hub.tool_index.search_tools(
                 query=q, server=srv, limit=lim, include_schema=True
             )
@@ -12109,6 +12447,39 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(res)
         elif path == "/api/update/status":
             self._send_json(_update_manager.get_status())
+        elif path == "/api/security/status":
+            with _pending_hitl_lock:
+                pending_list = [dict(v) for v in _pending_hitl_actions.values()]
+                resolved_map = {k: dict(v) for k, v in _resolved_hitl_actions.items()}
+            recent_resolved = sorted(
+                resolved_map.values(),
+                key=lambda r: float(r.get("resolved_at") or 0.0),
+                reverse=True,
+            )[:25]
+            upd_status = _update_manager.get_status()
+            dl_state = upd_status.get("download_state") or {}
+            cached_upd = upd_status.get("cached_update") or {}
+            self._send_json(
+                {
+                    "success": True,
+                    "pending_actions": pending_list,
+                    "resolved_actions": resolved_map,
+                    "recent_resolved": recent_resolved,
+                    "mcp_servers": _get_enriched_mcp_servers(),
+                    "update_verification": {
+                        "status": dl_state.get("status", "idle"),
+                        "current_version": upd_status.get(
+                            "current_version", PAI_CURRENT_VERSION
+                        ),
+                        "target_version": dl_state.get("target_version")
+                        or cached_upd.get("latest_version")
+                        or upd_status.get("current_version"),
+                        "is_simulated": bool(dl_state.get("is_simulated", False)),
+                        "verification": dl_state.get("verification")
+                        or _default_update_verification(),
+                    },
+                }
+            )
         elif path == "/api/sessions":
             sess_list = []
             for f in sorted(
@@ -12462,11 +12833,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path in ("/api/chat/abort", "/api/chat/stop"):
             task_id = body.get("task_id", "").strip() if body else ""
             if task_id:
-                _chat_job_manager.cancel_job(task_id)
-            _chat_abort_event.set()
-            append_log(
-                f"[Chat] Client requested immediate abort/cancellation of chat (task_id={task_id})."
-            )
+                cancelled = _chat_job_manager.cancel_job(task_id)
+                append_log(
+                    f"[Chat] Client requested task-scoped cancellation of chat (task_id={task_id}, cancelled={cancelled})."
+                )
+            else:
+                _sync_chat_abort_event.set()
+                append_log(
+                    "[Chat] Client requested legacy anonymous synchronous chat abort."
+                )
             self._send_json({"success": True, "aborted": True, "task_id": task_id})
             return
         # 1b. Parse & Persist Uploaded Document/Image Attachment into Local Vault
@@ -13523,6 +13898,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             "summary": resolved_prev.get(
                                 "summary", "This action has already been resolved."
                             ),
+                            "resolution": resolved_prev,
                         }
                     )
                     return
@@ -13535,28 +13911,47 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 return
             if not approved:
-                cancel_payload = {
-                    "success": True,
-                    "status": "cancelled",
-                    "summary": "Action cancelled by user.",
-                }
-                _record_resolved_hitl(action_id, cancel_payload)
-                self._send_json(cancel_payload)
+                _record_resolved_hitl(
+                    action_id,
+                    pending,
+                    "cancelled",
+                    "Action cancelled by user.",
+                    approved=False,
+                )
+                self._send_json(
+                    {
+                        "success": True,
+                        "status": "cancelled",
+                        "summary": "Action cancelled by user.",
+                    }
+                )
                 return
             if pending.get("kind") == "github_action":
                 gh_res = github_tools.execute_github_mutation(pending.get("spec") or {})
-                gh_payload = {
-                    "success": bool(gh_res.get("success", False)),
-                    "status": "completed" if gh_res.get("success") else "failed",
-                    "summary": gh_res.get("summary")
+                gh_status = "completed" if gh_res.get("success") else "failed"
+                gh_summary = (
+                    gh_res.get("summary")
                     or gh_res.get("error")
-                    or "GitHub operation finished.",
-                    "markdown": gh_res.get("markdown") or "",
-                    "visual_data": gh_res if gh_res.get("success") else None,
-                    "error": gh_res.get("error"),
-                }
-                _record_resolved_hitl(action_id, gh_payload)
-                self._send_json(gh_payload)
+                    or "GitHub operation finished."
+                )
+                _record_resolved_hitl(
+                    action_id,
+                    pending,
+                    gh_status,
+                    gh_summary,
+                    approved=True,
+                    error=gh_res.get("error"),
+                )
+                self._send_json(
+                    {
+                        "success": bool(gh_res.get("success", False)),
+                        "status": gh_status,
+                        "summary": gh_summary,
+                        "markdown": gh_res.get("markdown") or "",
+                        "visual_data": gh_res if gh_res.get("success") else None,
+                        "error": gh_res.get("error"),
+                    }
+                )
                 return
             if pending.get("kind") == "terminal_command":
                 spec = pending.get("spec") or {}
@@ -13652,19 +14047,31 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         )
                         or ""
                     )
-                term_payload = {
-                    "success": bool(term_res.get("success", False)),
-                    "status": "completed" if term_res.get("success") else "failed",
-                    "summary": term_res.get("summary")
+                term_status = "completed" if term_res.get("success") else "failed"
+                term_summary = (
+                    term_res.get("summary")
                     or term_res.get("error")
-                    or "Terminal task finished.",
-                    "markdown": term_res.get("markdown") or "",
-                    "visual_data": term_res,
-                    "session_allowed_prefix": allowed_prefix,
-                    "error": term_res.get("error"),
-                }
-                _record_resolved_hitl(action_id, term_payload)
-                self._send_json(term_payload)
+                    or "Terminal task finished."
+                )
+                _record_resolved_hitl(
+                    action_id,
+                    pending,
+                    term_status,
+                    term_summary,
+                    approved=True,
+                    error=term_res.get("error"),
+                )
+                self._send_json(
+                    {
+                        "success": bool(term_res.get("success", False)),
+                        "status": term_status,
+                        "summary": term_summary,
+                        "markdown": term_res.get("markdown") or "",
+                        "visual_data": term_res,
+                        "session_allowed_prefix": allowed_prefix,
+                        "error": term_res.get("error"),
+                    }
+                )
                 return
             _desktop_abort_event.clear()
             ctrl = DesktopController(
@@ -13672,15 +14079,23 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             orch = DesktopOrchestrator(controller=ctrl)
             res = orch.execute_confirmed_action(pending)
-            orch_payload = {
-                "success": res.ok,
-                "status": res.status,
-                "summary": res.summary,
-                "steps": res.steps,
-                "error": res.error or None,
-            }
-            _record_resolved_hitl(action_id, orch_payload)
-            self._send_json(orch_payload)
+            _record_resolved_hitl(
+                action_id,
+                pending,
+                res.status,
+                res.summary,
+                approved=True,
+                error=res.error or None,
+            )
+            self._send_json(
+                {
+                    "success": res.ok,
+                    "status": res.status,
+                    "summary": res.summary,
+                    "steps": res.steps,
+                    "error": res.error or None,
+                }
+            )
         elif path == "/api/desktop/stop_dev_server":
             sid = str(body.get("server_id") or "").strip()
             res_stop = terminal_executor.stop_dev_server(sid)
@@ -14000,14 +14415,48 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         )
                         return
 
+                try:
+                    safe_env, secret_env = _mcp_hub_mod.split_mcp_env_secrets(
+                        body.get("env")
+                    )
+                except Exception as exc:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": f"Invalid MCP environment variables: {exc}",
+                        },
+                        status=400,
+                    )
+                    return
+
+                safe_slug = (
+                    re.sub(r"[^a-z0-9_]+", "_", name.lower()).strip("_") or "server"
+                )
                 cred_ref = str(body.get("credential_ref") or "").strip()
                 secret_val = str(body.get("secret_value") or "").strip()
+                secret_env_var = str(body.get("secret_env_var") or "").strip()
+                secret_env_refs: Dict[str, str] = {}
+
                 if secret_val:
-                    cred_ref = (
-                        cred_ref
-                        or f"mcp_{re.sub(r'[^a-z0-9_]+', '_', name.lower()).strip('_')}"
-                    )
+                    cred_ref = cred_ref or f"mcp_{safe_slug}"
                     _mcp_vault.set_secret(cred_ref, secret_val)
+                    if secret_env_var:
+                        secret_env_refs[secret_env_var] = cred_ref
+
+                for env_k, env_v in secret_env.items():
+                    if not env_v:
+                        continue
+                    env_slug = (
+                        re.sub(r"[^a-z0-9_]+", "_", env_k.lower()).strip("_")
+                        or "secret"
+                    )
+                    ref_id = f"mcp_{safe_slug}_{env_slug}"
+                    _mcp_vault.set_secret(ref_id, env_v)
+                    secret_env_refs[env_k] = ref_id
+                    if not cred_ref:
+                        cred_ref = ref_id
+                    if not secret_env_var:
+                        secret_env_var = env_k
 
                 toolsets = [
                     str(x).strip()
@@ -14024,7 +14473,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "lockdown_mode": bool(body.get("lockdown_mode", False)),
                     "dynamic_discovery": bool(body.get("dynamic_discovery", True)),
                     "credential_ref": cred_ref,
-                    "secret_env_var": str(body.get("secret_env_var") or "").strip(),
+                    "secret_env_var": secret_env_var,
+                    "secret_env_refs": secret_env_refs,
+                    "env": safe_env,
                     "enabled": True,
                 }
                 servers = load_mcp_servers()
@@ -14182,6 +14633,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "reconnect_results": reconnect_results,
                 }
             )
+        # 14b. MCP Ephemeral Pre-Save Probe (15s bounded, zero persistence)
         elif path == "/api/mcp/probe":
             is_confirm = bool(body.get("confirm") or body.get("confirmed"))
             if not is_confirm:
@@ -14194,7 +14646,85 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            target_servers: List[Dict[str, Any]] = []
+            raw_mcp_json = body.get("mcp_json")
+            raw_mcp_servers = body.get("mcpServers")
+            if raw_mcp_json is not None or isinstance(raw_mcp_servers, dict):
+                payload = (
+                    raw_mcp_json
+                    if raw_mcp_json is not None
+                    else {"mcpServers": raw_mcp_servers}
+                )
+                try:
+                    parsed = _mcp_hub_mod.parse_mcp_json_config(
+                        payload, allow_unpinned=True
+                    )
+                except Exception as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=400)
+                    return
+                if len(parsed) > 10:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": "Probe supports at most 10 servers per request.",
+                        },
+                        status=400,
+                    )
+                    return
+                probe_targets: List[Tuple[Dict[str, Any], Dict[str, str]]] = []
+                results: List[Dict[str, Any]] = []
+                for item in parsed:
+                    if not item.get("valid"):
+                        results.append(
+                            {
+                                "name": item.get("name", ""),
+                                "transport": item.get("transport", "stdio"),
+                                "ok": False,
+                                "tools_count": 0,
+                                "tools": [],
+                                "error": item.get(
+                                    "error", "Invalid server configuration"
+                                ),
+                            }
+                        )
+                        continue
+                    overrides: Dict[str, str] = {}
+                    for sk, sv in (item.get("secret_env") or {}).items():
+                        overrides[sk] = sv
+                    for hk, hv in (item.get("secret_headers") or {}).items():
+                        overrides[f"header:{hk}"] = hv
+                    probe_targets.append((item, overrides))
+                for cfg, overrides in probe_targets:
+                    try:
+                        p_res = _mcp_hub.probe_server_config(
+                            cfg,
+                            secret_overrides=overrides,
+                            confirm_fn=lambda _req: True,
+                            allow_unpinned=True,
+                            timeout_sec=15.0,
+                        )
+                        p_res["transport"] = cfg.get("transport", "stdio")
+                        results.append(p_res)
+                    except Exception as exc:
+                        results.append(
+                            {
+                                "name": cfg.get("name", ""),
+                                "transport": cfg.get("transport", "stdio"),
+                                "ok": False,
+                                "tools_count": 0,
+                                "tools": [],
+                                "error": str(exc),
+                            }
+                        )
+                any_ok = any(r.get("ok") for r in results)
+                self._send_json(
+                    {
+                        "success": any_ok,
+                        "probed_count": len(results),
+                        "results": results,
+                    }
+                )
+                return
+
             raw_cfg = body.get("config")
             if raw_cfg is None and isinstance(body.get("config_text"), str):
                 try:
@@ -14251,23 +14781,148 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         target_servers = [
                             s for s in parsed_servers if s.get("enabled", True)
                         ]
-            else:
-                srv_name = str(body.get("name") or "").strip()
-                saved = load_mcp_servers()
-                if srv_name:
-                    match = next((s for s in saved if s.get("name") == srv_name), None)
-                    if not match:
+                if len(target_servers) > 10:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": "Probe supports at most 10 servers per request.",
+                        },
+                        status=400,
+                    )
+                    return
+                probe_results: List[Dict[str, Any]] = []
+                for srv_cfg in target_servers:
+                    s_name = str(srv_cfg.get("name") or "")
+                    try:
+                        res = _mcp_hub.probe_server_config(
+                            srv_cfg,
+                            confirm_fn=lambda _req: True,
+                            allow_unpinned=True,
+                            timeout_sec=15.0,
+                        )
+                        probe_results.append(res)
+                    except Exception as exc:
+                        probe_results.append(
+                            {
+                                "name": s_name,
+                                "transport": str(srv_cfg.get("transport") or "stdio"),
+                                "ok": False,
+                                "tools_count": 0,
+                                "tools": [],
+                                "error": str(exc),
+                            }
+                        )
+                self._send_json(
+                    {
+                        "success": True,
+                        "probed_count": len(probe_results),
+                        "results": probe_results,
+                    }
+                )
+                return
+
+            cmd = str(body.get("command") or "").strip()
+            if cmd:
+                name = str(body.get("name") or "").strip() or "preview-mcp"
+                trans = str(body.get("transport") or "stdio").strip().lower()
+                if trans in ("http", "sse", "streamable_http"):
+                    is_loopback = mcp_client._is_loopback_http_url(cmd)
+                    try:
+                        net_guard.validate_url(cmd, allow_private=is_loopback)
+                    except Exception as exc:
                         self._send_json(
                             {
                                 "success": False,
-                                "error": f"Unknown MCP server: {srv_name}",
+                                "error": f"Invalid MCP endpoint URL: {exc}",
                             },
-                            status=404,
+                            status=400,
                         )
                         return
-                    target_servers = [match]
                 else:
-                    target_servers = [s for s in saved if s.get("enabled", True)]
+                    try:
+                        mcp_client.parse_mcp_command_string(cmd, allow_unpinned=True)
+                    except Exception as exc:
+                        self._send_json(
+                            {"success": False, "error": f"Invalid MCP command: {exc}"},
+                            status=400,
+                        )
+                        return
+                try:
+                    safe_env, secret_env = _mcp_hub_mod.split_mcp_env_secrets(
+                        body.get("env")
+                    )
+                except Exception as exc:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": f"Invalid MCP environment variables: {exc}",
+                        },
+                        status=400,
+                    )
+                    return
+
+                overrides = dict(secret_env)
+                secret_val = str(body.get("secret_value") or "").strip()
+                secret_env_var = str(body.get("secret_env_var") or "").strip()
+                if secret_val:
+                    if secret_env_var:
+                        overrides[secret_env_var] = secret_val
+                    else:
+                        overrides["__primary__"] = secret_val
+                toolsets = [
+                    str(x).strip()
+                    for x in (body.get("toolsets") or [])
+                    if str(x).strip()
+                ]
+                probe_cfg = {
+                    "name": name,
+                    "command": cmd,
+                    "transport": trans,
+                    "toolsets": toolsets,
+                    "read_only": bool(body.get("read_only", False)),
+                    "lockdown_mode": bool(body.get("lockdown_mode", True)),
+                    "dynamic_discovery": bool(body.get("dynamic_discovery", True)),
+                    "credential_ref": str(body.get("credential_ref") or "").strip(),
+                    "secret_env_var": secret_env_var,
+                    "env": safe_env,
+                }
+                try:
+                    p_res = _mcp_hub.probe_server_config(
+                        probe_cfg,
+                        secret_overrides=overrides,
+                        confirm_fn=lambda _req: True,
+                        allow_unpinned=True,
+                        timeout_sec=15.0,
+                    )
+                    p_res["transport"] = trans
+                    self._send_json(
+                        {
+                            "success": True,
+                            "probed_count": 1,
+                            "result": p_res,
+                            "results": [p_res],
+                        }
+                    )
+                except Exception as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=400)
+                return
+
+            srv_name = str(body.get("name") or "").strip()
+            saved = load_mcp_servers()
+            if srv_name:
+                match = next((s for s in saved if s.get("name") == srv_name), None)
+                if not match:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": f"Unknown MCP server: {srv_name}",
+                        },
+                        status=404,
+                    )
+                    return
+                target_servers = [match]
+            else:
+                target_servers = [s for s in saved if s.get("enabled", True)]
 
             if len(target_servers) > 10:
                 self._send_json(
@@ -14279,7 +14934,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            probe_results: List[Dict[str, Any]] = []
+            probe_results = []
             for srv_cfg in target_servers:
                 s_name = str(srv_cfg.get("name") or "")
                 try:
@@ -14307,6 +14962,164 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "probed_count": len(probe_results),
                     "results": probe_results,
                 }
+            )
+        # 14c. MCP Batch Import from standard mcp.json (DPAPI vaulting + optional live connect)
+        elif path == "/api/mcp/import":
+            is_confirm = bool(body.get("confirm") or body.get("confirmed"))
+            if not is_confirm:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Explicit user confirmation required (confirm: true).",
+                    },
+                    status=403,
+                )
+                return
+
+            raw_mcp_json = body.get("mcp_json")
+            raw_mcp_servers = body.get("mcpServers")
+            payload = (
+                raw_mcp_json
+                if raw_mcp_json is not None
+                else (
+                    {"mcpServers": raw_mcp_servers}
+                    if isinstance(raw_mcp_servers, dict)
+                    else None
+                )
+            )
+            if payload is None:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": 'Provide "mcp_json" or "mcpServers" payload.',
+                    },
+                    status=400,
+                )
+                return
+
+            try:
+                parsed = _mcp_hub_mod.parse_mcp_json_config(
+                    payload, allow_unpinned=True
+                )
+            except Exception as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
+                return
+
+            connect_now = bool(body.get("connect_now", True))
+            servers = load_mcp_servers()
+            by_name: Dict[str, Dict[str, Any]] = {
+                str(s.get("name")): s for s in servers if s.get("name")
+            }
+            import_results: List[Dict[str, Any]] = []
+            imported_count = 0
+            connected_count = 0
+
+            for item in parsed:
+                name = str(item.get("name") or "").strip()
+                if not item.get("valid"):
+                    import_results.append(
+                        {
+                            "name": name,
+                            "transport": item.get("transport", "stdio"),
+                            "saved": False,
+                            "connected": False,
+                            "error": item.get("error", "Invalid server configuration"),
+                        }
+                    )
+                    continue
+
+                safe_slug = (
+                    re.sub(r"[^a-z0-9_]+", "_", name.lower()).strip("_") or "server"
+                )
+                secret_env_refs: Dict[str, str] = {}
+                secret_header_refs: Dict[str, str] = {}
+                primary_cred_ref = ""
+                primary_secret_env_var = ""
+
+                for env_k, env_v in (item.get("secret_env") or {}).items():
+                    if not env_v:
+                        continue
+                    env_slug = (
+                        re.sub(r"[^a-z0-9_]+", "_", env_k.lower()).strip("_")
+                        or "secret"
+                    )
+                    ref_id = f"mcp_{safe_slug}_{env_slug}"
+                    _mcp_vault.set_secret(ref_id, env_v)
+                    secret_env_refs[env_k] = ref_id
+                    if not primary_cred_ref:
+                        primary_cred_ref = ref_id
+                        primary_secret_env_var = env_k
+
+                for hdr_k, hdr_v in (item.get("secret_headers") or {}).items():
+                    if not hdr_v:
+                        continue
+                    hdr_slug = (
+                        re.sub(r"[^a-z0-9_]+", "_", hdr_k.lower()).strip("_")
+                        or "header"
+                    )
+                    ref_id = f"mcp_{safe_slug}_hdr_{hdr_slug}"
+                    _mcp_vault.set_secret(ref_id, hdr_v)
+                    secret_header_refs[hdr_k] = ref_id
+                    if not primary_cred_ref:
+                        primary_cred_ref = ref_id
+
+                entry: Dict[str, Any] = {
+                    "name": name,
+                    "command": item["command"],
+                    "transport": item["transport"],
+                    "description": item.get("description")
+                    or f"Imported {item['transport'].upper()} MCP server",
+                    "toolsets": item.get("toolsets") or [],
+                    "read_only": bool(item.get("read_only", False)),
+                    "lockdown_mode": bool(item.get("lockdown_mode", True)),
+                    "dynamic_discovery": True,
+                    "credential_ref": primary_cred_ref,
+                    "secret_env_var": primary_secret_env_var,
+                    "secret_env_refs": secret_env_refs,
+                    "secret_header_refs": secret_header_refs,
+                    "env": item.get("env") or {},
+                    "headers": item.get("headers") or {},
+                    "enabled": True,
+                }
+                by_name[name] = entry
+                imported_count += 1
+
+                live_info: Dict[str, Any] = {"connected": False}
+                if connect_now:
+                    try:
+                        live_info = _mcp_hub.connect_server_config(
+                            entry, confirm_fn=lambda _req: True, allow_unpinned=True
+                        )
+                        if live_info.get("connected"):
+                            connected_count += 1
+                    except Exception as exc:
+                        live_info = {"connected": False, "error": str(exc)}
+
+                import_results.append(
+                    {
+                        "name": name,
+                        "transport": entry["transport"],
+                        "saved": True,
+                        "connected": bool(live_info.get("connected")),
+                        "tools_count": int(live_info.get("tools_count") or 0),
+                        "vaulted_env_vars": list(secret_env_refs.keys()),
+                        "vaulted_headers": list(secret_header_refs.keys()),
+                        "safe_env_vars": list((entry.get("env") or {}).keys()),
+                        "error": str(live_info.get("error") or ""),
+                    }
+                )
+
+            final_servers = list(by_name.values())
+            ok_save = save_mcp_servers(final_servers) if imported_count > 0 else False
+            self._send_json(
+                {
+                    "success": bool(ok_save and imported_count > 0),
+                    "imported_count": imported_count,
+                    "connected_count": connected_count,
+                    "results": import_results,
+                    "servers": final_servers,
+                },
+                status=200 if imported_count > 0 else 400,
             )
         # 15. MCP Delete Server
         elif path == "/api/mcp/delete":
@@ -19345,8 +20158,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "error": f"Image generation failed: {data_url_or_err}",
                 }
 
-        # Clear any prior cancellation signals
-        _chat_abort_event.clear()
+        # Clear prior anonymous sync cancellation signal only for legacy non-task requests
+        if not task_id:
+            _sync_chat_abort_event.clear()
 
         # Check for natural-language PC automation intent or automation slash commands
         # (WhatsApp, Email compose, YouTube, Web search, Desktop App launches, Notepad, Folders)
@@ -20091,8 +20905,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
         tool_idx_ctx = _mcp_hub.tool_index.compact_index_prompt()
 
-        if _chat_abort_event.is_set():
-            append_log("[Chat] Request cancelled by user prior to model inference.")
+        def _is_job_aborted() -> bool:
+            if task_id:
+                return _chat_job_manager.is_job_aborted(task_id)
+            return _sync_chat_abort_event.is_set()
+
+        if _is_job_aborted():
+            append_log(
+                f"[Chat] Request cancelled by user prior to model inference (task_id={task_id or 'sync'})."
+            )
             return {
                 "success": False,
                 "aborted": True,
@@ -20325,7 +21146,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         _stream_state = {"in_think": False, "buf": ""}
 
         def _on_stream_token(chunk: str) -> None:
-            if not task_id or not chunk:
+            if not task_id or not chunk or _is_job_aborted():
                 return
             _stream_state["buf"] += chunk
             while _stream_state["buf"]:
@@ -20377,7 +21198,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     break
 
         def _flush_stream_tail() -> None:
-            if not task_id or not _stream_state["buf"]:
+            if not task_id or not _stream_state["buf"] or _is_job_aborted():
                 return
             rem = _stream_state["buf"]
             _stream_state["buf"] = ""
@@ -20385,29 +21206,24 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             _chat_job_manager.emit_event(task_id, ev_t, {"delta": rem})
 
         def _reset_stream_state() -> None:
+            if _is_job_aborted():
+                return
             _stream_state["in_think"] = False
             _stream_state["buf"] = ""
             if task_id:
                 _chat_job_manager.emit_event(task_id, "reset", {})
 
-        def _is_job_aborted() -> bool:
-            if _chat_abort_event.is_set():
-                return True
-            if task_id:
-                cur = _chat_job_manager.get_job(task_id)
-                if cur and cur.get("status") == "aborted":
-                    return True
-            return False
-
         stream_cb = _on_stream_token if task_id else None
         reset_cb = _reset_stream_state if task_id else None
-        abort_cb = _is_job_aborted if task_id else None
+        abort_cb = _is_job_aborted
         turn_t0 = time.monotonic()
         local_metrics: Dict[str, Any] = {}
 
         def _invoke_active_llm(
             sys_p: str, usr_p: str, allow_stream: bool = False
         ) -> Tuple[bool, str]:
+            if _is_job_aborted():
+                return False, "Generation cancelled by user"
             combined_p = f"{sys_p}\n\n{usr_p}"
             cb = stream_cb if allow_stream else None
             rcb = reset_cb if allow_stream else None
@@ -20434,9 +21250,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     max_tokens=ctx_budget.max_tokens,
                     images=images_for_ollama or None,
                     on_token=cb,
+                    on_reset=rcb,
+                    abort_fn=abort_cb,
                 )
                 if ok_c and str(rep_c).strip():
                     return True, rep_c
+                if _is_job_aborted():
+                    return False, "Generation cancelled by user"
             if installed_names:
                 tgt = installed_map.get(req_model_lower) or resolve_local_virtual_model(
                     model, installed_names
@@ -20664,6 +21484,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if ok_cloud:
                     reply_text = res_cloud
                     used_cloud = True
+                elif _is_job_aborted():
+                    return {
+                        "success": False,
+                        "aborted": True,
+                        "error": "Generation cancelled by user",
+                    }
                 else:
                     if reset_cb:
                         reset_cb()
@@ -20747,9 +21573,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             temperature=temp_val,
                             images=images_for_ollama or None,
                             on_token=stream_cb,
+                            on_reset=reset_cb,
+                            abort_fn=abort_cb,
                         )
                         if ok_cloud:
                             reply_text = res_cloud
+                        elif _is_job_aborted():
+                            return {
+                                "success": False,
+                                "aborted": True,
+                                "error": "Generation cancelled by user",
+                            }
                         else:
                             error_msg = (
                                 f"{res_cloud}\n\nTip: You can add a free API key (Gemini, Groq, Cerebras) in the Cloud AI tab, "
@@ -20804,6 +21638,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if ok_cloud:
                     reply_text = res_cloud
                     used_cloud = True
+                elif _is_job_aborted():
+                    return {
+                        "success": False,
+                        "aborted": True,
+                        "error": "Generation cancelled by user",
+                    }
                 else:
                     if reset_cb:
                         reset_cb()
@@ -20866,6 +21706,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 error_msg = res_l
 
         _flush_stream_tail()
+
+        if _is_job_aborted():
+            return {
+                "success": False,
+                "aborted": True,
+                "error": "Generation cancelled by user",
+            }
 
         if error_msg and not reply_text:
             return {"success": False, "error": error_msg}
@@ -21480,7 +22327,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     elif st == "aborted":
                         terminal_ev = (
                             "aborted",
-                            {"error": job.get("error") or "Task stopped by user"},
+                            {
+                                "error": job.get("error") or "Task stopped by user",
+                                "partial_text": job.get("partial_text") or "",
+                                "partial_thinking": job.get("partial_thinking") or "",
+                            },
                         )
                     else:
                         terminal_ev = (
@@ -21501,7 +22352,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         elif st == "aborted":
                             terminal_ev = (
                                 "aborted",
-                                {"error": job.get("error") or "Task stopped by user"},
+                                {
+                                    "error": job.get("error") or "Task stopped by user",
+                                    "partial_text": job.get("partial_text") or "",
+                                    "partial_thinking": job.get("partial_thinking")
+                                    or "",
+                                },
                             )
                         else:
                             terminal_ev = (
