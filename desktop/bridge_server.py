@@ -93,8 +93,11 @@ _SENSITIVE_DIAG_KEYS = frozenset(
         "prompts",
         "messages",
         "chat_history",
+        "conversations",
         "system_prompt",
         "user_prompt",
+        "input_redacted",
+        "output_redacted",
     }
 )
 
@@ -330,9 +333,10 @@ class _BridgeLogStore:
 
     def _is_safe_log_path(self, path: Path) -> bool:
         try:
-            if path.exists() and path.is_symlink():
+            # Check is_symlink() without gating on exists() so dangling symlinks are also rejected.
+            if path.is_symlink():
                 return False
-            if path.parent.exists() and path.parent.is_symlink():
+            if path.parent.is_symlink():
                 return False
             return True
         except OSError:
@@ -397,7 +401,13 @@ class _BridgeLogStore:
                 self._log_file
             ):
                 try:
-                    line = f"[{ts_iso}] [{norm_level}] [{clean_source}] {clean_msg}"
+                    safe_file_msg = (
+                        clean_msg.replace("\x00", "")
+                        .replace("\r\n", "\\n")
+                        .replace("\r", "\\r")
+                        .replace("\n", "\\n")
+                    )
+                    line = f"[{ts_iso}] [{norm_level}] [{clean_source}] {safe_file_msg}"
                     rec = logging.LogRecord(
                         name="hugur.bridge",
                         level=logging.INFO,
@@ -489,7 +499,7 @@ class _BridgeLogStore:
             log_path = self._log_file
             ring_snapshot = list(self._entries)
 
-        if log_path.is_file() and not log_path.is_symlink():
+        if self._is_safe_log_path(log_path) and log_path.is_file():
             try:
                 size = log_path.stat().st_size
                 with log_path.open("rb") as fh:
@@ -9370,7 +9380,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/logs/stream":
             self._handle_logs_stream(query_params)
         elif path == "/api/diagnostics/bundle":
-            self._handle_diagnostics_bundle()
+            self._handle_diagnostics_bundle(query_params)
         elif path == "/api/system/memory_status":
             inc_apps = query_params.get("apps", ["0"])[0] == "1"
             st_mem = memory_optimizer.get_memory_optimizer_status(
@@ -12668,6 +12678,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
     def _handle_doctor(self) -> None:
         self._send_json(self._collect_doctor_payload())
 
+    def _redact_log_entry(
+        self, entry: Dict[str, Any], extra_secrets: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        safe_entry = dict(entry)
+        safe_entry["message"] = redact_diagnostics_text(
+            str(entry.get("message", "")), extra_secrets=extra_secrets
+        )
+        safe_entry["source"] = redact_diagnostics_text(
+            str(entry.get("source", "bridge-server")), extra_secrets=extra_secrets
+        )
+        return safe_entry
+
     def _handle_logs_query(self, query_params: Dict[str, List[str]]) -> None:
         level = (query_params.get("level", [""])[0] or "").strip()
         source = (query_params.get("source", [""])[0] or "").strip()
@@ -12688,10 +12710,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             limit=limit,
             after_id=after_id,
         )
+        extra_secrets = _collect_known_runtime_secrets()
+        safe_entries = [
+            self._redact_log_entry(entry, extra_secrets=extra_secrets)
+            for entry in entries
+        ]
         self._send_json(
             {
                 "success": True,
-                "entries": entries,
+                "entries": safe_entries,
                 "total_buffered": total,
                 "log_file": "~/.pai/logs/bridge.log",
             }
@@ -12735,6 +12762,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     return False
             return True
 
+        extra_secrets = _collect_known_runtime_secrets()
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -12754,8 +12782,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     after_id=after_id,
                 )
                 for item in initial_entries:
+                    safe_item = self._redact_log_entry(
+                        item, extra_secrets=extra_secrets
+                    )
                     payload = (
-                        f"data: {json.dumps(item, ensure_ascii=False)}\n\n".encode(
+                        f"data: {json.dumps(safe_item, ensure_ascii=False)}\n\n".encode(
                             "utf-8"
                         )
                     )
@@ -12797,8 +12828,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     continue
                 if not _matches(entry):
                     continue
-                payload = f"data: {json.dumps(entry, ensure_ascii=False)}\n\n".encode(
-                    "utf-8"
+                safe_entry = self._redact_log_entry(entry, extra_secrets=extra_secrets)
+                payload = (
+                    f"data: {json.dumps(safe_entry, ensure_ascii=False)}\n\n".encode(
+                        "utf-8"
+                    )
                 )
                 self.wfile.write(payload)
                 self.wfile.flush()
@@ -12809,8 +12843,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         finally:
             _bridge_log_store.unsubscribe(sub_q)
 
-    def _handle_diagnostics_bundle(self) -> None:
+    def _handle_diagnostics_bundle(
+        self, query_params: Optional[Dict[str, List[str]]] = None
+    ) -> None:
         extra_secrets = _collect_known_runtime_secrets()
+        fmt = ((query_params or {}).get("format", [""])[0] or "").strip().lower()
 
         try:
             doctor_data = redact_diagnostics_value(
@@ -12845,13 +12882,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "spans": [],
             }
 
-        raw_log_text = _bridge_log_store.tail_log_file(
-            max_bytes=_DIAGNOSTICS_LOG_TAIL_BYTES
-        )
-        redacted_log_text = redact_diagnostics_text(
-            raw_log_text, extra_secrets=extra_secrets
-        )
-
         metadata = redact_diagnostics_value(
             {
                 "bundle_schema": "hugur-diagnostics-v1",
@@ -12868,6 +12898,56 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 ],
             },
             extra_secrets=extra_secrets,
+        )
+
+        if fmt == "json":
+            recent_logs, total_buffered = _bridge_log_store.query(limit=500)
+            redacted_logs = [
+                self._redact_log_entry(entry, extra_secrets=extra_secrets)
+                for entry in recent_logs
+            ]
+            json_payload = {
+                "success": True,
+                "schema_version": "1.0",
+                "bundle_schema": "hugur-diagnostics-v1",
+                "generated_at": metadata.get("generated_at", ""),
+                "app_version": metadata.get("app_version", ""),
+                "doctor": doctor_data,
+                "sidecars": sidecars_data,
+                "traces": traces_data.get("spans", []),
+                "logs": redacted_logs,
+                "log_meta": {
+                    "exported_count": len(redacted_logs),
+                    "total_buffered": total_buffered,
+                    "log_file": "~/.pai/logs/bridge.log",
+                },
+                "metadata": metadata,
+            }
+            body = json.dumps(json_payload, indent=2, ensure_ascii=False).encode(
+                "utf-8"
+            )
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(body)
+            except (
+                BrokenPipeError,
+                ConnectionResetError,
+                ConnectionAbortedError,
+                OSError,
+            ):
+                pass
+            return
+
+        raw_log_text = _bridge_log_store.tail_log_file(
+            max_bytes=_DIAGNOSTICS_LOG_TAIL_BYTES
+        )
+        redacted_log_text = redact_diagnostics_text(
+            raw_log_text, extra_secrets=extra_secrets
         )
 
         buf = io.BytesIO()

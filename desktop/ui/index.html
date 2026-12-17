@@ -1793,6 +1793,9 @@
                 <button type="button" class="btn btn-primary btn-sm" id="btn-export-diagnostics" title="Download redacted diagnostics ZIP bundle">
                   <span>Export Diagnostics Bundle</span>
                 </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-diagnostics-summary" title="Copy a redacted plain-text diagnostic summary to clipboard">
+                  <span>Copy Summary</span>
+                </button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-report-issue" title="Open HUGUR Studio issue tracker">
                   <span>Report Issue</span>
                 </button>
@@ -2462,9 +2465,6 @@
     </main>
 
   </div>
-
-  <!-- In-App Notification Toast Container -->
-  <div id="toast-container" class="toast-container"></div>
 
   <!-- Startup Resource Preflight Health Modal -->
   <div id="preflight-modal" class="modal-backdrop hidden">
@@ -3238,6 +3238,9 @@
       </form>
     </div>
   </div>
+
+  <!-- In-App Notification Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
 
   <script src="openui_host.js?v=20261210"></script>
   <script src="mcp_app_host.js?v=20261209b"></script>

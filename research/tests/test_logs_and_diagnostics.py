@@ -1,9 +1,11 @@
-"""Unit and negative-control tests for runtime logging, SSE streaming, and redacted diagnostics bundle (T64)."""
+"""Unit and negative-control tests for runtime logging, SSE streaming, and redacted diagnostics bundle (T65)."""
 
 from __future__ import annotations
 
 import io
 import json
+import os
+import re
 import sys
 import tempfile
 import threading
@@ -74,7 +76,12 @@ class TestLogsAndDiagnosticsBundle(unittest.TestCase):
     # --- Negative-control auth tests ---
 
     def test_unauthenticated_requests_rejected_403(self):
-        for route in ("/api/logs", "/api/logs/stream", "/api/diagnostics/bundle"):
+        for route in (
+            "/api/logs",
+            "/api/logs/stream",
+            "/api/diagnostics/bundle",
+            "/api/diagnostics/bundle?format=json",
+        ):
             req = urllib.request.Request(f"{self.base_url}{route}")
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(req, timeout=5)
@@ -83,7 +90,12 @@ class TestLogsAndDiagnosticsBundle(unittest.TestCase):
             )
 
     def test_invalid_token_rejected_403(self):
-        for route in ("/api/logs", "/api/logs/stream", "/api/diagnostics/bundle"):
+        for route in (
+            "/api/logs",
+            "/api/logs/stream",
+            "/api/diagnostics/bundle",
+            "/api/diagnostics/bundle?format=json",
+        ):
             req = urllib.request.Request(
                 f"{self.base_url}{route}",
                 headers={"X-PAI-Token": "invalid-token-negative-control"},
@@ -325,6 +337,242 @@ class TestLogsAndDiagnosticsBundle(unittest.TestCase):
         self.assertNotIn("bob_dev", out)
         self.assertNotIn("carol_dev", out)
         self.assertIn("~", out)
+
+    # --- Negative controls: /api/logs, SSE, and ?format=json secret redaction ---
+
+    def test_logs_and_sse_and_json_diagnostics_redact_secrets(self):
+        tag = f"redact-live-{time.time_ns()}"
+        fake_openai = "".join(["sk-", "proj-", "LiveRedactTestKey1234567890"])
+        fake_bearer = "".join(["Bearer ", "eyJhbGciOiJIUzI1NiJ9.sseRedactSecret"])
+        home_sample = str(Path.home() / "PrivateDocs" / "secret.txt")
+
+        received = []
+        connected_evt = threading.Event()
+
+        def _reader():
+            req = urllib.request.Request(
+                f"{self.base_url}/api/logs/stream?tail=0",
+                headers={**self._auth_headers(), "Accept": "text/event-stream"},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                connected_evt.set()
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if line.startswith("data:"):
+                        obj = json.loads(line[5:].strip())
+                        received.append(obj)
+                        if tag in obj.get("message", ""):
+                            break
+
+        t = threading.Thread(target=_reader, daemon=True)
+        t.start()
+        self.assertTrue(connected_evt.wait(timeout=3.0))
+        time.sleep(0.05)
+
+        append_log(
+            f"{tag} tok={PAI_BRIDGE_TOKEN} key={fake_openai} hdr={fake_bearer} path={home_sample}",
+            level="ERROR",
+            source="cloud-ai",
+        )
+        t.join(timeout=3.0)
+        self.assertFalse(t.is_alive())
+
+        # 1. Verify SSE stream redacted secrets and home path
+        sse_matches = [e for e in received if tag in e.get("message", "")]
+        self.assertEqual(len(sse_matches), 1)
+        sse_msg = sse_matches[0]["message"]
+        self.assertNotIn(PAI_BRIDGE_TOKEN, sse_msg)
+        self.assertNotIn(fake_openai, sse_msg)
+        self.assertNotIn("sseRedactSecret", sse_msg)
+        self.assertNotIn(str(Path.home()), sse_msg)
+
+        # 2. Verify GET /api/logs redacted secrets and home path
+        req_logs = urllib.request.Request(
+            f"{self.base_url}/api/logs?q={urllib.parse.quote(tag)}",
+            headers=self._auth_headers(),
+        )
+        with urllib.request.urlopen(req_logs, timeout=5) as resp:
+            logs_data = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(logs_data["success"])
+        self.assertEqual(len(logs_data["entries"]), 1)
+        api_msg = logs_data["entries"][0]["message"]
+        self.assertNotIn(PAI_BRIDGE_TOKEN, api_msg)
+        self.assertNotIn(fake_openai, api_msg)
+        self.assertNotIn("sseRedactSecret", api_msg)
+        self.assertNotIn(str(Path.home()), api_msg)
+
+        # 3. Verify GET /api/diagnostics/bundle?format=json redacted secrets and schema
+        req_json = urllib.request.Request(
+            f"{self.base_url}/api/diagnostics/bundle?format=json",
+            headers=self._auth_headers(),
+        )
+        with urllib.request.urlopen(req_json, timeout=10) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("application/json", resp.headers.get("Content-Type", ""))
+            diag_json = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(diag_json["success"])
+        self.assertIn("doctor", diag_json)
+        self.assertIn("sidecars", diag_json)
+        self.assertIn("traces", diag_json)
+        self.assertIn("logs", diag_json)
+        self.assertLessEqual(len(diag_json["logs"]), 500)
+        serialized = json.dumps(diag_json)
+        self.assertNotIn(PAI_BRIDGE_TOKEN, serialized)
+        self.assertNotIn(fake_openai, serialized)
+        self.assertNotIn("sseRedactSecret", serialized)
+        self.assertNotIn(str(Path.home()), serialized)
+
+        # 4. Verify trace prompt/output fields are scrubbed by redact_diagnostics_value
+        scrubbed_trace = redact_diagnostics_value(
+            {
+                "input_redacted": "sensitive prompt",
+                "output_redacted": "sensitive reply",
+                "conversations": [{"role": "user", "text": "private"}],
+            }
+        )
+        self.assertEqual(scrubbed_trace["input_redacted"], "[REDACTED]")
+        self.assertEqual(scrubbed_trace["output_redacted"], "[REDACTED]")
+        self.assertEqual(scrubbed_trace["conversations"], "[REDACTED]")
+
+    # --- Negative controls: symlinked log paths (file, dangling, parent dir) ---
+
+    def test_symlinked_log_paths_rejected_for_write_and_tail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+
+            # Case 1: Symlinked bridge.log pointing to an existing target file
+            target_file = base / "outside_target.txt"
+            target_file.write_text("UNTOUCHED_SENTINEL", encoding="utf-8")
+            symlink_log = base / "bridge.log"
+            try:
+                os.symlink(target_file, symlink_log)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"Symlink creation unavailable on this platform: {exc}")
+
+            store1 = bridge_server._BridgeLogStore(log_file=symlink_log, max_entries=20)
+            try:
+                self.assertIsNone(store1._file_handler)
+                store1.record("should-not-write-to-target", level="WARN", source="test")
+                self.assertEqual(
+                    target_file.read_text(encoding="utf-8"), "UNTOUCHED_SENTINEL"
+                )
+                tailed = store1.tail_log_file()
+                self.assertNotIn("UNTOUCHED_SENTINEL", tailed)
+                self.assertIn("should-not-write-to-target", tailed)
+            finally:
+                if store1._file_handler is not None:
+                    store1._file_handler.close()
+
+            # Case 2: Dangling symlink bridge.log pointing to a nonexistent target
+            dangling_target = base / "must_not_be_created.txt"
+            dangling_link = base / "dangling.log"
+            os.symlink(dangling_target, dangling_link)
+            store2 = bridge_server._BridgeLogStore(
+                log_file=dangling_link, max_entries=20
+            )
+            try:
+                self.assertIsNone(store2._file_handler)
+                store2.record("dangling-check", level="ERROR", source="test")
+                self.assertFalse(dangling_target.exists())
+            finally:
+                if store2._file_handler is not None:
+                    store2._file_handler.close()
+
+            # Case 3: Symlinked parent logs/ directory
+            outside_dir = base / "outside_dir"
+            outside_dir.mkdir()
+            symlink_parent = base / "logs_link"
+            os.symlink(outside_dir, symlink_parent)
+            nested_log = symlink_parent / "bridge.log"
+            store3 = bridge_server._BridgeLogStore(log_file=nested_log, max_entries=20)
+            try:
+                self.assertIsNone(store3._file_handler)
+                store3.record("parent-symlink-check", level="INFO", source="test")
+                self.assertFalse((outside_dir / "bridge.log").exists())
+            finally:
+                if store3._file_handler is not None:
+                    store3._file_handler.close()
+
+    # --- Negative controls: untrusted log text (XSS, SSE frame & log-line injection) ---
+
+    def test_untrusted_log_text_cannot_inject_sse_frames_multiline_logs_or_dom_html(
+        self,
+    ):
+        tag = f"untrusted-{time.time_ns()}"
+        payload_text = (
+            f"{tag} <img src=x onerror=alert(1)><script>evil()</script>\r\n"
+            f'data: {{"injected": true, "id": 999999}}\n\n'
+            f"[2026-01-01T00:00:00.000] [ERROR] [forged] fake line"
+        )
+
+        # 1. Verify single-line file escaping (no forged log lines written to disk)
+        isolated_log = Path(self._tmpdir.name) / f"untrusted-{time.time_ns()}.log"
+        store = bridge_server._BridgeLogStore(log_file=isolated_log, max_entries=50)
+        try:
+            store.record(payload_text, level="WARN", source="untrusted-src")
+            if store._file_handler is not None:
+                store._file_handler.flush()
+            disk_lines = isolated_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                len(disk_lines),
+                1,
+                "Untrusted multi-line log text must be escaped to a single line in bridge.log",
+            )
+            self.assertIn(tag, disk_lines[0])
+        finally:
+            if store._file_handler is not None:
+                store._file_handler.close()
+
+        # 2. Verify SSE stream encodes untrusted payload into a single JSON data: frame
+        raw_frames = []
+        connected_evt = threading.Event()
+
+        def _sse_reader():
+            req = urllib.request.Request(
+                f"{self.base_url}/api/logs/stream?tail=0",
+                headers={**self._auth_headers(), "Accept": "text/event-stream"},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                connected_evt.set()
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if line.startswith("data:"):
+                        raw_frames.append(line)
+                        obj = json.loads(line[5:].strip())
+                        if tag in obj.get("message", ""):
+                            break
+
+        t = threading.Thread(target=_sse_reader, daemon=True)
+        t.start()
+        self.assertTrue(connected_evt.wait(timeout=3.0))
+        time.sleep(0.05)
+        append_log(payload_text, level="WARN", source="untrusted-src")
+        t.join(timeout=3.0)
+        self.assertFalse(t.is_alive())
+        self.assertFalse(
+            any('"injected": true' in f and tag not in f for f in raw_frames),
+            "Untrusted log text must not inject a separate SSE data: frame",
+        )
+        parsed = [json.loads(f[5:].strip()) for f in raw_frames if tag in f]
+        self.assertEqual(len(parsed), 1)
+        self.assertIn("<script>evil()</script>", parsed[0]["message"])
+
+        # 3. Verify frontend Developer Log Drawer renders strictly via textContent (zero innerHTML)
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        m_row = re.search(
+            r"function _createDevLogRowElement\(.*?\n\}\n", app_js, re.DOTALL
+        )
+        self.assertIsNotNone(
+            m_row, "_createDevLogRowElement not found in desktop/ui/app.js"
+        )
+        row_fn_src = m_row.group(0)
+        self.assertIn("textContent", row_fn_src)
+        for dangerous_sink in ("innerHTML", "outerHTML", "insertAdjacentHTML"):
+            self.assertNotIn(
+                dangerous_sink,
+                row_fn_src,
+                f"Developer Log Drawer row renderer must not use {dangerous_sink}",
+            )
 
 
 if __name__ == "__main__":
