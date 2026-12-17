@@ -21,21 +21,30 @@ import shutil
 import socket
 import subprocess
 import sys
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 if __package__ == "research":
     from research import hardware_telemetry, ingest
+    from research.subprocess_win32 import no_window_kwargs
 else:
     import hardware_telemetry
     import ingest
-
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    from subprocess_win32 import no_window_kwargs
 
 _CODE_OR_EDIT_GUARD = (
-    "write a python", "python script", "write code", "create a function",
-    "in python", "in javascript", "html", "css", "react", "algorithm",
-    "how to fix", "tutorial", "explain how",
+    "write a python",
+    "python script",
+    "write code",
+    "create a function",
+    "in python",
+    "in javascript",
+    "html",
+    "css",
+    "react",
+    "algorithm",
+    "how to fix",
+    "tutorial",
+    "explain how",
 )
 
 # Strictly read-only diagnostic executables allowed for `/cmd` without full PC Control elevation
@@ -66,9 +75,7 @@ def _run_argv(argv: List[str], timeout: float = 8.0) -> Tuple[bool, str]:
             "stdin": subprocess.DEVNULL,
             "timeout": timeout,
         }
-        if sys.platform == "win32":
-            kwargs["creationflags"] = _NO_WINDOW
-        proc = subprocess.run(argv, **kwargs)
+        proc = subprocess.run(argv, **no_window_kwargs(kwargs))
         out = (proc.stdout or "").strip()
         err = (proc.stderr or "").strip()
         return proc.returncode == 0, out or err
@@ -141,7 +148,9 @@ def scan_nearby_wifi_networks(timeout: float = 8.0) -> List[Dict[str, Any]]:
     """Scans nearby visible Wi-Fi networks via `netsh wlan show networks mode=bssid`."""
     if sys.platform != "win32":
         return []
-    ok, out = _run_argv(["netsh", "wlan", "show", "networks", "mode=bssid"], timeout=timeout)
+    ok, out = _run_argv(
+        ["netsh", "wlan", "show", "networks", "mode=bssid"], timeout=timeout
+    )
     if not ok or not out:
         return []
 
@@ -200,7 +209,9 @@ def scan_nearby_wifi_networks(timeout: float = 8.0) -> List[Dict[str, Any]]:
         net["max_signal_pct"] = best
         net["signal_display"] = best_str
 
-    networks.sort(key=lambda n: (-int(n.get("max_signal_pct", 0)), str(n.get("ssid", "")).lower()))
+    networks.sort(
+        key=lambda n: (-int(n.get("max_signal_pct", 0)), str(n.get("ssid", "")).lower())
+    )
     return networks
 
 
@@ -208,7 +219,10 @@ def _get_wifi_ip_details(iface_name: str = "Wi-Fi") -> Dict[str, str]:
     """Extracts IPv4 / Subnet / Default Gateway / DNS for active Wi-Fi interface."""
     if sys.platform != "win32":
         return {}
-    ok, out = _run_argv(["netsh", "interface", "ip", "show", "config", f"name={iface_name}"], timeout=5.0)
+    ok, out = _run_argv(
+        ["netsh", "interface", "ip", "show", "config", f"name={iface_name}"],
+        timeout=5.0,
+    )
     if not ok or not out:
         return {}
     info: Dict[str, str] = {}
@@ -264,12 +278,14 @@ def get_wifi_full_report() -> Dict[str, Any]:
             desc = iface.get("description", "Wireless Adapter")
             if state == "connected":
                 ip_info = _get_wifi_ip_details(if_name)
-                sig = iface.get("signal", "N/A")
+                iface_sig = iface.get("signal", "N/A")
                 rssi = iface.get("rssi", "")
                 rssi_txt = f" ({rssi} dBm)" if rssi else ""
                 md.append(f"- **Adapter**: `{if_name}` — {desc}")
-                md.append(f"- **Connected SSID**: **{iface.get('ssid', 'Unknown')}** (`connected`)")
-                md.append(f"- **Signal Quality**: {_signal_bar(sig)}{rssi_txt}")
+                md.append(
+                    f"- **Connected SSID**: **{iface.get('ssid', 'Unknown')}** (`connected`)"
+                )
+                md.append(f"- **Signal Quality**: {_signal_bar(iface_sig)}{rssi_txt}")
                 md.append(
                     f"- **Band / Channel / Radio**: {iface.get('band', '-')} · Channel `{iface.get('channel', '-')}` · {iface.get('radio_type', '-')}"
                 )
@@ -284,7 +300,9 @@ def get_wifi_full_report() -> Dict[str, Any]:
                         f"- **IPv4 / Gateway**: `{ip_info.get('ipv4', '-')}` · Gateway `{ip_info.get('gateway', '-')}`"
                     )
             else:
-                md.append(f"- **Adapter**: `{if_name}` ({desc}) — Status: `{state}` (not connected)")
+                md.append(
+                    f"- **Adapter**: `{if_name}` ({desc}) — Status: `{state}` (not connected)"
+                )
 
     md.append("\n#### 2. Nearby Visible Wi-Fi Networks")
     if not nearby:
@@ -298,9 +316,11 @@ def get_wifi_full_report() -> Dict[str, Any]:
         for net in nearby:
             ssid = net.get("ssid", "(Hidden)")
             bssids_low = {b.lower() for b in (net.get("bssids") or [])}
-            is_conn = (ssid.lower() in connected_ssids) or bool(bssids_low & connected_bssids)
+            is_conn = (ssid.lower() in connected_ssids) or bool(
+                bssids_low & connected_bssids
+            )
             status_lbl = "**Connected**" if is_conn else "Available"
-            sig_label = _signal_bar(sig)
+            sig_label = _signal_bar(net.get("signal_display", "N/A"))
             band_ch = f"{net.get('band', '-')} / Ch {net.get('channel', '-')}"
             sec = f"{net.get('auth', '-')} ({net.get('encryption', '-')})"
             ap_cnt = max(1, len(net.get("bssids") or []))
@@ -323,6 +343,7 @@ def get_disk_storage_report() -> Dict[str, Any]:
     drives: List[Dict[str, Any]] = []
     if sys.platform == "win32":
         import string
+
         for letter in string.ascii_uppercase:
             root = f"{letter}:\\"
             if os.path.exists(root):
@@ -330,24 +351,28 @@ def get_disk_storage_report() -> Dict[str, Any]:
                     total, used, free = shutil.disk_usage(root)
                     if total <= 0:
                         continue
-                    drives.append({
-                        "drive": f"{letter}:",
-                        "total_gb": round(total / (1024 ** 3), 2),
-                        "used_gb": round(used / (1024 ** 3), 2),
-                        "free_gb": round(free / (1024 ** 3), 2),
-                        "used_pct": round((used / total) * 100.0, 1),
-                    })
+                    drives.append(
+                        {
+                            "drive": f"{letter}:",
+                            "total_gb": round(total / (1024**3), 2),
+                            "used_gb": round(used / (1024**3), 2),
+                            "free_gb": round(free / (1024**3), 2),
+                            "used_pct": round((used / total) * 100.0, 1),
+                        }
+                    )
                 except Exception:
                     continue
     else:
         total, used, free = shutil.disk_usage("/")
-        drives.append({
-            "drive": "/",
-            "total_gb": round(total / (1024 ** 3), 2),
-            "used_gb": round(used / (1024 ** 3), 2),
-            "free_gb": round(free / (1024 ** 3), 2),
-            "used_pct": round((used / max(1, total)) * 100.0, 1),
-        })
+        drives.append(
+            {
+                "drive": "/",
+                "total_gb": round(total / (1024**3), 2),
+                "used_gb": round(used / (1024**3), 2),
+                "free_gb": round(free / (1024**3), 2),
+                "used_pct": round((used / max(1, total)) * 100.0, 1),
+            }
+        )
 
     lines = [
         "### Local Disk & Storage Report\n",
@@ -375,12 +400,24 @@ def get_battery_power_report() -> Dict[str, Any]:
     if batt:
         ac_on = bool(batt.get("on_ac"))
         pct = batt.get("percent")
-        info = {"ac_connected": ac_on, "percent": pct, "charging": ac_on and (pct is not None and pct < 100), "has_battery": pct is not None}
-        lines.append(f"- **Power Source**: {'AC Adapter Connected' if ac_on else 'Running on Battery'}")
+        info = {
+            "ac_connected": ac_on,
+            "percent": pct,
+            "charging": ac_on and (pct is not None and pct < 100),
+            "has_battery": pct is not None,
+        }
+        lines.append(
+            f"- **Power Source**: {'AC Adapter Connected' if ac_on else 'Running on Battery'}"
+        )
         if pct is not None:
             lines.append(f"- **Battery Level**: **{pct}%**")
     else:
-        info = {"ac_connected": True, "percent": None, "charging": False, "has_battery": False}
+        info = {
+            "ac_connected": True,
+            "percent": None,
+            "charging": False,
+            "has_battery": False,
+        }
         lines.append("- **Battery**: Desktop / No internal battery detected")
 
     if sys.platform == "win32":
@@ -438,7 +475,9 @@ def _linux_network_interfaces() -> List[Dict[str, str]]:
                 for ai in iface.get("addr_info") or []:
                     if not isinstance(ai, dict):
                         continue
-                    if str(ai.get("family") or "").lower() == "inet" and ai.get("local"):
+                    if str(ai.get("family") or "").lower() == "inet" and ai.get(
+                        "local"
+                    ):
                         entry.setdefault("ipv4", str(ai.get("local")))
         except Exception:
             addr_info = {}
@@ -453,13 +492,15 @@ def _linux_network_interfaces() -> List[Dict[str, str]]:
             continue
         fields = rest.split()
         info = addr_info.get(name, {})
-        rows.append({
-            "name": name,
-            "status": _safe_str(info.get("status") or "unknown"),
-            "ipv4": _safe_str(info.get("ipv4") or "-"),
-            "rx": _human_bytes(fields[0]) if len(fields) >= 9 else "-",
-            "tx": _human_bytes(fields[8]) if len(fields) >= 9 else "-",
-        })
+        rows.append(
+            {
+                "name": name,
+                "status": _safe_str(info.get("status") or "unknown"),
+                "ipv4": _safe_str(info.get("ipv4") or "-"),
+                "rx": _human_bytes(fields[0]) if len(fields) >= 9 else "-",
+                "tx": _human_bytes(fields[8]) if len(fields) >= 9 else "-",
+            }
+        )
     return rows
 
 
@@ -488,7 +529,13 @@ def _linux_top_processes(limit: int) -> List[Dict[str, Any]]:
                 if match:
                     rss_kb = int(match.group(1))
         if name and rss_kb > 0:
-            procs.append({"name": _safe_str(name), "pid": pid, "rss_mb": round(rss_kb / 1024.0, 1)})
+            procs.append(
+                {
+                    "name": _safe_str(name),
+                    "pid": pid,
+                    "rss_mb": round(rss_kb / 1024.0, 1),
+                }
+            )
     procs.sort(key=lambda p: p["rss_mb"], reverse=True)
     return procs[: max(0, int(limit))]
 
@@ -503,18 +550,24 @@ def get_network_interfaces_report() -> Dict[str, Any]:
             "$gw = ($_.IPv4DefaultGateway | Select-Object -First 1).NextHop; "
             "$dns = (($_.DNSServer | Where-Object { $_.AddressFamily -eq 2 } | Select-Object -First 1).ServerAddresses -join ', '); "
             "$st = $_.NetAdapter.Status; $spd = $_.NetAdapter.LinkSpeed; "
-            "Write-Output \"$($_.InterfaceAlias)|$st|$ip|$gw|$dns|$spd\" }"
+            'Write-Output "$($_.InterfaceAlias)|$st|$ip|$gw|$dns|$spd" }'
         )
-        ok, out = _run_argv(["powershell", "-NoProfile", "-Command", ps_cmd], timeout=6.0)
+        ok, out = _run_argv(
+            ["powershell", "-NoProfile", "-Command", ps_cmd], timeout=6.0
+        )
         rows = [r.strip() for r in out.splitlines() if "|" in r] if ok and out else []
         if rows:
-            lines.append("| Adapter | Status | IPv4 Address | Gateway | Link Speed | DNS |")
+            lines.append(
+                "| Adapter | Status | IPv4 Address | Gateway | Link Speed | DNS |"
+            )
             lines.append("|---|---|---|---|---|---|")
             for row in rows:
                 parts = [_safe_str(x) or "-" for x in row.split("|")]
                 while len(parts) < 6:
                     parts.append("-")
-                lines.append(f"| `{parts[0]}` | {parts[1]} | `{parts[2]}` | `{parts[3]}` | {parts[5]} | `{parts[4]}` |")
+                lines.append(
+                    f"| `{parts[0]}` | {parts[1]} | `{parts[2]}` | `{parts[3]}` | {parts[5]} | `{parts[4]}` |"
+                )
         else:
             lines.append(f"- Hostname: `{socket.gethostname()}`")
     elif sys.platform == "linux":
@@ -548,9 +601,11 @@ def get_top_processes_report(limit: int = 12) -> Dict[str, Any]:
             "ForEach-Object { "
             "$mb = [math]::Round($_.WorkingSet64 / 1MB, 1); "
             "$cpu = if ($_.CPU) { [math]::Round($_.CPU, 1) } else { 0 }; "
-            "Write-Output \"$($_.ProcessName)|$($_.Id)|$mb|$cpu\" }"
+            'Write-Output "$($_.ProcessName)|$($_.Id)|$mb|$cpu" }'
         )
-        ok, out = _run_argv(["powershell", "-NoProfile", "-Command", ps_cmd], timeout=6.0)
+        ok, out = _run_argv(
+            ["powershell", "-NoProfile", "-Command", ps_cmd], timeout=6.0
+        )
         if ok and out:
             lines.append("| Process | PID | RAM (MB) | CPU Time (s) |")
             lines.append("|---|---|---|---|")
@@ -559,7 +614,9 @@ def get_top_processes_report(limit: int = 12) -> Dict[str, Any]:
                     continue
                 parts = [_safe_str(x) for x in row.split("|")]
                 if len(parts) >= 4:
-                    lines.append(f"| `{parts[0]}` | {parts[1]} | **{parts[2]} MB** | {parts[3]}s |")
+                    lines.append(
+                        f"| `{parts[0]}` | {parts[1]} | **{parts[2]} MB** | {parts[3]}s |"
+                    )
         else:
             lines.append("- Could not query running processes.")
     elif sys.platform == "linux":
@@ -568,7 +625,9 @@ def get_top_processes_report(limit: int = 12) -> Dict[str, Any]:
             lines.append("| Process | PID | RAM (MB) |")
             lines.append("|---|---|---|")
             for proc in procs:
-                lines.append(f"| `{proc['name']}` | {proc['pid']} | **{proc['rss_mb']} MB** |")
+                lines.append(
+                    f"| `{proc['name']}` | {proc['pid']} | **{proc['rss_mb']} MB** |"
+                )
         else:
             lines.append("- Could not query running processes.")
     else:
@@ -589,7 +648,9 @@ def get_system_doctor_report(
 ) -> Dict[str, Any]:
     """Generates comprehensive workstation `/doctor` report (Hardware + Storage + Power + Wi-Fi)."""
     lines = ["### HUGUR Workstation `/doctor` System Report\n"]
-    lines.append(f"- **OS / Hostname**: `{platform.system()} {platform.release()}` (`{socket.gethostname()}`)")
+    lines.append(
+        f"- **OS / Hostname**: `{platform.system()} {platform.release()}` (`{socket.gethostname()}`)"
+    )
     if hardware_info:
         lines.append(
             f"- **CPU**: {hardware_info.get('cpu', 'CPU')} ({hardware_info.get('cpu_cores', '-')}C / {hardware_info.get('cpu_threads', '-')}T)"
@@ -624,10 +685,17 @@ def run_safe_readonly_cmd(cmd_str: str) -> Dict[str, Any]:
     """Executes only strictly read-only Windows info commands without shell=True."""
     raw = (cmd_str or "").strip()
     if not raw:
-        return {"success": False, "needs_confirmation": False, "error": "Command is empty."}
+        return {
+            "success": False,
+            "needs_confirmation": False,
+            "error": "Command is empty.",
+        }
 
     # Block any metacharacters or chaining
-    if any(ch in raw for ch in ("&", "|", ";", ">", "<", "`", "$(")) or "key=clear" in raw.lower():
+    if (
+        any(ch in raw for ch in ("&", "|", ";", ">", "<", "`", "$("))
+        or "key=clear" in raw.lower()
+    ):
         return {
             "success": False,
             "needs_confirmation": True,
@@ -639,7 +707,12 @@ def run_safe_readonly_cmd(cmd_str: str) -> Dict[str, Any]:
     args = parts[1:]
 
     # Special safe handling for `netsh wlan show ...` (excluding key=clear)
-    if exe == "netsh" and len(args) >= 3 and args[0].lower() == "wlan" and args[1].lower() == "show":
+    if (
+        exe == "netsh"
+        and len(args) >= 3
+        and args[0].lower() == "wlan"
+        and args[1].lower() == "show"
+    ):
         if args[2].lower() in ("interfaces", "networks", "drivers", "profiles"):
             ok, out = _run_argv(["netsh"] + args, timeout=8.0)
             return {
@@ -662,11 +735,19 @@ def run_safe_readonly_cmd(cmd_str: str) -> Dict[str, Any]:
         }
 
     if len(args) > int(rule["max_args"]):
-        return {"success": False, "needs_confirmation": True, "error": f"Too many arguments for `{exe}`."}
+        return {
+            "success": False,
+            "needs_confirmation": True,
+            "error": f"Too many arguments for `{exe}`.",
+        }
     allowed_flags = rule["allowed_flags"]
     for a in args:
         if a.lower() not in allowed_flags:
-            return {"success": False, "needs_confirmation": True, "error": f"Flag `{a}` is not allowlisted for `{exe}`."}
+            return {
+                "success": False,
+                "needs_confirmation": True,
+                "error": f"Flag `{a}` is not allowlisted for `{exe}`.",
+            }
 
     ok, out = _run_argv([exe] + args, timeout=10.0)
     return {
@@ -698,64 +779,137 @@ def detect_pc_diagnostic_intent(prompt: str) -> Optional[Dict[str, str]]:
     if low in ("/processes", "/tasks") or low.startswith(("/processes ", "/tasks ")):
         return {"kind": "processes"}
     if low.startswith(("/cmd ", "/cmd\n")):
-        return {"kind": "cmd", "command": raw[len("/cmd"):].strip()}
+        return {"kind": "cmd", "command": raw[len("/cmd") :].strip()}
     if low in ("/time", "/clock"):
         return {"kind": "time"}
 
     # Guard against hijacking programming or file questions
-    if any(g in low for g in _CODE_OR_EDIT_GUARD) or re.search(r"\b[\w./\\-]+\.(?:py|js|html?|css|json)\b", low):
+    if any(g in low for g in _CODE_OR_EDIT_GUARD) or re.search(
+        r"\b[\w./\\-]+\.(?:py|js|html?|css|json)\b", low
+    ):
         return None
 
     # 2. Wi-Fi queries ("mama mage awata thiyena ha mama connect wela inna wifi report ekak denna", etc.)
     wifi_nouns = ("wifi", "wi-fi", "wlan", "hotspot", "wireless", "වයිෆයි")
     wifi_verbs = (
-        "scan", "show", "list", "report", "available", "nearby", "around", "connected",
-        "connect", "signal", "check", "status", "details", "info", "which", "what",
-        "awata", "thiyena", "thiyenne", "penwanna", "balanna", "kiyanna", "denna", "ganna", "monawada",
-        "පෙන්වන්න", "බලන්න", "තියෙන", "දෙන්න", "මොනවද",
+        "scan",
+        "show",
+        "list",
+        "report",
+        "available",
+        "nearby",
+        "around",
+        "connected",
+        "connect",
+        "signal",
+        "check",
+        "status",
+        "details",
+        "info",
+        "which",
+        "what",
+        "awata",
+        "thiyena",
+        "thiyenne",
+        "penwanna",
+        "balanna",
+        "kiyanna",
+        "denna",
+        "ganna",
+        "monawada",
+        "පෙන්වන්න",
+        "බලන්න",
+        "තියෙන",
+        "දෙන්න",
+        "මොනවද",
     )
-    if any(w in low for w in wifi_nouns) and (any(v in low for v in wifi_verbs) or len(low.split()) <= 4):
+    if any(w in low for w in wifi_nouns) and (
+        any(v in low for v in wifi_verbs) or len(low.split()) <= 4
+    ):
         return {"kind": "wifi"}
 
     # 3. Network / IP queries
     net_phrases = (
-        "my ip", "ip address", "ipconfig", "network adapter", "network adapters",
-        "network report", "network details", "mage ip", "network wisthara", "ethernet status",
+        "my ip",
+        "ip address",
+        "ipconfig",
+        "network adapter",
+        "network adapters",
+        "network report",
+        "network details",
+        "mage ip",
+        "network wisthara",
+        "ethernet status",
     )
     if any(p in low for p in net_phrases):
         return {"kind": "network"}
 
     # 4. Disk / Storage queries
     disk_phrases = (
-        "disk space", "storage space", "storage report", "disk report", "drive space",
-        "free space", "hard disk", "c drive", "storage kohomada", "disk wisthara", "space kiyada",
+        "disk space",
+        "storage space",
+        "storage report",
+        "disk report",
+        "drive space",
+        "free space",
+        "hard disk",
+        "c drive",
+        "storage kohomada",
+        "disk wisthara",
+        "space kiyada",
     )
     if any(p in low for p in disk_phrases):
         return {"kind": "disk"}
 
     # 5. Battery / Power queries
     batt_phrases = (
-        "battery level", "battery status", "battery health", "battery percentage",
-        "battery report", "power plan", "battery kohomada", "charge eka kiyada", "battery eka",
+        "battery level",
+        "battery status",
+        "battery health",
+        "battery percentage",
+        "battery report",
+        "power plan",
+        "battery kohomada",
+        "charge eka kiyada",
+        "battery eka",
     )
     if any(p in low for p in batt_phrases):
         return {"kind": "battery"}
 
     # 6. Running Processes / RAM Usage queries
     proc_phrases = (
-        "running processes", "top processes", "heavy processes", "task manager",
-        "ram usage", "memory usage", "cpu usage", "what apps are running",
-        "monawada run wenne", "ram eka monawada",
+        "running processes",
+        "top processes",
+        "heavy processes",
+        "task manager",
+        "ram usage",
+        "memory usage",
+        "cpu usage",
+        "what apps are running",
+        "monawada run wenne",
+        "ram eka monawada",
     )
     if any(p in low for p in proc_phrases):
         return {"kind": "processes"}
 
     # 7. Full PC / Hardware / System Spec report
     doc_phrases = (
-        "pc specs", "pc spec", "system specs", "system info", "system information",
-        "hardware specs", "hardware info", "computer details", "pc details", "pc report",
-        "system report", "pc eke wisthara", "computer eke wisthara", "mage pc eke",
-        "laptop specs", "pc diagnostics",
+        "pc specs",
+        "pc spec",
+        "system specs",
+        "system info",
+        "system information",
+        "hardware specs",
+        "hardware info",
+        "computer details",
+        "pc details",
+        "pc report",
+        "system report",
+        "pc eke wisthara",
+        "computer eke wisthara",
+        "mage pc eke",
+        "laptop specs",
+        "pc diagnostics",
     )
     if any(p in low for p in doc_phrases):
         return {"kind": "doctor"}

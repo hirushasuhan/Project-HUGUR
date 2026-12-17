@@ -1,0 +1,488 @@
+#!/usr/bin/env python3
+"""Unit tests and negative controls for tools/check_threat_model_sync.py.
+
+Validates:
+  - Declarative trigger coverage across all six AGENTS.md categories
+  - Non-boundary path exclusions (tests, pure CSS stylesheets, docs, CI)
+  - Historical commit file lists (21507cd, edaf296, 4cc39ec, 7a3af45)
+  - Real git diff behavior: substantive diffs vs whitespace-only diffs
+  - Header sync date consistency across all three threat-model documents
+  - Auditable exemption path (PR body, label, GitHub event JSON, summary output)
+  - Fail-closed behavior on missing base ref, git failure, or empty exemption reason
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "tools"))
+
+import check_threat_model_sync as ctms  # noqa: E402
+
+COMMIT_21507CD_FILES = [
+    "README.md",
+    "research/openui_tools.py",
+    "research/tests/test_openui_integration.py",
+]
+
+COMMIT_EDAF296_FILES = [
+    ".gitignore",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "desktop/bridge_server.py",
+    "research/agent_core.py",
+    "research/credential_store.py",
+    "research/eval_harness.py",
+    "research/hardware_telemetry.py",
+    "research/main.py",
+    "research/sandbox_win32.py",
+    "research/terminal_executor.py",
+    "research/tests/test_security_and_bug_fixes.py",
+    "tools/update_installed_desktop_pai.py",
+]
+
+COMMIT_4CC39EC_FILES = [
+    "docs/STRIDE_THREAT_MODEL.md",
+    "docs/THREAT_MODEL.md",
+    "docs/TRUST_BOUNDARY_DIAGRAM.md",
+    "research/pc_diagnostics.py",
+    "research/tests/test_pc_diagnostics_linux.py",
+]
+
+COMMIT_7A3AF45_FILES = [
+    "desktop/ui/style.css",
+]
+
+
+_CI_ENV_VARS = (
+    "GITHUB_EVENT_PATH",
+    "GITHUB_STEP_SUMMARY",
+    "GITHUB_ACTIONS",
+    "PR_BODY",
+    "PR_LABELS",
+)
+
+
+def _run_cli(argv: list[str]) -> tuple[int, str, str]:
+    stdout_buf = io.StringIO()
+    stderr_buf = io.StringIO()
+    saved_env = {k: os.environ.pop(k) for k in _CI_ENV_VARS if k in os.environ}
+    try:
+        with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+            code = ctms.main(argv)
+    finally:
+        os.environ.update(saved_env)
+    return code, stdout_buf.getvalue(), stderr_buf.getvalue()
+
+
+class TestRuleMapAndExclusions(unittest.TestCase):
+    def test_all_six_trigger_categories_match_expected_paths(self) -> None:
+        samples = {
+            "Desktop API / UI": [
+                "desktop/bridge_server.py",
+                "desktop/ui/app.js",
+                "desktop/src-tauri/src/lib.rs",
+            ],
+            "CLI & Agent Commands": [
+                "research/hugur.py",
+                "research/pai.py",
+                "research/shell.py",
+                "research/main.py",
+                "core/src/main.rs",
+            ],
+            "Network & External Integrations": [
+                "research/cloud_ai.py",
+                "research/internet_service.py",
+                "research/network_pipeline.py",
+                "research/graphql_agent.py",
+            ],
+            "Tools, MCP & Automation": [
+                "research/mcp_client.py",
+                "research/capabilities.py",
+                "research/automation.py",
+                "research/antigravity_driver.py",
+                "research/openui_tools.py",
+            ],
+            "Execution & Sandboxes": [
+                "research/ast_guard.py",
+                "research/sandbox_win32.py",
+                "research/sandbox_linux.py",
+                "research/sandbox_policy.py",
+                "research/verify_loop.py",
+                "research/eval_harness.py",
+                "core/src/verify_loop.rs",
+            ],
+            "Local Storage, Secrets & Updates": [
+                "research/auto_memory.py",
+                "research/cowork.py",
+                "research/config.py",
+                "research/credential_store.py",
+                "research/updater.py",
+                "core/src/updater.rs",
+                "desktop/apply_pending_update.py",
+                "packaging/build_payload.py",
+            ],
+        }
+        for expected_category, paths in samples.items():
+            for path in paths:
+                matched = ctms.match_trigger_categories(path)
+                self.assertIn(
+                    expected_category,
+                    matched,
+                    f"Expected {path!r} to match category {expected_category!r}, got {matched!r}",
+                )
+
+    def test_non_boundary_paths_are_excluded(self) -> None:
+        non_boundary = [
+            "desktop/ui/style.css",
+            "desktop/ui/openui_theme.css",
+            "research/tests/test_sandbox_win32.py",
+            "tools/test_check_threat_model_sync.py",
+            "tools/check_threat_model_sync.py",
+            "docs/TRUST_BOUNDARY_DIAGRAM.md",
+            ".github/workflows/windows-ci.yml",
+            "README.md",
+        ]
+        for path in non_boundary:
+            self.assertEqual(
+                ctms.match_trigger_categories(path),
+                [],
+                f"Expected non-boundary path {path!r} not to trigger gate",
+            )
+
+
+class TestHistoricalCommitFileLists(unittest.TestCase):
+    def test_commit_21507cd_fails_and_names_all_three_docs(self) -> None:
+        code, out, _ = _run_cli(["--changed-files", *COMMIT_21507CD_FILES])
+        self.assertEqual(code, 1)
+        for doc in ctms.REQUIRED_THREAT_DOCS:
+            self.assertIn(doc, out)
+
+    def test_commit_edaf296_fails_and_names_all_three_docs(self) -> None:
+        code, out, _ = _run_cli(["--changed-files", *COMMIT_EDAF296_FILES])
+        self.assertEqual(code, 1)
+        for doc in ctms.REQUIRED_THREAT_DOCS:
+            self.assertIn(doc, out)
+
+    def test_commit_4cc39ec_passes(self) -> None:
+        code, out, _ = _run_cli(["--changed-files", *COMMIT_4CC39EC_FILES])
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS", out)
+
+    def test_commit_7a3af45_css_only_passes_without_exemption(self) -> None:
+        code, out, _ = _run_cli(["--changed-files", *COMMIT_7A3AF45_FILES])
+        self.assertEqual(code, 0, out)
+        self.assertIn("No boundary-triggering paths modified", out)
+
+
+class TestExemptions(unittest.TestCase):
+    def test_valid_pr_body_exemption_passes_and_writes_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            summary_file = Path(tmpdir) / "summary.md"
+            code, out, _ = _run_cli(
+                [
+                    "--changed-files",
+                    "research/sandbox_win32.py",
+                    "--pr-body",
+                    "Refactor helper naming.\n\nThreat-Model-Exempt: Comment and helper rename only; no boundary change.",
+                    "--summary-file",
+                    str(summary_file),
+                ]
+            )
+            self.assertEqual(code, 0, out)
+            self.assertIn("Comment and helper rename only; no boundary change.", out)
+            summary_text = summary_file.read_text(encoding="utf-8")
+            self.assertIn("Audited Exemption Applied", summary_text)
+            self.assertIn(
+                "Comment and helper rename only; no boundary change.", summary_text
+            )
+
+    def test_valid_label_plus_reason_in_github_event_json_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            event_file = Path(tmpdir) / "event.json"
+            summary_file = Path(tmpdir) / "summary.md"
+            payload = {
+                "pull_request": {
+                    "body": "Minor typo fix.\nThreat-Model-Exempt: Typo fix in docstring only.",
+                    "labels": [{"name": "threat-model-exempt"}],
+                }
+            }
+            event_file.write_text(json.dumps(payload), encoding="utf-8")
+            code, out, _ = _run_cli(
+                [
+                    "--changed-files",
+                    "desktop/bridge_server.py",
+                    "--github-event-path",
+                    str(event_file),
+                    "--summary-file",
+                    str(summary_file),
+                ]
+            )
+            self.assertEqual(code, 0, out)
+            self.assertIn("Typo fix in docstring only.", out)
+            self.assertIn(
+                "PR label (threat-model-exempt)",
+                summary_file.read_text(encoding="utf-8"),
+            )
+
+    def test_negative_control_empty_pr_body_exemption_fails_closed(self) -> None:
+        code, out, _ = _run_cli(
+            [
+                "--changed-files",
+                "research/sandbox_win32.py",
+                "--pr-body",
+                "Threat-Model-Exempt:   ",
+            ]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("no non-empty reason", out)
+
+    def test_negative_control_empty_explicit_exemption_fails_closed(self) -> None:
+        code, out, _ = _run_cli(
+            [
+                "--changed-files",
+                "research/sandbox_win32.py",
+                "--exempt-reason",
+                "",
+            ]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("no non-empty reason", out)
+
+    def test_negative_control_label_without_reason_fails_closed(self) -> None:
+        code, out, _ = _run_cli(
+            [
+                "--changed-files",
+                "research/sandbox_win32.py",
+                "--pr-labels",
+                "threat-model-exempt",
+                "--pr-body",
+                "Regular PR description without a reason line.",
+            ]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("no non-empty reason", out)
+
+    def test_negative_control_placeholder_exemption_fails_closed(self) -> None:
+        code, out, _ = _run_cli(
+            [
+                "--changed-files",
+                "research/sandbox_win32.py",
+                "--pr-body",
+                "Threat-Model-Exempt: <reason>",
+            ]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("placeholder", out)
+
+    def test_ambient_github_event_env_does_not_leak_into_cli_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            event_file = Path(tmpdir) / "ambient_event.json"
+            summary_file = Path(tmpdir) / "ambient_summary.md"
+            payload = {
+                "pull_request": {
+                    "body": "Threat-Model-Exempt: Ambient runner PR body should not leak.",
+                    "labels": [{"name": "threat-model-exempt"}],
+                }
+            }
+            event_file.write_text(json.dumps(payload), encoding="utf-8")
+            prev_event = os.environ.get("GITHUB_EVENT_PATH")
+            prev_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+            os.environ["GITHUB_EVENT_PATH"] = str(event_file)
+            os.environ["GITHUB_STEP_SUMMARY"] = str(summary_file)
+            try:
+                code, out, _ = _run_cli(["--changed-files", *COMMIT_21507CD_FILES])
+            finally:
+                if prev_event is None:
+                    os.environ.pop("GITHUB_EVENT_PATH", None)
+                else:
+                    os.environ["GITHUB_EVENT_PATH"] = prev_event
+                if prev_summary is None:
+                    os.environ.pop("GITHUB_STEP_SUMMARY", None)
+                else:
+                    os.environ["GITHUB_STEP_SUMMARY"] = prev_summary
+            self.assertEqual(code, 1, out)
+            for doc in ctms.REQUIRED_THREAT_DOCS:
+                self.assertIn(doc, out)
+            self.assertFalse(summary_file.exists())
+
+
+class TestGitDiffAndHeaderSync(unittest.TestCase):
+    def _init_temp_repo(self, tmpdir: str) -> Path:
+        repo = Path(tmpdir)
+        self._git(repo, ["init", "-b", "main"])
+        self._git(repo, ["config", "user.email", "ci@example.com"])
+        self._git(repo, ["config", "user.name", "CI Test"])
+
+        (repo / "research").mkdir(parents=True, exist_ok=True)
+        (repo / "desktop" / "ui").mkdir(parents=True, exist_ok=True)
+        (repo / "docs").mkdir(parents=True, exist_ok=True)
+
+        (repo / "research" / "openui_tools.py").write_text(
+            "TOOLS = []\n", encoding="utf-8"
+        )
+        (repo / "desktop" / "ui" / "style.css").write_text(
+            "body { color: #111; }\n", encoding="utf-8"
+        )
+        self._write_threat_docs(
+            repo, "2026-12-01", "2026-12-01", "2026-12-01", "Baseline row."
+        )
+
+        self._git(repo, ["add", "."])
+        self._git(repo, ["commit", "-m", "initial baseline"])
+        return repo
+
+    def _write_threat_docs(
+        self,
+        repo: Path,
+        diagram_date: str,
+        stride_date: str,
+        threat_date: str,
+        body_note: str,
+    ) -> None:
+        (repo / "docs" / "TRUST_BOUNDARY_DIAGRAM.md").write_text(
+            f"# Trust Boundary Diagram & Inventory\n\n> **Living Security Architecture Document (synced {diagram_date})**\n\n{body_note}\n",
+            encoding="utf-8",
+        )
+        (repo / "docs" / "STRIDE_THREAT_MODEL.md").write_text(
+            f"# STRIDE Threat Model\n\n> **Living Security Analysis (synced {stride_date})**\n\n{body_note}\n",
+            encoding="utf-8",
+        )
+        (repo / "docs" / "THREAT_MODEL.md").write_text(
+            f"# Threat Model (v0.5 — HUGUR AI Sync, updated {threat_date})\n\n{body_note}\n",
+            encoding="utf-8",
+        )
+
+    @staticmethod
+    def _git(repo: Path, args: list[str]) -> str:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return proc.stdout.strip()
+
+    def test_substantive_updates_with_matching_sync_dates_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = self._init_temp_repo(tmpdir)
+            self._git(repo, ["checkout", "-b", "feat-tool"])
+            (repo / "research" / "openui_tools.py").write_text(
+                "TOOLS = ['hugur_diag']\n", encoding="utf-8"
+            )
+            self._write_threat_docs(
+                repo,
+                "2026-12-12",
+                "2026-12-12",
+                "2026-12-12",
+                "Added hugur_diag boundary note.",
+            )
+            self._git(repo, ["add", "."])
+            self._git(repo, ["commit", "-m", "add tool and sync docs"])
+
+            code, out, _ = _run_cli(
+                ["--repo-root", str(repo), "--base", "main", "--head", "HEAD"]
+            )
+            self.assertEqual(code, 0, out)
+            self.assertIn("2026-12-12", out)
+
+    def test_negative_control_mismatched_header_sync_dates_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = self._init_temp_repo(tmpdir)
+            self._git(repo, ["checkout", "-b", "feat-stale-date"])
+            (repo / "research" / "openui_tools.py").write_text(
+                "TOOLS = ['hugur_diag']\n", encoding="utf-8"
+            )
+            self._write_threat_docs(
+                repo,
+                "2026-12-12",
+                "2026-12-12",
+                "2026-12-03",
+                "Added hugur_diag boundary note.",
+            )
+            self._git(repo, ["add", "."])
+            self._git(repo, ["commit", "-m", "stale threat model header date"])
+
+            code, out, _ = _run_cli(
+                ["--repo-root", str(repo), "--base", "main", "--head", "HEAD"]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("Mismatched threat-model header sync dates", out)
+            self.assertIn("docs/THREAT_MODEL.md=2026-12-03", out)
+
+    def test_negative_control_whitespace_only_doc_diff_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = self._init_temp_repo(tmpdir)
+            self._git(repo, ["checkout", "-b", "feat-whitespace"])
+            (repo / "research" / "openui_tools.py").write_text(
+                "TOOLS = ['hugur_diag']\n", encoding="utf-8"
+            )
+            # Substantive edits to two docs, whitespace-only edit to THREAT_MODEL.md
+            (repo / "docs" / "TRUST_BOUNDARY_DIAGRAM.md").write_text(
+                "# Trust Boundary Diagram & Inventory\n\n> **Living Security Architecture Document (synced 2026-12-01)**\n\nUpdated row.\n",
+                encoding="utf-8",
+            )
+            (repo / "docs" / "STRIDE_THREAT_MODEL.md").write_text(
+                "# STRIDE Threat Model\n\n> **Living Security Analysis (synced 2026-12-01)**\n\nUpdated row.\n",
+                encoding="utf-8",
+            )
+            (repo / "docs" / "THREAT_MODEL.md").write_text(
+                "# Threat Model (v0.5 — HUGUR AI Sync, updated 2026-12-01)\n\nBaseline row.   \n\n",
+                encoding="utf-8",
+            )
+            self._git(repo, ["add", "."])
+            self._git(repo, ["commit", "-m", "whitespace only in THREAT_MODEL"])
+
+            code, out, _ = _run_cli(
+                ["--repo-root", str(repo), "--base", "main", "--head", "HEAD"]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("only whitespace changes", out)
+            self.assertIn("docs/THREAT_MODEL.md", out)
+
+    def test_negative_control_missing_base_ref_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = self._init_temp_repo(tmpdir)
+            code, _, err = _run_cli(
+                [
+                    "--repo-root",
+                    str(repo),
+                    "--base",
+                    "nonexistent-ref",
+                    "--head",
+                    "HEAD",
+                ]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("failed closed", err)
+
+    def test_css_only_git_commit_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = self._init_temp_repo(tmpdir)
+            self._git(repo, ["checkout", "-b", "feat-css"])
+            (repo / "desktop" / "ui" / "style.css").write_text(
+                "body { color: #222; outline: 2px solid #09f; }\n", encoding="utf-8"
+            )
+            self._git(repo, ["add", "."])
+            self._git(repo, ["commit", "-m", "css focus tweak"])
+
+            code, out, _ = _run_cli(
+                ["--repo-root", str(repo), "--base", "main", "--head", "HEAD"]
+            )
+            self.assertEqual(code, 0, out)
+            self.assertIn("No boundary-triggering paths modified", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

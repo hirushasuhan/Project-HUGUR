@@ -41,42 +41,154 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hardware_telemetry import HardwareBudget, HardwareTelemetry
 from config import (
     get_machine_profile_path,
     get_user_config_path,
     load_machine_profile,
     load_user_config,
 )
+from hardware_telemetry import HardwareBudget, HardwareTelemetry
 
 DEFAULT_SINGLISH_THRESHOLD = 1.2
 
-UNAMBIGUOUS_SINGLISH_WORDS = frozenset({
-    "karanna", "karanne", "karala", "karamu", "karapu", "kalama", "karaddi", "karaganna",
-    "kiyanna", "kiyanne", "kiyala", "kiyak", "kiyada",
-    "mokakda", "monawada", "mokada", "kohomada", "koheda", "kawada",
-    "ekak", "ekata", "ekakata", "eken", "ekai", "ekama", "ekakwath",
-    "dekak", "dekama", "thunak", "thunen",
-    "puluwan", "puluwanda", "puluvanda",
-    "thiyena", "thiyenawa", "thiyenawada", "thiyenne", "thiyeddi", "thibuna", "thibbath", "tiyena", "tiyenawa",
-    "hadanna", "hadala", "hadamu",
-    "liyanna", "liyala", "liyamu", "liyana",
-    "balanna", "balala", "pennanna", "pennala",
-    "denna", "dunnama", "ganna", "gaththama",
-    "wenawa", "wenne", "wena", "wenasa", "wenas", "wechcha", "wune", "wenuwata",
-    "widiha", "widiyata", "hatiyata", "hati",
-    "nathuwa", "nathi", "nathnam", "nokara", "nogena", "nowena", "nokala",
-    "witharak", "vitharak", "okkoma", "okkotama", "hamadama", "hama",
-    "pahadili", "visthara", "ketiyen", "poddak", "hodata", "prayojanaya", "pradhana",
-    "athara", "ethakota", "habai", "nisa", "nisada", "anuwa", "genath",
-    "aluth", "parana", "digama", "aduma", "uparima", "mulinma",
-    "ayin", "maru", "ekathu", "bedanna", "aththatama", "hambawunada",
-})
+UNAMBIGUOUS_SINGLISH_WORDS = frozenset(
+    {
+        "karanna",
+        "karanne",
+        "karala",
+        "karamu",
+        "karapu",
+        "kalama",
+        "karaddi",
+        "karaganna",
+        "kiyanna",
+        "kiyanne",
+        "kiyala",
+        "kiyak",
+        "kiyada",
+        "mokakda",
+        "monawada",
+        "mokada",
+        "kohomada",
+        "koheda",
+        "kawada",
+        "ekak",
+        "ekata",
+        "ekakata",
+        "eken",
+        "ekai",
+        "ekama",
+        "ekakwath",
+        "dekak",
+        "dekama",
+        "thunak",
+        "thunen",
+        "puluwan",
+        "puluwanda",
+        "puluvanda",
+        "thiyena",
+        "thiyenawa",
+        "thiyenawada",
+        "thiyenne",
+        "thiyeddi",
+        "thibuna",
+        "thibbath",
+        "tiyena",
+        "tiyenawa",
+        "hadanna",
+        "hadala",
+        "hadamu",
+        "liyanna",
+        "liyala",
+        "liyamu",
+        "liyana",
+        "balanna",
+        "balala",
+        "pennanna",
+        "pennala",
+        "denna",
+        "dunnama",
+        "ganna",
+        "gaththama",
+        "wenawa",
+        "wenne",
+        "wena",
+        "wenasa",
+        "wenas",
+        "wechcha",
+        "wune",
+        "wenuwata",
+        "widiha",
+        "widiyata",
+        "hatiyata",
+        "hati",
+        "nathuwa",
+        "nathi",
+        "nathnam",
+        "nokara",
+        "nogena",
+        "nowena",
+        "nokala",
+        "witharak",
+        "vitharak",
+        "okkoma",
+        "okkotama",
+        "hamadama",
+        "hama",
+        "pahadili",
+        "visthara",
+        "ketiyen",
+        "poddak",
+        "hodata",
+        "prayojanaya",
+        "pradhana",
+        "athara",
+        "ethakota",
+        "habai",
+        "nisa",
+        "nisada",
+        "anuwa",
+        "genath",
+        "aluth",
+        "parana",
+        "digama",
+        "aduma",
+        "uparima",
+        "mulinma",
+        "ayin",
+        "maru",
+        "ekathu",
+        "bedanna",
+        "aththatama",
+        "hambawunada",
+    }
+)
 
-CONTEXTUAL_SINGLISH_PARTICLES = frozenset({
-    "eka", "eke", "ekka", "walin", "walata", "wala", "saha", "nam", "namuth",
-    "wage", "ona", "one", "onada", "ai", "oya", "mata", "api", "apita", "me", "meke", "meka",
-})
+CONTEXTUAL_SINGLISH_PARTICLES = frozenset(
+    {
+        "eka",
+        "eke",
+        "ekka",
+        "walin",
+        "walata",
+        "wala",
+        "saha",
+        "nam",
+        "namuth",
+        "wage",
+        "ona",
+        "one",
+        "onada",
+        "ai",
+        "oya",
+        "mata",
+        "api",
+        "apita",
+        "me",
+        "meke",
+        "meka",
+    }
+)
 
 
 def detect_singlish_or_sinhala(text: Optional[str]) -> bool:
@@ -126,7 +238,10 @@ def check_singlish_promotion_gate(
     if not license_verified:
         return False, "REJECTED: Candidate model licence is unverified."
     if not class_quality_passed:
-        return False, "REJECTED: Candidate model has not passed the task-class quality check."
+        return (
+            False,
+            "REJECTED: Candidate model has not passed the task-class quality check.",
+        )
     if candidate_score is None:
         return False, "REJECTED: Candidate has no measured Singlish quality score."
     if candidate_score < baseline_score - 1e-9:
@@ -201,7 +316,10 @@ class ModelCandidate:
 
     @property
     def meets_singlish_gate(self) -> bool:
-        return self.singlish_score is not None and self.singlish_score >= self.singlish_threshold
+        return (
+            self.singlish_score is not None
+            and self.singlish_score >= self.singlish_threshold
+        )
 
 
 @dataclass
@@ -302,15 +420,27 @@ class ModelRouter:
         except Exception:
             pass
 
-        self.live_total_ram_gb = live_total_ram_gb if live_total_ram_gb is not None else auto_ram
-        self.live_machine_id = live_machine_id if live_machine_id is not None else auto_mid
+        self.live_total_ram_gb = (
+            live_total_ram_gb if live_total_ram_gb is not None else auto_ram
+        )
+        self.live_machine_id = (
+            live_machine_id if live_machine_id is not None else auto_mid
+        )
         self.live_os = live_os if live_os is not None else auto_os
 
         # For machine profile validation:
         # load_system_profile enforces live machine identity
         # custom machine_profile_path validates live identity if explicitly provided
-        val_ram = self.live_total_ram_gb if (load_system_profile or live_total_ram_gb is not None) else None
-        val_mid = self.live_machine_id if (load_system_profile or live_machine_id is not None) else None
+        val_ram = (
+            self.live_total_ram_gb
+            if (load_system_profile or live_total_ram_gb is not None)
+            else None
+        )
+        val_mid = (
+            self.live_machine_id
+            if (load_system_profile or live_machine_id is not None)
+            else None
+        )
         val_os = self.live_os if (load_system_profile or live_os is not None) else None
 
         # Load machine profile
@@ -351,17 +481,27 @@ class ModelRouter:
 
         profiles = data.get("profiles", {})
         headroom = float(data.get("headroom_mb", 512.0))
-        default_singlish_threshold = float(data.get("singlish_threshold", DEFAULT_SINGLISH_THRESHOLD))
+        default_singlish_threshold = float(
+            data.get("singlish_threshold", DEFAULT_SINGLISH_THRESHOLD)
+        )
 
         for name, p in profiles.items():
             lic_id = p.get("license_id", "Apache-2.0")
             lic_status = p.get("license_status", "verified")
-            req_opt = bool(p.get("requires_opt_in", False) or lic_id == "unverified" or name == "gemma4:e2b")
+            req_opt = bool(
+                p.get("requires_opt_in", False)
+                or lic_id == "unverified"
+                or name == "gemma4:e2b"
+            )
             raw_s_score = p.get("singlish_score")
             s_score = float(raw_s_score) if raw_s_score is not None else None
             s_thresh = float(p.get("singlish_threshold", default_singlish_threshold))
             raw_class_scores = p.get("singlish_class_scores", {})
-            class_scores = {str(k): float(v) for k, v in raw_class_scores.items()} if isinstance(raw_class_scores, dict) else {}
+            class_scores = (
+                {str(k): float(v) for k, v in raw_class_scores.items()}
+                if isinstance(raw_class_scores, dict)
+                else {}
+            )
             qc_classes = [str(c) for c in p.get("quality_checked_classes", [])]
 
             self.candidates[name] = ModelCandidate(
@@ -373,7 +513,9 @@ class ModelRouter:
                 headroom_mb=headroom,
                 thinking_default=bool(p.get("thinking_default", False)),
                 requires_opt_in=req_opt,
-                opt_in_flag=p.get("opt_in_flag", "gemma4_opt_in" if name == "gemma4:e2b" else ""),
+                opt_in_flag=p.get(
+                    "opt_in_flag", "gemma4_opt_in" if name == "gemma4:e2b" else ""
+                ),
                 license_id=lic_id,
                 license_status=lic_status,
                 unverified_notice=p.get("unverified_notice", ""),
@@ -389,7 +531,9 @@ class ModelRouter:
         self.candidates[candidate.name] = candidate
 
     @staticmethod
-    def resolve_task_class(command: str, context: Optional[str] = None) -> Optional[str]:
+    def resolve_task_class(
+        command: str, context: Optional[str] = None
+    ) -> Optional[str]:
         """
         Resolves task class strictly from CLI command name.
         T21 Defense: context is NEVER inspected to infer task class.
@@ -407,36 +551,44 @@ class ModelRouter:
         Enforces local loopback check on base_url to prevent SSRF / probing.
         Uses exact name matching and priority resolution for multiple loaded models.
         """
+        try:
+            from research.service_manager import (
+                fetch_ollama_ps,
+                validate_ollama_loopback_endpoint,
+            )
+        except ImportError:
+            from service_manager import (
+                fetch_ollama_ps,
+                validate_ollama_loopback_endpoint,
+            )
+
         url = base_url or os.environ.get("PAI_MODEL_URL", "http://127.0.0.1:11434")
+        validate_ollama_loopback_endpoint(url)
         parts = urllib.parse.urlsplit(url)
-        hostname = (parts.hostname or "").lower()
-        if hostname not in ("127.0.0.1", "localhost", "::1", "[::1]"):
-            raise ValueError(f"base_url must be local loopback, got '{url}'")
+        origin = f"{parts.scheme}://{parts.netloc}"
 
         try:
-            ps_url = f"{parts.scheme}://{parts.netloc}/api/ps"
-            req = urllib.request.Request(ps_url)
-            with urllib.request.urlopen(req, timeout=1.0) as resp:
-                data = json.loads(resp.read().decode())
-                models = data.get("models", [])
-                matching = [
-                    m.get("name", "") for m in models
-                    if m.get("name", "") in self.candidates
-                ]
-                if not matching:
-                    return None
+            data = fetch_ollama_ps(origin, timeout=1.0)
+            models = data.get("models", [])
+            matching = [
+                m.get("name", "")
+                for m in models
+                if m.get("name", "") in self.candidates
+            ]
+            if not matching:
+                return None
 
-                priority_order = [
-                    "qwen2.5-coder:7b",
-                    "qwen3.5:4b",
-                    "llama3.2:3b",
-                    "qwen2.5-coder:1.5b",
-                    "gemma4:e2b",
-                ]
-                for p in priority_order:
-                    if p in matching:
-                        return p
-                return matching[0]
+            priority_order = [
+                "qwen2.5-coder:7b",
+                "qwen3.5:4b",
+                "llama3.2:3b",
+                "qwen2.5-coder:1.5b",
+                "gemma4:e2b",
+            ]
+            for p in priority_order:
+                if p in matching:
+                    return p
+            return matching[0]
         except Exception:
             pass
         return None
@@ -467,45 +619,82 @@ class ModelRouter:
         if self.machine_profile:
             calibrated_profiles = self.machine_profile.get("calibrated_profiles", {})
             if candidate.name in calibrated_profiles:
-                cal_delta = float(calibrated_profiles[candidate.name].get("host_delta_mb", candidate.host_delta_mb))
+                cal_delta = float(
+                    calibrated_profiles[candidate.name].get(
+                        "host_delta_mb", candidate.host_delta_mb
+                    )
+                )
                 # Plausibility floor: calibrated delta must be >= 50% of card delta
                 plausibility_floor = 0.5 * candidate.host_delta_mb
                 if cal_delta >= plausibility_floor:
                     min_req = round(cal_delta + candidate.headroom_mb, 1)
                     if avail_ram_mb >= min_req:
-                        return True, f"RAM_FIT (avail {avail_ram_mb:.1f} MB >= req {min_req:.1f} MB [calibrated])"
+                        return (
+                            True,
+                            f"RAM_FIT (avail {avail_ram_mb:.1f} MB >= req {min_req:.1f} MB [calibrated])",
+                        )
                     else:
-                        return False, f"INSUFFICIENT_RAM (need {min_req:.1f} MB [calibrated], avail {avail_ram_mb:.1f} MB)"
+                        return (
+                            False,
+                            f"INSUFFICIENT_RAM (need {min_req:.1f} MB [calibrated], avail {avail_ram_mb:.1f} MB)",
+                        )
                 else:
                     # Implausible calibration delta (< 50% card delta); fall back to conservative 1.5x rule
-                    min_req = round(candidate.host_delta_mb * 1.5 + candidate.headroom_mb, 1)
+                    min_req = round(
+                        candidate.host_delta_mb * 1.5 + candidate.headroom_mb, 1
+                    )
                     if avail_ram_mb >= min_req:
-                        return True, f"RAM_FIT (avail {avail_ram_mb:.1f} MB >= req {min_req:.1f} MB [CALIBRATION_IMPLAUSIBLE 1.5x fallback])"
+                        return (
+                            True,
+                            f"RAM_FIT (avail {avail_ram_mb:.1f} MB >= req {min_req:.1f} MB [CALIBRATION_IMPLAUSIBLE 1.5x fallback])",
+                        )
                     else:
-                        return False, f"INSUFFICIENT_RAM (need {min_req:.1f} MB [CALIBRATION_IMPLAUSIBLE 1.5x fallback], avail {avail_ram_mb:.1f} MB)"
+                        return (
+                            False,
+                            f"INSUFFICIENT_RAM (need {min_req:.1f} MB [CALIBRATION_IMPLAUSIBLE 1.5x fallback], avail {avail_ram_mb:.1f} MB)",
+                        )
             else:
                 # ADR-010 conservative rule: 1.5x card delta + headroom
-                min_req = round(candidate.host_delta_mb * 1.5 + candidate.headroom_mb, 1)
+                min_req = round(
+                    candidate.host_delta_mb * 1.5 + candidate.headroom_mb, 1
+                )
                 if avail_ram_mb >= min_req:
-                    return True, f"RAM_FIT (avail {avail_ram_mb:.1f} MB >= req {min_req:.1f} MB [uncalibrated 1.5x])"
+                    return (
+                        True,
+                        f"RAM_FIT (avail {avail_ram_mb:.1f} MB >= req {min_req:.1f} MB [uncalibrated 1.5x])",
+                    )
                 else:
-                    return False, f"INSUFFICIENT_RAM (need {min_req:.1f} MB [uncalibrated 1.5x], avail {avail_ram_mb:.1f} MB)"
+                    return (
+                        False,
+                        f"INSUFFICIENT_RAM (need {min_req:.1f} MB [uncalibrated 1.5x], avail {avail_ram_mb:.1f} MB)",
+                    )
 
         # When no machine profile exists:
         if self.reference_profile_mode:
             min_req = candidate.min_available_ram_mb
             if avail_ram_mb >= min_req:
-                return True, f"RAM_FIT (avail {avail_ram_mb:.1f} MB >= req {min_req:.1f} MB)"
+                return (
+                    True,
+                    f"RAM_FIT (avail {avail_ram_mb:.1f} MB >= req {min_req:.1f} MB)",
+                )
             else:
-                return False, f"INSUFFICIENT_RAM (need {min_req:.1f} MB, avail {avail_ram_mb:.1f} MB)"
+                return (
+                    False,
+                    f"INSUFFICIENT_RAM (need {min_req:.1f} MB, avail {avail_ram_mb:.1f} MB)",
+                )
         else:
             # Uncalibrated machine (ADR-010 conservative rule applies by default)
             min_req = round(candidate.host_delta_mb * 1.5 + candidate.headroom_mb, 1)
             if avail_ram_mb >= min_req:
-                return True, f"RAM_FIT (avail {avail_ram_mb:.1f} MB >= req {min_req:.1f} MB [uncalibrated 1.5x])"
+                return (
+                    True,
+                    f"RAM_FIT (avail {avail_ram_mb:.1f} MB >= req {min_req:.1f} MB [uncalibrated 1.5x])",
+                )
             else:
-                return False, f"INSUFFICIENT_RAM (need {min_req:.1f} MB [uncalibrated 1.5x], avail {avail_ram_mb:.1f} MB)"
-
+                return (
+                    False,
+                    f"INSUFFICIENT_RAM (need {min_req:.1f} MB [uncalibrated 1.5x], avail {avail_ram_mb:.1f} MB)",
+                )
 
     def route(
         self,
@@ -526,9 +715,13 @@ class ModelRouter:
         task_class = self.resolve_task_class(command, context=context)
         if task_class is None:
             valid_cmds = sorted(list(set(COMMAND_TO_TASK_CLASS.keys())))
-            raise ValueError(f"Unknown or invalid command / task class: '{command}'. Valid commands are: {valid_cmds}")
+            raise ValueError(
+                f"Unknown or invalid command / task class: '{command}'. Valid commands are: {valid_cmds}"
+            )
 
-        singlish_active = bool(is_singlish or (prompt_text and detect_singlish_or_sinhala(prompt_text)))
+        singlish_active = bool(
+            is_singlish or (prompt_text and detect_singlish_or_sinhala(prompt_text))
+        )
 
         # Extract telemetry parameters
         avail_ram_mb = budget.avail_ram_mb if budget else None
@@ -539,8 +732,12 @@ class ModelRouter:
         rejected_models: List[Dict[str, str]] = []
 
         # Check user config allow-list (T21)
-        user_allowed = self.user_config.get("allowed_models") if self.user_config else None
-        has_user_allowlist = bool(user_allowed and isinstance(user_allowed, list) and len(user_allowed) > 0)
+        user_allowed = (
+            self.user_config.get("allowed_models") if self.user_config else None
+        )
+        has_user_allowlist = bool(
+            user_allowed and isinstance(user_allowed, list) and len(user_allowed) > 0
+        )
 
         def is_allowed(m_name: str) -> bool:
             if not has_user_allowlist:
@@ -551,7 +748,11 @@ class ModelRouter:
         user_pref = None
         if self.user_config and "preferred_models" in self.user_config:
             candidate_pref = self.user_config["preferred_models"].get(task_class)
-            if candidate_pref and candidate_pref in self.candidates and is_allowed(candidate_pref):
+            if (
+                candidate_pref
+                and candidate_pref in self.candidates
+                and is_allowed(candidate_pref)
+            ):
                 user_pref = candidate_pref
 
         # Define candidate preference lists by task class
@@ -561,7 +762,12 @@ class ModelRouter:
             preferred_candidates = ["qwen3.5:4b", "llama3.2:3b", "qwen2.5-coder:1.5b"]
         else:
             # "docs", "analyze", "web", "forecast": unmeasured class in doc benchmarks
-            preferred_candidates = ["qwen2.5-coder:7b", "qwen2.5-coder:1.5b", "qwen3.5:4b", "llama3.2:3b"]
+            preferred_candidates = [
+                "qwen2.5-coder:7b",
+                "qwen2.5-coder:1.5b",
+                "qwen3.5:4b",
+                "llama3.2:3b",
+            ]
 
         # Validate resident_model against allow-list catalog (cannot spoof arbitrary resident name)
         valid_resident: Optional[str] = None
@@ -570,9 +776,15 @@ class ModelRouter:
                 if is_allowed(resident_model):
                     valid_resident = resident_model
                 else:
-                    rejected_models.append({resident_model: "resident model not in user allowed_models"})
+                    rejected_models.append(
+                        {resident_model: "resident model not in user allowed_models"}
+                    )
             else:
-                rejected_models.append({resident_model: "resident model not in allowed candidate catalog; ignored"})
+                rejected_models.append(
+                    {
+                        resident_model: "resident model not in allowed candidate catalog; ignored"
+                    }
+                )
 
         # Identify resource pressure conditions
         has_resource_pressure = (
@@ -581,7 +793,9 @@ class ModelRouter:
             or "cpu-saturated" in reasons
         )
 
-        def _find_singlish_qualified_candidate(exclude_name: str) -> Optional[ModelCandidate]:
+        def _find_singlish_qualified_candidate(
+            exclude_name: str,
+        ) -> Optional[ModelCandidate]:
             """
             When a Singlish prompt is active and a candidate does not qualify for Singlish
             preference in `task_class`, searches `preferred_candidates` for an allowed, fitting
@@ -599,17 +813,27 @@ class ModelRouter:
                     continue
                 if alt_name in HEAVY_MODELS and has_resource_pressure:
                     continue
-                if alt_name == "gemma4:e2b" and (not gemma4_opt_in or not avail_ram_mb or avail_ram_mb < 3500.0):
+                if alt_name == "gemma4:e2b" and (
+                    not gemma4_opt_in or not avail_ram_mb or avail_ram_mb < 3500.0
+                ):
                     continue
-                if alt_name == "llama3.2:3b" and (tier == "COMPRESSED" or "cpu-saturated" in reasons):
+                if alt_name == "llama3.2:3b" and (
+                    tier == "COMPRESSED" or "cpu-saturated" in reasons
+                ):
                     continue
                 alt_cand = self.candidates[alt_name]
                 if not alt_cand.qualifies_for_singlish_preference(task_class):
                     continue
-                fit_alt, _ = self.check_candidate_fit(alt_cand, avail_ram_mb, resident_model=valid_resident)
+                fit_alt, _ = self.check_candidate_fit(
+                    alt_cand, avail_ram_mb, resident_model=valid_resident
+                )
                 if fit_alt:
                     alt_score = alt_cand.get_singlish_score(task_class) or 0.0
-                    best_score = best_alt.get_singlish_score(task_class) or 0.0 if best_alt else -1.0
+                    best_score = (
+                        best_alt.get_singlish_score(task_class) or 0.0
+                        if best_alt
+                        else -1.0
+                    )
                     if best_alt is None or alt_score > best_score:
                         best_alt = alt_cand
             return best_alt
@@ -637,10 +861,14 @@ class ModelRouter:
             ):
                 cand_check = self.candidates[selected_model]
                 if not cand_check.qualifies_for_singlish_preference(task_class):
-                    alt_cand = _find_singlish_qualified_candidate(exclude_name=selected_model)
+                    alt_cand = _find_singlish_qualified_candidate(
+                        exclude_name=selected_model
+                    )
                     if alt_cand is not None:
                         c_score = cand_check.get_singlish_score(task_class)
-                        s_lbl = f"{c_score:.2f}" if c_score is not None else "unmeasured"
+                        s_lbl = (
+                            f"{c_score:.2f}" if c_score is not None else "unmeasured"
+                        )
                         alt_score = alt_cand.get_singlish_score(task_class) or 0.0
                         if not cand_check.meets_singlish_gate_for(task_class):
                             rej_note = (
@@ -664,7 +892,11 @@ class ModelRouter:
                         data_leaves_machine = alt_cand.data_leaves_machine
                         switches = 1 if valid_resident != alt_cand.name else 0
                         thinking = alt_cand.thinking_default
-                        codes = [c for c in codes if c not in ("UNVERIFIED_LICENCE", "UNMEASURED_CLASS")]
+                        codes = [
+                            c
+                            for c in codes
+                            if c not in ("UNVERIFIED_LICENCE", "UNMEASURED_CLASS")
+                        ]
                         codes.append("SINGLISH_THRESHOLD_PREFERRED")
                         explanation = (
                             f"Preferred '{alt_cand.name}' (class '{task_class}' Singlish score {alt_score:.2f} >= "
@@ -684,14 +916,17 @@ class ModelRouter:
                 if singlish_active:
                     c_score = cand.get_singlish_score(task_class)
                     if cand.meets_singlish_gate_for(task_class) and (
-                        cand.qualifies_for_singlish_preference(task_class) or explicit_opt_in_keep
+                        cand.qualifies_for_singlish_preference(task_class)
+                        or explicit_opt_in_keep
                     ):
                         if "SINGLISH_GATE_PASSED" not in codes_copy:
                             codes_copy.append("SINGLISH_GATE_PASSED")
                     else:
                         if "SINGLISH_NOT_RECOMMENDED" not in codes_copy:
                             codes_copy.append("SINGLISH_NOT_RECOMMENDED")
-                        s_lbl = f"{c_score:.2f}" if c_score is not None else "unmeasured"
+                        s_lbl = (
+                            f"{c_score:.2f}" if c_score is not None else "unmeasured"
+                        )
                         if "Singlish not recommended" not in explanation:
                             explanation = (
                                 f"{explanation} [Singlish not recommended for class '{task_class}': score {s_lbl} < "
@@ -700,7 +935,11 @@ class ModelRouter:
                 if self.machine_profile:
                     cal_profiles = self.machine_profile.get("calibrated_profiles", {})
                     if selected_model in cal_profiles:
-                        cal_delta = float(cal_profiles[selected_model].get("host_delta_mb", cand.host_delta_mb))
+                        cal_delta = float(
+                            cal_profiles[selected_model].get(
+                                "host_delta_mb", cand.host_delta_mb
+                            )
+                        )
                         if cal_delta < 0.5 * cand.host_delta_mb:
                             if "CALIBRATION_IMPLAUSIBLE" not in codes_copy:
                                 codes_copy.append("CALIBRATION_IMPLAUSIBLE")
@@ -741,9 +980,13 @@ class ModelRouter:
         if user_pref and user_pref in self.candidates:
             pref_cand = self.candidates[user_pref]
             if user_pref in HEAVY_MODELS and has_resource_pressure:
-                rejected_models.append({user_pref: "preferred model blocked by resource pressure"})
+                rejected_models.append(
+                    {user_pref: "preferred model blocked by resource pressure"}
+                )
             else:
-                fit_pref, msg_pref = self.check_candidate_fit(pref_cand, avail_ram_mb, resident_model=valid_resident)
+                fit_pref, msg_pref = self.check_candidate_fit(
+                    pref_cand, avail_ram_mb, resident_model=valid_resident
+                )
                 if fit_pref:
                     switches = 1 if valid_resident != pref_cand.name else 0
                     p_codes = ["RAM_FIT", "USER_PREFERRED_MODEL"]
@@ -761,7 +1004,9 @@ class ModelRouter:
                         explanation=f"Selected user preferred model '{pref_cand.name}' for task class '{task_class}'.",
                     )
                 else:
-                    rejected_models.append({user_pref: f"user preferred model does not fit: {msg_pref}"})
+                    rejected_models.append(
+                        {user_pref: f"user preferred model does not fit: {msg_pref}"}
+                    )
 
         # -------------------------------------------------------------
         # 2. Sticky Resident Check (Avoiding 8-18s Cold Switching Cost)
@@ -773,14 +1018,22 @@ class ModelRouter:
             # Heavy resident models (7B, 4B, Gemma) must be evicted under resource pressure.
             if valid_resident in HEAVY_MODELS and has_resource_pressure:
                 if tier == "COMPRESSED":
-                    rejected_models.append({valid_resident: "resident evicted: tier is COMPRESSED"})
+                    rejected_models.append(
+                        {valid_resident: "resident evicted: tier is COMPRESSED"}
+                    )
                 if "low-battery" in reasons:
-                    rejected_models.append({valid_resident: "resident evicted: low battery"})
+                    rejected_models.append(
+                        {valid_resident: "resident evicted: low battery"}
+                    )
                 if "cpu-saturated" in reasons:
-                    rejected_models.append({valid_resident: "resident evicted: cpu load saturated"})
+                    rejected_models.append(
+                        {valid_resident: "resident evicted: cpu load saturated"}
+                    )
                 valid_resident = None
             elif valid_resident in preferred_candidates:
-                fit, fit_msg = self.check_candidate_fit(res_cand, avail_ram_mb, resident_model=valid_resident)
+                fit, fit_msg = self.check_candidate_fit(
+                    res_cand, avail_ram_mb, resident_model=valid_resident
+                )
                 if fit:
                     reason_codes.append("STICKY_RESIDENT")
                     if task_class in ("docs", "analyze", "web", "forecast"):
@@ -817,14 +1070,18 @@ class ModelRouter:
                 reason_codes.append("COMPRESSED_FALLBACK")
             if "low-battery" in reasons:
                 can_use_7b = False
-                c7b_rejection.append("battery level critical / low-battery (power conservation)")
+                c7b_rejection.append(
+                    "battery level critical / low-battery (power conservation)"
+                )
                 reason_codes.append("POWER_CONSERVATION")
             if "cpu-saturated" in reasons:
                 can_use_7b = False
                 c7b_rejection.append("cpu load saturated / throttled")
                 reason_codes.append("CPU_THROTTLE_FALLBACK")
             if c7b:
-                fit_7b, msg_7b = self.check_candidate_fit(c7b, avail_ram_mb, resident_model=valid_resident)
+                fit_7b, msg_7b = self.check_candidate_fit(
+                    c7b, avail_ram_mb, resident_model=valid_resident
+                )
                 if not fit_7b:
                     can_use_7b = False
                     c7b_rejection.append(msg_7b)
@@ -846,17 +1103,27 @@ class ModelRouter:
 
             # Record rejection of 7B
             if c7b:
-                rejected_models.append({c7b.name: "; ".join(c7b_rejection) if c7b_rejection else "downgraded"})
+                rejected_models.append(
+                    {
+                        c7b.name: "; ".join(c7b_rejection)
+                        if c7b_rejection
+                        else "downgraded"
+                    }
+                )
 
             # Fallback to 1.5B coding model
             if c1b:
                 if not is_allowed(c1b.name):
                     rejected_models.append({c1b.name: "NOT_IN_USER_ALLOWED_MODELS"})
                 else:
-                    fit_1b, msg_1b = self.check_candidate_fit(c1b, avail_ram_mb, resident_model=valid_resident)
+                    fit_1b, msg_1b = self.check_candidate_fit(
+                        c1b, avail_ram_mb, resident_model=valid_resident
+                    )
                     if fit_1b:
                         switches_count = 1 if valid_resident != c1b.name else 0
-                        reason_codes.extend(["RAM_FIT_FALLBACK", "LIGHTWEIGHT_CODE_CANDIDATE"])
+                        reason_codes.extend(
+                            ["RAM_FIT_FALLBACK", "LIGHTWEIGHT_CODE_CANDIDATE"]
+                        )
                         return make_decision(
                             selected_model=c1b.name,
                             kind=c1b.kind,
@@ -891,12 +1158,21 @@ class ModelRouter:
                 if not is_allowed(cgemma.name):
                     rejected_models.append({cgemma.name: "NOT_IN_USER_ALLOWED_MODELS"})
                 elif not gemma4_opt_in:
-                    rejected_models.append({
-                        cgemma.name: "OPT_IN_REQUIRED (Gemma consumes 2.93 GB host RAM, requires explicit owner opt-in)"
-                    })
+                    rejected_models.append(
+                        {
+                            cgemma.name: "OPT_IN_REQUIRED (Gemma consumes 2.93 GB host RAM, requires explicit owner opt-in)"
+                        }
+                    )
                 else:
-                    fit_gemma, msg_gemma = self.check_candidate_fit(cgemma, avail_ram_mb, resident_model=valid_resident)
-                    if fit_gemma and avail_ram_mb and avail_ram_mb >= 3500.0 and not has_resource_pressure:
+                    fit_gemma, msg_gemma = self.check_candidate_fit(
+                        cgemma, avail_ram_mb, resident_model=valid_resident
+                    )
+                    if (
+                        fit_gemma
+                        and avail_ram_mb
+                        and avail_ram_mb >= 3500.0
+                        and not has_resource_pressure
+                    ):
                         switches_count = 1 if valid_resident != cgemma.name else 0
                         reason_codes.extend(["OWNER_OPT_IN", "RAM_FIT"])
                         if cgemma.license_id == "unverified":
@@ -911,7 +1187,13 @@ class ModelRouter:
                             explanation=f"Selected '{cgemma.name}' under explicit owner opt-in and high RAM.",
                         )
                     else:
-                        rejected_models.append({cgemma.name: msg_gemma if not fit_gemma else "resource pressure"})
+                        rejected_models.append(
+                            {
+                                cgemma.name: msg_gemma
+                                if not fit_gemma
+                                else "resource pressure"
+                            }
+                        )
 
             # Primary chat candidate: qwen3.5:4b (think: false)
             c4b = self.candidates.get("qwen3.5:4b")
@@ -935,7 +1217,9 @@ class ModelRouter:
                 reason_codes.append("CPU_THROTTLE_FALLBACK")
 
             if c4b:
-                fit_4b, msg_4b = self.check_candidate_fit(c4b, avail_ram_mb, resident_model=valid_resident)
+                fit_4b, msg_4b = self.check_candidate_fit(
+                    c4b, avail_ram_mb, resident_model=valid_resident
+                )
                 if not fit_4b:
                     can_use_4b = False
                     c4b_rejection.append(msg_4b)
@@ -958,7 +1242,13 @@ class ModelRouter:
                 )
 
             if c4b:
-                rejected_models.append({c4b.name: "; ".join(c4b_rejection) if c4b_rejection else "downgraded"})
+                rejected_models.append(
+                    {
+                        c4b.name: "; ".join(c4b_rejection)
+                        if c4b_rejection
+                        else "downgraded"
+                    }
+                )
 
             # Fallback 1: llama3.2:3b
             c3b = self.candidates.get("llama3.2:3b")
@@ -976,7 +1266,9 @@ class ModelRouter:
                 c3b_rejection.append("cpu load saturated")
 
             if c3b and can_use_3b:
-                fit_3b, msg_3b = self.check_candidate_fit(c3b, avail_ram_mb, resident_model=valid_resident)
+                fit_3b, msg_3b = self.check_candidate_fit(
+                    c3b, avail_ram_mb, resident_model=valid_resident
+                )
                 if not fit_3b:
                     can_use_3b = False
                     c3b_rejection.append(msg_3b)
@@ -995,7 +1287,13 @@ class ModelRouter:
                 )
 
             if c3b:
-                rejected_models.append({c3b.name: "; ".join(c3b_rejection) if c3b_rejection else "downgraded"})
+                rejected_models.append(
+                    {
+                        c3b.name: "; ".join(c3b_rejection)
+                        if c3b_rejection
+                        else "downgraded"
+                    }
+                )
 
             # Fallback 2: qwen2.5-coder:1.5b
             c1b = self.candidates.get("qwen2.5-coder:1.5b")
@@ -1003,7 +1301,9 @@ class ModelRouter:
                 if not is_allowed(c1b.name):
                     rejected_models.append({c1b.name: "NOT_IN_USER_ALLOWED_MODELS"})
                 else:
-                    fit_1b, msg_1b = self.check_candidate_fit(c1b, avail_ram_mb, resident_model=valid_resident)
+                    fit_1b, msg_1b = self.check_candidate_fit(
+                        c1b, avail_ram_mb, resident_model=valid_resident
+                    )
                     if fit_1b:
                         switches_count = 1 if valid_resident != c1b.name else 0
                         reason_codes.extend(["LIGHTWEIGHT_FALLBACK"])
@@ -1060,7 +1360,9 @@ class ModelRouter:
                 reason_codes.append("CPU_THROTTLE_FALLBACK")
 
             if c7b:
-                fit_7b, msg_7b = self.check_candidate_fit(c7b, avail_ram_mb, resident_model=valid_resident)
+                fit_7b, msg_7b = self.check_candidate_fit(
+                    c7b, avail_ram_mb, resident_model=valid_resident
+                )
                 if not fit_7b:
                     can_use_7b = False
                     c7b_rejection.append(msg_7b)
@@ -1081,14 +1383,22 @@ class ModelRouter:
                 )
 
             if c7b:
-                rejected_models.append({c7b.name: "; ".join(c7b_rejection) if c7b_rejection else "downgraded"})
+                rejected_models.append(
+                    {
+                        c7b.name: "; ".join(c7b_rejection)
+                        if c7b_rejection
+                        else "downgraded"
+                    }
+                )
 
             # Fallback to 1.5B
             if c1b:
                 if not is_allowed(c1b.name):
                     rejected_models.append({c1b.name: "NOT_IN_USER_ALLOWED_MODELS"})
                 else:
-                    fit_1b, msg_1b = self.check_candidate_fit(c1b, avail_ram_mb, resident_model=valid_resident)
+                    fit_1b, msg_1b = self.check_candidate_fit(
+                        c1b, avail_ram_mb, resident_model=valid_resident
+                    )
                     if fit_1b:
                         switches_count = 1 if valid_resident != c1b.name else 0
                         reason_codes.append("LIGHTWEIGHT_FALLBACK")
@@ -1115,4 +1425,3 @@ class ModelRouter:
                 thinking=False,
                 explanation=f"Refused: Available RAM is insufficient for '{task_class}'.",
             )
-

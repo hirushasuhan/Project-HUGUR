@@ -18,8 +18,8 @@ for p in (str(RESEARCH_DIR), str(REPO_ROOT)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-import local_sidecars
-import memory_optimizer
+import local_sidecars  # noqa: E402
+import memory_optimizer  # noqa: E402
 
 
 class _FakeHTTPResp:
@@ -87,9 +87,6 @@ class TestLiveVramTelemetryAndModelEject(unittest.TestCase):
                 },
             ]
         }
-        fake_opener = MagicMock()
-        fake_opener.open.return_value = _FakeHTTPResp(ps_payload)
-
         fake_mgr = MagicMock()
         fake_mgr.is_llama_server_running.return_value = True
         fake_mgr._active_model_name = "Bonsai 2.5"
@@ -103,7 +100,7 @@ class TestLiveVramTelemetryAndModelEject(unittest.TestCase):
             "vram_used_mb": 4915,
             "vram_free_mb": 3277,
             "vram_total_mb": 8192,
-        }), patch.object(memory_optimizer.urllib.request, "build_opener", return_value=fake_opener):
+        }), patch.object(memory_optimizer, "fetch_ollama_ps", return_value=ps_payload):
             status = memory_optimizer.get_memory_optimizer_status(sidecar_mgr=fake_mgr, include_top_apps=False)
 
         self.assertEqual(status["vram_total_mb"], 8192)
@@ -119,27 +116,25 @@ class TestLiveVramTelemetryAndModelEject(unittest.TestCase):
         self.assertIn("Bonsai 2.5", status["resident_models"][2]["name"])
 
     def test_targeted_single_model_eject_preserves_other_models_sidecar_and_host_ram(self) -> None:
-        sent_payloads = []
+        evicted_calls = []
 
-        def _fake_open(req, timeout=2.0):
-            if req.full_url.endswith("/api/ps"):
-                return _FakeHTTPResp({
-                    "models": [
-                        {"name": "qwen2.5-coder:14b", "size": 5_000_000_000, "size_vram": 4_800_000_000},
-                        {"name": "llama3.2:3b", "size": 2_000_000_000, "size_vram": 1_500_000_000},
-                    ]
-                })
-            sent_payloads.append(json.loads(req.data.decode("utf-8")))
-            return _FakeHTTPResp({"done": True})
+        def _fake_evict(model_name, **kwargs):
+            evicted_calls.append(model_name)
+            return True
 
-        fake_opener = MagicMock()
-        fake_opener.open.side_effect = _fake_open
+        ps_payload = {
+            "models": [
+                {"name": "qwen2.5-coder:14b", "size": 5_000_000_000, "size_vram": 4_800_000_000},
+                {"name": "llama3.2:3b", "size": 2_000_000_000, "size_vram": 1_500_000_000},
+            ]
+        }
 
         fake_mgr = MagicMock()
         fake_mgr.is_llama_server_running.return_value = True
         fake_mgr._llama_proc = object()
 
-        with patch.object(memory_optimizer.urllib.request, "build_opener", return_value=fake_opener), \
+        with patch.object(memory_optimizer, "fetch_ollama_ps", return_value=ps_payload), \
+             patch.object(memory_optimizer, "evict_ollama_model", side_effect=_fake_evict), \
              patch.object(memory_optimizer, "trim_own_and_sidecar_working_sets") as mock_trim, \
              patch.object(memory_optimizer.time, "sleep"):
             res = memory_optimizer.eject_resident_model(
@@ -151,9 +146,7 @@ class TestLiveVramTelemetryAndModelEject(unittest.TestCase):
 
         self.assertEqual(res["evicted_models"], ["qwen2.5-coder:14b"])
         self.assertFalse(res["stopped_llama"])
-        self.assertEqual(len(sent_payloads), 1)
-        self.assertEqual(sent_payloads[0]["model"], "qwen2.5-coder:14b")
-        self.assertEqual(sent_payloads[0]["keep_alive"], 0)
+        self.assertEqual(evicted_calls, ["qwen2.5-coder:14b"])
         # Single-model Ollama eviction must NOT stop llama.cpp sidecar or trim host working sets
         fake_mgr.stop_llama_server.assert_not_called()
         mock_trim.assert_not_called()
