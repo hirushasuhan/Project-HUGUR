@@ -138,6 +138,7 @@
     }
     .btn:hover { opacity: 0.85; }
     .btn-primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+    #theme-toggle[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
     .btn-sm { padding: 6px 12px; font-size: 13px; }
     .hero {
       padding: 72px 0 56px;
@@ -305,7 +306,7 @@
             </div>
             <div>
               <h3>Source Modules</h3>
-              <pre class="code-box" tabindex="0" aria-label="Virtual Office and Roles source modules">research/office_control_plane.py
+              <pre class="code-box" role="region" tabindex="0" aria-label="Virtual Office and Roles source modules">research/office_control_plane.py
 research/multi_agent.py
 research/agency_registry.py
 research/skill_learner.py
@@ -326,7 +327,7 @@ research/skill_eval.py</pre>
             </div>
             <div>
               <h3>Source Modules</h3>
-              <pre class="code-box" tabindex="0" aria-label="GGUF KV Physics source modules">research/hardware_deep_probe.py
+              <pre class="code-box" role="region" tabindex="0" aria-label="GGUF KV Physics source modules">research/hardware_deep_probe.py
 research/model_resource_manager.py
 research/model_family_spec.py
 research/local_sidecars.py
@@ -347,7 +348,7 @@ research/memory_optimizer.py</pre>
             </div>
             <div>
               <h3>Source Modules</h3>
-              <pre class="code-box" tabindex="0" aria-label="OpenUI and MCP Apps source modules">desktop/openui_bundle/
+              <pre class="code-box" role="region" tabindex="0" aria-label="OpenUI and MCP Apps source modules">desktop/openui_bundle/
 desktop/ui/openui_host.js
 desktop/ui/mcp_app_host.js
 research/openui_catalog.py
@@ -369,7 +370,7 @@ research/mcp_apps_host.py</pre>
             </div>
             <div>
               <h3>Source Modules</h3>
-              <pre class="code-box" tabindex="0" aria-label="Topic DAG and Graphify source modules">research/topic_router.py
+              <pre class="code-box" role="region" tabindex="0" aria-label="Topic DAG and Graphify source modules">research/topic_router.py
 research/conversation_dag.py
 research/graph_bridge.py
 research/memory_reflector.py
@@ -390,7 +391,7 @@ research/prompt_optimizer.py</pre>
             </div>
             <div>
               <h3>Source Modules</h3>
-              <pre class="code-box" tabindex="0" aria-label="Computer Use and Tools source modules">research/desktop_orchestrator.py
+              <pre class="code-box" role="region" tabindex="0" aria-label="Computer Use and Tools source modules">research/desktop_orchestrator.py
 research/desktop_verifier.py
 research/webapp_verifier.py
 research/terminal_executor.py
@@ -414,7 +415,7 @@ research/humanizer_engine.py</pre>
               <span id="copy-status" class="sr-only" role="status" aria-live="polite"></span>
             </div>
           </div>
-          <pre class="code-box" id="qs-code" tabindex="0" aria-label="Windows PowerShell quickstart commands">git clone https://github.com/hirushasuhan/Project-HUGUR.git
+          <pre class="code-box" id="qs-code" role="region" tabindex="0" aria-label="Windows PowerShell quickstart commands">git clone https://github.com/hirushasuhan/Project-HUGUR.git
 cd Project-HUGUR
 .\install.bat
 
@@ -484,7 +485,6 @@ hugur code "Write binary search in python"</pre>
     toggleBtn.addEventListener('click', () => {
       const isLight = root.classList.toggle('light');
       toggleBtn.setAttribute('aria-pressed', String(isLight));
-      toggleBtn.textContent = isLight ? 'Dark Mode' : 'Light Mode';
     });
 
     const tabButtons = Array.from(document.querySelectorAll('.tab-btn'));
