@@ -17,7 +17,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -25,13 +24,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 if __package__ == "research":
     from research import credential_store, ingest, internet_service, net_guard
+    from research.subprocess_win32 import no_window_kwargs
 else:
     import credential_store
     import ingest
     import internet_service
     import net_guard
-
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    from subprocess_win32 import no_window_kwargs
 
 _SAFE_REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 _SAFE_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
@@ -59,9 +58,7 @@ def _run_git(
             "stdin": subprocess.DEVNULL,
             "timeout": timeout,
         }
-        if sys.platform == "win32":
-            kwargs["creationflags"] = _NO_WINDOW
-        proc = subprocess.run(["git"] + argv, **kwargs)
+        proc = subprocess.run(["git"] + argv, **no_window_kwargs(kwargs))
         return (
             proc.returncode == 0,
             (proc.stdout or "").strip(),
@@ -142,9 +139,7 @@ def _load_github_token() -> str:
             "errors": "replace",
             "timeout": 4.0,
         }
-        if sys.platform == "win32":
-            kwargs["creationflags"] = _NO_WINDOW
-        proc = subprocess.run(["git", "credential", "fill"], **kwargs)
+        proc = subprocess.run(["git", "credential", "fill"], **no_window_kwargs(kwargs))
         if proc.returncode == 0 and proc.stdout:
             for line in proc.stdout.splitlines():
                 if line.startswith("password="):

@@ -110,7 +110,17 @@ function extractFunctionSource(source, fnName) {
   assert.fail(`Unterminated function body for ${fnName}`);
 }
 
-const SHOW_TOAST_SRC = extractFunctionSource(APP_JS_SRC, "showToast");
+function extractToastSystemSource(source) {
+  const startMarker = "// Toast Notification System";
+  const endMarker = "// 1. Navigation & Global Controls";
+  const start = source.indexOf(startMarker);
+  assert.notEqual(start, -1, `Could not find ${startMarker} in ${APP_JS_PATH}`);
+  const end = source.indexOf(endMarker, start);
+  assert.notEqual(end, -1, `Could not find ${endMarker} after ${startMarker} in ${APP_JS_PATH}`);
+  return source.slice(start, end);
+}
+
+const SHOW_TOAST_SRC = extractToastSystemSource(APP_JS_SRC);
 
 function createMockElement(tagName) {
   const listeners = new Map();
@@ -122,6 +132,7 @@ function createMockElement(tagName) {
     tagName: String(tagName || "div").toUpperCase(),
     className: "",
     innerHTML: "",
+    isConnected: false,
     _listeners: listeners,
     _children: children,
     _closeBtn: null,
@@ -180,6 +191,7 @@ function createMockElement(tagName) {
       return target === el || children.has(target);
     },
     remove() {
+      el.isConnected = false;
       removedCount += 1;
       el._removedCount = removedCount;
     },
@@ -238,6 +250,7 @@ function createHarness(options = {}) {
   const appendedToasts = [];
   const toastContainer = {
     appendChild(node) {
+      node.isConnected = true;
       appendedToasts.push(node);
       return node;
     },
@@ -258,6 +271,8 @@ function createHarness(options = {}) {
 
   const sandbox = {
     console,
+    Map,
+    Set,
     Math,
     Number,
     String,
@@ -564,6 +579,46 @@ runTest("dismiss() is idempotent across close click, Escape, and timer teardown"
 
   h.advanceBy(5000);
   assert.equal(toast._removedCount, 1, "toast.remove() must be called exactly once");
+});
+
+// 13. Deduplicating a hovered toast preserves pause and resets remaining duration
+runTest("deduplicating a hovered timed toast preserves hover pause and resets remaining duration", () => {
+  const h = createHarness();
+  h.showToast("Syncing...", "info", "Status", 4000);
+  assert.equal(h.appendedToasts.length, 1);
+  const toast = h.appendedToasts[0];
+
+  h.advanceBy(2500);
+  toast.dispatchEvent("mouseenter");
+  assert.equal(h.timers.size, 0, "timer must be paused while hovered");
+
+  // Duplicate toast arrives while hovered: must not add a second DOM node or restart timer
+  h.showToast("Syncing...", "info", "Status", 4000);
+  assert.equal(h.appendedToasts.length, 1, "duplicate toast must not append a second DOM node");
+  assert.equal(h.timers.size, 0, "duplicate toast must not override active hover pause");
+
+  // Leaving hover resumes with reset 4000 ms duration
+  toast.dispatchEvent("mouseleave");
+  h.advanceBy(3999);
+  assert.equal(toast.classList.contains("toast-hiding"), false, "toast must stay visible for full reset duration");
+  h.advanceBy(1);
+  assert.equal(toast.classList.contains("toast-hiding"), true, "toast must dismiss after full reset duration");
+});
+
+// 14. Persistent error toasts remain bounded by MAX_VISIBLE_TOASTS = 3 and deduplicated
+runTest("persistent error toasts are deduplicated and bounded at MAX_VISIBLE_TOASTS = 3", () => {
+  const h = createHarness();
+  h.showToast("Disk full", "error", "Storage");
+  h.showToast("Disk full", "error", "Storage");
+  assert.equal(h.appendedToasts.length, 1, "duplicate persistent error toast must be deduplicated");
+  assert.equal(h.timers.size, 0, "deduplicated persistent error toast must not schedule an auto-dismiss timer");
+
+  h.showToast("Error 2", "error", "Storage");
+  h.showToast("Error 3", "error", "Storage");
+  h.showToast("Error 4", "error", "Storage");
+  assert.equal(h.appendedToasts[0]._removedCount, 1, "oldest persistent error must be evicted when 4th error arrives");
+  assert.equal(h.appendedToasts[3].isConnected, true, "newest persistent error must remain connected");
+  assert.equal(h.timers.size, 0, "persistent error toasts must remain without auto-dismiss timers");
 });
 
 console.log("ALL TOAST TIMING TESTS PASSED");
