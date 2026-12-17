@@ -485,6 +485,148 @@ class TestAntigravityRunSymbol(unittest.TestCase):
                 mock_task.assert_not_called()
 
 
+class TestDesktopModelClassifierParity(unittest.TestCase):
+    """Verify unified classifyModelTier, getModelCategoryBadge, and classifyModelStrategy in desktop/ui/app.js."""
+
+    def test_classifier_uses_single_shared_helper_without_duplicate_heuristics(self):
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("const MODEL_TIER_KEYWORDS = {", app_js)
+        self.assertIn("const MODEL_TIER_BADGES = {", app_js)
+        self.assertIn("const MODEL_TIER_STRATEGY = {", app_js)
+        self.assertIn("function classifyModelTier(modelName)", app_js)
+
+        strat_start = app_js.index("function classifyModelStrategy(modelName)")
+        strat_end = app_js.index("\n}\n", strat_start) + 3
+        strat_body = app_js[strat_start:strat_end]
+        self.assertIn("classifyModelTier(modelName)", strat_body)
+        self.assertIn("MODEL_TIER_STRATEGY", strat_body)
+        self.assertNotIn("flash-lite", strat_body)
+        self.assertNotIn("deepseek", strat_body)
+
+    def test_classifier_runtime_parity_and_negative_controls(self):
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+        app_js_path = REPO_ROOT / "desktop" / "ui" / "app.js"
+        script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const src = fs.readFileSync(process.env.APP_JS, "utf8");
+const start1 = src.indexOf("const MODEL_TIER_KEYWORDS = {");
+const end1 = src.indexOf("function updateTriggerLabel(");
+const start2 = src.indexOf("function classifyModelStrategy(");
+const end2 = start2 !== -1 ? src.indexOf("\n}\n", start2) + 3 : -1;
+assert(start1 !== -1 && end1 > start1, "tier block not found");
+assert(start2 !== -1 && end2 > start2, "strategy block not found");
+
+const sandbox = {};
+vm.runInNewContext(src.slice(start1, end1) + "\n" + src.slice(start2, end2), sandbox);
+const { classifyModelTier, getModelCategoryBadge, classifyModelStrategy } = sandbox;
+
+const aliases = [
+  ["", "auto"],
+  [null, "auto"],
+  [undefined, "auto"],
+  ["auto", "auto"],
+  ["AUTO", "auto"],
+  ["pai-auto", "auto"],
+  ["auto:fast", "auto:fast"],
+  ["fast", "auto:fast"],
+  ["AUTO:FAST", "auto:fast"],
+  ["auto:smart", "auto:smart"],
+  ["smart", "auto:smart"],
+  ["fusion", "fusion"],
+  ["auto:fusion", "fusion"],
+];
+for (const [input, expected] of aliases) {
+  assert.strictEqual(classifyModelStrategy(input), expected, `alias ${input}`);
+}
+
+const cases = [
+  ["deepseek-r1", "reasoning", "Reasoning", "reasoning", "auto:smart"],
+  ["DeepSeek-R1-Distill-Qwen-1.5B", "reasoning", "Reasoning", "reasoning", "auto:smart"],
+  ["o1", "reasoning", "Reasoning", "reasoning", "auto:smart"],
+  ["o1-mini", "reasoning", "Reasoning", "reasoning", "auto:smart"],
+  ["o3-mini", "reasoning", "Reasoning", "reasoning", "auto:smart"],
+  ["qwq-32b", "reasoning", "Reasoning", "reasoning", "auto:smart"],
+  ["bonsai-7b", "reasoning", "Reasoning", "reasoning", "auto:smart"],
+  ["ternary-1.5b", "reasoning", "Reasoning", "reasoning", "auto:smart"],
+  ["claude-3.7-sonnet-thinking", "reasoning", "Reasoning", "reasoning", "auto:smart"],
+  ["deepseek-reasoner", "reasoning", "Reasoning", "reasoning", "auto:smart"],
+  ["qwen2.5-coder-1.5b", "code", "Code", "code", "auto:smart"],
+  ["Qwen2.5-Coder-7B", "code", "Code", "code", "auto:smart"],
+  ["starcoder2-15b", "code", "Code", "code", "auto:smart"],
+  ["codellama-7b", "code", "Code", "code", "auto:smart"],
+  ["decode-v1", "general", "General", "general", "auto"],
+  ["deepseek-v3", "pro", "Pro", "pro", "auto:smart"],
+  ["gemini-1.5-pro", "pro", "Pro", "pro", "auto:smart"],
+  ["claude-3.5-sonnet", "pro", "Pro", "pro", "auto:smart"],
+  ["claude-3-opus", "pro", "Pro", "pro", "auto:smart"],
+  ["llama-3.3-70b", "pro", "Pro", "pro", "auto:smart"],
+  ["llama-3.1-405b", "pro", "Pro", "pro", "auto:smart"],
+  ["mistral-large", "pro", "Pro", "pro", "auto:smart"],
+  ["hydrogen", "pro", "Pro", "pro", "auto:smart"],
+  ["carbon", "pro", "Pro", "pro", "auto:smart"],
+  ["gemini-ultra", "pro", "Pro", "pro", "auto:smart"],
+  ["gemini-2.5-flash-lite", "fast", "Fast", "fast", "auto:fast"],
+  ["gpt-4o-mini", "fast", "Fast", "fast", "auto:fast"],
+  ["claude-3.5-haiku", "fast", "Fast", "fast", "auto:fast"],
+  ["llama-3.2-1b", "fast", "Fast", "fast", "auto:fast"],
+  ["qwen2.5-1.5b", "fast", "Fast", "fast", "auto:fast"],
+  ["gemma-2b", "fast", "Fast", "fast", "auto:fast"],
+  ["gemma-3n-e2b", "fast", "Fast", "fast", "auto:fast"],
+  ["tinyllama", "fast", "Fast", "fast", "auto:fast"],
+  ["phi-nano", "fast", "Fast", "fast", "auto:fast"],
+  ["llama-3.1-8b-instant", "fast", "Fast", "fast", "auto:fast"],
+  ["gemini", "general", "General", "general", "auto"],
+  ["gemini-2.0-flash", "balanced", "Balanced", "balanced", "auto"],
+  ["llama-3.1-8b", "balanced", "Balanced", "balanced", "auto"],
+  ["qwen2.5-14b", "balanced", "Balanced", "balanced", "auto"],
+  ["gemma-2-27b", "balanced", "Balanced", "balanced", "auto"],
+  ["qwen2.5-7b", "balanced", "Balanced", "balanced", "auto"],
+  ["gpt-3.5-turbo", "balanced", "Balanced", "balanced", "auto"],
+  ["llama-3-versatile", "balanced", "Balanced", "balanced", "auto"],
+  ["balanced-model", "balanced", "Balanced", "balanced", "auto"],
+  ["", "general", "General", "general", "auto"],
+  [null, "general", "General", "general", "auto"],
+  [undefined, "general", "General", "general", "auto"],
+  ["unknown-model", "general", "General", "general", "auto"],
+];
+
+for (const [name, tier, label, cssClass, strategy] of cases) {
+  assert.strictEqual(classifyModelTier(name), tier, `tier ${name}`);
+  const b = getModelCategoryBadge(name);
+  assert.strictEqual(b.label, label, `badge.label ${name}`);
+  assert.strictEqual(b.cssClass, cssClass, `badge.cssClass ${name}`);
+  assert.strictEqual(classifyModelStrategy(name), strategy, `strategy ${name}`);
+}
+
+const b1 = getModelCategoryBadge("o1");
+b1.label = "MUTATED";
+assert.strictEqual(getModelCategoryBadge("o1").label, "Reasoning");
+console.log("OK");
+"""
+        env = os.environ.copy()
+        env["APP_JS"] = str(app_js_path)
+        proc = subprocess.run(
+            [node_bin, "-"],
+            input=script,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=30,
+        )
+        self.assertEqual(
+            proc.returncode, 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+        self.assertIn("OK", proc.stdout)
+
+
 class TestAssetManifestParity(unittest.TestCase):
     """Verify centralized desktop/asset_manifest.py across packaging and update workflows."""
 
