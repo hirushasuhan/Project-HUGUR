@@ -5365,8 +5365,10 @@ def _normalize_fit_badge(fit_mode: str) -> str:
     return "HYBRID"
 
 
-def import_external_gguf_path(raw_path: str) -> Tuple[int, Dict[str, Any]]:
-    """Validates and registers an external local GGUF file or directory (zero-copy)."""
+def import_external_gguf_path(
+    raw_path: str, *, persist: bool = True
+) -> Tuple[int, Dict[str, Any]]:
+    """Validates and optionally registers an external local GGUF file or directory (zero-copy)."""
     ok, err, p_raw = _validate_external_gguf_path(raw_path)
     if not ok or p_raw is None:
         return 400, {"success": False, "error": err}
@@ -5468,6 +5470,17 @@ def import_external_gguf_path(raw_path: str) -> Tuple[int, Dict[str, Any]]:
             "error": "Selected path is neither a regular file nor a directory.",
         }
 
+    if not persist:
+        return 200, {
+            "success": True,
+            "action": "inspect",
+            "is_directory": p_raw.is_dir(),
+            "root": str(target_root),
+            "models": imported,
+            "imported": imported,
+            "rejected": rejected,
+        }
+
     existing_roots = get_external_gguf_roots()
     norm_target = os.path.normcase(str(target_root))
     if not any(os.path.normcase(r) == norm_target for r in existing_roots):
@@ -5481,8 +5494,12 @@ def import_external_gguf_path(raw_path: str) -> Tuple[int, Dict[str, Any]]:
     invalidate_local_models_cache()
     return 200, {
         "success": True,
+        "action": "link_root",
+        "runtime": "llamacpp",
+        "persistence": "desktop_config.external_gguf_roots",
         "root": str(target_root),
         "imported": imported,
+        "registered": imported,
         "rejected": rejected,
         "roots": list_external_gguf_roots_info(),
     }
@@ -11066,10 +11083,42 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     ):
                         resp_payload["remediation"] = switch_info["remediation"]
                 self._send_json(resp_payload)
-        # 2d-bis. External Local GGUF Import (zero-copy)
+        # 2d-bis. External Local GGUF Import (zero-copy, coordinated with PR #119)
         elif path == "/api/models/import_gguf":
             import_p = str(body.get("path") or "").strip()
-            status_code, payload = import_external_gguf_path(import_p)
+            action = str(body.get("action") or "link_root").strip().lower()
+            runtime = str(body.get("runtime") or "llamacpp").strip().lower()
+            if action == "inspect":
+                status_code, payload = import_external_gguf_path(
+                    import_p, persist=False
+                )
+            elif action in ("link_root", "register"):
+                if runtime in ("llamacpp", "llama.cpp", "external_root"):
+                    status_code, payload = import_external_gguf_path(
+                        import_p, persist=True
+                    )
+                elif runtime == "ollama":
+                    status_code = 400
+                    payload = {
+                        "success": False,
+                        "error": (
+                            "Ollama GGUF registration is not enabled on this endpoint yet "
+                            "(tracked separately in PR #119); use runtime='llamacpp' for "
+                            "zero-copy external GGUF folder linking."
+                        ),
+                    }
+                else:
+                    status_code = 400
+                    payload = {
+                        "success": False,
+                        "error": "Unsupported target runtime. Use 'llamacpp'.",
+                    }
+            else:
+                status_code = 400
+                payload = {
+                    "success": False,
+                    "error": "Invalid action. Use 'inspect', 'link_root', or 'register'.",
+                }
             self._send_json(payload, status=status_code)
         # 2e. Validate or Create Project Directory Path (fail-closed workspace guard; no implicit makedirs)
         elif path == "/api/projects/validate_path":

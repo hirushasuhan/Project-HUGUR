@@ -1,4 +1,4 @@
-"""Unit and integration tests for Hugging Face GGUF search, download, and zero-copy local folder import (T56)."""
+"""Unit and integration tests for Hugging Face GGUF search, download, and zero-copy local folder import (T85)."""
 
 from __future__ import annotations
 
@@ -523,6 +523,94 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
 
             # Verify desktop_config.json was not mutated by any rejected import attempt
             self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), initial_cfg)
+
+    def test_import_gguf_coordinated_contract_inspect_and_fail_closed_runtime(
+        self,
+    ) -> None:
+        self.cfg_path.write_text(
+            json.dumps({"models_path": str(self.managed_storage)}), encoding="utf-8"
+        )
+        initial_cfg = self.cfg_path.read_text(encoding="utf-8")
+
+        ext_dir = self.tmp_path / "coordinated_models"
+        ext_dir.mkdir(parents=True)
+        _write_minimal_valid_gguf(
+            ext_dir / "llama-3.2-3b-q4_k_m.gguf",
+            arch="llama",
+            ctx=8192,
+            name="Llama-3.2-3B",
+        )
+
+        with (
+            patch.object(
+                bridge_server, "get_pai_config_path", return_value=self.cfg_path
+            ),
+            patch.object(
+                bridge_server,
+                "get_model_storage_path",
+                return_value=str(self.managed_storage),
+            ),
+            patch.object(bridge_server, "get_known_storage_roots", return_value=[]),
+        ):
+            # 1. action='inspect' returns metadata without mutating desktop_config.json
+            st_ins, raw_ins = self._req(
+                "POST",
+                "/api/models/import_gguf",
+                body={"path": str(ext_dir), "action": "inspect"},
+            )
+            self.assertEqual(st_ins, 200)
+            ins_obj = json.loads(raw_ins.decode("utf-8"))
+            self.assertTrue(ins_obj["success"])
+            self.assertEqual(ins_obj["action"], "inspect")
+            self.assertTrue(ins_obj["is_directory"])
+            self.assertEqual(len(ins_obj["models"]), 1)
+            self.assertEqual(ins_obj["models"][0]["arch"], "llama")
+            self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), initial_cfg)
+
+            # 2. Negative controls: unsupported action or runtime (incl. ollama) fail closed with 400
+            for bad_body in (
+                {"path": str(ext_dir), "action": "delete_everything"},
+                {
+                    "path": str(ext_dir),
+                    "action": "register",
+                    "runtime": "ollama",
+                },
+                {
+                    "path": str(ext_dir),
+                    "action": "link_root",
+                    "runtime": "unknown_rt",
+                },
+            ):
+                st_bad, raw_bad = self._req(
+                    "POST", "/api/models/import_gguf", body=bad_body
+                )
+                self.assertEqual(st_bad, 400, f"Expected 400 for {bad_body!r}")
+                bad_obj = json.loads(raw_bad.decode("utf-8"))
+                self.assertFalse(bad_obj.get("success", True))
+                self.assertTrue(bad_obj.get("error"))
+            self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), initial_cfg)
+
+            # 3. action='register' + runtime='llamacpp' links root in desktop_config.json
+            st_reg, raw_reg = self._req(
+                "POST",
+                "/api/models/import_gguf",
+                body={
+                    "path": str(ext_dir),
+                    "action": "register",
+                    "runtime": "llamacpp",
+                },
+            )
+            self.assertEqual(st_reg, 200)
+            reg_obj = json.loads(raw_reg.decode("utf-8"))
+            self.assertTrue(reg_obj["success"])
+            self.assertEqual(reg_obj["action"], "link_root")
+            self.assertEqual(reg_obj["runtime"], "llamacpp")
+            self.assertEqual(
+                reg_obj["persistence"], "desktop_config.external_gguf_roots"
+            )
+            self.assertEqual(len(reg_obj["imported"]), 1)
+            self.assertEqual(len(reg_obj["registered"]), 1)
+            self.assertEqual(len(reg_obj["roots"]), 1)
 
     def test_ensure_llama_server_tracks_active_gguf_and_restarts_on_switch(
         self,

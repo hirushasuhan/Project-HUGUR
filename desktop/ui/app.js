@@ -12672,7 +12672,7 @@ async function importExternalGgufFolder(targetPath) {
   const res = await fetch(`${API_BASE}/api/models/import_gguf`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path: targetPath }),
+    body: JSON.stringify({ path: targetPath, action: "link_root", runtime: "llamacpp" }),
   });
   const data = await res.json();
   if (!res.ok || !data.success) {
