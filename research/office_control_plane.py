@@ -30,8 +30,20 @@ from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from research import ingest
+    from research.atomic_io import (
+        atomic_write_json as _shared_atomic_write_json,
+    )
+    from research.atomic_io import (
+        atomic_write_text as _shared_atomic_write_text,
+    )
 except ModuleNotFoundError:
     import ingest
+    from atomic_io import (
+        atomic_write_json as _shared_atomic_write_json,
+    )
+    from atomic_io import (
+        atomic_write_text as _shared_atomic_write_text,
+    )
 
 
 _LOCK = threading.RLock()
@@ -58,17 +70,11 @@ def _default_office_dir() -> Path:
 
 
 def _atomic_write_json(target: Path, payload: Any) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
-    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, target)
+    _shared_atomic_write_json(target, payload, indent=2, ensure_ascii=False)
 
 
 def _atomic_write_text(target: Path, text: str) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, target)
+    _shared_atomic_write_text(target, text)
 
 
 def _sanitize_durable_text(text: str, max_len: int = 4000) -> Tuple[bool, str, str]:

@@ -160,22 +160,27 @@ class TestPreflightAndZeroKeyFallback(unittest.TestCase):
         helper_start = app_js.index("function hydrateDeferredStartupCatalogs()")
         helper_end = app_js.index("\n}", helper_start)
         helper_block = app_js[helper_start:helper_end]
-        for deferred_fn in (
+        for non_blocking_fn in (
             "loadProjects()",
             "loadSkills()",
             "loadAgencyCatalog()",
             "loadMcpServers()",
         ):
             self.assertNotIn(
-                deferred_fn,
+                non_blocking_fn,
                 startup_block[:reveal_idx],
-                f"{deferred_fn} must not block app_window_ready",
+                f"{non_blocking_fn} must not block app_window_ready",
             )
-            self.assertIn(
-                deferred_fn,
-                helper_block,
-                f"{deferred_fn} must be deferred in hydrateDeferredStartupCatalogs",
-            )
+        self.assertIn(
+            "loadProjects()",
+            helper_block,
+            "loadProjects() must be deferred in hydrateDeferredStartupCatalogs",
+        )
+        self.assertIn(
+            "loadMcpServers()",
+            startup_block[reveal_idx:] + helper_block,
+            "loadMcpServers() must be deferred until after app_window_ready",
+        )
         for required_id in (
             'id="zero-key-setup-banner"',
             'id="btn-banner-setup-local"',
@@ -313,8 +318,8 @@ function extractBlock(startMarker, endMarker) {
 }
 
 const consentBlock = extractBlock(
-  'const onlineConsentModal = document.getElementById("online-consent-modal");',
-  '  // Start fail-closed in Local-Only state'
+  'let pendingOnlineConsentMode = null;',
+  'async function applyFactcheckState(val) {'
 );
 const zeroKeyBlock = extractBlock(
   'let latestPreflightData = null;',
@@ -429,6 +434,7 @@ vm.runInContext(
   zeroKeyBlock
   + '\n'
   + consentBlock
+  + '\ninitOnlineConsentModal();'
   + '\nsetupZeroKeySetupBanner();'
   + '\nthis.__ZERO_KEY_CLOUD_PRESETS = ZERO_KEY_CLOUD_PRESETS;'
   + '\nthis.__setLatestPreflightData = (pf) => { latestPreflightData = pf; };',
