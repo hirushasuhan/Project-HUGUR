@@ -26,6 +26,11 @@ if str(_CURR_DIR) not in sys.path:
 if str(_INSTALL_ROOT) not in sys.path:
     sys.path.insert(0, str(_INSTALL_ROOT))
 
+try:
+    from research.subprocess_win32 import no_window_kwargs
+except ImportError:
+    from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
+
 # Guard against None stdio when running under pythonw.exe on Windows
 if sys.stdout is None:
     try:
@@ -42,37 +47,37 @@ if sys.stderr is None:
 try:
     try:
         from desktop.apply_pending_update import (
+            _read_legacy_version,
             check_and_apply_pending,
             get_pai_install_dir,
             prune_old_releases,
-            read_current_release,
             resolve_active_release_dir,
             rollback_release,
         )
     except ImportError:
         try:
             from apply_pending_update import (
+                _read_legacy_version,
                 check_and_apply_pending,
                 get_pai_install_dir,
                 prune_old_releases,
-                read_current_release,
                 resolve_active_release_dir,
                 rollback_release,
             )
         except ImportError:
             from research.apply_pending_update import (
+                _read_legacy_version,
                 check_and_apply_pending,
                 get_pai_install_dir,
                 prune_old_releases,
-                read_current_release,
                 resolve_active_release_dir,
                 rollback_release,
             )
     check_and_apply_pending()
 except Exception:
+    _read_legacy_version = None  # type: ignore[assignment]
     get_pai_install_dir = None  # type: ignore[assignment]
     prune_old_releases = None  # type: ignore[assignment]
-    read_current_release = None  # type: ignore[assignment]
     resolve_active_release_dir = None  # type: ignore[assignment]
     rollback_release = None  # type: ignore[assignment]
 
@@ -136,26 +141,30 @@ def resolve_ui_dir(pai_dir: Optional[Path] = None) -> Path:
 def resolve_active_version(pai_dir: Optional[Path] = None) -> str:
     """Resolve active version from releases/current.json first, falling back to legacy VERSION files."""
     root = _resolve_install_dir(pai_dir)
-    if callable(read_current_release):
-        cur = read_current_release(root)
-        if cur and cur.get("version"):
-            rel_dir = root / "releases" / cur["version"]
-            if rel_dir.is_dir():
-                return str(cur["version"])
+    if callable(resolve_active_release_dir):
+        rel_dir = resolve_active_release_dir(root)
+        if rel_dir is not None:
+            return rel_dir.name
 
-    for cand in (
-        root / "ui" / "VERSION",
-        root / "VERSION",
-        _CURR_DIR / "ui" / "VERSION",
-        _INSTALL_ROOT / "VERSION",
-    ):
-        if cand.is_file():
-            try:
-                v = cand.read_text(encoding="utf-8").strip()
-                if v:
-                    return v
-            except Exception:
-                pass
+    if callable(_read_legacy_version):
+        for base in (root, _CURR_DIR, _INSTALL_ROOT):
+            v = _read_legacy_version(base)
+            if v:
+                return v
+    else:
+        for cand in (
+            root / "ui" / "VERSION",
+            root / "VERSION",
+            _CURR_DIR / "ui" / "VERSION",
+            _INSTALL_ROOT / "VERSION",
+        ):
+            if cand.is_file():
+                try:
+                    v = cand.read_text(encoding="utf-8").strip()
+                    if v:
+                        return v
+                except Exception:
+                    pass
     return ""
 
 
@@ -188,9 +197,9 @@ def kill_stale_port_8765() -> None:
     """Terminates any process holding port 8765 so new bridge server can bind cleanly (100% silent, no terminal)."""
     if sys.platform == "win32":
         try:
-            flags = 0x08000000  # CREATE_NO_WINDOW
             out = subprocess.check_output(
-                ["netstat", "-ano", "-p", "tcp"], creationflags=flags, text=True
+                ["netstat", "-ano", "-p", "tcp"],
+                **no_window_kwargs({"text": True}),
             )
             pids = set()
             for line in out.splitlines():
@@ -205,8 +214,7 @@ def kill_stale_port_8765() -> None:
             for pid in pids:
                 subprocess.run(
                     ["taskkill", "/F", "/PID", str(pid)],
-                    creationflags=flags,
-                    capture_output=True,
+                    **no_window_kwargs({"capture_output": True}),
                 )
             time.sleep(0.3)
         except Exception:

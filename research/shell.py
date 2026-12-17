@@ -5624,15 +5624,23 @@ def run_interactive_shell(
             elif action == "cmd":
                 import subprocess
 
+                try:
+                    from subprocess_win32 import no_window_kwargs
+                except ImportError:
+                    from research.subprocess_win32 import no_window_kwargs
+
                 cmd_to_run = argv[0]
                 try:
                     proc = subprocess.run(
                         cmd_to_run,
-                        shell=True,
-                        text=True,
-                        capture_output=True,
-                        timeout=30,
-                        creationflags=(0x08000000 if sys.platform == "win32" else 0),
+                        **no_window_kwargs(
+                            {
+                                "shell": True,
+                                "text": True,
+                                "capture_output": True,
+                                "timeout": 30,
+                            }
+                        ),
                     )
                     cmd_out = proc.stdout
                     if proc.stderr:
