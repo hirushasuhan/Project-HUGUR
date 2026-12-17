@@ -151,7 +151,7 @@
                 <option value="">Loading installed models...</option>
               </select>
               <div class="custom-model-dropdown" id="custom-model-dropdown">
-                <button type="button" class="custom-model-trigger" id="custom-model-trigger" aria-haspopup="true" aria-expanded="false" title="Select AI model, inspect VRAM fit, switch KV profile, and optimize memory">
+                <button type="button" class="custom-model-trigger" id="custom-model-trigger" aria-haspopup="dialog" aria-controls="custom-model-menu" aria-expanded="false" title="Select AI model, inspect VRAM fit, switch KV profile, and optimize memory">
                   <span class="cmd-trigger-summary">
                     <span class="cmd-trigger-text" id="cmd-trigger-text">Auto (Balanced Routing)</span>
                     <span class="cmd-trigger-sep hidden" id="cmd-trigger-fit-sep" aria-hidden="true">·</span>
@@ -161,8 +161,8 @@
                   </span>
                   <svg class="cmd-chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
                 </button>
-                <div class="custom-model-menu is-unified-popover hidden" id="custom-model-menu" hidden>
-                  <div class="cmd-popover-col cmd-popover-models-col" id="cmd-models-col"></div>
+                <div class="custom-model-menu is-unified-popover hidden" id="custom-model-menu" role="dialog" aria-label="Model selector and memory readiness" hidden>
+                  <div class="cmd-popover-col cmd-popover-models-col" id="cmd-models-col" role="listbox" aria-label="Available models"></div>
                   <div class="cmd-popover-col cmd-popover-memory-col" id="cmd-memory-col">
                     <div class="cmd-memory-top">
                       <div class="cmd-group-title cmd-memory-heading">Memory &amp; KV Readiness</div>
@@ -2414,9 +2414,6 @@
 
   </div>
 
-  <!-- In-App Notification Toast Container -->
-  <div id="toast-container" class="toast-container"></div>
-
   <!-- Startup Resource Preflight Health Modal -->
   <div id="preflight-modal" class="modal-backdrop hidden">
     <div class="modal-card preflight-modal-card">
@@ -3165,6 +3162,9 @@
       </form>
     </div>
   </div>
+
+  <!-- In-App Notification Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
 
   <script src="openui_host.js?v=20261210"></script>
   <script src="mcp_app_host.js?v=20261209b"></script>

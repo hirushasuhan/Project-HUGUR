@@ -875,7 +875,7 @@ function createSingleFlightPoller(fn, intervalMs, opts = {}) {
 }
 
 const _healthFallbackPoller = createSingleFlightPoller(() => checkServerHealth(), 5000);
-const _memoryFallbackPoller = createSingleFlightPoller(() => refreshMemoryOptimizerPill(false), 20000);
+const _memoryFallbackPoller = createSingleFlightPoller(() => pollHeaderMemoryStatus(), 20000);
 const _officeFallbackPoller = createSingleFlightPoller(async () => {
   if (!_activeOfficeSubscription) {
     _officeFallbackPoller.stop();
@@ -1379,37 +1379,110 @@ function setupDesktopTitlebar() {
 }
 
 // Toast Notification System
+const MAX_VISIBLE_TOASTS = 3;
+const activeToasts = new Map();
+
+function evictToastEntry(entry) {
+  if (!entry) return;
+  entry.dismissed = true;
+  if (entry.dismissTimer) {
+    clearTimeout(entry.dismissTimer);
+    entry.dismissTimer = null;
+  }
+  if (entry.removeTimer) {
+    clearTimeout(entry.removeTimer);
+    entry.removeTimer = null;
+  }
+  if (activeToasts.get(entry.key) === entry) {
+    activeToasts.delete(entry.key);
+  }
+  entry.toast.remove();
+}
+
 function showToast(message, type = "info", title = "", duration = 4000) {
   if (!toastContainer) return;
-  const toast = document.createElement("div");
-  toast.className = `toast toast-${type}`;
-  
+
   const iconSvg = type === "success" ? SVG_ICONS.check :
                   type === "error" ? SVG_ICONS.alert :
                   type === "warning" ? SVG_ICONS.alert : SVG_ICONS.info;
-  
+
   const defaultTitle = type === "success" ? "Success" :
                        type === "error" ? "Error" :
                        type === "warning" ? "Notice" : "Information";
 
+  const resolvedTitle = title || defaultTitle;
+  const resolvedMessage = String(message ?? "");
+  const timeoutMs = Number(duration) > 0 ? Number(duration) : 4000;
+  const key = `${type}|${resolvedTitle}|${resolvedMessage}`;
+
+  const existing = activeToasts.get(key);
+  if (existing && !existing.dismissed && existing.toast.isConnected) {
+    if (existing.dismissTimer) {
+      clearTimeout(existing.dismissTimer);
+    }
+    existing.dismissTimer = setTimeout(existing.dismiss, timeoutMs);
+    return;
+  }
+
+  while (activeToasts.size >= MAX_VISIBLE_TOASTS) {
+    let victim = null;
+    for (const candidate of activeToasts.values()) {
+      if (candidate.type !== "error") {
+        victim = candidate;
+        break;
+      }
+    }
+    if (!victim) {
+      victim = activeToasts.values().next().value;
+    }
+    evictToastEntry(victim);
+  }
+
+  const toast = document.createElement("div");
+  toast.className = `toast toast-${type}`;
+
   toast.innerHTML = `
     <div class="toast-icon">${iconSvg}</div>
     <div class="toast-body">
-      <div class="toast-title">${escapeHtml(title || defaultTitle)}</div>
-      <div class="toast-msg">${escapeHtml(message)}</div>
+      <div class="toast-title">${escapeHtml(resolvedTitle)}</div>
+      <div class="toast-msg">${escapeHtml(resolvedMessage)}</div>
     </div>
     <button type="button" class="toast-close" title="Dismiss">&times;</button>
   `;
 
-  const closeBtn = toast.querySelector(".toast-close");
-  const dismiss = () => {
-    toast.classList.add("toast-hiding");
-    setTimeout(() => toast.remove(), 250);
+  const entry = {
+    key,
+    type,
+    toast,
+    dismissTimer: null,
+    removeTimer: null,
+    dismissed: false,
+    dismiss: null,
   };
-  closeBtn.addEventListener("click", dismiss);
 
+  entry.dismiss = () => {
+    if (entry.dismissed) return;
+    entry.dismissed = true;
+    if (entry.dismissTimer) {
+      clearTimeout(entry.dismissTimer);
+      entry.dismissTimer = null;
+    }
+    if (activeToasts.get(key) === entry) {
+      activeToasts.delete(key);
+    }
+    toast.classList.add("toast-hiding");
+    entry.removeTimer = setTimeout(() => {
+      entry.removeTimer = null;
+      toast.remove();
+    }, 250);
+  };
+
+  const closeBtn = toast.querySelector(".toast-close");
+  closeBtn.addEventListener("click", entry.dismiss);
+
+  activeToasts.set(key, entry);
   toastContainer.appendChild(toast);
-  setTimeout(dismiss, duration);
+  entry.dismissTimer = setTimeout(entry.dismiss, timeoutMs);
 }
 
 // 1. Navigation & Global Controls
@@ -10958,18 +11031,146 @@ function resumeActiveDownload() {
   }
 }
 
+function getNavigableCustomModelItems() {
+  const modelsCol = document.getElementById("cmd-models-col") || document.getElementById("custom-model-menu");
+  if (!modelsCol) return [];
+  const items = [];
+  modelsCol.querySelectorAll(".cmd-option, .cmd-provider-row").forEach((el) => {
+    const sub = el.closest(".cmd-submenu");
+    if (sub) {
+      const provItem = sub.closest(".cmd-provider-item");
+      if (!provItem || !provItem.classList.contains("is-open")) return;
+    }
+    items.push(el);
+  });
+  return items;
+}
+
+function focusCustomModelItem(targetEl) {
+  if (!targetEl || typeof targetEl.focus !== "function") return;
+  const modelsCol = document.getElementById("cmd-models-col") || document.getElementById("custom-model-menu");
+  if (modelsCol) {
+    modelsCol.querySelectorAll(".cmd-option.is-kb-focused, .cmd-provider-row.is-kb-focused").forEach((el) => {
+      el.classList.remove("is-kb-focused");
+    });
+  }
+  targetEl.classList.add("is-kb-focused");
+  targetEl.focus();
+}
+
+function focusInitialCustomModelItem(preferLast = false) {
+  const items = getNavigableCustomModelItems();
+  if (items.length === 0) return;
+  if (preferLast) {
+    focusCustomModelItem(items[items.length - 1]);
+    return;
+  }
+  const activeOpt = items.find((el) => el.classList.contains("cmd-option") && el.classList.contains("is-active"));
+  focusCustomModelItem(activeOpt || items[0]);
+}
+
+function activateCustomModelOption(optEl) {
+  if (!optEl) return;
+  if (optEl.classList.contains("is-offline-disabled") || optEl.getAttribute("aria-disabled") === "true") {
+    showToast("Cloud model is disabled in complete Offline Air-Gap mode. Enable Internet to use this model.", "warning", "Offline Mode");
+    return;
+  }
+  const val = optEl.getAttribute("data-value");
+  if (val) {
+    selectCustomModel(val);
+  }
+}
+
 function setupCustomModelDropdown() {
   const trigger = document.getElementById("custom-model-trigger");
   const menu = document.getElementById("custom-model-menu");
   if (!trigger || !menu) return;
+  if (trigger._boundCustomModelDropdown) return;
+  trigger._boundCustomModelDropdown = true;
+
+  const isMenuClosed = () =>
+    menu.classList.contains("hidden") ||
+    menu.hasAttribute("hidden") ||
+    (typeof getComputedStyle === "function" && getComputedStyle(menu).display === "none");
 
   trigger.addEventListener("click", (e) => {
     e.stopPropagation();
-    const isClosed = menu.classList.contains("hidden") || menu.hasAttribute("hidden") || getComputedStyle(menu).display === "none";
-    if (isClosed) {
+    if (isMenuClosed()) {
       openCustomModelMenu();
     } else {
       closeCustomModelMenu();
+    }
+  });
+
+  trigger.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (isMenuClosed()) {
+        openCustomModelMenu();
+      }
+      focusInitialCustomModelItem(e.key === "ArrowUp");
+    } else if (e.key === "Enter" || e.key === " ") {
+      if (isMenuClosed()) {
+        e.preventDefault();
+        e.stopPropagation();
+        openCustomModelMenu();
+        focusInitialCustomModelItem(false);
+      }
+    } else if (e.key === "Escape" && !isMenuClosed()) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCustomModelMenu({ restoreFocus: true });
+    }
+  });
+
+  menu.addEventListener("keydown", (e) => {
+    if (isMenuClosed()) return;
+    const tag = e.target && e.target.tagName ? String(e.target.tagName).toUpperCase() : "";
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCustomModelMenu({ restoreFocus: true });
+      return;
+    }
+    // Let native select/button in the memory column handle its own keys
+    if (tag === "SELECT" || tag === "BUTTON" || tag === "INPUT") {
+      return;
+    }
+    const items = getNavigableCustomModelItems();
+    if (items.length === 0) return;
+    const currentIdx = items.indexOf(document.activeElement);
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      const nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
+      focusCustomModelItem(items[nextIdx]);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      const prevIdx = currentIdx <= 0 ? items.length - 1 : currentIdx - 1;
+      focusCustomModelItem(items[prevIdx]);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      focusCustomModelItem(items[0]);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      focusCustomModelItem(items[items.length - 1]);
+    } else if (e.key === "Enter" || e.key === " ") {
+      const focused = document.activeElement;
+      if (focused && focused.classList && focused.classList.contains("cmd-option")) {
+        e.preventDefault();
+        e.stopPropagation();
+        activateCustomModelOption(focused);
+      } else if (focused && focused.classList && focused.classList.contains("cmd-provider-row")) {
+        e.preventDefault();
+        e.stopPropagation();
+        focused.click();
+        const provItem = focused.closest(".cmd-provider-item");
+        if (provItem && provItem.classList.contains("is-open")) {
+          const firstSubOpt = provItem.querySelector(".cmd-submenu .cmd-option");
+          if (firstSubOpt) focusCustomModelItem(firstSubOpt);
+        }
+      }
     }
   });
 
@@ -10980,8 +11181,8 @@ function setupCustomModelDropdown() {
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      closeCustomModelMenu();
+    if (e.key === "Escape" && !isMenuClosed()) {
+      closeCustomModelMenu({ restoreFocus: true });
     }
   });
 }
@@ -11040,10 +11241,11 @@ function openCustomModelMenu() {
   refreshModelFitMatrix();
 }
 
-function closeCustomModelMenu() {
+function closeCustomModelMenu(options = {}) {
   const trigger = document.getElementById("custom-model-trigger");
   const menu = document.getElementById("custom-model-menu");
   if (!menu || !trigger) return;
+  const wasOpen = !menu.classList.contains("hidden") && !menu.hasAttribute("hidden");
   menu.classList.add("hidden");
   menu.setAttribute("hidden", "");
   trigger.classList.remove("is-open");
@@ -11051,7 +11253,15 @@ function closeCustomModelMenu() {
   menu.querySelectorAll(".cmd-provider-item.is-open, .cmd-provider-item.is-hovered").forEach((item) => {
     item.classList.remove("is-open");
     item.classList.remove("is-hovered");
+    const row = item.querySelector(".cmd-provider-row");
+    if (row) row.setAttribute("aria-expanded", "false");
   });
+  menu.querySelectorAll(".cmd-option.is-kb-focused, .cmd-provider-row.is-kb-focused").forEach((el) => {
+    el.classList.remove("is-kb-focused");
+  });
+  if (options && options.restoreFocus && wasOpen && typeof trigger.focus === "function") {
+    trigger.focus();
+  }
 }
 
 function getModelCategoryBadge(modelName) {
@@ -11181,6 +11391,17 @@ function populateModelSelectors(models) {
 
   const menuEl = document.getElementById("custom-model-menu");
   const modelsColEl = document.getElementById("cmd-models-col") || menuEl;
+  const menuWasOpen = Boolean(menuEl && !menuEl.classList.contains("hidden") && !menuEl.hasAttribute("hidden"));
+  let focusedOptionValue = null;
+  let focusedProviderId = null;
+  if (menuWasOpen && modelsColEl && document.activeElement && modelsColEl.contains(document.activeElement)) {
+    if (document.activeElement.classList && document.activeElement.classList.contains("cmd-option")) {
+      focusedOptionValue = document.activeElement.getAttribute("data-value");
+    } else if (document.activeElement.classList && document.activeElement.classList.contains("cmd-provider-row")) {
+      const prov = document.activeElement.closest(".cmd-provider-item");
+      focusedProviderId = prov ? prov.getAttribute("data-provider-id") : null;
+    }
+  }
   if (modelsColEl) modelsColEl.innerHTML = "";
 
   // 1. Intelligent Strategy Presets (Auto / Fast / Smart / Fusion)
@@ -11208,7 +11429,7 @@ function populateModelSelectors(models) {
     grpStrategies.appendChild(opt);
 
     stratHtml += `
-      <div class="cmd-option ${isAct ? 'is-active' : ''}" data-value="${escapeHtml(vm.value)}">
+      <div class="cmd-option ${isAct ? 'is-active' : ''}" role="option" tabindex="-1" aria-selected="${isAct ? 'true' : 'false'}" data-value="${escapeHtml(vm.value)}">
         <div class="cmd-opt-main">
           <span class="cmd-opt-name">${escapeHtml(vm.label)}</span>
         </div>
@@ -11253,7 +11474,7 @@ function populateModelSelectors(models) {
         grpProv.appendChild(opt);
 
         subItemsHtml += `
-          <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" data-value="${escapeHtml(mName)}" title="${escapeHtml(mName)}" ${isOffline ? 'style="opacity: 0.4; pointer-events: none;" title="Offline Mode: Cloud model disabled"' : ''}>
+          <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" role="option" tabindex="-1" aria-selected="${isAct ? 'true' : 'false'}" ${isOffline ? 'aria-disabled="true"' : ''} data-value="${escapeHtml(mName)}" title="${escapeHtml(isOffline ? 'Offline Mode: Cloud model disabled' : mName)}" ${isOffline ? 'style="opacity: 0.4; pointer-events: none;"' : ''}>
             <div class="cmd-opt-main">
               <span class="cmd-opt-name">${escapeHtml(mName)}</span>
               <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}${isOffline ? ' (Offline)' : ''}</span>
@@ -11272,7 +11493,7 @@ function populateModelSelectors(models) {
           : "● Connected";
       cloudHtml += `
         <div class="cmd-provider-item ${provHasActiveModel ? 'has-active-child' : ''}" data-provider-id="${escapeHtml(prov.id)}" ${isOffline ? 'style="opacity: 0.55;"' : ''}>
-          <div class="cmd-provider-row">
+          <div class="cmd-provider-row" role="button" tabindex="0" aria-expanded="false">
             <div class="cmd-provider-left">
               <span class="cmd-provider-bullet"></span>
               <span class="cmd-provider-title">${escapeHtml(provTitle)}</span>
@@ -11321,7 +11542,7 @@ function populateModelSelectors(models) {
       grpCloud.appendChild(opt);
 
       customSubHtml += `
-        <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" data-value="${escapeHtml(cm.model_name)}" ${isOffline ? 'style="opacity: 0.4; pointer-events: none;" title="Offline Mode: Custom endpoint disabled"' : ''}>
+        <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" role="option" tabindex="-1" aria-selected="${isAct ? 'true' : 'false'}" ${isOffline ? 'aria-disabled="true"' : ''} data-value="${escapeHtml(cm.model_name)}" ${isOffline ? 'style="opacity: 0.4; pointer-events: none;" title="Offline Mode: Custom endpoint disabled"' : ''}>
           <div class="cmd-opt-main">
             <span class="cmd-opt-name">${escapeHtml(cm.model_name)}</span>
             <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}${isOffline ? ' (Offline)' : ''}</span>
@@ -11334,7 +11555,7 @@ function populateModelSelectors(models) {
 
     cloudHtml += `
       <div class="cmd-provider-item" data-provider-id="custom" ${isOffline ? 'style="opacity: 0.55;"' : ''}>
-        <div class="cmd-provider-row">
+        <div class="cmd-provider-row" role="button" tabindex="0" aria-expanded="false">
           <div class="cmd-provider-left">
             <span class="cmd-provider-bullet custom"></span>
             <span class="cmd-provider-title">Custom Endpoints</span>
@@ -11386,7 +11607,7 @@ function populateModelSelectors(models) {
         : `<span class="cmd-fit-badge">${escapeHtml(badge.label)}</span>`;
 
       localHtml += `
-        <div class="cmd-option is-local-model ${isAct ? 'is-active' : ''}" data-value="${escapeHtml(m.name)}">
+        <div class="cmd-option is-local-model ${isAct ? 'is-active' : ''}" role="option" tabindex="-1" aria-selected="${isAct ? 'true' : 'false'}" data-value="${escapeHtml(m.name)}">
           <div class="cmd-local-left">
             <span class="cmd-local-check-slot">
               ${isAct ? '<svg class="cmd-check-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
@@ -11402,6 +11623,8 @@ function populateModelSelectors(models) {
     });
     localHtml += `</div>`;
     headerModelSelect.appendChild(grpLocal);
+  } else {
+    localHtml = `<div class="cmd-group"><div class="cmd-group-title">Local Installed Models (Ollama)</div><div class="cmd-empty-local-hint" id="cmd-no-local-models-hint">No local models installed — using Auto routing fallback.</div></div>`;
   }
 
   // Assemble left column of unified popover (Local Models first, then Routing Strategies & Cloud Providers)
@@ -11461,8 +11684,10 @@ function populateModelSelectors(models) {
         });
         if (isOpen) {
           item.classList.remove("is-open");
+          pRow.setAttribute("aria-expanded", "false");
         } else {
           item.classList.add("is-open");
+          pRow.setAttribute("aria-expanded", "true");
           positionProviderSubmenu(item);
         }
       });
@@ -11472,16 +11697,29 @@ function populateModelSelectors(models) {
     modelsColEl.querySelectorAll(".cmd-option").forEach((optEl) => {
       optEl.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (optEl.classList.contains("is-offline-disabled")) {
-          showToast("Cloud model is disabled in complete Offline Air-Gap mode. Enable Internet to use this model.", "warning", "Offline Mode");
-          return;
-        }
-        const val = optEl.getAttribute("data-value");
-        if (val) {
-          selectCustomModel(val);
-        }
+        activateCustomModelOption(optEl);
       });
     });
+
+    if (menuWasOpen && (focusedOptionValue || focusedProviderId)) {
+      let restoreEl = null;
+      if (focusedOptionValue) {
+        modelsColEl.querySelectorAll(".cmd-option").forEach((el) => {
+          if (!restoreEl && el.getAttribute("data-value") === focusedOptionValue) {
+            restoreEl = el;
+          }
+        });
+      } else if (focusedProviderId) {
+        modelsColEl.querySelectorAll(".cmd-provider-item").forEach((item) => {
+          if (!restoreEl && item.getAttribute("data-provider-id") === focusedProviderId) {
+            restoreEl = item.querySelector(".cmd-provider-row");
+          }
+        });
+      }
+      if (restoreEl) {
+        focusCustomModelItem(restoreEl);
+      }
+    }
   }
 
   // If nothing selected, choose first available model option
@@ -17159,7 +17397,51 @@ function applyMemoryStatusPayload(data) {
   _latestMemoryStatus = data;
   updateUnifiedHeaderTrigger();
   renderUnifiedMemoryPane(data);
+  // Coexistence hook: if a legacy or workbench #header-memory-pill is mounted, keep it in sync
+  const legacyPill = document.getElementById("header-memory-pill");
+  const legacyPillText = document.getElementById("header-memory-text");
+  if (legacyPill || legacyPillText) {
+    const availMb = Number(data.avail_ram_mb || 0);
+    const availGb = (availMb / 1024).toFixed(1);
+    const vramGb = data.vram_mb ? `${(Number(data.vram_mb) / 1024).toFixed(1)}G` : "CPU";
+    if (legacyPillText) legacyPillText.textContent = `RAM ${availGb}G · ${vramGb}`;
+    if (legacyPill) legacyPill.classList.toggle("mem-low", availMb < 1500);
+  }
+  if (typeof window.__hugurOnMemoryStatus === "function") {
+    try {
+      window.__hugurOnMemoryStatus(data);
+    } catch (_) {}
+  }
   return data;
+}
+
+function renderUnifiedMemoryUnavailable() {
+  const ramValEl = document.getElementById("popover-mem-ram-val");
+  const ramBadgeEl = document.getElementById("popover-mem-ram-badge");
+  const vramValEl = document.getElementById("popover-mem-vram-val");
+  const vramBadgeEl = document.getElementById("popover-mem-vram-badge");
+  const memEl = document.getElementById("cmd-trigger-mem");
+  if (ramValEl && ramValEl.textContent === "Checking RAM...") {
+    ramValEl.textContent = "Unavailable (bridge offline)";
+  }
+  if (ramBadgeEl && ramBadgeEl.textContent === "--") {
+    ramBadgeEl.textContent = "Offline";
+    ramBadgeEl.className = "cmd-mem-badge warning";
+  }
+  if (vramValEl && vramValEl.textContent === "Checking VRAM...") {
+    vramValEl.textContent = "Unavailable";
+  }
+  if (vramBadgeEl && vramBadgeEl.textContent === "--") {
+    vramBadgeEl.textContent = "--";
+    vramBadgeEl.className = "cmd-mem-badge";
+  }
+  if (memEl && !_latestMemoryStatus) {
+    memEl.textContent = "RAM --";
+  }
+}
+
+async function pollHeaderMemoryStatus() {
+  return refreshMemoryOptimizerPill(false);
 }
 
 async function refreshModelFitMatrix(profileOverride = null) {
@@ -17195,8 +17477,15 @@ async function refreshMemoryOptimizerPill(includeApps = false) {
   try {
     const res = await fetch(`${API_BASE}/api/system/memory_status${includeApps ? "?apps=1" : ""}`);
     const data = await res.json();
-    return applyMemoryStatusPayload(data);
+    const applied = applyMemoryStatusPayload(data);
+    if (!applied && !_latestMemoryStatus) {
+      renderUnifiedMemoryUnavailable();
+    }
+    return applied;
   } catch (_) {
+    if (!_latestMemoryStatus) {
+      renderUnifiedMemoryUnavailable();
+    }
     return null;
   }
 }
@@ -17311,7 +17600,7 @@ function setupMemoryOptimizer() {
     });
   }
 
-  refreshMemoryOptimizerPill(false);
+  // Initial memory status is fetched once during DOMContentLoaded startupTasks and polled via _memoryFallbackPoller
   refreshModelFitMatrix();
 }
 
