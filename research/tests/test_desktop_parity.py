@@ -300,6 +300,15 @@ class TestBridgeStaticUIResolution(unittest.TestCase):
             )
 
         with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/keyboard_menu_helper.js", timeout=5
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(
+                resp.read(),
+                (REPO_ROOT / "desktop" / "ui" / "keyboard_menu_helper.js").read_bytes(),
+            )
+
+        with urllib.request.urlopen(
             f"http://127.0.0.1:{port}/manifest.json", timeout=5
         ) as resp:
             self.assertEqual(resp.status, 200)
@@ -634,8 +643,9 @@ class TestAssetManifestParity(unittest.TestCase):
         from desktop import asset_manifest
 
         self.assertIsInstance(asset_manifest.UI_FILES, tuple)
-        self.assertEqual(len(asset_manifest.UI_FILES), 10)
-        self.assertEqual(len(set(asset_manifest.UI_FILES)), 10)
+        self.assertEqual(len(asset_manifest.UI_FILES), 11)
+        self.assertEqual(len(set(asset_manifest.UI_FILES)), 11)
+        self.assertIn("keyboard_menu_helper.js", asset_manifest.UI_FILES)
         actual_ui_files = {
             p.name for p in (REPO_ROOT / "desktop" / "ui").iterdir() if p.is_file()
         }
