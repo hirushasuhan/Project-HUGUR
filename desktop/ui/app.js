@@ -1377,37 +1377,110 @@ function setupDesktopTitlebar() {
 }
 
 // Toast Notification System
+const MAX_VISIBLE_TOASTS = 3;
+const activeToasts = new Map();
+
+function evictToastEntry(entry) {
+  if (!entry) return;
+  entry.dismissed = true;
+  if (entry.dismissTimer) {
+    clearTimeout(entry.dismissTimer);
+    entry.dismissTimer = null;
+  }
+  if (entry.removeTimer) {
+    clearTimeout(entry.removeTimer);
+    entry.removeTimer = null;
+  }
+  if (activeToasts.get(entry.key) === entry) {
+    activeToasts.delete(entry.key);
+  }
+  entry.toast.remove();
+}
+
 function showToast(message, type = "info", title = "", duration = 4000) {
   if (!toastContainer) return;
-  const toast = document.createElement("div");
-  toast.className = `toast toast-${type}`;
-  
+
   const iconSvg = type === "success" ? SVG_ICONS.check :
                   type === "error" ? SVG_ICONS.alert :
                   type === "warning" ? SVG_ICONS.alert : SVG_ICONS.info;
-  
+
   const defaultTitle = type === "success" ? "Success" :
                        type === "error" ? "Error" :
                        type === "warning" ? "Notice" : "Information";
 
+  const resolvedTitle = title || defaultTitle;
+  const resolvedMessage = String(message ?? "");
+  const timeoutMs = Number(duration) > 0 ? Number(duration) : 4000;
+  const key = `${type}|${resolvedTitle}|${resolvedMessage}`;
+
+  const existing = activeToasts.get(key);
+  if (existing && !existing.dismissed && existing.toast.isConnected) {
+    if (existing.dismissTimer) {
+      clearTimeout(existing.dismissTimer);
+    }
+    existing.dismissTimer = setTimeout(existing.dismiss, timeoutMs);
+    return;
+  }
+
+  while (activeToasts.size >= MAX_VISIBLE_TOASTS) {
+    let victim = null;
+    for (const candidate of activeToasts.values()) {
+      if (candidate.type !== "error") {
+        victim = candidate;
+        break;
+      }
+    }
+    if (!victim) {
+      victim = activeToasts.values().next().value;
+    }
+    evictToastEntry(victim);
+  }
+
+  const toast = document.createElement("div");
+  toast.className = `toast toast-${type}`;
+
   toast.innerHTML = `
     <div class="toast-icon">${iconSvg}</div>
     <div class="toast-body">
-      <div class="toast-title">${escapeHtml(title || defaultTitle)}</div>
-      <div class="toast-msg">${escapeHtml(message)}</div>
+      <div class="toast-title">${escapeHtml(resolvedTitle)}</div>
+      <div class="toast-msg">${escapeHtml(resolvedMessage)}</div>
     </div>
     <button type="button" class="toast-close" title="Dismiss">&times;</button>
   `;
 
-  const closeBtn = toast.querySelector(".toast-close");
-  const dismiss = () => {
-    toast.classList.add("toast-hiding");
-    setTimeout(() => toast.remove(), 250);
+  const entry = {
+    key,
+    type,
+    toast,
+    dismissTimer: null,
+    removeTimer: null,
+    dismissed: false,
+    dismiss: null,
   };
-  closeBtn.addEventListener("click", dismiss);
 
+  entry.dismiss = () => {
+    if (entry.dismissed) return;
+    entry.dismissed = true;
+    if (entry.dismissTimer) {
+      clearTimeout(entry.dismissTimer);
+      entry.dismissTimer = null;
+    }
+    if (activeToasts.get(key) === entry) {
+      activeToasts.delete(key);
+    }
+    toast.classList.add("toast-hiding");
+    entry.removeTimer = setTimeout(() => {
+      entry.removeTimer = null;
+      toast.remove();
+    }, 250);
+  };
+
+  const closeBtn = toast.querySelector(".toast-close");
+  closeBtn.addEventListener("click", entry.dismiss);
+
+  activeToasts.set(key, entry);
   toastContainer.appendChild(toast);
-  setTimeout(dismiss, duration);
+  entry.dismissTimer = setTimeout(entry.dismiss, timeoutMs);
 }
 
 // 1. Navigation & Global Controls
@@ -1520,15 +1593,17 @@ function setupNavigation() {
   const btnConfirmOnlineConsent = document.getElementById("btn-confirm-online-consent-modal");
   const btnComposerPrivacyAction = document.getElementById("btn-composer-privacy-action");
 
-  let pendingOnlineConsentMode = null; // "internet" | "factcheck" | "factcheck_and_internet"
+  let pendingOnlineConsentMode = null; // "internet" | "factcheck" | "factcheck_and_internet" | "zero_key_cloud"
 
   function closeOnlineConsentModal() {
     if (onlineConsentModal) onlineConsentModal.classList.add("hidden");
     pendingOnlineConsentMode = null;
+    pendingZeroKeyPreset = null;
   }
 
-  function openOnlineConsentModal(mode) {
+  function openOnlineConsentModal(mode, preset = null) {
     pendingOnlineConsentMode = mode;
+    pendingZeroKeyPreset = mode === "zero_key_cloud" ? (preset || ZERO_KEY_CLOUD_PRESETS[0]) : null;
     if (onlineConsentTitle && onlineConsentLead && btnConfirmOnlineConsent && btnCancelOnlineConsent) {
       if (mode === "factcheck") {
         onlineConsentTitle.textContent = "Enable Live Fact-Checking?";
@@ -1542,6 +1617,13 @@ function setupNavigation() {
           "Fact-Checking requires Online mode. Confirming sends chat prompts and up to 3 sentences from every model reply to external web APIs (Wikipedia, DuckDuckGo, Wikidata, OpenAlex, and arXiv).";
         btnCancelOnlineConsent.textContent = "Stay Offline";
         btnConfirmOnlineConsent.textContent = "Enable Online & Fact-Check";
+      } else if (mode === "zero_key_cloud") {
+        const providerLabel = (pendingZeroKeyPreset && pendingZeroKeyPreset.name) || "Zero-Key Cloud";
+        onlineConsentTitle.textContent = "Enable Online Mode for Zero-Key Cloud?";
+        onlineConsentLead.textContent =
+          `Enabling Online mode allows HUGUR Studio to send chat prompts to external zero-key cloud providers (such as ${providerLabel}) until local Ollama is installed.`;
+        btnCancelOnlineConsent.textContent = "Stay Offline";
+        btnConfirmOnlineConsent.textContent = "Enable Online & Zero-Key Cloud";
       } else {
         onlineConsentTitle.textContent = "Enable Online Web Grounding?";
         onlineConsentLead.textContent =
@@ -1554,42 +1636,36 @@ function setupNavigation() {
       onlineConsentModal.classList.remove("hidden");
     }
   }
+  openOnlineConsentModalFn = openOnlineConsentModal;
+
+  const cancelOnlineConsentSelection = () => {
+    const mode = pendingOnlineConsentMode;
+    closeOnlineConsentModal();
+    if (mode === "internet" || mode === "factcheck_and_internet" || mode === "zero_key_cloud") {
+      if (toggleInternet) toggleInternet.checked = false;
+    }
+    if (mode === "factcheck" || mode === "factcheck_and_internet") {
+      if (toggleFactcheck) toggleFactcheck.checked = false;
+    }
+    updateComposerPrivacyBar(
+      Boolean(toggleInternet && toggleInternet.checked),
+      Boolean(toggleFactcheck && toggleFactcheck.checked)
+    );
+    if (typeof updateZeroKeySetupBanner === "function") {
+      updateZeroKeySetupBanner();
+    }
+  };
 
   if (btnCancelOnlineConsent) {
-    btnCancelOnlineConsent.addEventListener("click", () => {
-      const mode = pendingOnlineConsentMode;
-      closeOnlineConsentModal();
-      if (mode === "internet" || mode === "factcheck_and_internet") {
-        if (toggleInternet) toggleInternet.checked = false;
-      }
-      if (mode === "factcheck" || mode === "factcheck_and_internet") {
-        if (toggleFactcheck) toggleFactcheck.checked = false;
-      }
-      updateComposerPrivacyBar(
-        Boolean(toggleInternet && toggleInternet.checked),
-        Boolean(toggleFactcheck && toggleFactcheck.checked)
-      );
-    });
+    btnCancelOnlineConsent.addEventListener("click", cancelOnlineConsentSelection);
   }
   if (btnCloseOnlineConsent) {
-    btnCloseOnlineConsent.addEventListener("click", () => {
-      const mode = pendingOnlineConsentMode;
-      closeOnlineConsentModal();
-      if (mode === "internet" || mode === "factcheck_and_internet") {
-        if (toggleInternet) toggleInternet.checked = false;
-      }
-      if (mode === "factcheck" || mode === "factcheck_and_internet") {
-        if (toggleFactcheck) toggleFactcheck.checked = false;
-      }
-      updateComposerPrivacyBar(
-        Boolean(toggleInternet && toggleInternet.checked),
-        Boolean(toggleFactcheck && toggleFactcheck.checked)
-      );
-    });
+    btnCloseOnlineConsent.addEventListener("click", cancelOnlineConsentSelection);
   }
   if (btnConfirmOnlineConsent) {
     btnConfirmOnlineConsent.addEventListener("click", async () => {
       const mode = pendingOnlineConsentMode;
+      const presetToActivate = pendingZeroKeyPreset;
       closeOnlineConsentModal();
       if (mode === "internet") {
         await applyInternetState(true);
@@ -1599,6 +1675,11 @@ function setupNavigation() {
         const onlineOk = await applyInternetState(true);
         if (onlineOk) {
           await applyFactcheckState(true);
+        }
+      } else if (mode === "zero_key_cloud") {
+        const onlineOk = await applyInternetState(true);
+        if (onlineOk && presetToActivate) {
+          await activateZeroKeyPreset(presetToActivate, { silent: false });
         }
       }
     });
@@ -14194,6 +14275,18 @@ let preflightDismissed = false;
 let preflightPollInFlight = false;
 let latestPreflightData = null;
 let zeroKeyAutoRegistered = false;
+let pendingZeroKeyPreset = null;
+let openOnlineConsentModalFn = null;
+
+function isZeroKeyOnlineConsented(pf) {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return false;
+  }
+  if (pf && pf.cloud && typeof pf.cloud.internet_enabled === "boolean") {
+    return Boolean(pf.cloud.internet_enabled);
+  }
+  return Boolean(typeof toggleInternet !== "undefined" && toggleInternet && toggleInternet.checked);
+}
 
 const ZERO_KEY_BANNER_DISMISSED_KEY = "hugur_zero_key_banner_dismissed";
 const ZERO_KEY_CLOUD_PRESETS = [
@@ -14302,6 +14395,12 @@ function getOllamaOsGuidance(pf) {
 
 async function activateZeroKeyPreset(preset, { silent = false } = {}) {
   if (!preset || !preset.model_name || !preset.provider_url) return false;
+  if (!isZeroKeyOnlineConsented(latestPreflightData)) {
+    if (!silent && typeof openOnlineConsentModalFn === "function") {
+      openOnlineConsentModalFn("zero_key_cloud", preset);
+    }
+    return false;
+  }
   try {
     const saveRes = await fetch(`${API_BASE}/api/cloud/save_model`, {
       method: "POST",
@@ -14365,10 +14464,7 @@ async function ensureZeroKeyFallbackOnStartup(pf) {
     return;
   }
 
-  const backendInternetKnown = Boolean(pf && pf.cloud && typeof pf.cloud.internet_enabled === "boolean");
-  const isOffline = (backendInternetKnown ? !pf.cloud.internet_enabled : Boolean(toggleInternet && !toggleInternet.checked))
-    || (typeof navigator !== "undefined" && navigator.onLine === false);
-  if (isOffline) {
+  if (!isZeroKeyOnlineConsented(pf)) {
     return;
   }
 
@@ -14463,9 +14559,7 @@ function updateZeroKeySetupBanner() {
     return;
   }
 
-  const backendInternetKnown = Boolean(latestPreflightData && latestPreflightData.cloud && typeof latestPreflightData.cloud.internet_enabled === "boolean");
-  const isOffline = (backendInternetKnown ? !latestPreflightData.cloud.internet_enabled : Boolean(toggleInternet && !toggleInternet.checked))
-    || (typeof navigator !== "undefined" && navigator.onLine === false);
+  const isOffline = !isZeroKeyOnlineConsented(latestPreflightData);
 
   const osGuidance = getOllamaOsGuidance(latestPreflightData);
 
@@ -14476,13 +14570,14 @@ function updateZeroKeySetupBanner() {
       titleEl.textContent = `Offline Mode — Local Ollama Required (${osGuidance.label})`;
     }
     if (subtitleEl) {
-      subtitleEl.textContent = `No internet connection and no local Ollama models found. Install Ollama for ${osGuidance.label} to chat privately offline.`;
+      subtitleEl.textContent = `Local-only default is active. Install Ollama for ${osGuidance.label} to chat privately offline, or opt in to Online Mode to use zero-key cloud providers.`;
     }
     if (setupBtn) {
       setupBtn.textContent = `Install Ollama (${osGuidance.label})`;
     }
     if (switchBtn) {
-      switchBtn.classList.add("hidden");
+      switchBtn.textContent = "Enable Online Cloud...";
+      switchBtn.classList.remove("hidden");
     }
     closeZeroKeyProviderPopover();
     return;
@@ -14525,6 +14620,7 @@ function updateZeroKeySetupBanner() {
     setupBtn.textContent = olRunning ? "Download Local Model" : "Set Up Local AI";
   }
   if (switchBtn) {
+    switchBtn.textContent = "Switch Provider";
     switchBtn.classList.remove("hidden");
   }
 }
@@ -14580,6 +14676,13 @@ function setupZeroKeySetupBanner() {
   if (switchBtn && popover) {
     switchBtn.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (!isZeroKeyOnlineConsented(latestPreflightData)) {
+        closeZeroKeyProviderPopover();
+        if (typeof openOnlineConsentModalFn === "function") {
+          openOnlineConsentModalFn("zero_key_cloud", ZERO_KEY_CLOUD_PRESETS[0]);
+        }
+        return;
+      }
       const willOpen = popover.classList.contains("hidden");
       if (willOpen) {
         renderZeroKeyProviderPopover();
