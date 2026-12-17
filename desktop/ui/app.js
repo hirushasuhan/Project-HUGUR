@@ -666,6 +666,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupDesktopTitlebar();
   applyStoredSettings();
   setupSettings();
+  setupDeveloperLogsAndHealth();
   setupNavigation();
   setupCustomModelDropdown();
   setupChat();
@@ -14269,6 +14270,8 @@ async function loadDoctorTelemetry() {
       }
     }
 
+    refreshRuntimeDiagnosticsSummary();
+
     const btnOpenHw = document.getElementById("btn-open-hw-inspector");
     if (btnOpenHw && !btnOpenHw._boundHw) {
       btnOpenHw._boundHw = true;
@@ -14956,6 +14959,22 @@ function setupSettings() {
     loadDoctorTelemetry();
     showToast("System diagnostics refreshed!", "info");
   });
+
+  document.getElementById("btn-view-live-logs")?.addEventListener("click", () => {
+    openDeveloperLogDrawer();
+  });
+
+  document.getElementById("btn-export-diagnostics")?.addEventListener("click", () => {
+    exportDiagnosticsBundle();
+  });
+
+  document.getElementById("btn-copy-diagnostics-summary")?.addEventListener("click", () => {
+    copyDiagnosticsSummary();
+  });
+
+  document.getElementById("btn-report-issue")?.addEventListener("click", () => {
+    openReportIssuePage();
+  });
 }
 
 function applySettings(cfg) {
@@ -15008,9 +15027,11 @@ function applyHealthStatusPayload(data) {
   if (data.status === "ready" || data.status === "ok") {
     if (serverStatusDot) serverStatusDot.className = "status-dot online";
     if (serverStatusText) serverStatusText.textContent = "Engine Ready";
+    updateEngineHealthPopoverState("online");
   } else {
-    if (serverStatusDot) serverStatusDot.className = "status-dot offline";
+    if (serverStatusDot) serverStatusDot.className = "status-dot degraded";
     if (serverStatusText) serverStatusText.textContent = "Degraded";
+    updateEngineHealthPopoverState("degraded");
   }
   if (data.version) {
     updateActiveVersionDisplay(data.version);
@@ -15042,7 +15063,548 @@ async function checkServerHealth() {
   } catch (err) {
     if (serverStatusDot) serverStatusDot.className = "status-dot offline";
     if (serverStatusText) serverStatusText.textContent = "Offline";
+    updateEngineHealthPopoverState("offline");
   }
+}
+
+// ==========================================================================
+// Engine Health Popover, Developer Log Drawer (SSE) & Diagnostics Exporter
+// ==========================================================================
+const HUGUR_REPORT_ISSUE_URL = "https://github.com/hirushasuhan/Project-HUGUR/issues/new";
+const DEV_LOG_MAX_BUFFER = 2000;
+
+let devLogBuffer = [];
+let devLogActiveLevel = "ALL";
+let devLogSearchQuery = "";
+let devLogPaused = false;
+let devLogDrawerOpen = false;
+let devLogLastId = 0;
+let devLogStreamAbort = null;
+let devLogReconnectTimer = null;
+
+function openReportIssuePage() {
+  hugurOpenExternalUrl(HUGUR_REPORT_ISSUE_URL);
+}
+
+function updateEngineHealthPopoverState(state) {
+  const badge = document.getElementById("popover-health-badge");
+  const label = document.getElementById("popover-health-label");
+  const bridgeVal = document.getElementById("popover-bridge-status");
+  const norm = state === "online" || state === "degraded" || state === "offline" ? state : "offline";
+  if (badge) {
+    badge.className = `engine-popover-badge ${norm}`;
+  }
+  if (label) {
+    label.textContent = norm === "online" ? "Healthy" : norm === "degraded" ? "Degraded" : "Offline";
+  }
+  if (bridgeVal) {
+    bridgeVal.className = `engine-popover-val ${norm}`;
+    bridgeVal.textContent = norm === "online" ? "Connected" : norm === "degraded" ? "Degraded" : "Disconnected";
+  }
+}
+
+function formatSidecarSummary(sidecarData) {
+  if (!sidecarData || typeof sidecarData !== "object") return "Unavailable";
+  const availableCount = (sidecarData.llama_cpp_available ? 1 : 0) + (sidecarData.sd_cpp_available ? 1 : 0);
+  const runningCount = sidecarData.llama_cpp_running ? 1 : 0;
+  const ggufCount = Array.isArray(sidecarData.installed_gguf) ? sidecarData.installed_gguf.length : 0;
+  const imgCount = Array.isArray(sidecarData.installed_local_image) ? sidecarData.installed_local_image.length : 0;
+  if (availableCount === 0) {
+    return "0/2 Installed";
+  }
+  if (runningCount > 0) {
+    return `${runningCount}/${availableCount} Running (${ggufCount} LLM, ${imgCount} Img)`;
+  }
+  return `${availableCount}/2 Ready (Idle · ${ggufCount} LLM)`;
+}
+
+async function refreshRuntimeDiagnosticsSummary() {
+  const docSidecarsEl = document.getElementById("doc-sidecars");
+  const docTracesEl = document.getElementById("doc-traces");
+  const popSidecarsEl = document.getElementById("popover-sidecar-status");
+
+  const [sidecarRes, traceRes] = await Promise.allSettled([
+    fetch(`${API_BASE}/api/system/sidecars`).then((r) => (r.ok ? r.json() : null)),
+    fetch(`${API_BASE}/api/traces/recent`).then((r) => (r.ok ? r.json() : null)),
+  ]);
+
+  if (sidecarRes.status === "fulfilled" && sidecarRes.value) {
+    const summary = formatSidecarSummary(sidecarRes.value);
+    if (docSidecarsEl) docSidecarsEl.textContent = summary;
+    if (popSidecarsEl) popSidecarsEl.textContent = summary;
+  } else {
+    if (docSidecarsEl) docSidecarsEl.textContent = "Unavailable";
+    if (popSidecarsEl) popSidecarsEl.textContent = "Unavailable";
+  }
+
+  if (docTracesEl) {
+    if (traceRes.status === "fulfilled" && traceRes.value && Array.isArray(traceRes.value.spans)) {
+      const spans = traceRes.value.spans;
+      if (spans.length === 0) {
+        docTracesEl.textContent = "0 recent spans";
+      } else {
+        const latest = spans[0];
+        const cap = latest.capability_id || latest.name || "span";
+        const errCount = spans.filter((s) => s.status === "error" || s.ok === false).length;
+        docTracesEl.textContent = `${spans.length} spans (${errCount} err · last: ${cap})`;
+      }
+    } else {
+      docTracesEl.textContent = "Unavailable";
+    }
+  }
+}
+
+async function exportDiagnosticsBundle() {
+  const btn = document.getElementById("btn-export-diagnostics");
+  const prevText = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Exporting...";
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/diagnostics/bundle`, { method: "GET" });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get("Content-Disposition") || "";
+    const match = disp.match(/filename="?([^"]+)"?/i);
+    const filename = (match && match[1]) || `hugur-diagnostics-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.zip`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`Diagnostics bundle downloaded (${filename})`, "success", "Diagnostics Exported");
+  } catch (err) {
+    showToast(`Failed to export diagnostics bundle: ${err.message}`, "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText || "Export Diagnostics Bundle";
+    }
+  }
+}
+
+function buildDiagnosticsPlainTextSummary(exportData) {
+  const doc = (exportData && exportData.doctor) || {};
+  const hw = doc.hardware || {};
+  const ram = doc.ram || {};
+  const sidecars = (exportData && exportData.sidecars) || {};
+  const traces = Array.isArray(exportData && exportData.traces) ? exportData.traces : [];
+  const logs = Array.isArray(exportData && exportData.logs) ? exportData.logs : [];
+  const errCount = logs.filter((l) => String(l.level || "").toUpperCase() === "ERROR").length;
+  const warnCount = logs.filter((l) => String(l.level || "").toUpperCase() === "WARN").length;
+  const recentErrors = logs
+    .filter((l) => String(l.level || "").toUpperCase() === "ERROR")
+    .slice(-3)
+    .map((l) => `  - [${l.ts || l.ts_iso || ""}] (${l.source || "bridge-server"}) ${l.message || ""}`);
+
+  const lines = [
+    "HUGUR Studio Diagnostics Summary (Redacted)",
+    `Generated: ${(exportData && exportData.generated_at) || new Date().toISOString()}`,
+    `Version: ${(exportData && exportData.app_version) || "unknown"}`,
+    `OS: ${hw.os || doc.platform || "unknown"} | Python: ${doc.python_version || "unknown"}`,
+    `CPU: ${hw.cpu || "unknown"}`,
+    `RAM: ${ram.total_gb ?? hw.ram_total_gb ?? "?"} GB Total (${ram.available_gb ?? "?"} GB Free)`,
+    `Active Model: ${doc.active_model || "none"} | Internet: ${doc.internet_enabled ? "ON" : "OFF"}`,
+    `Sidecars: llama-server=${sidecars.llama_cpp_running ? "running" : sidecars.llama_cpp_available ? "ready" : "missing"}, sd-cli=${sidecars.sd_cpp_available ? "ready" : "missing"}`,
+    `Recent Traces: ${traces.length} | Buffered Logs: ${logs.length} (${errCount} ERROR, ${warnCount} WARN)`,
+  ];
+  if (recentErrors.length > 0) {
+    lines.push("Recent Errors:");
+    lines.push(...recentErrors);
+  }
+  return lines.join("\n");
+}
+
+async function copyTextToClipboardSafe(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {}
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch (_) {}
+  document.body.removeChild(ta);
+  return ok;
+}
+
+async function copyDiagnosticsSummary() {
+  const btn = document.getElementById("btn-copy-diagnostics-summary");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch(`${API_BASE}/api/diagnostics/bundle?format=json`, { method: "GET" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const payload = await res.json();
+    const summary = buildDiagnosticsPlainTextSummary(payload);
+    const copied = await copyTextToClipboardSafe(summary);
+    if (copied) {
+      showToast("Redacted diagnostics summary copied to clipboard.", "success", "Summary Copied");
+    } else {
+      showToast("Clipboard access unavailable in this context.", "warning");
+    }
+  } catch (err) {
+    showToast(`Failed to copy diagnostics summary: ${err.message}`, "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function _entryMatchesDevLogFilters(entry) {
+  if (!entry) return false;
+  const lvl = String(entry.level || "INFO").toUpperCase();
+  if (devLogActiveLevel !== "ALL" && lvl !== devLogActiveLevel) {
+    return false;
+  }
+  if (devLogSearchQuery) {
+    const hay = `${entry.ts || ""} ${lvl} ${entry.source || ""} ${entry.message || ""}`.toLowerCase();
+    if (!hay.includes(devLogSearchQuery)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function _createDevLogRowElement(entry) {
+  const lvl = String(entry.level || "INFO").toUpperCase();
+  const row = document.createElement("div");
+  row.className = `log-entry-row level-${lvl}`;
+  row.dataset.level = lvl;
+  if (entry.id != null) row.dataset.logId = String(entry.id);
+
+  const tsSpan = document.createElement("span");
+  tsSpan.className = "log-entry-ts";
+  tsSpan.textContent = `[${entry.ts || "--:--:--"}]`;
+
+  const lvlSpan = document.createElement("span");
+  lvlSpan.className = `log-entry-level level-${lvl}`;
+  lvlSpan.textContent = lvl;
+
+  const srcSpan = document.createElement("span");
+  srcSpan.className = "log-entry-source";
+  srcSpan.textContent = `[${entry.source || "bridge-server"}]`;
+
+  const msgSpan = document.createElement("span");
+  msgSpan.className = "log-entry-msg";
+  msgSpan.textContent = String(entry.message || "");
+
+  row.appendChild(tsSpan);
+  row.appendChild(lvlSpan);
+  row.appendChild(srcSpan);
+  row.appendChild(msgSpan);
+  return row;
+}
+
+function renderDevLogDrawerBody(scrollToBottom = true) {
+  const body = document.getElementById("log-stream-body");
+  if (!body) return;
+  body.textContent = "";
+
+  const visible = devLogBuffer.filter(_entryMatchesDevLogFilters);
+  if (visible.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "log-empty-state";
+    empty.textContent = devLogBuffer.length === 0
+      ? "No runtime log entries yet."
+      : "No log entries match the active level or search filter.";
+    body.appendChild(empty);
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const entry of visible) {
+    frag.appendChild(_createDevLogRowElement(entry));
+  }
+  body.appendChild(frag);
+  if (scrollToBottom && !devLogPaused) {
+    body.scrollTop = body.scrollHeight;
+  }
+}
+
+function appendDevLogEntry(entry) {
+  if (!entry || typeof entry !== "object") return;
+  const eid = Number(entry.id || 0);
+  if (eid > 0 && devLogBuffer.some((e) => Number(e.id || 0) === eid)) {
+    return;
+  }
+  if (eid > devLogLastId) {
+    devLogLastId = eid;
+  }
+  devLogBuffer.push(entry);
+  if (devLogBuffer.length > DEV_LOG_MAX_BUFFER) {
+    devLogBuffer = devLogBuffer.slice(devLogBuffer.length - DEV_LOG_MAX_BUFFER);
+  }
+  if (!devLogDrawerOpen || devLogPaused) return;
+
+  if (_entryMatchesDevLogFilters(entry)) {
+    const body = document.getElementById("log-stream-body");
+    if (!body) return;
+    const empty = body.querySelector(".log-empty-state");
+    if (empty) empty.remove();
+    body.appendChild(_createDevLogRowElement(entry));
+    while (body.childElementCount > DEV_LOG_MAX_BUFFER) {
+      body.firstElementChild.remove();
+    }
+    body.scrollTop = body.scrollHeight;
+  }
+}
+
+function _setDevLogLiveIndicator(state) {
+  const dot = document.getElementById("log-drawer-live-dot");
+  const title = document.getElementById("log-drawer-title");
+  if (dot) {
+    dot.className = `log-drawer-live-dot${state === "paused" ? " paused" : state === "offline" ? " offline" : ""}`;
+  }
+  if (title) {
+    title.textContent = state === "paused"
+      ? "Developer Logs · Paused"
+      : state === "offline"
+        ? "Developer Logs · Reconnecting..."
+        : "Developer Logs · Live";
+  }
+}
+
+function stopDeveloperLogStream() {
+  if (devLogReconnectTimer) {
+    clearTimeout(devLogReconnectTimer);
+    devLogReconnectTimer = null;
+  }
+  if (devLogStreamAbort) {
+    try {
+      devLogStreamAbort.abort();
+    } catch (_) {}
+    devLogStreamAbort = null;
+  }
+}
+
+async function startDeveloperLogStream() {
+  stopDeveloperLogStream();
+  if (!devLogDrawerOpen) return;
+
+  // 1. Load buffered logs immediately so drawer is populated on open
+  try {
+    const initRes = await fetch(`${API_BASE}/api/logs?limit=300`);
+    if (initRes.ok) {
+      const initData = await initRes.json();
+      if (Array.isArray(initData.entries)) {
+        devLogBuffer = initData.entries.slice(-DEV_LOG_MAX_BUFFER);
+        devLogLastId = devLogBuffer.reduce((m, e) => Math.max(m, Number(e.id || 0)), devLogLastId);
+        renderDevLogDrawerBody(true);
+      }
+    }
+  } catch (_) {}
+
+  if (!devLogDrawerOpen) return;
+
+  // 2. Connect authenticated SSE stream via fetch ReadableStream
+  const controller = new AbortController();
+  devLogStreamAbort = controller;
+  _setDevLogLiveIndicator(devLogPaused ? "paused" : "live");
+
+  try {
+    const streamUrl = `${API_BASE}/api/logs/stream?tail=0&after_id=${encodeURIComponent(String(devLogLastId))}`;
+    const resp = await fetch(streamUrl, {
+      method: "GET",
+      headers: { Accept: "text/event-stream" },
+      signal: controller.signal,
+    });
+    if (!resp.ok || !resp.body) {
+      throw new Error(`SSE stream HTTP ${resp.status}`);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let partial = "";
+
+    while (devLogDrawerOpen && !controller.signal.aborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      partial += decoder.decode(value, { stream: true });
+      const lines = partial.split(/\r?\n/);
+      partial = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        const rawJson = line.slice(5).trim();
+        if (!rawJson) continue;
+        try {
+          const entry = JSON.parse(rawJson);
+          appendDevLogEntry(entry);
+        } catch (_) {}
+      }
+    }
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      return;
+    }
+    _setDevLogLiveIndicator("offline");
+  }
+
+  if (devLogDrawerOpen && !controller.signal.aborted) {
+    devLogReconnectTimer = setTimeout(() => {
+      if (devLogDrawerOpen) startDeveloperLogStream();
+    }, 2000);
+  }
+}
+
+function openDeveloperLogDrawer() {
+  const drawer = document.getElementById("developer-log-drawer");
+  if (!drawer) return;
+  devLogDrawerOpen = true;
+  drawer.classList.remove("hidden");
+  renderDevLogDrawerBody(true);
+  startDeveloperLogStream();
+}
+
+function closeDeveloperLogDrawer() {
+  const drawer = document.getElementById("developer-log-drawer");
+  devLogDrawerOpen = false;
+  stopDeveloperLogStream();
+  if (drawer) {
+    drawer.classList.add("hidden");
+  }
+}
+
+function toggleDeveloperLogDrawer() {
+  if (devLogDrawerOpen) {
+    closeDeveloperLogDrawer();
+  } else {
+    openDeveloperLogDrawer();
+  }
+}
+
+function setupDeveloperLogsAndHealth() {
+  const engineBtn = document.getElementById("engine-ready-btn");
+  const popover = document.getElementById("engine-health-popover");
+
+  const closePopover = () => {
+    if (popover) popover.classList.add("hidden");
+    if (engineBtn) engineBtn.setAttribute("aria-expanded", "false");
+  };
+
+  if (engineBtn && popover) {
+    engineBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = popover.classList.contains("hidden");
+      popover.classList.toggle("hidden", !willOpen);
+      engineBtn.setAttribute("aria-expanded", String(willOpen));
+      if (willOpen) {
+        refreshRuntimeDiagnosticsSummary();
+      }
+    });
+
+    document.addEventListener("click", (e) => {
+      if (!popover.classList.contains("hidden") && !popover.contains(e.target) && !engineBtn.contains(e.target)) {
+        closePopover();
+      }
+    });
+  }
+
+  document.getElementById("popover-view-logs-btn")?.addEventListener("click", () => {
+    closePopover();
+    openDeveloperLogDrawer();
+  });
+
+  document.getElementById("popover-export-diagnostics-btn")?.addEventListener("click", () => {
+    closePopover();
+    exportDiagnosticsBundle();
+  });
+
+  document.getElementById("popover-report-issue-btn")?.addEventListener("click", () => {
+    closePopover();
+    openReportIssuePage();
+  });
+
+  // Developer Log Drawer controls
+  const filterBtns = document.querySelectorAll(".log-filter-btn");
+  filterBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      devLogActiveLevel = (btn.getAttribute("data-log-filter") || "ALL").toUpperCase();
+      filterBtns.forEach((b) => b.classList.toggle("active", b === btn));
+      renderDevLogDrawerBody(true);
+    });
+  });
+
+  const searchInput = document.getElementById("log-search-input");
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      devLogSearchQuery = searchInput.value.trim().toLowerCase();
+      renderDevLogDrawerBody(true);
+    });
+  }
+
+  const pauseBtn = document.getElementById("log-pause-btn");
+  if (pauseBtn) {
+    pauseBtn.addEventListener("click", () => {
+      devLogPaused = !devLogPaused;
+      pauseBtn.textContent = devLogPaused ? "Resume" : "Pause";
+      pauseBtn.classList.toggle("active", devLogPaused);
+      _setDevLogLiveIndicator(devLogPaused ? "paused" : "live");
+      if (!devLogPaused) {
+        renderDevLogDrawerBody(true);
+      }
+    });
+  }
+
+  const copyBtn = document.getElementById("log-copy-btn");
+  if (copyBtn) {
+    copyBtn.addEventListener("click", async () => {
+      const visible = devLogBuffer.filter(_entryMatchesDevLogFilters);
+      const text = visible.map((e) => `[${e.ts || ""}] [${e.level || "INFO"}] [${e.source || "bridge-server"}] ${e.message || ""}`).join("\n");
+      if (!text) {
+        showToast("No visible logs to copy.", "info");
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(`Copied ${visible.length} log line(s) to clipboard.`, "success");
+      } catch (_) {
+        showToast("Could not copy logs to clipboard.", "warning");
+      }
+    });
+  }
+
+  const clearBtn = document.getElementById("log-clear-btn");
+  if (clearBtn) {
+    clearBtn.addEventListener("click", () => {
+      devLogBuffer = [];
+      const body = document.getElementById("log-stream-body");
+      if (body) {
+        body.textContent = "";
+        const cleared = document.createElement("div");
+        cleared.className = "log-empty-state";
+        cleared.textContent = "Log display cleared.";
+        body.appendChild(cleared);
+      }
+    });
+  }
+
+  document.getElementById("log-close-btn")?.addEventListener("click", () => {
+    closeDeveloperLogDrawer();
+  });
+
+  // Global keyboard shortcut: Ctrl+Shift+L (Cmd+Shift+L on macOS) & Escape for popover
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && String(e.key || "").toLowerCase() === "l") {
+      e.preventDefault();
+      closePopover();
+      toggleDeveloperLogDrawer();
+    } else if (e.key === "Escape" && popover && !popover.classList.contains("hidden")) {
+      closePopover();
+    }
+  });
 }
 
 function updateActiveVersionDisplay(version) {
@@ -16638,8 +17200,8 @@ function setupDesktopContextMenu() {
 
   // Desktop Global Shortcuts & Browser Interceptions
   window.addEventListener("keydown", (e) => {
-    // 1. Toggle Light / Dark Mode: Ctrl + Shift + L
-    if (e.ctrlKey && e.shiftKey && (e.key === "L" || e.key === "l")) {
+    // 1. Toggle Light / Dark Mode: Ctrl + Shift + D (Ctrl + Shift + L is dedicated to Developer Logs)
+    if (e.ctrlKey && e.shiftKey && (e.key === "D" || e.key === "d")) {
       e.preventDefault();
       const next = (currentColorMode === "light") ? "dark" : "light";
       setColorMode(next);

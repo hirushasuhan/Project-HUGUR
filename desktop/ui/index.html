@@ -119,10 +119,48 @@
           </div>
         </div>
 
-        <div class="status-indicator">
-          <span class="status-dot online" id="server-status-dot"></span>
-          <span class="status-label" id="server-status-text">Engine Ready</span>
+        <!-- Engine Health Popover (anchored above Engine Ready button) -->
+        <div class="engine-health-popover hidden" id="engine-health-popover" role="dialog" aria-label="Engine Health">
+          <div class="engine-popover-header">
+            <span class="engine-popover-title">Engine Health</span>
+            <span class="engine-popover-badge online" id="popover-health-badge">
+              <span class="engine-popover-dot" id="popover-health-dot"></span>
+              <span id="popover-health-label">Healthy</span>
+            </span>
+          </div>
+          <div class="engine-popover-rows">
+            <div class="engine-popover-row">
+              <span class="engine-popover-key">Bridge Server:</span>
+              <span class="engine-popover-val online" id="popover-bridge-status">Connected</span>
+            </div>
+            <div class="engine-popover-row">
+              <span class="engine-popover-key">Local Sidecars:</span>
+              <span class="engine-popover-val font-mono-target" id="popover-sidecar-status">Checking...</span>
+            </div>
+          </div>
+          <div class="engine-popover-actions">
+            <button type="button" class="engine-popover-action" id="popover-view-logs-btn">
+              <span>View Live Logs</span>
+              <span class="engine-popover-kbd">Ctrl+Shift+L</span>
+            </button>
+            <button type="button" class="engine-popover-action" id="popover-export-diagnostics-btn">
+              <span>Export Diagnostics Bundle</span>
+            </button>
+            <button type="button" class="engine-popover-action" id="popover-report-issue-btn">
+              <span>Help &amp; Report Issue</span>
+            </button>
+          </div>
         </div>
+
+        <button type="button" class="status-indicator status-indicator-btn" id="engine-ready-btn" aria-expanded="false" aria-controls="engine-health-popover" title="Engine Health &amp; Live Logs">
+          <span class="status-indicator-left">
+            <span class="status-dot online" id="server-status-dot"></span>
+            <span class="status-label" id="server-status-text">Engine Ready</span>
+          </span>
+          <svg class="status-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M18 15l-6-6-6 6"></path>
+          </svg>
+        </button>
       </div>
     </aside>
 
@@ -1741,13 +1779,25 @@
                 <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"></path></svg>
                 <span>System Health & Hardware Diagnostics</span>
               </h3>
-              <div class="flex-center-gap">
+              <div class="flex-center-gap" style="flex-wrap: wrap;">
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-open-hw-inspector" title="Open live CPU / Commit / VRAM / KV Cache MCP App">
                   <span>Deep Hardware &amp; KV Inspector</span>
                 </button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-diagnostics">
                   <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
                   <span>Refresh Diagnostics</span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-view-live-logs" title="Open live runtime log drawer (Ctrl+Shift+L)">
+                  <span>View Live Logs</span>
+                </button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-export-diagnostics" title="Download redacted diagnostics ZIP bundle">
+                  <span>Export Diagnostics Bundle</span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-diagnostics-summary" title="Copy a redacted plain-text diagnostic summary to clipboard">
+                  <span>Copy Summary</span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-report-issue" title="Open HUGUR Studio issue tracker">
+                  <span>Report Issue</span>
                 </button>
               </div>
             </div>
@@ -1783,6 +1833,18 @@
               <div class="telemetry-item">
                 <span class="telemetry-label">Python Runtime:</span>
                 <span class="telemetry-val" id="doc-python">Detecting...</span>
+              </div>
+            </div>
+
+            <!-- Compact Sidecar & Recent Trace Runtime Summary -->
+            <div class="sys-runtime-summary" id="sys-runtime-summary">
+              <div class="sys-runtime-pill">
+                <span class="telemetry-label">Local Sidecars:</span>
+                <span class="telemetry-val font-mono-target" id="doc-sidecars">Checking...</span>
+              </div>
+              <div class="sys-runtime-pill">
+                <span class="telemetry-label">Recent Traces:</span>
+                <span class="telemetry-val font-mono-target" id="doc-traces">Checking...</span>
               </div>
             </div>
 
@@ -2370,6 +2432,36 @@
         </section>
 
       </div>
+
+      <!-- Global Collapsible Bottom Developer Log Drawer -->
+      <section class="developer-log-drawer hidden" id="developer-log-drawer" aria-label="Developer Logs Drawer">
+        <div class="log-drawer-toolbar">
+          <div class="log-drawer-toolbar-left">
+            <div class="log-drawer-title-group">
+              <span class="log-drawer-live-dot" id="log-drawer-live-dot"></span>
+              <span class="log-drawer-title" id="log-drawer-title">Developer Logs · Live</span>
+            </div>
+            <div class="log-filter-group" role="group" aria-label="Log Level Filters">
+              <button type="button" class="log-filter-btn active" data-log-filter="ALL">ALL</button>
+              <button type="button" class="log-filter-btn" data-log-filter="INFO">INFO</button>
+              <button type="button" class="log-filter-btn warn" data-log-filter="WARN">WARN</button>
+              <button type="button" class="log-filter-btn error" data-log-filter="ERROR">ERROR</button>
+            </div>
+            <input type="text" class="log-search-input" id="log-search-input" placeholder="Filter logs..." aria-label="Filter logs" />
+          </div>
+          <div class="log-drawer-toolbar-right">
+            <button type="button" class="log-toolbar-btn" id="log-pause-btn" title="Toggle live auto-scroll">Pause</button>
+            <button type="button" class="log-toolbar-btn" id="log-copy-btn" title="Copy visible logs to clipboard">Copy Logs</button>
+            <button type="button" class="log-toolbar-btn" id="log-clear-btn" title="Clear log display">Clear</button>
+            <button type="button" class="log-toolbar-close" id="log-close-btn" title="Close Developer Logs" aria-label="Close Developer Logs">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            </button>
+          </div>
+        </div>
+        <div class="log-stream-body" id="log-stream-body" role="log" aria-live="polite">
+          <div class="log-empty-state">Connecting to live bridge log stream...</div>
+        </div>
+      </section>
     </main>
 
   </div>

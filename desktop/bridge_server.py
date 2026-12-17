@@ -16,13 +16,16 @@ high-speed endpoints for the HUGUR Studio Desktop UI:
 from __future__ import annotations
 
 import base64
+import collections
 import errno
 import hmac
 import io
 import json
 import logging
+import logging.handlers
 import os
 import platform
+import queue
 import re
 import secrets
 import select
@@ -38,6 +41,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
+import zipfile
 from collections import deque
 from functools import partial
 from http.server import (
@@ -49,6 +53,497 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 _log = logging.getLogger(__name__)
+if _log.level == logging.NOTSET:
+    _log.setLevel(logging.INFO)
+
+_LOG_RING_BUFFER_MAX = 2000
+_LOG_FILE_MAX_BYTES = 5 * 1024 * 1024  # 5 MB per rotating log file
+_LOG_FILE_BACKUP_COUNT = 3
+_MAX_LOG_STREAM_CLIENTS = 8
+_DIAGNOSTICS_LOG_TAIL_BYTES = 512 * 1024
+
+_LOG_LEVEL_MAP = {
+    "DEBUG": "DEBUG",
+    "INFO": "INFO",
+    "WARN": "WARN",
+    "WARNING": "WARN",
+    "ERROR": "ERROR",
+    "CRITICAL": "ERROR",
+    "FATAL": "ERROR",
+}
+
+_SENSITIVE_DIAG_KEYS = frozenset(
+    {
+        "api_key",
+        "apikey",
+        "api_keys",
+        "secret",
+        "secrets",
+        "password",
+        "passwd",
+        "authorization",
+        "token",
+        "access_token",
+        "refresh_token",
+        "bridge_token",
+        "pai_bridge_token",
+        "hugur_bridge_token",
+        "private_key",
+        "prompt",
+        "prompts",
+        "messages",
+        "chat_history",
+        "conversations",
+        "system_prompt",
+        "user_prompt",
+        "input_redacted",
+        "output_redacted",
+    }
+)
+
+_SECRET_TEXT_PATTERNS = [
+    (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._\-+/=]{8,}"), r"\1[REDACTED]"),
+    (
+        re.compile(
+            r"(?i)((?:X-PAI-Token|X-HUGUR-Token|Authorization)\s*[:=]\s*)[^\s,;\"']+"
+        ),
+        r"\1[REDACTED]",
+    ),
+    (
+        re.compile(r"\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_\-]{12,}\b"),
+        "[REDACTED_API_KEY]",
+    ),
+    (re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\bhf_[A-Za-z0-9]{16,}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bgsk_[A-Za-z0-9]{16,}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_KEY]"),
+    (re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b"), "[REDACTED_TOKEN]"),
+    (
+        re.compile(
+            r"(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|pai_bridge_token|hugur_bridge_token)\b\s*[:=]\s*['\"]?)([^'\"\s,;}{]+)"
+        ),
+        r"\1[REDACTED]",
+    ),
+]
+
+_HOME_PATH_PATTERNS = [
+    re.compile(r"(?i)[A-Za-z]:\\\\Users\\\\[^\\/\s\"']+"),
+    re.compile(r"(?i)[A-Za-z]:\\Users\\[^\\/\s\"']+"),
+    re.compile(r"(?i)[A-Za-z]:/Users/[^\\/\s\"']+"),
+    re.compile(r"/(?:Users|home)/[^/\s\"']+"),
+]
+
+
+def _normalize_log_level(raw: Optional[str]) -> str:
+    if not raw:
+        return "INFO"
+    return _LOG_LEVEL_MAP.get(str(raw).strip().upper(), "INFO")
+
+
+def _infer_log_level_and_source(
+    msg: str, level: Optional[str] = None, source: Optional[str] = None
+) -> Tuple[str, str, str]:
+    text = str(msg or "").strip()
+    inferred_source = (source or "").strip()
+    if not inferred_source:
+        m_src = re.match(r"^\[([A-Za-z0-9_.\-/: ]{2,40})\]\s*(.*)$", text)
+        if m_src:
+            cand = m_src.group(1).strip()
+            if cand.upper() not in _LOG_LEVEL_MAP:
+                inferred_source = cand.lower().replace(" ", "-")
+                text = m_src.group(2).strip() or text
+    if not inferred_source:
+        inferred_source = "bridge-server"
+
+    if level:
+        resolved_level = _normalize_log_level(level)
+    else:
+        upper = text.upper()
+        if any(
+            tok in upper
+            for tok in (
+                "[ERROR]",
+                "ERROR:",
+                "EXCEPTION",
+                "TRACEBACK",
+                "FAILED TO",
+                "FATAL",
+            )
+        ):
+            resolved_level = "ERROR"
+        elif any(
+            tok in upper
+            for tok in (
+                "[WARN]",
+                "[WARNING]",
+                "WARN:",
+                "WARNING:",
+                "FALLBACK",
+                "DEGRADED",
+            )
+        ):
+            resolved_level = "WARN"
+        elif "[DEBUG]" in upper or upper.startswith("DEBUG:"):
+            resolved_level = "DEBUG"
+        else:
+            resolved_level = "INFO"
+
+    return resolved_level, inferred_source, text
+
+
+def redact_diagnostics_text(
+    text: str, extra_secrets: Optional[List[str]] = None
+) -> str:
+    """Redact bridge tokens, API keys, bearer credentials, and OS home paths from text."""
+    if not isinstance(text, str) or not text:
+        return ""
+    out = text
+
+    # 1. Exact known secrets (bridge token + configured provider keys)
+    tokens_to_strip: List[str] = []
+    for tok_name in ("PAI_BRIDGE_TOKEN", "HUGUR_BRIDGE_TOKEN"):
+        tok_val = globals().get(tok_name)
+        if isinstance(tok_val, str) and len(tok_val) >= 6:
+            tokens_to_strip.append(tok_val)
+    if extra_secrets:
+        for s in extra_secrets:
+            if isinstance(s, str) and len(s) >= 6:
+                tokens_to_strip.append(s)
+    for secret_val in sorted(set(tokens_to_strip), key=len, reverse=True):
+        out = out.replace(secret_val, "[REDACTED_TOKEN]")
+
+    # 2. Pattern-based secret redaction
+    for pattern, repl in _SECRET_TEXT_PATTERNS:
+        out = pattern.sub(repl, out)
+
+    # 3. OS home directory redaction
+    try:
+        home_str = str(Path.home())
+        if home_str and len(home_str) > 1:
+            out = out.replace(home_str.replace("\\", "\\\\"), "~")
+            out = out.replace(home_str, "~")
+            out = out.replace(home_str.replace("\\", "/"), "~")
+            out = out.replace(home_str.replace("/", "\\"), "~")
+    except (RuntimeError, OSError):
+        _log.debug("redact_diagnostics_text: Path.home() unavailable", exc_info=True)
+    for h_pat in _HOME_PATH_PATTERNS:
+        out = h_pat.sub("~", out)
+
+    return out
+
+
+def redact_diagnostics_value(
+    val: Any, extra_secrets: Optional[List[str]] = None, _depth: int = 0
+) -> Any:
+    """Recursively redact secrets, chat prompts, and home paths from JSON-serializable values."""
+    if _depth > 20:
+        return "[TRUNCATED]"
+    if isinstance(val, str):
+        return redact_diagnostics_text(val, extra_secrets=extra_secrets)
+    if isinstance(val, dict):
+        cleaned: Dict[str, Any] = {}
+        for k, v in val.items():
+            k_str = str(k)
+            if k_str.lower() in _SENSITIVE_DIAG_KEYS:
+                cleaned[k_str] = "[REDACTED]"
+            else:
+                cleaned[k_str] = redact_diagnostics_value(
+                    v, extra_secrets=extra_secrets, _depth=_depth + 1
+                )
+        return cleaned
+    if isinstance(val, list):
+        return [
+            redact_diagnostics_value(
+                item, extra_secrets=extra_secrets, _depth=_depth + 1
+            )
+            for item in val
+        ]
+    if isinstance(val, tuple):
+        return [
+            redact_diagnostics_value(
+                item, extra_secrets=extra_secrets, _depth=_depth + 1
+            )
+            for item in val
+        ]
+    return val
+
+
+def _collect_known_runtime_secrets() -> List[str]:
+    """Best-effort collection of live runtime API keys so diagnostics redaction strips them."""
+    found: List[str] = []
+    for env_key in (
+        "PAI_BRIDGE_TOKEN",
+        "HUGUR_BRIDGE_TOKEN",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GROQ_API_KEY",
+        "HUGGINGFACE_API_KEY",
+        "HF_TOKEN",
+        "OPENROUTER_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "MISTRAL_API_KEY",
+        "XAI_API_KEY",
+        "CLOUDFLARE_API_TOKEN",
+    ):
+        v = os.environ.get(env_key, "").strip()
+        if len(v) >= 6:
+            found.append(v)
+    try:
+        providers = globals().get("CLOUD_PROVIDERS") or {}
+        get_keys_fn = globals().get("get_provider_keys")
+        if callable(get_keys_fn):
+            for p_id in providers:
+                try:
+                    for k_val in get_keys_fn(p_id) or []:
+                        if isinstance(k_val, str) and len(k_val.strip()) >= 6:
+                            found.append(k_val.strip())
+                except Exception:
+                    continue
+    except Exception:
+        _log.debug(
+            "_collect_known_runtime_secrets: failed to inspect provider keys",
+            exc_info=True,
+        )
+    return found
+
+
+class _BridgeLogStore:
+    """Thread-safe bounded ring buffer + rotating file sink + bounded SSE fanout."""
+
+    def __init__(
+        self, log_file: Optional[Path] = None, max_entries: int = _LOG_RING_BUFFER_MAX
+    ) -> None:
+        self._lock = threading.Lock()
+        self._entries: collections.deque = collections.deque(maxlen=max_entries)
+        self._next_id: int = 0
+        self._subscribers: Set[queue.Queue] = set()
+        self._file_handler: Optional[logging.handlers.RotatingFileHandler] = None
+        self._log_file: Path = log_file or (
+            Path.home() / ".pai" / "logs" / "bridge.log"
+        )
+        self._init_file_handler()
+
+    @property
+    def log_file(self) -> Path:
+        return self._log_file
+
+    def _is_safe_log_path(self, path: Path) -> bool:
+        try:
+            # Check is_symlink() without gating on exists() so dangling symlinks are also rejected.
+            if path.is_symlink():
+                return False
+            if path.parent.is_symlink():
+                return False
+            return True
+        except OSError:
+            return False
+
+    def _init_file_handler(self) -> None:
+        if self._file_handler is not None:
+            try:
+                self._file_handler.close()
+            except (OSError, ValueError):
+                pass
+            self._file_handler = None
+        try:
+            if not self._is_safe_log_path(self._log_file):
+                return
+            self._log_file.parent.mkdir(parents=True, exist_ok=True)
+            if not self._is_safe_log_path(self._log_file):
+                return
+            handler = logging.handlers.RotatingFileHandler(
+                str(self._log_file),
+                maxBytes=_LOG_FILE_MAX_BYTES,
+                backupCount=_LOG_FILE_BACKUP_COUNT,
+                encoding="utf-8",
+                delay=True,
+            )
+            handler.setFormatter(logging.Formatter("%(message)s"))
+            self._file_handler = handler
+        except Exception:
+            self._file_handler = None
+
+    def configure_log_file(self, path: Path) -> None:
+        """Reconfigure rotating log file destination (used by tests)."""
+        with self._lock:
+            self._log_file = Path(path)
+            self._init_file_handler()
+
+    def record(
+        self, message: str, level: str = "INFO", source: str = "bridge-server"
+    ) -> Dict[str, Any]:
+        now = time.time()
+        lt = time.localtime(now)
+        ms = int((now - int(now)) * 1000)
+        ts_display = f"{time.strftime('%H:%M:%S', lt)}.{ms:03d}"
+        ts_iso = time.strftime("%Y-%m-%dT%H:%M:%S", lt) + f".{ms:03d}"
+        norm_level = _normalize_log_level(level)
+        clean_source = (source or "bridge-server").strip() or "bridge-server"
+        clean_msg = str(message or "").rstrip("\r\n")
+
+        with self._lock:
+            self._next_id += 1
+            entry: Dict[str, Any] = {
+                "id": self._next_id,
+                "ts": ts_display,
+                "ts_iso": ts_iso,
+                "epoch": round(now, 3),
+                "level": norm_level,
+                "source": clean_source,
+                "message": clean_msg,
+            }
+            self._entries.append(entry)
+            if self._file_handler is not None and self._is_safe_log_path(
+                self._log_file
+            ):
+                try:
+                    safe_file_msg = (
+                        clean_msg.replace("\x00", "")
+                        .replace("\r\n", "\\n")
+                        .replace("\r", "\\r")
+                        .replace("\n", "\\n")
+                    )
+                    line = f"[{ts_iso}] [{norm_level}] [{clean_source}] {safe_file_msg}"
+                    rec = logging.LogRecord(
+                        name="hugur.bridge",
+                        level=logging.INFO,
+                        pathname=__file__,
+                        lineno=0,
+                        msg=line,
+                        args=(),
+                        exc_info=None,
+                    )
+                    self._file_handler.emit(rec)
+                except (OSError, ValueError):
+                    self._file_handler = None
+            subscribers = list(self._subscribers)
+
+        for sub_q in subscribers:
+            try:
+                sub_q.put_nowait(entry)
+            except queue.Full:
+                try:
+                    sub_q.get_nowait()
+                    sub_q.put_nowait(entry)
+                except (queue.Empty, queue.Full):
+                    pass
+        return entry
+
+    def query(
+        self,
+        *,
+        level: str = "",
+        source: str = "",
+        q: str = "",
+        limit: int = 200,
+        after_id: int = 0,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        norm_lvl = (
+            _normalize_log_level(level)
+            if level and level.strip().upper() != "ALL"
+            else ""
+        )
+        src_q = (source or "").strip().lower()
+        text_q = (q or "").strip().lower()
+        capped_limit = max(1, min(int(limit or 200), _LOG_RING_BUFFER_MAX))
+
+        with self._lock:
+            snapshot = list(self._entries)
+            total = len(snapshot)
+
+        matched: List[Dict[str, Any]] = []
+        for entry in snapshot:
+            if after_id and entry["id"] <= after_id:
+                continue
+            if norm_lvl and entry["level"] != norm_lvl:
+                continue
+            if src_q and src_q not in entry["source"].lower():
+                continue
+            if text_q:
+                hay = f"{entry['level']} {entry['source']} {entry['message']}".lower()
+                if text_q not in hay:
+                    continue
+            matched.append(entry)
+
+        if len(matched) > capped_limit:
+            matched = matched[-capped_limit:]
+        return matched, total
+
+    def subscribe(self) -> Optional[queue.Queue]:
+        with self._lock:
+            if len(self._subscribers) >= _MAX_LOG_STREAM_CLIENTS:
+                return None
+            sub_q: queue.Queue = queue.Queue(maxsize=256)
+            self._subscribers.add(sub_q)
+            return sub_q
+
+    def unsubscribe(self, sub_q: queue.Queue) -> None:
+        with self._lock:
+            self._subscribers.discard(sub_q)
+
+    def active_subscriber_count(self) -> int:
+        with self._lock:
+            return len(self._subscribers)
+
+    def tail_log_file(self, max_bytes: int = _DIAGNOSTICS_LOG_TAIL_BYTES) -> str:
+        with self._lock:
+            if self._file_handler is not None:
+                try:
+                    self._file_handler.flush()
+                except (OSError, ValueError):
+                    pass
+            log_path = self._log_file
+            ring_snapshot = list(self._entries)
+
+        if self._is_safe_log_path(log_path) and log_path.is_file():
+            try:
+                size = log_path.stat().st_size
+                with log_path.open("rb") as fh:
+                    if size > max_bytes:
+                        fh.seek(size - max_bytes)
+                    raw = fh.read(max_bytes)
+                text = raw.decode("utf-8", errors="replace")
+                if text.strip():
+                    return text
+            except OSError:
+                pass
+
+        return "\n".join(
+            f"[{e['ts_iso']}] [{e['level']}] [{e['source']}] {e['message']}"
+            for e in ring_snapshot
+        )
+
+
+class _BridgeLoggingHandler(logging.Handler):
+    """Forwards Python logging records from _log into _BridgeLogStore."""
+
+    def __init__(self, store: _BridgeLogStore) -> None:
+        super().__init__(level=logging.DEBUG)
+        self._store = store
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            msg = record.getMessage()
+            if record.exc_info and record.exc_info[1] is not None:
+                msg = (
+                    f"{msg} ({type(record.exc_info[1]).__name__}: {record.exc_info[1]})"
+                )
+            lvl = _normalize_log_level(record.levelname)
+            src = record.name.split(".")[-1] if record.name else "bridge-server"
+            if src in ("__main__", "bridge_server"):
+                src = "bridge-server"
+            self._store.record(msg, level=lvl, source=src)
+        except Exception:
+            self.handleError(record)
+
+
+_bridge_log_store = _BridgeLogStore()
+_bridge_log_handler = _BridgeLoggingHandler(_bridge_log_store)
+_log.addHandler(_bridge_log_handler)
 
 
 def _safe_asdict(val: Any) -> Any:
@@ -81,22 +576,32 @@ for p in [str(CURR_DIR), str(RESEARCH_DIR), str(REPO_ROOT), str(CURR_DIR / "rese
 if sys.stdout is None:
     try:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
-    except Exception:
+    except OSError:
         pass
 if sys.stderr is None:
     try:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
-    except Exception:
+    except OSError:
         pass
 
 
-def append_log(msg: str) -> None:
-    """Safe console and diagnostic logger."""
+def append_log(
+    msg: str, level: Optional[str] = None, source: Optional[str] = None
+) -> None:
+    """Safe structured logger persisting to ring buffer, rotating file, and stderr."""
+    resolved_level, resolved_source, clean_msg = _infer_log_level_and_source(
+        msg, level=level, source=source
+    )
+    entry = _bridge_log_store.record(
+        clean_msg, level=resolved_level, source=resolved_source
+    )
     try:
-        ts = time.strftime("%Y-%m-%d %H:%M:%S")
-        sys.stderr.write(f"[{ts}] {msg}\n")
-        sys.stderr.flush()
-    except Exception:
+        if sys.stderr is not None:
+            sys.stderr.write(
+                f"[{entry['ts_iso']}] [{entry['level']}] [{entry['source']}] {entry['message']}\n"
+            )
+            sys.stderr.flush()
+    except (OSError, ValueError):
         pass
 
 
@@ -2271,6 +2776,9 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/traces/detail"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/finetune/telemetry"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/system/sidecars"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/logs"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/logs/stream"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/diagnostics/bundle"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/system/memory_status"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/models/storage"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/models/preflight_fit"): _WORKSPACE_FREE_POLICY,
@@ -8922,6 +9430,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     **_get_active_sidecar_manager().sidecar_status_summary(),
                 }
             )
+        elif path == "/api/logs":
+            self._handle_logs_query(query_params)
+        elif path == "/api/logs/stream":
+            self._handle_logs_stream(query_params)
+        elif path == "/api/diagnostics/bundle":
+            self._handle_diagnostics_bundle(query_params)
         elif path == "/api/system/memory_status":
             inc_apps = query_params.get("apps", ["0"])[0] == "1"
             st_mem = memory_optimizer.get_memory_optimizer_status(
@@ -12408,7 +12922,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             }
         )
 
-    def _handle_doctor(self) -> None:
+    def _collect_doctor_payload(self) -> Dict[str, Any]:
         # Live Deep Hardware inspection (Physical RAM, Commit Charge, VRAM, CPU ISA)
         hw = detect_system_hardware()
         deep = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
@@ -12418,25 +12932,328 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if mem.get("avail_phys_mb") is not None
             else hw.get("ram_avail_gb", hw["ram_total_gb"])
         )
+        return {
+            "platform": hw["os"],
+            "platform_os": platform_ops.get_platform_os(),
+            "python_version": sys.version.split()[0],
+            "ram": {
+                "total_gb": hw["ram_total_gb"],
+                "available_gb": avail_gb,
+                "commit_total_mb": mem.get("commit_total_mb"),
+                "commit_limit_mb": mem.get("commit_limit_mb"),
+                "commit_pct": mem.get("commit_pct"),
+            },
+            "hardware": hw,
+            "deep_hardware": deep,
+            "internet_enabled": is_internet_enabled(),
+            "factcheck_enabled": is_factcheck_enabled(),
+            "active_model": get_current_model(),
+        }
+
+    def _handle_doctor(self) -> None:
+        self._send_json(self._collect_doctor_payload())
+
+    def _redact_log_entry(
+        self, entry: Dict[str, Any], extra_secrets: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        safe_entry = dict(entry)
+        safe_entry["message"] = redact_diagnostics_text(
+            str(entry.get("message", "")), extra_secrets=extra_secrets
+        )
+        safe_entry["source"] = redact_diagnostics_text(
+            str(entry.get("source", "bridge-server")), extra_secrets=extra_secrets
+        )
+        return safe_entry
+
+    def _handle_logs_query(self, query_params: Dict[str, List[str]]) -> None:
+        level = (query_params.get("level", [""])[0] or "").strip()
+        source = (query_params.get("source", [""])[0] or "").strip()
+        q_text = (query_params.get("q", [""])[0] or "").strip()
+        try:
+            limit = int(query_params.get("limit", ["200"])[0] or 200)
+        except (ValueError, TypeError):
+            limit = 200
+        try:
+            after_id = int(query_params.get("after_id", ["0"])[0] or 0)
+        except (ValueError, TypeError):
+            after_id = 0
+
+        entries, total = _bridge_log_store.query(
+            level=level,
+            source=source,
+            q=q_text,
+            limit=limit,
+            after_id=after_id,
+        )
+        extra_secrets = _collect_known_runtime_secrets()
+        safe_entries = [
+            self._redact_log_entry(entry, extra_secrets=extra_secrets)
+            for entry in entries
+        ]
         self._send_json(
             {
-                "platform": hw["os"],
-                "platform_os": platform_ops.get_platform_os(),
-                "python_version": sys.version.split()[0],
-                "ram": {
-                    "total_gb": hw["ram_total_gb"],
-                    "available_gb": avail_gb,
-                    "commit_total_mb": mem.get("commit_total_mb"),
-                    "commit_limit_mb": mem.get("commit_limit_mb"),
-                    "commit_pct": mem.get("commit_pct"),
-                },
-                "hardware": hw,
-                "deep_hardware": deep,
-                "internet_enabled": is_internet_enabled(),
-                "factcheck_enabled": is_factcheck_enabled(),
-                "active_model": get_current_model(),
+                "success": True,
+                "entries": safe_entries,
+                "total_buffered": total,
+                "log_file": "~/.pai/logs/bridge.log",
             }
         )
+
+    def _handle_logs_stream(self, query_params: Dict[str, List[str]]) -> None:
+        sub_q = _bridge_log_store.subscribe()
+        if sub_q is None:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": f"Too many concurrent log stream clients (max {_MAX_LOG_STREAM_CLIENTS})",
+                },
+                status=429,
+            )
+            return
+
+        level = (query_params.get("level", [""])[0] or "").strip()
+        norm_lvl = (
+            _normalize_log_level(level) if level and level.upper() != "ALL" else ""
+        )
+        source_f = (query_params.get("source", [""])[0] or "").strip().lower()
+        q_f = (query_params.get("q", [""])[0] or "").strip().lower()
+        try:
+            after_id = int(query_params.get("after_id", ["0"])[0] or 0)
+        except (ValueError, TypeError):
+            after_id = 0
+        try:
+            tail = max(0, min(int(query_params.get("tail", ["100"])[0] or 100), 500))
+        except (ValueError, TypeError):
+            tail = 100
+
+        def _matches(entry: Dict[str, Any]) -> bool:
+            if norm_lvl and entry.get("level") != norm_lvl:
+                return False
+            if source_f and source_f not in str(entry.get("source", "")).lower():
+                return False
+            if q_f:
+                hay = f"{entry.get('level', '')} {entry.get('source', '')} {entry.get('message', '')}".lower()
+                if q_f not in hay:
+                    return False
+            return True
+
+        extra_secrets = _collect_known_runtime_secrets()
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self._send_cors_headers()
+            self.end_headers()
+            self.close_connection = True
+
+            last_sent_id = after_id
+            if tail > 0:
+                initial_entries, _ = _bridge_log_store.query(
+                    level=level,
+                    source=source_f,
+                    q=q_f,
+                    limit=tail,
+                    after_id=after_id,
+                )
+                for item in initial_entries:
+                    safe_item = self._redact_log_entry(
+                        item, extra_secrets=extra_secrets
+                    )
+                    payload = (
+                        f"data: {json.dumps(safe_item, ensure_ascii=False)}\n\n".encode(
+                            "utf-8"
+                        )
+                    )
+                    self.wfile.write(payload)
+                    last_sent_id = max(last_sent_id, int(item.get("id", 0)))
+                self.wfile.flush()
+            else:
+                self.wfile.write(b": connected\n\n")
+                self.wfile.flush()
+
+            last_keepalive = time.monotonic()
+            while True:
+                if getattr(self.server, "_BaseServer__shutdown_request", False):
+                    break
+                # Detect peer disconnect promptly without waiting for next keepalive
+                try:
+                    rlist, _, xlist = select.select(
+                        [self.connection], [], [self.connection], 0
+                    )
+                    if xlist:
+                        break
+                    if rlist:
+                        peek = self.connection.recv(1, socket.MSG_PEEK)
+                        if not peek:
+                            break
+                except OSError:
+                    break
+                try:
+                    entry = sub_q.get(timeout=0.25)
+                except queue.Empty:
+                    now_m = time.monotonic()
+                    if now_m - last_keepalive >= 15.0:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                        last_keepalive = now_m
+                    continue
+                eid = int(entry.get("id", 0))
+                if eid <= last_sent_id:
+                    continue
+                if not _matches(entry):
+                    continue
+                safe_entry = self._redact_log_entry(entry, extra_secrets=extra_secrets)
+                payload = (
+                    f"data: {json.dumps(safe_entry, ensure_ascii=False)}\n\n".encode(
+                        "utf-8"
+                    )
+                )
+                self.wfile.write(payload)
+                self.wfile.flush()
+                last_sent_id = eid
+                last_keepalive = time.monotonic()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            _bridge_log_store.unsubscribe(sub_q)
+
+    def _handle_diagnostics_bundle(
+        self, query_params: Optional[Dict[str, List[str]]] = None
+    ) -> None:
+        extra_secrets = _collect_known_runtime_secrets()
+        fmt = ((query_params or {}).get("format", [""])[0] or "").strip().lower()
+
+        try:
+            doctor_data = redact_diagnostics_value(
+                self._collect_doctor_payload(), extra_secrets=extra_secrets
+            )
+        except Exception as exc:
+            doctor_data = {
+                "error": redact_diagnostics_text(str(exc), extra_secrets=extra_secrets)
+            }
+
+        try:
+            sidecars_raw = {
+                "success": True,
+                **_get_active_sidecar_manager().sidecar_status_summary(),
+            }
+            sidecars_data = redact_diagnostics_value(
+                sidecars_raw, extra_secrets=extra_secrets
+            )
+        except Exception as exc:
+            sidecars_data = {
+                "error": redact_diagnostics_text(str(exc), extra_secrets=extra_secrets)
+            }
+
+        try:
+            traces_raw = _trace_collector.query_recent_spans(limit=60)
+            traces_data = redact_diagnostics_value(
+                {"success": True, "spans": traces_raw}, extra_secrets=extra_secrets
+            )
+        except Exception as exc:
+            traces_data = {
+                "error": redact_diagnostics_text(str(exc), extra_secrets=extra_secrets),
+                "spans": [],
+            }
+
+        metadata = redact_diagnostics_value(
+            {
+                "bundle_schema": "hugur-diagnostics-v1",
+                "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "app_version": get_pai_version(),
+                "platform": platform.system(),
+                "python_version": sys.version.split()[0],
+                "files": [
+                    "doctor.json",
+                    "sidecars.json",
+                    "traces.json",
+                    "bridge.log",
+                    "metadata.json",
+                ],
+            },
+            extra_secrets=extra_secrets,
+        )
+
+        if fmt == "json":
+            recent_logs, total_buffered = _bridge_log_store.query(limit=500)
+            redacted_logs = [
+                self._redact_log_entry(entry, extra_secrets=extra_secrets)
+                for entry in recent_logs
+            ]
+            json_payload = {
+                "success": True,
+                "schema_version": "1.0",
+                "bundle_schema": "hugur-diagnostics-v1",
+                "generated_at": metadata.get("generated_at", ""),
+                "app_version": metadata.get("app_version", ""),
+                "doctor": doctor_data,
+                "sidecars": sidecars_data,
+                "traces": traces_data.get("spans", []),
+                "logs": redacted_logs,
+                "log_meta": {
+                    "exported_count": len(redacted_logs),
+                    "total_buffered": total_buffered,
+                    "log_file": "~/.pai/logs/bridge.log",
+                },
+                "metadata": metadata,
+            }
+            body = json.dumps(json_payload, indent=2, ensure_ascii=False).encode(
+                "utf-8"
+            )
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self._send_cors_headers()
+                self.end_headers()
+                self.wfile.write(body)
+            except (
+                BrokenPipeError,
+                ConnectionResetError,
+                ConnectionAbortedError,
+                OSError,
+            ):
+                pass
+            return
+
+        raw_log_text = _bridge_log_store.tail_log_file(
+            max_bytes=_DIAGNOSTICS_LOG_TAIL_BYTES
+        )
+        redacted_log_text = redact_diagnostics_text(
+            raw_log_text, extra_secrets=extra_secrets
+        )
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(
+                "doctor.json", json.dumps(doctor_data, indent=2, ensure_ascii=False)
+            )
+            zf.writestr(
+                "sidecars.json", json.dumps(sidecars_data, indent=2, ensure_ascii=False)
+            )
+            zf.writestr(
+                "traces.json", json.dumps(traces_data, indent=2, ensure_ascii=False)
+            )
+            zf.writestr("bridge.log", redacted_log_text)
+            zf.writestr(
+                "metadata.json", json.dumps(metadata, indent=2, ensure_ascii=False)
+            )
+
+        zip_bytes = buf.getvalue()
+        fname = f"hugur-diagnostics-{time.strftime('%Y%m%d-%H%M%S')}.zip"
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+            self.send_header("Content-Length", str(len(zip_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self._send_cors_headers()
+            self.end_headers()
+            self.wfile.write(zip_bytes)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
 
     def _handle_projects_list(self) -> None:
         data = load_projects_data()
@@ -19358,6 +20175,11 @@ def run_bridge_server():
 
     actual_port = server.server_address[1]
     PORT = actual_port
+    append_log(
+        f"HUGUR Desktop Bridge Server active on http://{HOST}:{actual_port} (loopback verified)",
+        level="INFO",
+        source="bridge-server",
+    )
     # FINDING-01: Readiness marker for Tauri/desktop_launcher port discovery (no token in stdout)
     print(f'PAI_BRIDGE_READY {{"port": {actual_port}}}', flush=True)
     threading.Thread(
