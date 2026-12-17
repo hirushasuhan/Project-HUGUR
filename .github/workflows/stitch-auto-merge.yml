@@ -1,0 +1,38 @@
+name: Stitch Integration Pilot
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 * * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stitch-auto-merge-master
+  cancel-in-progress: false
+
+jobs:
+  integration:
+    if: github.repository == 'hirushasuhan/Project-HUGUR' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    environment: stitch-integration
+    timeout-minutes: 15
+    steps:
+      - name: Checkout trusted master snapshot only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Run negative controls
+        run: python -m unittest discover -s tools -p test_stitch_auto_merge.py -v
+      - name: Evaluate and optionally merge one eligible PR
+        env:
+          GH_TOKEN: ${{ secrets.HUGUR_STITCH_MERGE_TOKEN }}
+          HUGUR_STITCH_AUTOMERGE_ENABLED: ${{ vars.HUGUR_STITCH_AUTOMERGE_ENABLED }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "No scoped integration token configured; no merge."
+            exit 0
+          fi
+          python tools/stitch_auto_merge.py
