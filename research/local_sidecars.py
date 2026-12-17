@@ -37,6 +37,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from research import (
+        atomic_io,
         hardware_deep_probe,
         hardware_telemetry,
         ingest,
@@ -45,6 +46,7 @@ try:
     )
     from research.subprocess_win32 import no_window_kwargs
 except ModuleNotFoundError:
+    import atomic_io
     import hardware_deep_probe
     import hardware_telemetry
     import ingest
@@ -353,9 +355,7 @@ def save_external_gguf_entry(entry: Dict[str, Any]) -> bool:
     updated = [x for x in current if str(x.get("name") or "").strip().lower() != name]
     updated.append(record)
 
-    tmp = reg.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(updated, indent=2), encoding="utf-8")
-    os.replace(tmp, reg)
+    atomic_io.atomic_write_json(reg, updated, indent=2)
     return True
 
 
@@ -380,9 +380,7 @@ def remove_external_gguf_entry(model_name: str) -> bool:
     ]
     if len(kept) == len(raw):
         return False
-    tmp = reg.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(kept, indent=2), encoding="utf-8")
-    os.replace(tmp, reg)
+    atomic_io.atomic_write_json(reg, kept, indent=2)
     return True
 
 

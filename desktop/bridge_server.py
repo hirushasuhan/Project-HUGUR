@@ -5070,9 +5070,7 @@ def refresh_recommended_catalog_with_status(
 
     updated_list = list(existing.values())
     try:
-        tmp_file = cfg_file.with_suffix(".json.tmp")
-        tmp_file.write_text(json.dumps(updated_list, indent=2), encoding="utf-8")
-        os.replace(tmp_file, cfg_file)
+        _atomic_io_mod.atomic_write_json(cfg_file, updated_list, indent=2)
     except Exception:
         _log.debug(
             "refresh_recommended_catalog (line 2071) suppressed exception",
