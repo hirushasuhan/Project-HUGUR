@@ -3389,6 +3389,9 @@ def _is_known_vision_model_name(model_name: str) -> bool:
     name = (model_name or "").strip().lower()
     if not name or _is_image_gen_model_name(name):
         return False
+    # Google's gemma3:1b is text-only unless Ollama /api/show explicitly reports vision
+    if name.startswith("gemma3:1b") or name.startswith("gemma-3:1b"):
+        return False
     return any(tok in name for tok in _KNOWN_VISION_MODEL_TOKENS)
 
 
@@ -3479,6 +3482,13 @@ def model_supports_vision(model_name: str, probe_ollama: bool = True) -> bool:
         if ollama_cap is not None:
             return ollama_cap
     return False
+
+
+def is_model_vision_capable(
+    model_name: str, *, allow_ollama_probe: bool = True
+) -> bool:
+    """PR #153-compatible alias for model_supports_vision()."""
+    return model_supports_vision(model_name, probe_ollama=allow_ollama_probe)
 
 
 def is_vision_model_installed() -> bool:
@@ -5425,6 +5435,7 @@ def parse_uploaded_file_content(
     truncation_reasons: List[str] = []
     total_sheets: Optional[int] = None
     parsed_sheets: Optional[int] = None
+    page_count = 0
 
     try:
         # 1. Plain text, markdown, CSV, JSON, code files
@@ -5561,6 +5572,9 @@ def parse_uploaded_file_content(
 
         # 4. PDF Documents (.pdf) — structured parser first, stdlib stream regex fallback
         elif ext == "pdf":
+            page_count = max(
+                1, len(re.findall(rb"/Type\s*/Page\b", raw_bytes))
+            )
             structured_text = _extract_pdf_text_structured(raw_bytes)
             if structured_text is not None:
                 text = structured_text
@@ -5637,10 +5651,17 @@ def parse_uploaded_file_content(
                 "size": len(raw_bytes),
                 "char_count": len(b64_img),
                 "estimated_tokens": est_tokens,
+                "token_estimate": est_tokens,
                 "truncated": False,
                 "truncation_reason": "",
                 "total_sheets": None,
                 "parsed_sheets": None,
+                "sheet_count": 0,
+                "page_count": 0,
+                "fit_mode": "inline",
+                "recommended_fit_mode": "inline",
+                "exceeds_window": False,
+                "vault_saved": False,
                 "content": f"[ATTACHED IMAGE: {filename} (Multimodal visual data)]",
                 "image_base64": b64_img,
                 "preview": f"[Attached Image: {filename} - {round(len(raw_bytes) / 1024, 1)} KB]",
@@ -5672,10 +5693,17 @@ def parse_uploaded_file_content(
         "size": len(raw_bytes),
         "char_count": len(clean_text),
         "estimated_tokens": est_tokens,
+        "token_estimate": est_tokens,
         "truncated": truncated,
         "truncation_reason": "; ".join(truncation_reasons),
         "total_sheets": total_sheets,
         "parsed_sheets": parsed_sheets,
+        "sheet_count": int(total_sheets or 0),
+        "page_count": int(page_count or 0),
+        "fit_mode": "inline",
+        "recommended_fit_mode": "inline",
+        "exceeds_window": False,
+        "vault_saved": False,
         "content": clean_text,
         "preview": clean_text[:200] + ("..." if len(clean_text) > 200 else ""),
     }
@@ -5711,9 +5739,23 @@ def get_system_preflight() -> Dict[str, Any]:
     models_list, _ = get_all_installed_local_models()
     model_count = len(models_list)
 
-    # 3. Recommended models catalog
+    # 3. Recommended models catalog & vision capability metadata
     installed_names = {m["name"].lower() for m in models_list}
     recommended_models = load_recommended_catalog(installed_names)
+    active_m = get_current_model()
+    try:
+        active_ctx = _get_adaptive_budget(
+            is_cloud=bool(is_cloud_model(active_m)),
+            deep_mode=False,
+            has_project=False,
+        ).num_ctx
+    except Exception:
+        _log.debug(
+            "get_system_preflight: fallback context window for %s",
+            active_m,
+            exc_info=True,
+        )
+        active_ctx = 16384
 
     # 4. Hardware telemetry
     hw = detect_system_hardware()
@@ -5741,7 +5783,9 @@ def get_system_preflight() -> Dict[str, Any]:
             "count": model_count,
             "installed": models_list,
             "recommended": recommended_models,
-            "active_model": get_current_model(),
+            "active_model": active_m,
+            "vision_ready": is_vision_model_installed(),
+            "active_context_window": active_ctx,
             "storage_path": get_model_storage_path(),
             "storage": get_disk_free_for_path(get_model_storage_path()),
         },
@@ -9694,11 +9738,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             self._send_json({"success": True, "aborted": True, "task_id": task_id})
             return
-            # 1b. Parse Uploaded Document Attachment (docs, txt, pdf, excel, md)
+        # 1b. Parse Uploaded Document/Image Attachment (PR #153-compatible response contract)
         elif path == "/api/chat/parse_file":
             import base64
 
             fname = body.get("name") or body.get("filename") or "document.txt"
+            req_session_id = str(body.get("session_id") or "default_session")
+            req_source = str(body.get("source") or "picker")
+            req_model = str(body.get("model") or get_current_model() or "").strip()
             b64_data = body.get("base64") or body.get("data") or ""
             if b64_data:
                 if "," in b64_data:
@@ -9716,6 +9763,31 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 raw_bytes = raw_text.encode("utf-8")
 
             res = parse_uploaded_file_content(fname, raw_bytes)
+            if res.get("success"):
+                try:
+                    active_ctx = _get_adaptive_budget(
+                        is_cloud=bool(is_cloud_model(req_model)),
+                        deep_mode=False,
+                        has_project=False,
+                    ).num_ctx
+                except Exception:
+                    _log.debug(
+                        "/api/chat/parse_file: fallback context window for %s",
+                        req_model,
+                        exc_info=True,
+                    )
+                    active_ctx = 16384
+                tok_est = int(
+                    res.get("token_estimate") or res.get("estimated_tokens") or 0
+                )
+                res.setdefault("attachment_id", "")
+                res.setdefault("session_id", req_session_id)
+                res.setdefault("source", req_source)
+                res.setdefault("context_window", active_ctx)
+                res["exceeds_window"] = bool(tok_est > active_ctx)
+                res.setdefault("thumbnail_url", "")
+                res.setdefault("preview_url", "")
+                res.setdefault("vault_saved", False)
             self._send_json(res)
         # 2. Local Model Pull (Download)
         elif path == "/api/models/pull":
@@ -12257,12 +12329,31 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _build_status_payload(self) -> Dict[str, Any]:
         p_data = load_projects_data()
+        active_m = get_current_model()
+        try:
+            active_ctx = _get_adaptive_budget(
+                is_cloud=bool(is_cloud_model(active_m)),
+                deep_mode=False,
+                has_project=bool(p_data.get("active_project", "")),
+            ).num_ctx
+        except Exception:
+            _log.debug(
+                "_build_status_payload: fallback context window for %s",
+                active_m,
+                exc_info=True,
+            )
+            active_ctx = 16384
         return {
             "version": get_pai_version(),
-            "active_model": get_current_model(),
+            "active_model": active_m,
             "active_project": p_data.get("active_project", ""),
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
+            "vision_ready": is_vision_model_installed(),
+            "active_model_vision": model_supports_vision(
+                active_m, probe_ollama=False
+            ),
+            "active_context_window": active_ctx,
             "status": "ready",
         }
 
@@ -12454,12 +12545,37 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         local_models, ollama_online = get_all_installed_local_models()
         # Return only cloud models that have active API keys configured
         cloud_models = [cm for cm in list_available_cloud_models() if cm.get("has_key")]
+        for cm in cloud_models:
+            cm["supports_vision"] = model_supports_vision(
+                cm.get("id") or cm.get("model") or cm.get("name") or "",
+                probe_ollama=False,
+            )
+        active_m = get_current_model()
+        vision_ready = any(m.get("supports_vision") for m in local_models) or (
+            is_internet_enabled()
+            and any(cm.get("supports_vision") for cm in cloud_models)
+        )
+        try:
+            active_ctx = _get_adaptive_budget(
+                is_cloud=bool(is_cloud_model(active_m)),
+                deep_mode=False,
+                has_project=False,
+            ).num_ctx
+        except Exception:
+            _log.debug(
+                "_handle_get_models: fallback context window for %s",
+                active_m,
+                exc_info=True,
+            )
+            active_ctx = 16384
         self._send_json(
             {
                 "ollama_online": ollama_online,
                 "local_models": local_models,
                 "cloud_models": cloud_models,
-                "active_model": get_current_model(),
+                "active_model": active_m,
+                "vision_ready": vision_ready,
+                "active_context_window": active_ctx,
             }
         )
 
@@ -14719,6 +14835,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if attachments and isinstance(attachments, list):
             att_blocks = []
             for att in attachments:
+                if not isinstance(att, dict):
+                    continue
                 a_name = att.get("name") or att.get("filename") or "document"
                 a_type = att.get("type", "file")
                 b64_img = att.get("image_base64")
@@ -16402,6 +16520,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         local_target = resolve_local_virtual_model(
                             model, installed_names
                         )
+                        if images_for_ollama and not model_supports_vision(
+                            local_target, probe_ollama=False
+                        ):
+                            vision_local = next(
+                                (
+                                    n
+                                    for n in installed_names
+                                    if model_supports_vision(n, probe_ollama=False)
+                                ),
+                                None,
+                            )
+                            if vision_local:
+                                local_target = vision_local
                         ok_l, res_l, actual_model_used = _execute_local_with_failover(
                             local_target,
                             installed_names,
