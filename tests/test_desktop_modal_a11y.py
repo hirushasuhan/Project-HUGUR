@@ -154,11 +154,11 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
         self.assertIn("btn-toggle-key-visibility", self.all_id_set)
         self.assertIn("btn-toggle-modal-key-visibility", self.all_id_set)
 
-    def test_all_11_modals_have_required_dialog_aria_attributes(self):
+    def test_all_10_modals_have_required_dialog_aria_attributes(self):
         self.assertEqual(
             len(self.inspector.modals),
-            11,
-            f"Expected 11 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
+            10,
+            f"Expected 10 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
         )
         alertdialog_ids = {"model-delete-confirm-modal", "api-key-remove-modal"}
         expected_describedby = {
@@ -439,7 +439,6 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         remaining = [
             "preflight-modal",
             "model-delete-confirm-modal",
-            "cowork-task-modal",
             "writing-style-modal",
             "api-key-modal",
             "api-key-remove-modal",
