@@ -13773,11 +13773,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     safe_item = self._redact_log_entry(
                         item, extra_secrets=extra_secrets
                     )
-                    payload = (
-                        f"data: {json.dumps(safe_item, ensure_ascii=False)}\n\n".encode(
-                            "utf-8"
-                        )
-                    )
+                    payload = f"data: {json.dumps(safe_item, ensure_ascii=False)}\n\n".encode()
                     self.wfile.write(payload)
                     last_sent_id = max(last_sent_id, int(item.get("id", 0)))
                 self.wfile.flush()
@@ -13818,9 +13814,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     continue
                 safe_entry = self._redact_log_entry(entry, extra_secrets=extra_secrets)
                 payload = (
-                    f"data: {json.dumps(safe_entry, ensure_ascii=False)}\n\n".encode(
-                        "utf-8"
-                    )
+                    f"data: {json.dumps(safe_entry, ensure_ascii=False)}\n\n".encode()
                 )
                 self.wfile.write(payload)
                 self.wfile.flush()
@@ -15517,13 +15511,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "jobs": _hub_download_mgr.list_jobs(),
                 "ts": time.time(),
             }
-            self.wfile.write(f"data: {json.dumps(init_payload)}\n\n".encode("utf-8"))
+            self.wfile.write(f"data: {json.dumps(init_payload)}\n\n".encode())
             self.wfile.flush()
             deadline = time.time() + 120.0
             while time.time() < deadline:
                 try:
                     ev = sub_q.get(timeout=5.0)
-                    self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode("utf-8"))
+                    self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode())
                     self.wfile.flush()
                 except _queue.Empty:
                     # Heartbeat comment to keep stream alive and detect client disconnect
