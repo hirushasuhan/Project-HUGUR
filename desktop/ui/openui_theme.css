@@ -108,6 +108,12 @@
   overflow-x: auto;
 }
 
+.hugur-openui-source-pre:focus-visible,
+.a11y-scroll-region:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 0;
+}
+
 /* Map OpenUI theme tokens to HUGUR shared tokens in Dark Mode */
 :root[data-theme="dark"] .hugur-openui-root,
 :root[data-theme="dark"] .hugur-openui-root > * {

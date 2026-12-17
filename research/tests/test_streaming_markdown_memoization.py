@@ -220,6 +220,8 @@ function buildRuntime({ onDomWrite, onFormatMarkdown } = {}) {
   const fnNames = [
     "sanitizeUrl",
     "escapeHtml",
+    "renderScrollableCodeRegion",
+    "renderAccessibleTable",
     "_renderColorProgressBar",
     "_applyInlineMd",
     "_isMdTableRow",
