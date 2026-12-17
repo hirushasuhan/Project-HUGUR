@@ -6468,7 +6468,27 @@ async function streamChatJobUntilComplete(taskId) {
         cancelScheduledRender();
         if (!activeChatJobs.has(taskId)) return;
         const errText = payload.error || "Execution error in background engine";
-        finalizeFailedChatJob(taskId, jobInfo, errText);
+        if (typeof finalizeFailedChatJob === "function") {
+          finalizeFailedChatJob(taskId, jobInfo, errText);
+        } else {
+          activeChatJobs.delete(taskId);
+          const errorRecord = {
+            role: "assistant",
+            status: "error",
+            errorText: errText,
+            text: "",
+            userPrompt: jobInfo.promptToSend,
+            timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          };
+          if (typeof saveTurnToSessionById === "function") {
+            saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
+          }
+          if (typeof updateAssistantError === "function") {
+            updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend);
+          }
+          if (typeof renderChatHistorySidebar === "function") renderChatHistorySidebar();
+          if (typeof setSendButtonState === "function") setSendButtonState("idle");
+        }
       }
     };
 
