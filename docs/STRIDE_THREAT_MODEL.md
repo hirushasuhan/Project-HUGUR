@@ -118,6 +118,23 @@ Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIA
 ---
 
 
+### T88 and T89 — Six-category review of MCP import and chat-job isolation
+
+| Threat | STRIDE category | Implemented control and verification | Residual gap |
+|---|---|---|---|
+| T88 | Spoofing | The existing B1 token protects import/probe routes; `parse_mcp_json_config` validates transport and endpoint before use (`test_mcp_and_plugin_ecosystem.py`). | An explicitly approved MCP server can still identify itself or its tools falsely. |
+| T88 | Tampering | Command/URL validation and escaped tool metadata limit config and DOM tampering (`test_mcp_and_plugin_ecosystem.py`). | A user-approved server can change its tool descriptions after a probe. |
+| T88 | Repudiation | Probe/import return explicit results and require `confirm: true` (`test_mcp_and_plugin_ecosystem.py`). | These responses are not a durable, tamper-evident approval audit. |
+| T88 | Information disclosure | Secret-like env values and auth headers are vaulted rather than persisted in `mcp_servers.json` (`test_mcp_and_plugin_ecosystem.py`). | An approved runtime server receives its configured secrets and can disclose them. |
+| T88 | Denial of service | Probe lifetime is capped at 15 seconds and its child is terminated on cleanup (`test_mcp_and_plugin_ecosystem.py`). | A subsequently connected external MCP server can still be slow or unavailable. |
+| T88 | Elevation of privilege | Shell command/SSRF validation and explicit import/probe confirmation narrow execution paths (`test_mcp_and_plugin_ecosystem.py`). | An approved STDIO server runs with the local user's OS privileges. |
+| T89 | Spoofing | Chat-job routes retain B1 bridge authentication; `GET /api/chat/jobs` exposes bounded job metadata (`test_chat_job_isolation.py`). | A local client holding the bridge token is not a distinct principal per chat session. |
+| T89 | Tampering | Abort preserves non-empty partial text and guards against late event writes (`test_chat_job_isolation.py`). | Process termination before persistence can still lose in-memory output. |
+| T89 | Repudiation | Job status and event counts are observable while the bridge runs (`test_chat_job_isolation.py`). | In-memory job state is not a durable audit across bridge restarts. |
+| T89 | Information disclosure | The jobs listing omits raw events (`test_chat_job_isolation.py`). | An authenticated same-user client can still read session data through existing B1 routes. |
+| T89 | Denial of service | Per-task cancellation avoids aborting unrelated chat jobs; cloud cancellation avoids local fallback (`test_chat_job_isolation.py`). | A bridge process crash still interrupts all active jobs. |
+| T89 | Elevation of privilege | Task-scoped stop/abort only changes chat execution state (`test_chat_job_isolation.py`). | B1 token possession remains the authority boundary; this feature adds no separate per-session grant. |
+
 ### T71 — Desktop incremental DAG reconciliation, session DOM rendering, and chat history persistence (B1 / B7)
 
 | STRIDE category | Risk and control |
