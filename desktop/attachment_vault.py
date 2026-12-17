@@ -16,6 +16,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -71,6 +72,34 @@ _STOPWORDS = frozenset({
 
 class VaultSecurityError(ValueError):
     """Raised when an attachment fails path containment, quota, size, or MIME checks."""
+
+
+def _is_symlink_or_reparse(path: Path) -> bool:
+    """Return True if *path* is a symlink or a Windows junction / reparse point.
+
+    Always inspects the unresolved path via ``os.lstat`` so links pointing either
+    inside or outside the vault are caught before ``Path.resolve()``.
+    """
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        # Fail closed on unexpected stat errors (e.g. broken reparse/permission issues)
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    if attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    if callable(is_junction):
+        try:
+            if is_junction():
+                return True
+        except OSError:
+            return True
+    return False
 
 
 def sanitize_session_id(session_id: Optional[str]) -> str:
@@ -684,36 +713,68 @@ class AttachmentVault:
     def _safe_session_dir(self, session_id: str, create: bool = False) -> Path:
         clean_sid = sanitize_session_id(session_id)
         root_resolved = self._ensure_root()
-        target = (root_resolved / clean_sid).resolve()
+        raw_target = root_resolved / clean_sid
+        if _is_symlink_or_reparse(raw_target):
+            raise VaultSecurityError("Symlinked or reparse-point session directory rejected.")
+        target = raw_target.resolve()
         if not target.is_relative_to(root_resolved) or target == root_resolved:
             raise VaultSecurityError("Session path escaped attachment vault root.")
-        if target.is_symlink():
-            raise VaultSecurityError("Symlinked session directory rejected.")
+        if os.path.normcase(str(target)) != os.path.normcase(str(raw_target)):
+            raise VaultSecurityError("Session path resolved outside expected session identity.")
         if create:
             target.mkdir(parents=True, exist_ok=True)
+            if _is_symlink_or_reparse(raw_target):
+                raise VaultSecurityError("Symlinked or reparse-point session directory rejected.")
         return target
 
     def _safe_attachment_dir(self, session_id: str, attachment_id: str, create: bool = False) -> Path:
         clean_aid = validate_attachment_id(attachment_id)
         ses_dir = self._safe_session_dir(session_id, create=create)
-        target = (ses_dir / clean_aid).resolve()
+        raw_target = ses_dir / clean_aid
+        if _is_symlink_or_reparse(raw_target):
+            raise VaultSecurityError("Symlinked or reparse-point attachment directory rejected.")
+        target = raw_target.resolve()
         if not target.is_relative_to(ses_dir) or target == ses_dir:
             raise VaultSecurityError("Attachment path escaped session vault directory.")
-        if target.is_symlink():
-            raise VaultSecurityError("Symlinked attachment directory rejected.")
+        if os.path.normcase(str(target)) != os.path.normcase(str(raw_target)):
+            raise VaultSecurityError("Attachment path resolved outside expected attachment identity.")
         if create:
             target.mkdir(parents=True, exist_ok=True)
+            if _is_symlink_or_reparse(raw_target):
+                raise VaultSecurityError("Symlinked or reparse-point attachment directory rejected.")
         return target
+
+    def _safe_attachment_file(self, att_dir: Path, filename: str) -> Optional[Path]:
+        if not filename or "/" in filename or "\\" in filename or ".." in filename or "\x00" in filename:
+            return None
+        raw_path = att_dir / filename
+        if _is_symlink_or_reparse(raw_path):
+            return None
+        resolved = raw_path.resolve()
+        if not resolved.is_relative_to(att_dir):
+            return None
+        if os.path.normcase(str(resolved)) != os.path.normcase(str(raw_path)):
+            return None
+        if not resolved.is_file():
+            return None
+        return resolved
 
     def get_session_usage_bytes(self, session_id: str) -> int:
         ses_dir = self._safe_session_dir(session_id, create=False)
         if not ses_dir.is_dir():
             return 0
         total = 0
-        for p in ses_dir.rglob("*"):
-            if p.is_file() and not p.is_symlink():
+        for dirpath, dirnames, filenames in os.walk(ses_dir, followlinks=False):
+            cur = Path(dirpath)
+            dirnames[:] = [d for d in dirnames if not _is_symlink_or_reparse(cur / d)]
+            for fname in filenames:
+                p = cur / fname
+                if _is_symlink_or_reparse(p):
+                    continue
                 try:
-                    total += p.stat().st_size
+                    st = os.lstat(p)
+                    if stat.S_ISREG(st.st_mode):
+                        total += st.st_size
                 except OSError:
                     pass
         return total
@@ -839,8 +900,8 @@ class AttachmentVault:
             att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
         except VaultSecurityError:
             return None
-        meta_path = att_dir / "meta.json"
-        if not meta_path.is_file() or meta_path.is_symlink():
+        meta_path = self._safe_attachment_file(att_dir, "meta.json")
+        if meta_path is None:
             return None
         try:
             return json.loads(meta_path.read_text(encoding="utf-8"))
@@ -854,10 +915,8 @@ class AttachmentVault:
             return None
         att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
         orig_name = str(meta.get("original_file") or "")
-        if not orig_name or "/" in orig_name or "\\" in orig_name or ".." in orig_name:
-            return None
-        orig_path = (att_dir / orig_name).resolve()
-        if not orig_path.is_relative_to(att_dir) or not orig_path.is_file() or orig_path.is_symlink():
+        orig_path = self._safe_attachment_file(att_dir, orig_name)
+        if orig_path is None:
             return None
         b64 = base64.b64encode(orig_path.read_bytes()).decode("ascii")
         return b64, str(meta.get("mime_type") or "image/png")
@@ -869,10 +928,8 @@ class AttachmentVault:
             return None
         att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
         thumb_name = str(meta.get("thumb_file") or meta.get("original_file") or "")
-        if not thumb_name or "/" in thumb_name or "\\" in thumb_name or ".." in thumb_name:
-            return None
-        thumb_path = (att_dir / thumb_name).resolve()
-        if not thumb_path.is_relative_to(att_dir) or not thumb_path.is_file() or thumb_path.is_symlink():
+        thumb_path = self._safe_attachment_file(att_dir, thumb_name)
+        if thumb_path is None:
             return None
         mime = str(meta.get("thumb_mime") or meta.get("mime_type") or "image/png")
         return thumb_path.read_bytes(), mime
@@ -880,8 +937,8 @@ class AttachmentVault:
     def load_document_text(self, session_id: str, attachment_id: str) -> Optional[str]:
         """Load full parsed document text from vault."""
         att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
-        parsed_path = (att_dir / "parsed.txt").resolve()
-        if not parsed_path.is_relative_to(att_dir) or not parsed_path.is_file() or parsed_path.is_symlink():
+        parsed_path = self._safe_attachment_file(att_dir, "parsed.txt")
+        if parsed_path is None:
             return None
         return parsed_path.read_text(encoding="utf-8", errors="replace")
 
@@ -895,8 +952,8 @@ class AttachmentVault:
     ) -> List[Dict[str, Any]]:
         """Retrieve top-k relevant document chunks locally for query-time context injection."""
         att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
-        chunks_path = (att_dir / "chunks.json").resolve()
-        if not chunks_path.is_relative_to(att_dir) or not chunks_path.is_file() or chunks_path.is_symlink():
+        chunks_path = self._safe_attachment_file(att_dir, "chunks.json")
+        if chunks_path is None:
             text = self.load_document_text(session_id, attachment_id) or ""
             if not text:
                 return []
@@ -950,7 +1007,7 @@ class AttachmentVault:
                     continue
         removed = 0
         for child in list(root_resolved.iterdir()):
-            if child.is_symlink() or not child.is_dir():
+            if _is_symlink_or_reparse(child) or not child.is_dir():
                 continue
             if child.name in keep_set:
                 continue

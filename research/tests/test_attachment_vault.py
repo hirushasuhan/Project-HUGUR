@@ -188,6 +188,147 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
         self.assertIsNone(self.vault.get_metadata("session_abc", "../../etc/passwd"))
         self.assertIsNone(self.vault.load_thumbnail_bytes("session_abc", "not-a-valid-uuid"))
 
+    def test_negative_control_symlink_in_vault_and_out_of_vault_rejected(self):
+        """Symlinks targeting another in-vault session/attachment or outside the vault must be rejected before resolve()."""
+        import stat as stat_mod
+        from types import SimpleNamespace
+
+        png_bytes = _make_valid_png_bytes(16, 16)
+        victim_meta = self.vault.save_attachment("session_victim", "secret.png", png_bytes)
+        victim_aid = victim_meta["attachment_id"]
+        victim_doc = self.vault.save_attachment("session_victim", "notes.txt", b"TOP_SECRET_VICTIM_NOTE")
+        victim_doc_aid = victim_doc["attachment_id"]
+
+        vault_root = self.vault._ensure_root()
+        victim_session_dir = vault_root / "session_victim"
+        victim_att_dir = victim_session_dir / victim_aid
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as outside_tmp:
+            outside_dir = Path(outside_tmp)
+            outside_file = outside_dir / "outside_secret.txt"
+            outside_file.write_text("OUTSIDE_SECRET_PAYLOAD", encoding="utf-8")
+
+            # 1. Session directory symlink targeting ANOTHER session inside the vault
+            in_vault_session_link = vault_root / "session_alias"
+            # 2. Session directory symlink targeting OUTSIDE the vault
+            out_vault_session_link = vault_root / "session_escape"
+            # 3. Attachment directory symlink inside a real session targeting another in-vault attachment
+            attacker_session_dir = self.vault._safe_session_dir("session_attacker", create=True)
+            in_vault_att_aid = "a" * 32
+            in_vault_att_link = attacker_session_dir / in_vault_att_aid
+            # 4. Attachment directory symlink targeting OUTSIDE the vault
+            out_vault_att_aid = "b" * 32
+            out_vault_att_link = attacker_session_dir / out_vault_att_aid
+
+            symlinks_created = False
+            try:
+                in_vault_session_link.symlink_to(victim_session_dir, target_is_directory=True)
+                out_vault_session_link.symlink_to(outside_dir, target_is_directory=True)
+                in_vault_att_link.symlink_to(victim_att_dir, target_is_directory=True)
+                out_vault_att_link.symlink_to(outside_dir, target_is_directory=True)
+                symlinks_created = True
+            except (OSError, NotImplementedError):
+                # Fallback for unprivileged Windows environments without SeCreateSymbolicLinkPrivilege
+                symlinks_created = False
+
+            if symlinks_created:
+                # Session-level in-vault symlink must NOT cross session identity
+                with self.assertRaises(VaultSecurityError):
+                    self.vault._safe_session_dir("session_alias", create=False)
+                with self.assertRaises(VaultSecurityError):
+                    self.vault._safe_attachment_dir("session_alias", victim_aid, create=False)
+                with self.assertRaises(VaultSecurityError):
+                    self.vault.save_attachment("session_alias", "new.txt", b"hello")
+                with self.assertRaises(VaultSecurityError):
+                    self.vault.load_document_text("session_alias", victim_doc_aid)
+                self.assertIsNone(self.vault.get_metadata("session_alias", victim_aid))
+                self.assertIsNone(self.vault.load_image_base64("session_alias", victim_aid))
+                self.assertIsNone(self.vault.load_thumbnail_bytes("session_alias", victim_aid))
+                self.assertEqual(self.vault.delete_session("session_alias"), 0)
+                self.assertTrue(victim_session_dir.is_dir())
+
+                # Session-level out-of-vault symlink must be rejected
+                with self.assertRaises(VaultSecurityError):
+                    self.vault._safe_session_dir("session_escape", create=False)
+                with self.assertRaises(VaultSecurityError):
+                    self.vault.save_attachment("session_escape", "new.txt", b"hello")
+                self.assertEqual(self.vault.delete_session("session_escape"), 0)
+                self.assertTrue(outside_file.is_file())
+
+                # Attachment-level in-vault symlink must NOT cross attachment identity
+                with self.assertRaises(VaultSecurityError):
+                    self.vault._safe_attachment_dir("session_attacker", in_vault_att_aid, create=False)
+                self.assertIsNone(self.vault.get_metadata("session_attacker", in_vault_att_aid))
+                self.assertIsNone(self.vault.load_image_base64("session_attacker", in_vault_att_aid))
+                self.assertIsNone(self.vault.load_thumbnail_bytes("session_attacker", in_vault_att_aid))
+                self.assertFalse(self.vault.delete_attachment("session_attacker", in_vault_att_aid))
+                self.assertTrue(victim_att_dir.is_dir())
+
+                # Attachment-level out-of-vault symlink must be rejected
+                with self.assertRaises(VaultSecurityError):
+                    self.vault._safe_attachment_dir("session_attacker", out_vault_att_aid, create=False)
+                self.assertIsNone(self.vault.get_metadata("session_attacker", out_vault_att_aid))
+
+                # File-level symlinks inside a real attachment dir (in-vault and out-of-vault) must be rejected
+                real_doc_meta = self.vault.save_attachment("session_attacker", "real.txt", b"normal text")
+                real_doc_dir = attacker_session_dir / real_doc_meta["attachment_id"]
+                parsed_txt = real_doc_dir / "parsed.txt"
+                parsed_txt.unlink()
+                parsed_txt.symlink_to(victim_session_dir / victim_doc_aid / "parsed.txt")
+                self.assertIsNone(self.vault.load_document_text("session_attacker", real_doc_meta["attachment_id"]))
+
+                parsed_txt.unlink()
+                parsed_txt.symlink_to(outside_file)
+                self.assertIsNone(self.vault.load_document_text("session_attacker", real_doc_meta["attachment_id"]))
+            else:
+                # Exercise the pre-resolution lstat guard directly via mocked symlink mode
+                real_lstat = os.lstat
+
+                def _fake_symlink_lstat(p):
+                    if Path(p).name in ("session_alias", in_vault_att_aid):
+                        return SimpleNamespace(st_mode=stat_mod.S_IFLNK | 0o777)
+                    return real_lstat(p)
+
+                with patch("desktop.attachment_vault.os.lstat", side_effect=_fake_symlink_lstat):
+                    with self.assertRaises(VaultSecurityError):
+                        self.vault._safe_session_dir("session_alias", create=False)
+                    with self.assertRaises(VaultSecurityError):
+                        self.vault._safe_attachment_dir("session_attacker", in_vault_att_aid, create=False)
+
+    def test_negative_control_windows_reparse_point_junction_rejected(self):
+        """Windows directory junctions / reparse points (FILE_ATTRIBUTE_REPARSE_POINT) must be rejected before resolve()."""
+        import stat as stat_mod
+        from types import SimpleNamespace
+
+        # Create real directories so Path.resolve() would otherwise succeed silently
+        ses_dir = self.vault._safe_session_dir("session_junction", create=True)
+        att_aid = "c" * 32
+        att_dir = self.vault._safe_attachment_dir("session_junction", att_aid, create=True)
+        (att_dir / "meta.json").write_text(json.dumps({"attachment_id": att_aid}), encoding="utf-8")
+
+        real_lstat = os.lstat
+        reparse_flag = getattr(stat_mod, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+        def _fake_session_reparse(p):
+            if Path(p) == ses_dir:
+                return SimpleNamespace(st_mode=stat_mod.S_IFDIR | 0o755, st_file_attributes=reparse_flag)
+            return real_lstat(p)
+
+        with patch("desktop.attachment_vault.os.lstat", side_effect=_fake_session_reparse):
+            with self.assertRaises(VaultSecurityError):
+                self.vault._safe_session_dir("session_junction", create=False)
+            self.assertIsNone(self.vault.get_metadata("session_junction", att_aid))
+
+        def _fake_att_reparse(p):
+            if Path(p) == att_dir:
+                return SimpleNamespace(st_mode=stat_mod.S_IFDIR | 0o755, st_file_attributes=reparse_flag)
+            return real_lstat(p)
+
+        with patch("desktop.attachment_vault.os.lstat", side_effect=_fake_att_reparse):
+            with self.assertRaises(VaultSecurityError):
+                self.vault._safe_attachment_dir("session_junction", att_aid, create=False)
+            self.assertIsNone(self.vault.get_metadata("session_junction", att_aid))
+
     def test_negative_control_mime_spoofing_rejected(self):
         # Plain text or Windows PE header pretending to be a PNG
         with self.assertRaises(VaultSecurityError):
