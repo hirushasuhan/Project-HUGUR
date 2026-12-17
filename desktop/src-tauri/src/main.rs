@@ -366,6 +366,18 @@ fn resolve_active_version() -> String {
 }
 
 #[tauri::command]
+fn get_engine_status(state: tauri::State<AppState>) -> Result<serde_json::Value, String> {
+    let ver = resolve_active_version();
+    let port = *state.bridge_port.lock().map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "status": "ready",
+        "version": ver,
+        "framework": "Tauri 2.0 (Rust)",
+        "loopback": format!("127.0.0.1:{}", port)
+    }))
+}
+
+#[tauri::command]
 fn app_window_minimize(window: tauri::Window) {
     let _ = window.minimize();
 }
@@ -737,6 +749,7 @@ fn main() {
             main_revealed: AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![
+            get_engine_status,
             get_bridge_config,
             set_window_theme,
             set_startup_progress,

@@ -724,3 +724,74 @@ def open_portal_folder_dialog(
         if status == "cancelled":
             return None, "cancelled"
     return None, "unavailable"
+
+
+def send_desktop_notification(
+    title: str,
+    body: str,
+    urgency: str = "normal",
+    timeout: float = 3.0,
+) -> bool:
+    """Sends a native Linux desktop notification via org.freedesktop.Notifications or notify-send."""
+    clean_title = _sanitize_text(title or "HUGUR Studio", max_len=160)
+    clean_body = _sanitize_text(body or "", max_len=512)
+    urg_map = {"low": 0, "normal": 1, "critical": 2}
+    urg_byte = urg_map.get(str(urgency or "normal").lower(), 1)
+
+    if is_dbus_session_available():
+        gdbus = _resolve_trusted_linux_binary("gdbus")
+        if gdbus is not None:
+            try:
+                proc = subprocess.run(
+                    [
+                        str(gdbus),
+                        "call",
+                        "--session",
+                        "--dest",
+                        "org.freedesktop.Notifications",
+                        "--object-path",
+                        "/org/freedesktop/Notifications",
+                        "--method",
+                        "org.freedesktop.Notifications.Notify",
+                        "HUGUR Studio",
+                        "0",
+                        "dialog-information",
+                        clean_title,
+                        clean_body,
+                        "[]",
+                        f"{{'urgency': <byte {urg_byte}>}}",
+                        "5000",
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                )
+                if proc.returncode == 0:
+                    return True
+            except Exception:
+                pass
+
+    notify_send = _resolve_trusted_linux_binary("notify-send")
+    if notify_send is not None and detect_session_type() != "headless":
+        urg_str = urgency if urgency in ("low", "normal", "critical") else "normal"
+        try:
+            proc = subprocess.run(
+                [
+                    str(notify_send),
+                    "-a",
+                    "HUGUR Studio",
+                    "-u",
+                    urg_str,
+                    clean_title,
+                    clean_body,
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            return proc.returncode == 0
+        except Exception:
+            pass
+    return False
