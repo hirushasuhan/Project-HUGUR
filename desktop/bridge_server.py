@@ -365,6 +365,8 @@ def _create_thread_pool(max_workers: int, thread_name_prefix: str) -> Any:
 
 
 workspace_guard = _LazyModuleProxy("workspace_guard", loader=_import_desktop_module)
+_subprocess_win32_mod = _LazyModuleProxy("subprocess_win32")
+no_window_kwargs = _LazySymbolProxy(_subprocess_win32_mod, "no_window_kwargs")
 _cloud_ai_mod = _LazyModuleProxy("cloud_ai")
 _service_manager_mod = _LazyModuleProxy("service_manager")
 OLLAMA_LOOPBACK_ENDPOINT = _LazySymbolProxy(
@@ -4927,13 +4929,15 @@ def detect_system_hardware() -> Dict[str, Any]:
             } | ConvertTo-Json
             """
             enc = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
-            flags = 0x08000000  # CREATE_NO_WINDOW
             raw = subprocess.check_output(
                 ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
-                creationflags=flags,
-                stdin=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=12.0,
+                **no_window_kwargs(
+                    {
+                        "stdin": subprocess.DEVNULL,
+                        "stderr": subprocess.DEVNULL,
+                        "timeout": 12.0,
+                    }
+                ),
             ).decode("utf-8", errors="replace")
             idx = raw.find("{")
             if idx != -1:
@@ -6595,29 +6599,82 @@ GITHUB_REPO_OWNER = "hirushasuhan"
 GITHUB_REPO_NAME = "Project-HUGUR"
 
 
-def _parse_semver_tuple(v: str) -> Tuple[int, int, int, str]:
-    cleaned = v.strip().lstrip("vV")
-    m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?", cleaned)
-    if not m:
-        return (0, 0, 0, "")
-    maj, minr, pat, pre = m.groups()
-    return (int(maj), int(minr), int(pat), pre or "")
+try:
+    from desktop.apply_pending_update import (
+        _MAX_UNCOMPRESSED_ZIP_BYTES as _MAX_UPDATE_ZIP_BYTES,
+    )
+    from desktop.apply_pending_update import (
+        _STRICT_SEMVER_RE as _STRICT_SEMVER_RE,
+    )
+    from desktop.apply_pending_update import (
+        _extract_zip_bounded as _extract_update_zip_bounded,
+    )
+    from desktop.apply_pending_update import (
+        _find_trust_root as _apu_find_trust_root,
+    )
+    from desktop.apply_pending_update import (
+        _is_valid_semver as _apu_is_valid_semver,
+    )
+    from desktop.apply_pending_update import (
+        _parse_semver as _parse_semver_tuple,
+    )
+    from desktop.apply_pending_update import (
+        _read_legacy_version as _apu_read_legacy_version,
+    )
+    from desktop.apply_pending_update import (
+        _semver_sort_key,
+    )
+    from desktop.apply_pending_update import (
+        _validate_zip_safety as _apu_validate_zip_safety,
+    )
+    from desktop.apply_pending_update import (
+        get_pai_install_dir as _apu_get_pai_install_dir,
+    )
+    from desktop.apply_pending_update import (
+        resolve_active_release_dir as _apu_resolve_active_release_dir,
+    )
+except ImportError:
+    from apply_pending_update import (
+        _MAX_UNCOMPRESSED_ZIP_BYTES as _MAX_UPDATE_ZIP_BYTES,
+    )
+    from apply_pending_update import (
+        _STRICT_SEMVER_RE as _STRICT_SEMVER_RE,
+    )
+    from apply_pending_update import (
+        _extract_zip_bounded as _extract_update_zip_bounded,
+    )
+    from apply_pending_update import (
+        _find_trust_root as _apu_find_trust_root,
+    )
+    from apply_pending_update import (
+        _is_valid_semver as _apu_is_valid_semver,
+    )
+    from apply_pending_update import (
+        _parse_semver as _parse_semver_tuple,
+    )
+    from apply_pending_update import (
+        _read_legacy_version as _apu_read_legacy_version,
+    )
+    from apply_pending_update import (
+        _semver_sort_key,
+    )
+    from apply_pending_update import (
+        _validate_zip_safety as _apu_validate_zip_safety,
+    )
+    from apply_pending_update import (
+        get_pai_install_dir as _apu_get_pai_install_dir,
+    )
+    from apply_pending_update import (
+        resolve_active_release_dir as _apu_resolve_active_release_dir,
+    )
 
 
-def _semver_sort_key(v: str) -> Tuple[int, int, int, int, Tuple[Tuple[int, Any], ...]]:
-    """SemVer 2.0.0 comparison key handling numeric prerelease parts (beta.10 > beta.3)."""
-    maj, minr, pat, pre = _parse_semver_tuple(v)
-    is_stable = 1 if not pre else 0
-    pre_parts: List[Tuple[int, Any]] = []
-    if pre:
-        for tok in re.split(r"[.-]", pre):
-            if not tok:
-                continue
-            if tok.isdigit():
-                pre_parts.append((0, int(tok)))
-            else:
-                pre_parts.append((1, tok.lower()))
-    return (maj, minr, pat, is_stable, tuple(pre_parts))
+def _strip_v_prefix(tag: str) -> str:
+    """Strip a single optional leading 'v' or 'V' prefix from a GitHub release tag."""
+    cleaned = str(tag or "").strip()
+    if len(cleaned) >= 2 and cleaned[0] in ("v", "V"):
+        return cleaned[1:]
+    return cleaned
 
 
 def _is_version_newer(remote_v: str, current_v: str) -> bool:
@@ -6635,32 +6692,7 @@ def _defang_release_text(text: str) -> str:
 
 
 def _resolve_install_root_for_releases() -> Optional[Path]:
-    for env_key in ("HUGUR_INSTALL_DIR", "PAI_INSTALL_DIR"):
-        env_val = os.environ.get(env_key, "").strip()
-        if env_val:
-            return Path(env_val)
-    local_app = os.environ.get("LOCALAPPDATA", "").strip()
-    if local_app:
-        for prog_name in ("HUGUR", "PAI"):
-            cand = Path(local_app) / "Programs" / prog_name
-            if cand.is_dir():
-                return cand
-    if sys.platform == "darwin":
-        app_support = Path.home() / "Library" / "Application Support"
-        for prog_name in ("HUGUR", "PAI"):
-            cand = app_support / prog_name
-            if cand.is_dir():
-                return cand
-    elif sys.platform != "win32":
-        xdg_data = Path(
-            os.environ.get("XDG_DATA_HOME", "").strip()
-            or (Path.home() / ".local" / "share")
-        )
-        for prog_name in ("HUGUR", "PAI"):
-            cand = xdg_data / prog_name
-            if cand.is_dir():
-                return cand
-    return None
+    return _apu_get_pai_install_dir(fallback_to_repo_root=False)
 
 
 def _resolve_active_release_dir_from_pointer() -> Optional[Path]:
@@ -6672,68 +6704,28 @@ def _resolve_active_release_dir_from_pointer() -> Optional[Path]:
     install_root = _resolve_install_root_for_releases()
     if install_root is None:
         return None
-    curr_json = install_root / "releases" / "current.json"
-    if not curr_json.is_file():
-        return None
-    try:
-        doc = json.loads(curr_json.read_text(encoding="utf-8"))
-        ver = str(doc.get("version") or "").strip() if isinstance(doc, dict) else ""
-        if ver and ".." not in ver and "/" not in ver and "\\" not in ver:
-            rel_dir = install_root / "releases" / ver
-            if rel_dir.is_dir() and not rel_dir.is_symlink():
-                return rel_dir
-    except Exception:
-        _log.debug(
-            "_resolve_active_release_dir_from_pointer suppressed exception",
-            exc_info=True,
-        )
-    return None
+    return _apu_resolve_active_release_dir(install_root)
 
 
 def get_pai_version() -> str:
     install_root = _resolve_install_root_for_releases()
     if install_root is not None:
-        curr_json = install_root / "releases" / "current.json"
-        if curr_json.is_file():
-            try:
-                doc = json.loads(curr_json.read_text(encoding="utf-8"))
-                ver = (
-                    str(doc.get("version") or "").strip()
-                    if isinstance(doc, dict)
-                    else ""
-                )
-                if ver and ".." not in ver and "/" not in ver and "\\" not in ver:
-                    rel_dir = install_root / "releases" / ver
-                    if rel_dir.is_dir():
-                        return ver
-            except Exception:
-                _log.debug(
-                    "get_pai_version current.json suppressed exception", exc_info=True
-                )
+        rel_dir = _apu_resolve_active_release_dir(install_root)
+        if rel_dir is not None:
+            return rel_dir.name
 
-    curr_dir = Path(__file__).resolve().parent
-    candidates = [curr_dir / "ui" / "VERSION", curr_dir / "VERSION"]
+    search_roots = [Path(__file__).resolve().parent]
     local_app = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app:
         for prog_name in ("HUGUR", "PAI"):
-            installed_root = Path(local_app) / "Programs" / prog_name
-            candidates.extend(
-                [installed_root / "ui" / "VERSION", installed_root / "VERSION"]
-            )
-    for base_v in candidates:
-        if base_v.is_file():
-            try:
-                v = base_v.read_text(encoding="utf-8").strip()
-                if v:
-                    return v
-            except Exception:
-                _log.debug(
-                    "get_pai_version (line 3362) suppressed exception", exc_info=True
-                )
+            search_roots.append(Path(local_app) / "Programs" / prog_name)
+    for root in search_roots:
+        v = _apu_read_legacy_version(root)
+        if v:
+            return v
     return PAI_CURRENT_VERSION
 
 
-_STRICT_SEMVER_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z")
 _TRUSTED_UPDATE_RELEASE_HOSTS = frozenset(
     {
         "github.com",
@@ -6741,15 +6733,14 @@ _TRUSTED_UPDATE_RELEASE_HOSTS = frozenset(
         "release-assets.githubusercontent.com",
     }
 )
-_MAX_UPDATE_ZIP_BYTES = 250 * 1024 * 1024
 
 
 def _validate_strict_semver(version: Any) -> str:
     """Validate that a release version string strictly matches SemVer without path/injection characters."""
     if (
         not isinstance(version, str)
-        or ".." in version
-        or not _STRICT_SEMVER_RE.fullmatch(version)
+        or len(version) > 128
+        or not _apu_is_valid_semver(version)
     ):
         raise ValueError(f"Invalid target_version: {version!r}")
     return version
@@ -6894,37 +6885,10 @@ class PAIUpdateManager:
         return Path(__file__).resolve().parent.parent
 
     def _find_trust_root(self, pai_dir: Path) -> Optional[Path]:
-        candidates = [
-            pai_dir / "research",
-            pai_dir,
-            Path(__file__).resolve().parent.parent / "research",
-            Path(__file__).resolve().parent.parent,
-        ]
-        for cand in candidates:
-            if (cand / "trust.json").is_file():
-                return cand
-        return None
+        return _apu_find_trust_root(pai_dir)
 
     def _validate_zip_safety(self, zf) -> None:
-        import stat as _stat
-
-        total_size = 0
-        for member in zf.namelist():
-            norm = member.replace("\\", "/")
-            if (
-                ".." in norm.split("/")
-                or norm.startswith("/")
-                or re.match(r"^[A-Za-z]:", norm)
-            ):
-                raise ValueError(f"Illegal traversal entry in update archive: {member}")
-            info = zf.getinfo(member)
-            if (info.external_attr >> 16) & _stat.S_IFLNK == _stat.S_IFLNK:
-                raise ValueError(f"Symlink rejected in update archive: {member}")
-            total_size += max(0, int(info.file_size))
-            if total_size > _MAX_UPDATE_ZIP_BYTES:
-                raise ValueError(
-                    f"Update archive exceeds uncompressed size cap ({total_size} > {_MAX_UPDATE_ZIP_BYTES})"
-                )
+        _apu_validate_zip_safety(zf)
 
     def _verify_staged_release_signature(
         self,
@@ -6959,15 +6923,6 @@ class PAIUpdateManager:
             from research.updater import Updater as _Updater
         except ImportError:
             from updater import Updater as _Updater
-
-        try:
-            from desktop.apply_pending_update import (
-                _extract_zip_bounded as _extract_update_zip_bounded,
-            )
-        except ImportError:
-            from apply_pending_update import (
-                _extract_zip_bounded as _extract_update_zip_bounded,
-            )
 
         updater = _Updater(str(trust_root), str(pai_dir), product="pai-desktop")
         with tempfile.TemporaryDirectory(prefix="pai_verify_") as verify_tmp:
@@ -7030,7 +6985,7 @@ class PAIUpdateManager:
             if not raw_tag or not re.fullmatch(r"[A-Za-z0-9vV._-]+", raw_tag):
                 continue
 
-            ver_tag = raw_tag.lstrip("vV")
+            ver_tag = _strip_v_prefix(raw_tag)
             is_pre = bool(
                 re.search(r"-(?:beta|alpha|rc|dev|preview)\b", ver_tag, re.IGNORECASE)
             )
@@ -7063,7 +7018,10 @@ class PAIUpdateManager:
             )
 
         results.sort(
-            key=lambda rel: _semver_sort_key(str(rel.get("tag_name", ""))), reverse=True
+            key=lambda rel: _semver_sort_key(
+                _strip_v_prefix(str(rel.get("tag_name", "")))
+            ),
+            reverse=True,
         )
         # Fetch expanded_assets HTML only for the top matching release
         if results:
@@ -7269,11 +7227,12 @@ class PAIUpdateManager:
             return info
 
         candidate_releases.sort(
-            key=lambda r: _semver_sort_key(str(r.get("tag_name", ""))), reverse=True
+            key=lambda r: _semver_sort_key(_strip_v_prefix(str(r.get("tag_name", "")))),
+            reverse=True,
         )
         target_release = candidate_releases[0]
-        raw_tag = target_release.get("tag_name", "").strip()
-        ver_tag = raw_tag.lstrip("vV")
+        raw_tag = str(target_release.get("tag_name", "")).strip()
+        ver_tag = _strip_v_prefix(raw_tag)
 
         is_newer = _is_version_newer(ver_tag, self.current_version)
 
@@ -7960,17 +7919,15 @@ class PAIUpdateManager:
             popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
             if sys.platform == "win32":
                 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
-                CREATE_NO_WINDOW = 0x08000000
                 CREATE_NEW_PROCESS_GROUP = 0x00000200
                 popen_kwargs["creationflags"] = (
-                    CREATE_BREAKAWAY_FROM_JOB
-                    | CREATE_NO_WINDOW
-                    | CREATE_NEW_PROCESS_GROUP
+                    CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP
                 )
             else:
                 popen_kwargs["start_new_session"] = True
             subprocess.Popen(
-                [str(py_bin), str(applicator), "--restart"], **popen_kwargs
+                [str(py_bin), str(applicator), "--restart"],
+                **no_window_kwargs(popen_kwargs),
             )
             append_log(f"[Updater] Launched background applicator for v{target_v}.")
         except Exception as exc:
@@ -18867,6 +18824,111 @@ class OpenAILocalServer:
                 "log_count": len(self._logs),
             }
 
+    @staticmethod
+    def _stop_listener(
+        httpd: Optional[_LoopbackOpenAIHTTPServer],
+        thread: Optional[threading.Thread],
+    ) -> None:
+        if httpd is not None:
+            try:
+                httpd.shutdown()
+            except Exception:
+                _log.debug(
+                    "OpenAILocalServer._stop_listener: httpd.shutdown failed",
+                    exc_info=True,
+                )
+            try:
+                httpd.server_close()
+            except Exception:
+                _log.debug(
+                    "OpenAILocalServer._stop_listener: httpd.server_close failed",
+                    exc_info=True,
+                )
+        if (
+            thread is not None
+            and thread.is_alive()
+            and thread is not threading.current_thread()
+        ):
+            thread.join(timeout=2.0)
+
+    def _apply_staged_config(self, staged_config: Dict[str, Any]) -> None:
+        if "require_auth" in staged_config:
+            self.require_auth = bool(staged_config["require_auth"])
+        if "cors_enabled" in staged_config:
+            self.cors_enabled = bool(staged_config["cors_enabled"])
+        if "cors_allowed_origins" in staged_config:
+            self.cors_allowed_origins = list(staged_config["cors_allowed_origins"])
+        if "auto_start" in staged_config:
+            self.auto_start = bool(staged_config["auto_start"])
+        if "api_key" in staged_config:
+            self.api_key = str(staged_config["api_key"])
+
+    def _unlocked_start(
+        self,
+        target_port: int,
+        staged_config: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Bind target_port before stopping any active listener (caller holds self._lock)."""
+        if self.is_running and self._bound_port == target_port:
+            if staged_config is not None:
+                self._apply_staged_config(staged_config)
+                self._save_config()
+            self._last_error = ""
+            self._suggested_port = None
+            return self._unlocked_status()
+
+        try:
+            new_httpd = _LoopbackOpenAIHTTPServer(
+                (self.host, target_port), OpenAILocalHandler, self
+            )
+        except OSError as exc:
+            is_conflict = (
+                exc.errno in (errno.EADDRINUSE, 10048, 10013)
+                or getattr(exc, "winerror", None) in (10048, 10013)
+                or "address already in use" in str(exc).lower()
+            )
+            alt_port = _find_free_loopback_port(target_port) if is_conflict else None
+            err_msg = (
+                f"Port {target_port} is already in use on {self.host}. Switch to port {alt_port}?"
+                if is_conflict and alt_port
+                else f"Failed to bind {self.host}:{target_port}: {exc}"
+            )
+            self._last_error = err_msg
+            self._suggested_port = alt_port
+            status = self._unlocked_status()
+            status.update(
+                {
+                    "success": False,
+                    "port_conflict": is_conflict,
+                    "suggested_port": alt_port,
+                    "error": err_msg,
+                }
+            )
+            return status
+
+        old_httpd = self._httpd
+        old_thread = self._thread
+
+        if staged_config is not None:
+            self._apply_staged_config(staged_config)
+        self.port = target_port
+        self._bound_port = int(new_httpd.server_address[1])
+        self._httpd = new_httpd
+        self._last_error = ""
+        self._suggested_port = None
+        new_thread = threading.Thread(
+            target=new_httpd.serve_forever,
+            name=f"hugur-openai-loopback-{self._bound_port}",
+            daemon=True,
+        )
+        self._thread = new_thread
+        new_thread.start()
+        self._save_config()
+
+        # Close the superseded listener cleanly after swapping references
+        self._stop_listener(old_httpd, old_thread)
+        return self._unlocked_status()
+
     def start(self, port: Optional[Any] = None) -> Dict[str, Any]:
         with self._lock:
             target_port = self.port
@@ -18887,55 +18949,7 @@ class OpenAILocalServer:
                         "error": "Port must be a valid integer.",
                     }
 
-            if self.is_running:
-                if self._bound_port == target_port:
-                    self._last_error = ""
-                    self._suggested_port = None
-                    return self._unlocked_status()
-                self._unlocked_stop()
-
-            try:
-                httpd = _LoopbackOpenAIHTTPServer(
-                    (self.host, target_port), OpenAILocalHandler, self
-                )
-            except OSError as exc:
-                is_conflict = (
-                    exc.errno in (errno.EADDRINUSE, 10048, 10013)
-                    or getattr(exc, "winerror", None) in (10048, 10013)
-                    or "address already in use" in str(exc).lower()
-                )
-                alt_port = (
-                    _find_free_loopback_port(target_port) if is_conflict else None
-                )
-                err_msg = (
-                    f"Port {target_port} is already in use on {self.host}. Switch to port {alt_port}?"
-                    if is_conflict and alt_port
-                    else f"Failed to bind {self.host}:{target_port}: {exc}"
-                )
-                self._last_error = err_msg
-                self._suggested_port = alt_port
-                return {
-                    "success": False,
-                    "running": False,
-                    "port_conflict": is_conflict,
-                    "port": target_port,
-                    "suggested_port": alt_port,
-                    "error": err_msg,
-                }
-
-            self.port = target_port
-            self._bound_port = int(httpd.server_address[1])
-            self._httpd = httpd
-            self._last_error = ""
-            self._suggested_port = None
-            self._thread = threading.Thread(
-                target=httpd.serve_forever,
-                name=f"hugur-openai-loopback-{self._bound_port}",
-                daemon=True,
-            )
-            self._thread.start()
-            self._save_config()
-            return self._unlocked_status()
+            return self._unlocked_start(target_port)
 
     def _unlocked_stop(self) -> None:
         httpd = self._httpd
@@ -18943,27 +18957,7 @@ class OpenAILocalServer:
         self._httpd = None
         self._thread = None
         self._bound_port = None
-        if httpd is not None:
-            try:
-                httpd.shutdown()
-            except Exception:
-                _log.debug(
-                    "OpenAILocalServer._unlocked_stop: httpd.shutdown failed",
-                    exc_info=True,
-                )
-            try:
-                httpd.server_close()
-            except Exception:
-                _log.debug(
-                    "OpenAILocalServer._unlocked_stop: httpd.server_close failed",
-                    exc_info=True,
-                )
-        if (
-            thread is not None
-            and thread.is_alive()
-            and thread is not threading.current_thread()
-        ):
-            thread.join(timeout=2.0)
+        self._stop_listener(httpd, thread)
 
     def _unlocked_status(self) -> Dict[str, Any]:
         running = self.is_running
@@ -18993,11 +18987,10 @@ class OpenAILocalServer:
             return self._unlocked_status()
 
     def update_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
-        port_changed = False
-        new_port = self.port
-        was_running = False
         with self._lock:
             was_running = self.is_running
+            new_port = self.port
+            port_changed = False
             if (
                 "port" in updates
                 and updates["port"] is not None
@@ -19021,37 +19014,35 @@ class OpenAILocalServer:
                         "error": "Port must be a valid integer.",
                     }
 
+            staged_config: Dict[str, Any] = {}
             if "require_auth" in updates:
-                self.require_auth = bool(updates["require_auth"])
+                staged_config["require_auth"] = bool(updates["require_auth"])
             if "cors_enabled" in updates:
-                self.cors_enabled = bool(updates["cors_enabled"])
+                staged_config["cors_enabled"] = bool(updates["cors_enabled"])
             if "cors_allowed_origins" in updates and isinstance(
                 updates["cors_allowed_origins"], list
             ):
-                self.cors_allowed_origins = [
+                staged_config["cors_allowed_origins"] = [
                     str(o).strip()
                     for o in updates["cors_allowed_origins"]
                     if isinstance(o, str) and _parse_http_origin(o) is not None
                 ]
             if "auto_start" in updates:
-                self.auto_start = bool(updates["auto_start"])
+                staged_config["auto_start"] = bool(updates["auto_start"])
             if updates.get("rotate_key"):
-                self.api_key = _generate_local_openai_api_key()
+                staged_config["api_key"] = _generate_local_openai_api_key()
 
-            if not port_changed:
-                self._save_config()
-                return self._unlocked_status()
+            if was_running and port_changed:
+                # Bind-before-swap under the same lock; commit staged fields only on bind success
+                return self._unlocked_start(new_port, staged_config=staged_config)
 
-            if not was_running:
+            self._apply_staged_config(staged_config)
+            if port_changed:
                 self.port = new_port
                 self._last_error = ""
                 self._suggested_port = None
-                self._save_config()
-                return self._unlocked_status()
-
-        # Running and port changed: restart on new port
-        res = self.start(port=new_port)
-        return res
+            self._save_config()
+            return self._unlocked_status()
 
 
 _openai_local_server = _LazySingletonProxy(lambda: OpenAILocalServer())
