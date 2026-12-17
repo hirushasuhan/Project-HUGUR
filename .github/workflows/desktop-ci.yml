@@ -44,6 +44,7 @@ jobs:
               "research/openui_spec.json",
               "research/tests/test_desktop_dag_reconciliation.py",
               "desktop/openui_bundle/package-lock.json",
+              "tests/test_desktop_modal_a11y.py",
           )
 
           def matches_desktop(path: str) -> bool:
@@ -177,6 +178,18 @@ jobs:
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
               sys.exit(f'FATAL: desktop UI browser tests failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          "
+
+      - name: Run Desktop Modal & Drawer Accessibility Browser Tests (Zero Skips)
+        env:
+          HUGUR_REQUIRE_BROWSER_TESTS: "1"
+        run: |
+          python -c "
+          import sys, unittest
+          suite = unittest.TestLoader().loadTestsFromName('tests.test_desktop_modal_a11y')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              sys.exit(f'FATAL: desktop modal a11y suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
 
   desktop-ci-gate:

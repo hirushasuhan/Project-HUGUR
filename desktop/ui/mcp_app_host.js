@@ -60,6 +60,20 @@
     meter.statusEl.textContent = state.status;
   }
 
+  const DRAWER_FOCUSABLE_SELECTOR = [
+    "a[href]",
+    "area[href]",
+    "button:not([disabled])",
+    'input:not([disabled]):not([type="hidden"])',
+    "select:not([disabled])",
+    "textarea:not([disabled])",
+    "iframe",
+    "object",
+    "embed",
+    '[contenteditable]:not([contenteditable="false"])',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(", ");
+
   const Host = {
     _panelEl: null,
     _nativeEl: null,
@@ -69,7 +83,90 @@
     _openerEl: null,
     _activeUri: null,
     _latestPayload: null,
+    _previousFocus: null,
+    _keydownBound: false,
     _viewCache: null,
+
+    _isOpen() {
+      return !!(this._panelEl && this._panelEl.style.display && this._panelEl.style.display !== "none");
+    },
+
+    _hasOpenModalBackdrop() {
+      const modals = document.querySelectorAll(".modal-backdrop");
+      for (let i = 0; i < modals.length; i++) {
+        const m = modals[i];
+        if (!m.classList.contains("hidden") && m.style.display !== "none") {
+          return true;
+        }
+      }
+      return false;
+    },
+
+    _getFocusableElements() {
+      if (!this._panelEl) return [];
+      const nodes = Array.from(this._panelEl.querySelectorAll(DRAWER_FOCUSABLE_SELECTOR));
+      return nodes.filter((el) => {
+        if (!el || !el.isConnected) return false;
+        if (el.hasAttribute("hidden") || el.classList.contains("hidden")) return false;
+        if (el.closest(".hidden")) return false;
+        if (el.getAttribute("aria-hidden") === "true") return false;
+        if (el.style && (el.style.display === "none" || el.style.visibility === "hidden")) return false;
+        if (typeof global.getComputedStyle === "function") {
+          const cs = global.getComputedStyle(el);
+          if (cs && (cs.display === "none" || cs.visibility === "hidden")) return false;
+        }
+        return true;
+      });
+    },
+
+    _focusDrawer() {
+      if (!this._panelEl) return;
+      const focusables = this._getFocusableElements();
+      const target = focusables.length > 0 ? focusables[0] : this._panelEl;
+      if (target && typeof target.focus === "function") {
+        try { target.focus(); } catch (_) {}
+      }
+    },
+
+    _handleKeyDown(ev) {
+      if (!this._isOpen()) return;
+      if (this._hasOpenModalBackdrop()) return;
+
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.closePane();
+        return;
+      }
+
+      if (ev.key === "Tab") {
+        const focusables = this._getFocusableElements();
+        if (focusables.length === 0) {
+          ev.preventDefault();
+          if (this._panelEl && typeof this._panelEl.focus === "function") {
+            try { this._panelEl.focus(); } catch (_) {}
+          }
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (!this._panelEl.contains(active)) {
+          ev.preventDefault();
+          (ev.shiftKey ? last : first).focus();
+          return;
+        }
+        if (ev.shiftKey) {
+          if (active === first || active === this._panelEl) {
+            ev.preventDefault();
+            last.focus();
+          }
+        } else if (active === last) {
+          ev.preventDefault();
+          first.focus();
+        }
+      }
+    },
 
     _getApiBase() {
       if (global.__HUGUR_API_BASE__) return String(global.__HUGUR_API_BASE__).replace(/\/+$/, "");
@@ -447,8 +544,10 @@
       if (this._panelEl) return this._panelEl;
       const drawer = _el("aside", "hugur-aux-drawer");
       drawer.id = "hugur-mcp-app-drawer";
+      drawer.setAttribute("role", "dialog");
+      drawer.setAttribute("aria-modal", "true");
       drawer.setAttribute("aria-labelledby", "hugur-mcp-app-title");
-      drawer.tabIndex = -1;
+      drawer.setAttribute("tabindex", "-1");
 
       const hdr = _el("div", "hugur-aux-drawer-hdr");
       const titleEl = _el("h2", "hugur-aux-drawer-title", "Workstation Aux Pane");
@@ -478,12 +577,10 @@
       this._titleEl = titleEl;
       this._closeBtn = closeBtn;
 
-      document.addEventListener("keydown", (ev) => {
-        if (ev.key === "Escape" && this._panelEl && this._panelEl.style.display !== "none") {
-          ev.preventDefault();
-          this.closePane();
-        }
-      });
+      if (!this._keydownBound) {
+        this._keydownBound = true;
+        document.addEventListener("keydown", (ev) => this._handleKeyDown(ev));
+      }
 
       global.addEventListener("message", async (ev) => {
         if (!this._iframeEl || ev.source !== this._iframeEl.contentWindow) return;
@@ -879,16 +976,18 @@
     },
 
     async openPane(uri, initialPayload) {
-      const drawer = this._ensureDrawer();
-      const wasOpen = drawer.style.display !== "none" && drawer.style.display !== "";
+      const wasOpen = this._isOpen();
       const openerCandidate =
         typeof document !== "undefined" &&
         typeof HTMLElement !== "undefined" &&
         document.activeElement instanceof HTMLElement
           ? document.activeElement
           : null;
+      const drawer = this._ensureDrawer();
       if (!wasOpen) {
-        this._openerEl = openerCandidate && !drawer.contains(openerCandidate) ? openerCandidate : null;
+        const prev = openerCandidate && !drawer.contains(openerCandidate) ? openerCandidate : null;
+        this._openerEl = prev;
+        this._previousFocus = prev;
       }
 
       const resp = await fetch(this._getApiBase() + "/api/mcp_apps/resource?uri=" + encodeURIComponent(uri), {
@@ -928,12 +1027,7 @@
       }
 
       if (!wasOpen || !drawer.contains(document.activeElement)) {
-        const focusTarget = this._closeBtn || drawer;
-        if (focusTarget && typeof focusTarget.focus === "function") {
-          try {
-            focusTarget.focus();
-          } catch (_) {}
-        }
+        this._focusDrawer();
       }
     },
 
@@ -959,17 +1053,21 @@
     },
 
     closePane() {
+      const wasOpen = this._isOpen();
       if (this._panelEl) {
         this._panelEl.style.display = "none";
       }
       this._activeUri = null;
       this._clearViewCache();
-      const opener = this._openerEl;
+      const prev = this._previousFocus || this._openerEl;
+      this._previousFocus = null;
       this._openerEl = null;
-      if (opener && opener.isConnected && typeof opener.focus === "function") {
-        try {
-          opener.focus();
-        } catch (_) {}
+      if (wasOpen) {
+        if (prev && prev.isConnected && typeof prev.focus === "function") {
+          try { prev.focus(); } catch (_) {}
+        } else if (document.body && typeof document.body.focus === "function") {
+          try { document.body.focus(); } catch (_) {}
+        }
       }
     },
   };

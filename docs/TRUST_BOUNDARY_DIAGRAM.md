@@ -101,6 +101,8 @@ flowchart TB
 
 Desktop DAG rendering now reconciles messages by session and turn ID, unmounts removed OpenUI hosts, and bounds local WebView persistence writes (`T71`, `B1`/`B7`).
 
+Desktop modal and MCP drawer focus is trapped with ancestor-aware inert isolation, safe initial focus, and dedicated Escape handlers (`T72`, `B1`).
+
 ### 2.1 Desktop UI, Loopback Bridge & Local Persistence (`B1`, `B5`, `B7`, `B8`)
 
 ```mermaid
@@ -108,7 +110,7 @@ flowchart LR
     WEB_ORIGIN["Arbitrary Browser Tab (Untrusted Origin)"] -.->|"B1 Blocked: 403 on External Origin / Missing Token"| BRIDGE_API
     IDE_CLIENT["Local IDE / SDK Client (Cursor, Continue, cURL)"] <-->|"B1b Loopback 127.0.0.1:1234 (/v1/* only, default Bearer + loopback CORS)"| OPENAI_SRV["OpenAILocalServer (isolated listener)"]
     OPENAI_SRV -.->|"Strict Route Isolation: 404 on /api/*, zero PAI_BRIDGE_TOKEN exposure"| BRIDGE_API
-    UI_APP["HUGUR Studio WebView (Strict CSP + sanitizeUrl)"] <-->|"Tauri IPC (get_bridge_config, hugur://window-hidden/shown) + 127.0.0.1:port"| TAURI_HOST["hugur-desktop.exe (Tauri Rust)"]
+    UI_APP["HUGUR Studio WebView (Strict CSP + sanitizeUrl + Modal/Drawer Inert & Focus Trap T65)"] <-->|"Tauri IPC (get_bridge_config, hugur://window-hidden/shown) + 127.0.0.1:port"| TAURI_HOST["hugur-desktop.exe (Tauri Rust)"]
     TAURI_HOST -->|"Post-single-instance .setup() + Win32 Job Object / POSIX PID watchdog + releases/current.json"| BRIDGE_API["bridge_server.py (127.0.0.1:dynamic_port)"]
 
     subgraph BRIDGE_CAPS["Bridge Capabilities and Crossings"]
