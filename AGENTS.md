@@ -69,7 +69,7 @@ pip install ruff==0.17.6 pre-commit
 pre-commit install
 git config blame.ignoreRevsFile .git-blame-ignore-revs
 
-ruff check .                                         # Strict E,F,W,I + Wave 1 PEP 585/604 typing lint (matches CI python-lint)
+ruff check .                                         # Strict E,F,W,I + UP006,UP007,UP035,UP045 on packaging/, tests/, tools/ (matches CI python-lint)
 ruff format --check .                                # Strict repo-wide format check (matches CI python-lint)
 pre-commit run --all-files                           # Run ruff-check, ruff-format, check_secrets, and core/ Rust hooks
 ```
