@@ -801,6 +801,312 @@ class TestConversationDAGScalingAndIncrementalScreening(unittest.TestCase):
                 reloaded.branches[forked.topic_id].root_turn_id, u1.turn_id
             )
 
+    def test_in_memory_tampering_blocks_wal_append_fail_closed_without_writing_bytes(
+        self,
+    ) -> None:
+        """T48 negative control: direct attribute or container tampering blocks WAL appends fail-closed."""
+        dag = conversation_dag.ConversationDAG(session_id="wal_tamper_test")
+        branch = dag.spawn_branch("Clean WAL Topic")
+        u1 = dag.append_turn(branch.topic_id, "user", "Clean user prompt")
+        a1 = dag.append_turn(branch.topic_id, "assistant", "Clean assistant reply")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            dag.save(base)
+            wal_file = conversation_dag.ConversationDAG.wal_path(
+                base, "wal_tamper_test"
+            )
+            self.assertFalse(wal_file.exists())
+
+            # 1. Direct turn.content mutation
+            u1.content = f"Leaked {_fake_secret_token()}"
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base)
+            self.assertFalse(wal_file.exists())
+            u1.content = "Clean user prompt"
+
+            # 2. Direct turn.distilled_conclusion mutation
+            a1.distilled_conclusion = f"Summary {_fake_secret_token()}"
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base)
+            self.assertFalse(wal_file.exists())
+            a1.distilled_conclusion = "Clean assistant reply"
+
+            # 3. Direct container mutation on turn.key_entities
+            u1.key_entities.append(_fake_secret_token())
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base)
+            self.assertFalse(wal_file.exists())
+            u1.key_entities.pop()
+
+            # 4. Direct branch.label and branch.branch_summary mutations
+            branch.label = f"Topic {_fake_secret_token()}"
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base)
+            self.assertFalse(wal_file.exists())
+            branch.label = "Clean WAL Topic"
+
+            branch.branch_summary = f"Summary {_fake_secret_token()}"
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base)
+            self.assertFalse(wal_file.exists())
+            branch.branch_summary = "Clean assistant reply"
+
+            # 5. Direct container mutation on branch.centroid_terms and selected_children
+            branch.centroid_terms.append(_fake_secret_token())
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base)
+            self.assertFalse(wal_file.exists())
+            branch.centroid_terms.pop()
+
+            branch.selected_children["tampered_key"] = _fake_secret_token()
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base)
+            self.assertFalse(wal_file.exists())
+            branch.selected_children.pop("tampered_key")
+
+            # 6. Top-level active_topic_id tampering
+            orig_active = dag.active_topic_id
+            dag.active_topic_id = _fake_secret_token()
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base)
+            self.assertFalse(wal_file.exists())
+            dag.active_topic_id = orig_active
+
+            # Clean append still succeeds after reverting tampering
+            dag.append_turn(branch.topic_id, "user", "Second clean prompt")
+            wal_written, nbytes = dag.append_wal_delta(base)
+            self.assertTrue(wal_written.is_file())
+            self.assertGreater(nbytes, 0)
+            self.assertNotIn(
+                _fake_secret_token(), wal_written.read_text(encoding="utf-8")
+            )
+
+    def test_wal_cold_replay_and_truncated_trailing_line_crash_recovery(self) -> None:
+        """Verifies cold WAL replay across restarts and safe recovery from truncated trailing lines."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            dag = conversation_dag.ConversationDAG(session_id="wal_recovery_test")
+            b1 = dag.spawn_branch("Primary Thread")
+            u1 = dag.append_turn(b1.topic_id, "user", "Turn 1 user")
+            a1 = dag.append_turn(b1.topic_id, "assistant", "Turn 1 assistant")
+            dag.save(base)
+
+            # Append two WAL deltas (turn 2 + edit turn 1 + turn 3)
+            u2 = dag.append_turn(b1.topic_id, "user", "Turn 2 user")
+            a2 = dag.append_turn(b1.topic_id, "assistant", "Turn 2 assistant")
+            wal_path, _ = dag.append_wal_delta(base)
+
+            dag.edit_turn_in_place(a1.turn_id, "Turn 1 assistant edited")
+            dag.append_wal_delta(base)
+
+            u3 = dag.append_turn(b1.topic_id, "user", "Turn 3 user")
+            a3 = dag.append_turn(b1.topic_id, "assistant", "Turn 3 assistant")
+            dag.append_wal_delta(base)
+
+            # Simulate mid-write crash by appending an incomplete truncated JSON line
+            with open(wal_path, "ab") as fh:
+                fh.write(
+                    b'{"v":1,"session_id":"wal_recovery_test","turns":{"turn_corrupt":'
+                )
+
+            reloaded = conversation_dag.ConversationDAG.load(base, "wal_recovery_test")
+            self.assertEqual(len(reloaded.turns), 6)
+            self.assertEqual(
+                [n.turn_id for n in reloaded.get_active_path()],
+                [
+                    u1.turn_id,
+                    a1.turn_id,
+                    u2.turn_id,
+                    a2.turn_id,
+                    u3.turn_id,
+                    a3.turn_id,
+                ],
+            )
+            self.assertEqual(
+                reloaded.turns[a1.turn_id].content, "Turn 1 assistant edited"
+            )
+            self.assertTrue(reloaded.turns[a1.turn_id].edited)
+
+            # Explicit dag.save() compacts snapshot and removes the WAL file
+            reloaded.save(base)
+            self.assertFalse(wal_path.exists())
+            reloaded_after = conversation_dag.ConversationDAG.load(
+                base, "wal_recovery_test"
+            )
+            self.assertEqual(len(reloaded_after.turns), 6)
+
+    def test_wal_append_screens_flat_records_and_title_fail_closed(self) -> None:
+        """T48 negative control: secret-bearing flat_records, title, or updated_at fail closed before open()."""
+        token = _fake_secret_token()
+        dag = conversation_dag.ConversationDAG(session_id="wal_direct_fields_test")
+        branch = dag.spawn_branch("Clean Topic")
+        u1 = dag.append_turn(branch.topic_id, "user", "Clean user prompt")
+        a1 = dag.append_turn(branch.topic_id, "assistant", "Clean assistant reply")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            # Persist clean snapshot so DAG dirty records are empty and pass _collect_and_screen_dirty_records()
+            dag.save(base)
+            wal_file = conversation_dag.ConversationDAG.wal_path(
+                base, "wal_direct_fields_test"
+            )
+            self.assertFalse(wal_file.exists())
+
+            # 1. Secret-bearing flat_records content with clean DAG
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(
+                    base,
+                    flat_records={
+                        u1.turn_id: {
+                            "turn_id": u1.turn_id,
+                            "role": "user",
+                            "content": f"Direct flat record leak {token}",
+                        }
+                    },
+                )
+            self.assertFalse(wal_file.exists())
+
+            # 2. Secret-bearing nested rich metadata inside flat_records
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(
+                    base,
+                    flat_records={
+                        a1.turn_id: {
+                            "turn_id": a1.turn_id,
+                            "role": "assistant",
+                            "content": "Clean reply",
+                            "thinking": f"Hidden secret {token}",
+                        }
+                    },
+                )
+            self.assertFalse(wal_file.exists())
+
+            # 3. Secret-bearing title with clean DAG
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base, title=f"Session {token}")
+            self.assertFalse(wal_file.exists())
+
+            # 4. Secret-bearing updated_at with clean DAG
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base, updated_at=f"2026-12-17T00:00:00Z {token}")
+            self.assertFalse(wal_file.exists())
+
+            # 5. Clean WAL append succeeds, and subsequent secret-bearing flat_records/title append zero bytes
+            dag.append_turn(branch.topic_id, "user", "Second clean user prompt")
+            written_path, nbytes = dag.append_wal_delta(
+                base,
+                flat_records={
+                    u1.turn_id: {
+                        "turn_id": u1.turn_id,
+                        "role": "user",
+                        "content": "Clean flat record",
+                    }
+                },
+                title="Clean Title",
+            )
+            self.assertEqual(written_path, wal_file)
+            self.assertGreater(nbytes, 0)
+            orig_size = wal_file.stat().st_size
+
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(
+                    base,
+                    flat_records={
+                        u1.turn_id: {"role": "user", "content": f"Leak {token}"}
+                    },
+                )
+            with self.assertRaises(ValueError):
+                dag.append_wal_delta(base, title=f"Bad title {token}")
+
+            self.assertEqual(wal_file.stat().st_size, orig_size)
+            self.assertNotIn(token, wal_file.read_text(encoding="utf-8"))
+
+    def test_load_with_wal_metadata_enforces_bounded_read_cap(self) -> None:
+        """Negative control: load_with_wal_metadata fails closed on oversized WAL files without unbounded reads."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            sid = "wal_bounded_read_test"
+            dag = conversation_dag.ConversationDAG(session_id=sid)
+            b1 = dag.spawn_branch("Bounded WAL Topic")
+            u1 = dag.append_turn(b1.topic_id, "user", "Compacted turn 1")
+            dag.save(base)
+
+            u2 = dag.append_turn(b1.topic_id, "user", "WAL turn 2")
+            wal_path, wal_size = dag.append_wal_delta(
+                base,
+                flat_records={
+                    u2.turn_id: {
+                        "turn_id": u2.turn_id,
+                        "role": "user",
+                        "content": "WAL turn 2",
+                    }
+                },
+                title="Bounded WAL Title",
+            )
+            self.assertGreater(wal_size, 32)
+
+            # Within cap: replays normally
+            replayed, flat_recs, wal_meta, entries, nbytes = (
+                conversation_dag.ConversationDAG.load_with_wal_metadata(
+                    base, sid, max_wal_bytes=wal_size
+                )
+            )
+            self.assertEqual(set(replayed.turns.keys()), {u1.turn_id, u2.turn_id})
+            self.assertEqual(entries, 1)
+            self.assertEqual(nbytes, wal_size)
+            self.assertIn(u2.turn_id, flat_recs)
+            self.assertEqual(wal_meta.get("title"), "Bounded WAL Title")
+
+            # Exceeding explicit cap: fails closed and preserves compacted snapshot
+            bounded_dag, bounded_flat, bounded_meta, bounded_entries, bounded_bytes = (
+                conversation_dag.ConversationDAG.load_with_wal_metadata(
+                    base, sid, max_wal_bytes=wal_size - 1
+                )
+            )
+            self.assertEqual(set(bounded_dag.turns.keys()), {u1.turn_id})
+            self.assertEqual(bounded_entries, 0)
+            self.assertEqual(bounded_bytes, wal_size)
+            self.assertEqual(bounded_flat, {})
+            self.assertEqual(bounded_meta, {})
+
+            # Concurrent-growth / st_size==0 fallback: bounded fh.read(cap + 1) still enforces cap
+            fake_stat = mock.Mock(st_size=0)
+            with mock.patch.object(
+                conversation_dag.os, "fstat", return_value=fake_stat
+            ):
+                (
+                    stream_dag,
+                    stream_flat,
+                    stream_meta,
+                    stream_entries,
+                    stream_bytes,
+                ) = conversation_dag.ConversationDAG.load_with_wal_metadata(
+                    base, sid, max_wal_bytes=16
+                )
+            self.assertEqual(set(stream_dag.turns.keys()), {u1.turn_id})
+            self.assertEqual(stream_entries, 0)
+            self.assertEqual(stream_bytes, 17)
+            self.assertEqual(stream_flat, {})
+            self.assertEqual(stream_meta, {})
+
+            # Default MAX_WAL_REPLAY_BYTES cap: oversized WAL skips replay without reading file body
+            oversized_target = conversation_dag.MAX_WAL_REPLAY_BYTES + 128
+            with open(wal_path, "ab") as fh:
+                fh.write(b" " * (oversized_target - wal_size))
+            self.assertGreater(
+                wal_path.stat().st_size, conversation_dag.MAX_WAL_REPLAY_BYTES
+            )
+
+            default_dag, default_flat, default_meta, default_entries, default_bytes = (
+                conversation_dag.ConversationDAG.load_with_wal_metadata(base, sid)
+            )
+            self.assertEqual(set(default_dag.turns.keys()), {u1.turn_id})
+            self.assertEqual(default_entries, 0)
+            self.assertGreaterEqual(default_bytes, oversized_target)
+            self.assertEqual(default_flat, {})
+            self.assertEqual(default_meta, {})
+
 
 class TestConversationDAGSymlinkGuards(unittest.TestCase):
     """Negative-control tests verifying ConversationDAG checks symlinks before path resolution."""
