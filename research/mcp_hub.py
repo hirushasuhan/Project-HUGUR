@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import threading
 import time
@@ -29,6 +30,295 @@ else:
     import mcp_client
     import net_guard
     from capabilities import Risk, ToolRequest
+
+
+_VALID_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,127}$")
+_SECRET_HEADER_KEY_RE = re.compile(
+    r"^(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token|x-access-token|cookie)$",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def is_secret_env_pair(key: str, value: str) -> bool:
+    """Returns True when an env key or value matches HUGUR secret patterns."""
+    k = str(key or "").strip()
+    v = str(value or "")
+    if not k:
+        return False
+    if mcp_client._BLOCKED_ENV_KEY_RE.match(k):
+        return True
+    if v and (
+        ingest.scan_secret_content(v) is not None
+        or ingest.scan_secret_content(f"{k}={v}", file_path=".env") is not None
+    ):
+        return True
+    return False
+
+
+def split_mcp_env_secrets(
+    env: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Splits an env mapping into validated non-secret pairs and secret pairs for DPAPI vaulting."""
+    if env is None:
+        return {}, {}
+    if not isinstance(env, dict):
+        raise ValueError("MCP env must be a JSON object of key/value pairs.")
+    safe_env: Dict[str, str] = {}
+    secret_env: Dict[str, str] = {}
+    for raw_k, raw_v in env.items():
+        if not isinstance(raw_k, str):
+            raise ValueError("MCP environment variable keys must be strings.")
+        k = raw_k.strip()
+        if (
+            not k
+            or "=" in k
+            or any(c in k for c in ("\x00", "\r", "\n"))
+            or not _VALID_ENV_KEY_RE.match(k)
+        ):
+            raise ValueError(f"Invalid MCP environment variable name: '{raw_k}'")
+        if raw_v is None:
+            continue
+        if not isinstance(raw_v, (str, int, float, bool)):
+            raise ValueError(
+                f"MCP environment value for '{k}' must be a scalar string."
+            )
+        v = str(raw_v)
+        if any(c in v for c in ("\x00", "\r", "\n")):
+            raise ValueError(
+                f"Invalid control characters in MCP environment value for '{k}'"
+            )
+        if is_secret_env_pair(k, v):
+            secret_env[k] = v
+        else:
+            safe_env[k] = v
+    # Verify non-secret env passes build_safe_mcp_env defense-in-depth checks
+    if safe_env:
+        mcp_client.build_safe_mcp_env(safe_env)
+    return safe_env, secret_env
+
+
+def is_secret_header_pair(key: str, value: str) -> bool:
+    """Returns True when an HTTP header key or value carries secret/auth material."""
+    k = str(key or "").strip()
+    v = str(value or "")
+    if not k:
+        return False
+    if _SECRET_HEADER_KEY_RE.match(k) or mcp_client._BLOCKED_ENV_KEY_RE.match(
+        k.replace("-", "_")
+    ):
+        return True
+    if v and ingest.scan_secret_content(v) is not None:
+        return True
+    return False
+
+
+def split_mcp_header_secrets(
+    headers: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Splits HTTP headers into safe non-secret headers and secret headers for DPAPI vaulting."""
+    if headers is None:
+        return {}, {}
+    if not isinstance(headers, dict):
+        raise ValueError("MCP headers must be a JSON object.")
+    safe_headers: Dict[str, str] = {}
+    secret_headers: Dict[str, str] = {}
+    for raw_k, raw_v in headers.items():
+        k = str(raw_k or "").strip()
+        if not k or any(c in k for c in ("\x00", "\r", "\n", ":")):
+            raise ValueError(f"Invalid HTTP header name: '{raw_k}'")
+        v = str(raw_v if raw_v is not None else "")
+        if any(c in v for c in ("\x00", "\r", "\n")):
+            raise ValueError(f"Invalid HTTP header value for '{k}'")
+        if is_secret_header_pair(k, v):
+            secret_headers[k] = v
+        else:
+            safe_headers[k] = v
+    return safe_headers, secret_headers
+
+
+def _join_command_tokens(tokens: Sequence[str]) -> str:
+    """Joins validated command tokens into a command string that round-trips through parse_mcp_command_string."""
+    if os.name == "nt":
+        return subprocess.list2cmdline(list(tokens))
+    return shlex.join(list(tokens))
+
+
+def parse_mcp_json_config(
+    payload: Any, allow_unpinned: bool = True
+) -> List[Dict[str, Any]]:
+    """Parses a standard Claude Desktop / Cursor / LM Studio mcp.json payload.
+
+    Returns a list of normalized server dicts (each containing validation status,
+    validated command/url, safe_env, secret_env, safe_headers, secret_headers,
+    and any validation error without spawning or mutating persistent config).
+    """
+    if isinstance(payload, str):
+        raw_text = payload.strip()
+        if not raw_text:
+            raise ValueError("mcp.json payload is empty.")
+        try:
+            obj = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Invalid JSON syntax: {exc.msg} (line {exc.lineno}, col {exc.colno})"
+            ) from exc
+    elif isinstance(payload, dict):
+        obj = payload
+    else:
+        raise ValueError("mcp.json payload must be a JSON string or object.")
+
+    if not isinstance(obj, dict):
+        raise ValueError("mcp.json root must be a JSON object.")
+
+    servers_map = (
+        obj.get("mcpServers") if isinstance(obj.get("mcpServers"), dict) else None
+    )
+    if servers_map is None:
+        raise ValueError('mcp.json must contain a top-level "mcpServers" object.')
+    if len(servers_map) == 0:
+        raise ValueError('"mcpServers" does not contain any server definitions.')
+    if len(servers_map) > 25:
+        raise ValueError(
+            "Too many MCP servers in a single mcp.json import (maximum 25)."
+        )
+
+    parsed_entries: List[Dict[str, Any]] = []
+    for raw_name, raw_cfg in servers_map.items():
+        name = str(raw_name or "").strip()
+        if not name or any(c in name for c in ("\x00", "\r", "\n")):
+            parsed_entries.append(
+                {
+                    "name": name or "(unnamed)",
+                    "valid": False,
+                    "error": "Server name must be a non-empty single-line string.",
+                }
+            )
+            continue
+        if not isinstance(raw_cfg, dict):
+            parsed_entries.append(
+                {
+                    "name": name,
+                    "valid": False,
+                    "error": "Server entry must be a JSON object.",
+                }
+            )
+            continue
+
+        raw_url = str(
+            raw_cfg.get("url")
+            or raw_cfg.get("serverUrl")
+            or raw_cfg.get("httpUrl")
+            or ""
+        ).strip()
+        raw_cmd = raw_cfg.get("command")
+        raw_args = raw_cfg.get("args")
+        explicit_transport = (
+            str(raw_cfg.get("transport") or raw_cfg.get("type") or "").strip().lower()
+        )
+
+        is_http = bool(raw_url) or explicit_transport in (
+            "http",
+            "sse",
+            "streamable_http",
+            "streamable-http",
+        )
+        try:
+            if is_http:
+                endpoint_url = raw_url or (
+                    str(raw_cmd or "").strip() if isinstance(raw_cmd, str) else ""
+                )
+                if not endpoint_url:
+                    raise ValueError("HTTP/SSE MCP server requires a non-empty 'url'.")
+                is_loopback = mcp_client._is_loopback_http_url(endpoint_url)
+                net_guard.validate_url(endpoint_url, allow_private=is_loopback)
+                safe_headers, secret_headers = split_mcp_header_secrets(
+                    raw_cfg.get("headers")
+                )
+                safe_env, secret_env = split_mcp_env_secrets(raw_cfg.get("env"))
+                parsed_entries.append(
+                    {
+                        "name": name,
+                        "valid": True,
+                        "transport": "sse",
+                        "command": endpoint_url,
+                        "description": str(
+                            raw_cfg.get("description")
+                            or f"Imported HTTP/SSE MCP server ({name})"
+                        ).strip(),
+                        "toolsets": [
+                            str(x).strip()
+                            for x in (raw_cfg.get("toolsets") or [])
+                            if str(x).strip()
+                        ],
+                        "read_only": bool(raw_cfg.get("read_only", False)),
+                        "lockdown_mode": bool(raw_cfg.get("lockdown_mode", True)),
+                        "env": safe_env,
+                        "secret_env": secret_env,
+                        "headers": safe_headers,
+                        "secret_headers": secret_headers,
+                        "allow_loopback": is_loopback,
+                        "error": "",
+                    }
+                )
+            else:
+                if not isinstance(raw_cmd, str) or not raw_cmd.strip():
+                    raise ValueError(
+                        "STDIO MCP server requires a non-empty 'command' string."
+                    )
+                if raw_args is not None:
+                    if not isinstance(raw_args, list) or not all(
+                        isinstance(a, str) for a in raw_args
+                    ):
+                        raise ValueError("STDIO MCP 'args' must be a list of strings.")
+                    tokens = mcp_client.validate_mcp_command(
+                        [raw_cmd.strip(), *raw_args], allow_unpinned=allow_unpinned
+                    )
+                    cmd_str = _join_command_tokens(tokens)
+                    # Also validate through parse_mcp_command_string to enforce exact bridge parity
+                    mcp_client.parse_mcp_command_string(
+                        cmd_str, allow_unpinned=allow_unpinned
+                    )
+                else:
+                    cmd_str = raw_cmd.strip()
+                    mcp_client.parse_mcp_command_string(
+                        cmd_str, allow_unpinned=allow_unpinned
+                    )
+                safe_env, secret_env = split_mcp_env_secrets(raw_cfg.get("env"))
+                parsed_entries.append(
+                    {
+                        "name": name,
+                        "valid": True,
+                        "transport": "stdio",
+                        "command": cmd_str,
+                        "description": str(
+                            raw_cfg.get("description")
+                            or f"Imported STDIO MCP server ({name})"
+                        ).strip(),
+                        "toolsets": [
+                            str(x).strip()
+                            for x in (raw_cfg.get("toolsets") or [])
+                            if str(x).strip()
+                        ],
+                        "read_only": bool(raw_cfg.get("read_only", False)),
+                        "lockdown_mode": bool(raw_cfg.get("lockdown_mode", True)),
+                        "env": safe_env,
+                        "secret_env": secret_env,
+                        "headers": {},
+                        "secret_headers": {},
+                        "error": "",
+                    }
+                )
+        except Exception as exc:
+            parsed_entries.append(
+                {
+                    "name": name,
+                    "valid": False,
+                    "transport": "sse" if is_http else "stdio",
+                    "command": raw_url if is_http else (str(raw_cmd or "")),
+                    "error": str(exc),
+                }
+            )
+    return parsed_entries
 
 
 BUILTIN_MCP_REGISTRY_CATALOG: List[Dict[str, Any]] = [
@@ -1001,11 +1291,13 @@ class ToolIndex:
                         else t.description[:160],
                     }
                     if include_schema:
-                        entry["input_schema"] = (
+                        schema = (
                             t.input_schema
                             if isinstance(t.input_schema, dict)
                             else {"type": "object", "properties": {}}
                         )
+                        entry["input_schema"] = schema
+                        entry["inputSchema"] = schema
                         entry["read_only_policy"] = client.policy.read_only
                         entry["lockdown_policy"] = client.policy.lockdown_mode
                     matches.append((score, entry))
@@ -1148,11 +1440,22 @@ class MCPHubManager:
     def _build_runtime_env_and_args(
         cfg: Dict[str, Any],
         cmd_tokens: List[str],
-        secret_value: Optional[str],
+        secret_value: Optional[str] = None,
+        secret_env_map: Optional[Dict[str, str]] = None,
     ) -> Tuple[List[str], Dict[str, str]]:
-        """Applies GitHub MCP toolset/read-only/lockdown flags and vaulted env vars safely."""
+        """Builds a scrubbed runtime env with validated non-secret pairs, GitHub flags, and vaulted secrets."""
         tokens = list(cmd_tokens)
-        env: Dict[str, str] = {}
+        safe_extra: Dict[str, str] = {}
+
+        raw_env = cfg.get("env")
+        if isinstance(raw_env, dict):
+            for k, v in raw_env.items():
+                if not isinstance(k, str) or not k.strip():
+                    raise ValueError("MCP env keys must be non-empty strings.")
+                if v is None:
+                    continue
+                safe_extra[k.strip()] = str(v)
+
         name_low = str(cfg.get("name", "")).lower()
         is_github_mcp = "github" in name_low or any(
             "github-mcp-server" in t for t in tokens
@@ -1163,21 +1466,107 @@ class MCPHubManager:
         ]
         if is_github_mcp:
             if toolsets:
-                env["GITHUB_TOOLSETS"] = ",".join(toolsets)
+                safe_extra["GITHUB_TOOLSETS"] = ",".join(toolsets)
             if cfg.get("read_only"):
-                env["GITHUB_READ_ONLY"] = "1"
+                safe_extra["GITHUB_READ_ONLY"] = "1"
             if cfg.get("lockdown_mode"):
-                env["GITHUB_LOCKDOWN_MODE"] = "1"
+                safe_extra["GITHUB_LOCKDOWN_MODE"] = "1"
             if cfg.get("dynamic_discovery", True):
-                env["GITHUB_DYNAMIC_TOOLSETS"] = "1"
+                safe_extra["GITHUB_DYNAMIC_TOOLSETS"] = "1"
+
+        # Scrub host env and validate all non-secret pairs through build_safe_mcp_env
+        runtime_env = mcp_client.build_safe_mcp_env(safe_extra)
+
+        # Inject one or more vaulted secret refs AFTER host scrubbing
+        injected_secrets: Dict[str, str] = {}
+        if secret_env_map:
+            for sk, sv in secret_env_map.items():
+                clean_sk = str(sk or "").strip()
+                if clean_sk and sv:
+                    if not _VALID_ENV_KEY_RE.match(clean_sk):
+                        raise ValueError(
+                            f"Invalid secret environment variable name: '{sk}'"
+                        )
+                    if any(c in str(sv) for c in ("\x00", "\r", "\n")):
+                        raise ValueError(
+                            f"Invalid control characters in vaulted secret for '{clean_sk}'"
+                        )
+                    injected_secrets[clean_sk] = str(sv)
 
         secret_env = str(
             cfg.get("secret_env_var")
             or ("GITHUB_PERSONAL_ACCESS_TOKEN" if is_github_mcp else "")
         ).strip()
-        if secret_value and secret_env:
-            env[secret_env] = secret_value
-        return tokens, env
+        if secret_value and secret_env and secret_env not in injected_secrets:
+            if not _VALID_ENV_KEY_RE.match(secret_env):
+                raise ValueError(
+                    f"Invalid secret environment variable name: '{secret_env}'"
+                )
+            if any(c in str(secret_value) for c in ("\x00", "\r", "\n")):
+                raise ValueError(
+                    f"Invalid control characters in vaulted secret for '{secret_env}'"
+                )
+            injected_secrets[secret_env] = str(secret_value)
+
+        for sk, sv in injected_secrets.items():
+            if os.name == "nt":
+                for existing_k in [
+                    ek for ek in runtime_env if ek.lower() == sk.lower()
+                ]:
+                    del runtime_env[existing_k]
+            runtime_env[sk] = sv
+
+        return tokens, runtime_env
+
+    def _resolve_vaulted_secrets(
+        self,
+        cfg: Dict[str, Any],
+        secret_overrides: Optional[Dict[str, str]] = None,
+    ) -> Tuple[Optional[str], Dict[str, str], Dict[str, str]]:
+        """Resolves vaulted primary secret, multi-secret env map, and secret HTTP headers."""
+        secret_ref = str(cfg.get("credential_ref") or "").strip()
+        secret_val = self.vault.get_secret(secret_ref) if secret_ref else None
+
+        secret_env_map: Dict[str, str] = {}
+        raw_refs = cfg.get("secret_env_refs")
+        if isinstance(raw_refs, dict):
+            for env_k, ref_id in raw_refs.items():
+                if (
+                    isinstance(env_k, str)
+                    and isinstance(ref_id, str)
+                    and env_k.strip()
+                    and ref_id.strip()
+                ):
+                    resolved = self.vault.get_secret(ref_id.strip())
+                    if resolved:
+                        secret_env_map[env_k.strip()] = resolved
+
+        secret_header_map: Dict[str, str] = {}
+        raw_hdr_refs = cfg.get("secret_header_refs")
+        if isinstance(raw_hdr_refs, dict):
+            for hdr_k, ref_id in raw_hdr_refs.items():
+                if (
+                    isinstance(hdr_k, str)
+                    and isinstance(ref_id, str)
+                    and hdr_k.strip()
+                    and ref_id.strip()
+                ):
+                    resolved = self.vault.get_secret(ref_id.strip())
+                    if resolved:
+                        secret_header_map[hdr_k.strip()] = resolved
+
+        if secret_overrides:
+            for k, v in secret_overrides.items():
+                if not isinstance(k, str) or not v:
+                    continue
+                if k == "__primary__":
+                    secret_val = str(v)
+                elif k.startswith("header:"):
+                    secret_header_map[k[7:]] = str(v)
+                else:
+                    secret_env_map[k] = str(v)
+
+        return secret_val, secret_env_map, secret_header_map
 
     def _build_transport_for_config(
         self,
@@ -1185,21 +1574,25 @@ class MCPHubManager:
         policy: mcp_client.MCPServerPolicy,
         approver: Callable[[ToolRequest], bool],
         allow_unpinned: bool = False,
+        secret_overrides: Optional[Dict[str, str]] = None,
         timeout_sec: Optional[float] = None,
     ) -> mcp_client.MCPTransport:
-        """Builds a validated STDIO or Streamable HTTP transport with ${VAULT:<ref>} resolution."""
+        """Builds a validated STDIO or Streamable HTTP transport with ${VAULT:<ref>} and secret ref resolution."""
         name = str(cfg.get("name") or "").strip()
         transport_kind = str(cfg.get("transport") or "stdio").strip().lower()
         cmd_or_url = str(cfg.get("command") or cfg.get("url") or "").strip()
         if not name or not cmd_or_url:
             raise ValueError("MCP config requires non-empty name and command/url.")
 
-        secret_ref = str(cfg.get("credential_ref") or "").strip()
-        secret_val = self.vault.get_secret(secret_ref) if secret_ref else None
+        secret_val, secret_env_map, secret_header_map = self._resolve_vaulted_secrets(
+            cfg, secret_overrides=secret_overrides
+        )
 
         if transport_kind in ("http", "sse", "streamable_http"):
             raw_headers = dict(cfg.get("headers") or {})
             headers = resolve_vault_placeholders_in_headers(raw_headers, self.vault)
+            for hk, hv in secret_header_map.items():
+                headers[hk] = hv
             if (
                 secret_val
                 and "Authorization" not in headers
@@ -1228,29 +1621,49 @@ class MCPHubManager:
         parsed_tokens = mcp_client.parse_mcp_command_string(
             cmd_or_url, allow_unpinned=allow_unpinned
         )
-        tokens, base_env = self._build_runtime_env_and_args(
-            cfg, parsed_tokens, secret_val
-        )
-
         # Resolve custom env map (${VAULT:<ref>} placeholders -> vaulted_only, non-secrets -> non_secret_env)
         non_secret_env, vaulted_only = resolve_vault_placeholders_in_env(
             cfg.get("env") if isinstance(cfg.get("env"), dict) else None,
             self.vault,
         )
-
-        # Merge legacy GitHub flags & legacy single credential_ref/secret_env_var
-        is_github_mcp = "github" in name.lower() or any(
-            "github" in tok.lower() for tok in tokens
+        cfg_for_runtime = dict(cfg)
+        cfg_for_runtime["env"] = non_secret_env
+        tokens, _runtime_env = self._build_runtime_env_and_args(
+            cfg_for_runtime,
+            parsed_tokens,
+            secret_value=secret_val,
+            secret_env_map=secret_env_map,
         )
+
+        # Merge legacy GitHub flags & vaulted secrets
+        is_github_mcp = "github" in name.lower() or any(
+            "github-mcp-server" in tok.lower() or "github" in tok.lower()
+            for tok in tokens
+        )
+        if is_github_mcp:
+            toolsets = [
+                str(x).strip() for x in (cfg.get("toolsets") or []) if str(x).strip()
+            ]
+            if toolsets:
+                non_secret_env.setdefault("GITHUB_TOOLSETS", ",".join(toolsets))
+            if cfg.get("read_only"):
+                non_secret_env.setdefault("GITHUB_READ_ONLY", "1")
+            if cfg.get("lockdown_mode"):
+                non_secret_env.setdefault("GITHUB_LOCKDOWN_MODE", "1")
+            if cfg.get("dynamic_discovery", True):
+                non_secret_env.setdefault("GITHUB_DYNAMIC_TOOLSETS", "1")
+
+        if secret_env_map:
+            for sk, sv in secret_env_map.items():
+                clean_sk = str(sk or "").strip()
+                if clean_sk and sv:
+                    vaulted_only[clean_sk] = str(sv)
         secret_env_var = str(
             cfg.get("secret_env_var")
             or ("GITHUB_PERSONAL_ACCESS_TOKEN" if is_github_mcp else "")
         ).strip()
-        for k, v in base_env.items():
-            if secret_val and secret_env_var and k == secret_env_var:
-                vaulted_only.setdefault(k, v)
-            else:
-                non_secret_env.setdefault(k, v)
+        if secret_val and secret_env_var and secret_env_var not in vaulted_only:
+            vaulted_only[secret_env_var] = str(secret_val)
 
         return mcp_client.StdioMCPTransport(
             command=tokens,
@@ -1330,14 +1743,15 @@ class MCPHubManager:
     def probe_server_config(
         self,
         cfg: Dict[str, Any],
+        secret_overrides: Optional[Dict[str, str]] = None,
         confirm_fn: Optional[Callable[[ToolRequest], bool]] = None,
         allow_unpinned: bool = False,
         timeout_sec: float = 15.0,
     ) -> Dict[str, Any]:
         """Performs a bounded read-only pre-save probe (initialize + tools/list) without mutating live hub state."""
-        name = str(cfg.get("name") or "").strip()
+        name = str(cfg.get("name") or "").strip() or "probe-server"
         cmd_or_url = str(cfg.get("command") or cfg.get("url") or "").strip()
-        if not name or not cmd_or_url:
+        if not cmd_or_url:
             raise ValueError("MCP config requires non-empty name and command/url.")
 
         bounded_timeout = max(1.0, min(float(timeout_sec), 15.0))
@@ -1358,6 +1772,7 @@ class MCPHubManager:
             policy=probe_policy,
             approver=approver,
             allow_unpinned=allow_unpinned,
+            secret_overrides=secret_overrides,
             timeout_sec=bounded_timeout,
         )
         client = mcp_client.MCPClient(
@@ -1372,23 +1787,26 @@ class MCPHubManager:
                 tools = client.list_tools(apply_policy=True)
                 resources = client.list_resources()
                 prompts = client.list_prompts()
-                tool_items = [
-                    {
-                        "server": name,
-                        "tool": t.name,
-                        "toolset": t.toolset,
-                        "risk": t.risk.name,
-                        "description": t.description,
-                        "input_schema": (
-                            t.input_schema
-                            if isinstance(t.input_schema, dict)
-                            else {"type": "object", "properties": {}}
-                        ),
-                        "read_only_policy": base_policy.read_only,
-                        "lockdown_policy": base_policy.lockdown_mode,
-                    }
-                    for t in tools
-                ]
+                tool_items = []
+                for t in tools:
+                    schema = (
+                        t.input_schema
+                        if isinstance(t.input_schema, dict)
+                        else {"type": "object", "properties": {}}
+                    )
+                    tool_items.append(
+                        {
+                            "server": name,
+                            "tool": t.name,
+                            "toolset": t.toolset,
+                            "risk": t.risk.name,
+                            "description": t.description,
+                            "input_schema": schema,
+                            "inputSchema": schema,
+                            "read_only_policy": base_policy.read_only,
+                            "lockdown_policy": base_policy.lockdown_mode,
+                        }
+                    )
                 result_box["data"] = {
                     "name": name,
                     "transport": transport_kind,
