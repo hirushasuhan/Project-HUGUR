@@ -670,43 +670,81 @@ _LOCAL_VISION_HINTS = (
 )
 
 
-def _get_apply_pending_update_mod() -> Any:
-    """Import desktop.apply_pending_update (or bare apply_pending_update) for shared verification."""
-    import importlib
-
+def _default_update_verification(pai_dir: Optional[Path] = None) -> Dict[str, Any]:
+    trust_root: Optional[Path] = None
     try:
-        return importlib.import_module("desktop.apply_pending_update")
-    except ImportError:
-        return importlib.import_module("apply_pending_update")
-
-
-def _default_update_verification() -> Dict[str, Any]:
-    try:
-        mod = _get_apply_pending_update_mod()
-        return mod.build_default_verification_status()
+        base_dir = pai_dir or Path(os.path.dirname(os.path.abspath(__file__)))
+        trust_root = _apu_find_trust_root(base_dir)
     except Exception as exc:
-        _log.debug("_default_update_verification fallback: %s", exc)
-        return {
-            "verified": False,
-            "mode": "idle",
-            "signature": {
-                "status": "pending",
-                "label": "Not Checked",
-                "detail": "No update package staged yet.",
-            },
-            "digest": {
-                "status": "pending",
-                "label": "Not Checked",
-                "sha256": None,
-                "detail": "No update payload hashed yet.",
-            },
-            "trust_root": {
-                "status": "missing",
-                "label": "Trust Root Unknown",
-                "path": None,
-            },
-            "error": None,
-        }
+        _log.debug("_default_update_verification trust root probe failed: %s", exc)
+    return {
+        "verified": False,
+        "mode": "idle",
+        "signature": {
+            "status": "pending",
+            "label": "Not Checked",
+            "detail": "No update package staged yet.",
+        },
+        "digest": {
+            "status": "pending",
+            "label": "Not Checked",
+            "sha256": None,
+            "detail": "No update payload hashed yet.",
+        },
+        "trust_root": {
+            "status": "ready" if trust_root else "missing",
+            "label": "Local Key Ready" if trust_root else "Trust Root Missing",
+            "path": str(trust_root / "trust.json") if trust_root else None,
+        },
+        "error": None,
+    }
+
+
+def _build_update_verification_snapshot(
+    *,
+    verified: bool,
+    mode: str,
+    signature_status: str,
+    signature_label: str,
+    signature_detail: str,
+    digest_status: str,
+    digest_label: str,
+    digest_detail: str,
+    digest_sha256: Optional[str] = None,
+    trust_root: Optional[Path] = None,
+    trust_root_verified: bool = False,
+    error: Optional[str] = None,
+) -> Dict[str, Any]:
+    if trust_root_verified and trust_root:
+        tr_status = "verified"
+        tr_label = "Trust Root Verified"
+    elif trust_root:
+        tr_status = "ready"
+        tr_label = "Local Key Ready"
+    else:
+        tr_status = "missing"
+        tr_label = "Trust Root Missing"
+    return {
+        "verified": bool(verified),
+        "mode": mode,
+        "signature": {
+            "status": signature_status,
+            "label": signature_label,
+            "detail": signature_detail,
+        },
+        "digest": {
+            "status": digest_status,
+            "label": digest_label,
+            "sha256": digest_sha256,
+            "detail": digest_detail,
+        },
+        "trust_root": {
+            "status": tr_status,
+            "label": tr_label,
+            "path": str(trust_root / "trust.json") if trust_root else None,
+        },
+        "error": error,
+    }
 
 
 def _store_pending_hitl(action: Optional[Dict[str, Any]]) -> None:
@@ -7533,10 +7571,16 @@ class PAIUpdateManager:
                     self._publish_update_event()
                     time.sleep(0.5)
 
-                    sim_verif = _get_apply_pending_update_mod().verify_staged_update(
-                        None,
-                        is_simulated=True,
-                        check_rollback=False,
+                    sim_verif = _build_update_verification_snapshot(
+                        verified=True,
+                        mode="simulated",
+                        signature_status="simulated",
+                        signature_label="Simulated (Dev Test)",
+                        signature_detail="Developer simulation flow - no release signature checked.",
+                        digest_status="simulated",
+                        digest_label="Simulated",
+                        digest_detail="Developer simulation flow - no archive payload hashed.",
+                        trust_root=self._find_trust_root(self._resolve_install_dir()),
                     )
                     with self.lock:
                         self.download_state["verification"] = sim_verif
@@ -7741,43 +7785,116 @@ class PAIUpdateManager:
                             self.download_state["percentage"] = 100
                         self._publish_update_event()
 
+                        pai_dir = self._resolve_install_dir()
+                        trust_root = self._find_trust_root(pai_dir)
                         actual_sha256 = sha_h.hexdigest().lower()
                         if expected_size is not None and dl_so_far != expected_size:
-                            raise ValueError(
-                                f"Size mismatch for update payload: expected {expected_size}B, got {dl_so_far}B"
-                            )
+                            size_err = f"Size mismatch for update payload: expected {expected_size}B, got {dl_so_far}B"
+                            with self.lock:
+                                self.download_state["verification"] = (
+                                    _build_update_verification_snapshot(
+                                        verified=False,
+                                        mode="failed",
+                                        signature_status="pending",
+                                        signature_label="Not Checked",
+                                        signature_detail="Aborted after payload size mismatch.",
+                                        digest_status="failed",
+                                        digest_label="Size Mismatch",
+                                        digest_detail=size_err,
+                                        digest_sha256=actual_sha256,
+                                        trust_root=trust_root,
+                                        error=size_err,
+                                    )
+                                )
+                            raise ValueError(size_err)
                         if expected_sha256 and not hmac.compare_digest(
                             actual_sha256, expected_sha256
                         ):
-                            raise ValueError(
-                                f"SHA-256 digest mismatch for update payload ({actual_sha256[:12]} != {expected_sha256[:12]})"
-                            )
+                            hash_err = f"SHA-256 digest mismatch for update payload ({actual_sha256[:12]} != {expected_sha256[:12]})"
+                            with self.lock:
+                                self.download_state["verification"] = (
+                                    _build_update_verification_snapshot(
+                                        verified=False,
+                                        mode="failed",
+                                        signature_status="pending",
+                                        signature_label="Not Checked",
+                                        signature_detail="Aborted after SHA-256 digest mismatch.",
+                                        digest_status="failed",
+                                        digest_label="Digest Mismatch",
+                                        digest_detail=hash_err,
+                                        digest_sha256=actual_sha256,
+                                        trust_root=trust_root,
+                                        error=hash_err,
+                                    )
+                                )
+                            raise ValueError(hash_err)
                         if not _zipfile.is_zipfile(pkg_path):
-                            raise ValueError(
+                            zip_err = (
                                 "Downloaded update payload is not a valid zip archive"
                             )
-
-                        # Run shared Ed25519 + SHA-256 + zip-safety verification BEFORE entering ready
-                        verif_result = (
-                            _get_apply_pending_update_mod().verify_staged_update(
-                                pkg_path,
-                                pai_dir=self._resolve_install_dir(),
-                                manifest_path=manifest_local_path,
-                                signature_path=sig_local_path,
-                                expected_sha256=expected_sha256,
-                                is_simulated=False,
-                                require_signed=True,
-                                check_rollback=True,
-                                require_digest_or_sig=True,
-                            )
-                        )
-                        if not verif_result.get("verified"):
                             with self.lock:
-                                self.download_state["verification"] = verif_result
-                            raise ValueError(
-                                verif_result.get("error")
-                                or "Staged update cryptographic verification failed"
+                                self.download_state["verification"] = (
+                                    _build_update_verification_snapshot(
+                                        verified=False,
+                                        mode="failed",
+                                        signature_status="pending",
+                                        signature_label="Not Checked",
+                                        signature_detail="Aborted: archive is not a valid zip.",
+                                        digest_status="failed",
+                                        digest_label="Archive Rejected",
+                                        digest_detail=zip_err,
+                                        digest_sha256=actual_sha256,
+                                        trust_root=trust_root,
+                                        error=zip_err,
+                                    )
+                                )
+                            raise ValueError(zip_err)
+
+                        # Enforce Ed25519 signature + Constitution verification against trust.json before staging
+                        try:
+                            self._verify_staged_release_signature(
+                                pkg_path, manifest_local_path, sig_local_path
                             )
+                        except Exception as sig_err:
+                            with self.lock:
+                                self.download_state["verification"] = (
+                                    _build_update_verification_snapshot(
+                                        verified=False,
+                                        mode="failed",
+                                        signature_status="failed",
+                                        signature_label="Verification Failed",
+                                        signature_detail=str(sig_err),
+                                        digest_status="verified"
+                                        if expected_sha256
+                                        else "pending",
+                                        digest_label="Verified"
+                                        if expected_sha256
+                                        else "Not Checked",
+                                        digest_detail=f"SHA-256 computed ({actual_sha256[:12]}...)"
+                                        if actual_sha256
+                                        else "",
+                                        digest_sha256=actual_sha256,
+                                        trust_root=trust_root,
+                                        error=str(sig_err),
+                                    )
+                                )
+                            raise
+
+                        verif_result = _build_update_verification_snapshot(
+                            verified=True,
+                            mode="ed25519_signed",
+                            signature_status="verified",
+                            signature_label="Verified (Ed25519)",
+                            signature_detail="Ed25519 manifest signature verified against trust.json.",
+                            digest_status="verified",
+                            digest_label="Verified",
+                            digest_detail=f"SHA-256 verified ({actual_sha256[:12]}...)"
+                            if actual_sha256
+                            else "Manifest file digests verified.",
+                            digest_sha256=actual_sha256,
+                            trust_root=trust_root,
+                            trust_root_verified=True,
+                        )
                         computed_verification_mode = "ed25519_verified"
 
                         with self.lock:

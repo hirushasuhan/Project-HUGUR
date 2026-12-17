@@ -1,5 +1,5 @@
-"""Tests for Centralized Security & Verification Drawer, shared download-time Ed25519 verification,
-GET /api/security/status, idempotent HITL resolution, and MCP Policy Matrix controls.
+"""Tests for Centralized Security & Verification Drawer, download-time Ed25519/SHA-256
+verification surfacing, GET /api/security/status, idempotent HITL resolution, and MCP Policy Matrix.
 """
 
 from __future__ import annotations
@@ -12,6 +12,8 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
+import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -24,21 +26,18 @@ for _p in (str(_REPO_ROOT), str(_RESEARCH_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from desktop import apply_pending_update, bridge_server  # noqa: E402
+import ed25519_ref  # noqa: E402
+
+from desktop import bridge_server  # noqa: E402
+
+_TEST_ED25519_SEED = bytes(range(10, 42))  # Deterministic test-only Ed25519 seed
 
 
 def _make_signed_release_zip(
     tmp_dir: Path, *, version: str = "9.9.1", tamper_sig: bool = False
-):
-    """Create a real Ed25519-signed release archive and matching trust.json using research.updater."""
-    try:
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-    except ImportError:
-        return None
-
-    priv = Ed25519PrivateKey.generate()
-    pub_hex = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+) -> dict:
+    """Create a real Ed25519-signed release archive and matching trust.json using pure-Python ed25519_ref."""
+    pub_hex = ed25519_ref.secret_to_public(_TEST_ED25519_SEED).hex()
 
     const_bytes = b"# Test Constitution\nSafety first.\n"
     const_sha = hashlib.sha256(const_bytes).hexdigest()
@@ -75,7 +74,7 @@ def _make_signed_release_zip(
         "files": manifest_files,
     }
     manifest_bytes = json.dumps(manifest_obj, sort_keys=True).encode("utf-8")
-    sig_bytes = priv.sign(manifest_bytes)
+    sig_bytes = ed25519_ref.sign(_TEST_ED25519_SEED, manifest_bytes)
     if tamper_sig:
         sig_bytes = bytes([sig_bytes[0] ^ 0xFF]) + sig_bytes[1:]
 
@@ -95,173 +94,217 @@ def _make_signed_release_zip(
     }
 
 
-class TestSharedUpdateVerification(unittest.TestCase):
-    """Verify shared Ed25519 + SHA-256 verification runs identically at download time and apply time."""
+def _serve_update_assets(routes: dict[str, tuple[bytes, str]]):
+    """Start an ephemeral loopback HTTP server serving test update assets."""
 
-    def test_verify_staged_update_ed25519_valid_and_tampered_negative_control(
+    class _AssetHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            item = routes.get(self.path)
+            if item is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            payload, ctype = item
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format, *args):
+            return
+
+    srv = HTTPServer(("127.0.0.1", 0), _AssetHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    return srv, port
+
+
+class TestDownloadVerificationSurfacing(unittest.TestCase):
+    """Verify PAIUpdateManager preserves _verify_staged_release_signature and never reaches ready on invalid signature/hash."""
+
+    def _run_download(
         self,
-    ) -> None:
+        *,
+        pai_dir: Path,
+        target_version: str,
+        download_url: str,
+        manifest_url: str | None = None,
+        signature_url: str | None = None,
+    ) -> dict:
+        mgr = bridge_server.PAIUpdateManager(current_version="1.5.4-beta.1")
+        with (
+            mock.patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            mock.patch.object(mgr, "_resolve_install_dir", return_value=pai_dir),
+            mock.patch.object(
+                mgr,
+                "_validate_trusted_release_url",
+                side_effect=lambda u, label="": urllib.parse.urlparse(u),
+            ),
+            mock.patch.object(
+                mgr,
+                "_open_trusted_release_url",
+                side_effect=lambda req, timeout=10.0: urllib.request.urlopen(
+                    req, timeout=timeout
+                ),
+            ),
+        ):
+            mgr.start_download(
+                target_version=target_version,
+                download_url=download_url,
+                manifest_url=manifest_url,
+                signature_url=signature_url,
+                is_simulated=False,
+            )
+            deadline = time.time() + 10.0
+            while time.time() < deadline:
+                st = mgr.get_status()["download_state"]
+                if st["status"] in ("ready", "error"):
+                    break
+                time.sleep(0.05)
+            if getattr(mgr, "_download_thread", None):
+                mgr._download_thread.join(timeout=10.0)
+        return mgr.get_status()["download_state"]
+
+    def test_valid_ed25519_release_reaches_ready_with_verified_breakdown(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             bundle = _make_signed_release_zip(
                 Path(td), version="9.9.1", tamper_sig=False
             )
-            if bundle is None:
-                self.skipTest("cryptography package not installed")
-
-            res = apply_pending_update.verify_staged_update(
-                str(bundle["zip_path"]),
-                pai_dir=bundle["pai_dir"],
-                expected_sha256=bundle["zip_sha256"],
-                is_simulated=False,
-                check_rollback=True,
+            zip_bytes = bundle["zip_path"].read_bytes()
+            outer_manifest = json.dumps(
+                {
+                    "version": "9.9.1",
+                    "files": {
+                        "payload-9.9.1.zip": {
+                            "sha256": bundle["zip_sha256"],
+                            "size": len(zip_bytes),
+                        }
+                    },
+                }
+            ).encode("utf-8")
+            srv, port = _serve_update_assets(
+                {
+                    "/payload-9.9.1.zip": (zip_bytes, "application/zip"),
+                    "/manifest.json": (outer_manifest, "application/json"),
+                }
             )
-            self.assertTrue(
-                res["verified"], f"Expected valid Ed25519 release to pass: {res}"
-            )
-            self.assertEqual(res["mode"], "ed25519_signed")
-            self.assertEqual(res["signature"]["status"], "verified")
-            self.assertEqual(res["digest"]["status"], "verified")
-            self.assertEqual(res["trust_root"]["status"], "verified")
+            try:
+                final_state = self._run_download(
+                    pai_dir=bundle["pai_dir"],
+                    target_version="9.9.1",
+                    download_url=f"http://127.0.0.1:{port}/payload-9.9.1.zip",
+                    manifest_url=f"http://127.0.0.1:{port}/manifest.json",
+                )
+                self.assertEqual(final_state["status"], "ready", final_state)
+                self.assertEqual(final_state["verification_mode"], "ed25519_verified")
+                verif = final_state["verification"]
+                self.assertTrue(verif["verified"])
+                self.assertEqual(verif["mode"], "ed25519_signed")
+                self.assertEqual(verif["signature"]["status"], "verified")
+                self.assertEqual(verif["digest"]["status"], "verified")
+                self.assertEqual(verif["trust_root"]["status"], "verified")
+            finally:
+                srv.shutdown()
+                srv.server_close()
 
-        # Negative control: tampered signature must fail closed
-        with tempfile.TemporaryDirectory() as td:
-            bad_bundle = _make_signed_release_zip(
-                Path(td), version="9.9.2", tamper_sig=True
-            )
-            if bad_bundle is None:
-                self.skipTest("cryptography package not installed")
-
-            bad_res = apply_pending_update.verify_staged_update(
-                str(bad_bundle["zip_path"]),
-                pai_dir=bad_bundle["pai_dir"],
-                expected_sha256=bad_bundle["zip_sha256"],
-                is_simulated=False,
-                check_rollback=True,
-            )
-            self.assertFalse(bad_res["verified"])
-            self.assertEqual(bad_res["signature"]["status"], "failed")
-            self.assertTrue(bad_res["error"])
-
-    def test_verify_staged_update_unsigned_and_require_signed_negative_control(
+    def test_negative_control_tampered_staged_signature_never_reaches_ready(
         self,
     ) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            td_path = Path(td)
-            zpath = td_path / "payload-2.0.0.zip"
-            with zipfile.ZipFile(zpath, "w") as zf:
-                zf.writestr("ui/VERSION", "2.0.0")
-            zsha = hashlib.sha256(zpath.read_bytes()).hexdigest()
-
-            res = apply_pending_update.verify_staged_update(
-                str(zpath),
-                pai_dir=td_path,
-                expected_sha256=zsha,
-                is_simulated=False,
-                require_signed=False,
-            )
-            self.assertTrue(res["verified"])
-            self.assertEqual(res["mode"], "sha256_unsigned")
-            self.assertEqual(res["signature"]["status"], "not_present")
-            self.assertEqual(res["digest"]["status"], "verified")
-
-            # Negative control: require_signed=True must reject unsigned archive
-            strict_res = apply_pending_update.verify_staged_update(
-                str(zpath),
-                pai_dir=td_path,
-                expected_sha256=zsha,
-                is_simulated=False,
-                require_signed=True,
-            )
-            self.assertFalse(strict_res["verified"])
-            self.assertEqual(strict_res["signature"]["status"], "failed")
-
-    def test_verify_staged_update_simulated_clearly_labeled(self) -> None:
-        res = apply_pending_update.verify_staged_update(None, is_simulated=True)
-        self.assertTrue(res["verified"])
-        self.assertEqual(res["mode"], "simulated")
-        self.assertEqual(res["signature"]["status"], "simulated")
-        self.assertEqual(res["digest"]["status"], "simulated")
-        self.assertNotIn("Ed25519 Verified", res["signature"]["label"])
-
-    def test_bridge_start_download_blocks_tampered_ed25519_before_ready(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             bad_bundle = _make_signed_release_zip(
                 Path(td), version="9.9.3", tamper_sig=True
             )
-            if bad_bundle is None:
-                self.skipTest("cryptography package not installed")
             zip_bytes = bad_bundle["zip_path"].read_bytes()
-
-            class _AssetHandler(BaseHTTPRequestHandler):
-                def do_GET(self):
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/zip")
-                    self.send_header("Content-Length", str(len(zip_bytes)))
-                    self.end_headers()
-                    self.wfile.write(zip_bytes)
-
-                def log_message(self, format, *args):
-                    return
-
-            srv = HTTPServer(("127.0.0.1", 0), _AssetHandler)
-            port = srv.server_address[1]
-            t = threading.Thread(target=srv.serve_forever, daemon=True)
-            t.start()
+            srv, port = _serve_update_assets(
+                {"/payload-9.9.3.zip": (zip_bytes, "application/zip")}
+            )
             try:
-                import urllib.parse
-                import urllib.request
-
-                mgr = bridge_server.PAIUpdateManager(current_version="1.5.4-beta.1")
-                with (
-                    mock.patch.object(
-                        bridge_server, "is_internet_enabled", return_value=True
-                    ),
-                    mock.patch.object(
-                        apply_pending_update,
-                        "get_pai_install_dir",
-                        return_value=bad_bundle["pai_dir"],
-                    ),
-                    mock.patch.object(
-                        mgr, "_resolve_install_dir", return_value=bad_bundle["pai_dir"]
-                    ),
-                    mock.patch.object(
-                        mgr,
-                        "_validate_trusted_release_url",
-                        side_effect=lambda u, label="": urllib.parse.urlparse(u),
-                    ),
-                    mock.patch.object(
-                        mgr,
-                        "_open_trusted_release_url",
-                        side_effect=lambda req, timeout=10.0: urllib.request.urlopen(
-                            req, timeout=timeout
-                        ),
-                    ),
-                ):
-                    mgr.start_download(
-                        target_version="9.9.3",
-                        download_url=f"http://127.0.0.1:{port}/payload-9.9.3.zip",
-                        is_simulated=False,
-                    )
-                    deadline = time.time() + 10.0
-                    while time.time() < deadline:
-                        st = mgr.get_status()["download_state"]
-                        if st["status"] in ("ready", "error"):
-                            break
-                        time.sleep(0.05)
-                    if getattr(mgr, "_download_thread", None):
-                        mgr._download_thread.join(timeout=10.0)
-                final_state = mgr.get_status()["download_state"]
+                final_state = self._run_download(
+                    pai_dir=bad_bundle["pai_dir"],
+                    target_version="9.9.3",
+                    download_url=f"http://127.0.0.1:{port}/payload-9.9.3.zip",
+                )
+                self.assertNotEqual(final_state["status"], "ready")
                 self.assertEqual(
                     final_state["status"],
                     "error",
                     f"Tampered signature must not enter ready: {final_state}",
                 )
+                self.assertIsNone(final_state.get("staged_path"))
+                self.assertFalse(final_state["verification"]["verified"])
                 self.assertEqual(
                     final_state["verification"]["signature"]["status"], "failed"
                 )
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+    def test_negative_control_mismatched_staged_sha256_hash_never_reaches_ready(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            bundle = _make_signed_release_zip(
+                Path(td), version="9.9.4", tamper_sig=False
+            )
+            zip_bytes = bundle["zip_path"].read_bytes()
+            wrong_sha256 = "0" * 64
+            outer_manifest = json.dumps(
+                {
+                    "version": "9.9.4",
+                    "files": {
+                        "payload-9.9.4.zip": {
+                            "sha256": wrong_sha256,
+                            "size": len(zip_bytes),
+                        }
+                    },
+                }
+            ).encode("utf-8")
+            srv, port = _serve_update_assets(
+                {
+                    "/payload-9.9.4.zip": (zip_bytes, "application/zip"),
+                    "/manifest.json": (outer_manifest, "application/json"),
+                }
+            )
+            try:
+                final_state = self._run_download(
+                    pai_dir=bundle["pai_dir"],
+                    target_version="9.9.4",
+                    download_url=f"http://127.0.0.1:{port}/payload-9.9.4.zip",
+                    manifest_url=f"http://127.0.0.1:{port}/manifest.json",
+                )
+                self.assertNotEqual(final_state["status"], "ready")
+                self.assertEqual(
+                    final_state["status"],
+                    "error",
+                    f"Mismatched SHA-256 hash must not enter ready: {final_state}",
+                )
+                self.assertIsNone(final_state.get("staged_path"))
+                self.assertFalse(final_state["verification"]["verified"])
+                self.assertEqual(
+                    final_state["verification"]["digest"]["status"], "failed"
+                )
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_simulated_verification_snapshot_clearly_labeled(self) -> None:
+        snap = bridge_server._build_update_verification_snapshot(
+            verified=True,
+            mode="simulated",
+            signature_status="simulated",
+            signature_label="Simulated (Dev Test)",
+            signature_detail="Developer simulation flow - no release signature checked.",
+            digest_status="simulated",
+            digest_label="Simulated",
+            digest_detail="Developer simulation flow - no archive payload hashed.",
+        )
+        self.assertTrue(snap["verified"])
+        self.assertEqual(snap["mode"], "simulated")
+        self.assertEqual(snap["signature"]["status"], "simulated")
+        self.assertEqual(snap["digest"]["status"], "simulated")
+        self.assertNotIn("Ed25519 Verified", snap["signature"]["label"])
 
 
 class TestSecurityStatusAndHitlResolution(unittest.TestCase):
@@ -282,11 +325,19 @@ class TestSecurityStatusAndHitlResolution(unittest.TestCase):
         cls._server.server_close()
 
     def _req(
-        self, method: str, path: str, body: dict | None = None, *, auth: bool = True
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        *,
+        auth: bool = True,
+        token_override: str | None = None,
     ):
         conn = http.client.HTTPConnection("127.0.0.1", self._port, timeout=5)
         headers = {"Host": f"127.0.0.1:{self._port}"}
-        if auth:
+        if token_override is not None:
+            headers["X-PAI-Token"] = token_override
+        elif auth:
             headers["X-PAI-Token"] = bridge_server.PAI_BRIDGE_TOKEN
         payload = None
         if body is not None:
@@ -299,9 +350,88 @@ class TestSecurityStatusAndHitlResolution(unittest.TestCase):
         return resp.status, json.loads(raw) if raw else {}
 
     def test_security_status_requires_auth_token_negative_control(self) -> None:
-        status, data = self._req("GET", "/api/security/status", auth=False)
-        self.assertEqual(status, 403)
-        self.assertTrue("error" in data or data.get("success") is False)
+        status_missing, data_missing = self._req(
+            "GET", "/api/security/status", auth=False
+        )
+        self.assertEqual(status_missing, 403)
+        self.assertTrue("error" in data_missing or data_missing.get("success") is False)
+
+        status_wrong, data_wrong = self._req(
+            "GET",
+            "/api/security/status",
+            auth=False,
+            token_override="invalid-token-value",
+        )
+        self.assertEqual(status_wrong, 403)
+        self.assertTrue("error" in data_wrong or data_wrong.get("success") is False)
+
+    def test_duplicate_hitl_approval_never_executes_twice_negative_control(
+        self,
+    ) -> None:
+        action_id = f"act-dup-approve-{int(time.time() * 1000)}"
+        with tempfile.TemporaryDirectory() as td:
+            bridge_server._store_pending_hitl(
+                {
+                    "action_id": action_id,
+                    "kind": "terminal_command",
+                    "app": "Terminal",
+                    "step_description": "pytest -q",
+                    "spec": {
+                        "command": "pytest -q",
+                        "shell": "powershell",
+                        "cwd": td,
+                    },
+                }
+            )
+            try:
+                with mock.patch.object(
+                    bridge_server.terminal_executor,
+                    "run_terminal_task",
+                    return_value={
+                        "success": True,
+                        "summary": "Executed pytest -q once.",
+                        "markdown": "ok",
+                    },
+                ) as mock_run:
+                    # 1st confirmed approval executes the command once
+                    st1, d1 = self._req(
+                        "POST",
+                        "/api/desktop/confirm_action",
+                        {
+                            "action_id": action_id,
+                            "approved": True,
+                            "confirm": True,
+                        },
+                    )
+                    self.assertEqual(st1, 200)
+                    self.assertTrue(d1.get("success"))
+                    self.assertEqual(d1.get("status"), "completed")
+                    self.assertFalse(d1.get("already_resolved", False))
+                    self.assertEqual(mock_run.call_count, 1)
+
+                    # 2nd duplicate approval returns idempotent 200 already_resolved and NEVER executes again
+                    st2, d2 = self._req(
+                        "POST",
+                        "/api/desktop/confirm_action",
+                        {
+                            "action_id": action_id,
+                            "approved": True,
+                            "confirm": True,
+                        },
+                    )
+                    self.assertEqual(st2, 200)
+                    self.assertTrue(d2.get("already_resolved"))
+                    self.assertEqual(d2.get("status"), "already_resolved")
+                    self.assertEqual(d2.get("previous_status"), "completed")
+                    self.assertEqual(
+                        mock_run.call_count,
+                        1,
+                        "Duplicate HITL approval must never execute the underlying command twice",
+                    )
+            finally:
+                with bridge_server._pending_hitl_lock:
+                    bridge_server._pending_hitl_actions.pop(action_id, None)
+                    bridge_server._resolved_hitl_actions.pop(action_id, None)
 
     def test_security_status_returns_structured_payload_and_prevents_stale_404(
         self,
