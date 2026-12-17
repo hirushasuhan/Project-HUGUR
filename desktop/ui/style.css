@@ -1371,14 +1371,14 @@ body.light-theme .chat-history-item.active {
 }
 .chat-history-item:hover .btn-delete-session,
 .chat-history-item:focus-within .btn-delete-session,
-.chat-history-item.active .btn-delete-session,
-.btn-delete-session:focus-visible {
+.chat-history-item.active .btn-delete-session {
   opacity: 1;
 }
 .btn-delete-session:hover {
   color: var(--accent-red);
 }
 .btn-delete-session:focus-visible {
+  opacity: 1;
   outline: 2px solid var(--text-main);
   outline-offset: 2px;
   color: var(--accent-red);
@@ -5923,7 +5923,7 @@ body:has(#floating-download-widget:not(.hidden)) .floating-update-widget { botto
   display: inline-flex; align-items: center; gap: 5px; cursor: pointer; margin: 0;
 }
 .mcp-json-textarea {
-  width: 100%; border: none; outline: none; resize: vertical;
+  width: 100%; border: none; resize: vertical;
   background: var(--bg-surface); color: var(--text-main);
   padding: 12px 14px; font-size: 12px; line-height: 1.55; min-height: 170px;
   box-sizing: border-box;

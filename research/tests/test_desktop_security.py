@@ -2237,10 +2237,11 @@ const fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');
 const escMatch = src.match(/function escapeHtml\(text\)\s*\{[\s\S]*?\n\}/);
 const markSvgMatch = src.match(/function _markSvgDecorativeHtml\(svgHtml\)\s*\{[\s\S]*?\n\}/);
+const safeAttrMatch = src.match(/function _assertSafeA11yAttrName\(name\)\s*\{[\s\S]*?\n\}/);
 const iconBtnMatch = src.match(/function renderAccessibleIconButtonHtml\(opts\)\s*\{[\s\S]*?\n\}/);
 const renderMatch = src.match(/function renderSkillsList\(skills\)\s*\{[\s\S]*?\n\}/);
-if (!escMatch || !renderMatch) {
-  throw new Error('Could not extract escapeHtml or renderSkillsList');
+if (!escMatch || !markSvgMatch || !safeAttrMatch || !iconBtnMatch || !renderMatch) {
+  throw new Error('Could not extract accessible rendering helpers or renderSkillsList');
 }
 const cards = [];
 const skillsCatalogGrid = { innerHTML: '', appendChild(el) { cards.push(el); } };
@@ -2257,8 +2258,9 @@ const document = {
 const SVG_ICONS = { zap: '<svg></svg>', shield: '<svg></svg>' };
 const helperSrc = [
   escMatch[0],
-  markSvgMatch ? markSvgMatch[0] : '',
-  iconBtnMatch ? iconBtnMatch[0] : '',
+  markSvgMatch[0],
+  safeAttrMatch[0],
+  iconBtnMatch[0],
   renderMatch[0],
   'return renderSkillsList;',
 ].join('\n');

@@ -1413,6 +1413,12 @@ function _markSvgDecorativeHtml(svgHtml) {
   return String(svgHtml || "").replace(/<svg\b(?![^>]*\baria-hidden=)/gi, '<svg aria-hidden="true"');
 }
 
+function _assertSafeA11yAttrName(name) {
+  if (!/^(?:aria-[a-z][a-z0-9-]*|data-[a-z][a-z0-9-]*|id|role|name|value|tabindex|disabled|required|placeholder|autocomplete)$/i.test(name)) {
+    throw new Error("Unsupported accessible DOM attribute");
+  }
+}
+
 function renderAccessibleIconButtonHtml(opts) {
   const cfg = opts || {};
   const label = String(cfg.label || "").trim();
@@ -1427,6 +1433,7 @@ function renderAccessibleIconButtonHtml(opts) {
   if (cfg.attrs && typeof cfg.attrs === "object") {
     for (const [k, v] of Object.entries(cfg.attrs)) {
       if (v !== undefined && v !== null) {
+        _assertSafeA11yAttrName(k);
         extraAttrs += ` ${k}="${escapeHtml(String(v))}"`;
       }
     }
@@ -1454,6 +1461,7 @@ function createAccessibleIconButton(opts) {
   if (cfg.attrs && typeof cfg.attrs === "object") {
     for (const [k, v] of Object.entries(cfg.attrs)) {
       if (v !== undefined && v !== null) {
+        _assertSafeA11yAttrName(k);
         btn.setAttribute(k, String(v));
       }
     }
@@ -1486,12 +1494,16 @@ function createLabeledField(opts) {
   labelEl.textContent = labelText;
 
   const tag = (cfg.controlTag || "input").toLowerCase();
+  if (!["input", "select", "textarea"].includes(tag)) {
+    throw new Error("Unsupported accessible form control");
+  }
   const controlEl = document.createElement(tag);
   controlEl.id = id;
   if (cfg.controlClass) controlEl.className = cfg.controlClass;
   if (cfg.attrs && typeof cfg.attrs === "object") {
     for (const [k, v] of Object.entries(cfg.attrs)) {
       if (v !== undefined && v !== null) {
+        _assertSafeA11yAttrName(k);
         controlEl.setAttribute(k, String(v));
       }
     }

@@ -120,6 +120,11 @@ function extractToastSystemSource(source) {
   return source.slice(start, end);
 }
 
+const ACCESSIBLE_HELPER_SRC = [
+  "_markSvgDecorativeHtml",
+  "_assertSafeA11yAttrName",
+  "renderAccessibleIconButtonHtml",
+].map((name) => extractFunctionSource(APP_JS_SRC, name)).join("\n");
 const SHOW_TOAST_SRC = extractToastSystemSource(APP_JS_SRC);
 
 function createMockElement(tagName) {
@@ -299,7 +304,7 @@ function createHarness(options = {}) {
     },
   };
 
-  vm.runInNewContext(SHOW_TOAST_SRC, sandbox, { filename: APP_JS_PATH });
+  vm.runInNewContext(`${ACCESSIBLE_HELPER_SRC}\n${SHOW_TOAST_SRC}`, sandbox, { filename: APP_JS_PATH });
   assert.equal(typeof sandbox.showToast, "function", "showToast must be defined");
 
   return {

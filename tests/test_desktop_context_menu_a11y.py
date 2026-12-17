@@ -324,6 +324,47 @@ class TestDesktopContextMenuBehavior(unittest.TestCase):
             }"""
         )
 
+    def test_accessible_dom_helpers_escape_untrusted_labels_and_reject_event_attrs(
+        self,
+    ) -> None:
+        """Negative control for the shared icon-button and form-control builders."""
+        attack = '"><img src=x onerror=alert(1)>'
+        result = self.page.evaluate(
+            """(attack) => {
+                const helpers = window.HugurDomHelpers;
+                const host = document.createElement('div');
+                host.innerHTML = helpers.renderAccessibleIconButtonHtml({
+                    label: attack,
+                    attrs: { 'data-probe': attack },
+                    iconText: '&times;'
+                });
+                const button = host.querySelector('button');
+                const rejected = [];
+                for (const attempt of [
+                    () => helpers.renderAccessibleIconButtonHtml({ label: 'X', attrs: { onclick: 'alert(1)' } }),
+                    () => helpers.createAccessibleIconButton({ label: 'X', attrs: { onfocus: 'alert(1)' } }),
+                    () => helpers.createLabeledField({ label: 'X', controlTag: 'img' }),
+                    () => helpers.createLabeledField({ label: 'X', attrs: { onerror: 'alert(1)' } }),
+                ]) {
+                    try { attempt(); rejected.push(false); }
+                    catch (_) { rejected.push(true); }
+                }
+                return {
+                    label: button?.getAttribute('aria-label'),
+                    data: button?.getAttribute('data-probe'),
+                    images: host.querySelectorAll('img').length,
+                    eventAttr: button?.hasAttribute('onerror'),
+                    rejected,
+                };
+            }""",
+            attack,
+        )
+        self.assertEqual(result["label"], attack)
+        self.assertEqual(result["data"], attack)
+        self.assertEqual(result["images"], 0)
+        self.assertFalse(result["eventAttr"])
+        self.assertEqual(result["rejected"], [True] * 4)
+
     def test_hidden_and_disabled_items_skipped_during_roving_keyboard_nav(self) -> None:
         # Editable input with empty selection: #ctx-web-search is hidden (display: none).
         # Also disable #ctx-cut to prove disabled items are skipped alongside hidden items.
