@@ -1,4 +1,4 @@
-# Threat Model (v0.5 — HUGUR AI Rebrand & Post-v1.5.2-beta.1 Sync, updated 2026-12-17)
+# Threat Model (v0.5 — HUGUR AI Rebrand & Post-v1.5.2-beta.1 Sync, updated 2026-12-18)
 
 HUGUR AI (formerly Personal Agentic AI / PAI) ingests untrusted internet data, may eventually rewrite its own code and drives desktop workflows via Tauri/bridge APIs, local Ollama, cloud AI pools, MCP servers, and OS automation. This document lists what we defend, from whom, and what is still open. It is a living document: **every phase and every new feature must update it alongside [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md) and [STRIDE_THREAT_MODEL.md](STRIDE_THREAT_MODEL.md) before completion (per [AGENTS.md](../AGENTS.md)).**
 
