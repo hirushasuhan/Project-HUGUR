@@ -58,6 +58,12 @@ body.dark-theme {
   --btn-danger-bg: #dc2626;
   --btn-danger-fg: #ffffff;
 
+  /* Shared Two-Color Keyboard Focus Tokens (WCAG 2.2 SC 2.4.7 / C40) */
+  --focus-ring-color: #ffffff;
+  --focus-ring-offset-color: #000000;
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+
   /* Engineered Geometry */
   --radius-xs: 2px;
   --radius-sm: 4px;
@@ -140,6 +146,12 @@ body.light-theme {
   --btn-warning-fg: #ffffff;
   --btn-danger-bg: #dc2626;
   --btn-danger-fg: #ffffff;
+
+  /* Shared Two-Color Keyboard Focus Tokens (Light Mode) */
+  --focus-ring-color: #000000;
+  --focus-ring-offset-color: #ffffff;
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
 }
 
 /* Developer Coding Fonts */
@@ -160,6 +172,29 @@ body.font-inter { --font-main: 'Inter', -apple-system, BlinkMacSystemFont, "Sego
   padding: 0;
   scrollbar-width: thin;
   scrollbar-color: #333333 transparent;
+}
+
+/* Global Two-Color Keyboard Focus Indicator (WCAG 2.2 SC 2.4.7 / C40 / C15) */
+:focus-visible,
+.toggle-pill:has(input:focus-visible),
+.radio-pill:has(input:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: 0 0 0 var(--focus-ring-offset) var(--focus-ring-offset-color);
+}
+
+@media (forced-colors: active) {
+  :focus-visible,
+  .toggle-pill:has(input:focus-visible),
+  .radio-pill:has(input:focus-visible),
+  .switch input:focus-visible + .slider,
+  .chat-form:focus-within,
+  .chat-input-wrapper:focus-within,
+  .code-editor-pane:focus-within {
+    outline: var(--focus-ring-width) solid CanvasText;
+    outline-offset: var(--focus-ring-offset);
+    box-shadow: none;
+  }
 }
 
 *::-webkit-scrollbar,
@@ -740,12 +775,12 @@ body.light-theme .nav-item.active {
   color: var(--text-main);
   font-size: 11.5px;
   font-family: var(--font-mono);
-  outline: none;
   cursor: pointer;
   padding: 3px 6px;
   border-radius: var(--radius-xs);
   max-width: 155px;
   min-width: 72px;
+  min-height: 24px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1283,7 +1318,12 @@ body.light-theme .chat-history-item.active {
   flex-shrink: 0;
 }
 .btn-delete-session {
-  display: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  opacity: 0;
   background: transparent;
   border: none;
   color: var(--text-dim);
@@ -1291,11 +1331,15 @@ body.light-theme .chat-history-item.active {
   padding: 3px;
   border-radius: var(--radius-xs);
   flex-shrink: 0;
+  transition: opacity 0.14s ease, color 0.14s ease;
 }
-.chat-history-item:hover .btn-delete-session {
-  display: flex;
+.chat-history-item:hover .btn-delete-session,
+.chat-history-item:focus-within .btn-delete-session,
+.chat-history-item.active .btn-delete-session {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
+  opacity: 1;
 }
 .btn-delete-session:hover {
   color: var(--accent-red);
@@ -1303,6 +1347,9 @@ body.light-theme .chat-history-item.active {
 .btn-clear-history-compact {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
   gap: 4px;
   background: transparent;
   border: 1px solid var(--border-control);
@@ -1429,6 +1476,9 @@ body.light-theme .chat-history-item.active {
 .btn-vmodel {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
   gap: 4px;
   background: transparent;
   border: none;
@@ -1619,6 +1669,9 @@ body.light-theme .message.user {
 .btn-msg-action {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
   gap: 5px;
   background: var(--bg-input);
   border: 1px solid var(--border-control);
@@ -1761,6 +1814,9 @@ body.light-theme .code-block-header {
 .btn-copy-code {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
   gap: 4px;
   background: transparent;
   border: 1px solid var(--border-strong);
@@ -1903,6 +1959,9 @@ body.light-theme .code-block-header {
 .chat-form:focus-within,
 .chat-input-wrapper:focus-within {
   border-color: var(--border-glow);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: 0 0 0 var(--focus-ring-offset) var(--focus-ring-offset-color);
 }
 .chat-textarea {
   flex: 1;
@@ -2252,6 +2311,24 @@ body.light-theme .code-block-header {
   color: var(--text-main);
   max-width: 260px;
 }
+.chat-attachment-chip .att-icon { width: 14px; height: 14px; color: var(--text-main); flex-shrink: 0; }
+.chat-attachment-chip .att-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.chat-attachment-chip .att-size { color: var(--text-muted); font-size: 11px; flex-shrink: 0; }
+.chat-attachment-chip .att-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 14px;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+.chat-attachment-chip .att-remove:hover { color: var(--accent-red); }
 
 .chat-drop-overlay {
   position: absolute;
@@ -2435,7 +2512,6 @@ body.light-theme .code-block-header {
   padding: 8px 12px;
   resize: vertical;
   min-height: 65px;
-  outline: none;
 }
 .edit-msg-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .edit-shortcut-hint { font-size: 11px; color: var(--text-dim); font-family: var(--font-mono); }
@@ -2690,7 +2766,6 @@ body.light-theme .slash-cmd-pill {
   color: var(--text-main);
   font-size: 11.5px;
   font-family: var(--font-mono);
-  outline: none;
   cursor: pointer;
   padding: 4px 10px;
   border-radius: var(--radius-sm);
@@ -2949,7 +3024,6 @@ body.light-theme .cmd-popover-memory-col {
   font-family: var(--font-mono);
   font-size: 11.5px;
   padding: 6px 8px;
-  outline: none;
   cursor: pointer;
 }
 .cmd-mem-profile-select:focus {
@@ -3319,7 +3393,6 @@ input[type="search"] {
   color: var(--text-main);
   font-family: var(--font-sans);
   font-size: 13px;
-  outline: none;
   transition: border-color 0.15s ease;
 }
 input::placeholder,
@@ -3337,7 +3410,20 @@ input[type="password"]:focus,
 input[type="number"]:focus,
 input[type="search"]:focus {
   border-color: var(--border-glow);
-  box-shadow: 0 0 0 1px var(--border-glow);
+}
+.input-text:focus-visible,
+.textarea-field:focus-visible,
+.select-field:focus-visible,
+.form-input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+input[type="text"]:focus-visible,
+input[type="password"]:focus-visible,
+input[type="number"]:focus-visible,
+input[type="search"]:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: 0 0 0 var(--focus-ring-offset) var(--focus-ring-offset-color);
 }
 
 .input-with-action,
@@ -3426,7 +3512,16 @@ body.light-theme .btn-secondary:hover {
   filter: brightness(0.92);
 }
 .btn-sm { padding: 6px 12px; font-size: 12px; }
-.btn-xs { padding: 3px 8px !important; font-size: 11px !important; line-height: 1.2 !important; }
+.btn-xs {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 3px 8px !important;
+  font-size: 11px !important;
+  line-height: 1.2 !important;
+}
 .btn-block { width: 100%; }
 .btn-icon-only { padding: 6px 10px; cursor: pointer; }
 .btn-pw-toggle {
@@ -3438,6 +3533,11 @@ body.light-theme .btn-secondary:hover {
   cursor: pointer;
 }
 .btn-reset-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
   padding: 3px 10px !important;
   font-size: 11px !important;
   border-radius: var(--radius-sm) !important;
@@ -3734,13 +3834,16 @@ body.light-theme .project-card.active { background: #f3f3f3; }
 }
 .file-item svg { width: 13px; height: 13px; stroke: currentColor; flex-shrink: 0; }
 .code-editor-pane { display: flex; flex-direction: column; min-height: 0; background: var(--bg-base); }
+.code-editor-pane:focus-within {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: 0 0 0 var(--focus-ring-offset) var(--focus-ring-offset-color);
+}
 .code-editor-textarea {
   flex: 1;
   width: 100%;
   height: 100%;
   border: none !important;
-  outline: none !important;
-  box-shadow: none !important;
   background: var(--bg-base) !important;
   color: var(--text-main) !important;
   font-family: var(--font-mono);
@@ -4666,7 +4769,6 @@ body.light-theme .gguf-inline-error {
   min-height: 360px;
   resize: vertical;
   border: none;
-  outline: none;
   padding: 12px 14px;
   background: transparent;
   color: var(--text-main);
@@ -4833,7 +4935,6 @@ body.light-theme .gguf-inline-error {
   font-size: 12px;
 }
 .mcp-tool-search-wrap .mcp-tool-search-input:focus {
-  outline: none;
   border-color: var(--border-strong);
 }
 .mcp-tools-list {
@@ -5014,18 +5115,33 @@ body.light-theme .gguf-inline-error {
 .skill-status-tag.disabled { color: var(--text-dim); }
 
 /* Switch Toggle */
-.switch { position: relative; display: inline-block; width: 38px; height: 20px; flex-shrink: 0; }
-.switch input { opacity: 0; width: 0; height: 0; }
+.switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 24px;
+  min-width: 44px;
+  min-height: 24px;
+  flex-shrink: 0;
+}
+.switch input { position: absolute; opacity: 0; width: 0; height: 0; }
 .slider {
   position: absolute; cursor: pointer; inset: 0;
   background-color: var(--border-strong); border-radius: 3px; transition: background-color 0.16s ease;
 }
 .slider:before {
-  position: absolute; content: ""; height: 14px; width: 14px; left: 3px; bottom: 3px;
+  position: absolute; content: ""; height: 18px; width: 18px; left: 3px; bottom: 3px;
   background-color: var(--bg-base); border-radius: 2px; transition: transform 0.16s ease;
 }
+.switch input:focus-visible + .slider {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: 0 0 0 var(--focus-ring-offset) var(--focus-ring-offset-color);
+}
 input:checked + .slider { background-color: var(--text-main); }
-input:checked + .slider:before { transform: translateX(18px); background-color: var(--bg-base); }
+input:checked + .slider:before { transform: translateX(20px); background-color: var(--bg-base); }
 
 /* Web Search Results */
 .search-full-result, .result-box {
@@ -5165,7 +5281,7 @@ input:checked + .slider:before { transform: translateX(18px); background-color: 
 .role-model-select {
   background: var(--bg-input); border: 1px solid var(--border-strong);
   color: var(--text-main); padding: 6px 10px; border-radius: var(--radius-xs);
-  font-size: 12px; font-family: var(--font-mono); outline: none; cursor: pointer;
+  font-size: 12px; font-family: var(--font-mono); cursor: pointer;
 }
 
 .activity-feed-box {
@@ -5606,7 +5722,20 @@ body:has(#floating-download-widget:not(.hidden)) .floating-update-widget { botto
 .toast-body { flex: 1; display: flex; flex-direction: column; gap: 2px; }
 .toast-title { font-size: 13px; font-weight: 700; color: var(--text-main); }
 .toast-msg { font-size: 12px; color: var(--text-muted); line-height: 1.4; }
-.toast-close { background: transparent; border: none; color: var(--text-dim); font-size: 16px; cursor: pointer; padding: 0 2px; }
+.toast-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  background: transparent;
+  border: none;
+  color: var(--text-dim);
+  font-size: 16px;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
 .toast-close:hover { color: var(--text-main); }
 
 /* Custom Desktop Context Menu */
@@ -6822,9 +6951,7 @@ body.hide-web-citations .grounding-collapsible {
   line-height: 1.7;
 }
 .humanizer-textarea:focus {
-  outline: none;
   border-color: var(--border-glow);
-  box-shadow: 0 0 0 1px var(--border-glow);
 }
 .hm-pane-top-row {
   display: flex;
@@ -8326,30 +8453,6 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
   gap: 8px;
 }
 
-/* Keyboard focus for interactive controls in both monochrome themes (WCAG 2.2 G195). */
-:is(button, a, summary, input, select, textarea, [role="button"], [tabindex]):focus-visible,
-.toggle-pill:has(input:focus-visible),
-.radio-pill:has(input:focus-visible) {
-  outline: 2px solid var(--border-glow);
-  outline-offset: 2px;
-}
-
-/* Keyboard focus for Settings hardware controls in both monochrome themes. */
-#hw-resource-inline-panel :is(select, button):focus-visible,
-#btn-open-hw-inspector:focus-visible,
-#btn-refresh-diagnostics:focus-visible,
-#btn-view-live-logs:focus-visible,
-#btn-export-diagnostics:focus-visible,
-#btn-report-issue:focus-visible,
-#engine-ready-btn:focus-visible,
-.engine-popover-action:focus-visible,
-.log-filter-btn:focus-visible,
-.log-toolbar-btn:focus-visible,
-.log-toolbar-close:focus-visible {
-  outline: 2px solid var(--text-main);
-  outline-offset: 2px;
-}
-
 /* ==========================================================================
    Engine Health Trigger & Popover (Sidebar Footer)
    ========================================================================== */
@@ -8689,7 +8792,6 @@ body.light-theme .engine-health-popover {
 }
 
 .log-search-input:focus {
-  outline: none;
   border-color: var(--border-strong);
 }
 
@@ -9671,7 +9773,6 @@ input.hub-search-input,
   border-radius: var(--radius-md);
   color: var(--text-primary);
   font-size: 12.5px;
-  outline: none;
   transition: border-color var(--trans-fast);
 }
 
@@ -9721,7 +9822,6 @@ input.hub-search-input,
   color: var(--text-primary);
   font-size: 12px;
   cursor: pointer;
-  outline: none;
 }
 
 .hub-select:focus {
@@ -10490,7 +10590,6 @@ input.hub-search-input,
   color: var(--text-main);
   font-family: var(--font-mono);
   font-size: 12px;
-  outline: none;
   transition: border-color var(--trans-fast);
 }
 
@@ -11451,7 +11550,6 @@ body.theme-light .sd-safety-warning strong {
 .composer-context-summary-btn:focus-visible,
 .composer-context-toggle:focus-visible {
   color: var(--text-main);
-  outline: none;
 }
 
 .composer-context-summary {
