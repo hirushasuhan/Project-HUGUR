@@ -1529,17 +1529,7 @@ function setupNavigation() {
       });
       const data = await res.json();
       if (data.success) {
-        activeModel = selected;
-        updateTriggerLabel(selected);
-        updateChatPlaceholderForActiveModel();
-        updateVirtualModelsBarActive(selected);
-        document.querySelectorAll(".phub-model-pill").forEach((pill) => {
-          if (pill.getAttribute("data-model") === selected) {
-            pill.classList.add("active");
-          } else {
-            pill.classList.remove("active");
-          }
-        });
+        syncActiveModelAcrossViews(selected);
         showToast(`Switched active model to ${selected}`, "success", "Model Changed");
       }
     } catch (err) {
@@ -10662,8 +10652,14 @@ function formatFitModeInfo(fitMode) {
   if (raw === "LOW_HEADROOM_WARN") {
     return { label: "Low Headroom", cssClass: "fit-low-headroom" };
   }
-  if (raw === "HYBRID_GPU_RAM_OFFLOAD" || raw === "CPU_RAM_ONLY") {
+  if (raw === "INVALID_GGUF") {
+    return { label: "Invalid GGUF", cssClass: "fit-low-headroom" };
+  }
+  if (raw === "HYBRID_GPU_RAM_OFFLOAD") {
     return { label: "Hybrid Split", cssClass: "fit-hybrid" };
+  }
+  if (raw === "CPU_RAM_ONLY") {
+    return { label: "CPU Only", cssClass: "fit-hybrid" };
   }
   return { label: "Checking Fit", cssClass: "fit-hybrid" };
 }
@@ -10717,11 +10713,14 @@ function formatLiveMemorySummary() {
   }
   const deep = hwFitCache.deepHardware;
   if (deep) {
-    const ramMb = deep.memory && deep.memory.ram_available_mb != null ? deep.memory.ram_available_mb : null;
+    const ramMb = deep.memory
+      ? (deep.memory.avail_phys_mb != null ? deep.memory.avail_phys_mb : deep.memory.ram_available_mb)
+      : null;
     const gpus = (deep.gpu && deep.gpu.gpus) || [];
     const g0 = gpus[0] || {};
     const ramPart = ramMb != null ? `RAM ${(Number(ramMb) / 1024).toFixed(1)}G` : "RAM --";
-    const vramPart = g0.vram_free_mb != null ? `VRAM ${(Number(g0.vram_free_mb) / 1024).toFixed(1)}G` : "CPU";
+    const hasGpuVram = (g0.vram_free_mb != null && Number(g0.vram_free_mb) > 0) || (g0.vram_total_mb != null && Number(g0.vram_total_mb) > 0);
+    const vramPart = hasGpuVram && g0.vram_free_mb != null ? `VRAM ${(Number(g0.vram_free_mb) / 1024).toFixed(1)}G` : "CPU";
     return `${ramPart} · ${vramPart}`;
   }
   const pillText = document.getElementById("header-memory-text");
@@ -10923,21 +10922,30 @@ function renderInstalledModels(models) {
   models.forEach((m) => {
     const fit = lookupModelFit(m.name);
     const fitInfo = fit ? formatFitModeInfo(fit.fit_mode) : null;
-    const isLowHeadroom = Boolean(fit && String(fit.fit_mode || "").toUpperCase() === "LOW_HEADROOM_WARN");
+    const fitModeUpper = String((fit && fit.fit_mode) || "").toUpperCase();
+    const isLowHeadroom = fitModeUpper === "LOW_HEADROOM_WARN";
+    const isInvalidGguf = fitModeUpper === "INVALID_GGUF";
+    const isCpuOnly = fitModeUpper === "CPU_RAM_ONLY";
 
     let metaText = `${m.size_gb} GB`;
     if (fit) {
-      const ctxStr = formatCtxTokens(fit.recommended_ctx_size);
-      const kvGb = Number(fit.kv_cache_gb ?? 0).toFixed(1);
-      const kvDtype = fit.kv_dtype || "q8_0";
-      const totalLayers = fit.arch && fit.arch.num_layers != null ? fit.arch.num_layers : null;
-      const actualLayers = fit.offload_layers_actual != null
-        ? fit.offload_layers_actual
-        : (fit.fit_mode === "GPU_FULL" && totalLayers != null ? totalLayers : fit.n_gpu_layers);
-      const layersStr = isLowHeadroom
-        ? "Reclaim recommended"
-        : (totalLayers != null ? `${actualLayers}/${totalLayers} GPU layers` : `${actualLayers ?? "?"} GPU layers`);
-      metaText = `${m.size_gb} GB · ${ctxStr} · KV ${kvGb} GB (${kvDtype}) · ${layersStr}`;
+      if (isInvalidGguf) {
+        metaText = `${m.size_gb} GB · Invalid GGUF metadata`;
+      } else {
+        const ctxStr = formatCtxTokens(fit.recommended_ctx_size);
+        const kvGb = Number(fit.kv_cache_gb ?? 0).toFixed(1);
+        const kvDtype = fit.kv_dtype || "q8_0";
+        const totalLayers = fit.arch && fit.arch.num_layers != null ? fit.arch.num_layers : null;
+        const actualLayers = fit.offload_layers_actual != null
+          ? fit.offload_layers_actual
+          : (fitModeUpper === "GPU_FULL" && totalLayers != null ? totalLayers : fit.n_gpu_layers);
+        const layersStr = isLowHeadroom
+          ? "Reclaim recommended"
+          : (isCpuOnly
+            ? "CPU / RAM only"
+            : (totalLayers != null ? `${actualLayers}/${totalLayers} GPU layers` : `${actualLayers ?? "?"} GPU layers`));
+        metaText = `${m.size_gb} GB · ${ctxStr} · KV ${kvGb} GB (${kvDtype}) · ${layersStr}`;
+      }
     }
 
     const card = document.createElement("div");
@@ -11707,6 +11715,7 @@ function populateModelSelectors(models) {
     grpLocal.label = "Local Installed Models (Ollama)";
     localHtml += `<div class="cmd-group"><div class="cmd-group-title">Local Installed Models (Ollama)</div>`;
 
+    const hasExactLocalMatch = models.some((m) => isSameModelTag(m.name, currentVal));
     models.forEach((m) => {
       const opt = document.createElement("option");
       opt.value = m.name;
@@ -11718,7 +11727,7 @@ function populateModelSelectors(models) {
       opt.textContent = fitInfo
         ? `${m.name} · ${fitInfo.label} (${ctxStr}, ${kvStr})`
         : `${m.name} (${badge.label} Tier)`;
-      const isAct = ((m.name === currentVal || m.is_active) && !hasSelected);
+      const isAct = (hasExactLocalMatch ? isSameModelTag(m.name, currentVal) : Boolean(m.is_active)) && !hasSelected;
       if (isAct) {
         opt.selected = true;
         activeModel = m.name;
@@ -11877,6 +11886,33 @@ function populateModelSelectors(models) {
   updateVirtualModelsBarActive(activeModel);
 }
 
+function syncActiveModelAcrossViews(modelName) {
+  activeModel = modelName;
+  if (Array.isArray(availableModels)) {
+    availableModels.forEach((m) => {
+      if (m && typeof m === "object") {
+        m.is_active = isSameModelTag(m.name, modelName);
+      }
+    });
+  }
+  if (headerModelSelect) {
+    headerModelSelect.value = modelName;
+  }
+  if (typeof renderInstalledModels === "function" && installedModelsList && Array.isArray(availableModels)) {
+    renderInstalledModels(availableModels);
+  }
+  if (typeof populateModelSelectors === "function") {
+    populateModelSelectors(availableModels || []);
+  }
+  document.querySelectorAll(".phub-model-pill").forEach((pill) => {
+    if (pill.getAttribute("data-model") === modelName) {
+      pill.classList.add("active");
+    } else {
+      pill.classList.remove("active");
+    }
+  });
+}
+
 async function switchModel(modelName) {
   try {
     const res = await fetch(`${API_BASE}/api/models/switch`, {
@@ -11886,18 +11922,7 @@ async function switchModel(modelName) {
     });
     const data = await res.json();
     if (data.success) {
-      activeModel = modelName;
-      headerModelSelect.value = modelName;
-      updateTriggerLabel(modelName);
-      updateChatPlaceholderForActiveModel();
-      updateVirtualModelsBarActive(modelName);
-      document.querySelectorAll(".phub-model-pill").forEach((pill) => {
-        if (pill.getAttribute("data-model") === modelName) {
-          pill.classList.add("active");
-        } else {
-          pill.classList.remove("active");
-        }
-      });
+      syncActiveModelAcrossViews(modelName);
       showToast(`Model switched to ${modelName}`, "success");
       loadInstalledModels();
     }
