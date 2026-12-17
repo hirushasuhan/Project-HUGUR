@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T73`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T79`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -145,6 +145,72 @@ Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIA
 | Denial of service | Sequential catalog probes can stall the desktop. Refresh uses at most eight workers and a five-second default wait, with cancellation of pending futures; running transports may continue after timeout. |
 | Elevation of privilege | A cached listing cannot itself grant tool execution. Existing capability checks and `confirm: true` controls still gate mutating MCP calls; tests include denied and failed refresh controls. |
 
+
+### T74 — Chat history sidebar focus and background interaction (B1)
+
+| STRIDE category | Risk and control |
+|---|---|
+| Spoofing | A visually hidden sidebar could appear active to assistive technology; `aria-expanded` and `aria-controls` track state. |
+| Tampering | A stale collapse toggle could target the wrong panel; one `setChatHistoryCollapsed` path updates the sidebar state. |
+| Repudiation | Focus changes are not a tamper-proof audit event; existing user action logs remain separate. |
+| Information disclosure | Hidden chat history content should not be reachable by keyboard when collapsed; `inert` and CSS visibility limit exposure. |
+| Denial of service | Focus loops can obstruct navigation; focus returns to the toggle and tests cover collapse paths. |
+| Elevation of privilege | Sidebar focus state grants no backend permission; bridge token and route checks remain authoritative. |
+
+### T75 — Theme token contrast and misleading UI status color (B1)
+
+| STRIDE category | Risk and control |
+|---|---|
+| Spoofing | Status color alone can spoof meaning; semantic text and labels remain present. |
+| Tampering | Theme switching now uses named CSS tokens rather than fixed inline hex values; tests reject legacy colors. |
+| Repudiation | Color changes are not logged independently; status text remains the user-visible record. |
+| Information disclosure | Low-contrast text can hide status details; contrast tests check light-theme token values. |
+| Denial of service | Unreadable controls can impede action; focus and labels remain testable separately. |
+| Elevation of privilege | Color tokens do not grant privileges; backend checks remain independent. |
+
+### T76 — Scrollable code and table semantics in rendered content (B1)
+
+| STRIDE category | Risk and control |
+|---|---|
+| Spoofing | Generated content can mimic interface labels; the renderer keeps source content distinct from controls. |
+| Tampering | Markdown data remains untrusted; existing escaping and CSP controls apply when table HTML is rendered. |
+| Repudiation | Rendering is client-side and has no separate audit log. |
+| Information disclosure | Focus and table semantics expose content to assistive technology; raw generated text remains visible to the user. |
+| Denial of service | Focusable scroll regions reduce keyboard trapping, but very large content can still slow the WebView. |
+| Elevation of privilege | Accessibility markup does not bypass existing HTML escaping or bridge authorization. |
+
+### T77 — Lazy Skills and Agency catalog loading (B1 / B6)
+
+| STRIDE category | Risk and control |
+|---|---|
+| Spoofing | A stale catalog can imply a skill is available; active project changes invalidate the cache. |
+| Tampering | Concurrent loads are deduplicated and skill toggles invalidate cached entries. |
+| Repudiation | Catalog reads are not a separate durable audit trail; execution logs remain authoritative. |
+| Information disclosure | Cached catalog metadata remains in WebView memory; no new disk persistence is introduced. |
+| Denial of service | Lazy loading reduces startup work; slow backends can still delay panel content. |
+| Elevation of privilege | Catalog display does not authorize skill or MCP execution; existing server-side checks remain in force. |
+
+### T78 — Ollama pre-inference probe and eviction timing (B5)
+
+| STRIDE category | Risk and control |
+|---|---|
+| Spoofing | A daemon status can change between probes; model selection still checks current admission results. |
+| Tampering | Probe reuse does not change model binaries or signed artifacts; failed admission remains a refusal. |
+| Repudiation | Probe timing is operational telemetry rather than a tamper-proof record. |
+| Information disclosure | Probe responses contain model and memory metadata already visible to the local client. |
+| Denial of service | Parallel and cached checks reduce redundant waits; external Ollama stalls remain possible. |
+| Elevation of privilege | The fast path does not grant a new execution capability or bypass offline routing. |
+
+### T79 — Shared atomic persistence across local stores and updater (B7 / B8)
+
+| STRIDE category | Risk and control |
+|---|---|
+| Spoofing | A local writer can impersonate another process in the same user account; atomic writes do not authenticate a caller. |
+| Tampering | Sibling temp plus fsync and replace reduce torn files; optional symlink rejection is tested where enabled. |
+| Repudiation | Atomic writes do not create a tamper-proof audit log; existing store and updater logs remain separate. |
+| Information disclosure | Temporary files may briefly contain plaintext local data; restrictive mode is applied where requested. |
+| Denial of service | Four-attempt permission retries are bounded; persistent filesystem errors still fail and clean up temps. |
+| Elevation of privilege | Atomic persistence does not authorize an update; signed manifest and trust-root checks remain authoritative. |
 ## 3. Prioritized Remediation Backlog (Remediation Status)
 
 ### T62 — Stitch Loop operational metadata export (B9)
