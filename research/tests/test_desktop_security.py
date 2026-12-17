@@ -1939,6 +1939,286 @@ function closeServer(server) {
         self.assertIn("#pai-dialog-modal", style_css)
         self.assertIn("body.light-theme .slash-cmd-pill", style_css)
 
+    def test_overlay_z_index_tokens_and_toast_dom_order(self):
+        import re
+
+        ui_dir = REPO_ROOT / "desktop" / "ui"
+        index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        style_css = (ui_dir / "style.css").read_text(encoding="utf-8")
+
+        token_re = re.compile(r"(--z-[a-z-]+)\s*:\s*(\d+)\s*;")
+        tokens = {name: int(val) for name, val in token_re.findall(style_css)}
+
+        expected_order = [
+            "--z-drawer",
+            "--z-floating",
+            "--z-floating-top",
+            "--z-popover",
+            "--z-submenu",
+            "--z-modal",
+            "--z-dialog",
+            "--z-toast",
+            "--z-titlebar",
+            "--z-context-menu",
+        ]
+        for token in expected_order:
+            self.assertIn(token, tokens, f"Missing overlay z-index token: {token}")
+
+        self.assertLess(tokens["--z-submenu"], tokens["--z-modal"])
+        self.assertLess(tokens["--z-modal"], tokens["--z-dialog"])
+        self.assertLess(tokens["--z-dialog"], tokens["--z-toast"])
+        for lower, higher in zip(expected_order, expected_order[1:]):
+            self.assertLess(
+                tokens[lower],
+                tokens[higher],
+                f"Expected {lower} ({tokens[lower]}) < {higher} ({tokens[higher]})",
+            )
+
+        self.assertIn("#pai-dialog-modal { z-index: var(--z-dialog); }", style_css)
+        self.assertIn("z-index: var(--z-toast);", style_css)
+        self.assertIn("z-index: var(--z-modal);", style_css)
+        # Note: .cmd-submenu was removed when migrating to native #header-model-select;
+        # --z-submenu remains reserved in the :root overlay token scale above.
+
+        toast_pos = index_html.find('id="toast-container"')
+        self.assertGreater(toast_pos, -1, "#toast-container not found in index.html")
+        modal_positions = [
+            m.start()
+            for m in re.finditer(r'class="[^"]*\bmodal-backdrop\b[^"]*"', index_html)
+        ]
+        self.assertGreaterEqual(
+            len(modal_positions), 12, "Expected at least 12 .modal-backdrop elements"
+        )
+        for pos in modal_positions:
+            self.assertGreater(
+                toast_pos,
+                pos,
+                "#toast-container must appear after all .modal-backdrop nodes in index.html",
+            )
+
+        # Negative control: inverted DOM order fails the ordering check
+        bad_html = '<div id="toast-container"></div><div class="modal-backdrop"></div>'
+        bad_toast_pos = bad_html.find('id="toast-container"')
+        bad_modal_pos = bad_html.find("modal-backdrop")
+        self.assertLess(bad_toast_pos, bad_modal_pos)
+
+    def test_toast_cap_deduplication_and_mcp_toggle_confirm_preserved(self):
+        import re
+        import shutil
+        import subprocess
+
+        app_js_path = REPO_ROOT / "desktop" / "ui" / "app.js"
+        app_js = app_js_path.read_text(encoding="utf-8")
+
+        # Static checks (run even if Node is absent)
+        self.assertIn("const MAX_VISIBLE_TOASTS = 3;", app_js)
+        self.assertIn("function evictToastEntry(entry)", app_js)
+
+        mcp_fn_match = re.search(
+            r"const submitMcpPolicyToggle = async \(.*?\n    \};\s*\n\s*toggle\.addEventListener\(\"change\", async \(e\) => \{.*?\n    \}\);",
+            app_js,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(
+            mcp_fn_match,
+            "Expected submitMcpPolicyToggle and toggle change listener in renderMcpServers",
+        )
+        mcp_block = mcp_fn_match.group(0)
+        self.assertIn("const ok = await showPaiConfirm(modalOpts);", mcp_block)
+        self.assertNotIn("if (modalOpts)", mcp_block)
+        self.assertIn(
+            'title: val ? "Enable MCP Server" : "Disable MCP Server"', mcp_block
+        )
+        self.assertNotRegex(mcp_block, r"submitMcpPolicyToggle\([^;]*?,\s*null\s*,")
+
+        # Static negative control: replacing confirmation options with null must be caught
+        bad_mcp_block = re.sub(
+            r"\{\s*title: val \? \"Enable MCP Server\"[\s\S]*?cancelText: \"Cancel\",\s*\}",
+            "null",
+            mcp_block,
+        )
+        self.assertRegex(bad_mcp_block, r"submitMcpPolicyToggle\([^;]*?,\s*null\s*,")
+
+        # Behavioral JS test + behavioral negative control when Node is available
+        node_bin = shutil.which("node")
+        if node_bin:
+            js_test = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const src = fs.readFileSync(process.argv[1], "utf8");
+
+function extractFn(name) {
+  const start = src.indexOf(`\nfunction ${name}(`);
+  if (start === -1) throw new Error(`Missing function ${name}`);
+  const end = src.indexOf("\n}", start);
+  if (end === -1) throw new Error(`Unclosed function ${name}`);
+  return src.slice(start + 1, end + 2);
+}
+
+const toastSectionStart = src.indexOf("// Toast Notification System");
+const toastSectionEnd = src.indexOf("// 1. Navigation & Global Controls", toastSectionStart);
+if (toastSectionStart === -1 || toastSectionEnd === -1) {
+  throw new Error("Could not locate Toast Notification System block in app.js");
+}
+const toastBlock = src.slice(toastSectionStart, toastSectionEnd);
+const escapeHtmlSrc = extractFn("escapeHtml");
+
+function makeHarness(customToastBlock) {
+  const children = [];
+  let nextTimerId = 1;
+  const activeTimers = new Map();
+  const clearedTimers = [];
+
+  const toastContainer = {
+    children,
+    appendChild(el) {
+      el.isConnected = true;
+      children.push(el);
+    },
+  };
+
+  function createToastElement() {
+    const closeBtn = {
+      _listeners: {},
+      addEventListener(ev, fn) { this._listeners[ev] = fn; },
+      click() { if (this._listeners.click) this._listeners.click(); },
+    };
+    const el = {
+      className: "",
+      innerHTML: "",
+      isConnected: false,
+      _classes: new Set(),
+      classList: {
+        add(c) { el._classes.add(c); },
+      },
+      querySelector(sel) {
+        if (sel === ".toast-close") return closeBtn;
+        return null;
+      },
+      remove() {
+        el.isConnected = false;
+        const idx = children.indexOf(el);
+        if (idx !== -1) children.splice(idx, 1);
+      },
+    };
+    return el;
+  }
+
+  const ctx = {
+    Map,
+    Set,
+    Number,
+    String,
+    SVG_ICONS: { check: "<svg/>", alert: "<svg/>", info: "<svg/>" },
+    toastContainer,
+    document: {
+      createElement() { return createToastElement(); },
+    },
+    setTimeout(fn, ms) {
+      const id = nextTimerId++;
+      activeTimers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout(id) {
+      if (activeTimers.has(id)) {
+        activeTimers.delete(id);
+        clearedTimers.push(id);
+      }
+    },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${escapeHtmlSrc}\n\n${customToastBlock}\nthis.__activeToasts = activeToasts;`, ctx);
+  return { ctx, children, activeTimers, clearedTimers };
+}
+
+// 1. Positive cap & oldest non-error eviction test
+{
+  const { ctx, children, clearedTimers } = makeHarness(toastBlock);
+  ctx.showToast("Critical failure", "error", "Err", 5000);
+  ctx.showToast("Info 1", "info", "Info", 5000);
+  ctx.showToast("Info 2", "success", "Ok", 5000);
+  assert.strictEqual(children.length, 3);
+
+  // 4th toast must evict oldest non-error ("Info 1") and preserve the error toast
+  ctx.showToast("Info 3", "warning", "Warn", 5000);
+  assert.strictEqual(children.length, 3, "Toast container must cap visible toasts at 3");
+  assert.strictEqual(ctx.__activeToasts.size, 3);
+  assert.ok(children.some((el) => el.innerHTML.includes("Critical failure")), "Error toast should be preserved over non-error toasts");
+  assert.ok(!children.some((el) => el.innerHTML.includes("Info 1")), "Oldest non-error toast should be evicted first");
+  assert.ok(clearedTimers.length >= 1, "Evicted toast timer must be cleared");
+
+  // 5th toast continues to enforce cap
+  ctx.showToast("Info 4", "info", "Info", 5000);
+  assert.strictEqual(children.length, 3);
+  assert.strictEqual(ctx.__activeToasts.size, 3);
+}
+
+// 2. All-error fallback eviction test
+{
+  const { ctx, children } = makeHarness(toastBlock);
+  ctx.showToast("Err 1", "error", "Err", 5000);
+  ctx.showToast("Err 2", "error", "Err", 5000);
+  ctx.showToast("Err 3", "error", "Err", 5000);
+  ctx.showToast("Err 4", "error", "Err", 5000);
+  assert.strictEqual(children.length, 3);
+  assert.ok(!children.some((el) => el.innerHTML.includes("Err 1")), "Oldest error toast should be evicted when all slots are errors");
+}
+
+// 3. Deduplication resets timer without adding a DOM node
+{
+  const { ctx, children, activeTimers, clearedTimers } = makeHarness(toastBlock);
+  ctx.showToast("Repeated notice", "info", "Status", 4000);
+  assert.strictEqual(children.length, 1);
+  assert.strictEqual(activeTimers.size, 1);
+  ctx.showToast("Repeated notice", "info", "Status", 4000);
+  assert.strictEqual(children.length, 1, "Duplicate active toast must not append a second DOM node");
+  assert.strictEqual(activeTimers.size, 1);
+  assert.strictEqual(clearedTimers.length, 1, "Duplicate active toast must clear previous timer");
+}
+
+// 4. Manual .toast-close clears dismiss timer and removes toast
+{
+  const { ctx, children, activeTimers, clearedTimers } = makeHarness(toastBlock);
+  ctx.showToast("Close me", "info", "Status", 4000);
+  assert.strictEqual(children.length, 1);
+  const toastEl = children[0];
+  toastEl.querySelector(".toast-close").click();
+  assert.strictEqual(ctx.__activeToasts.size, 0);
+  assert.strictEqual(clearedTimers.length, 1);
+  // Run the 250ms remove timer
+  for (const [id, t] of Array.from(activeTimers.entries())) {
+    activeTimers.delete(id);
+    t.fn();
+  }
+  assert.strictEqual(children.length, 0);
+}
+
+// 5. Behavioral negative control: disabling the eviction loop allows >3 toasts in DOM
+{
+  const evictionLoopRe = /while\s*\(\s*activeToasts\.size\s*>=\s*MAX_VISIBLE_TOASTS\s*\)\s*\{[\s\S]*?evictToastEntry\(victim\);\s*\}/;
+  assert.ok(evictionLoopRe.test(toastBlock), "Expected eviction loop in showToast");
+  const uncappedBlock = toastBlock.replace(evictionLoopRe, "/* eviction disabled for negative control */");
+  const { ctx, children } = makeHarness(uncappedBlock);
+  for (let i = 1; i <= 5; i++) {
+    ctx.showToast(`Flood ${i}`, "info", "Flood", 5000);
+  }
+  assert.strictEqual(children.length, 5, "Negative control must fail the 3-toast cap when eviction is removed");
+}
+"""
+            res = subprocess.run(
+                [node_bin, "-e", js_test, str(app_js_path)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(
+                res.returncode,
+                0,
+                f"Node behavioral toast cap test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}",
+            )
+
     def test_image_data_url_sanitization_and_model_download_escaping(self):
         import shutil
         import subprocess
