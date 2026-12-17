@@ -91,6 +91,7 @@ process.stdout.write(JSON.stringify(results));
         [node_bin, "-e", script, json.dumps(payload)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
         timeout=15,
     )
