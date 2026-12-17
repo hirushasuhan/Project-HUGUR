@@ -72,7 +72,8 @@ class TestBridgeLogStoreAndRotation(unittest.TestCase):
                 "MCP stdio transport timeout for filesystem-local"
             )
 
-        logs, latest_seq, total = _BRIDGE_LOG_STORE.query(limit=50)
+        logs, total = _BRIDGE_LOG_STORE.query(limit=50)
+        latest_seq = _BRIDGE_LOG_STORE.latest_seq
         self.assertGreaterEqual(total, 2)
         self.assertGreater(latest_seq, 0)
         messages = [entry["message"] for entry in logs]
@@ -99,7 +100,7 @@ class TestBridgeLogStoreAndRotation(unittest.TestCase):
         for t in threads:
             t.join()
 
-        logs, _, total = _BRIDGE_LOG_STORE.query(limit=2500)
+        logs, total = _BRIDGE_LOG_STORE.query(limit=2500)
         self.assertEqual(total, 2000)
         self.assertEqual(len(logs), 2000)
         seqs = [entry["seq"] for entry in logs]
