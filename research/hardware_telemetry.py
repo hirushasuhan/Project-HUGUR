@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import math
 import os
 import sys
 import time
@@ -43,6 +44,15 @@ HOT_CPU_LOAD_PCT = 90
 
 TIER_ORDER = ["HIGH", "BALANCED", "COMPRESSED"]
 CONTEXT_BYTES = {"HIGH": 64 * MiB, "BALANCED": 16 * MiB, "COMPRESSED": 2 * MiB}
+
+
+def _is_finite_number(val: Any) -> bool:
+    return (
+        val is not None
+        and isinstance(val, (int, float))
+        and not isinstance(val, bool)
+        and math.isfinite(val)
+    )
 
 
 class MEMORYSTATUSEX(ctypes.Structure):
@@ -129,14 +139,16 @@ class HardwareTelemetry:
     def _calculate_budget(
         self,
         avail_ram_mb: Optional[float],
-        load_pct: Optional[int],
+        load_pct: Optional[float],
         cpu_load_pct: Optional[float] = None,
         battery: Optional[Dict[str, Any]] = None,
     ) -> HardwareBudget:
         """Dynamically adapts the engine's compute parameters based on host resources."""
         reasons: List[str] = []
 
-        if avail_ram_mb is None or load_pct is None:
+        avail_finite = _is_finite_number(avail_ram_mb)
+        load_finite = _is_finite_number(load_pct)
+        if not avail_finite or not load_finite:
             tier = "BALANCED"
             reasons.append("memory-telemetry-unavailable")
         elif avail_ram_mb < COMPRESSED_AVAIL_MB or load_pct >= COMPRESSED_LOAD_PCT:
@@ -149,28 +161,30 @@ class HardwareTelemetry:
             tier = "HIGH"
 
         speculation_ok = True
+        battery_pct = battery.get("percent") if battery is not None else None
         on_low_battery = (
             battery is not None
             and battery.get("on_ac") is False
-            and battery.get("percent") is not None
-            and battery["percent"] < LOW_BATTERY_PCT
+            and _is_finite_number(battery_pct)
+            and battery_pct < LOW_BATTERY_PCT
         )
         if on_low_battery:
             tier = self._downgrade(tier)
             speculation_ok = False
             reasons.append("low-battery")
 
-        cpu_hot = cpu_load_pct is not None and cpu_load_pct >= HOT_CPU_LOAD_PCT
+        cpu_hot = _is_finite_number(cpu_load_pct) and cpu_load_pct >= HOT_CPU_LOAD_PCT
         if cpu_hot:
             speculation_ok = False
             reasons.append("cpu-saturated")
 
+        effective_cores = max(1, self.cpu_count)
         if tier == "COMPRESSED":
             threads = 1
         elif tier == "BALANCED":
-            threads = min(2, self.cpu_count)
+            threads = min(2, effective_cores)
         else:
-            threads = self.cpu_count
+            threads = effective_cores
         if cpu_hot:
             threads = max(1, threads // 2)
 
@@ -194,7 +208,7 @@ class HardwareTelemetry:
             thread_pool_limit=threads,
             throttle_warning=note,
             reasons=reasons,
-            avail_ram_mb=avail_ram_mb,
+            avail_ram_mb=avail_ram_mb if avail_finite else None,
         )
 
     @staticmethod
