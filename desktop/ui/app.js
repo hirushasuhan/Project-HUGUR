@@ -415,6 +415,8 @@ const mcpJsonErrorBar = document.getElementById("mcp-json-error-bar");
 const mcpSecretWarningBanner = document.getElementById("mcp-secret-warning-banner");
 const mcpSecretWarningText = document.getElementById("mcp-secret-warning-text");
 const btnMcpMoveToVault = document.getElementById("btn-mcp-move-to-vault");
+const btnMcpImportFile = document.getElementById("btn-mcp-import-file");
+const mcpJsonFileInput = document.getElementById("mcp-json-file-input");
 const btnMcpFormatJson = document.getElementById("btn-mcp-format-json");
 const btnMcpVaultSecret = document.getElementById("btn-mcp-vault-secret");
 const btnMcpProbeChanges = document.getElementById("btn-mcp-probe-changes");
@@ -1394,37 +1396,110 @@ function setupDesktopTitlebar() {
 }
 
 // Toast Notification System
+const MAX_VISIBLE_TOASTS = 3;
+const activeToasts = new Map();
+
+function evictToastEntry(entry) {
+  if (!entry) return;
+  entry.dismissed = true;
+  if (entry.dismissTimer) {
+    clearTimeout(entry.dismissTimer);
+    entry.dismissTimer = null;
+  }
+  if (entry.removeTimer) {
+    clearTimeout(entry.removeTimer);
+    entry.removeTimer = null;
+  }
+  if (activeToasts.get(entry.key) === entry) {
+    activeToasts.delete(entry.key);
+  }
+  entry.toast.remove();
+}
+
 function showToast(message, type = "info", title = "", duration = 4000) {
   if (!toastContainer) return;
-  const toast = document.createElement("div");
-  toast.className = `toast toast-${type}`;
-  
+
   const iconSvg = type === "success" ? SVG_ICONS.check :
                   type === "error" ? SVG_ICONS.alert :
                   type === "warning" ? SVG_ICONS.alert : SVG_ICONS.info;
-  
+
   const defaultTitle = type === "success" ? "Success" :
                        type === "error" ? "Error" :
                        type === "warning" ? "Notice" : "Information";
 
+  const resolvedTitle = title || defaultTitle;
+  const resolvedMessage = String(message ?? "");
+  const timeoutMs = Number(duration) > 0 ? Number(duration) : 4000;
+  const key = `${type}|${resolvedTitle}|${resolvedMessage}`;
+
+  const existing = activeToasts.get(key);
+  if (existing && !existing.dismissed && existing.toast.isConnected) {
+    if (existing.dismissTimer) {
+      clearTimeout(existing.dismissTimer);
+    }
+    existing.dismissTimer = setTimeout(existing.dismiss, timeoutMs);
+    return;
+  }
+
+  while (activeToasts.size >= MAX_VISIBLE_TOASTS) {
+    let victim = null;
+    for (const candidate of activeToasts.values()) {
+      if (candidate.type !== "error") {
+        victim = candidate;
+        break;
+      }
+    }
+    if (!victim) {
+      victim = activeToasts.values().next().value;
+    }
+    evictToastEntry(victim);
+  }
+
+  const toast = document.createElement("div");
+  toast.className = `toast toast-${type}`;
+
   toast.innerHTML = `
     <div class="toast-icon">${iconSvg}</div>
     <div class="toast-body">
-      <div class="toast-title">${escapeHtml(title || defaultTitle)}</div>
-      <div class="toast-msg">${escapeHtml(message)}</div>
+      <div class="toast-title">${escapeHtml(resolvedTitle)}</div>
+      <div class="toast-msg">${escapeHtml(resolvedMessage)}</div>
     </div>
     <button type="button" class="toast-close" title="Dismiss">&times;</button>
   `;
 
-  const closeBtn = toast.querySelector(".toast-close");
-  const dismiss = () => {
-    toast.classList.add("toast-hiding");
-    setTimeout(() => toast.remove(), 250);
+  const entry = {
+    key,
+    type,
+    toast,
+    dismissTimer: null,
+    removeTimer: null,
+    dismissed: false,
+    dismiss: null,
   };
-  closeBtn.addEventListener("click", dismiss);
 
+  entry.dismiss = () => {
+    if (entry.dismissed) return;
+    entry.dismissed = true;
+    if (entry.dismissTimer) {
+      clearTimeout(entry.dismissTimer);
+      entry.dismissTimer = null;
+    }
+    if (activeToasts.get(key) === entry) {
+      activeToasts.delete(key);
+    }
+    toast.classList.add("toast-hiding");
+    entry.removeTimer = setTimeout(() => {
+      entry.removeTimer = null;
+      toast.remove();
+    }, 250);
+  };
+
+  const closeBtn = toast.querySelector(".toast-close");
+  closeBtn.addEventListener("click", entry.dismiss);
+
+  activeToasts.set(key, entry);
   toastContainer.appendChild(toast);
-  setTimeout(dismiss, duration);
+  entry.dismissTimer = setTimeout(entry.dismiss, timeoutMs);
 }
 
 // 1. Navigation & Global Controls
@@ -9417,6 +9492,113 @@ function getInspectorServerList() {
   return Array.from(byName.values());
 }
 
+function wireMcpPolicyToggles(containerEl, selectedSrv) {
+  if (!containerEl || !selectedSrv) return;
+  const toggle = containerEl.querySelector(".mcp-toggle-input");
+  if (toggle) {
+    const submitMcpPolicyToggle = async (inputEl, prevVal, nextFlags, modalOpts, successMsg) => {
+      const ok = await showPaiConfirm(modalOpts);
+      if (!ok) {
+        inputEl.checked = prevVal;
+        return;
+      }
+      try {
+        const res = await fetch(`${API_BASE}/api/mcp/toggle`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: selectedSrv.name,
+            enabled: nextFlags.enabled,
+            read_only: nextFlags.read_only,
+            lockdown_mode: nextFlags.lockdown_mode,
+            confirm: true,
+          }),
+        });
+        const d = await res.json();
+        if (d.success) {
+          showToast(successMsg, "info");
+          loadMcpServers(false);
+        } else {
+          inputEl.checked = prevVal;
+          showToast(`Failed to update MCP policy: ${d.error || "Forbidden"}`, "error");
+        }
+      } catch (err) {
+        inputEl.checked = prevVal;
+        showToast(`Failed to update MCP policy: ${err.message}`, "error");
+      }
+    };
+
+    toggle.addEventListener("change", async (e) => {
+      const val = e.target.checked;
+      await submitMcpPolicyToggle(
+        toggle,
+        !val,
+        { enabled: val, read_only: !!selectedSrv.read_only, lockdown_mode: !!selectedSrv.lockdown_mode },
+        {
+          title: val ? "Enable MCP Server" : "Disable MCP Server",
+          badge: "MCP Server",
+          badgeTone: val ? "info" : "warn",
+          message: `${val ? "Enable" : "Disable"} MCP Server "${selectedSrv.name}"?`,
+          safety: val
+            ? "Enabling this server allows HUGUR to connect and discover its tools."
+            : "Disabling this server disconnects it from the active MCP hub.",
+          confirmText: val ? "Enable Server" : "Disable Server",
+          cancelText: "Cancel",
+        },
+        `MCP Server "${selectedSrv.name}" ${val ? "enabled" : "disabled"}`
+      );
+    });
+
+    const readOnlyToggle = containerEl.querySelector(".mcp-readonly-toggle");
+    if (readOnlyToggle) {
+      readOnlyToggle.addEventListener("change", async (e) => {
+        const val = e.target.checked;
+        await submitMcpPolicyToggle(
+          readOnlyToggle,
+          !val,
+          { enabled: selectedSrv.enabled !== false, read_only: val, lockdown_mode: !!selectedSrv.lockdown_mode },
+          {
+            title: val ? "Enable MCP Read-Only Mode" : "Disable MCP Read-Only Mode",
+            badge: "MCP Policy",
+            badgeTone: val ? "info" : "warn",
+            message: `${val ? "Enable" : "Disable"} read-only policy for "${selectedSrv.name}"?`,
+            safety: val
+              ? "Read-only mode blocks mutating tool calls on this MCP server."
+              : "Disabling read-only mode permits mutating tool calls from this MCP server (subject to ToolFirewall confirmation).",
+            confirmText: val ? "Enable Read-Only" : "Allow Mutations",
+            cancelText: "Cancel",
+          },
+          `MCP Server "${selectedSrv.name}" read-only mode ${val ? "enabled" : "disabled"}`
+        );
+      });
+    }
+
+    const lockdownToggle = containerEl.querySelector(".mcp-lockdown-toggle");
+    if (lockdownToggle) {
+      lockdownToggle.addEventListener("change", async (e) => {
+        const val = e.target.checked;
+        await submitMcpPolicyToggle(
+          lockdownToggle,
+          !val,
+          { enabled: selectedSrv.enabled !== false, read_only: !!selectedSrv.read_only, lockdown_mode: val },
+          {
+            title: val ? "Enable MCP Lockdown Mode" : "Disable MCP Lockdown Mode",
+            badge: "MCP Policy",
+            badgeTone: "warn",
+            message: `${val ? "Enable" : "Disable"} lockdown mode for "${selectedSrv.name}"?`,
+            safety: val
+              ? "Lockdown mode restricts this MCP server to tightly audited, low-privilege operations."
+              : "Disabling lockdown mode relaxes strict containment guards for this MCP server.",
+            confirmText: val ? "Enable Lockdown" : "Disable Lockdown",
+            cancelText: "Cancel",
+          },
+          `MCP Server "${selectedSrv.name}" lockdown mode ${val ? "enabled" : "disabled"}`
+        );
+      });
+    }
+  }
+}
+
 function renderMcpInspector() {
   if (!mcpInspectorServerStrip || !mcpInspectorToolsList) return;
   const servers = getInspectorServerList();
@@ -9498,6 +9680,10 @@ function renderMcpInspector() {
       const transLabel = (selectedSrv.transport === "sse" || selectedSrv.transport === "http" || selectedSrv.transport === "streamable_http") ? "HTTP/SSE" : "STDIO";
       const policyControlsHtml = isSaved
         ? `
+          <label class="mcp-policy-toggle-label enable-toggle${selectedSrv.enabled !== false ? " is-active" : ""}" title="Enable or disable this MCP server">
+            <input type="checkbox" class="mcp-policy-toggle-input mcp-toggle-input" data-name="${escapeHtml(selectedSrv.name)}" ${selectedSrv.enabled !== false ? "checked" : ""} />
+            <span>ENABLED</span>
+          </label>
           <label class="mcp-policy-toggle-label readonly-toggle${selectedSrv.read_only ? " is-active" : ""}" title="Restrict this MCP server to read-only operations">
             <input type="checkbox" class="mcp-policy-toggle-input mcp-readonly-toggle" data-name="${escapeHtml(selectedSrv.name)}" ${selectedSrv.read_only ? "checked" : ""} />
             <span>READ-ONLY</span>
@@ -9519,85 +9705,7 @@ function renderMcpInspector() {
       mcpInspectorServerBadges.innerHTML = badges;
 
       if (isSaved) {
-        const submitMcpPolicyToggle = async (inputEl, prevVal, nextFlags, modalOpts, successMsg) => {
-          const ok = await showPaiConfirm(modalOpts);
-          if (!ok) {
-            inputEl.checked = prevVal;
-            return;
-          }
-          try {
-            const res = await fetch(`${API_BASE}/api/mcp/toggle`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                name: selectedSrv.name,
-                enabled: nextFlags.enabled,
-                read_only: nextFlags.read_only,
-                lockdown_mode: nextFlags.lockdown_mode,
-                confirm: true,
-              }),
-            });
-            const d = await res.json();
-            if (d.success) {
-              showToast(successMsg, "info");
-              loadMcpServers(false);
-            } else {
-              inputEl.checked = prevVal;
-              showToast(`Failed to update MCP policy: ${d.error || "Forbidden"}`, "error");
-            }
-          } catch (err) {
-            inputEl.checked = prevVal;
-            showToast(`Failed to update MCP policy: ${err.message}`, "error");
-          }
-        };
-
-        const readOnlyToggle = mcpInspectorServerBadges.querySelector(".mcp-readonly-toggle");
-        if (readOnlyToggle) {
-          readOnlyToggle.addEventListener("change", async (e) => {
-            const val = e.target.checked;
-            await submitMcpPolicyToggle(
-              readOnlyToggle,
-              !val,
-              { enabled: selectedSrv.enabled !== false, read_only: val, lockdown_mode: !!selectedSrv.lockdown_mode },
-              {
-                title: val ? "Enable MCP Read-Only Mode" : "Disable MCP Read-Only Mode",
-                badge: "MCP Policy",
-                badgeTone: val ? "info" : "warn",
-                message: `${val ? "Enable" : "Disable"} read-only policy for "${selectedSrv.name}"?`,
-                safety: val
-                  ? "Read-only mode blocks mutating tool calls on this MCP server."
-                  : "Disabling read-only mode permits mutating tool calls from this MCP server (subject to ToolFirewall confirmation).",
-                confirmText: val ? "Enable Read-Only" : "Allow Mutations",
-                cancelText: "Cancel",
-              },
-              `MCP Server "${selectedSrv.name}" read-only mode ${val ? "enabled" : "disabled"}`
-            );
-          });
-        }
-
-        const lockdownToggle = mcpInspectorServerBadges.querySelector(".mcp-lockdown-toggle");
-        if (lockdownToggle) {
-          lockdownToggle.addEventListener("change", async (e) => {
-            const val = e.target.checked;
-            await submitMcpPolicyToggle(
-              lockdownToggle,
-              !val,
-              { enabled: selectedSrv.enabled !== false, read_only: !!selectedSrv.read_only, lockdown_mode: val },
-              {
-                title: val ? "Enable MCP Lockdown Mode" : "Disable MCP Lockdown Mode",
-                badge: "MCP Policy",
-                badgeTone: "warn",
-                message: `${val ? "Enable" : "Disable"} lockdown mode for "${selectedSrv.name}"?`,
-                safety: val
-                  ? "Lockdown mode restricts this MCP server to tightly audited, low-privilege operations."
-                  : "Disabling lockdown mode relaxes strict containment guards for this MCP server.",
-                confirmText: val ? "Enable Lockdown" : "Disable Lockdown",
-                cancelText: "Cancel",
-              },
-              `MCP Server "${selectedSrv.name}" lockdown mode ${val ? "enabled" : "disabled"}`
-            );
-          });
-        }
+        wireMcpPolicyToggles(mcpInspectorServerBadges, selectedSrv);
       }
 
       if (btnMcpInspectorConnect) {
@@ -9739,6 +9847,66 @@ function setupMcpForm() {
       }
     }, 0);
   });
+
+  if (btnMcpImportFile && mcpJsonFileInput) {
+    btnMcpImportFile.addEventListener("click", () => mcpJsonFileInput.click());
+    mcpJsonFileInput.addEventListener("change", (ev) => {
+      const file = ev.target?.files?.[0];
+      if (!file) return;
+      if (file.size > 512 * 1024) {
+        showToast("mcp.json file exceeds 512 KB limit.", "error");
+        ev.target.value = "";
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const imported = JSON.parse(String(reader.result || ""));
+          if (!imported || typeof imported !== "object" || !imported.mcpServers || typeof imported.mcpServers !== "object" || Array.isArray(imported.mcpServers)) {
+            showToast('Imported file must contain a top-level "mcpServers" object.', "error");
+            return;
+          }
+          let current = { mcpServers: {} };
+          try {
+            const existing = JSON.parse(mcpJsonEditor.value || "{}");
+            if (existing && typeof existing === "object" && existing.mcpServers && typeof existing.mcpServers === "object" && !Array.isArray(existing.mcpServers)) {
+              current = existing;
+            }
+          } catch (_) {
+            // Fall back to fresh object if current editor text is empty or invalid
+          }
+          const importedNames = Object.keys(imported.mcpServers);
+          if (importedNames.length === 0) {
+            showToast("Imported mcp.json contains no server entries.", "warning");
+            return;
+          }
+          for (const srvName of importedNames) {
+            current.mcpServers[srvName] = imported.mcpServers[srvName];
+          }
+          mcpJsonEditor.value = JSON.stringify(current, null, 2);
+          const lint = lintMcpJsonEditor();
+          if (lint.secrets && lint.secrets.length > 0) {
+            showToast(
+              `Imported ${importedNames.length} server(s) from "${file.name}". Detected ${lint.secrets.length} plaintext secret(s) — click "Move to DPAPI Vault" before applying.`,
+              "warning",
+              "External mcp.json Imported"
+            );
+          } else {
+            showToast(
+              `Merged ${importedNames.length} server(s) from "${file.name}" into canonical mcp.json. Review and click Probe Changes or Validate & Apply.`,
+              "info",
+              "External mcp.json Imported"
+            );
+          }
+        } catch (err) {
+          showToast(`Invalid JSON in "${file.name}": ${err.message}`, "error");
+        }
+      };
+      reader.onerror = () => showToast(`Failed to read "${file.name}"`, "error");
+      reader.readAsText(file);
+      ev.target.value = "";
+    });
+  }
 
   if (btnMcpFormatJson) {
     btnMcpFormatJson.addEventListener("click", () => {

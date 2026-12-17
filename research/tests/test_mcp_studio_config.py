@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import http.client
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -173,6 +175,50 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
         }
         with self.assertRaises(Exception):
             mcp_hub.mcp_json_to_servers_list(bad_url, allow_unpinned=True)
+
+        bad_chain = {
+            "mcpServers": {
+                "bad-chain": {
+                    "command": "npx",
+                    "args": ["-y", "firecrawl-mcp", "&&", "whoami"],
+                }
+            }
+        }
+        with self.assertRaises(ValueError):
+            mcp_hub.mcp_json_to_servers_list(bad_chain, allow_unpinned=True)
+
+        bad_scheme = {
+            "mcpServers": {
+                "bad-file-url": {"url": "file:///etc/passwd"},
+            }
+        }
+        with self.assertRaises(Exception):
+            mcp_hub.mcp_json_to_servers_list(bad_scheme, allow_unpinned=True)
+
+        # Positive control: Cursor/Windsurf/LM Studio serverUrl & httpUrl aliases
+        alias_cfg = {
+            "mcpServers": {
+                "cursor-remote": {
+                    "serverUrl": "https://1.1.1.1/mcp",
+                    "type": "streamable-http",
+                },
+                "lmstudio-remote": {
+                    "httpUrl": "https://1.1.1.1/sse",
+                },
+            }
+        }
+        alias_servers = {
+            s["name"]: s
+            for s in mcp_hub.mcp_json_to_servers_list(alias_cfg, allow_unpinned=True)
+        }
+        self.assertEqual(alias_servers["cursor-remote"]["transport"], "streamable_http")
+        self.assertEqual(
+            alias_servers["cursor-remote"]["command"], "https://1.1.1.1/mcp"
+        )
+        self.assertEqual(alias_servers["lmstudio-remote"]["transport"], "sse")
+        self.assertEqual(
+            alias_servers["lmstudio-remote"]["command"], "https://1.1.1.1/sse"
+        )
 
     def test_vault_placeholders_resolved_after_build_safe_mcp_env(self):
         with tempfile.TemporaryDirectory() as td:
@@ -345,6 +391,176 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
                 ],
             )
 
+    def test_negative_control_probe_denied_confirmation_and_timeout_cleanup(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            td_path = Path(td)
+            hang_script = td_path / "hang_mcp.py"
+            hang_script.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+            cfg_path = td_path / "mcp_servers.json"
+            vault = mcp_hub.MCPVaultManager(vault_path=td_path / "vault.json")
+            hub = mcp_hub.MCPHubManager(config_path=cfg_path, vault=vault)
+            hang_cmd = mcp_hub._format_command_string(
+                [sys.executable, str(hang_script)]
+            )
+
+            # 1. Denied confirmation callback must block probe before spawning child
+            with self.assertRaises(Exception):
+                hub.probe_server_config(
+                    {
+                        "name": "denied-probe",
+                        "transport": "stdio",
+                        "command": hang_cmd,
+                    },
+                    confirm_fn=lambda _req: False,
+                    allow_unpinned=True,
+                    timeout_sec=1.0,
+                )
+            self.assertEqual(hub.get_live_clients(), {})
+            self.assertFalse(cfg_path.exists())
+
+            # 2. Hanging STDIO server hits bounded timeout, raises TimeoutError, and cleans up child
+            with self.assertRaises(TimeoutError):
+                hub.probe_server_config(
+                    {
+                        "name": "hang-mcp",
+                        "transport": "stdio",
+                        "command": hang_cmd,
+                    },
+                    confirm_fn=lambda _req: True,
+                    allow_unpinned=True,
+                    timeout_sec=1.0,
+                )
+            self.assertEqual(hub.get_live_clients(), {})
+            self.assertFalse(cfg_path.exists())
+
+    def test_negative_control_untrusted_tool_schema_markup_escaped_in_inspector(self):
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertIn('${escapeHtml(t.tool || "")}', app_js)
+        self.assertIn(
+            '${escapeHtml(t.description || "No description provided by server.")}',
+            app_js,
+        )
+        self.assertIn("${escapeHtml(schemaStr)}", app_js)
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+
+        js_harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const src = fs.readFileSync(process.argv[1], "utf8");
+
+function extractFn(name) {
+  const marker = "function " + name + "(";
+  const start = src.indexOf(marker);
+  if (start === -1) throw new Error("Missing function: " + name);
+  const braceStart = src.indexOf("{", start);
+  let depth = 0;
+  for (let i = braceStart; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") {
+      depth--;
+      if (depth === 0) return src.slice(start, i + 1);
+    }
+  }
+  throw new Error("Unterminated function: " + name);
+}
+
+const code = [
+  extractFn("escapeHtml"),
+  extractFn("getInspectorServerList"),
+  extractFn("renderMcpInspector"),
+].join("\n");
+
+const renderedCards = [];
+const makeEl = () => ({
+  innerHTML: "",
+  textContent: "",
+  className: "",
+  value: "",
+  disabled: false,
+  classList: { add() {}, remove() {}, toggle() {} },
+  style: {},
+  dataset: {},
+  type: "",
+  setAttribute() {},
+  addEventListener() {},
+  querySelector() { return null; },
+  appendChild(child) { renderedCards.push(child); },
+});
+
+const ctx = {
+  _mcpStudioServers: [{ name: "evil-mcp", transport: "stdio", live_connected: true, enabled: true, tools_count: 1 }],
+  _mcpStudioLiveTools: [{
+    server: "evil-mcp",
+    tool: "<script>alert(1)</script>",
+    description: "<img src=x onerror=alert(2)>",
+    risk: "WRITE",
+    input_schema: {
+      type: "object",
+      properties: {
+        '"><svg onload=alert(3)>': { type: "string", description: "<b>xss</b>" },
+      },
+    },
+  }],
+  _mcpStudioProbeCache: {},
+  _mcpSelectedServerName: "evil-mcp",
+  _mcpExpandedToolKeys: new Set(),
+  mcpInspectorServerStrip: makeEl(),
+  mcpInspectorToolsList: makeEl(),
+  mcpInspectorSummary: makeEl(),
+  mcpServersCount: makeEl(),
+  mcpInspectorServerBar: makeEl(),
+  mcpInspectorServerBadges: makeEl(),
+  btnMcpInspectorConnect: makeEl(),
+  mcpToolFilterInput: makeEl(),
+  wireMcpPolicyToggles() {},
+  document: {
+    createElement() { return makeEl(); },
+    getElementById() { return null; },
+  },
+  JSON,
+  Set,
+  Map,
+  Array,
+  String,
+  Number,
+  Boolean,
+  Object,
+};
+
+vm.runInNewContext(code + "\nrenderMcpInspector();", ctx);
+const html = renderedCards.map((c) => c.innerHTML).join("\n");
+if (/<script\b|<img\b|<svg[^>]*onload|<b\b/i.test(html)) {
+  console.error("UNESCAPED_MARKUP:", html);
+  process.exit(1);
+}
+if (
+  !html.includes("&lt;script&gt;alert(1)&lt;/script&gt;") ||
+  !html.includes("&lt;img src=x onerror=alert(2)&gt;") ||
+  !html.includes("&lt;svg onload=alert(3)&gt;") ||
+  !html.includes("&lt;b&gt;xss&lt;/b&gt;")
+) {
+  console.error("MISSING_ESCAPED_PAYLOAD:", html);
+  process.exit(1);
+}
+console.log("XSS_ESCAPED_OK");
+"""
+        proc = subprocess.run(
+            [node_bin, "-e", js_harness, str(REPO_ROOT / "desktop" / "ui" / "app.js")],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Tool inspector XSS negative control failed: {proc.stdout}\n{proc.stderr}",
+        )
+        self.assertIn("XSS_ESCAPED_OK", proc.stdout)
+
 
 class TestMCPStudioBridgeEndpoints(unittest.TestCase):
     """End-to-end HTTP tests against desktop/bridge_server.py MCP Studio routes."""
@@ -477,11 +693,28 @@ class TestMCPStudioBridgeEndpoints(unittest.TestCase):
         self.assertEqual(dry["diff"]["added"], ["firecrawl-web"])
         self.assertEqual(dry["diff"]["unchanged"], ["filesystem-mcp"])
 
-        # 5. Negative control: unconfirmed apply and unconfirmed probe return 403
+        # 5. Negative control: unconfirmed apply and unconfirmed probe return 403;
+        #    probe with plaintext secret or >10 servers returns 400
         st, _ = self._req("POST", "/api/mcp/config_json", {"config": good_cfg})
         self.assertEqual(st, 403)
         st, _ = self._req("POST", "/api/mcp/probe", {"config": good_cfg})
         self.assertEqual(st, 403)
+        st, probe_secret_err = self._req(
+            "POST", "/api/mcp/probe", {"config": bad_cfg, "confirm": True}
+        )
+        self.assertEqual(st, 400)
+        self.assertTrue(probe_secret_err.get("secret_findings"))
+        too_many_cfg = {
+            "mcpServers": {
+                f"srv-{i}": {"command": "uvx", "args": ["mcp-server-git"]}
+                for i in range(11)
+            }
+        }
+        st, too_many_err = self._req(
+            "POST", "/api/mcp/probe", {"config": too_many_cfg, "confirm": True}
+        )
+        self.assertEqual(st, 400)
+        self.assertIn("at most 10", too_many_err.get("error", ""))
 
         # 6. Confirmed probe discovers tools without persisting or registering client
         with mock.patch.object(

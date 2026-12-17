@@ -79,6 +79,18 @@ body.dark-theme {
   --font-main: var(--font-sans);
   --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', Consolas, Monaco, monospace;
   --trans-fast: 0.15s ease;
+
+  /* Overlay Layering Scale */
+  --z-drawer: 9000;
+  --z-floating: 9100;
+  --z-floating-top: 9110;
+  --z-popover: 9200;
+  --z-submenu: 9210;
+  --z-modal: 10000;
+  --z-dialog: 10050;
+  --z-toast: 10100;
+  --z-titlebar: 10200;
+  --z-context-menu: 10300;
 }
 
 /* Pure Light Mode Polarity — Black Text on Pure White Background */
@@ -235,7 +247,7 @@ body {
   border-bottom: 1px solid var(--border-subtle);
   user-select: none;
   -webkit-app-region: drag;
-  z-index: 99999;
+  z-index: var(--z-titlebar);
   flex-shrink: 0;
   padding: 0 0 0 12px;
 }
@@ -2396,7 +2408,7 @@ body.light-theme .slash-cmd-pill {
   border-radius: var(--radius-md);
   box-shadow: 0 16px 36px rgba(0, 0, 0, 0.5);
   padding: 6px;
-  z-index: 9999;
+  z-index: var(--z-popover);
 }
 body.light-theme .custom-model-menu {
   box-shadow: 0 14px 32px rgba(0, 0, 0, 0.14);
@@ -2521,7 +2533,7 @@ body.light-theme .custom-model-menu {
   border-radius: var(--radius-md);
   box-shadow: 0 16px 36px rgba(0, 0, 0, 0.55);
   padding: 6px;
-  z-index: 10020;
+  z-index: var(--z-submenu);
 }
 body.light-theme .cmd-submenu {
   box-shadow: 0 14px 32px rgba(0, 0, 0, 0.14);
@@ -4214,7 +4226,7 @@ input:checked + .slider:before { transform: translateX(18px); background-color: 
   width: 100vw;
   height: 100vh;
   background: rgba(0, 0, 0, 0.72);
-  z-index: 10000;
+  z-index: var(--z-modal);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -4261,7 +4273,7 @@ body.light-theme .modal-card { box-shadow: 0 20px 50px rgba(0, 0, 0, 0.18); }
 .btn-minimize-modal:hover { border-color: var(--border-glow); color: var(--text-main); }
 
 /* Unified PAI Dialog Modal (#pai-dialog-modal required by security checks) */
-#pai-dialog-modal { z-index: 10050; }
+#pai-dialog-modal { z-index: var(--z-dialog); }
 .pai-dialog-card { width: 92%; max-width: 560px; border-radius: var(--radius-lg); overflow: hidden; }
 .pai-dialog-badge {
   font-size: 10px; font-family: var(--font-mono); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
@@ -4376,7 +4388,7 @@ body.light-theme .modal-card { box-shadow: 0 20px 50px rgba(0, 0, 0, 0.18); }
   position: fixed;
   bottom: 24px;
   right: 24px;
-  z-index: 9999;
+  z-index: var(--z-floating-top);
   width: 370px;
   max-width: calc(100vw - 32px);
   background: var(--bg-elevated);
@@ -4388,7 +4400,7 @@ body.light-theme .modal-card { box-shadow: 0 20px 50px rgba(0, 0, 0, 0.18); }
 }
 body.light-theme .floating-download-widget { box-shadow: 0 12px 28px rgba(0, 0, 0, 0.14); }
 .floating-download-widget.hidden { display: none !important; }
-.floating-update-widget { width: 410px !important; z-index: 9998; }
+.floating-update-widget { width: 410px !important; z-index: var(--z-floating); }
 body:has(#floating-download-widget:not(.hidden)) .floating-update-widget { bottom: 125px !important; }
 .floating-download-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
 .floating-download-name { font-size: 12.5px; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 210px; }
@@ -4468,7 +4480,7 @@ body:has(#floating-download-widget:not(.hidden)) .floating-update-widget { botto
 }
 
 /* Toast Notifications (Top-Right below Header, never occludes chat composer) */
-.toast-container { position: fixed; top: 92px; right: 20px; z-index: 9999; display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
+.toast-container { position: fixed; top: 92px; right: 20px; z-index: var(--z-toast); display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
 .toast {
   pointer-events: auto;
   background: var(--bg-elevated);
@@ -4499,7 +4511,7 @@ body:has(#floating-download-widget:not(.hidden)) .floating-update-widget { botto
 /* Custom Desktop Context Menu */
 .desktop-context-menu {
   position: fixed;
-  z-index: 999999;
+  z-index: var(--z-context-menu);
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
@@ -6844,7 +6856,7 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
   width: 460px;
   max-width: 92vw;
   bottom: 0;
-  z-index: 9000;
+  z-index: var(--z-drawer);
   background: var(--bg-surface);
   color: var(--text-main);
   border-left: 1px solid var(--border-frost);

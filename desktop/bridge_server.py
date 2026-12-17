@@ -10794,6 +10794,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 else:
                     target_servers = [s for s in saved if s.get("enabled", True)]
 
+            if len(target_servers) > 10:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Probe supports at most 10 servers per request.",
+                    },
+                    status=400,
+                )
+                return
+
             probe_results: List[Dict[str, Any]] = []
             for srv_cfg in target_servers:
                 s_name = str(srv_cfg.get("name") or "")
@@ -10802,12 +10812,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         srv_cfg,
                         confirm_fn=lambda _req: True,
                         allow_unpinned=True,
+                        timeout_sec=15.0,
                     )
                     probe_results.append(res)
                 except Exception as exc:
                     probe_results.append(
                         {
                             "name": s_name,
+                            "transport": str(srv_cfg.get("transport") or "stdio"),
                             "ok": False,
                             "tools_count": 0,
                             "tools": [],

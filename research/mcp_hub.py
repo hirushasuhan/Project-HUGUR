@@ -626,12 +626,20 @@ def mcp_json_to_servers_list(
         if not isinstance(raw_cfg, dict):
             raise ValueError(f"Server '{name}' configuration must be a JSON object.")
 
-        url_val = str(raw_cfg.get("url") or "").strip()
-        explicit_transport = str(raw_cfg.get("transport") or "").strip().lower()
+        url_val = str(
+            raw_cfg.get("url")
+            or raw_cfg.get("serverUrl")
+            or raw_cfg.get("httpUrl")
+            or ""
+        ).strip()
+        explicit_transport = (
+            str(raw_cfg.get("transport") or raw_cfg.get("type") or "").strip().lower()
+        )
         is_remote = bool(url_val) or explicit_transport in (
             "http",
             "sse",
             "streamable_http",
+            "streamable-http",
         )
 
         env_out: Dict[str, str] = {}
@@ -645,9 +653,14 @@ def mcp_json_to_servers_list(
                 raise ValueError(
                     f"Remote MCP server '{name}' requires a non-empty 'url'."
                 )
+            normalized_transport = (
+                "streamable_http"
+                if explicit_transport == "streamable-http"
+                else explicit_transport
+            )
             transport = (
-                explicit_transport
-                if explicit_transport in ("http", "sse", "streamable_http")
+                normalized_transport
+                if normalized_transport in ("http", "sse", "streamable_http")
                 else "sse"
             )
             is_loopback = mcp_client._is_loopback_http_url(endpoint)
@@ -1172,6 +1185,7 @@ class MCPHubManager:
         policy: mcp_client.MCPServerPolicy,
         approver: Callable[[ToolRequest], bool],
         allow_unpinned: bool = False,
+        timeout_sec: Optional[float] = None,
     ) -> mcp_client.MCPTransport:
         """Builds a validated STDIO or Streamable HTTP transport with ${VAULT:<ref>} resolution."""
         name = str(cfg.get("name") or "").strip()
@@ -1204,6 +1218,7 @@ class MCPHubManager:
             return mcp_client.StreamableHttpMCPTransport(
                 url=cmd_or_url,
                 headers=headers,
+                timeout_sec=15.0 if timeout_sec is None else float(timeout_sec),
                 allow_loopback=policy.allow_loopback_http,
                 offline_check_fn=self.offline_check_fn,
                 confirm=approver,
@@ -1244,6 +1259,7 @@ class MCPHubManager:
             confirm=approver,
             allow_unpinned=allow_unpinned,
             require_confirmation=True,
+            timeout_sec=30.0 if timeout_sec is None else float(timeout_sec),
         )
 
     def connect_server_config(
@@ -1316,13 +1332,16 @@ class MCPHubManager:
         cfg: Dict[str, Any],
         confirm_fn: Optional[Callable[[ToolRequest], bool]] = None,
         allow_unpinned: bool = False,
+        timeout_sec: float = 15.0,
     ) -> Dict[str, Any]:
-        """Performs a read-only pre-save probe (initialize + tools/list) without mutating live hub state."""
+        """Performs a bounded read-only pre-save probe (initialize + tools/list) without mutating live hub state."""
         name = str(cfg.get("name") or "").strip()
         cmd_or_url = str(cfg.get("command") or cfg.get("url") or "").strip()
         if not name or not cmd_or_url:
             raise ValueError("MCP config requires non-empty name and command/url.")
 
+        bounded_timeout = max(1.0, min(float(timeout_sec), 15.0))
+        transport_kind = str(cfg.get("transport") or "stdio").strip().lower()
         base_policy = self.build_policy_from_config(cfg)
         probe_policy = mcp_client.MCPServerPolicy(
             read_only=True,
@@ -1339,39 +1358,76 @@ class MCPHubManager:
             policy=probe_policy,
             approver=approver,
             allow_unpinned=allow_unpinned,
+            timeout_sec=bounded_timeout,
         )
         client = mcp_client.MCPClient(
             name=name, transport=transport, policy=base_policy
         )
-        try:
-            client.initialize()
-            tools = client.list_tools(apply_policy=True)
-            tool_items = [
-                {
-                    "server": name,
-                    "tool": t.name,
-                    "toolset": t.toolset,
-                    "risk": t.risk.name,
-                    "description": t.description,
-                    "input_schema": (
-                        t.input_schema
-                        if isinstance(t.input_schema, dict)
-                        else {"type": "object", "properties": {}}
-                    ),
-                    "read_only_policy": base_policy.read_only,
-                    "lockdown_policy": base_policy.lockdown_mode,
+        result_box: Dict[str, Any] = {}
+        err_box: List[BaseException] = []
+
+        def _worker() -> None:
+            try:
+                client.initialize()
+                tools = client.list_tools(apply_policy=True)
+                resources = client.list_resources()
+                prompts = client.list_prompts()
+                tool_items = [
+                    {
+                        "server": name,
+                        "tool": t.name,
+                        "toolset": t.toolset,
+                        "risk": t.risk.name,
+                        "description": t.description,
+                        "input_schema": (
+                            t.input_schema
+                            if isinstance(t.input_schema, dict)
+                            else {"type": "object", "properties": {}}
+                        ),
+                        "read_only_policy": base_policy.read_only,
+                        "lockdown_policy": base_policy.lockdown_mode,
+                    }
+                    for t in tools
+                ]
+                result_box["data"] = {
+                    "name": name,
+                    "transport": transport_kind,
+                    "ok": True,
+                    "protocol_version": client.protocol_version,
+                    "tools_count": len(tool_items),
+                    "resources_count": len(resources),
+                    "prompts_count": len(prompts),
+                    "tools": tool_items,
                 }
-                for t in tools
-            ]
-            return {
-                "name": name,
-                "ok": True,
-                "protocol_version": client.protocol_version,
-                "tools_count": len(tool_items),
-                "tools": tool_items,
-            }
+            except BaseException as exc:  # pragma: no cover - propagated below
+                err_box.append(exc)
+
+        worker: Optional[threading.Thread] = None
+        try:
+            worker = threading.Thread(target=_worker, daemon=True)
+            worker.start()
+            worker.join(timeout=bounded_timeout)
+            if worker.is_alive():
+                raise TimeoutError(
+                    f"MCP probe for '{name}' timed out after {bounded_timeout:.0f}s."
+                )
+            if err_box:
+                raise err_box[0]
+            if "data" not in result_box:
+                raise RuntimeError(
+                    "MCP probe completed without returning discovery data."
+                )
+            return result_box["data"]
         finally:
-            client.close()
+            try:
+                client.close()
+            except Exception:
+                try:
+                    transport.close()
+                except Exception:
+                    pass
+            if worker is not None and worker.is_alive():
+                worker.join(timeout=1.0)
 
     def disconnect_server(self, name: str) -> None:
         with self._lock:

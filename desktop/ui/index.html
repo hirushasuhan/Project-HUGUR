@@ -662,6 +662,8 @@
                     <span class="mcp-status-badge valid" id="mcp-json-status-badge">VALID</span>
                   </div>
                   <div class="mcp-pane-toolbar-actions">
+                    <button type="button" id="btn-mcp-import-file" class="mcp-toolbar-btn" title="Import servers from an external mcp.json file into the editor">Import File</button>
+                    <input type="file" id="mcp-json-file-input" accept=".json,application/json" class="hidden" aria-label="Import external mcp.json file" />
                     <button type="button" id="btn-mcp-format-json" class="mcp-toolbar-btn" title="Pretty-print mcp.json">Format JSON</button>
                     <button type="button" id="btn-mcp-vault-secret" class="mcp-toolbar-btn" title="Encrypt a token in DPAPI Vault and insert ${VAULT:<ref>}">Vault Secret</button>
                   </div>
@@ -2407,9 +2409,6 @@
 
   </div>
 
-  <!-- In-App Notification Toast Container -->
-  <div id="toast-container" class="toast-container"></div>
-
   <!-- Startup Resource Preflight Health Modal -->
   <div id="preflight-modal" class="modal-backdrop hidden">
     <div class="modal-card preflight-modal-card">
@@ -3182,6 +3181,9 @@
       </form>
     </div>
   </div>
+
+  <!-- In-App Notification Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
 
   <script src="openui_host.js?v=20261210"></script>
   <script src="mcp_app_host.js?v=20261209b"></script>
