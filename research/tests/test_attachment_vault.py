@@ -601,10 +601,30 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
                 self.assertTrue(prev_data["success"])
                 self.assertEqual(prev_data["attachment"]["attachment_id"], att_id)
 
-            # Cleanup session via authenticated delete endpoint
-            del_req = urllib.request.Request(
+            # Negative control: session-wide delete without confirm: true must return 403 and keep files intact
+            unconfirmed_del_req = urllib.request.Request(
                 f"{self.base_url}/api/chat/attachments/delete",
                 data=json.dumps({"session_id": "http_sess_1"}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                },
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as del_ctx:
+                urllib.request.urlopen(unconfirmed_del_req, timeout=15)
+            self.assertEqual(del_ctx.exception.code, 403)
+            err_body = json.loads(del_ctx.exception.read().decode("utf-8"))
+            self.assertFalse(err_body["success"])
+            self.assertTrue(err_body.get("needs_confirmation"))
+            self.assertIsNotNone(self.vault.get_metadata("http_sess_1", att_id))
+
+            # Cleanup session via authenticated delete endpoint with explicit confirm: true
+            del_req = urllib.request.Request(
+                f"{self.base_url}/api/chat/attachments/delete",
+                data=json.dumps({"session_id": "http_sess_1", "confirm": True}).encode(
+                    "utf-8"
+                ),
                 headers={
                     "Content-Type": "application/json",
                     "X-PAI-Token": PAI_BRIDGE_TOKEN,
@@ -616,6 +636,112 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
                 self.assertTrue(del_data["success"])
                 self.assertEqual(del_data["removed_attachments"], 1)
             self.assertIsNone(self.vault.get_metadata("http_sess_1", att_id))
+
+    def test_negative_control_delete_clear_all_and_session_require_explicit_confirm(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as isolated_dir:
+            isolated_vault = AttachmentVault(root_dir=Path(isolated_dir))
+            meta_a1 = isolated_vault.save_attachment(
+                "sess_bulk_a", "a1.txt", b"Alpha attachment one"
+            )
+            meta_a2 = isolated_vault.save_attachment(
+                "sess_bulk_a", "a2.txt", b"Alpha attachment two"
+            )
+            meta_b1 = isolated_vault.save_attachment(
+                "sess_bulk_b", "b1.txt", b"Beta attachment one"
+            )
+
+            def _post_delete(payload_dict):
+                req = urllib.request.Request(
+                    f"{self.base_url}/api/chat/attachments/delete",
+                    data=json.dumps(payload_dict).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                    },
+                    method="POST",
+                )
+                return urllib.request.urlopen(req, timeout=15)
+
+            with patch.object(
+                bridge_server, "get_attachment_vault", return_value=isolated_vault
+            ):
+                # 1. Negative controls: clear_all without strict boolean confirm: true must fail with 403 and leave all files intact
+                for bad_payload in (
+                    {"clear_all": True},
+                    {"clear_all": True, "confirm": False},
+                    {"clear_all": True, "confirm": "true"},
+                    {"clear_all": True, "confirm": 1},
+                ):
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        _post_delete(bad_payload)
+                    self.assertEqual(ctx.exception.code, 403)
+                    err = json.loads(ctx.exception.read().decode("utf-8"))
+                    self.assertFalse(err["success"])
+                    self.assertTrue(err.get("needs_confirmation"))
+
+                # Verify every attachment across both sessions is still intact on disk
+                self.assertIsNotNone(
+                    isolated_vault.get_metadata("sess_bulk_a", meta_a1["attachment_id"])
+                )
+                self.assertIsNotNone(
+                    isolated_vault.get_metadata("sess_bulk_a", meta_a2["attachment_id"])
+                )
+                self.assertIsNotNone(
+                    isolated_vault.get_metadata("sess_bulk_b", meta_b1["attachment_id"])
+                )
+
+                # 2. Negative control: session-wide delete without strict boolean confirm: true must fail with 403 and leave files intact
+                for bad_sess_payload in (
+                    {"session_id": "sess_bulk_a"},
+                    {"session_id": "sess_bulk_a", "confirm": False},
+                    {"session_id": "sess_bulk_a", "confirm": "true"},
+                ):
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        _post_delete(bad_sess_payload)
+                    self.assertEqual(ctx.exception.code, 403)
+                    err = json.loads(ctx.exception.read().decode("utf-8"))
+                    self.assertFalse(err["success"])
+                    self.assertTrue(err.get("needs_confirmation"))
+
+                self.assertIsNotNone(
+                    isolated_vault.get_metadata("sess_bulk_a", meta_a1["attachment_id"])
+                )
+                self.assertIsNotNone(
+                    isolated_vault.get_metadata("sess_bulk_a", meta_a2["attachment_id"])
+                )
+
+                # 3. Individual attachment removal retains single-step semantics (no confirm required)
+                with _post_delete(
+                    {
+                        "session_id": "sess_bulk_a",
+                        "attachment_id": meta_a1["attachment_id"],
+                    }
+                ) as resp:
+                    self.assertEqual(resp.status, 200)
+                    single_data = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(single_data["success"])
+                    self.assertTrue(single_data["deleted"])
+                self.assertIsNone(
+                    isolated_vault.get_metadata("sess_bulk_a", meta_a1["attachment_id"])
+                )
+                self.assertIsNotNone(
+                    isolated_vault.get_metadata("sess_bulk_a", meta_a2["attachment_id"])
+                )
+
+                # 4. Explicit confirm: true allows clear_all and erases remaining session vaults
+                with _post_delete({"clear_all": True, "confirm": True}) as resp:
+                    self.assertEqual(resp.status, 200)
+                    clear_data = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(clear_data["success"])
+                    self.assertEqual(clear_data["removed_sessions"], 2)
+                self.assertIsNone(
+                    isolated_vault.get_metadata("sess_bulk_a", meta_a2["attachment_id"])
+                )
+                self.assertIsNone(
+                    isolated_vault.get_metadata("sess_bulk_b", meta_b1["attachment_id"])
+                )
 
     def test_chat_pipeline_resolves_attachment_id_for_local_and_cloud_vision(self):
         png_bytes = _make_valid_png_bytes(16, 16)

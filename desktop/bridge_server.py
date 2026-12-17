@@ -9499,8 +9499,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             attachment_id = body.get("attachment_id")
             clear_all = bool(body.get("clear_all", False))
             keep_ids = body.get("keep_session_ids")
+            explicit_confirm = body.get("confirm") is True
             try:
                 if clear_all:
+                    if not explicit_confirm:
+                        self._send_json(
+                            {
+                                "success": False,
+                                "needs_confirmation": True,
+                                "error": "Explicit confirmation required (confirm: true) to clear all attachment vaults.",
+                            },
+                            status=403,
+                        )
+                        return
                     removed = vault.clear_all_sessions(
                         keep_session_ids=keep_ids
                         if isinstance(keep_ids, list)
@@ -9513,6 +9524,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     )
                     self._send_json({"success": True, "deleted": deleted})
                 elif session_id:
+                    if not explicit_confirm:
+                        self._send_json(
+                            {
+                                "success": False,
+                                "needs_confirmation": True,
+                                "error": "Explicit confirmation required (confirm: true) to delete an entire session attachment vault.",
+                            },
+                            status=403,
+                        )
+                        return
                     removed = vault.delete_session(str(session_id))
                     self._send_json({"success": True, "removed_attachments": removed})
                 else:

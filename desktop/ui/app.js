@@ -4244,7 +4244,7 @@ function deleteChatSession(id, e) {
     fetch(`${API_BASE}/api/chat/attachments/delete`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: id }),
+      body: JSON.stringify({ session_id: id, confirm: true }),
     }).catch(() => {});
   }
   if (activeSessionId === id) {
@@ -4266,7 +4266,7 @@ function clearAllChatSessions() {
   fetch(`${API_BASE}/api/chat/attachments/delete`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ clear_all: true }),
+    body: JSON.stringify({ clear_all: true, confirm: true }),
   }).catch(() => {});
   createNewChatSession();
   showToast("All chat history cleared", "info");
