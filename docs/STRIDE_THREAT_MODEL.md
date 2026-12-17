@@ -225,6 +225,17 @@ Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIA
 
 ## 3. Prioritized Remediation Backlog (Remediation Status)
 
+### T81 — GitHub PR review snapshot to Stitch Loop (B9)
+
+| STRIDE category | Risk and control |
+|---|---|
+| Spoofing | A substituted Stitch CLI, wrong workspace, or forged GitHub response can misdirect the snapshot. The script requires the configured workspace ID and validates PR numbers and head SHAs; installed CLI and remote identity remain external trust assumptions. |
+| Tampering | GitHub PR and CI state can change between collection and review. Every snapshot carries a UTC collection time and exact head SHA; consumers must recheck live PR state before merging. |
+| Repudiation | The scheduled Action records its run outcome and Stitch context ID but is not a tamper-proof audit trail. GitHub and Stitch histories remain external. |
+| Information disclosure | A fixed metadata allowlist excludes PR titles, bodies, comments, patches, raw logs, paths, and credentials. `tools/test_stitch_pr_review_sync.py` injects a private sentinel into those fields and checks exclusion. PR counts, SHAs, status, and overlap counts still reveal activity. |
+| Denial of service | PR and file sampling caps, 30-second HTTP/CLI timeouts, and workflow timeout bound each run. GitHub rate limits or Stitch unavailability can prevent freshness; no stale snapshot is interpreted as approval. |
+| Elevation of privilege | The workflow token has read-only repository permissions, and the script only creates or edits Stitch context. The installed CLI and GitHub Actions runner execute with their own privileges; no merge or code execution is delegated to Loop insights. |
+
 ### T62 — Stitch Loop operational metadata export (B9)
 
 | STRIDE category | Risk and control |
