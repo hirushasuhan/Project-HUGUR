@@ -11524,7 +11524,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(content)
                 return
-        elif path in ("/app.js", "/mcp_app_host.js", "/openui_host.js"):
+        elif path in (
+            "/app.js",
+            "/keyboard_menu_helper.js",
+            "/mcp_app_host.js",
+            "/openui_host.js",
+        ):
             js_file = ui_dir / path.lstrip("/")
             if js_file.is_file():
                 content = js_file.read_bytes()
