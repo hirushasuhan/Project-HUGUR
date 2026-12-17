@@ -15,6 +15,7 @@ UI_FILES: tuple[str, ...] = (
     "style.css",
     "poller.js",
     "app.js",
+    "keyboard_menu_helper.js",
     "manifest.json",
     "mcp_app_host.js",
     "openui_host.js",
