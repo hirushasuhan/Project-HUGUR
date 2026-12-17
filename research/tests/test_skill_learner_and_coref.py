@@ -1660,10 +1660,10 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
             inst_path = dist._instincts_path()
             original_raw = inst_path.read_text(encoding="utf-8")
 
-            # Negative control 1: Failed write (Path.replace raises PermissionError)
+            # Negative control 1: Failed write (os.replace raises PermissionError)
             # propagates, cleans up .tmp, preserves on-disk file, and clears cache.
             with mock.patch.object(
-                Path, "replace", side_effect=PermissionError("locked")
+                os, "replace", side_effect=PermissionError("locked")
             ):
                 with self.assertRaises(PermissionError):
                     dist.record_instinct(
@@ -1675,7 +1675,7 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
                     )
 
             self.assertIsNone(dist._instincts_cache)
-            self.assertFalse(inst_path.with_suffix(".tmp").exists())
+            self.assertEqual(list(inst_path.parent.glob("*.tmp")), [])
             self.assertEqual(inst_path.read_text(encoding="utf-8"), original_raw)
             after_fail = dist.list_instincts(project_path=str(ws))
             self.assertEqual(len(after_fail), 1)

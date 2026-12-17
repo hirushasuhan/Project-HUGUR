@@ -18,7 +18,6 @@ import html
 import json
 import os
 import re
-import secrets
 import stat
 import threading
 import time
@@ -39,6 +38,11 @@ else:
         import fcntl
     except ImportError:  # pragma: no cover
         fcntl = None
+
+if __package__:
+    from .atomic_io import atomic_write_json
+else:
+    from atomic_io import atomic_write_json
 
 try:
     from ingest import (
@@ -306,7 +310,6 @@ class AutoMemoryManager:
 
     def _write_type_file(self, mem_type: str, data: Dict[str, Dict[str, Any]]) -> None:
         target_f = self._file_for_type(mem_type)
-        target_f.parent.mkdir(parents=True, exist_ok=True)
         try:
             st = os.lstat(target_f)
         except FileNotFoundError:
@@ -317,29 +320,14 @@ class AutoMemoryManager:
             raise ValueError(
                 f"Refusing to write non-regular or symlinked memory file '{target_f.name}'."
             )
-        payload = json.dumps(data, indent=2, ensure_ascii=False)
-        tmp_path = (
-            target_f.parent
-            / f".{target_f.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+        atomic_write_json(
+            target_f,
+            data,
+            indent=2,
+            ensure_ascii=False,
+            mode=0o600,
+            reject_symlinks=True,
         )
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-        fd = os.open(str(tmp_path), flags, 0o600)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            if os.name != "nt":
-                os.chmod(str(tmp_path), 0o600)
-            os.replace(str(tmp_path), str(target_f))
-            if os.name != "nt":
-                os.chmod(str(target_f), 0o600)
-        except Exception:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise
 
     def save(
         self,

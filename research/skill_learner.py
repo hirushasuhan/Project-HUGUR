@@ -30,6 +30,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
     from research import ingest
+    from research.atomic_io import atomic_write_json
     from research.plugin_manager import (
         PluginBundleManager,
         PluginScanner,
@@ -38,6 +39,7 @@ if __package__ == "research":
     )
 else:
     import ingest
+    from atomic_io import atomic_write_json
     from plugin_manager import (
         PluginBundleManager,
         PluginScanner,
@@ -1796,7 +1798,6 @@ class SkillDistiller:
 
     def _save_instincts(self, items: List[Dict[str, Any]]) -> None:
         p = self._instincts_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
         try:
             st = os.lstat(p)
         except FileNotFoundError:
@@ -1809,19 +1810,14 @@ class SkillDistiller:
             raise ValueError(
                 f"Refusing to write non-regular or symlinked instincts file '{p.name}'."
             )
-        tmp = p.with_suffix(".tmp")
         try:
-            tmp.write_text(
-                json.dumps({"version": 2, "instincts": items[-200:]}, indent=2),
-                encoding="utf-8",
+            atomic_write_json(
+                p,
+                {"version": 2, "instincts": items[-200:]},
+                indent=2,
+                ensure_ascii=True,
+                reject_symlinks=True,
             )
-            tmp.replace(p)
-        except Exception:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise
         finally:
             with self._instincts_lock:
                 self._instincts_cache = None
