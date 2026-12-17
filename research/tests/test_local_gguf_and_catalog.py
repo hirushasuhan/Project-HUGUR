@@ -1,4 +1,4 @@
-"""Unit and negative-control tests for Local GGUF Import & Live Curated Catalog Refresh (Threat T65)."""
+"""Unit and negative-control tests for Local GGUF Import & Live Curated Catalog Refresh (Threat T82)."""
 
 from __future__ import annotations
 
@@ -167,28 +167,86 @@ class TestLocalGgufImport(unittest.TestCase):
         self.assertEqual(captured["body"]["from"], str(self.gguf_file.resolve()))
         self.assertFalse(captured["body"]["stream"])
 
-    def test_register_gguf_in_llamacpp_persists_and_discovers_and_unlinks_safely(self):
-        with mock.patch.object(
-            local_sidecars, "_get_pai_home", return_value=self.pai_home
+    def test_inspect_rejects_unc_network_paths(self):
+        for unc_path in (
+            r"\\attacker-host\share\model.gguf",
+            "//attacker-host/share/model.gguf",
         ):
-            res = bridge_server.import_local_gguf_models(
-                str(self.gguf_file), runtime="llamacpp"
-            )
+            res = bridge_server.inspect_local_gguf_target(unc_path)
+            self.assertFalse(res["success"])
+            self.assertIn("unc", res["error"].lower())
+
+    def test_register_gguf_in_llamacpp_persists_and_discovers_and_unlinks_safely(self):
+        cfg_file = self.pai_home / "desktop_config.json"
+        with (
+            mock.patch.object(
+                bridge_server, "get_pai_config_path", return_value=cfg_file
+            ),
+            mock.patch.object(
+                local_sidecars, "_get_pai_home", return_value=self.pai_home
+            ),
+        ):
+            # Default runtime (omitted) matches PR #103 zero-copy external_gguf_roots contract
+            res = bridge_server.import_local_gguf_models(str(self.gguf_file))
             self.assertTrue(res["success"], res)
+            self.assertEqual(res["runtime"], "llama.cpp")
+            self.assertEqual(
+                Path(res["root"]).resolve(), self.gguf_file.parent.resolve()
+            )
+            self.assertGreaterEqual(len(res["roots"]), 1)
+            self.assertEqual(len(res["imported"]), 1)
             reg_name = res["registered"][0]["registered_name"]
 
+            # Persisted in desktop_config.json under external_gguf_roots (no external_gguf_models.json)
+            cfg_data = json.loads(cfg_file.read_text(encoding="utf-8"))
+            self.assertIn("external_gguf_roots", cfg_data)
+            self.assertIn(
+                str(self.gguf_file.parent.resolve()), cfg_data["external_gguf_roots"]
+            )
+            self.assertFalse((self.pai_home / "external_gguf_models.json").exists())
+
+            ext_roots = bridge_server.get_external_gguf_roots()
             sc = local_sidecars.SidecarRuntimeManager(
-                storage_root=self.tmp_path / "storage"
+                storage_root=self.tmp_path / "storage",
+                external_gguf_roots=ext_roots,
             )
             installed = sc.list_installed_gguf_models()
             names = [m["name"] for m in installed]
             self.assertIn(reg_name, names)
+            matched = next(m for m in installed if m["name"] == reg_name)
+            self.assertTrue(matched["is_external"])
+            self.assertEqual(matched["quantization"], "Q4_K_M")
 
-            # Unlinking removes registry entry without deleting the user's original .gguf file
-            removed = local_sidecars.remove_external_gguf_entry(reg_name)
-            self.assertTrue(removed)
+            # delete_local_model must refuse to delete user's externally linked .gguf file
+            with (
+                mock.patch.object(
+                    bridge_server, "_get_active_sidecar_manager", return_value=sc
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "get_model_storage_path",
+                    return_value=str(self.tmp_path / "storage"),
+                ),
+            ):
+                ok_del, msg_del = bridge_server.delete_local_model(reg_name)
+            self.assertFalse(ok_del)
+            self.assertIn("unlink", msg_del.lower())
             self.assertTrue(self.gguf_file.is_file())
-            installed_after = sc.list_installed_gguf_models()
+
+            # Unlinking root removes it from desktop_config.json without deleting the user's .gguf file
+            status_code, unlink_res = bridge_server.unlink_external_gguf_root(
+                str(self.gguf_file.parent)
+            )
+            self.assertEqual(status_code, 200)
+            self.assertTrue(unlink_res["success"])
+            self.assertTrue(self.gguf_file.is_file())
+            self.assertEqual(bridge_server.get_external_gguf_roots(), [])
+
+            sc_after = local_sidecars.SidecarRuntimeManager(
+                storage_root=self.tmp_path / "storage",
+                external_gguf_roots=bridge_server.get_external_gguf_roots(),
+            )
+            installed_after = sc_after.list_installed_gguf_models()
             self.assertNotIn(reg_name, [m["name"] for m in installed_after])
 
     def test_directory_import_skips_corrupt_and_registers_valid(self):
@@ -202,14 +260,21 @@ class TestLocalGgufImport(unittest.TestCase):
         )
         bad = folder / "broken.gguf"
         bad.write_bytes(b"BAD!" + b"\x00" * 32)
+        cfg_file = self.pai_home / "desktop_config.json"
 
-        with mock.patch.object(
-            local_sidecars, "_get_pai_home", return_value=self.pai_home
+        with (
+            mock.patch.object(
+                bridge_server, "get_pai_config_path", return_value=cfg_file
+            ),
+            mock.patch.object(
+                local_sidecars, "_get_pai_home", return_value=self.pai_home
+            ),
         ):
             res = bridge_server.import_local_gguf_models(
                 str(folder), runtime="llamacpp"
             )
             self.assertTrue(res["success"], res)
+            self.assertEqual(Path(res["root"]).resolve(), folder.resolve())
             self.assertEqual(len(res["registered"]), 1)
             self.assertEqual(res["registered"][0]["arch"], "qwen2")
             self.assertEqual(len(res["rejected"]), 1)

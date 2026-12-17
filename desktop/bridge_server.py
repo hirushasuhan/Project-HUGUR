@@ -1146,15 +1146,10 @@ find_sd_cpp_binary = _LazySymbolProxy(_local_sidecars_mod, "find_sd_cpp_binary")
 get_gguf_models_dir = _LazySymbolProxy(_local_sidecars_mod, "get_gguf_models_dir")
 get_image_models_dir = _LazySymbolProxy(_local_sidecars_mod, "get_image_models_dir")
 get_model_spec = _LazySymbolProxy(_local_sidecars_mod, "get_model_spec")
-load_external_gguf_entries = _LazySymbolProxy(
-    _local_sidecars_mod, "load_external_gguf_entries"
+parse_gguf_quantization = _LazySymbolProxy(
+    _local_sidecars_mod, "parse_gguf_quantization"
 )
-save_external_gguf_entry = _LazySymbolProxy(
-    _local_sidecars_mod, "save_external_gguf_entry"
-)
-remove_external_gguf_entry = _LazySymbolProxy(
-    _local_sidecars_mod, "remove_external_gguf_entry"
-)
+_iter_safe_gguf_files = _LazySymbolProxy(_local_sidecars_mod, "_iter_safe_gguf_files")
 
 _model_resource_manager_mod = _LazyModuleProxy("model_resource_manager")
 inspect_gguf_metadata = _LazySymbolProxy(
@@ -2751,6 +2746,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/models"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/installed-models"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/models/recommended"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/models/gguf_roots"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/cloud/config"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/projects"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/team/roster"): _WORKSPACE_FREE_POLICY,
@@ -3845,9 +3841,10 @@ def get_installed_image_models() -> List[Dict[str, Any]]:
 
 
 def _get_active_sidecar_manager() -> SidecarRuntimeManager:
-    """Keeps global sidecar manager synchronized with current configured models_path and known roots."""
+    """Keeps global sidecar manager synchronized with current configured models_path, known roots, and external GGUF roots."""
     _sidecar_mgr.storage_root = Path(get_model_storage_path())
     _sidecar_mgr.extra_roots = [Path(r) for r in get_known_storage_roots()]
+    _sidecar_mgr.external_gguf_roots = [Path(r) for r in get_external_gguf_roots()]
     return _sidecar_mgr
 
 
@@ -4100,7 +4097,20 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
 
     # 2. Disk manifest scanning across active configured directory + known persistent roots
     storage_path = get_model_storage_path()
-    known_roots = get_known_storage_roots()
+    scan_cfg: Dict[str, Any] = {}
+    cfg_path = get_pai_config_path()
+    if cfg_path.is_file():
+        try:
+            loaded_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_cfg, dict):
+                scan_cfg = loaded_cfg
+        except Exception:
+            _log.debug(
+                "_scan_installed_local_models failed reading desktop_config.json",
+                exc_info=True,
+            )
+    known_roots = get_known_storage_roots(cfg=scan_cfg)
+    external_gguf_roots = get_external_gguf_roots(cfg=scan_cfg)
     manifest_dirs = [Path(storage_path) / "manifests"]
     for extra_r in known_roots:
         manifest_dirs.append(Path(extra_r) / "manifests")
@@ -4166,7 +4176,9 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
 
     # 3. Merge locally installed image synthesis models (stable-diffusion.cpp GGUF/safetensors + free presets)
     active_sc = SidecarRuntimeManager(
-        storage_root=storage_path, extra_roots=known_roots
+        storage_root=storage_path,
+        extra_roots=known_roots,
+        external_gguf_roots=external_gguf_roots,
     )
     disk_img_models = active_sc.list_installed_local_image_models()
     disk_img_tags = {
@@ -4199,26 +4211,35 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "category": im.get("category", "Image Synthesis (Local)"),
             }
 
-    # 4. Merge local Ternary Bonsai 2.5 & indexed external GGUF models managed for llama.cpp sidecar
+    # 4. Merge local GGUF models (managed storage, linked external GGUF folders, and indexed watch folders) for llama.cpp sidecar
     for gm in active_sc.list_installed_gguf_models():
         gname = gm.get("name", "")
         if gname and gname.lower() not in models_dict:
-            models_dict[gname.lower()] = {
+            is_ext = bool(gm.get("is_external", False) or gm.get("external", False))
+            entry: Dict[str, Any] = {
                 "name": gname,
+                "path": gm.get("path", ""),
                 "size_gb": gm.get("size_gb", 7.67),
+                "file_size_gb": gm.get("file_size_gb", gm.get("size_gb", 7.67)),
                 "modified_at": "",
                 "is_active": False,
                 "model_type": "text",
                 "runtime": gm.get("runtime", "llama.cpp"),
+                "quantization": gm.get("quantization") or "GGUF",
+                "is_external": is_ext,
+                "external": is_ext,
+                "source_root": gm.get("source_root", ""),
+                "mmproj_path": gm.get("mmproj_path", ""),
+                "watch_folder": gm.get("watch_folder", ""),
                 "category": gm.get(
                     "category", "Coding & Agentic Reasoning (Ternary 27B)"
                 ),
-                "path": gm.get("path", ""),
-                "quantization": gm.get("quantization", ""),
-                "mmproj_path": gm.get("mmproj_path", ""),
-                "watch_folder": gm.get("watch_folder", ""),
-                "external": bool(gm.get("external", False)),
             }
+            if gm.get("arch"):
+                entry["arch"] = gm["arch"]
+            if gm.get("native_ctx"):
+                entry["native_ctx"] = gm["native_ctx"]
+            models_dict[gname.lower()] = entry
 
     model_list = sorted(list(models_dict.values()), key=lambda x: x["name"])
     return model_list, ollama_online
@@ -4556,9 +4577,26 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
     except Exception:
         _log.debug("delete_local_model (line 1874) suppressed exception", exc_info=True)
 
-    # 5. Clean up sidecar weights, manifests, and image model state if applicable
+    # 5. Clean up sidecar weights, manifests, and image model state if applicable (never delete external user GGUFs)
+    active_sc = _get_active_sidecar_manager()
+    matched_gguf = next(
+        (
+            gm
+            for gm in active_sc.list_installed_gguf_models()
+            if gm.get("name", "").lower() == clean_target
+        ),
+        None,
+    )
+    if matched_gguf and (
+        matched_gguf.get("is_external") or matched_gguf.get("external")
+    ):
+        return False, (
+            f"'{m_name}' belongs to linked external folder '{matched_gguf.get('source_root', '')}'. "
+            "Unlink the folder to remove it without deleting your local files."
+        )
+
     spec = get_model_spec(clean_target)
-    if spec or clean_target.startswith("ternary-bonsai"):
+    if spec or clean_target.startswith("ternary-bonsai") or matched_gguf is not None:
         _sidecar_mgr.stop_llama_server()
         for base_d in (
             get_gguf_models_dir(get_model_storage_path()),
@@ -4599,6 +4637,17 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                                 "delete_local_model (line 1902) suppressed exception",
                                 exc_info=True,
                             )
+            elif matched_gguf and matched_gguf.get("path"):
+                cand_p = Path(str(matched_gguf["path"]))
+                try:
+                    if _is_safe_delete_target(cand_p, base_d) and cand_p.is_file():
+                        freed_bytes += cand_p.stat().st_size
+                        cand_p.unlink(missing_ok=True)
+                except Exception:
+                    _log.debug(
+                        "delete_local_model (managed gguf cleanup) suppressed exception",
+                        exc_info=True,
+                    )
     if clean_target in (
         "sd-turbo",
         "stable-diffusion-v1-5",
@@ -4609,18 +4658,6 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
         "hf-flux-schnell",
     ):
         set_installed_image_model(clean_target, is_installed=False)
-
-    # 5b. Unlink persisted external GGUF entry if present (preserves user's original file on disk)
-    try:
-        if remove_external_gguf_entry(clean_target) or remove_external_gguf_entry(
-            pure_model
-        ):
-            _sidecar_mgr.stop_llama_server()
-    except Exception:
-        _log.debug(
-            "delete_local_model external gguf unlink suppressed exception",
-            exc_info=True,
-        )
 
     invalidate_local_models_cache()
 
@@ -5117,7 +5154,7 @@ def _sanitize_ollama_model_tag(raw_name: str) -> str:
 
 
 def _validate_gguf_path_safety(raw_path: str) -> Tuple[bool, Optional[Path], str]:
-    """Fail-closed path validation rejecting control chars, ADS, reserved names, symlinks, and reparse points."""
+    """Fail-closed path validation rejecting control chars, UNC paths, ADS, reserved names, symlinks, and reparse points."""
     p_str = str(raw_path or "").strip()
     if not p_str:
         return False, None, "Please provide a path to a .gguf file or folder."
@@ -5127,13 +5164,17 @@ def _validate_gguf_path_safety(raw_path: str) -> Tuple[bool, Optional[Path], str
             None,
             "Control characters or newlines are not permitted in GGUF paths.",
         )
-    try:
-        from research import ingest
-    except ImportError:
-        import ingest
-    if ingest.has_ads_colon(p_str) or ingest.is_reserved_device_name(Path(p_str).name):
+    if p_str.startswith("\\\\") or p_str.startswith("//"):
+        return (
+            False,
+            None,
+            "Network UNC paths are rejected for local GGUF import.",
+        )
+    if (len(p_str) > 2 and ":" in p_str[2:]) or ingest.has_ads_colon(p_str):
         return False, None, "Reserved device or alternate data stream path rejected."
-    p = Path(p_str)
+    p = Path(p_str).expanduser()
+    if ingest.is_reserved_device_name(p.name):
+        return False, None, "Reserved device or alternate data stream path rejected."
     if p.is_symlink() or ingest._is_symlink_or_reparse(str(p)):
         return (
             False,
@@ -5145,26 +5186,185 @@ def _validate_gguf_path_safety(raw_path: str) -> Tuple[bool, Optional[Path], str
     return True, p, ""
 
 
+def get_external_gguf_roots(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Returns persisted external GGUF directories from ~/.pai/desktop_config.json."""
+    roots: List[str] = []
+    d = cfg
+    if d is None:
+        p = get_pai_config_path()
+        if p.is_file():
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                _log.debug(
+                    "get_external_gguf_roots suppressed exception", exc_info=True
+                )
+                return roots
+    if isinstance(d, dict):
+        try:
+            seen_norm: set[str] = set()
+            for r in d.get("external_gguf_roots") or []:
+                r_s = str(r or "").strip()
+                if not r_s:
+                    continue
+                ok, p_raw, _ = _validate_gguf_path_safety(r_s)
+                if not ok or p_raw is None or not p_raw.is_dir():
+                    continue
+                norm = os.path.normcase(str(p_raw.resolve()))
+                if norm not in seen_norm:
+                    seen_norm.add(norm)
+                    roots.append(str(p_raw.resolve()))
+        except Exception:
+            _log.debug("get_external_gguf_roots suppressed exception", exc_info=True)
+    return roots
+
+
+def save_external_gguf_roots(roots: List[str]) -> bool:
+    """Atomically persists external_gguf_roots list into ~/.pai/desktop_config.json."""
+    try:
+        cfg_path = get_pai_config_path()
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        data: Dict[str, Any] = {}
+        if cfg_path.is_file():
+            try:
+                loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data = loaded
+            except Exception:
+                data = {}
+        data["external_gguf_roots"] = list(roots)
+        _atomic_io_mod.atomic_write_json(cfg_path, data, indent=2)
+        return True
+    except Exception:
+        _log.debug("save_external_gguf_roots suppressed exception", exc_info=True)
+        return False
+
+
+def list_external_gguf_roots_info() -> List[Dict[str, Any]]:
+    """Lists all persisted external GGUF roots with valid GGUF counts."""
+    info: List[Dict[str, Any]] = []
+    for root_str in get_external_gguf_roots():
+        root_p = Path(root_str)
+        valid_cnt = 0
+        if root_p.is_dir() and not ingest._is_symlink_or_reparse(str(root_p)):
+            for f in _iter_safe_gguf_files(root_p, max_depth=3):
+                meta = inspect_gguf_metadata(f)
+                if meta.get("valid"):
+                    valid_cnt += 1
+        info.append(
+            {
+                "path": root_str,
+                "name": root_p.name or root_str,
+                "gguf_count": valid_cnt,
+                "exists": root_p.is_dir(),
+            }
+        )
+    return info
+
+
+def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
+    """Unlinks an external GGUF folder from desktop_config.json without deleting any files on disk."""
+    clean = (raw_path or "").strip()
+    if not clean:
+        return 400, {"success": False, "error": "Folder path is required to unlink."}
+
+    existing = get_external_gguf_roots()
+    target_variants: set[str] = {
+        os.path.normcase(os.path.abspath(os.path.expanduser(clean)))
+    }
+    try:
+        target_variants.add(os.path.normcase(str(Path(clean).expanduser().resolve())))
+    except OSError:
+        _log.debug(
+            "unlink_external_gguf_root: resolve failed for target %r",
+            clean,
+            exc_info=True,
+        )
+
+    remaining: List[str] = []
+    removed: Optional[str] = None
+    for r in existing:
+        r_variants: set[str] = {os.path.normcase(os.path.abspath(r))}
+        try:
+            r_variants.add(os.path.normcase(str(Path(r).resolve())))
+        except OSError:
+            _log.debug(
+                "unlink_external_gguf_root: resolve failed for root %r",
+                r,
+                exc_info=True,
+            )
+        if r_variants & target_variants:
+            removed = r
+        else:
+            remaining.append(r)
+
+    if removed is None:
+        return 404, {
+            "success": False,
+            "error": f"Linked GGUF folder not found: {clean}",
+        }
+
+    save_external_gguf_roots(remaining)
+    invalidate_local_models_cache()
+
+    try:
+        active_gguf = getattr(_sidecar_mgr, "_loaded_model_path", None) or getattr(
+            _sidecar_mgr, "_active_gguf_path", None
+        )
+        if active_gguf is not None and Path(active_gguf).resolve().is_relative_to(
+            Path(removed).resolve()
+        ):
+            _sidecar_mgr.stop_llama_server()
+    except Exception as exc:
+        append_log(
+            f"[GGUFImport] Failed to stop active llama-server after unlinking {removed}: {exc}"
+        )
+
+    return 200, {
+        "success": True,
+        "removed": removed,
+        "roots": list_external_gguf_roots_info(),
+    }
+
+
 def inspect_local_gguf_target(target_path: str) -> Dict[str, Any]:
     """Inspect a local .gguf file or directory using inspect_gguf_metadata without mutating state."""
     ok, p, err = _validate_gguf_path_safety(target_path)
     if not ok or p is None:
         return {"success": False, "error": err, "models": [], "rejected": []}
 
-    try:
-        from research import ingest
-    except ImportError:
-        import ingest
-
     candidates: List[Path] = []
+    rejected: List[Dict[str, str]] = []
     is_dir = p.is_dir()
     if is_dir:
-        for entry in sorted(p.iterdir()):
+
+        def _collect(cur: Path, depth: int) -> None:
             if len(candidates) >= MAX_GGUF_FOLDER_SCAN:
-                break
-            if entry.suffix.lower() == ".gguf":
-                candidates.append(entry)
-        if not candidates:
+                return
+            try:
+                entries = sorted(cur.iterdir(), key=lambda x: x.name.lower())
+            except OSError:
+                return
+            for entry in entries:
+                if len(candidates) >= MAX_GGUF_FOLDER_SCAN:
+                    break
+                if entry.is_symlink() or ingest._is_symlink_or_reparse(str(entry)):
+                    if entry.suffix.lower() == ".gguf":
+                        rejected.append(
+                            {
+                                "filename": entry.name,
+                                "path": str(entry),
+                                "error": "Symlink or reparse point rejected.",
+                            }
+                        )
+                    continue
+                if entry.is_file() and entry.suffix.lower() == ".gguf":
+                    candidates.append(entry)
+                elif entry.is_dir() and depth < 3:
+                    _collect(entry, depth + 1)
+
+        _collect(p, 1)
+        if not candidates and not rejected:
             return {
                 "success": False,
                 "error": "No .gguf files found in the selected directory.",
@@ -5179,6 +5379,7 @@ def inspect_local_gguf_target(target_path: str) -> Dict[str, Any]:
                 "models": [],
                 "rejected": [
                     {
+                        "filename": p.name,
                         "path": str(p),
                         "error": "Selected file must have a .gguf extension.",
                     }
@@ -5194,17 +5395,21 @@ def inspect_local_gguf_target(target_path: str) -> Dict[str, Any]:
         }
 
     valid_models: List[Dict[str, Any]] = []
-    rejected: List[Dict[str, str]] = []
     for cand in candidates:
         if cand.is_symlink() or ingest._is_symlink_or_reparse(str(cand)):
             rejected.append(
-                {"path": str(cand), "error": "Symlink or reparse point rejected."}
+                {
+                    "filename": cand.name,
+                    "path": str(cand),
+                    "error": "Symlink or reparse point rejected.",
+                }
             )
             continue
         meta = inspect_gguf_metadata(cand)
         if not meta.get("valid"):
             rejected.append(
                 {
+                    "filename": cand.name,
                     "path": str(cand),
                     "error": str(meta.get("error") or "Invalid GGUF header."),
                 }
@@ -5224,6 +5429,7 @@ def inspect_local_gguf_target(target_path: str) -> Dict[str, Any]:
                 "filename": cand.name,
                 "name": str(meta.get("name") or cand.stem),
                 "suggested_tag": _sanitize_ollama_model_tag(cand.stem),
+                "quantization": parse_gguf_quantization(cand.name),
                 "arch": str(meta.get("arch") or "llama"),
                 "num_layers": int(meta.get("num_layers") or 0),
                 "native_ctx": int(meta.get("native_ctx") or 0),
@@ -5311,11 +5517,13 @@ def register_gguf_in_ollama(
 
 def import_local_gguf_models(
     target_path: str,
-    runtime: str = "ollama",
+    runtime: str = "llamacpp",
     custom_name: str = "",
 ) -> Dict[str, Any]:
-    """Inspect and register one local GGUF file or directory into Ollama or llama.cpp sidecar."""
-    rt = (runtime or "ollama").strip().lower()
+    """Inspect and register a local GGUF file or directory into Ollama or llama.cpp external_gguf_roots."""
+    rt = (runtime or "llamacpp").strip().lower()
+    if rt == "llama.cpp":
+        rt = "llamacpp"
     if rt not in ("ollama", "llamacpp"):
         return {
             "success": False,
@@ -5329,6 +5537,7 @@ def import_local_gguf_models(
             "error": inspected.get("error") or "GGUF inspection failed.",
             "models": [],
             "registered": [],
+            "imported": [],
             "rejected": inspected.get("rejected") or [],
         }
 
@@ -5337,58 +5546,95 @@ def import_local_gguf_models(
     registered: List[Dict[str, Any]] = []
     errors: List[str] = []
 
-    for idx, m in enumerate(models):
-        tag = (
-            _sanitize_ollama_model_tag(custom_name)
-            if (custom_name and len(models) == 1)
-            else m["suggested_tag"]
-        )
-        if rt == "ollama":
+    if rt == "ollama":
+        for m in models:
+            tag = (
+                _sanitize_ollama_model_tag(custom_name)
+                if (custom_name and len(models) == 1)
+                else m["suggested_tag"]
+            )
             ok_reg, msg_reg = register_gguf_in_ollama(Path(m["path"]), tag)
             if ok_reg:
                 registered.append({**m, "registered_name": tag, "runtime": "ollama"})
             else:
                 errors.append(msg_reg)
-        else:
-            saved = save_external_gguf_entry(
-                {
-                    "name": tag,
-                    "path": m["path"],
-                    "runtime": "llama.cpp",
-                    "arch": m.get("arch", ""),
-                    "native_ctx": m.get("native_ctx", 0),
-                    "category": "Imported Local GGUF",
-                }
-            )
-            if saved:
-                registered.append({**m, "registered_name": tag, "runtime": "llama.cpp"})
-            else:
-                errors.append(
-                    f"Failed to persist external GGUF link for '{m['filename']}'."
-                )
-
-    if not registered:
+        if not registered:
+            return {
+                "success": False,
+                "error": errors[0] if errors else "Failed to register GGUF model(s).",
+                "runtime": rt,
+                "registered": [],
+                "imported": [],
+                "rejected": rejected,
+                "errors": errors,
+            }
+        invalidate_local_models_cache()
+        names_str = ", ".join(r["registered_name"] for r in registered[:3])
+        if len(registered) > 3:
+            names_str += f" (+{len(registered) - 3} more)"
         return {
-            "success": False,
-            "error": errors[0] if errors else "Failed to register GGUF model(s).",
-            "runtime": rt,
-            "registered": [],
+            "success": True,
+            "runtime": "ollama",
+            "registered": registered,
+            "imported": registered,
             "rejected": rejected,
             "errors": errors,
+            "message": f"Registered {len(registered)} model(s) in Ollama: {names_str}",
         }
+
+    # Zero-copy llama.cpp external folder root persistence in ~/.pai/desktop_config.json (shared with PR #103)
+    p_target = Path(target_path.strip()).expanduser()
+    if p_target.is_file():
+        ok_p, _, err_p = _validate_gguf_path_safety(str(p_target.parent))
+        if not ok_p:
+            return {
+                "success": False,
+                "error": f"Parent folder rejected: {err_p}",
+                "runtime": "llama.cpp",
+                "registered": [],
+                "imported": [],
+                "rejected": rejected,
+                "errors": [err_p],
+            }
+        target_root = p_target.parent.resolve()
+    else:
+        target_root = p_target.resolve()
+
+    existing_roots = get_external_gguf_roots()
+    norm_target = os.path.normcase(str(target_root))
+    if not any(os.path.normcase(r) == norm_target for r in existing_roots):
+        existing_roots.append(str(target_root))
+        if not save_external_gguf_roots(existing_roots):
+            return {
+                "success": False,
+                "error": "Failed to persist external GGUF folder in desktop_config.json.",
+                "runtime": "llama.cpp",
+                "registered": [],
+                "imported": [],
+                "rejected": rejected,
+                "errors": [
+                    "Failed to persist external GGUF folder in desktop_config.json."
+                ],
+            }
+
+    for m in models:
+        tag = Path(m["filename"]).stem.lower()
+        registered.append({**m, "registered_name": tag, "runtime": "llama.cpp"})
 
     invalidate_local_models_cache()
     names_str = ", ".join(r["registered_name"] for r in registered[:3])
     if len(registered) > 3:
         names_str += f" (+{len(registered) - 3} more)"
-    rt_label = "Ollama" if rt == "ollama" else "llama.cpp sidecar"
     return {
         "success": True,
-        "runtime": rt,
+        "runtime": "llama.cpp",
+        "root": str(target_root),
+        "roots": list_external_gguf_roots_info(),
         "registered": registered,
+        "imported": registered,
         "rejected": rejected,
         "errors": errors,
-        "message": f"Registered {len(registered)} model(s) in {rt_label}: {names_str}",
+        "message": f"Linked {len(registered)} model(s) from {target_root} in llama.cpp sidecar (zero-copy): {names_str}",
     }
 
 
@@ -5590,13 +5836,23 @@ def _is_valid_storage_dir(path_str: str) -> bool:
         return False
 
 
-def get_known_storage_roots() -> List[str]:
+def get_known_storage_roots(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
     """Returns persisted non-ephemeral model storage roots that currently exist on disk."""
-    p = get_pai_config_path()
     roots: List[str] = []
-    if p.is_file():
+    d = cfg
+    if d is None:
+        p = get_pai_config_path()
+        if p.is_file():
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                _log.debug(
+                    "get_known_storage_roots (line 2200) suppressed exception",
+                    exc_info=True,
+                )
+                return roots
+    if isinstance(d, dict):
         try:
-            d = json.loads(p.read_text(encoding="utf-8"))
             cand_list = list(d.get("known_storage_roots") or [])
             if d.get("models_path"):
                 cand_list.insert(0, d["models_path"])
@@ -10427,6 +10683,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             readiness = assess_install_and_run_readiness(m_tag, target_path=target_p)
             self._send_json({"success": True, **readiness})
+        elif path == "/api/models/gguf_roots":
+            self._send_json({"success": True, "roots": list_external_gguf_roots_info()})
         # 11c. Unified Model Hub APIs (Search, Detail, Watch Folders, Queue)
         elif path == "/api/hub/search":
             q = query_params.get("q", [""])[0].strip()
@@ -10672,11 +10930,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return
         parsed_url = urllib.parse.urlparse(self.path)
         path = parsed_url.path
+        query_params = urllib.parse.parse_qs(parsed_url.query)
         # FINDING-01: Require token on all API routes
         if path.startswith("/api/"):
             if not self._validate_api_token():
                 return
-        if path.startswith("/api/sessions/") and "/turns/" in path:
+        if path == "/api/models/gguf_roots":
+            target_path = (query_params.get("path", [""])[0] or "").strip()
+            if not target_path:
+                body = self._read_json_body()
+                if body is None:
+                    return
+                target_path = str(body.get("path") or "").strip()
+            status_code, payload = unlink_external_gguf_root(target_path)
+            self._send_json(payload, status=status_code)
+        elif path.startswith("/api/sessions/") and "/turns/" in path:
             self._handle_session_turn_delete(path)
         else:
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
@@ -11110,7 +11378,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/models/recommended/refresh":
             recs, sync_meta = refresh_recommended_catalog_with_status()
             self._send_json({"success": True, "recommended": recs, "sync": sync_meta})
-        # 2c-ii. Local GGUF Inspection & Registration
+        # 2c-ii. Local GGUF Inspection & Registration (unified contract with PR #103 external_gguf_roots)
         elif path == "/api/models/import_gguf":
             target_p = str(body.get("path") or "").strip()
             action = str(body.get("action") or "register").strip().lower()
@@ -11118,7 +11386,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 res = inspect_local_gguf_target(target_p)
                 self._send_json(res, status=200 if res.get("success") else 400)
             elif action == "register":
-                runtime = str(body.get("runtime") or "ollama").strip().lower()
+                runtime = str(body.get("runtime") or "llamacpp").strip().lower()
                 custom_name = str(body.get("name") or "").strip()
                 res = import_local_gguf_models(
                     target_p, runtime=runtime, custom_name=custom_name
