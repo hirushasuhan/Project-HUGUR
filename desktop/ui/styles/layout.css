@@ -646,6 +646,46 @@
   #toggle-internet:not(:checked) ~ .toggle-text .icon-internet-globe {
     display: none;
   }
+  .toggle-pill.is-offline-dependent {
+    opacity: 0.65;
+    border-style: dashed;
+  }
+  .toggle-pill.is-offline-dependent:hover {
+    opacity: 0.9;
+  }
+
+  .offline-warning-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding: 14px 16px;
+    border: 1px solid var(--accent-red);
+    border-radius: var(--radius-sm);
+    background: var(--bg-card);
+    color: var(--text-main);
+  }
+  .offline-banner-copy {
+    flex: 1 1 240px;
+    min-width: 0;
+  }
+  .offline-banner-title {
+    display: block;
+    color: var(--accent-red);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+  .offline-banner-desc {
+    margin: 4px 0 0;
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+  .btn-inline-enable-online {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
 
   /* Header Utilities & Theme Mode Toggle */
   .header-utils-box {
@@ -690,32 +730,6 @@
   }
   .theme-toggle-btn svg.theme-icon.hidden {
     display: none;
-  }
-
-  .header-memory-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 28px;
-    padding: 0 9px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface);
-    border: 1px solid var(--border-subtle);
-    color: var(--text-main);
-    font-size: var(--text-xs);
-    font-family: var(--font-mono);
-    font-weight: 600;
-    white-space: nowrap;
-    cursor: pointer;
-    transition: all 0.14s ease;
-  }
-  .header-memory-pill:hover {
-    border-color: var(--border-glow);
-    background: var(--bg-card-hover);
-  }
-  .header-memory-pill.mem-low {
-    border-color: var(--accent-amber);
-    color: var(--accent-amber);
   }
 
   .header-downloading-pill {
