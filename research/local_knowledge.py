@@ -13,8 +13,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 try:
     from research.data_verifier import DataVerifier, VerifiedPayload
@@ -26,8 +25,8 @@ class LocalKnowledge:
     def __init__(
         self,
         root: str,
-        verifier: DataVerifier | None = None,
-        extensions: tuple[str, ...] = (".txt", ".md"),
+        verifier: Optional[DataVerifier] = None,
+        extensions: Tuple[str, ...] = (".txt", ".md"),
         max_file_bytes: int = 2 * 1024 * 1024,
         max_files: int = 2000,
     ):
@@ -65,7 +64,7 @@ class LocalKnowledge:
         tokens = [t for t in re.findall(r"\w+", (topic or "").lower()) if len(t) >= 2]
         if not tokens:
             return VerifiedPayload(False, 0.0, "", 0, 0, "Empty topic.", source="local")
-        best: tuple[int, str] | None = None
+        best: Optional[Tuple[int, str]] = None
         for path in self._candidates():
             try:
                 with open(path, "rb") as f:
@@ -109,7 +108,7 @@ class CompositeKnowledge:
     def query_live_knowledge(
         self, topic: str, max_bytes: int = 1 << 20, lang: str = "en"
     ) -> VerifiedPayload:
-        reasons: list[str] = []
+        reasons: List[str] = []
         for src in self.sources:
             p = src.query_live_knowledge(topic, max_bytes=max_bytes, lang=lang)
             if p.is_valid:
@@ -150,7 +149,7 @@ _RAG_STOP = frozenset(
 )
 
 
-def grade_chunk_relevance(query: str, chunk_text: str) -> tuple[str, float]:
+def grade_chunk_relevance(query: str, chunk_text: str) -> Tuple[str, float]:
     """Deterministically grades retrieved knowledge against query terms (`RELEVANT`/`AMBIGUOUS`/`IRRELEVANT`)."""
     q_terms = {
         t
@@ -175,13 +174,14 @@ class CorrectiveRAGRetriever:
     def __init__(
         self,
         local_source: LocalKnowledge,
-        web_fallback_fn: Callable[[str], tuple[bool, str, list[dict[str, str]]]]
-        | None = None,
+        web_fallback_fn: Optional[
+            Callable[[str], Tuple[bool, str, List[Dict[str, str]]]]
+        ] = None,
     ) -> None:
         self.local_source = local_source
         self.web_fallback_fn = web_fallback_fn
 
-    def retrieve(self, query: str, max_bytes: int = 1 << 20) -> dict[str, Any]:
+    def retrieve(self, query: str, max_bytes: int = 1 << 20) -> Dict[str, Any]:
         payload = self.local_source.query_live_knowledge(query, max_bytes=max_bytes)
         text = getattr(payload, "sanitized_text", "") or ""
         verdict, score = (
@@ -262,7 +262,7 @@ class CorrectiveRAGRetriever:
         }
 
 
-def diagnose_rag_failure(symptom: str) -> dict[str, Any]:
+def diagnose_rag_failure(symptom: str) -> Dict[str, Any]:
     """RAG Failure Diagnostics Clinic: classifies pipeline failures and returns structural fixes."""
     low = (symptom or "").lower()
     patterns = [

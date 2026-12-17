@@ -17,7 +17,7 @@ import os
 import re
 import time
 from datetime import datetime
-from typing import Any
+from typing import Any, Dict, Optional, Tuple
 
 SCHEMA_VERSION = 1
 
@@ -39,12 +39,12 @@ def get_default_config_dir() -> str:
     return hugur_dir
 
 
-def get_machine_profile_path(config_dir: str | None = None) -> str:
+def get_machine_profile_path(config_dir: Optional[str] = None) -> str:
     cd = config_dir or get_default_config_dir()
     return os.path.join(cd, "machine_profile.json")
 
 
-def get_user_config_path(config_dir: str | None = None) -> str:
+def get_user_config_path(config_dir: Optional[str] = None) -> str:
     cd = config_dir or get_default_config_dir()
     return os.path.join(cd, "config.json")
 
@@ -81,7 +81,7 @@ SECRET_VALUE_PATTERNS = [
 ]
 
 
-def validate_user_config(data: dict[str, Any]) -> tuple[bool, str]:
+def validate_user_config(data: Dict[str, Any]) -> Tuple[bool, str]:
     """
     Validates user configuration dictionary against strict schema.
     Rejects unknown keys, any secret-like fields (in keys or values) (T22).
@@ -98,7 +98,7 @@ def validate_user_config(data: dict[str, Any]) -> tuple[bool, str]:
         )
 
     # Verify no secrets in keys or values (T22)
-    def scan_for_secrets(obj: Any, prefix: str = "") -> str | None:
+    def scan_for_secrets(obj: Any, prefix: str = "") -> Optional[str]:
         if isinstance(obj, dict):
             for k, v in obj.items():
                 k_lower = str(k).lower()
@@ -205,7 +205,7 @@ def validate_user_config(data: dict[str, Any]) -> tuple[bool, str]:
     return True, "Valid"
 
 
-def load_user_config(config_path: str | None = None) -> dict[str, Any]:
+def load_user_config(config_path: Optional[str] = None) -> Dict[str, Any]:
     """Loads and validates user configuration. Returns empty dict if file does not exist."""
     path = config_path or get_user_config_path()
     if not os.path.exists(path):
@@ -229,7 +229,7 @@ def load_user_config(config_path: str | None = None) -> dict[str, Any]:
     return data
 
 
-def save_user_config(data: dict[str, Any], config_path: str | None = None) -> None:
+def save_user_config(data: Dict[str, Any], config_path: Optional[str] = None) -> None:
     """Saves user configuration to disk after validating schema."""
     valid, err = validate_user_config(data)
     if not valid:
@@ -257,7 +257,7 @@ ALLOWED_MACHINE_PROFILE_KEYS = {
 }
 
 
-def _canonical_os(s: str | None) -> str:
+def _canonical_os(s: Optional[str]) -> str:
     """Normalizes OS string to canonical base ('windows', 'linux', 'darwin') to ignore kernel versions."""
     if not s:
         return ""
@@ -272,11 +272,11 @@ def _canonical_os(s: str | None) -> str:
 
 
 def validate_machine_profile(
-    data: dict[str, Any],
-    live_total_ram_gb: float | None = None,
-    live_machine_id: str | None = None,
-    live_os: str | None = None,
-) -> tuple[bool, str]:
+    data: Dict[str, Any],
+    live_total_ram_gb: Optional[float] = None,
+    live_machine_id: Optional[str] = None,
+    live_os: Optional[str] = None,
+) -> Tuple[bool, str]:
     """
     Validates machine profile numbers against strict schema, live hardware,
     machine_id identity, OS compatibility, and expiration (T26).
@@ -380,11 +380,11 @@ def validate_machine_profile(
 
 
 def load_machine_profile(
-    profile_path: str | None = None,
-    live_total_ram_gb: float | None = None,
-    live_machine_id: str | None = None,
-    live_os: str | None = None,
-) -> dict[str, Any] | None:
+    profile_path: Optional[str] = None,
+    live_total_ram_gb: Optional[float] = None,
+    live_machine_id: Optional[str] = None,
+    live_os: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
     """
     Loads and validates machine profile.
     Returns None if profile file does not exist or fails validation (foreign/tampered/expired).
@@ -411,7 +411,9 @@ def load_machine_profile(
     return data
 
 
-def save_machine_profile(data: dict[str, Any], profile_path: str | None = None) -> None:
+def save_machine_profile(
+    data: Dict[str, Any], profile_path: Optional[str] = None
+) -> None:
     """Saves validated machine profile to user config directory."""
     valid, err = validate_machine_profile(data)
     if not valid:

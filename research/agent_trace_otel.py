@@ -18,7 +18,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional
 
 try:
     from research import ingest
@@ -66,7 +66,7 @@ def _scrub_json_obj(obj: Any, depth: int = 0) -> Any:
 class TraceSpan:
     trace_id: str
     span_id: str
-    parent_span_id: str | None = None
+    parent_span_id: Optional[str] = None
     name: str = "agent.run"
     span_type: str = "entry_point"  # entry_point | workflow | llm_call | tool | retrieval | desktop_action
     capability_id: str = "chat.general"
@@ -75,27 +75,27 @@ class TraceSpan:
     status: str = "ok"  # ok | error
     started_at: float = 0.0
     duration_s: float = 0.0
-    model_id: str | None = None
-    provider: str | None = None
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    cost_usd: float | None = None
-    finish_reason: str | None = None
+    model_id: Optional[str] = None
+    provider: Optional[str] = None
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    cost_usd: Optional[float] = None
+    finish_reason: Optional[str] = None
     intent: str = ""
     input_redacted: str = ""
     output_redacted: str = ""
-    tool_name: str | None = None
-    tool_args: dict[str, Any] | None = None
-    tool_result: str | None = None
-    expectations: list[dict[str, Any]] = field(default_factory=list)
-    reference_trajectory: list[str] = field(default_factory=list)
-    checkpoints: list[str] = field(default_factory=list)
-    eval_attributes: dict[str, Any] = field(default_factory=dict)
+    tool_name: Optional[str] = None
+    tool_args: Optional[Dict[str, Any]] = None
+    tool_result: Optional[str] = None
+    expectations: List[Dict[str, Any]] = field(default_factory=list)
+    reference_trajectory: List[str] = field(default_factory=list)
+    checkpoints: List[str] = field(default_factory=list)
+    eval_attributes: Dict[str, Any] = field(default_factory=dict)
 
-    def to_otel_record(self) -> dict[str, Any]:
+    def to_otel_record(self) -> Dict[str, Any]:
         """Serializes the span with both Overmind fields and OTel GenAI attributes."""
         base = asdict(self)
-        otel_attrs: dict[str, Any] = {
+        otel_attrs: Dict[str, Any] = {
             "gen_ai.operation.name": self.span_type,
             "gen_ai.agent.id": self.capability_id,
             "gen_ai.conversation.id": self.conversation_id or None,
@@ -117,12 +117,12 @@ class TraceSpan:
 class TraceCollector:
     """Thread-safe local JSONL trace sink storing secret-screened spans."""
 
-    def __init__(self, traces_dir: Path | None = None):
+    def __init__(self, traces_dir: Optional[Path] = None):
         self.traces_dir = traces_dir or _get_traces_dir()
         self.traces_dir.mkdir(parents=True, exist_ok=True)
 
     @staticmethod
-    def new_ids() -> dict[str, str]:
+    def new_ids() -> Dict[str, str]:
         return {
             "trace_id": uuid.uuid4().hex[:24],
             "span_id": uuid.uuid4().hex[:16],
@@ -135,8 +135,8 @@ class TraceCollector:
         *,
         scope: str = "trace",
         gate: bool = False,
-        expect_id: str | None = None,
-    ) -> dict[str, Any]:
+        expect_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         if kind not in _EXPECT_KINDS:
             raise ValueError(f"Unsupported expectation kind: {kind!r}")
         if scope not in _EXPECT_SCOPES:
@@ -154,7 +154,7 @@ class TraceCollector:
             "gate": bool(gate),
         }
 
-    def record_span(self, span: TraceSpan) -> dict[str, Any]:
+    def record_span(self, span: TraceSpan) -> Dict[str, Any]:
         """Scrubs all text/tool fields (T51) and appends to daily JSONL trace file."""
         clean = TraceSpan(
             trace_id=_scrub_span_text(span.trace_id or uuid.uuid4().hex[:24], 64),
@@ -236,12 +236,12 @@ class TraceCollector:
         capability_id: str = "",
         trace_id: str = "",
         conversation_id: str = "",
-    ) -> list[dict[str, Any]]:
+    ) -> List[Dict[str, Any]]:
         """Reads recent spans in reverse chronological order without crossing symlinked files."""
         files = sorted(
             self.traces_dir.glob("*.jsonl"), key=lambda p: p.name, reverse=True
         )
-        out: list[dict[str, Any]] = []
+        out: List[Dict[str, Any]] = []
         cap_f = capability_id.strip().lower()
         tr_f = trace_id.strip()
         conv_f = conversation_id.strip()
@@ -270,7 +270,7 @@ class TraceCollector:
                     return out
         return out
 
-    def get_trace_spans(self, trace_id: str) -> list[dict[str, Any]]:
+    def get_trace_spans(self, trace_id: str) -> List[Dict[str, Any]]:
         """Returns all spans of a single trace sorted chronologically by started_at."""
         spans = self.query_recent_spans(limit=2000, trace_id=trace_id)
         spans.sort(

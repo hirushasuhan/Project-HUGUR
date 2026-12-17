@@ -17,9 +17,8 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
     from research import (
@@ -37,7 +36,7 @@ else:
     from subprocess_win32 import no_window_kwargs
 
 
-CURATED_FINETUNE_RECIPES: dict[str, dict[str, Any]] = {
+CURATED_FINETUNE_RECIPES: Dict[str, Dict[str, Any]] = {
     "gemma3-270m": {
         "id": "gemma3-270m",
         "title": "Gemma 3 270M Instruct (Ultra-Light QLoRA)",
@@ -115,7 +114,7 @@ def _scrub_training_text(text: str) -> str:
     return s
 
 
-def _is_turn_safe_for_dataset(user_text: str, assistant_text: str) -> tuple[bool, str]:
+def _is_turn_safe_for_dataset(user_text: str, assistant_text: str) -> Tuple[bool, str]:
     combined = f"{user_text}\n{assistant_text}"
     if ingest.scan_secret_content(combined) is not None:
         return False, "secret_detected"
@@ -138,19 +137,19 @@ def _is_turn_safe_for_dataset(user_text: str, assistant_text: str) -> tuple[bool
 
 
 def build_safe_sharegpt_dataset(
-    sessions_dir: Path | None = None,
-    extra_pairs: Sequence[dict[str, str]] | None = None,
+    sessions_dir: Optional[Path] = None,
+    extra_pairs: Optional[Sequence[Dict[str, str]]] = None,
     max_examples: int = 250,
-    output_dir: Path | None = None,
-) -> dict[str, Any]:
+    output_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
     """Builds a secret/taint-scrubbed ShareGPT JSONL dataset from HUGUR chat sessions."""
     cfg_root = Path(os.environ.get("PAI_CONFIG_DIR") or (Path.home() / ".pai"))
     sdir = sessions_dir or (cfg_root / "sessions")
     out_base = output_dir or (get_finetune_root() / "datasets")
     out_base.mkdir(parents=True, exist_ok=True)
 
-    records: list[dict[str, Any]] = []
-    skipped_reasons: dict[str, int] = {}
+    records: List[Dict[str, Any]] = []
+    skipped_reasons: Dict[str, int] = {}
 
     def _add_pair(u_raw: str, a_raw: str) -> None:
         if len(records) >= max_examples:
@@ -193,7 +192,7 @@ def build_safe_sharegpt_dataset(
                 if isinstance(sdata, dict)
                 else (sdata if isinstance(sdata, list) else [])
             )
-            pending_user: str | None = None
+            pending_user: Optional[str] = None
             for msg in msgs:
                 if not isinstance(msg, dict):
                     continue
@@ -224,10 +223,10 @@ def build_safe_sharegpt_dataset(
     }
 
 
-def _detect_nvidia_vram_gb() -> tuple[bool, str, float]:
+def _detect_nvidia_vram_gb() -> Tuple[bool, str, float]:
     """Queries nvidia-smi cleanly via shell=False without raising on CPU-only machines."""
     try:
-        kwargs: dict[str, Any] = {
+        kwargs: Dict[str, Any] = {
             "capture_output": True,
             "text": True,
             "encoding": "utf-8",
@@ -258,7 +257,7 @@ def _detect_nvidia_vram_gb() -> tuple[bool, str, float]:
     return False, "No CUDA GPU detected", 0.0
 
 
-def _get_isolated_venv_python() -> Path | None:
+def _get_isolated_venv_python() -> Optional[Path]:
     cfg_root = Path(os.environ.get("PAI_CONFIG_DIR") or (Path.home() / ".pai"))
     venv_dir = cfg_root / "finetune_venv"
     cand = venv_dir / (
@@ -269,7 +268,7 @@ def _get_isolated_venv_python() -> Path | None:
     return None
 
 
-def assess_finetune_readiness(recipe_id: str = "gemma3-270m") -> dict[str, Any]:
+def assess_finetune_readiness(recipe_id: str = "gemma3-270m") -> Dict[str, Any]:
     """Assesses local GPU VRAM, isolated venv availability, and curated recipes."""
     recipe = (
         CURATED_FINETUNE_RECIPES.get(recipe_id)
@@ -322,7 +321,7 @@ def representative_length_order(
     samples: int = 256,
     batch_size: int = 8,
     seed: int = 42,
-) -> tuple[list[int], dict[str, Any]]:
+) -> Tuple[List[int], Dict[str, Any]]:
     """Overmind runtime_profile heuristic: surfaces worst-case sequence lengths in step 1-5."""
     ordered = sorted(range(len(lengths)), key=lambda i: (lengths[i], i))
     count = min(samples, len(ordered))
@@ -349,11 +348,11 @@ def representative_length_order(
 
 
 def build_group_safe_splits(
-    sessions_dir: Path | None = None,
-    extra_pairs: Sequence[dict[str, Any]] | None = None,
+    sessions_dir: Optional[Path] = None,
+    extra_pairs: Optional[Sequence[Dict[str, Any]]] = None,
     max_examples: int = 400,
-    output_dir: Path | None = None,
-) -> dict[str, Any]:
+    output_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
     """Builds leakage-safe connected-group train/dev/holdout ShareGPT JSONLs with audit receipt."""
     cfg_root = Path(os.environ.get("PAI_CONFIG_DIR") or (Path.home() / ".pai"))
     sdir = sessions_dir or (cfg_root / "sessions")
@@ -362,9 +361,9 @@ def build_group_safe_splits(
     )
     out_base.mkdir(parents=True, exist_ok=True)
 
-    grouped_items: list[dict[str, Any]] = []
+    grouped_items: List[Dict[str, Any]] = []
     seen_prompt_hashes: set[str] = set()
-    skipped_reasons: dict[str, int] = {}
+    skipped_reasons: Dict[str, int] = {}
 
     def _collect_pair(u_raw: str, a_raw: str, group_id: str) -> None:
         if len(grouped_items) >= max_examples:
@@ -426,7 +425,7 @@ def build_group_safe_splits(
                 else (sdata if isinstance(sdata, list) else [])
             )
             base_gid = sf.stem
-            pending_user: str | None = None
+            pending_user: Optional[str] = None
             pending_gid: str = base_gid
             for msg in msgs:
                 if not isinstance(msg, dict):
@@ -445,8 +444,8 @@ def build_group_safe_splits(
                     _collect_pair(pending_user, text, pending_gid)
                     pending_user = None
 
-    splits: dict[str, list[dict[str, Any]]] = {"train": [], "dev": [], "holdout": []}
-    split_groups: dict[str, set[str]] = {"train": set(), "dev": set(), "holdout": set()}
+    splits: Dict[str, List[Dict[str, Any]]] = {"train": [], "dev": [], "holdout": []}
+    split_groups: Dict[str, set[str]] = {"train": set(), "dev": set(), "holdout": set()}
     for item in grouped_items:
         bucket = (
             int(hashlib.sha256(item["group_id"].encode("utf-8")).hexdigest()[:8], 16)
@@ -481,7 +480,7 @@ def build_group_safe_splits(
         )
         splits["train"] = [splits["train"][i] for i in order]
 
-    paths: dict[str, str] = {}
+    paths: Dict[str, str] = {}
     for split_name, rows in splits.items():
         fpath = out_base / f"{split_name}.jsonl"
         tmp = fpath.with_suffix(".tmp")
@@ -520,9 +519,9 @@ def generate_finetune_artifacts(
     output_name: str = "hugur-custom-lora",
     max_steps: int = 60,
     lora_r: int = 16,
-    output_dir: Path | None = None,
+    output_dir: Optional[Path] = None,
     enable_grpo_stage: bool = False,
-) -> dict[str, Any]:
+) -> Dict[str, Any]:
     """Generates FamilySpec-aware Unsloth 4-bit QLoRA script (+ optional Stage-2 GRPO RL), Colab & Modelfile."""
     recipe = CURATED_FINETUNE_RECIPES.get(recipe_id)
     if recipe is None:
@@ -759,7 +758,7 @@ def generate_finetune_artifacts(
     nb_path.write_text(json.dumps(notebook_obj, indent=2), encoding="utf-8")
     mf_path.write_text(modelfile_txt, encoding="utf-8")
 
-    out_obj: dict[str, Any] = {
+    out_obj: Dict[str, Any] = {
         "success": True,
         "recipe": recipe,
         "family_spec": fam.to_dict(),
@@ -776,7 +775,7 @@ def generate_finetune_artifacts(
     return out_obj
 
 
-def classify_training_failure(log_path: str | Path) -> dict[str, Any]:
+def classify_training_failure(log_path: str | Path) -> Dict[str, Any]:
     """Classifies trailing 64 KiB of training logs cleanly (adapted from Overmind training_failure.py)."""
     p = Path(log_path)
     try:
@@ -806,12 +805,12 @@ def classify_training_failure(log_path: str | Path) -> dict[str, Any]:
     }
 
 
-def read_finetune_telemetry(job_dir: str | Path) -> dict[str, Any]:
+def read_finetune_telemetry(job_dir: str | Path) -> Dict[str, Any]:
     """Reads atomic telemetry.json + attempts/log failure classification for a fine-tune job."""
     jd = Path(job_dir)
     if not jd.is_dir() or ingest._is_symlink_or_reparse(str(jd)):
         return {"success": False, "error": "Invalid job directory"}
-    res: dict[str, Any] = {
+    res: Dict[str, Any] = {
         "success": True,
         "job_dir": str(jd),
         "telemetry": {},
@@ -836,7 +835,7 @@ def read_finetune_telemetry(job_dir: str | Path) -> dict[str, Any]:
 def launch_local_finetune(
     script_path: str,
     confirmed: bool = False,
-) -> dict[str, Any]:
+) -> Dict[str, Any]:
     """Runs an approved script strictly inside isolated `~/.pai/finetune_venv` with telemetry logging."""
     if not confirmed:
         return {
@@ -863,7 +862,7 @@ def launch_local_finetune(
         }
     log_path = sp.parent / "train.log"
     log_fh = log_path.open("ab")
-    kwargs: dict[str, Any] = {
+    kwargs: Dict[str, Any] = {
         "cwd": str(sp.parent),
         "stdin": subprocess.DEVNULL,
         "stdout": log_fh,

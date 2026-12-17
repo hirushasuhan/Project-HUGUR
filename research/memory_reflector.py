@@ -17,10 +17,9 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
 
 if __package__ == "research":
     from research import ingest
@@ -73,22 +72,22 @@ class ReflectionRecord:
     record_id: str
     outcome: str  # "useful" | "dead_end" | "corrected"
     note: str
-    code_node_ids: list[str] = field(default_factory=list)
-    community_ids: list[int] = field(default_factory=list)
+    code_node_ids: List[str] = field(default_factory=list)
+    community_ids: List[int] = field(default_factory=list)
     author_role: str = "agent"
     corroborations: int = 1
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     preferred: bool = False
 
-    def effective_weight(self, now: float | None = None) -> float:
+    def effective_weight(self, now: Optional[float] = None) -> float:
         ref_ts = now if now is not None else time.time()
         age_days = max(
             0.0, (ref_ts - float(self.updated_at or self.created_at)) / 86400.0
         )
         return round(float(self.corroborations) * compute_decay_factor(age_days), 4)
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
 
@@ -99,9 +98,9 @@ class ReflectionStore:
         self.graph_dir = Path(graph_dir).resolve()
         self.sidecar_path = self.graph_dir / ".graphify_learning.json"
         self.lessons_path = self.graph_dir / "LESSONS.md"
-        self.records: dict[str, ReflectionRecord] = {}
-        self._node_to_records: dict[str, set[str]] = {}
-        self._record_order: dict[str, int] = {}
+        self.records: Dict[str, ReflectionRecord] = {}
+        self._node_to_records: Dict[str, Set[str]] = {}
+        self._record_order: Dict[str, int] = {}
         self._next_order: int = 0
         self._load()
 
@@ -224,8 +223,8 @@ class ReflectionStore:
         self,
         outcome: str,
         note: str,
-        code_node_ids: Sequence[str] | None = None,
-        community_ids: Sequence[int] | None = None,
+        code_node_ids: Optional[Sequence[str]] = None,
+        community_ids: Optional[Sequence[int]] = None,
         author_role: str = "agent",
     ) -> ReflectionRecord:
         kind = str(outcome or "").strip().lower()
@@ -285,7 +284,7 @@ class ReflectionStore:
         if not known:
             return 0
         removed = 0
-        to_delete: list[str] = []
+        to_delete: List[str] = []
         for rid, rec in self.records.items():
             if not rec.code_node_ids:
                 continue
@@ -311,9 +310,9 @@ class ReflectionStore:
 
     def build_node_overlay(
         self,
-        known_node_ids: set[str] | None = None,
-        now: float | None = None,
-    ) -> dict[str, list[str]]:
+        known_node_ids: Optional[Set[str]] = None,
+        now: Optional[float] = None,
+    ) -> Dict[str, List[str]]:
         """Maps node_id -> compact warning/preferred annotations for GraphQueryPack rendering."""
         if not self.records:
             return {}
@@ -321,7 +320,7 @@ class ReflectionStore:
         if known_node_ids is not None:
             if not known_node_ids or not self._node_to_records:
                 return {}
-            cand_rids: set[str] = set()
+            cand_rids: Set[str] = set()
             node_map = self._node_to_records
             for nid in known_node_ids:
                 rids = node_map.get(nid)
@@ -342,7 +341,7 @@ class ReflectionStore:
                 scored.append((w, self._record_order.get(rec.record_id, 0), rec))
         scored.sort(key=lambda item: (-item[0], item[1]))
 
-        overlay: dict[str, list[str]] = {}
+        overlay: Dict[str, List[str]] = {}
         for w, _order, rec in scored:
             tag = (
                 "DEAD END"
@@ -359,7 +358,7 @@ class ReflectionStore:
         return overlay
 
     def sync_to_para_store(
-        self, para_store: ParaMemoryStore | None = None, max_items: int = 8
+        self, para_store: Optional[ParaMemoryStore] = None, max_items: int = 8
     ) -> int:
         """Promotes top corroborated lessons and recurring dead-end warnings to PARA tacit MEMORY.md."""
         store = para_store or ParaMemoryStore()

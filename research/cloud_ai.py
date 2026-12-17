@@ -36,9 +36,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -113,7 +112,7 @@ _OFFLINE_MODE_ERROR = "Internet access is disabled in settings (Offline Mode act
 class _GuardedRedirect(GuardedRedirect):
     """Validates redirect targets with net_guard and strips credentials cross-origin."""
 
-    def _validate_target(self, url: str) -> list[str] | None:
+    def _validate_target(self, url: str) -> Optional[List[str]]:
         self._validator = validate_url
         return super()._validate_target(url)
 
@@ -123,11 +122,11 @@ def _guarded_urlopen(
     timeout: float = 45.0,
     allow_private: bool = False,
     allow_redirects: bool = True,
-    redirect_allow_private: bool | None = None,
+    redirect_allow_private: Optional[bool] = None,
     allow_loopback: bool = False,
     *,
     redirect_allow_loopback: bool = False,
-    allowed_loopback_ports: Iterable[int] | None = None,
+    allowed_loopback_ports: Optional[Iterable[int]] = None,
 ) -> Any:
     """Validate URL via net_guard and enforce offline air-gap policy before opening."""
     return guarded_urlopen(
@@ -255,7 +254,7 @@ def _validate_cloud_endpoint_url(url: str, allow_private: bool = False) -> str:
 
 def _resolve_provider_endpoint(
     endpoint: str, provider: str = ""
-) -> tuple[str, str | None]:
+) -> Tuple[str, Optional[str]]:
     """Format provider endpoint templates (e.g. Cloudflare {account_id}) and reject unresolved placeholders."""
     clean = (endpoint or "").strip()
     prov_label = (provider or "").strip().lower() or "custom"
@@ -286,7 +285,7 @@ def _resolve_provider_endpoint(
     return clean, None
 
 
-CLOUD_PROVIDERS: dict[str, dict[str, Any]] = {
+CLOUD_PROVIDERS: Dict[str, Dict[str, Any]] = {
     "gemini": {
         "display_name": "Google Gemini",
         "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
@@ -652,7 +651,7 @@ def get_cloud_credentials_path() -> Path:
     return base / "cloud_ai.json"
 
 
-def _unprotect_stored_secret(raw_val: str, context: str) -> tuple[str | None, bool]:
+def _unprotect_stored_secret(raw_val: str, context: str) -> Tuple[Optional[str], bool]:
     """Decrypt a stored credential; returns (plaintext_or_None, needs_migration)."""
     s = str(raw_val or "").strip()
     if not s:
@@ -669,8 +668,8 @@ def _unprotect_stored_secret(raw_val: str, context: str) -> tuple[str | None, bo
 
 
 _CLOUD_CONFIG_CACHE_LOCK = threading.RLock()
-_CLOUD_CONFIG_CACHE_KEY: tuple[str, int, int, int] | None = None
-_CLOUD_CONFIG_CACHE_DATA: dict[str, Any] | None = None
+_CLOUD_CONFIG_CACHE_KEY: Optional[Tuple[str, int, int, int]] = None
+_CLOUD_CONFIG_CACHE_DATA: Optional[Dict[str, Any]] = None
 
 
 def _invalidate_cloud_config_cache() -> None:
@@ -681,11 +680,11 @@ def _invalidate_cloud_config_cache() -> None:
         _CLOUD_CONFIG_CACHE_DATA = None
 
 
-def load_cloud_config() -> dict[str, Any]:
+def load_cloud_config() -> Dict[str, Any]:
     """Load cloud AI provider configuration, decrypting keys and migrating legacy plaintext."""
     global _CLOUD_CONFIG_CACHE_KEY, _CLOUD_CONFIG_CACHE_DATA
     p = get_cloud_credentials_path()
-    default_cfg: dict[str, Any] = {
+    default_cfg: Dict[str, Any] = {
         "active_provider": "",
         "active_model": "",
         "keys": {},
@@ -727,10 +726,10 @@ def load_cloud_config() -> dict[str, Any]:
                 data["keys"] = {}
 
             needs_migration = False
-            decrypted_keys: dict[str, Any] = {}
+            decrypted_keys: Dict[str, Any] = {}
             for prov, val in data["keys"].items():
                 if isinstance(val, list):
-                    items: list[str] = []
+                    items: List[str] = []
                     for idx, entry in enumerate(val):
                         if not entry or not str(entry).strip():
                             continue
@@ -784,14 +783,14 @@ def load_cloud_config() -> dict[str, Any]:
             return default_cfg
 
 
-def save_cloud_config(cfg: dict[str, Any]) -> None:
+def save_cloud_config(cfg: Dict[str, Any]) -> None:
     """Persist cloud AI provider configuration with DPAPI/0o600 secret protection."""
     p = get_cloud_credentials_path()
     try:
         out_cfg = copy.deepcopy(cfg)
         keys = out_cfg.get("keys")
         if isinstance(keys, dict):
-            protected_keys: dict[str, Any] = {}
+            protected_keys: Dict[str, Any] = {}
             for prov, val in keys.items():
                 if isinstance(val, list):
                     protected_keys[prov] = [
@@ -837,12 +836,12 @@ def _mask_secret_preview(val: str) -> str:
     return "***"
 
 
-def mask_cloud_config(cfg: dict[str, Any]) -> dict[str, Any]:
+def mask_cloud_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Return a deep copy of cloud config with raw API keys masked or stripped."""
     masked = copy.deepcopy(cfg)
     raw_keys = masked.get("keys")
     if isinstance(raw_keys, dict):
-        new_keys: dict[str, Any] = {}
+        new_keys: Dict[str, Any] = {}
         for prov, val in raw_keys.items():
             if isinstance(val, list):
                 new_keys[prov] = [
@@ -863,10 +862,10 @@ def mask_cloud_config(cfg: dict[str, Any]) -> dict[str, Any]:
     return masked
 
 
-def get_provider_keys(provider: str, cfg: dict[str, Any] | None = None) -> list[str]:
+def get_provider_keys(provider: str, cfg: Optional[Dict[str, Any]] = None) -> List[str]:
     """Retrieve all API keys registered for a provider (environment + config store)."""
     prov = (provider or "").strip().lower()
-    keys: list[str] = []
+    keys: List[str] = []
 
     # 1. Environment variables
     entry = CLOUD_PROVIDERS.get(prov)
@@ -898,7 +897,7 @@ def get_provider_keys(provider: str, cfg: dict[str, Any] | None = None) -> list[
     return keys
 
 
-def get_provider_key(provider: str) -> str | None:
+def get_provider_key(provider: str) -> Optional[str]:
     """Retrieve the primary or next healthy available API key for given provider."""
     keys = get_provider_keys(provider)
     if not keys:
@@ -984,7 +983,7 @@ def set_custom_endpoint(url: str, allow_private: bool = False) -> None:
     save_cloud_config(cfg)
 
 
-def get_configured_models() -> list[dict[str, Any]]:
+def get_configured_models() -> List[Dict[str, Any]]:
     """Return list of user-configured external models."""
     cfg = load_cloud_config()
     return cfg.get("configured_models", [])
@@ -997,7 +996,7 @@ def add_configured_model(
     model_type: str = "chat",
     provider: str = "custom",
     allow_private: bool = False,
-) -> dict[str, Any]:
+) -> Dict[str, Any]:
     """Add or update a custom external cloud/image model."""
     m_name = (model_name or "").strip()
     p_url = _validate_cloud_endpoint_url(provider_url, allow_private=allow_private)
@@ -1071,7 +1070,7 @@ def remove_configured_model(model_name: str) -> bool:
     return True
 
 
-def get_active_cloud_provider(cfg: dict[str, Any] | None = None) -> str | None:
+def get_active_cloud_provider(cfg: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """Determine currently active cloud AI provider."""
     if cfg is None:
         cfg = load_cloud_config()
@@ -1101,7 +1100,7 @@ def get_active_cloud_provider(cfg: dict[str, Any] | None = None) -> str | None:
     return None
 
 
-def get_active_cloud_model() -> str | None:
+def get_active_cloud_model() -> Optional[str]:
     """Get active cloud model name."""
     cfg = load_cloud_config()
     saved = cfg.get("active_model")
@@ -1182,7 +1181,7 @@ def is_cloud_model(model_name: str) -> bool:
     return False
 
 
-def has_usable_cloud_keys(cfg: dict[str, Any] | None = None) -> bool:
+def has_usable_cloud_keys(cfg: Optional[Dict[str, Any]] = None) -> bool:
     """Return True if user has configured at least one commercial/free cloud provider API key."""
     if cfg is None:
         cfg = load_cloud_config()
@@ -1195,7 +1194,7 @@ def has_usable_cloud_keys(cfg: dict[str, Any] | None = None) -> bool:
     return False
 
 
-def resolve_local_virtual_model(virtual_model: str, installed_models: list[str]) -> str:
+def resolve_local_virtual_model(virtual_model: str, installed_models: List[str]) -> str:
     """
     Intelligently maps a virtual model directive ('auto', 'auto:fast', 'auto:smart', 'fusion')
     or an unavailable cloud model name to the optimal installed local Ollama model based on
@@ -1222,7 +1221,7 @@ def resolve_local_virtual_model(virtual_model: str, installed_models: list[str])
             if base_name in m:
                 return inst_map[m]
 
-    def _find_first(patterns: list[str]) -> str | None:
+    def _find_first(patterns: List[str]) -> Optional[str]:
         for pat in patterns:
             for m in inst_lower:
                 if pat in m:
@@ -1315,9 +1314,9 @@ def resolve_local_virtual_model(virtual_model: str, installed_models: list[str])
         return installed_models[0]
 
 
-def list_available_cloud_models() -> list[dict[str, Any]]:
+def list_available_cloud_models() -> List[Dict[str, Any]]:
     """List all supported and user-configured cloud models and their readiness state."""
-    items: list[dict[str, Any]] = []
+    items: List[Dict[str, Any]] = []
     cfg = load_cloud_config()
     seen_models = set()
 
@@ -1386,10 +1385,10 @@ def list_available_cloud_models() -> list[dict[str, Any]]:
 # -----------------------------------------------------------------------------
 def generate_image_cloud(
     prompt: str,
-    model: str | None = None,
-    provider_url: str | None = None,
-    api_key: str | None = None,
-) -> tuple[bool, str, str | None, str | None]:
+    model: Optional[str] = None,
+    provider_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> Tuple[bool, str, Optional[str], Optional[str]]:
     """Generate image using Gemini Imagen, OpenAI DALL-E, or local high-res fallback."""
     if not is_internet_enabled():
         return (
@@ -1431,7 +1430,7 @@ def generate_image_cloud(
     images_dir.mkdir(parents=True, exist_ok=True)
     filename = f"pai_image_{int(time.time())}.png"
     out_file = images_dir / filename
-    backend_errors: list[str] = []
+    backend_errors: List[str] = []
 
     def _sanitize_err_msg(err_obj: Any) -> str:
         msg = re.sub(r"\s+", " ", str(err_obj or "")).strip()
@@ -1442,7 +1441,7 @@ def generate_image_cloud(
         )
         return msg[:180]
 
-    def _decode_and_reencode_image_b64(raw_b64: Any) -> tuple[bytes, str]:
+    def _decode_and_reencode_image_b64(raw_b64: Any) -> Tuple[bytes, str]:
         if not isinstance(raw_b64, str):
             raise ValueError("Image base64 payload must be a string")
         cleaned = re.sub(r"[ \t\r\n]+", "", raw_b64)
@@ -1886,10 +1885,10 @@ def generate_image_cloud(
 # Resilient Fallback Chain & Query Execution Engine
 # -----------------------------------------------------------------------------
 def _resolve_candidate_chain(
-    requested_model: str, requested_prov: str | None = None
-) -> list[dict[str, Any]]:
+    requested_model: str, requested_prov: Optional[str] = None
+) -> List[Dict[str, Any]]:
     """Build a prioritized candidate list of (provider, model, key) for fallback execution."""
-    candidates: list[dict[str, Any]] = []
+    candidates: List[Dict[str, Any]] = []
     cfg = load_cloud_config()
     req_m = (requested_model or "").strip()
     req_p = (requested_prov or "").strip().lower()
@@ -2089,10 +2088,10 @@ def _resolve_candidate_chain(
 
 
 def _filter_candidates_for_offline(
-    candidates: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
+    candidates: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
     """Filter candidate chain in Offline Mode to vetted loopback endpoints without DNS or quota mutations."""
-    filtered: list[dict[str, Any]] = []
+    filtered: List[Dict[str, Any]] = []
     for cand in candidates:
         raw_ep = cand.get("endpoint") or ""
         prov = cand.get("provider") or "custom"
@@ -2114,8 +2113,8 @@ def _filter_candidates_for_offline(
 
 
 def _check_explicit_provider_endpoint_error(
-    target_model: str, requested_prov: str | None = None
-) -> str | None:
+    target_model: str, requested_prov: Optional[str] = None
+) -> Optional[str]:
     """Return a configuration error if an explicitly targeted provider has an unresolvable endpoint template."""
     req_m = (target_model or "").strip()
     req_p = (requested_prov or "").strip().lower()
@@ -2148,16 +2147,16 @@ def _check_explicit_provider_endpoint_error(
 
 
 def _execute_single_cloud_request(
-    candidate: dict[str, Any],
+    candidate: Dict[str, Any],
     prompt: str,
     system_prompt: str,
     temperature: float = 0.3,
     max_tokens: int = 2048,
     timeout: float = 45.0,
-    images: list[str] | None = None,
-    on_token: Any | None = None,
-    abort_fn: Any | None = None,
-) -> tuple[bool, str, int]:
+    images: Optional[List[str]] = None,
+    on_token: Optional[Any] = None,
+    abort_fn: Optional[Any] = None,
+) -> Tuple[bool, str, int]:
     """Execute raw HTTP request against one candidate provider endpoint."""
     prov = candidate["provider"]
     model = candidate["model"]
@@ -2186,7 +2185,7 @@ def _execute_single_cloud_request(
 
     user_content: Any = prompt
     if images:
-        parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+        parts: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
         for img_b64 in images[:3]:
             clean_b64 = (img_b64 or "").strip()
             if not clean_b64:
@@ -2202,7 +2201,7 @@ def _execute_single_cloud_request(
 
     effective_max_tokens = max(int(max_tokens or 1), int(min_max_tokens or 1))
     use_stream = callable(on_token)
-    payload: dict[str, Any] = {
+    payload: Dict[str, Any] = {
         "model": model,
         "messages": [
             {"role": "system", "content": system_prompt},
@@ -2249,7 +2248,7 @@ def _execute_single_cloud_request(
         ) as resp:
             ctype = str(getattr(resp, "headers", {}).get("Content-Type") or "").lower()
             if use_stream and "event-stream" in ctype and hasattr(resp, "readline"):
-                pieces: list[str] = []
+                pieces: List[str] = []
                 total_bytes = 0
                 max_stream_bytes = 4 * 1024 * 1024
                 while True:
@@ -2350,13 +2349,13 @@ def run_model_fusion(
     temperature: float = 0.3,
     max_tokens: int = 2048,
     timeout: float = 45.0,
-) -> tuple[bool, str]:
+) -> Tuple[bool, str]:
     """Execute multi-model fusion: concurrently query 2-3 free models and synthesize with a judge model."""
     if not is_internet_enabled():
         return False, "Internet access is disabled in settings (Offline Mode active)."
 
     candidates = _resolve_candidate_chain("auto")
-    unique_provs: dict[str, dict[str, Any]] = {}
+    unique_provs: Dict[str, Dict[str, Any]] = {}
     for c in candidates:
         if c["provider"] not in unique_provs and c.get("key"):
             unique_provs[c["provider"]] = c
@@ -2372,7 +2371,7 @@ def run_model_fusion(
         )
 
     panel_candidates = list(unique_provs.values())[:3]
-    draft_responses: list[tuple[str, str]] = []
+    draft_responses: List[Tuple[str, str]] = []
 
     def _worker(cand):
         ok, res, _ = _execute_single_cloud_request(
@@ -2427,16 +2426,16 @@ def run_model_fusion(
 def query_cloud_ai(
     prompt: str,
     system_prompt: str = "You are a helpful, accurate engineering AI assistant. Answer the user's request directly.",
-    model: str | None = None,
-    provider: str | None = None,
+    model: Optional[str] = None,
+    provider: Optional[str] = None,
     temperature: float = 0.3,
     max_tokens: int = 2048,
     timeout: float = 45.0,
-    images: list[str] | None = None,
-    on_token: Any | None = None,
-    on_reset: Any | None = None,
-    abort_fn: Any | None = None,
-) -> tuple[bool, str]:
+    images: Optional[List[str]] = None,
+    on_token: Optional[Any] = None,
+    on_reset: Optional[Any] = None,
+    abort_fn: Optional[Any] = None,
+) -> Tuple[bool, str]:
     """Execute a chat completion with 4D quota management, in-flight leases, and automatic failover."""
     target_model = model or get_active_cloud_model() or "auto"
 
@@ -2463,7 +2462,7 @@ def query_cloud_ai(
         )
 
     ledger = QuotaLedger.get_instance()
-    attempt_errors: list[str] = []
+    attempt_errors: List[str] = []
 
     for attempt_idx, candidate in enumerate(candidates):
         if callable(abort_fn) and abort_fn():
@@ -2559,7 +2558,7 @@ def _probe_image_or_models_endpoint(
     key: str,
     disp: str,
     allow_private: bool = False,
-) -> tuple[bool, str, float]:
+) -> Tuple[bool, str, float]:
     """Perform a lightweight GET /models reachability & auth check for image or model-list endpoints."""
     parsed = urlsplit(endpoint)
     base = endpoint.rstrip("/")
@@ -2626,12 +2625,12 @@ def _probe_image_or_models_endpoint(
 
 def test_provider_connection(
     provider: str = "",
-    key: str | None = None,
-    provider_url: str | None = None,
-    model_name: str | None = None,
+    key: Optional[str] = None,
+    provider_url: Optional[str] = None,
+    model_name: Optional[str] = None,
     model_type: str = "chat",
     allow_private: bool = False,
-) -> tuple[bool, str, float]:
+) -> Tuple[bool, str, float]:
     """Test ping a cloud provider or custom model endpoint to verify connectivity, auth key, and latency."""
     prov = (provider or "").strip().lower()
     raw_url = (provider_url or "").strip()

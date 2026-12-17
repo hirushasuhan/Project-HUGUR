@@ -9,9 +9,10 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+from typing import Optional
 
 
-def rss_bytes() -> int | None:
+def rss_bytes() -> Optional[int]:
     try:
         if sys.platform == "win32":
             from ctypes import wintypes
@@ -58,7 +59,7 @@ def rss_bytes() -> int | None:
         return None
 
 
-def get_windows_ram_stats() -> dict | None:
+def get_windows_ram_stats() -> Optional[dict]:
     """Reads live physical and pagefile RAM metrics on Windows (approved ctypes boundary)."""
     if sys.platform != "win32":
         return None

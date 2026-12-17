@@ -21,7 +21,7 @@ import os
 import sys
 import tempfile
 import threading
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from research.ast_guard import check_source
@@ -39,7 +39,7 @@ except ImportError:
 
 
 _SANDBOX_PROBE_LOCK = threading.Lock()
-_SANDBOX_PROBE_CACHE: tuple[bool, str] | None = None
+_SANDBOX_PROBE_CACHE: Optional[Tuple[bool, str]] = None
 
 
 def reset_sandbox_probe_cache() -> None:
@@ -49,7 +49,7 @@ def reset_sandbox_probe_cache() -> None:
         _SANDBOX_PROBE_CACHE = None
 
 
-def _ensure_os_sandbox_ready() -> tuple[bool, str]:
+def _ensure_os_sandbox_ready() -> Tuple[bool, str]:
     """
     Verifies once per process that the host OS sandbox is supported and passes
     its live behavioural containment probe. Fails closed if unavailable.
@@ -282,7 +282,7 @@ def _deserialize_res(val: Any) -> Any:
     return val
 
 
-def get_scrubbed_env(tmp_dir: str) -> dict[str, str]:
+def get_scrubbed_env(tmp_dir: str) -> Dict[str, str]:
     """Returns a minimal clean environment with no user tokens, API keys, or project paths."""
     env = {
         "SYSTEMROOT": os.environ.get("SYSTEMROOT", "C:\\Windows"),
@@ -295,7 +295,7 @@ def get_scrubbed_env(tmp_dir: str) -> dict[str, str]:
     return env
 
 
-def _parse_worker_json(stdout: str) -> dict[str, Any] | None:
+def _parse_worker_json(stdout: str) -> Optional[Dict[str, Any]]:
     """Parses the JSON response emitted by worker.py from SandboxResult.stdout."""
     raw = (stdout or "").strip()
     if not raw:
@@ -321,9 +321,9 @@ def _parse_worker_json(stdout: str) -> dict[str, Any] | None:
 
 def invoke_isolated_worker(
     tmp_dir: str,
-    payload: dict[str, Any],
+    payload: Dict[str, Any],
     timeout_sec: float = 2.0,
-) -> tuple[bool, Any, str]:
+) -> Tuple[bool, Any, str]:
     """
     Executes a single invocation inside the OS-enforced sandbox (Linux bwrap or Win32 AppContainer).
     Returns: (success: bool, result_or_none: Any, error_message: str)
@@ -424,7 +424,7 @@ class SubprocessClassProxy:
         self.entry_point = entry_point
         self.timeout_sec = timeout_sec
 
-    def execute_steps(self, steps: list[dict[str, Any]]) -> list[Any]:
+    def execute_steps(self, steps: List[Dict[str, Any]]) -> List[Any]:
         payload = {
             "op": "class_ops",
             "entry_point": self.entry_point,
@@ -452,7 +452,7 @@ def run_isolated_task_eval(
     entry_point: str,
     test_evaluator_fn: Any,
     timeout_sec: float = 2.0,
-) -> tuple[bool, str]:
+) -> Tuple[bool, str]:
     """
     Evaluates untrusted model code against a hidden test evaluator in an OS-enforced sandbox.
 

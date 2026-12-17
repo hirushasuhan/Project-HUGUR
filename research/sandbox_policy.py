@@ -20,6 +20,7 @@ import json
 import os
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from typing import Dict, List
 
 MAX_WSB_BYTES = 64 * 1024
 MAX_MEMORY_MB = 2048  # RSI spec Tier 2: at most 2 GB
@@ -101,9 +102,9 @@ def _is_drive_or_profile_root(path: str) -> bool:
     ) or (len(parts) == 3 and parts[1] == "users")  # C:\Users\<name> itself
 
 
-def validate_wsb(xml_text: str) -> list[str]:
+def validate_wsb(xml_text: str) -> List[str]:
     """Returns a list of violations; an empty list means the configuration meets the checklist."""
-    v: list[str] = []
+    v: List[str] = []
     if len(xml_text.encode("utf-8")) > MAX_WSB_BYTES:
         return ["configuration too large"]
     low = xml_text.lower()
@@ -173,7 +174,7 @@ _RESULT_SCHEMA = {
 }
 
 
-def read_sandbox_results(output_dir: str) -> dict:
+def read_sandbox_results(output_dir: str) -> Dict:
     """The output folder is attacker-controlled: accept ONE small, schema-valid results.json and nothing else."""
     if os.path.islink(output_dir) or not os.path.isdir(output_dir):
         raise ValueError("output directory missing or is a link")

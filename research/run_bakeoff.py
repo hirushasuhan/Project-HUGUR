@@ -11,7 +11,7 @@ import json
 import os
 import sys
 import time
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
@@ -28,8 +28,8 @@ from safe_code_runner import run_isolated_task_eval
 
 
 def evaluate_coding_task(
-    code_str: str, entry_point: str, test_fns: list[Any], timeout_sec: float = 2.0
-) -> tuple[bool, str]:
+    code_str: str, entry_point: str, test_fns: List[Any], timeout_sec: float = 2.0
+) -> Tuple[bool, str]:
     """Evaluates untrusted model code against hidden unit tests in an isolated sandbox subprocess."""
     for idx, test_fn in enumerate(test_fns):
         passed, msg = run_isolated_task_eval(
@@ -44,8 +44,8 @@ def evaluate_model_bakeoff(
     model_name: str,
     base_url: str = "http://127.0.0.1:11434/v1",
     ollama_base: str = "http://127.0.0.1:11434",
-    think: bool | None = None,
-) -> dict[str, Any]:
+    think: Optional[bool] = None,
+) -> Dict[str, Any]:
     think_label = f" (think={think})" if think is not None else ""
     print("\n=======================================================")
     print(f"BAKE-OFF EVALUATION: {model_name}{think_label}")

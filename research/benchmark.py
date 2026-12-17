@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import tracemalloc
 from dataclasses import dataclass, field
+from typing import List
 
 from agent_core import StatelessAgentCore
 from data_verifier import VerifiedPayload
@@ -44,7 +45,7 @@ class BenchmarkReport:
     all_purges_verified: bool
     retained_bytes_after_warmup: int
     tolerance_bytes: int
-    per_iteration_ms: list[float] = field(default_factory=list)
+    per_iteration_ms: List[float] = field(default_factory=list)
     peak_ephemeral_bytes: int = 0
 
     @property
@@ -57,7 +58,7 @@ class BenchmarkReport:
 
 def run_purge_benchmark(
     agent: StatelessAgentCore,
-    queries: list[str] = None,
+    queries: List[str] = None,
     iterations: int = 8,
     tolerance_bytes: int = 256 * 1024,
 ) -> BenchmarkReport:

@@ -33,7 +33,7 @@ import re
 import secrets
 import stat
 import sys
-from typing import Any
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 # -----------------------------------------------------------------------------
 # Ingestion Limits & Defaults
@@ -46,7 +46,7 @@ DEFAULT_MAX_LINE_LENGTH: int = 4096  # 4096 chars per line
 DEFAULT_MAX_REJECTIONS_PER_REASON: int = 20  # Bounded rejections per reason code
 DEFAULT_MAX_TOTAL_REJECTIONS: int = 500  # Bounded total rejections list size
 
-DEFAULT_SECRET_DENY_PATTERNS: tuple[str, ...] = (
+DEFAULT_SECRET_DENY_PATTERNS: Tuple[str, ...] = (
     ".env",
     ".env.*",
     "*.pem",
@@ -84,7 +84,7 @@ DEFAULT_SECRET_DENY_PATTERNS: tuple[str, ...] = (
     "*.enc",
 )
 
-DEFAULT_SENSITIVE_DIRS: tuple[str, ...] = (
+DEFAULT_SENSITIVE_DIRS: Tuple[str, ...] = (
     ".aws",
     ".ssh",
     ".gnupg",
@@ -93,7 +93,7 @@ DEFAULT_SENSITIVE_DIRS: tuple[str, ...] = (
     ".kube",
 )
 
-DEFAULT_JUNK_DIR_PATTERNS: tuple[str, ...] = (
+DEFAULT_JUNK_DIR_PATTERNS: Tuple[str, ...] = (
     ".git",
     "node_modules",
     "__pycache__",
@@ -121,7 +121,7 @@ def generate_envelope_nonce() -> str:
     return secrets.token_hex(8)
 
 
-def get_ingest_limits() -> dict[str, Any]:
+def get_ingest_limits() -> Dict[str, Any]:
     """Returns canonical ingestion limits dict for inspectability and CLI --json output."""
     return {
         "max_file_size_bytes": DEFAULT_MAX_FILE_SIZE,
@@ -149,7 +149,7 @@ class IngestedItem:
     sha256: str
     bytes_read: int
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> Dict[str, Any]:
         return {
             "path": self.path,
             "kind": self.kind,
@@ -166,7 +166,7 @@ class IngestionRejection:
     reason_code: str
     message: str
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> Dict[str, Any]:
         return {
             "path": self.path,
             "reason_code": self.reason_code,
@@ -177,15 +177,15 @@ class IngestionRejection:
 @dataclasses.dataclass
 class IngestionReport:
     root: str
-    items: list[IngestedItem]
-    rejections: list[IngestionRejection]
+    items: List[IngestedItem]
+    rejections: List[IngestionRejection]
     total_bytes: int
     total_files: int
-    limits: dict[str, Any]
-    rejection_counts: dict[str, int] = dataclasses.field(default_factory=dict)
+    limits: Dict[str, Any]
+    rejection_counts: Dict[str, int] = dataclasses.field(default_factory=dict)
     rejections_capped: bool = False
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> Dict[str, Any]:
         return {
             "root": self.root,
             "items": [it.to_dict() for it in self.items],
@@ -201,13 +201,13 @@ class IngestionReport:
 @dataclasses.dataclass(frozen=True)
 class UntrustedContextAssembly:
     text: str
-    included_files: list[str]
-    omitted_files: list[str]
+    included_files: List[str]
+    omitted_files: List[str]
     included_bytes: int
     omitted_bytes: int
     char_budget: int
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> Dict[str, Any]:
         return {
             "total_files": len(self.included_files) + len(self.omitted_files),
             "included_files_count": len(self.included_files),
@@ -309,8 +309,8 @@ def sanitize_header(header: str) -> str:
 
 def is_secret_file(
     file_path: str,
-    deny_patterns: tuple[str, ...] = DEFAULT_SECRET_DENY_PATTERNS,
-    sensitive_dirs: tuple[str, ...] = DEFAULT_SENSITIVE_DIRS,
+    deny_patterns: Tuple[str, ...] = DEFAULT_SECRET_DENY_PATTERNS,
+    sensitive_dirs: Tuple[str, ...] = DEFAULT_SENSITIVE_DIRS,
 ) -> bool:
     """Returns True if filename or path matches any pattern in secret deny list or sensitive dirs."""
     norm = file_path.replace("\\", "/").lower()
@@ -337,7 +337,7 @@ def is_secret_file(
     return False
 
 
-_SECRET_CONTENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+_SECRET_CONTENT_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     (
         "pem_private_key",
         re.compile(
@@ -367,7 +367,7 @@ _CRED_KEY_PART = (
     r"(?:_[A-Za-z0-9_]+)?"
 )
 
-_NON_SECRET_KEY_SUFFIXES: tuple[str, ...] = (
+_NON_SECRET_KEY_SUFFIXES: Tuple[str, ...] = (
     "_hash",
     "_field",
     "_input",
@@ -392,7 +392,7 @@ _NON_SECRET_KEY_SUFFIXES: tuple[str, ...] = (
     "_required",
 )
 
-_CONFIG_FILE_EXTENSIONS: tuple[str, ...] = (
+_CONFIG_FILE_EXTENSIONS: Tuple[str, ...] = (
     ".env",
     ".ini",
     ".cfg",
@@ -498,7 +498,7 @@ def _is_non_secret_key_name(key_name: str) -> bool:
     return any(k.endswith(suffix) for suffix in _NON_SECRET_KEY_SUFFIXES)
 
 
-def _is_config_file_for_unquoted_secrets(file_path: str | None) -> bool:
+def _is_config_file_for_unquoted_secrets(file_path: Optional[str]) -> bool:
     """
     Returns True if unquoted `KEY = VALUE` credential scanning applies to `file_path`.
     When `file_path` is provided, only configuration-style files (.env, .ini, .cfg, .conf,
@@ -555,7 +555,7 @@ def _is_literal_like_unquoted_rhs(raw_val: str) -> bool:
     return True
 
 
-_SECRET_CONTENT_PREFILTERS: dict[str, tuple[str, ...]] = {
+_SECRET_CONTENT_PREFILTERS: Dict[str, Tuple[str, ...]] = {
     "pem_private_key": ("-----BEGIN ",),
     "aws_access_key": ("AKIA", "ASIA"),
     "github_token": ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
@@ -564,7 +564,7 @@ _SECRET_CONTENT_PREFILTERS: dict[str, tuple[str, ...]] = {
     "google_api_key": ("AIza",),
 }
 
-_CRED_CORE_KEYWORDS: tuple[str, ...] = (
+_CRED_CORE_KEYWORDS: Tuple[str, ...] = (
     "password",
     "passwd",
     "pwd",
@@ -588,12 +588,12 @@ _CRED_CORE_KEYWORD_RE = re.compile(
 )
 
 
-def _merge_line_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
+def _merge_line_ranges(ranges: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
     """Sorts and merges overlapping or adjacent (start, end) line slice ranges."""
     if len(ranges) <= 1:
         return ranges
     ranges.sort()
-    merged: list[tuple[int, int]] = [ranges[0]]
+    merged: List[Tuple[int, int]] = [ranges[0]]
     for start, end in ranges[1:]:
         prev_start, prev_end = merged[-1]
         if start <= prev_end:
@@ -607,16 +607,16 @@ def _merge_line_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
 def _find_credential_line_ranges(
     text: str,
     text_lower: str,
-    matched_keywords: list[str],
+    matched_keywords: List[str],
     include_unquoted: bool,
-) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+) -> Tuple[List[Tuple[int, int]], List[Tuple[int, int]]]:
     """
     Locates occurrences of core credential keywords and returns merged bounded
     line slices for quoted (current line plus one preceding line for `export\\n`)
     and unquoted (current line only) inline credential verification.
     """
-    quoted_ranges: list[tuple[int, int]] = []
-    unquoted_ranges: list[tuple[int, int]] = []
+    quoted_ranges: List[Tuple[int, int]] = []
+    unquoted_ranges: List[Tuple[int, int]] = []
     text_len = len(text)
 
     if len(text_lower) == text_len:
@@ -653,7 +653,7 @@ def _find_credential_line_ranges(
     return _merge_line_ranges(quoted_ranges), _merge_line_ranges(unquoted_ranges)
 
 
-def scan_secret_content(text: str, file_path: str | None = None) -> str | None:
+def scan_secret_content(text: str, file_path: Optional[str] = None) -> Optional[str]:
     """
     Scans text content for embedded high-confidence credential/private-key patterns:
     - Token formats: PEM private keys, AWS access keys (`AKIA`/`ASIA`), GitHub tokens (`ghp_`/`github_pat_`),
@@ -726,7 +726,7 @@ def scan_secret_content(text: str, file_path: str | None = None) -> str | None:
 
 
 def is_junk_dir(
-    dirname: str, junk_patterns: tuple[str, ...] = DEFAULT_JUNK_DIR_PATTERNS
+    dirname: str, junk_patterns: Tuple[str, ...] = DEFAULT_JUNK_DIR_PATTERNS
 ) -> bool:
     """Returns True if dirname matches any junk directory pattern (platform-independent)."""
     norm = dirname.replace("\\", "/").rstrip("/")
@@ -737,7 +737,7 @@ def is_junk_dir(
     return False
 
 
-def defang_envelope_markers(text: str, nonce: str | None = None) -> str:
+def defang_envelope_markers(text: str, nonce: Optional[str] = None) -> str:
     """
     Replaces embedded envelope markers and pattern variations to prevent
     prompt-injection delimiter hijacking.
@@ -755,8 +755,8 @@ def defang_envelope_markers(text: str, nonce: str | None = None) -> str:
 
 def wrap_untrusted_envelope(
     content: str,
-    header: str | None = None,
-    nonce: str | None = None,
+    header: Optional[str] = None,
+    nonce: Optional[str] = None,
 ) -> str:
     """
     Wraps content inside standardized UNTRUSTED DATA envelope with internal marker defanging
@@ -777,7 +777,7 @@ def wrap_untrusted_envelope(
     return "\n".join(lines)
 
 
-_QUESTION_STOP_WORDS: set[str] = {
+_QUESTION_STOP_WORDS: Set[str] = {
     "what",
     "are",
     "the",
@@ -826,7 +826,7 @@ _QUESTION_STOP_WORDS: set[str] = {
 }
 
 
-def _extract_question_tokens(question: str | None) -> tuple[list[str], list[str]]:
+def _extract_question_tokens(question: Optional[str]) -> Tuple[List[str], List[str]]:
     """
     Extracts deterministic lowercase compound identifiers (e.g. 'adr-011', 'ingest.py', '011')
     and individual word tokens from a user question for context file ranking.
@@ -838,8 +838,8 @@ def _extract_question_tokens(question: str | None) -> tuple[list[str], list[str]
     compound_raw = re.findall(r"[a-z0-9]+(?:[-_.][a-z0-9]+)+", q_lower)
     word_raw = re.findall(r"[a-z0-9]{2,}", q_lower)
 
-    compounds: list[str] = []
-    seen_c: set[str] = set()
+    compounds: List[str] = []
+    seen_c: Set[str] = set()
     for c in compound_raw:
         if c not in seen_c:
             seen_c.add(c)
@@ -849,8 +849,8 @@ def _extract_question_tokens(question: str | None) -> tuple[list[str], list[str]
             seen_c.add(w)
             compounds.append(w)
 
-    words: list[str] = []
-    seen_w: set[str] = set()
+    words: List[str] = []
+    seen_w: Set[str] = set()
     for w in word_raw:
         if w not in _QUESTION_STOP_WORDS and w not in seen_w:
             seen_w.add(w)
@@ -861,9 +861,9 @@ def _extract_question_tokens(question: str | None) -> tuple[list[str], list[str]
 
 def _question_overlap_sort_key(
     item: IngestedItem,
-    compounds: list[str],
-    words: list[str],
-) -> tuple[int, int, int, int, str]:
+    compounds: List[str],
+    words: List[str],
+) -> Tuple[int, int, int, int, str]:
     """
     Returns a deterministic sort key ranking files by question overlap:
     1. File name / path compound & identifier token matches (descending)
@@ -897,9 +897,9 @@ def _question_overlap_sort_key(
 def assemble_untrusted_context(
     report: IngestionReport,
     char_budget: int = 32_000,
-    nonce: str | None = None,
+    nonce: Optional[str] = None,
     include_manifest: bool = True,
-    question: str | None = None,
+    question: Optional[str] = None,
 ) -> UntrustedContextAssembly:
     """
     Assembles ingested items into an untrusted-data envelope block respecting a character budget.
@@ -989,8 +989,8 @@ def assemble_untrusted_context(
 def format_untrusted_context(
     report: IngestionReport,
     char_budget: int = 32_000,
-    nonce: str | None = None,
-    question: str | None = None,
+    nonce: Optional[str] = None,
+    question: Optional[str] = None,
 ) -> str:
     """Convenience helper returning assembled context text."""
     return assemble_untrusted_context(
@@ -1001,7 +1001,7 @@ def format_untrusted_context(
     ).text
 
 
-def _is_invalid_filename(name: str | os.PathLike) -> bool:
+def _is_invalid_filename(name: Union[str, os.PathLike]) -> bool:
     if not isinstance(name, str):
         name = str(name)
     if "\ufffd" in name:
@@ -1027,7 +1027,7 @@ def _lossy_utf8(s: str) -> str:
     return cleaned.encode("utf-8", errors="replace").decode("utf-8")
 
 
-RESERVED_DEVICE_NAMES: set[str] = {
+RESERVED_DEVICE_NAMES: Set[str] = {
     "CON",
     "PRN",
     "AUX",
@@ -1063,7 +1063,7 @@ def is_reserved_device_name(name: str) -> bool:
     return stem in RESERVED_DEVICE_NAMES
 
 
-def has_ads_colon(path: str | os.PathLike) -> bool:
+def has_ads_colon(path: Union[str, os.PathLike]) -> bool:
     """
     Returns True if path contains a colon ':' indicating an NTFS Alternate Data Stream,
     excluding an initial single-letter Windows drive prefix (e.g. 'C:').
@@ -1099,11 +1099,11 @@ def _is_symlink_or_reparse(path: str) -> bool:
 # -----------------------------------------------------------------------------
 def ingest_file(
     file_path: str,
-    root_path: str | None = None,
+    root_path: Optional[str] = None,
     max_file_size: int = DEFAULT_MAX_FILE_SIZE,
     max_line_length: int = DEFAULT_MAX_LINE_LENGTH,
-    deny_patterns: tuple[str, ...] = DEFAULT_SECRET_DENY_PATTERNS,
-) -> tuple[IngestedItem | None, IngestionRejection | None]:
+    deny_patterns: Tuple[str, ...] = DEFAULT_SECRET_DENY_PATTERNS,
+) -> Tuple[Optional[IngestedItem], Optional[IngestionRejection]]:
     """
     Safely ingests a single file, verifying boundaries, secrets hygiene, and content validity.
     Always reports relative paths in rejections.
@@ -1389,8 +1389,8 @@ def ingest_folder(
     max_file_count: int = DEFAULT_MAX_FILE_COUNT,
     max_depth: int = DEFAULT_MAX_DEPTH,
     max_line_length: int = DEFAULT_MAX_LINE_LENGTH,
-    deny_patterns: tuple[str, ...] = DEFAULT_SECRET_DENY_PATTERNS,
-    junk_patterns: tuple[str, ...] = DEFAULT_JUNK_DIR_PATTERNS,
+    deny_patterns: Tuple[str, ...] = DEFAULT_SECRET_DENY_PATTERNS,
+    junk_patterns: Tuple[str, ...] = DEFAULT_JUNK_DIR_PATTERNS,
     include_junk: bool = False,
     max_rejections_per_reason: int = DEFAULT_MAX_REJECTIONS_PER_REASON,
     max_total_rejections: int = DEFAULT_MAX_TOTAL_REJECTIONS,
@@ -1449,9 +1449,9 @@ def ingest_folder(
             rejections_capped=False,
         )
 
-    items: list[IngestedItem] = []
-    rejections: list[IngestionRejection] = []
-    rejection_counts: dict[str, int] = {}
+    items: List[IngestedItem] = []
+    rejections: List[IngestionRejection] = []
+    rejection_counts: Dict[str, int] = {}
     rejections_capped = False
     total_bytes = 0
 

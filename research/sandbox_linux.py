@@ -34,6 +34,7 @@ import tempfile
 import time
 import uuid
 from dataclasses import dataclass
+from typing import Dict, List, Optional, Tuple
 
 
 @dataclass
@@ -43,7 +44,7 @@ class SandboxResult:
     stdout: str
     stderr: str
     wall_time_sec: float
-    output_files: dict[str, str] = None
+    output_files: Dict[str, str] = None
 
 
 def is_bwrap_available() -> bool:
@@ -54,8 +55,8 @@ def is_bwrap_available() -> bool:
 def _read_regular_file_nofollow(
     path: str,
     max_bytes: int,
-    dir_fd: int | None = None,
-) -> bytes | None:
+    dir_fd: Optional[int] = None,
+) -> Optional[bytes]:
     """
     Opens a file without following symlinks or blocking on FIFOs/devices,
     verifies it is a regular file via fstat, and reads at most max_bytes bytes.
@@ -71,7 +72,7 @@ def _read_regular_file_nofollow(
         if not stat.S_ISREG(st.st_mode):
             return None
         cap = max(0, int(max_bytes))
-        chunks: list[bytes] = []
+        chunks: List[bytes] = []
         remaining = cap
         while remaining > 0:
             data = os.read(fd, min(65536, remaining))
@@ -170,10 +171,10 @@ class LinuxSandbox:
         self,
         memory_mb: float = 512.0,
         timeout_sec: float = 5.0,
-        scratch_dir: str | None = None,
+        scratch_dir: Optional[str] = None,
         max_output_bytes: int = 65536,
-        extra_ro_binds: list[str] | None = None,
-        extra_writable_dirs: list[str] | None = None,
+        extra_ro_binds: Optional[List[str]] = None,
+        extra_writable_dirs: Optional[List[str]] = None,
         max_processes: int = 1,
     ):
         self.memory_mb = min(float(memory_mb), 2048.0)
@@ -260,8 +261,8 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
         self,
         launcher_path: str,
         script_path: str,
-        extra_args: list[str] | None = None,
-        extra_env: dict[str, str] | None = None,
+        extra_args: Optional[List[str]] = None,
+        extra_env: Optional[Dict[str, str]] = None,
     ) -> list[str]:
         """Constructs the complete bwrap command-line argument list."""
         bwrap_bin = shutil.which("bwrap")
@@ -380,13 +381,13 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
 
         return args
 
-    def _collect_scratch_output_files(self, excluded_paths: set[str]) -> dict[str, str]:
+    def _collect_scratch_output_files(self, excluded_paths: set[str]) -> Dict[str, str]:
         """
         Collects regular non-symlink output files from scratch_dir using directory
         descriptors without following symlinks or blocking on FIFOs/special files.
         Caps both per-file and total collected bytes at self.max_output_bytes.
         """
-        output_files: dict[str, str] = {}
+        output_files: Dict[str, str] = {}
         total_bytes = 0
         budget = max(0, int(self.max_output_bytes))
 
@@ -416,8 +417,8 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
     def execute(
         self,
         script_path: str,
-        args: list[str] | None = None,
-        extra_env: dict[str, str] | None = None,
+        args: Optional[List[str]] = None,
+        extra_env: Optional[Dict[str, str]] = None,
     ) -> SandboxResult:
         """
         Executes a Python script inside the bubblewrap sandbox with resource limits.
@@ -517,7 +518,7 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
             )
 
 
-def probe_linux_boundary() -> tuple[bool, str]:
+def probe_linux_boundary() -> Tuple[bool, str]:
     """
     Behavioural Capability Probe for Linux (Bubblewrap Boundary, ADR-011 v2.1).
     Conducts live canary tests with positive control and parent-side verification:

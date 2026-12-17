@@ -11,7 +11,7 @@ import os
 import re
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Any, Dict, Optional, Tuple
 
 try:
     from net_guard import (
@@ -91,7 +91,7 @@ query IntrospectSchema {
 """
 
 
-def _format_type_name(type_obj: dict[str, Any] | None) -> str:
+def _format_type_name(type_obj: Optional[Dict[str, Any]]) -> str:
     """Formats nested GraphQL type descriptor into SDL type notation."""
     if not type_obj:
         return "Unknown"
@@ -113,7 +113,7 @@ class GraphQLClient:
     def __init__(
         self,
         endpoint: str = "http://127.0.0.1:4000/graphql",
-        default_headers: dict[str, str] | None = None,
+        default_headers: Optional[Dict[str, str]] = None,
         allow_private: bool = False,
     ):
         self.endpoint = endpoint
@@ -123,16 +123,16 @@ class GraphQLClient:
     def execute(
         self,
         query: str,
-        variables: dict[str, Any] | None = None,
+        variables: Optional[Dict[str, Any]] = None,
         timeout: float = 15.0,
         max_bytes: int = 4 * 1024 * 1024,
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         """Executes a GraphQL operation against the target endpoint."""
         val_ok, err = self.validate_query(query)
         if not val_ok:
             return {"errors": [{"message": f"Client validation failed: {err}"}]}
 
-        payload: dict[str, Any] = {"query": query}
+        payload: Dict[str, Any] = {"query": query}
         if variables:
             payload["variables"] = variables
 
@@ -171,7 +171,7 @@ class GraphQLClient:
         except Exception as e:
             return {"errors": [{"message": f"Connection error: {e}"}]}
 
-    def introspect(self, timeout: float = 20.0) -> dict[str, Any]:
+    def introspect(self, timeout: float = 20.0) -> Dict[str, Any]:
         """Runs the standard introspection query to discover runtime schema."""
         return self.execute(INTROSPECTION_QUERY, timeout=timeout)
 
@@ -247,7 +247,7 @@ class GraphQLClient:
         return "\n".join(lines)
 
     @staticmethod
-    def validate_query(query: str) -> tuple[bool, str | None]:
+    def validate_query(query: str) -> Tuple[bool, Optional[str]]:
         """
         Validates basic GraphQL query syntax before dispatching to the server.
         Checks for balanced braces and recognized query/mutation operations.
@@ -287,8 +287,8 @@ class GraphQLClient:
 
 def execute_graphql_tool(
     query: str,
-    variables_json: str | None = None,
-    endpoint: str | None = None,
+    variables_json: Optional[str] = None,
+    endpoint: Optional[str] = None,
 ) -> str:
     """
     PAI Agent Callable Tool: Executes a validated GraphQL query against target endpoint.
@@ -307,7 +307,7 @@ def execute_graphql_tool(
     return json.dumps(res, indent=2, ensure_ascii=False)
 
 
-def introspect_graphql_tool(endpoint: str | None = None) -> str:
+def introspect_graphql_tool(endpoint: Optional[str] = None) -> str:
     """
     PAI Agent Callable Tool: Introspects target GraphQL schema and returns sparse token-efficient SDL.
     """

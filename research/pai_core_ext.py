@@ -23,9 +23,8 @@ import json
 import logging
 import os
 import sys
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("pai.core_ext")
 
@@ -42,7 +41,9 @@ class NativeExtensionError(RuntimeError):
     """Raised when loading, verifying, or invoking the native `pai_core_ext` library fails."""
 
 
-def _env_first(primary: str, legacy: str, default: str | None = None) -> str | None:
+def _env_first(
+    primary: str, legacy: str, default: Optional[str] = None
+) -> Optional[str]:
     val = os.environ.get(primary)
     if val is not None and val != "":
         return val
@@ -58,7 +59,7 @@ def is_native_ext_disabled() -> bool:
     return val.lower() in ("1", "true", "yes")
 
 
-def native_ext_filename(platform: str | None = None) -> str:
+def native_ext_filename(platform: Optional[str] = None) -> str:
     """Returns the expected shared library filename for the target platform."""
     plat = platform or sys.platform
     if plat in ("win32", "win-x64"):
@@ -68,10 +69,10 @@ def native_ext_filename(platform: str | None = None) -> str:
     return "libpai_core_ext.so"
 
 
-_VERIFIED_EXT_HASH_CACHE: tuple[str, float, str] | None = None
+_VERIFIED_EXT_HASH_CACHE: Optional[Tuple[str, float, str]] = None
 
 
-def verify_pinned_ext_hash(lib_path: str) -> str | None:
+def verify_pinned_ext_hash(lib_path: str) -> Optional[str]:
     """
     Verifies the native extension library SHA-256 against `HUGUR_CORE_EXT_SHA256` /
     `PAI_CORE_EXT_SHA256` if configured. Caches `(path, mtime, digest)` to avoid
@@ -259,8 +260,8 @@ class NativeCoreExt:
         raise NativeExtensionError(f"pai_ext_is_junk_dir failed with code {rc}")
 
     def scan_secret_content(
-        self, text: str, file_path: str | None = None
-    ) -> str | None:
+        self, text: str, file_path: Optional[str] = None
+    ) -> Optional[str]:
         tb = text.encode("utf-8")
         if file_path is None:
             fb = None
@@ -324,7 +325,7 @@ class NativeCoreExt:
             )
         return data.decode("utf-8")
 
-    def defang_envelope_markers(self, text: str, nonce: str | None = None) -> str:
+    def defang_envelope_markers(self, text: str, nonce: Optional[str] = None) -> str:
         tb = text.encode("utf-8")
         if nonce is None:
             nb = None
@@ -345,7 +346,7 @@ class NativeCoreExt:
         return data.decode("utf-8")
 
     def wrap_untrusted_envelope(
-        self, content: str, header: str | None, nonce: str
+        self, content: str, header: Optional[str], nonce: str
     ) -> str:
         cb = content.encode("utf-8")
         if header is None:
@@ -415,7 +416,7 @@ class NativeCoreExt:
             )
         return data
 
-    def handshake(self, expected_vectors_hash: str | None = None) -> dict[str, Any]:
+    def handshake(self, expected_vectors_hash: Optional[str] = None) -> Dict[str, Any]:
         raw_resp = self.bridge_call_json(b'{"op":"handshake"}')
         try:
             resp = json.loads(raw_resp.decode("utf-8"))
@@ -441,7 +442,7 @@ class NativeCoreExt:
         return result
 
 
-_NATIVE_EXT_CACHE: NativeCoreExt | None = None
+_NATIVE_EXT_CACHE: Optional[NativeCoreExt] = None
 _NATIVE_EXT_NOT_FOUND: bool = False
 
 
@@ -454,10 +455,10 @@ def reset_native_ext_cache() -> None:
 
 
 def load_native_ext(
-    expected_vectors_hash: str | None = None,
-    sibling_binary_path: str | None = None,
-    vectors_hash_fn: Callable[[], str] | None = None,
-) -> NativeCoreExt | None:
+    expected_vectors_hash: Optional[str] = None,
+    sibling_binary_path: Optional[str] = None,
+    vectors_hash_fn: Optional[Callable[[], str]] = None,
+) -> Optional[NativeCoreExt]:
     """
     Discovers, verifies (SHA-256 pin + handshake), and returns the cached `NativeCoreExt`
     instance, or `None` if unavailable/disabled.
@@ -505,7 +506,7 @@ def load_native_ext(
         return ext
 
     # 2. Candidate locations: sibling of verified core binary, then repo core/target/{release,debug}
-    candidates: list[Path] = []
+    candidates: List[Path] = []
     if sibling_binary_path:
         try:
             sib = Path(sibling_binary_path).resolve().parent / lib_name

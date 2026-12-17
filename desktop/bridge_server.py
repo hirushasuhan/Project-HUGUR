@@ -39,7 +39,6 @@ import urllib.request
 import uuid
 import webbrowser
 from collections import deque
-from collections.abc import Callable
 from functools import partial
 from http.server import (
     BaseHTTPRequestHandler,
@@ -47,7 +46,7 @@ from http.server import (
     ThreadingHTTPServer,
 )
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 _log = logging.getLogger(__name__)
 
@@ -154,7 +153,7 @@ class _LazyModuleProxy:
         return mod
 
     @property
-    def __dict__(self) -> dict[str, Any]:
+    def __dict__(self) -> Dict[str, Any]:
         return self._lazy_resolve().__dict__
 
     def __getattr__(self, name: str) -> Any:
@@ -166,7 +165,7 @@ class _LazyModuleProxy:
     def __delattr__(self, name: str) -> None:
         delattr(self._lazy_resolve(), name)
 
-    def __dir__(self) -> list[str]:
+    def __dir__(self) -> List[str]:
         return dir(self._lazy_resolve())
 
     def __repr__(self) -> str:
@@ -200,7 +199,7 @@ class _LazySymbolProxy:
         return val
 
     @property
-    def __dict__(self) -> dict[str, Any]:
+    def __dict__(self) -> Dict[str, Any]:
         return self._lazy_resolve().__dict__
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
@@ -221,7 +220,7 @@ class _LazySymbolProxy:
     def __delattr__(self, name: str) -> None:
         delattr(self._lazy_resolve(), name)
 
-    def __dir__(self) -> list[str]:
+    def __dir__(self) -> List[str]:
         return dir(self._lazy_resolve())
 
     def __getitem__(self, key: Any) -> Any:
@@ -298,7 +297,7 @@ class _LazySingletonProxy:
         return obj
 
     @property
-    def __dict__(self) -> dict[str, Any]:
+    def __dict__(self) -> Dict[str, Any]:
         return self._lazy_resolve().__dict__
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
@@ -313,7 +312,7 @@ class _LazySingletonProxy:
     def __delattr__(self, name: str) -> None:
         delattr(self._lazy_resolve(), name)
 
-    def __dir__(self) -> list[str]:
+    def __dir__(self) -> List[str]:
         return dir(self._lazy_resolve())
 
     def __iter__(self) -> Any:
@@ -654,8 +653,8 @@ webapp_verifier = _LazyModuleProxy("webapp_verifier")
 # Desktop PC Control Governance & HITL Pending Actions
 _desktop_control_enabled: bool = False
 _desktop_abort_event = threading.Event()
-_pending_hitl_actions: dict[str, dict[str, Any]] = {}
-_resolved_hitl_actions: dict[str, dict[str, Any]] = {}
+_pending_hitl_actions: Dict[str, Dict[str, Any]] = {}
+_resolved_hitl_actions: Dict[str, Dict[str, Any]] = {}
 _MAX_RESOLVED_HITL_ACTIONS = 100
 _pending_hitl_lock = threading.Lock()
 _LOCAL_VISION_HINTS = (
@@ -671,7 +670,7 @@ _LOCAL_VISION_HINTS = (
 )
 
 
-def _store_pending_hitl(action: dict[str, Any] | None) -> None:
+def _store_pending_hitl(action: Optional[Dict[str, Any]]) -> None:
     if not action or not action.get("action_id"):
         return
     with _pending_hitl_lock:
@@ -681,7 +680,7 @@ def _store_pending_hitl(action: dict[str, Any] | None) -> None:
         _pending_hitl_actions[action["action_id"]] = action
 
 
-def _record_resolved_hitl(action_id: str, outcome: dict[str, Any]) -> None:
+def _record_resolved_hitl(action_id: str, outcome: Dict[str, Any]) -> None:
     if not action_id:
         return
     with _pending_hitl_lock:
@@ -713,12 +712,12 @@ def _can_route_model_via_cloud(model_name: str) -> bool:
 def _call_cloud_chat_with_fallback(
     model_name: str,
     prompt: str,
-    history: list[dict[str, Any]] | None = None,
+    history: Optional[List[Dict[str, Any]]] = None,
     system_prompt: str = "",
     temperature: float = 0.3,
     max_tokens: int = 2048,
     timeout: float = 45.0,
-) -> tuple[bool, str, str, str]:
+) -> Tuple[bool, str, str, str]:
     """Delegate a cloud chat fallback request to query_cloud_ai with policy checks.
 
     Returns a 4-tuple ``(ok, reply_text, used_model, error_message)``.
@@ -739,7 +738,7 @@ def _call_cloud_chat_with_fallback(
 
     effective_prompt = str(prompt or "")
     if history:
-        turns: list[str] = []
+        turns: List[str] = []
         for item in history:
             if not isinstance(item, dict):
                 continue
@@ -937,14 +936,14 @@ def _ensure_agency_presets_seeded_once() -> None:
 
 _chat_abort_event = threading.Event()
 _TEAM_RUNS_LOCK = threading.Lock()
-_TEAM_RUNS: dict[str, dict[str, Any]] = {}
-_TEAM_CANCEL_EVENTS: dict[str, threading.Event] = {}
+_TEAM_RUNS: Dict[str, Dict[str, Any]] = {}
+_TEAM_CANCEL_EVENTS: Dict[str, threading.Event] = {}
 _TEAM_LATEST_RUN_ID: str = ""
 _STATIC_PREVIEW_LOCK = threading.Lock()
-_STATIC_PREVIEW_SERVERS: dict[str, dict[str, Any]] = {}
+_STATIC_PREVIEW_SERVERS: Dict[str, Dict[str, Any]] = {}
 
 
-def _resolve_static_preview_entry(root: Path) -> Path | None:
+def _resolve_static_preview_entry(root: Path) -> Optional[Path]:
     """Find a safe HTML entry file inside root without following symlinks or exposing secrets."""
     candidates = (
         "index.html",
@@ -983,7 +982,7 @@ def _resolve_static_preview_entry(root: Path) -> Path | None:
     return None
 
 
-def _start_or_reuse_static_preview(project_dir: str) -> dict[str, Any]:
+def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
     """Start a strictly contained, capability-authenticated localhost static preview server."""
     p_raw = (project_dir or "").strip()
     root, ws_status, ws_err = workspace_guard.resolve_registered_workspace(
@@ -1189,11 +1188,11 @@ def _start_or_reuse_static_preview(project_dir: str) -> dict[str, Any]:
     }
 
 
-def _build_idle_office_state(registry: Any | None = None) -> dict[str, Any]:
+def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
     """Return baseline Virtual Software Office state & host RAM/VRAM execution policy."""
-    org_roster: dict[str, dict[str, Any]] = {}
-    budget_snap: dict[str, Any] = {}
-    ctrl_snap: dict[str, Any] = {}
+    org_roster: Dict[str, Dict[str, Any]] = {}
+    budget_snap: Dict[str, Any] = {}
+    ctrl_snap: Dict[str, Any] = {}
     try:
         ctrl_snap = _office_control.snapshot()
         raw_roster = ctrl_snap.get("org_chart") if isinstance(ctrl_snap, dict) else {}
@@ -1221,7 +1220,7 @@ def _build_idle_office_state(registry: Any | None = None) -> dict[str, Any]:
             from multi_agent import TeamRoleModelRegistry, assess_team_execution_policy
         reg = registry if registry is not None else TeamRoleModelRegistry()
         policy = assess_team_execution_policy(prefer_parallel=False)
-        roles: dict[str, dict[str, Any]] = {}
+        roles: Dict[str, Dict[str, Any]] = {}
         for rid, title in TeamRoleModelRegistry.ROLE_TITLES.items():
             org_meta = org_roster.get(rid, {})
             lifecycle = str(org_meta.get("lifecycle_state") or "active")
@@ -1294,10 +1293,10 @@ def _build_idle_office_state(registry: Any | None = None) -> dict[str, Any]:
     }
 
 
-def _store_team_run_snapshot(run_id: str, patch: dict[str, Any]) -> None:
+def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
     """Thread-safely merge live telemetry or final deliverables into _TEAM_RUNS."""
     global _TEAM_LATEST_RUN_ID
-    clean_snap: dict[str, Any] | None = None
+    clean_snap: Optional[Dict[str, Any]] = None
     with _TEAM_RUNS_LOCK:
         entry = _TEAM_RUNS.setdefault(
             run_id,
@@ -1397,7 +1396,7 @@ class BridgeEventBus:
         self._closed: bool = False
 
     def publish(
-        self, ev_type: str, data: dict[str, Any], background_eligible: bool = False
+        self, ev_type: str, data: Dict[str, Any], background_eligible: bool = False
     ) -> int:
         with self.lock:
             self._seq += 1
@@ -1408,7 +1407,7 @@ class BridgeEventBus:
 
     def acquire_client(
         self, max_clients: int = _MAX_STATUS_SSE_CLIENTS
-    ) -> tuple[bool, int]:
+    ) -> Tuple[bool, int]:
         with self.lock:
             if self._active_clients >= max_clients:
                 return False, self._seq
@@ -1428,9 +1427,9 @@ class BridgeEventBus:
         after_seq: int,
         timeout: float = 15.0,
         background_only: bool = False,
-    ) -> tuple[list[tuple[int, str, dict[str, Any]]], int, bool]:
+    ) -> Tuple[List[Tuple[int, str, Dict[str, Any]]], int, bool]:
         with self.cond:
-            batch: list[tuple[int, str, dict[str, Any]]] = []
+            batch: List[Tuple[int, str, Dict[str, Any]]] = []
             next_seq = after_seq
             for seq, ev_type, payload, bg_ok in self._events:
                 if seq > after_seq:
@@ -1491,11 +1490,11 @@ class ChatJobManager:
     """
 
     def __init__(self):
-        self.jobs: dict[str, dict[str, Any]] = {}
+        self.jobs: Dict[str, Dict[str, Any]] = {}
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
         self._session_locks_guard = threading.Lock()
-        self._session_locks: dict[str, threading.RLock] = {}
+        self._session_locks: Dict[str, threading.RLock] = {}
         self.sessions_dir = Path.home() / ".pai" / "sessions"
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         self.executor = _create_thread_pool(
@@ -1513,7 +1512,7 @@ class ChatJobManager:
             return lock
 
     @staticmethod
-    def _atomic_write_json(target: Path, payload: dict[str, Any]) -> None:
+    def _atomic_write_json(target: Path, payload: Dict[str, Any]) -> None:
         """Atomically writes JSON to a dot-prefixed temp file in target.parent and replaces target."""
         raw_json = json.dumps(payload, indent=2, ensure_ascii=False)
         tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
@@ -1540,8 +1539,8 @@ class ChatJobManager:
         session_id: str,
         prompt: str,
         model: str,
-        user_record: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
+        user_record: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         with self.lock:
             job = {
                 "task_id": task_id,
@@ -1575,7 +1574,7 @@ class ChatJobManager:
             return dict(job)
 
     def update_job(self, task_id: str, **kwargs) -> None:
-        terminal_payload: dict[str, Any] | None = None
+        terminal_payload: Optional[Dict[str, Any]] = None
         with self.lock:
             if task_id in self.jobs:
                 job = self.jobs[task_id]
@@ -1606,7 +1605,7 @@ class ChatJobManager:
                 "chat_job", terminal_payload, background_eligible=True
             )
 
-    def emit_event(self, task_id: str, ev_type: str, data: dict[str, Any]) -> None:
+    def emit_event(self, task_id: str, ev_type: str, data: Dict[str, Any]) -> None:
         with self.lock:
             job = self.jobs.get(task_id)
             if not job:
@@ -1626,7 +1625,7 @@ class ChatJobManager:
             job["updated_at"] = time.time()
             self.cond.notify_all()
 
-    def get_job(self, task_id: str) -> dict[str, Any] | None:
+    def get_job(self, task_id: str) -> Optional[Dict[str, Any]]:
         with self.lock:
             job = self.jobs.get(task_id)
             if not job:
@@ -1637,7 +1636,7 @@ class ChatJobManager:
             return out
 
     def cancel_job(self, task_id: str) -> bool:
-        cancelled_payload: dict[str, Any] | None = None
+        cancelled_payload: Optional[Dict[str, Any]] = None
         found = False
         with self.lock:
             if task_id in self.jobs:
@@ -1669,7 +1668,7 @@ class ChatJobManager:
             )
         return found
 
-    def list_jobs(self) -> list[dict[str, Any]]:
+    def list_jobs(self) -> List[Dict[str, Any]]:
         with self.lock:
             out = []
             for j in sorted(
@@ -1727,7 +1726,7 @@ class ChatJobManager:
         self,
         session_id: str,
         dag: ConversationDAG,
-        turn_records: dict[str, dict[str, Any]] | None = None,
+        turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> None:
         """Mirrors the DAG's active path to `{session_id}.json` while preserving rich message metadata."""
         try:
@@ -1739,7 +1738,7 @@ class ChatJobManager:
                 if not sess_file.is_relative_to(base):
                     return
                 now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
-                data: dict[str, Any] = {
+                data: Dict[str, Any] = {
                     "id": session_id,
                     "title": "Conversation",
                     "createdAt": now_iso,
@@ -1762,8 +1761,8 @@ class ChatJobManager:
                     if isinstance(data.get("messages"), list)
                     else []
                 )
-                by_turn_id: dict[str, dict[str, Any]] = {}
-                by_role_text: dict[tuple[str, str], deque] = {}
+                by_turn_id: Dict[str, Dict[str, Any]] = {}
+                by_role_text: Dict[Tuple[str, str], deque] = {}
                 for msg in existing_msgs:
                     if not isinstance(msg, dict):
                         continue
@@ -1783,9 +1782,9 @@ class ChatJobManager:
                         by_role_text.setdefault((m_role, m_text), deque()).append(msg)
 
                 active_path = dag.get_active_path()
-                merged_messages: list[dict[str, Any]] = []
+                merged_messages: List[Dict[str, Any]] = []
                 for node in active_path:
-                    base_rec: dict[str, Any] = {}
+                    base_rec: Dict[str, Any] = {}
                     if node.turn_id in by_turn_id:
                         base_rec = dict(by_turn_id[node.turn_id])
                     else:
@@ -1840,20 +1839,20 @@ class ChatJobManager:
     def save_turn_to_session_disk(
         self,
         session_id: str,
-        user_record: dict[str, Any],
-        assistant_record: dict[str, Any],
+        user_record: Dict[str, Any],
+        assistant_record: Dict[str, Any],
         *,
         parent_turn_id: Any = _DAG_UNSET,
         topic_id: str = "",
         regenerate: bool = False,
-    ) -> dict[str, Any]:
-        dag_meta: dict[str, Any] = {}
+    ) -> Dict[str, Any]:
+        dag_meta: Dict[str, Any] = {}
         try:
             clean_sid = self._validate_session_id(session_id)
             with self.get_session_lock(clean_sid):
                 self.sessions_dir.mkdir(parents=True, exist_ok=True)
                 # Load or lazily migrate DAG BEFORE mutating session files so first-turn writes are not duplicated
-                preloaded_dag: ConversationDAG | None = None
+                preloaded_dag: Optional[ConversationDAG] = None
                 try:
                     preloaded_dag = self.load_or_migrate_session_dag(session_id)
                 except Exception:
@@ -1906,7 +1905,7 @@ class ChatJobManager:
                         if tid in dag.branches:
                             dag.switch_active_branch(tid)
 
-                        turn_records: dict[str, dict[str, Any]] = {}
+                        turn_records: Dict[str, Dict[str, Any]] = {}
                         if (
                             regenerate
                             and parent_turn_id is not _DAG_UNSET
@@ -2004,7 +2003,7 @@ class ChatJobManager:
                     sess_file = (base / f"{clean_sid}.json").resolve()
                     if sess_file.is_relative_to(base):
                         now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
-                        data: dict[str, Any] = {
+                        data: Dict[str, Any] = {
                             "id": session_id,
                             "title": "Conversation",
                             "createdAt": now_iso,
@@ -2050,7 +2049,7 @@ class ChatJobManager:
 
     def load_session_history(
         self, session_id: str, max_messages: int = 20
-    ) -> list[dict[str, str]]:
+    ) -> List[Dict[str, str]]:
         """Hydrates prior conversation turns from disk when client history is empty/partial."""
         if not session_id:
             return []
@@ -2061,7 +2060,7 @@ class ChatJobManager:
                 return []
             data = json.loads(sess_file.read_text(encoding="utf-8"))
             msgs = data.get("messages") or []
-            out: list[dict[str, str]] = []
+            out: List[Dict[str, str]] = []
             for item in msgs[-max_messages:]:
                 if isinstance(item, dict):
                     role = item.get("role") or (
@@ -2079,11 +2078,11 @@ _chat_job_manager = _LazySingletonProxy(lambda: ChatJobManager())
 _agent_executor = _LazySingletonProxy(
     lambda: _create_thread_pool(max_workers=4, thread_name_prefix="pai_agent_worker")
 )
-_GRAPH_BRIDGE_CACHE: dict[str, WorkspaceGraphBridge] = {}
+_GRAPH_BRIDGE_CACHE: Dict[str, WorkspaceGraphBridge] = {}
 _GRAPH_BRIDGE_LOCK = threading.RLock()
 
 
-def _mcp_tool_refresh_hw(_args: dict[str, Any]) -> dict[str, Any]:
+def _mcp_tool_refresh_hw(_args: Dict[str, Any]) -> Dict[str, Any]:
     snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=15)
     mgr = _get_active_sidecar_manager()
     sidecar_tel = mgr.get_llama_runtime_telemetry(timeout=0.5)
@@ -2098,7 +2097,7 @@ def _mcp_tool_refresh_hw(_args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _mcp_tool_reclaim_mem(_args: dict[str, Any]) -> dict[str, Any]:
+def _mcp_tool_reclaim_mem(_args: Dict[str, Any]) -> Dict[str, Any]:
     return memory_optimizer.prepare_memory_for_engine(
         "manual", sidecar_mgr=_get_active_sidecar_manager()
     )
@@ -2132,7 +2131,7 @@ def _resolve_registered_workspace(
     candidate_path: str,
     *,
     require_existing_dir: bool = True,
-) -> tuple[Path | None, int, str | None]:
+) -> Tuple[Optional[Path], int, Optional[str]]:
     """Resolve candidate_path via workspace_guard against registered projects and connected folders."""
     return workspace_guard.resolve_registered_workspace(
         candidate_path,
@@ -2146,13 +2145,13 @@ class WorkspaceRoutePolicy(NamedTuple):
     """Declarative workspace boundary policy for a bridge HTTP API route."""
 
     mode: str  # "workspace" | "registration" | "workspace_free"
-    param_names: tuple[str, ...] = ()
+    param_names: Tuple[str, ...] = ()
     require_existing_dir: bool = True
-    nested_param_paths: tuple[tuple[str, ...], ...] = ()
-    error_extra: tuple[tuple[str, Any], ...] = ()
+    nested_param_paths: Tuple[Tuple[str, ...], ...] = ()
+    error_extra: Tuple[Tuple[str, Any], ...] = ()
 
 
-_DEFAULT_WORKSPACE_PARAM_NAMES: tuple[str, ...] = (
+_DEFAULT_WORKSPACE_PARAM_NAMES: Tuple[str, ...] = (
     "project_dir",
     "workspace_dir",
     "folder",
@@ -2162,7 +2161,7 @@ _DEFAULT_WORKSPACE_PARAM_NAMES: tuple[str, ...] = (
 _WORKSPACE_FREE_POLICY = WorkspaceRoutePolicy(mode="workspace_free")
 
 
-BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
+BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     # --- GET routes: workspace-validated ---
     ("GET", "/api/projects/files"): WorkspaceRoutePolicy(
         mode="workspace", param_names=("path",), error_extra=(("files", ()),)
@@ -2415,8 +2414,8 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/local-server/logs/clear"): _WORKSPACE_FREE_POLICY,
 }
 
-BRIDGE_API_WORKSPACE_PREFIX_POLICIES: tuple[
-    tuple[str, str, WorkspaceRoutePolicy], ...
+BRIDGE_API_WORKSPACE_PREFIX_POLICIES: Tuple[
+    Tuple[str, str, WorkspaceRoutePolicy], ...
 ] = (
     ("GET", "/api/sessions/", _WORKSPACE_FREE_POLICY),
     ("POST", "/api/sessions/", _WORKSPACE_FREE_POLICY),
@@ -2425,7 +2424,7 @@ BRIDGE_API_WORKSPACE_PREFIX_POLICIES: tuple[
 
 def get_bridge_route_workspace_policy(
     method: str, path: str
-) -> WorkspaceRoutePolicy | None:
+) -> Optional[WorkspaceRoutePolicy]:
     """Return the declared WorkspaceRoutePolicy for (method, path), or None if unmapped."""
     method_upper = method.upper()
     direct = BRIDGE_API_WORKSPACE_POLICIES.get((method_upper, path))
@@ -2437,7 +2436,7 @@ def get_bridge_route_workspace_policy(
     return None
 
 
-def _get_workspace_graph_bridge(project_path: str) -> WorkspaceGraphBridge | None:
+def _get_workspace_graph_bridge(project_path: str) -> Optional[WorkspaceGraphBridge]:
     """Returns a cached WorkspaceGraphBridge for registered local workspace roots (T49)."""
     if os.environ.get("HUGUR_GRAPHIFY_ENABLE", "1").strip() == "0":
         return None
@@ -2491,8 +2490,8 @@ def _run_cowork_step_llm(
     sys_prompt: str,
     num_ctx: int,
     max_tokens: int,
-    target_model: str | None = None,
-) -> tuple[bool, str]:
+    target_model: Optional[str] = None,
+) -> Tuple[bool, str]:
     active_m = (target_model or "").strip() or get_current_model()
     use_cloud = _can_route_model_via_cloud(active_m)
     if use_cloud:
@@ -2596,8 +2595,8 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
     )
 
     total_steps = max(1, len(task.checklist))
-    step_outputs: list[str] = []
-    confidences: list[float] = []
+    step_outputs: List[str] = []
+    confidences: List[float] = []
 
     idx = 0
     while idx < len(task.checklist):
@@ -2949,11 +2948,11 @@ def set_current_model(m: str) -> None:
         set_active_cloud_model(m)
 
 
-_CURRENT_ACTIVE_OLLAMA_PATH: str | None = None
+_CURRENT_ACTIVE_OLLAMA_PATH: Optional[str] = None
 _OLLAMA_BOOT_LOCK = threading.Lock()
-_OLLAMA_BOOT_THREAD: threading.Thread | None = None
+_OLLAMA_BOOT_THREAD: Optional[threading.Thread] = None
 _LAST_OLLAMA_STATUS_MESSAGE: str = ""
-_LAST_OLLAMA_SWITCH_RESULT: dict[str, Any] | None = None
+_LAST_OLLAMA_SWITCH_RESULT: Optional[Dict[str, Any]] = None
 
 
 def _get_ollama_service_manager():
@@ -3036,7 +3035,7 @@ def is_ollama_running(timeout: float = 0.8) -> bool:
 
 
 def ensure_ollama_server(
-    timeout: float = 8.0, custom_models_path: str | None = None
+    timeout: float = 8.0, custom_models_path: Optional[str] = None
 ) -> bool:
     """Ensure Ollama daemon is running on 127.0.0.1:11434 pointing to desired models path."""
     global \
@@ -3121,7 +3120,7 @@ def get_projects_config_path() -> Path:
     return p
 
 
-def load_projects_data() -> dict[str, Any]:
+def load_projects_data() -> Dict[str, Any]:
     cfg = get_projects_config_path()
     if cfg.is_file():
         try:
@@ -3133,12 +3132,12 @@ def load_projects_data() -> dict[str, Any]:
     return {"active_project": "", "projects": []}
 
 
-def save_projects_data(data: dict[str, Any]) -> None:
+def save_projects_data(data: Dict[str, Any]) -> None:
     cfg = get_projects_config_path()
     cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-def _resolve_registered_project_dir(p_str: str) -> Path | None:
+def _resolve_registered_project_dir(p_str: str) -> Optional[Path]:
     """Resolve p_str and verify it equals or is contained within a registered project root."""
     raw = (p_str or "").strip()
     if not raw:
@@ -3262,7 +3261,7 @@ def _get_installed_image_models_path() -> Path:
     return INSTALLED_IMAGE_MODELS_PATH
 
 
-def get_installed_image_models() -> list[dict[str, Any]]:
+def get_installed_image_models() -> List[Dict[str, Any]]:
     p = _get_installed_image_models_path()
     if p.is_file():
         try:
@@ -3328,11 +3327,11 @@ def is_vision_model_installed() -> bool:
 
 
 _LOCAL_MODELS_CACHE_LOCK = threading.Lock()
-_LOCAL_MODELS_CACHE: tuple[list[dict[str, Any]], bool] | None = None
+_LOCAL_MODELS_CACHE: Optional[Tuple[List[Dict[str, Any]], bool]] = None
 _LOCAL_MODELS_CACHE_TS: float = 0.0
 _LOCAL_MODELS_CACHE_TTL: float = 10.0
 _LOCAL_MODELS_NEGATIVE_TTL: float = 3.0
-_LOCAL_MODELS_INFLIGHT: threading.Event | None = None
+_LOCAL_MODELS_INFLIGHT: Optional[threading.Event] = None
 _LOCAL_MODELS_GENERATION: int = 0
 
 
@@ -3345,15 +3344,15 @@ def invalidate_local_models_cache() -> None:
         _LOCAL_MODELS_GENERATION += 1
 
 
-def _materialize_local_models(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _materialize_local_models(models: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Return fresh shallow copies of cached model dicts with up-to-date is_active flags."""
     current = get_current_model()
     return [{**m, "is_active": m.get("name", "") == current} for m in models]
 
 
-def _scan_installed_local_models() -> tuple[list[dict[str, Any]], bool]:
+def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
     """Scan local models from Ollama /api/tags, disk manifests (~/.ollama/models/manifests), and local image models."""
-    models_dict: dict[str, dict[str, Any]] = {}
+    models_dict: Dict[str, Dict[str, Any]] = {}
     ollama_online = False
 
     # 1. Probe Ollama live endpoint
@@ -3504,13 +3503,13 @@ def _scan_installed_local_models() -> tuple[list[dict[str, Any]], bool]:
 
 def get_all_installed_local_models(
     force_refresh: bool = False,
-) -> tuple[list[dict[str, Any]], bool]:
+) -> Tuple[List[Dict[str, Any]], bool]:
     """Return locally installed models and Ollama online status with TTL caching and single-flight coalescing."""
     global _LOCAL_MODELS_CACHE, _LOCAL_MODELS_CACHE_TS, _LOCAL_MODELS_INFLIGHT
 
     while True:
-        wait_event: threading.Event | None = None
-        cached_hit: tuple[list[dict[str, Any]], bool] | None = None
+        wait_event: Optional[threading.Event] = None
+        cached_hit: Optional[Tuple[List[Dict[str, Any]], bool]] = None
         with _LOCAL_MODELS_CACHE_LOCK:
             if not force_refresh and _LOCAL_MODELS_CACHE is not None:
                 cached_models, cached_online = _LOCAL_MODELS_CACHE
@@ -3534,7 +3533,7 @@ def get_all_installed_local_models(
         if wait_event is not None:
             wait_event.wait()
 
-    model_list: list[dict[str, Any]] = []
+    model_list: List[Dict[str, Any]] = []
     ollama_online = False
     scan_ok = False
     try:
@@ -3599,7 +3598,7 @@ def _is_safe_delete_target(candidate: Path, root: Path) -> bool:
         return False
 
 
-def _validate_delete_model_name(model_name: Any) -> tuple[str | None, str | None]:
+def _validate_delete_model_name(model_name: Any) -> Tuple[Optional[str], Optional[str]]:
     """Validate a user-supplied model name for deletion; return (clean_name, error_message)."""
     if not isinstance(model_name, str) or not model_name.strip():
         return None, "Model name cannot be empty."
@@ -3644,7 +3643,7 @@ def _validate_delete_model_name(model_name: Any) -> tuple[str | None, str | None
     return m_name, None
 
 
-def delete_local_model(model_name: str) -> tuple[bool, str]:
+def delete_local_model(model_name: str) -> Tuple[bool, str]:
     """Uninstall and delete a local model via Ollama API and thoroughly purge disk manifests and layer blobs."""
     m_name, validation_err = _validate_delete_model_name(model_name)
     if validation_err or not m_name:
@@ -3696,7 +3695,7 @@ def delete_local_model(model_name: str) -> tuple[bool, str]:
         Path(get_model_storage_path()),
         Path.home() / ".ollama" / "models",
     ]
-    seen_roots: set[Path] = set()
+    seen_roots: Set[Path] = set()
 
     for root_dir in storage_roots:
         try:
@@ -3712,7 +3711,7 @@ def delete_local_model(model_name: str) -> tuple[bool, str]:
                 continue
 
             # A. Find all manifest files matching this model tag or name
-            matching_manifest_files: list[Path] = []
+            matching_manifest_files: List[Path] = []
             for f in manifests_dir.rglob("*"):
                 if f.is_file():
                     try:
@@ -3738,7 +3737,7 @@ def delete_local_model(model_name: str) -> tuple[bool, str]:
                         )
 
             # B. Gather layer digests from matching manifests before deletion
-            digests_to_check: set[str] = set()
+            digests_to_check: Set[str] = set()
             for mf in matching_manifest_files:
                 if not _is_safe_delete_target(mf, manifests_dir):
                     continue
@@ -3770,7 +3769,7 @@ def delete_local_model(model_name: str) -> tuple[bool, str]:
 
             # C. Check if any remaining manifest still references these digests
             if digests_to_check and blobs_dir.is_dir():
-                active_digests: set[str] = set()
+                active_digests: Set[str] = set()
                 for remaining_f in manifests_dir.rglob("*"):
                     if remaining_f.is_file() and _is_safe_delete_target(
                         remaining_f, manifests_dir
@@ -3904,7 +3903,7 @@ def delete_local_model(model_name: str) -> tuple[bool, str]:
     return True, f"Model '{m_name}' successfully uninstalled.{freed_str}"
 
 
-def _build_default_recommended_models() -> list[dict[str, Any]]:
+def _build_default_recommended_models() -> List[Dict[str, Any]]:
     return [
         {
             "name": "llama3.2:3b",
@@ -3991,8 +3990,8 @@ def get_recommended_catalog_path() -> Path:
 
 
 def load_recommended_catalog(
-    installed_names: set | None = None,
-) -> list[dict[str, Any]]:
+    installed_names: Optional[set] = None,
+) -> List[Dict[str, Any]]:
     """Load recommended models from disk cache (~/.pai/recommended_catalog.json) or built-in default."""
     cfg_file = get_recommended_catalog_path()
     catalog_list = []
@@ -4050,7 +4049,7 @@ def load_recommended_catalog(
         if cat_item.get("runtime") in sidecar_runtimes and cat_item.get("size_gb"):
             needs_hw_fit = True
             break
-    probed_hw: tuple | None = None
+    probed_hw: Optional[tuple] = None
     if needs_hw_fit:
         try:
             probed_hw = probe_hardware_fit_inputs()
@@ -4086,11 +4085,11 @@ def load_recommended_catalog(
     return results
 
 
-def refresh_recommended_catalog() -> list[dict[str, Any]]:
+def refresh_recommended_catalog() -> List[Dict[str, Any]]:
     """Synchronize recommended catalog cache and return updated model list."""
     # Ensure all default curated models (including vision) are always present
     cfg_file = get_recommended_catalog_path()
-    existing: dict[str, dict[str, Any]] = {}
+    existing: Dict[str, Dict[str, Any]] = {}
     if cfg_file.is_file():
         try:
             raw = json.loads(cfg_file.read_text(encoding="utf-8"))
@@ -4127,7 +4126,7 @@ def get_mcp_config_path() -> Path:
     return p
 
 
-def load_mcp_servers() -> list[dict[str, Any]]:
+def load_mcp_servers() -> List[Dict[str, Any]]:
     p = get_mcp_config_path()
     if p.is_file():
         try:
@@ -4168,7 +4167,7 @@ def load_mcp_servers() -> list[dict[str, Any]]:
     return defaults
 
 
-def save_mcp_servers(servers: list[dict[str, Any]]) -> bool:
+def save_mcp_servers(servers: List[Dict[str, Any]]) -> bool:
     try:
         p = get_mcp_config_path()
         p.write_text(json.dumps(servers, indent=2), encoding="utf-8")
@@ -4185,7 +4184,7 @@ def get_plugins_config_path() -> Path:
 
 def load_plugins_list(
     project_path: str = "", include_external: bool = False
-) -> list[dict[str, Any]]:
+) -> List[Dict[str, Any]]:
     custom_plugins = _plugin_mgr.load_all_custom_plugins(
         project_path=project_path, include_external=include_external
     )
@@ -4214,7 +4213,7 @@ def get_pai_config_path() -> Path:
     return _pai_state_dir() / "desktop_config.json"
 
 
-def _load_desktop_config() -> dict[str, Any]:
+def _load_desktop_config() -> Dict[str, Any]:
     """Read desktop_config.json safely, returning an empty dict if missing or unreadable."""
     cfg_path = get_pai_config_path()
     if not cfg_path.is_file():
@@ -4227,10 +4226,10 @@ def _load_desktop_config() -> dict[str, Any]:
         return {}
 
 
-def _save_desktop_config(updates: dict[str, Any]) -> bool:
+def _save_desktop_config(updates: Dict[str, Any]) -> bool:
     """Atomically merge and persist updates into desktop_config.json using os.replace."""
     cfg_path = get_pai_config_path()
-    tmp_path: str | None = None
+    tmp_path: Optional[str] = None
     with _DESKTOP_CONFIG_LOCK:
         try:
             cfg_path.parent.mkdir(parents=True, exist_ok=True)
@@ -4296,7 +4295,7 @@ def _persist_privacy_preferences(
     )
 
 
-def init_desktop_privacy_state() -> tuple[bool, bool]:
+def init_desktop_privacy_state() -> Tuple[bool, bool]:
     """Initialize fail-closed desktop privacy defaults on bridge startup.
 
     Precedence:
@@ -4342,10 +4341,10 @@ def _is_valid_storage_dir(path_str: str) -> bool:
         return False
 
 
-def get_known_storage_roots() -> list[str]:
+def get_known_storage_roots() -> List[str]:
     """Returns persisted non-ephemeral model storage roots that currently exist on disk."""
     p = get_pai_config_path()
-    roots: list[str] = []
+    roots: List[str] = []
     if p.is_file():
         try:
             d = json.loads(p.read_text(encoding="utf-8"))
@@ -4408,7 +4407,7 @@ def get_model_storage_path() -> str:
     return str(default_dir)
 
 
-def get_disk_free_for_path(path_str: str) -> dict[str, Any]:
+def get_disk_free_for_path(path_str: str) -> Dict[str, Any]:
     """Calculate free, total and used storage for any target directory path."""
     try:
         p = Path(path_str).resolve()
@@ -4491,7 +4490,7 @@ def set_model_storage_path(new_path: str) -> bool:
         return False
 
 
-def _validate_safe_cli_dir(raw_dir: Path) -> Path | None:
+def _validate_safe_cli_dir(raw_dir: Path) -> Optional[Path]:
     """Validate candidate CLI directory (no control chars, UNC paths, ADS colons, or symlinks)."""
     try:
         raw_str = str(raw_dir)
@@ -4584,7 +4583,7 @@ def _has_valid_cli_manifest(root_dir: Path) -> bool:
         return False
 
 
-def ensure_hugur_cli_on_path() -> str | None:
+def ensure_hugur_cli_on_path() -> Optional[str]:
     """Ensure `hugur` CLI launcher and User PATH entry are provisioned when HUGUR Desktop starts."""
     if sys.platform != "win32" or os.environ.get("PAI_DISABLE_WINREG") == "1":
         return None
@@ -4599,7 +4598,7 @@ def ensure_hugur_cli_on_path() -> str | None:
         repo_or_install = Path(__file__).resolve().parent.parent
         candidates.append(repo_or_install)
 
-        cli_dir: Path | None = None
+        cli_dir: Optional[Path] = None
         for root in candidates:
             bin_dir = root / "bin"
             has_research = (root / "research" / "hugur.py").is_file() or (
@@ -4695,12 +4694,12 @@ def create_physical_model_folder(
         )
 
 
-_HARDWARE_CACHE: dict[str, Any] | None = None
+_HARDWARE_CACHE: Optional[Dict[str, Any]] = None
 _HARDWARE_CACHE_TS: float = 0.0
 _HARDWARE_CACHE_TTL: float = 300.0
 
 
-def detect_system_hardware() -> dict[str, Any]:
+def detect_system_hardware() -> Dict[str, Any]:
     """Inspect local hardware: exact OS, CPU, GPU, RAM, Commit, VRAM and Storage."""
     global _HARDWARE_CACHE, _HARDWARE_CACHE_TS
     now = time.time()
@@ -4856,10 +4855,10 @@ def detect_system_hardware() -> dict[str, Any]:
     return hw
 
 
-def get_system_hardware_info() -> dict[str, Any]:
+def get_system_hardware_info() -> Dict[str, Any]:
     """Return normalized system hardware info with keys expected by pc_diagnostics."""
     raw = detect_system_hardware()
-    info: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+    info: Dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
     if info.get("cpu_cores") is None:
         info["cpu_cores"] = info.get("cores", "-")
     if info.get("cpu_threads") is None:
@@ -4870,7 +4869,7 @@ def get_system_hardware_info() -> dict[str, Any]:
     return info
 
 
-def get_system_capabilities() -> dict[str, Any]:
+def get_system_capabilities() -> Dict[str, Any]:
     """Returns host OS, desktop environment, portal, tray, and Ollama service ownership capabilities."""
     try:
         ownership = _get_ollama_service_manager().get_ownership_info()
@@ -4950,7 +4949,7 @@ def get_system_capabilities() -> dict[str, Any]:
     }
 
 
-def _get_or_compile_windows_folder_picker() -> str | None:
+def _get_or_compile_windows_folder_picker() -> Optional[str]:
     """Return precompiled Win32 GUI folder picker binary (FINDING-14: no on-demand csc.exe compilation)."""
     if sys.platform != "win32":
         return None
@@ -4968,7 +4967,7 @@ def _get_or_compile_windows_folder_picker() -> str | None:
 
 def open_native_folder_dialog(
     title: str = "Select Project Workspace Folder", initial_path: str = ""
-) -> str | None:
+) -> Optional[str]:
     """Open native OS folder picker dialog via XDG Portal (Linux) or desktop.platform_ops and return selected path (or None)."""
     if sys.platform.startswith("linux"):
         try:
@@ -5052,7 +5051,7 @@ def _read_zip_member_bounded(
 
 def parse_uploaded_file_content(
     filename: str, raw_bytes: bytes, max_chars: int = 40000
-) -> dict[str, Any]:
+) -> Dict[str, Any]:
     """Extract readable text from txt, md, pdf, docx, xlsx, csv, and code files."""
     import io
     import os
@@ -5273,7 +5272,7 @@ def parse_uploaded_file_content(
     }
 
 
-def get_system_preflight() -> dict[str, Any]:
+def get_system_preflight() -> Dict[str, Any]:
     """Inspect local prerequisites without blocking on Ollama boot, and scan models."""
     py_ver = platform.python_version()
     py_exe = sys.executable
@@ -5345,12 +5344,12 @@ def _execute_local_ollama_query(
     model_name: str,
     prompt: str,
     temperature: float = 0.3,
-    images: list[str] | None = None,
+    images: Optional[List[str]] = None,
     num_ctx: int = 4096,
     timeout: float = 150.0,
-    on_token: Any | None = None,
-    abort_fn: Any | None = None,
-) -> tuple[bool, str]:
+    on_token: Optional[Any] = None,
+    abort_fn: Optional[Any] = None,
+) -> Tuple[bool, str]:
     """Execute inference against local Ollama server on 127.0.0.1:11434 or llama.cpp sidecar for Ternary Bonsai GGUF."""
     low_m = (model_name or "").strip().lower()
     active_sc = _get_active_sidecar_manager()
@@ -5385,7 +5384,7 @@ def _execute_local_ollama_query(
     ensure_ollama_server(timeout=8.0)
     ollama_url = "http://127.0.0.1:11434/api/generate"
     use_stream = callable(on_token)
-    payload: dict[str, Any] = {
+    payload: Dict[str, Any] = {
         "model": model_name,
         "prompt": prompt,
         "stream": use_stream,
@@ -5408,7 +5407,7 @@ def _execute_local_ollama_query(
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 if use_stream and hasattr(resp, "readline"):
-                    chunks: list[str] = []
+                    chunks: List[str] = []
                     while True:
                         if callable(abort_fn) and abort_fn():
                             return False, "Generation cancelled by user"
@@ -5499,11 +5498,11 @@ def _is_gguf_sidecar_model(model_name: str, active_sc: Any) -> bool:
     }
 
 
-def _normalize_openai_tool_calls(raw_tool_calls: Any) -> list[dict[str, Any]]:
+def _normalize_openai_tool_calls(raw_tool_calls: Any) -> List[Dict[str, Any]]:
     """Translate Ollama or llama-server tool_calls into OpenAI tool_calls with stable call_<id> IDs."""
     if not isinstance(raw_tool_calls, list):
         return []
-    normalized: list[dict[str, Any]] = []
+    normalized: List[Dict[str, Any]] = []
     for tc in raw_tool_calls:
         if not isinstance(tc, dict):
             continue
@@ -5566,14 +5565,14 @@ def _extract_and_validate_base64_image(raw_url: str) -> str:
 
 
 def _prepare_openai_chat_messages(
-    messages: list[Any],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    messages: List[Any],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Validate OpenAI chat messages and build both Ollama /api/chat and OpenAI passthrough lists.
 
     Raises ValueError on malformed messages or disallowed remote image_url values (SSRF guard).
     """
-    ollama_msgs: list[dict[str, Any]] = []
-    passthrough_msgs: list[dict[str, Any]] = []
+    ollama_msgs: List[Dict[str, Any]] = []
+    passthrough_msgs: List[Dict[str, Any]] = []
 
     for msg in messages:
         if not isinstance(msg, dict):
@@ -5582,12 +5581,12 @@ def _prepare_openai_chat_messages(
         ollama_role = "system" if raw_role == "developer" else raw_role
         raw_content = msg.get("content")
 
-        text_parts: list[str] = []
-        image_b64s: list[str] = []
+        text_parts: List[str] = []
+        image_b64s: List[str] = []
         passthrough_content: Any
 
         if isinstance(raw_content, list):
-            clean_parts: list[dict[str, Any]] = []
+            clean_parts: List[Dict[str, Any]] = []
             for part in raw_content:
                 if isinstance(part, str):
                     text_parts.append(part)
@@ -5628,11 +5627,11 @@ def _prepare_openai_chat_messages(
             ollama_content = str(raw_content)
             passthrough_content = ollama_content
 
-        o_msg: dict[str, Any] = {
+        o_msg: Dict[str, Any] = {
             "role": ollama_role,
             "content": ollama_content,
         }
-        p_msg: dict[str, Any] = {
+        p_msg: Dict[str, Any] = {
             "role": raw_role,
             "content": passthrough_content,
         }
@@ -5641,8 +5640,8 @@ def _prepare_openai_chat_messages(
             o_msg["images"] = image_b64s
 
         if raw_role == "assistant" and isinstance(msg.get("tool_calls"), list):
-            ollama_tcs: list[dict[str, Any]] = []
-            passthrough_tcs: list[dict[str, Any]] = []
+            ollama_tcs: List[Dict[str, Any]] = []
+            passthrough_tcs: List[Dict[str, Any]] = []
             for tc in msg["tool_calls"]:
                 if not isinstance(tc, dict):
                     continue
@@ -5674,7 +5673,7 @@ def _prepare_openai_chat_messages(
                 tc_id = (
                     str(tc.get("id") or "").strip() or f"call_{uuid.uuid4().hex[:16]}"
                 )
-                o_tc: dict[str, Any] = {
+                o_tc: Dict[str, Any] = {
                     "id": tc_id,
                     "type": "function",
                     "function": {
@@ -5682,7 +5681,7 @@ def _prepare_openai_chat_messages(
                         "arguments": parsed_args,
                     },
                 }
-                p_tc: dict[str, Any] = {
+                p_tc: Dict[str, Any] = {
                     "id": tc_id,
                     "type": "function",
                     "function": {
@@ -5732,29 +5731,29 @@ def _map_openai_response_format_to_ollama(response_format: Any) -> Any:
 
 def _execute_local_ollama_chat(
     model_name: str,
-    ollama_messages: list[dict[str, Any]],
-    passthrough_messages: list[dict[str, Any]],
+    ollama_messages: List[Dict[str, Any]],
+    passthrough_messages: List[Dict[str, Any]],
     temperature: float = 0.7,
     num_ctx: int = 4096,
-    max_tokens: int | None = None,
-    top_p: float | None = None,
-    stop: list[str] | None = None,
-    seed: int | None = None,
-    presence_penalty: float | None = None,
-    frequency_penalty: float | None = None,
-    tools: list[dict[str, Any]] | None = None,
-    tool_choice: Any | None = None,
-    response_format: dict[str, Any] | None = None,
+    max_tokens: Optional[int] = None,
+    top_p: Optional[float] = None,
+    stop: Optional[List[str]] = None,
+    seed: Optional[int] = None,
+    presence_penalty: Optional[float] = None,
+    frequency_penalty: Optional[float] = None,
+    tools: Optional[List[Dict[str, Any]]] = None,
+    tool_choice: Optional[Any] = None,
+    response_format: Optional[Dict[str, Any]] = None,
     stream: bool = False,
     include_usage: bool = False,
     timeout: float = 150.0,
-    on_delta: Any | None = None,
-    abort_fn: Any | None = None,
-) -> tuple[bool, dict[str, Any]]:
+    on_delta: Optional[Any] = None,
+    abort_fn: Optional[Any] = None,
+) -> Tuple[bool, Dict[str, Any]]:
     """Execute structured chat completion against Ollama /api/chat or llama-server /v1/chat/completions."""
     active_sc = _get_active_sidecar_manager()
     if _is_gguf_sidecar_model(model_name, active_sc):
-        llama_payload: dict[str, Any] = {
+        llama_payload: Dict[str, Any] = {
             "model": model_name,
             "messages": passthrough_messages,
             "temperature": temperature,
@@ -5821,7 +5820,7 @@ def _execute_local_ollama_chat(
     ensure_ollama_server(timeout=8.0)
 
     ollama_url = "http://127.0.0.1:11434/api/chat"
-    options: dict[str, Any] = {
+    options: Dict[str, Any] = {
         "temperature": temperature,
         "num_ctx": num_ctx,
     }
@@ -5838,7 +5837,7 @@ def _execute_local_ollama_chat(
     if frequency_penalty is not None:
         options["frequency_penalty"] = float(frequency_penalty)
 
-    payload: dict[str, Any] = {
+    payload: Dict[str, Any] = {
         "model": model_name,
         "messages": ollama_messages,
         "stream": bool(stream),
@@ -5863,11 +5862,11 @@ def _execute_local_ollama_chat(
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 if use_stream and hasattr(resp, "readline"):
-                    content_chunks: list[str] = []
-                    all_tool_calls: list[dict[str, Any]] = []
-                    prompt_eval_count: int | None = None
-                    eval_count: int | None = None
-                    done_reason: str | None = None
+                    content_chunks: List[str] = []
+                    all_tool_calls: List[Dict[str, Any]] = []
+                    prompt_eval_count: Optional[int] = None
+                    eval_count: Optional[int] = None
+                    done_reason: Optional[str] = None
                     while True:
                         if callable(abort_fn) and abort_fn():
                             return False, {
@@ -5937,7 +5936,7 @@ def _execute_local_ollama_chat(
                         if all_tool_calls
                         else ("length" if done_reason == "length" else "stop")
                     )
-                    usage: dict[str, int] | None = None
+                    usage: Optional[Dict[str, int]] = None
                     if prompt_eval_count is not None or eval_count is not None:
                         pt = prompt_eval_count or 0
                         ct = eval_count or 0
@@ -6055,10 +6054,10 @@ def _execute_local_ollama_chat(
 
 def _execute_local_ollama_embeddings(
     model_name: str,
-    inputs: list[str],
-    dimensions: int | None = None,
+    inputs: List[str],
+    dimensions: Optional[int] = None,
     timeout: float = 120.0,
-) -> tuple[bool, dict[str, Any]]:
+) -> Tuple[bool, Dict[str, Any]]:
     """Generate embeddings via Ollama /api/embed (with /api/embeddings 404 fallback) or llama-server."""
     active_sc = _get_active_sidecar_manager()
     if _is_gguf_sidecar_model(model_name, active_sc):
@@ -6086,7 +6085,7 @@ def _execute_local_ollama_embeddings(
     ensure_ollama_server(timeout=8.0)
 
     embed_url = "http://127.0.0.1:11434/api/embed"
-    payload: dict[str, Any] = {
+    payload: Dict[str, Any] = {
         "model": model_name,
         "input": inputs,
     }
@@ -6109,7 +6108,7 @@ def _execute_local_ollama_embeddings(
                 "error": "Ollama /api/embed returned malformed embeddings.",
                 "status": 502,
             }
-        embeddings: list[list[float]] = []
+        embeddings: List[List[float]] = []
         for vec in raw_embeddings:
             if not isinstance(vec, list):
                 return False, {
@@ -6184,7 +6183,7 @@ def _execute_local_ollama_embeddings(
 
     # Legacy Ollama fallback: POST /api/embeddings per input string
     legacy_url = "http://127.0.0.1:11434/api/embeddings"
-    fallback_embeddings: list[list[float]] = []
+    fallback_embeddings: List[List[float]] = []
     for text in inputs:
         legacy_req = urllib.request.Request(
             legacy_url,
@@ -6263,9 +6262,9 @@ def _is_headroom_or_sidecar_failure(msg: str) -> bool:
 
 def _rank_local_fallback_candidates(
     primary_model: str,
-    installed_names: list[str],
+    installed_names: List[str],
     has_images: bool = False,
-) -> list[str]:
+) -> List[str]:
     """Order remaining local models from balanced to fast, skipping vision-only models unless needed."""
     pri_low = (primary_model or "").strip().lower()
     vision_or_img = (
@@ -6277,7 +6276,7 @@ def _rank_local_fallback_candidates(
         "sdxl",
         "sd-",
     )
-    remaining: list[str] = []
+    remaining: List[str] = []
     seen = {pri_low} if pri_low else set()
     for name in installed_names or []:
         low = (name or "").strip().lower()
@@ -6288,7 +6287,7 @@ def _rank_local_fallback_candidates(
         seen.add(low)
         remaining.append(name)
 
-    ordered: list[str] = []
+    ordered: List[str] = []
     pool = list(remaining)
     while pool:
         pick = resolve_local_virtual_model("auto", pool)
@@ -6302,18 +6301,18 @@ def _rank_local_fallback_candidates(
 
 def _execute_local_with_failover(
     primary_model: str,
-    installed_names: list[str],
+    installed_names: List[str],
     prompt: str,
     *,
     temperature: float = 0.3,
-    images: list[str] | None = None,
+    images: Optional[List[str]] = None,
     num_ctx: int = 4096,
     timeout: float = 150.0,
-    on_token: Any | None = None,
-    on_reset: Any | None = None,
-    abort_fn: Any | None = None,
+    on_token: Optional[Any] = None,
+    on_reset: Optional[Any] = None,
+    abort_fn: Optional[Any] = None,
     virtual_route: bool = True,
-) -> tuple[bool, str, str]:
+) -> Tuple[bool, str, str]:
     """Run local inference and seamlessly fail over to fitting models on RAM/VRAM headroom blocks."""
     ok, res = _execute_local_ollama_query(
         primary_model,
@@ -6399,7 +6398,7 @@ def run_local_model_fusion(
     prompt: str,
     temperature: float = 0.3,
     num_ctx: int = 4096,
-) -> tuple[bool, str]:
+) -> Tuple[bool, str]:
     """
     Execute multi-model fusion using locally installed models:
     1. fast_model (e.g. llama3.2:1b) generates a rapid preliminary response draft.
@@ -6552,11 +6551,11 @@ def _defang_release_text(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
-def _resolve_install_root_for_releases() -> Path | None:
+def _resolve_install_root_for_releases() -> Optional[Path]:
     return _apu_get_pai_install_dir(fallback_to_repo_root=False)
 
 
-def _resolve_active_release_dir_from_pointer() -> Path | None:
+def _resolve_active_release_dir_from_pointer() -> Optional[Path]:
     env_rel = os.environ.get("PAI_ACTIVE_RELEASE_DIR", "").strip()
     if env_rel:
         p = Path(env_rel)
@@ -6647,12 +6646,12 @@ class PAIUpdateManager:
             "PAI_GITHUB_REPO", repo
         )
         self.lock = threading.Lock()
-        self.last_checked_time: float | None = None
-        self.cached_update_info: dict[str, Any] | None = None
+        self.last_checked_time: Optional[float] = None
+        self.cached_update_info: Optional[Dict[str, Any]] = None
         self._pause_event = threading.Event()
         self._pause_event.set()
         self._cancel_flag = threading.Event()
-        self._active_pkg_path: str | None = None
+        self._active_pkg_path: Optional[str] = None
         self.download_state = {
             "status": "idle",  # "idle", "checking", "downloading", "paused", "verifying", "ready", "error"
             "percentage": 0,
@@ -6667,9 +6666,9 @@ class PAIUpdateManager:
             "is_simulated": False,
             "verification_mode": "unverified",  # "ed25519_verified", "sha256_only", "simulated", "unverified"
         }
-        self._download_thread: threading.Thread | None = None
+        self._download_thread: Optional[threading.Thread] = None
 
-    def get_status(self) -> dict[str, Any]:
+    def get_status(self) -> Dict[str, Any]:
         self.current_version = get_pai_version()
         with self.lock:
             state = dict(self.download_state)
@@ -6745,7 +6744,7 @@ class PAIUpdateManager:
             return hugur_prog
         return Path(__file__).resolve().parent.parent
 
-    def _find_trust_root(self, pai_dir: Path) -> Path | None:
+    def _find_trust_root(self, pai_dir: Path) -> Optional[Path]:
         return _apu_find_trust_root(pai_dir)
 
     def _validate_zip_safety(self, zf) -> None:
@@ -6754,8 +6753,8 @@ class PAIUpdateManager:
     def _verify_staged_release_signature(
         self,
         pkg_path: str,
-        manifest_local_path: str | None,
-        sig_local_path: str | None,
+        manifest_local_path: Optional[str],
+        sig_local_path: Optional[str],
     ) -> None:
         """Require manifest.json + manifest.sig (external or embedded) and verify Ed25519 against trust.json."""
         import zipfile as _zipfile
@@ -6808,7 +6807,7 @@ class PAIUpdateManager:
 
     def _fetch_github_releases_atom_fallback(
         self, channel: str, max_bytes: int = 2 * 1024 * 1024
-    ) -> list[dict[str, Any]]:
+    ) -> List[Dict[str, Any]]:
         """Rate-limit-free fallback reading public GitHub Atom feed & expanded_assets HTML (T28 hardened)."""
         import xml.etree.ElementTree as ET
 
@@ -6830,7 +6829,7 @@ class PAIUpdateManager:
         root = ET.fromstring(xml_txt)
         ns = {"a": "http://www.w3.org/2005/Atom"}
         expected_dl_prefix = f"/{self.owner}/{self.repo}/releases/download/"
-        results: list[dict[str, Any]] = []
+        results: List[Dict[str, Any]] = []
 
         for entry in root.findall("a:entry", ns)[:25]:
             eid = entry.findtext("a:id", default="", namespaces=ns)
@@ -6902,8 +6901,8 @@ class PAIUpdateManager:
                 if len(raw_html) <= max_bytes:
                     html_txt = raw_html.decode("utf-8", errors="replace")
                     prefix = top.pop("_dl_prefix", expected_dl_prefix)
-                    seen_urls: set[str] = set()
-                    extracted_assets: list[dict[str, Any]] = []
+                    seen_urls: Set[str] = set()
+                    extracted_assets: List[Dict[str, Any]] = []
                     for href in re.findall(r'href="([^"]+)"', html_txt):
                         clean_href = href.strip()
                         if clean_href.startswith(prefix):
@@ -6937,7 +6936,7 @@ class PAIUpdateManager:
             top.pop("_dl_prefix", None)
         return results
 
-    def check_for_updates(self, channel: str = "stable") -> dict[str, Any]:
+    def check_for_updates(self, channel: str = "stable") -> Dict[str, Any]:
         self.current_version = get_pai_version()
         if not is_internet_enabled():
             return {
@@ -6980,10 +6979,10 @@ class PAIUpdateManager:
             "Accept": "application/vnd.github.v3+json",
         }
 
-        data: list[dict[str, Any]] | None = None
+        data: Optional[List[Dict[str, Any]]] = None
         source = "github_rest_api"
-        rate_limited_err: Exception | None = None
-        other_err: Exception | None = None
+        rate_limited_err: Optional[Exception] = None
+        other_err: Optional[Exception] = None
 
         try:
             req = urllib.request.Request(url, headers=headers)
@@ -7158,7 +7157,7 @@ class PAIUpdateManager:
             self.download_state["status"] = "idle"
         return info
 
-    def simulate_test_update(self) -> dict[str, Any]:
+    def simulate_test_update(self) -> Dict[str, Any]:
         """Provides a test update simulation for developer demonstration without requiring an upstream GitHub release."""
         if not _is_simulated_update_allowed():
             return {
@@ -7208,7 +7207,7 @@ class PAIUpdateManager:
         self._publish_update_event()
         return info
 
-    def pause_download(self) -> dict[str, Any]:
+    def pause_download(self) -> Dict[str, Any]:
         """Pause active update download stream."""
         paused = False
         with self.lock:
@@ -7228,7 +7227,7 @@ class PAIUpdateManager:
             self._publish_update_event()
         return {"success": True, "status": "paused", "message": "Download paused."}
 
-    def resume_download(self) -> dict[str, Any]:
+    def resume_download(self) -> Dict[str, Any]:
         """Resume paused update download stream."""
         resumed = False
         with self.lock:
@@ -7251,7 +7250,7 @@ class PAIUpdateManager:
             "message": "Download resumed.",
         }
 
-    def cancel_download(self) -> dict[str, Any]:
+    def cancel_download(self) -> Dict[str, Any]:
         """Cancel active or paused update download and purge partial artifacts."""
         with self.lock:
             self._cancel_flag.set()
@@ -7287,12 +7286,12 @@ class PAIUpdateManager:
 
     def start_download(
         self,
-        target_version: str | None = None,
-        download_url: str | None = None,
-        manifest_url: str | None = None,
-        signature_url: str | None = None,
+        target_version: Optional[str] = None,
+        download_url: Optional[str] = None,
+        manifest_url: Optional[str] = None,
+        signature_url: Optional[str] = None,
         is_simulated: bool = False,
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         with self.lock:
             is_simulated = bool(is_simulated)
             if self.download_state["status"] == "downloading":
@@ -7679,7 +7678,7 @@ class PAIUpdateManager:
             "message": f"Download initiated for v{target_version}.",
         }
 
-    def apply_update(self) -> dict[str, Any]:
+    def apply_update(self) -> Dict[str, Any]:
         with self.lock:
             if self.download_state["status"] != "ready":
                 return {
@@ -7723,7 +7722,7 @@ class PAIUpdateManager:
             app_pid_raw = (
                 os.environ.get("HUGUR_APP_PID") or os.environ.get("PAI_APP_PID") or ""
             ).strip()
-            app_pid: int | None = (
+            app_pid: Optional[int] = (
                 int(app_pid_raw)
                 if app_pid_raw.isdigit() and int(app_pid_raw) > 1
                 else None
@@ -7777,7 +7776,7 @@ class PAIUpdateManager:
             if not applicator.is_file():
                 applicator = pai_dir / "desktop" / "apply_pending_update.py"
 
-            popen_kwargs: dict[str, Any] = {"cwd": str(pai_dir)}
+            popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
             if sys.platform == "win32":
                 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
                 CREATE_NEW_PROCESS_GROUP = 0x00000200
@@ -7815,7 +7814,7 @@ def _is_simulated_update_allowed() -> bool:
 _update_manager = _LazySingletonProxy(lambda: PAIUpdateManager())
 
 
-def _resolve_ui_dir(desktop_dir: Path | None = None) -> Path:
+def _resolve_ui_dir(desktop_dir: Optional[Path] = None) -> Path:
     """Resolve static UI directory (active release slot first when desktop_dir is None, then ui/ and flat fallback)."""
     if desktop_dir is None:
         active_rel = _resolve_active_release_dir_from_pointer()
@@ -7859,7 +7858,7 @@ _IMAGE_ACTION_VERB_RE = re.compile(
 )
 
 
-def _extract_natural_image_prompt(prompt_text: str) -> str | None:
+def _extract_natural_image_prompt(prompt_text: str) -> Optional[str]:
     """Detects natural-language image synthesis requests (with or without `/image`, even with typos like `genarate`)."""
     raw = (prompt_text or "").strip()
     if not raw:
@@ -7921,7 +7920,7 @@ def _extract_natural_image_prompt(prompt_text: str) -> str | None:
     return None
 
 
-def _extract_llm_image_action_json(reply_text: str) -> str | None:
+def _extract_llm_image_action_json(reply_text: str) -> Optional[str]:
     """Recovers `{ "action": "generate_image", "prompt": "..." }` JSON accidentally emitted by text models."""
     txt = str(reply_text or "").strip()
     if '"generate_image"' not in txt and "'generate_image'" not in txt:
@@ -8126,7 +8125,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
-    def _read_json_body(self) -> dict[str, Any] | None:
+    def _read_json_body(self) -> Optional[Dict[str, Any]]:
         """Read and parse JSON object body with FINDING-12 body size cap.
 
         Returns ``{}`` when ``Content-Length`` is missing or ``0``.
@@ -8168,7 +8167,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _validate_workspace_value_for_policy(
         self, raw_val: Any, policy: WorkspaceRoutePolicy
-    ) -> tuple[str | None, bool]:
+    ) -> Tuple[Optional[str], bool]:
         """Validate a single parameter value against policy; returns (canonical_or_none, ok)."""
         if raw_val is None:
             return None, True
@@ -8192,7 +8191,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 stripped, require_existing_dir=policy.require_existing_dir
             )
         if resolved is None:
-            err_payload: dict[str, Any] = {
+            err_payload: Dict[str, Any] = {
                 "success": False,
                 "error": ws_err
                 or "Access denied: path is outside registered project workspaces and connected folders.",
@@ -8210,8 +8209,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         method: str,
         path: str,
         *,
-        query_params: dict[str, list[str]] | None = None,
-        body: dict[str, Any] | None = None,
+        query_params: Optional[Dict[str, List[str]]] = None,
+        body: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """Centralized fail-closed workspace boundary gate invoked before route dispatch."""
         policy = get_bridge_route_workspace_policy(method, path)
@@ -8227,7 +8226,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 values = query_params.get(param_name)
                 if not values:
                     continue
-                normalized_vals: list[str] = []
+                normalized_vals: List[str] = []
                 for item in values:
                     canonical, ok = self._validate_workspace_value_for_policy(
                         item, policy
@@ -9050,7 +9049,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
     @staticmethod
     def _parse_session_dag_path(
         path: str,
-    ) -> tuple[str | None, str | None, str | None]:
+    ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
         """Parses `/api/sessions/<id>/<action>[/<turn_id>]` safely with path-traversal rejection."""
         raw_parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/")]
         if len(raw_parts) < 4 or raw_parts[0] != "api" or raw_parts[1] != "sessions":
@@ -9105,7 +9104,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 status=500,
             )
 
-    def _handle_session_branch_switch(self, path: str, body: dict[str, Any]) -> None:
+    def _handle_session_branch_switch(self, path: str, body: Dict[str, Any]) -> None:
         session_id, action, _ = self._parse_session_dag_path(path)
         if not session_id or action != "branches/switch":
             self._send_json(
@@ -9152,7 +9151,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 status=500,
             )
 
-    def _handle_session_branch_fork(self, path: str, body: dict[str, Any]) -> None:
+    def _handle_session_branch_fork(self, path: str, body: Dict[str, Any]) -> None:
         session_id, action, _ = self._parse_session_dag_path(path)
         if not session_id or action != "branches/fork":
             self._send_json(
@@ -9189,7 +9188,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 {"success": False, "error": f"Failed to fork branch: {exc}"}, status=500
             )
 
-    def _handle_session_turn_patch(self, path: str, body: dict[str, Any]) -> None:
+    def _handle_session_turn_patch(self, path: str, body: Dict[str, Any]) -> None:
         session_id, action, turn_id = self._parse_session_dag_path(path)
         if not session_id or action != "turns" or not turn_id:
             self._send_json(
@@ -9353,7 +9352,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 ollama_ok = ensure_ollama_server(custom_models_path=custom_p)
                 switch_info = _LAST_OLLAMA_SWITCH_RESULT
                 st = get_disk_free_for_path(custom_p)
-                resp_payload: dict[str, Any] = {
+                resp_payload: Dict[str, Any] = {
                     "success": ok_set,
                     "path": get_model_storage_path(),
                     "storage": st,
@@ -10160,7 +10159,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             open_browser = bool(body.get("open_browser", True))
             inspect_only = bool(body.get("inspect", True))
             target_url = ""
-            preview_info: dict[str, Any] = {}
+            preview_info: Dict[str, Any] = {}
             entry_file = ""
             if req_url:
                 low_u = req_url.lower()
@@ -10501,7 +10500,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 existing.append(entry)
                 ok_s = save_mcp_servers(existing)
 
-                live_info: dict[str, Any] = {"connected": False}
+                live_info: Dict[str, Any] = {"connected": False}
                 if bool(body.get("connect_now", False)):
                     try:
                         live_info = _mcp_hub.connect_server_config(
@@ -10764,7 +10763,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             local_m_list, _ = get_all_installed_local_models()
             inst_names = [m["name"] for m in local_m_list]
 
-            def _opt_llm(sys_p: str, usr_p: str) -> tuple[bool, str]:
+            def _opt_llm(sys_p: str, usr_p: str) -> Tuple[bool, str]:
                 comb = f"{sys_p}\n\n{usr_p}"
                 if _can_route_model_via_cloud(active_m):
                     ok_c, rep_c = query_cloud_ai(
@@ -10846,7 +10845,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/plugins/delete":
             p_id = body.get("id", "").strip()
             proj_p = str(body.get("project_path") or "").strip()
-            resolved_ws: Path | None = None
+            resolved_ws: Optional[Path] = None
             if proj_p:
                 resolved_ws, ws_status, ws_err = _resolve_registered_workspace(
                     proj_p, require_existing_dir=True
@@ -10946,7 +10945,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 can_cloud = _can_route_model_via_cloud(active_m)
                 if can_cloud or (inst_names and is_ollama_running()):
 
-                    def _distill_llm(sys_p: str, usr_p: str) -> tuple[bool, str]:
+                    def _distill_llm(sys_p: str, usr_p: str) -> Tuple[bool, str]:
                         comb = f"{sys_p}\n\n{usr_p}"
                         if can_cloud:
                             ok_c, rep_c = query_cloud_ai(
@@ -11473,7 +11472,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
     _MAX_TOOL_TEXT_CHARS = 120_000
 
     @staticmethod
-    def _parse_protected_terms(raw_terms: Any) -> list[str]:
+    def _parse_protected_terms(raw_terms: Any) -> List[str]:
         if isinstance(raw_terms, str):
             parts = [p.strip() for p in re.split(r"[,;\n]+", raw_terms) if p.strip()]
             return parts[:50]
@@ -11483,7 +11482,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         return []
 
     @staticmethod
-    def _pick_humanizer_local_model() -> tuple[str | None, bool]:
+    def _pick_humanizer_local_model() -> Tuple[Optional[str], bool]:
         """Select the highest-fluency fast local Ollama model for prose humanization."""
         try:
             models_list, ollama_online = get_all_installed_local_models()
@@ -11526,7 +11525,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         sys_prompt: str,
         user_prompt: str,
         temperature: float = 0.78,
-    ) -> tuple[bool, str]:
+    ) -> Tuple[bool, str]:
         active_m = get_current_model()
         use_cloud = _can_route_model_via_cloud(active_m)
         if use_cloud:
@@ -11597,7 +11596,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             }
         )
 
-    def _handle_tools_detect(self, body: dict[str, Any]) -> None:
+    def _handle_tools_detect(self, body: Dict[str, Any]) -> None:
         text = str(body.get("text", ""))
         if not text.strip():
             self._send_json(
@@ -11622,7 +11621,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json({"success": False, "error": str(exc)}, status=500)
 
-    def _handle_tools_humanize(self, body: dict[str, Any]) -> None:
+    def _handle_tools_humanize(self, body: Dict[str, Any]) -> None:
         text = str(body.get("text", ""))
         if not text.strip():
             self._send_json(
@@ -11684,7 +11683,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json({"success": False, "error": str(exc)}, status=500)
 
-    def _handle_tools_grammar(self, body: dict[str, Any]) -> None:
+    def _handle_tools_grammar(self, body: Dict[str, Any]) -> None:
         text = str(body.get("text", ""))
         if not text.strip():
             self._send_json(
@@ -11720,7 +11719,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json({"success": False, "error": str(exc)}, status=500)
 
-    def _handle_tools_plagiarism(self, body: dict[str, Any]) -> None:
+    def _handle_tools_plagiarism(self, body: Dict[str, Any]) -> None:
         text = str(body.get("text", ""))
         if not text.strip():
             self._send_json(
@@ -11744,7 +11743,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             text, file_path="tools_plagiarism_input.txt"
         )
 
-        web_results: list[dict[str, Any]] = []
+        web_results: List[Dict[str, Any]] = []
         web_checked = False
         status_note = ""
         if sec_findings:
@@ -11779,7 +11778,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json({"success": False, "error": str(exc)}, status=500)
 
-    def _handle_tools_extract_file(self, body: dict[str, Any]) -> None:
+    def _handle_tools_extract_file(self, body: Dict[str, Any]) -> None:
         import base64
 
         fname = (
@@ -11847,7 +11846,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         res["word_count"] = len(words)
         self._send_json(res)
 
-    def _build_status_payload(self) -> dict[str, Any]:
+    def _build_status_payload(self) -> Dict[str, Any]:
         p_data = load_projects_data()
         return {
             "version": get_pai_version(),
@@ -11860,7 +11859,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _build_memory_status_payload(
         self, include_apps: bool = False
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         st_mem = memory_optimizer.get_memory_optimizer_status(
             sidecar_mgr=_get_active_sidecar_manager(),
             include_top_apps=include_apps,
@@ -11869,9 +11868,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _build_team_status_payload(
         self, run_id: str = "", task_id: str = ""
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         lookup_id = run_id or (f"cowork_{task_id}" if task_id else "")
-        snap: dict[str, Any] | None = None
+        snap: Optional[Dict[str, Any]] = None
         with _TEAM_RUNS_LOCK:
             if lookup_id and lookup_id in _TEAM_RUNS:
                 raw_snap = _TEAM_RUNS[lookup_id]
@@ -11925,7 +11924,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
             is_background = mode == "background"
             last_health_json = ""
-            last_memory_key: tuple[Any, ...] | None = None
+            last_memory_key: Optional[Tuple[Any, ...]] = None
             last_periodic_refresh = time.monotonic()
 
             if not is_background:
@@ -12192,7 +12191,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         data["success"] = True
         self._send_json(data)
 
-    def _handle_project_save(self, body: dict[str, Any]) -> None:
+    def _handle_project_save(self, body: Dict[str, Any]) -> None:
         name = body.get("name", "").strip()
         path_str = body.get("path", "").strip()
         desc = body.get("description", "").strip()
@@ -12236,7 +12235,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             {"success": True, "project": item, "active_project": str(folder)}
         )
 
-    def _handle_project_set_active(self, body: dict[str, Any]) -> None:
+    def _handle_project_set_active(self, body: Dict[str, Any]) -> None:
         target = str(body.get("path") or body.get("name") or "").strip()
         data = load_projects_data()
         matched_path = ""
@@ -12292,7 +12291,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         save_projects_data(data)
         self._send_json({"success": True, "active_project": matched_path})
 
-    def _handle_project_delete(self, body: dict[str, Any]) -> None:
+    def _handle_project_delete(self, body: Dict[str, Any]) -> None:
         target = (body.get("path") or body.get("name") or "").strip()
         target_norm = os.path.normcase(os.path.normpath(target)) if target else ""
         data = load_projects_data()
@@ -12311,7 +12310,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         save_projects_data(data)
         self._send_json({"success": True, "deleted": target})
 
-    def _handle_project_files(self, query_params: dict[str, list[str]]) -> None:
+    def _handle_project_files(self, query_params: Dict[str, List[str]]) -> None:
         p_str = query_params.get("path", [""])[0].strip()
         if not p_str:
             data = load_projects_data()
@@ -12496,7 +12495,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             {"success": True, "path": str(base), "files": files, "count": len(files)}
         )
 
-    def _handle_project_file_content(self, query_params: dict[str, list[str]]) -> None:
+    def _handle_project_file_content(self, query_params: Dict[str, List[str]]) -> None:
         p_str = query_params.get("path", [""])[0].strip()
         f_str = query_params.get("file", [""])[0].strip()
         if not p_str or not f_str:
@@ -12576,7 +12575,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             self._send_json({"error": "Failed to read file."}, status=500)
 
-    def _handle_project_file_save(self, body: dict[str, Any]) -> None:
+    def _handle_project_file_save(self, body: Dict[str, Any]) -> None:
         p_str = str(body.get("path") or "").strip()
         f_str = str(body.get("file") or "").strip()
         content = body.get("content", "")
@@ -12738,7 +12737,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             }
         )
 
-    def _handle_team_assign(self, body: dict[str, Any]) -> None:
+    def _handle_team_assign(self, body: Dict[str, Any]) -> None:
         role = body.get("role", "").strip()
         model = body.get("model", "").strip()
         if not role or not model:
@@ -12753,7 +12752,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         self._send_json({"success": ok, "message": msg, "role": role, "model": model})
 
     def _handle_team_status(
-        self, query_params: dict[str, list[str]] | None = None
+        self, query_params: Optional[Dict[str, List[str]]] = None
     ) -> None:
         qp = query_params or {}
         run_id = (qp.get("run_id", [""])[0] or "").strip()
@@ -12761,7 +12760,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         self._send_json(self._build_team_status_payload(run_id=run_id, task_id=task_id))
 
     def _handle_team_office_control(
-        self, query_params: dict[str, list[str]] | None = None
+        self, query_params: Optional[Dict[str, List[str]]] = None
     ) -> None:
         qp = query_params or {}
         proj_q = (qp.get("project_dir", [""])[0] or "").strip()
@@ -12801,7 +12800,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             }
         )
 
-    def _handle_team_ticket(self, body: dict[str, Any]) -> None:
+    def _handle_team_ticket(self, body: Dict[str, Any]) -> None:
         if not isinstance(body, dict):
             self._send_json(
                 {"success": False, "error": "JSON object required."}, status=400
@@ -12899,7 +12898,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             {"success": False, "error": f"Unknown ticket action: {action}"}, status=400
         )
 
-    def _handle_team_hire(self, body: dict[str, Any]) -> None:
+    def _handle_team_hire(self, body: Dict[str, Any]) -> None:
         if not isinstance(body, dict):
             self._send_json(
                 {"success": False, "error": "JSON object required."}, status=400
@@ -12966,7 +12965,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             }
         )
 
-    def _handle_team_budget(self, body: dict[str, Any]) -> None:
+    def _handle_team_budget(self, body: Dict[str, Any]) -> None:
         if not isinstance(body, dict):
             self._send_json(
                 {"success": False, "error": "JSON object required."}, status=400
@@ -12991,7 +12990,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 {"success": False, "error": f"Invalid budget values: {exc}"}, status=400
             )
 
-    def _handle_team_routine(self, body: dict[str, Any]) -> None:
+    def _handle_team_routine(self, body: Dict[str, Any]) -> None:
         if not isinstance(body, dict):
             self._send_json(
                 {"success": False, "error": "JSON object required."}, status=400
@@ -13033,7 +13032,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return
         if action == "trigger_check":
             ws_str = str(body.get("project_dir") or "").strip()
-            ws: Path | None = None
+            ws: Optional[Path] = None
             if ws_str:
                 resolved_ws, ws_status, ws_err = _resolve_registered_workspace(
                     ws_str, require_existing_dir=True
@@ -13062,7 +13061,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             {"success": False, "error": f"Unknown routine action: {action}"}, status=400
         )
 
-    def _handle_team_para_memory(self, body: dict[str, Any]) -> None:
+    def _handle_team_para_memory(self, body: Dict[str, Any]) -> None:
         if not isinstance(body, dict):
             self._send_json(
                 {"success": False, "error": "JSON object required."}, status=400
@@ -13094,9 +13093,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             status=200 if ok_save else 400,
         )
 
-    def _handle_team_cancel(self, body: dict[str, Any]) -> None:
+    def _handle_team_cancel(self, body: Dict[str, Any]) -> None:
         run_id = str(body.get("run_id") or "").strip()
-        snap: dict[str, Any] = {}
+        snap: Dict[str, Any] = {}
         ev = None
         with _TEAM_RUNS_LOCK:
             target_id = run_id or _TEAM_LATEST_RUN_ID
@@ -13129,7 +13128,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             }
         )
 
-    def _handle_team_run(self, body: dict[str, Any]) -> None:
+    def _handle_team_run(self, body: Dict[str, Any]) -> None:
         task = body.get("task", "").strip()
         ticket_id = str(body.get("ticket_id") or "").strip().upper()
         if not task and ticket_id:
@@ -13199,13 +13198,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             _TEAM_CANCEL_EVENTS[run_id] = cancel_ev
         _store_team_run_snapshot(run_id, init_snap)
 
-        def _execute_sprint() -> dict[str, Any]:
-            messages_log: list[str] = []
+        def _execute_sprint() -> Dict[str, Any]:
+            messages_log: List[str] = []
 
             def _team_output(msg: str) -> None:
                 messages_log.append(str(msg))
 
-            def _on_office_event(snap: dict[str, Any]) -> None:
+            def _on_office_event(snap: Dict[str, Any]) -> None:
                 snap["task"] = task
                 snap["cowork_task_id"] = cowork_task_id
                 snap["raw_log"] = "\n".join(messages_log[-60:])
@@ -13319,7 +13318,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         else []
                     )
                     if ok_sprint:
-                        deliverables: list[dict[str, str]] = [
+                        deliverables: List[Dict[str, str]] = [
                             {
                                 "name": os.path.basename(str(art).replace("\\", "/"))
                                 or str(art),
@@ -13400,8 +13399,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         run_id_prefix: str,
         task_label: str,
         thread_prefix: str,
-        workflow_fn: Callable[[Any, Path | None], dict[str, Any]],
-        result_fields_fn: Callable[[dict[str, Any]], dict[str, Any]],
+        workflow_fn: Callable[[Any, Optional[Path]], Dict[str, Any]],
+        result_fields_fn: Callable[[Dict[str, Any]], Dict[str, Any]],
     ) -> None:
         ensure_ollama_server()
         p_dir = (
@@ -13437,9 +13436,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         _store_team_run_snapshot(run_id, init_snap)
 
         def _run_task() -> None:
-            logs: list[str] = []
+            logs: List[str] = []
 
-            def _on_evt(snap: dict[str, Any]) -> None:
+            def _on_evt(snap: Dict[str, Any]) -> None:
                 snap["task"] = task_label
                 deliv = snap.pop("deliverables", None)
                 if isinstance(deliv, dict):
@@ -13496,7 +13495,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         ).start()
         self._send_json({"success": True, "async": True, "run_id": run_id, **init_snap})
 
-    def _handle_team_explore(self, body: dict[str, Any]) -> None:
+    def _handle_team_explore(self, body: Dict[str, Any]) -> None:
         query = body.get("query", "").strip()
         project_dir_str = body.get("project_dir", "").strip()
         async_mode = bool(body.get("async_mode", False))
@@ -13519,7 +13518,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             },
         )
 
-    def _handle_team_plan(self, body: dict[str, Any]) -> None:
+    def _handle_team_plan(self, body: Dict[str, Any]) -> None:
         task = body.get("task", "").strip()
         project_dir_str = body.get("project_dir", "").strip()
         if not task:
@@ -13539,7 +13538,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         res = team.run_implementation_planning(task_prompt=task, project_dir=p_dir)
         self._send_json({"success": True, **res})
 
-    def _handle_team_debug(self, body: dict[str, Any]) -> None:
+    def _handle_team_debug(self, body: Dict[str, Any]) -> None:
         bug = body.get("bug", "").strip()
         project_dir_str = body.get("project_dir", "").strip()
         test_cmd = body.get("test_cmd", "").strip()
@@ -13566,7 +13565,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         )
 
     def _handle_skills_list(
-        self, query_params: dict[str, list[str]] | None = None
+        self, query_params: Optional[Dict[str, List[str]]] = None
     ) -> None:
         qp = query_params or {}
         proj_p = (qp.get("project_path", [""])[0] or "").strip()
@@ -13603,7 +13602,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             }
         )
 
-    def _run_pc_diagnostic_action(self, intent: dict[str, Any]) -> dict[str, Any]:
+    def _run_pc_diagnostic_action(self, intent: Dict[str, Any]) -> Dict[str, Any]:
         kind = str(intent.get("kind") or "wifi").lower()
         if kind == "wifi":
             return pc_diagnostics.get_wifi_full_report()
@@ -13639,7 +13638,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return res
         return {"success": False, "error": f"Unknown diagnostic kind: {kind}"}
 
-    def _handle_skill_toggle(self, body: dict[str, Any]) -> None:
+    def _handle_skill_toggle(self, body: Dict[str, Any]) -> None:
         s_id = body.get("skill", "").strip()
         val = bool(body.get("enabled", True))
         if s_id == "internet":
@@ -13694,7 +13693,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
         self._send_json({"success": True, "skill": s_id, "enabled": val})
 
-    def _handle_pull_model(self, body: dict[str, Any]) -> None:
+    def _handle_pull_model(self, body: Dict[str, Any]) -> None:
         """Stream model download progress back to frontend via SSE."""
         model_name = body.get("model", "").strip()
         if not model_name:
@@ -13722,7 +13721,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
 
-        def _emit_sse(obj: dict[str, Any]) -> None:
+        def _emit_sse(obj: Dict[str, Any]) -> None:
             try:
                 self.wfile.write(f"data: {json.dumps(obj)}\n\n".encode("utf-8"))
                 self.wfile.flush()
@@ -13951,7 +13950,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         else:
             self._send_json({"success": False, "cancelled": True})
 
-    def _handle_image_save_as(self, body: dict[str, Any]) -> None:
+    def _handle_image_save_as(self, body: Dict[str, Any]) -> None:
         """Validate generated image bytes, open native folder picker (Desktop default), and save securely."""
         if not isinstance(body, dict):
             self._send_json(
@@ -14094,8 +14093,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         self._send_json(data)
 
     def _compact_and_align_conversation_history(
-        self, history: list[dict[str, Any]], current_prompt: str
-    ) -> tuple[str, str]:
+        self, history: List[Dict[str, Any]], current_prompt: str
+    ) -> Tuple[str, str]:
         """
         Topic-Isolated Conversational Alignment, Coreference Resolution & History Compaction Engine.
         1. Routes current_prompt against ConversationDAG branches so unrelated mid-chat questions
@@ -14236,7 +14235,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _check_image_generation_availability(
         self,
-    ) -> tuple[bool, str | None, str | None]:
+    ) -> Tuple[bool, Optional[str], Optional[str]]:
         """Check if any image generator (local sd.cpp, cloud paid/free FLUX, or Gemini/DALL-E) is available."""
         # 1. Local stable-diffusion.cpp binary + image GGUF/safetensors
         local_sd_imgs = (
@@ -14276,8 +14275,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         return False, None, None
 
     def _execute_chat_pipeline_sync(
-        self, body: dict[str, Any], task_id: str | None = None
-    ) -> dict[str, Any]:
+        self, body: Dict[str, Any], task_id: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Execute chat completion, optionally ground in project files & fact-check."""
         raw_prompt = body.get("prompt", "").strip()
         model = body.get("model") or get_current_model()
@@ -15164,7 +15163,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     session_id_val, max_messages=20
                 )
 
-        topic_routing: TopicRoutingDecision | None = None
+        topic_routing: Optional[TopicRoutingDecision] = None
         if session_dag is not None and (has_explicit_parent or explicit_topic_id):
             try:
                 topic_routing = SemanticTopicRouter().route_explicit(
@@ -15621,7 +15620,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         reply_text = ""
         think_text = ""
         error_msg = ""
-        tool_trace: list[dict[str, Any]] = []
+        tool_trace: List[Dict[str, Any]] = []
         pending_mcp_hitl = None
 
         _stream_state = {"in_think": False, "buf": ""}
@@ -15707,7 +15706,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         def _invoke_active_llm(
             sys_p: str, usr_p: str, allow_stream: bool = False
-        ) -> tuple[bool, str]:
+        ) -> Tuple[bool, str]:
             combined_p = f"{sys_p}\n\n{usr_p}"
             cb = stream_cb if allow_stream else None
             rcb = reset_cb if allow_stream else None
@@ -16686,7 +16685,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             },
         }
 
-    def _handle_chat(self, body: dict[str, Any]) -> None:
+    def _handle_chat(self, body: Dict[str, Any]) -> None:
         """Execute chat completion synchronously."""
         res = self._execute_chat_pipeline_sync(body)
         session_id = str(body.get("session_id") or "").strip()
@@ -16723,9 +16722,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         cursor = max(0, int(offset))
         while True:
-            batch: list[tuple[int, dict[str, Any]]] = []
+            batch: List[Tuple[int, Dict[str, Any]]] = []
             terminal = False
-            terminal_ev: tuple[str, dict[str, Any]] | None = None
+            terminal_ev: Optional[Tuple[str, Dict[str, Any]]] = None
             with _chat_job_manager.cond:
                 job = _chat_job_manager.jobs.get(task_id)
                 if not job:
@@ -16799,7 +16798,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             except Exception:
                 return
 
-    def _handle_chat_submit(self, body: dict[str, Any]) -> None:
+    def _handle_chat_submit(self, body: Dict[str, Any]) -> None:
         """Submit a background chat job and return task_id immediately."""
         task_id = f"chat_{uuid.uuid4().hex[:10]}"
         session_id = body.get("session_id") or (
@@ -16864,7 +16863,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             }
         )
 
-    def _handle_antigravity_run(self, body: dict[str, Any]) -> None:
+    def _handle_antigravity_run(self, body: Dict[str, Any]) -> None:
         """Run Antigravity continuous agent task supervisor in background with AI Team support."""
         task_prompt = str(body.get("task") or "").strip()
         project_path = str(body.get("project_path") or "").strip()
@@ -16879,7 +16878,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             return
 
-        p_dir: Path | None = None
+        p_dir: Optional[Path] = None
         if project_path:
             p_dir, ws_status, ws_err = workspace_guard.resolve_registered_workspace(
                 project_path,
@@ -16939,11 +16938,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
 def _persist_chat_turn_and_enrich(
     session_id: str,
-    body: dict[str, Any],
-    res: dict[str, Any],
-    user_rec: dict[str, Any],
+    body: Dict[str, Any],
+    res: Dict[str, Any],
+    user_rec: Dict[str, Any],
     fallback_model: str = "",
-) -> dict[str, Any]:
+) -> Dict[str, Any]:
     """Persist a completed chat turn to session disk and enrich ``res`` with DAG metadata."""
     _tr_meta = (
         res.get("topic_routing") if isinstance(res.get("topic_routing"), dict) else {}
@@ -17015,7 +17014,7 @@ def _start_parent_watchdog(
     server: ThreadingHTTPServer,
     parent_pid: int,
     poll_interval: float = 0.25,
-) -> threading.Thread | None:
+) -> Optional[threading.Thread]:
     """Start a POSIX daemon watchdog thread that shuts down the bridge when its parent exits."""
     if os.name == "nt" or parent_pid <= 1:
         return None
@@ -17073,9 +17072,9 @@ def _mask_local_openai_api_key(key: str) -> str:
     return f"{prefix}••••••••{key[-4:]}"
 
 
-def _redact_openai_request_headers(headers: Any) -> dict[str, str]:
+def _redact_openai_request_headers(headers: Any) -> Dict[str, str]:
     """Extract safe request headers for logging, always redacting Authorization."""
-    redacted: dict[str, str] = {}
+    redacted: Dict[str, str] = {}
     if not headers:
         return redacted
     for key in ("Host", "Origin", "User-Agent", "Content-Type", "Authorization"):
@@ -17093,16 +17092,16 @@ def _redact_openai_request_headers(headers: Any) -> dict[str, str]:
     return redacted
 
 
-def _format_openai_messages_to_prompt(messages: list[dict[str, Any]]) -> str:
+def _format_openai_messages_to_prompt(messages: List[Dict[str, Any]]) -> str:
     """Convert OpenAI chat messages array into a structured prompt for local inference."""
-    lines: list[str] = []
+    lines: List[str] = []
     for msg in messages:
         if not isinstance(msg, dict):
             continue
         role = str(msg.get("role", "user")).strip().lower() or "user"
         raw_content = msg.get("content", "")
         if isinstance(raw_content, list):
-            parts: list[str] = []
+            parts: List[str] = []
             for item in raw_content:
                 if isinstance(item, dict) and item.get("type") == "text":
                     parts.append(str(item.get("text", "")))
@@ -17174,7 +17173,7 @@ def _is_loopback_origin(origin: str) -> bool:
 _OPENAI_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
-def _parse_http_origin(origin_header: str) -> tuple[str, str, int | None] | None:
+def _parse_http_origin(origin_header: str) -> Optional[Tuple[str, str, Optional[int]]]:
     """Parse an HTTP(S) Origin header into (scheme, hostname, port) or None if invalid."""
     raw = (origin_header or "").strip()
     if not raw or raw == "*" or raw.lower() == "null":
@@ -17199,7 +17198,7 @@ def _parse_http_origin(origin_header: str) -> tuple[str, str, int | None] | None
 
 def _is_valid_openai_origin(
     origin_header: str,
-    allowed_origins: list[str] | None = None,
+    allowed_origins: Optional[List[str]] = None,
 ) -> bool:
     """Allow only loopback http(s) origins (127.0.0.1, localhost, ::1) or explicit allowlist."""
     parsed = _parse_http_origin(origin_header)
@@ -17242,7 +17241,7 @@ class _LoopbackOpenAIHTTPServer(ThreadingHTTPServer):
 
     def __init__(
         self,
-        server_address: tuple[str, int],
+        server_address: Tuple[str, int],
         handler_cls: Any,
         owner: "OpenAILocalServer",
     ):
@@ -17311,7 +17310,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             except OSError:
                 return
 
-    def _send_openai_json(self, payload: dict[str, Any], status: int = 200) -> None:
+    def _send_openai_json(self, payload: Dict[str, Any], status: int = 200) -> None:
         try:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
@@ -17368,8 +17367,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         status: int,
         message: str,
         err_type: str = "invalid_request_error",
-        code: str | None = None,
-        param: str | None = None,
+        code: Optional[str] = None,
+        param: Optional[str] = None,
     ) -> None:
         if getattr(self, "command", "") in ("POST", "PUT", "PATCH") and status != 413:
             self._drain_small_request_body()
@@ -17730,7 +17729,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
         self._handle_chat_completions(started, body)
 
-    def _handle_embeddings(self, started: float, body: dict[str, Any]) -> None:
+    def _handle_embeddings(self, started: float, body: Dict[str, Any]) -> None:
         model_name = str(body.get("model") or "").strip()
         if not model_name:
             msg = "Missing required parameter: 'model'."
@@ -17746,7 +17745,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
 
         raw_input = body.get("input")
-        inputs: list[str] = []
+        inputs: List[str] = []
         if isinstance(raw_input, str):
             if not raw_input:
                 msg = "Invalid parameter: 'input' must be a non-empty string or list of non-empty strings."
@@ -17799,7 +17798,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             )
             return
 
-        dimensions: int | None = None
+        dimensions: Optional[int] = None
         if "dimensions" in body and body.get("dimensions") is not None:
             raw_dim = body.get("dimensions")
             if (
@@ -17854,7 +17853,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
 
         embeddings_list = res.get("embeddings") or []
-        data_items: list[dict[str, Any]] = []
+        data_items: List[Dict[str, Any]] = []
         if encoding_format == "base64":
             import struct
 
@@ -17900,7 +17899,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         )
         self._send_openai_json(resp_payload, status=200)
 
-    def _handle_chat_completions(self, started: float, body: dict[str, Any]) -> None:
+    def _handle_chat_completions(self, started: float, body: Dict[str, Any]) -> None:
         model_name = str(body.get("model") or "").strip()
         messages = body.get("messages")
         if not model_name:
@@ -17961,7 +17960,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         max_tokens_raw = body.get("max_completion_tokens")
         if max_tokens_raw is None:
             max_tokens_raw = body.get("max_tokens")
-        max_tokens: int | None = None
+        max_tokens: Optional[int] = None
         num_ctx = 4096
         if max_tokens_raw is not None:
             try:
@@ -17975,14 +17974,14 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                     max_tokens_raw,
                 )
 
-        top_p: float | None = None
+        top_p: Optional[float] = None
         if body.get("top_p") is not None:
             try:
                 top_p = max(0.0, min(1.0, float(body.get("top_p"))))
             except (TypeError, ValueError):
                 _log.debug("_handle_chat_completions: ignoring invalid top_p")
 
-        stop: list[str] | None = None
+        stop: Optional[List[str]] = None
         raw_stop = body.get("stop")
         if isinstance(raw_stop, str) and raw_stop:
             stop = [raw_stop]
@@ -17991,14 +17990,14 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             if stop_list:
                 stop = stop_list
 
-        seed: int | None = None
+        seed: Optional[int] = None
         if body.get("seed") is not None and not isinstance(body.get("seed"), bool):
             try:
                 seed = int(body.get("seed"))
             except (TypeError, ValueError):
                 _log.debug("_handle_chat_completions: ignoring invalid seed")
 
-        presence_penalty: float | None = None
+        presence_penalty: Optional[float] = None
         if body.get("presence_penalty") is not None:
             try:
                 presence_penalty = max(
@@ -18009,7 +18008,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                     "_handle_chat_completions: ignoring invalid presence_penalty"
                 )
 
-        frequency_penalty: float | None = None
+        frequency_penalty: Optional[float] = None
         if body.get("frequency_penalty") is not None:
             try:
                 frequency_penalty = max(
@@ -18082,7 +18081,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                     or "not installed" in err_msg.lower()
                     else 502
                 )
-                res_obj: dict[str, Any] = {"error": err_msg, "status": status_code}
+                res_obj: Dict[str, Any] = {"error": err_msg, "status": status_code}
             else:
                 res_obj = {
                     "content": str(reply_text or ""),
@@ -18161,7 +18160,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             completion_tokens = max(1, len(reply_text) // 4) if reply_text else 0
             total_tokens = prompt_tokens + completion_tokens
 
-        assistant_msg: dict[str, Any] = {
+        assistant_msg: Dict[str, Any] = {
             "role": "assistant",
             "content": reply_text if reply_text else (None if tool_calls else ""),
         }
@@ -18208,24 +18207,24 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         prompt_tokens: int,
         temperature: float,
         num_ctx: int,
-        ollama_messages: list[dict[str, Any]] | None = None,
-        passthrough_messages: list[dict[str, Any]] | None = None,
-        max_tokens: int | None = None,
-        top_p: float | None = None,
-        stop: list[str] | None = None,
-        seed: int | None = None,
-        presence_penalty: float | None = None,
-        frequency_penalty: float | None = None,
-        tools: list[dict[str, Any]] | None = None,
-        tool_choice: Any | None = None,
-        response_format: dict[str, Any] | None = None,
+        ollama_messages: Optional[List[Dict[str, Any]]] = None,
+        passthrough_messages: Optional[List[Dict[str, Any]]] = None,
+        max_tokens: Optional[int] = None,
+        top_p: Optional[float] = None,
+        stop: Optional[List[str]] = None,
+        seed: Optional[int] = None,
+        presence_penalty: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_choice: Optional[Any] = None,
+        response_format: Optional[Dict[str, Any]] = None,
         include_usage: bool = False,
     ) -> None:
         disconnected = [False]
         emitted_chars = [0]
         emitted_tool_calls = [False]
 
-        def _write_sse_chunk(chunk_obj: dict[str, Any]) -> None:
+        def _write_sse_chunk(chunk_obj: Dict[str, Any]) -> None:
             if disconnected[0]:
                 return
             try:
@@ -18291,7 +18290,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 }
             )
 
-        def _on_delta(delta_obj: dict[str, Any]) -> None:
+        def _on_delta(delta_obj: Dict[str, Any]) -> None:
             if disconnected[0] or not isinstance(delta_obj, dict):
                 return
             tok = delta_obj.get("content")
@@ -18325,7 +18324,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 on_token=_on_token,
                 abort_fn=lambda: disconnected[0],
             )
-            res_obj: dict[str, Any] = (
+            res_obj: Dict[str, Any] = (
                 {
                     "content": str(full_text or ""),
                     "tool_calls": [],
@@ -18472,7 +18471,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
 class OpenAILocalServer:
     """Lifecycle-managed loopback OpenAI-compatible HTTP server (127.0.0.1)."""
 
-    def __init__(self, config_path: Path | None = None) -> None:
+    def __init__(self, config_path: Optional[Path] = None) -> None:
         self._lock = threading.Lock()
         self._logs_lock = threading.Lock()
         self._config_path = config_path or (
@@ -18480,18 +18479,18 @@ class OpenAILocalServer:
         )
         self._logs: deque = deque(maxlen=_OPENAI_LOG_BUFFER_MAX)
         self._log_seq: int = 0
-        self._httpd: _LoopbackOpenAIHTTPServer | None = None
-        self._thread: threading.Thread | None = None
-        self._bound_port: int | None = None
+        self._httpd: Optional[_LoopbackOpenAIHTTPServer] = None
+        self._thread: Optional[threading.Thread] = None
+        self._bound_port: Optional[int] = None
         self._last_error: str = ""
-        self._suggested_port: int | None = None
+        self._suggested_port: Optional[int] = None
 
         self.host: str = HOST  # Strictly 127.0.0.1 (Threat T21)
         self.port: int = _OPENAI_DEFAULT_PORT
         self.require_auth: bool = True
         self.api_key: str = _generate_local_openai_api_key()
         self.cors_enabled: bool = False
-        self.cors_allowed_origins: list[str] = []
+        self.cors_allowed_origins: List[str] = []
         self.auto_start: bool = False
         self._load_config()
 
@@ -18551,10 +18550,10 @@ class OpenAILocalServer:
             and self._thread.is_alive()
         )
 
-    def list_openai_models(self) -> dict[str, Any]:
+    def list_openai_models(self) -> Dict[str, Any]:
         """Return OpenAI /v1/models payload from Ollama + installed GGUF sidecar models."""
-        seen: set[str] = set()
-        items: list[dict[str, Any]] = []
+        seen: Set[str] = set()
+        items: List[Dict[str, Any]] = []
         now_ts = int(time.time())
 
         try:
@@ -18614,7 +18613,7 @@ class OpenAILocalServer:
         token_estimate: int = 0,
         error: str = "",
         headers: Any = None,
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         with self._logs_lock:
             self._log_seq += 1
             entry = {
@@ -18635,7 +18634,7 @@ class OpenAILocalServer:
             self._logs.append(entry)
             return entry
 
-    def get_logs(self, status_filter: str = "all", limit: int = 200) -> dict[str, Any]:
+    def get_logs(self, status_filter: str = "all", limit: int = 200) -> Dict[str, Any]:
         with self._logs_lock:
             all_entries = list(self._logs)
         total = len(all_entries)
@@ -18654,12 +18653,12 @@ class OpenAILocalServer:
             "logs": filtered,
         }
 
-    def clear_logs(self) -> dict[str, Any]:
+    def clear_logs(self) -> Dict[str, Any]:
         with self._logs_lock:
             self._logs.clear()
         return {"success": True, "total": 0}
 
-    def get_status(self) -> dict[str, Any]:
+    def get_status(self) -> Dict[str, Any]:
         with self._lock:
             running = self.is_running
             active_port = (
@@ -18684,8 +18683,8 @@ class OpenAILocalServer:
 
     @staticmethod
     def _stop_listener(
-        httpd: _LoopbackOpenAIHTTPServer | None,
-        thread: threading.Thread | None,
+        httpd: Optional[_LoopbackOpenAIHTTPServer],
+        thread: Optional[threading.Thread],
     ) -> None:
         if httpd is not None:
             try:
@@ -18709,7 +18708,7 @@ class OpenAILocalServer:
         ):
             thread.join(timeout=2.0)
 
-    def _apply_staged_config(self, staged_config: dict[str, Any]) -> None:
+    def _apply_staged_config(self, staged_config: Dict[str, Any]) -> None:
         if "require_auth" in staged_config:
             self.require_auth = bool(staged_config["require_auth"])
         if "cors_enabled" in staged_config:
@@ -18724,8 +18723,8 @@ class OpenAILocalServer:
     def _unlocked_start(
         self,
         target_port: int,
-        staged_config: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
+        staged_config: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         """Bind target_port before stopping any active listener (caller holds self._lock)."""
         if self.is_running and self._bound_port == target_port:
             if staged_config is not None:
@@ -18787,7 +18786,7 @@ class OpenAILocalServer:
         self._stop_listener(old_httpd, old_thread)
         return self._unlocked_status()
 
-    def start(self, port: Any | None = None) -> dict[str, Any]:
+    def start(self, port: Optional[Any] = None) -> Dict[str, Any]:
         with self._lock:
             target_port = self.port
             if port is not None and str(port).strip() != "":
@@ -18817,7 +18816,7 @@ class OpenAILocalServer:
         self._bound_port = None
         self._stop_listener(httpd, thread)
 
-    def _unlocked_status(self) -> dict[str, Any]:
+    def _unlocked_status(self) -> Dict[str, Any]:
         running = self.is_running
         active_port = self._bound_port if running and self._bound_port else self.port
         return {
@@ -18837,14 +18836,14 @@ class OpenAILocalServer:
             "log_count": len(self._logs),
         }
 
-    def stop(self) -> dict[str, Any]:
+    def stop(self) -> Dict[str, Any]:
         with self._lock:
             self._unlocked_stop()
             self._last_error = ""
             self._suggested_port = None
             return self._unlocked_status()
 
-    def update_config(self, updates: dict[str, Any]) -> dict[str, Any]:
+    def update_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
         with self._lock:
             was_running = self.is_running
             new_port = self.port
@@ -18872,7 +18871,7 @@ class OpenAILocalServer:
                         "error": "Port must be a valid integer.",
                     }
 
-            staged_config: dict[str, Any] = {}
+            staged_config: Dict[str, Any] = {}
             if "require_auth" in updates:
                 staged_config["require_auth"] = bool(updates["require_auth"])
             if "cors_enabled" in updates:

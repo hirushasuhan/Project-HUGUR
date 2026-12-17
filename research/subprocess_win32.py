@@ -9,15 +9,15 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from typing import Any
+from typing import Any, Dict, Optional
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 _CREATE_NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010)
 
 
-def no_window_kwargs(kwargs: dict[str, Any] | None = None) -> dict[str, Any]:
+def no_window_kwargs(kwargs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Return a copy of subprocess kwargs with hidden console window flags on Windows."""
-    out: dict[str, Any] = dict(kwargs or {})
+    out: Dict[str, Any] = dict(kwargs or {})
     if sys.platform != "win32":
         return out
 

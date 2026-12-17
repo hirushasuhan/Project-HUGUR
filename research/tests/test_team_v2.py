@@ -11,6 +11,7 @@ Verifies:
 import tempfile
 import unittest
 from pathlib import Path
+from typing import List
 
 try:
     from research.multi_agent import MultiAgentTeam, TeamRoleModelRegistry
@@ -105,7 +106,7 @@ class TestExplorerSubagent(unittest.TestCase):
             # Record files before exploration
             before_files = sorted([f.name for f in p_dir.iterdir()])
 
-            def mock_explorer_exec(argv: list[str]) -> int:
+            def mock_explorer_exec(argv: List[str]) -> int:
                 print(
                     "Codebase Map:\n- engine.py: PhysicsEngine applies gravitational impulse\n- app.js: renderFLIRCCTV initializes canvas"
                 )
@@ -139,7 +140,7 @@ class TestPlannerSubagent(unittest.TestCase):
             (p_dir / "index.html").write_text("<div>App</div>", encoding="utf-8")
             (p_dir / "script.js").write_text("console.log('init');", encoding="utf-8")
 
-            def mock_planner_exec(argv: list[str]) -> int:
+            def mock_planner_exec(argv: List[str]) -> int:
                 print(
                     "Architectural Milestones:\n"
                     "1. Define game loop\n"
@@ -173,7 +174,7 @@ class TestRuntimeDebuggerSubagent(unittest.TestCase):
                 "function shoot() { return null.fire(); }", encoding="utf-8"
             )
 
-            def mock_debug_exec(argv: list[str]) -> int:
+            def mock_debug_exec(argv: List[str]) -> int:
                 print(
                     "Hypothesis Analysis:\n"
                     "H1: Null pointer exception when weapon instance is uninitialized\n"
@@ -225,7 +226,7 @@ class TestCollaborativeWorkflowV2(unittest.TestCase):
             p_dir = Path(td)
             (p_dir / "script.js").write_text("// baseline script", encoding="utf-8")
 
-            def mock_sdlc_exec(argv: list[str]) -> int:
+            def mock_sdlc_exec(argv: List[str]) -> int:
                 prompt_text = " ".join(argv)
                 if "qa_engineer" in prompt_text.lower():
                     # QA flags issue requiring revision

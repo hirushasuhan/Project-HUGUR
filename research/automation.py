@@ -21,9 +21,8 @@ import subprocess
 import sys
 import urllib.parse
 import webbrowser
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from research.subprocess_win32 import no_window_kwargs
@@ -34,7 +33,7 @@ except ImportError:
 _EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 _URL_RE = re.compile(r"\b((?:https?://|www\.)[^\s<>'\"]+)\b", re.IGNORECASE)
 
-_WEB_SHORTCUTS: dict[str, str] = {
+_WEB_SHORTCUTS: Dict[str, str] = {
     "gmail": "https://mail.google.com/",
     "mail": "https://mail.google.com/",
     "youtube": "https://www.youtube.com/",
@@ -55,7 +54,7 @@ _WEB_SHORTCUTS: dict[str, str] = {
 }
 
 # Strict allowlist of safe user-facing desktop applications (no shell=True).
-_APP_ALLOWLIST: dict[str, tuple[str, list[str]]] = {
+_APP_ALLOWLIST: Dict[str, Tuple[str, List[str]]] = {
     "notepad": ("Notepad", ["notepad.exe"]),
     "note pad": ("Notepad", ["notepad.exe"]),
     "calculator": ("Calculator", ["calc.exe"]),
@@ -103,7 +102,7 @@ _APP_ALLOWLIST: dict[str, tuple[str, list[str]]] = {
     ),
 }
 
-_FOLDER_MAP: dict[str, str] = {
+_FOLDER_MAP: Dict[str, str] = {
     "downloads": "Downloads",
     "download": "Downloads",
     "desktop": "Desktop",
@@ -195,7 +194,7 @@ def build_compose_url(
     """Build a browser compose URL with pre-filled To, Subject, and Body."""
     prov = (provider or "gmail").strip().lower()
     if prov == "outlook":
-        params: dict[str, str] = {}
+        params: Dict[str, str] = {}
         if to:
             params["to"] = to
         if subject:
@@ -286,7 +285,7 @@ def copy_to_clipboard(text: str) -> bool:
     return False
 
 
-def parse_email_intent(prompt: str) -> dict[str, str]:
+def parse_email_intent(prompt: str) -> Dict[str, str]:
     """Extract recipient, provider, subject hint, and topic from natural email text."""
     text = (prompt or "").strip()
     lower = text.lower()
@@ -365,7 +364,7 @@ def parse_email_intent(prompt: str) -> dict[str, str]:
     }
 
 
-def _build_fallback_email(prompt: str, parsed: dict[str, str]) -> tuple[str, str]:
+def _build_fallback_email(prompt: str, parsed: Dict[str, str]) -> Tuple[str, str]:
     """Build a crisp deterministic subject & body when local AI is unavailable or fails."""
     explicit_subj = parsed.get("explicit_subject", "").strip()
     explicit_body = parsed.get("explicit_body", "").strip()
@@ -456,7 +455,7 @@ def _is_repetitive_or_corrupt_draft(subject: str, body: str) -> bool:
     return False
 
 
-def _parse_ai_email_draft(raw_text: str) -> tuple[str, str] | None:
+def _parse_ai_email_draft(raw_text: str) -> Optional[Tuple[str, str]]:
     """Parse SUBJECT: ... and BODY: ... from AI output with sanity/loop checks."""
     if not raw_text or not raw_text.strip():
         return None
@@ -475,11 +474,11 @@ def _parse_ai_email_draft(raw_text: str) -> tuple[str, str] | None:
 
 def compose_email_with_model(
     prompt: str,
-    parsed: dict[str, str] | None = None,
+    parsed: Optional[Dict[str, str]] = None,
     stream: Any = None,
-    executor: Callable[[list[str]], int] | None = None,
-    model_fn: Callable[[str], str] | None = None,
-) -> tuple[str, str, bool]:
+    executor: Optional[Callable[[List[str]], int]] = None,
+    model_fn: Optional[Callable[[str], str]] = None,
+) -> Tuple[str, str, bool]:
     """Draft email subject and body using local AI when reachable, else fallback.
 
     Returns (subject, body, used_ai).
@@ -550,7 +549,7 @@ def open_email_compose(
     provider: str = "gmail",
     recipient_hint: str = "",
     stream: Any = None,
-) -> tuple[bool, str]:
+) -> Tuple[bool, str]:
     """Open the user's browser with a pre-filled email compose window."""
     url = build_compose_url(to=to, subject=subject, body=body, provider=provider)
     copied = copy_to_clipboard(body) if body else False
@@ -590,7 +589,7 @@ def open_email_compose(
     return bool(opened), msg
 
 
-def _resolve_executable(cmd_args: list[str]) -> list[str]:
+def _resolve_executable(cmd_args: List[str]) -> List[str]:
     """Resolve executable path on Windows if bare binary name is not in PATH."""
     if not cmd_args:
         return cmd_args
@@ -613,7 +612,7 @@ def _resolve_executable(cmd_args: list[str]) -> list[str]:
     local_app_data = os.environ.get("LOCALAPPDATA", "")
     app_data = os.environ.get("APPDATA", "")
 
-    candidates_map: dict[str, list[str]] = {
+    candidates_map: Dict[str, List[str]] = {
         "chrome.exe": [
             os.path.join(prog_files, r"Google\Chrome\Application\chrome.exe"),
             os.path.join(prog_files_x86, r"Google\Chrome\Application\chrome.exe"),
@@ -670,7 +669,7 @@ def _resolve_executable(cmd_args: list[str]) -> list[str]:
     return cmd_args
 
 
-def _launch_app(app_key: str) -> tuple[bool, str]:
+def _launch_app(app_key: str) -> Tuple[bool, str]:
     """Launch an allowlisted desktop app via subprocess (never shell=True)."""
     entry = _APP_ALLOWLIST.get(app_key)
     if not entry:
@@ -694,7 +693,7 @@ def _launch_app(app_key: str) -> tuple[bool, str]:
         return False, f"Failed to launch {label}: {exc}"
 
 
-def _open_notepad_and_type(text: str) -> tuple[bool, str]:
+def _open_notepad_and_type(text: str) -> Tuple[bool, str]:
     """Open Notepad and paste/type text safely via clipboard + SendKeys (no shell injection)."""
     copied = copy_to_clipboard(text)
     ok, launch_msg = _launch_app("notepad")
@@ -741,7 +740,7 @@ def _open_notepad_and_type(text: str) -> tuple[bool, str]:
     return True, f"Opened Notepad{clip_note}."
 
 
-def _open_user_folder(folder_key: str) -> tuple[bool, str]:
+def _open_user_folder(folder_key: str) -> Tuple[bool, str]:
     rel = _FOLDER_MAP.get(folder_key)
     if not rel:
         return False, f"Unknown folder '{folder_key}'."
@@ -768,7 +767,7 @@ def _open_user_folder(folder_key: str) -> tuple[bool, str]:
         return False, f"Could not open folder {target}: {exc}"
 
 
-def _open_url(url: str, label: str | None = None) -> tuple[bool, str]:
+def _open_url(url: str, label: Optional[str] = None) -> Tuple[bool, str]:
     target = url.strip()
     if target.lower().startswith("www."):
         target = "https://" + target
@@ -814,9 +813,9 @@ def _extract_weather_query(text: str) -> str:
 def _extract_messaging_fields(
     prompt: str,
     slash_pattern: str,
-    reserved_words: tuple[str, ...],
+    reserved_words: Tuple[str, ...],
     filler_words: str,
-) -> dict[str, str]:
+) -> Dict[str, str]:
     """Shared parser for messaging apps (WhatsApp, Telegram): extracts phone, @handle, contact, message."""
     raw = (prompt or "").strip()
     text = re.sub(slash_pattern, "", raw, flags=re.IGNORECASE).strip()
@@ -871,7 +870,7 @@ def _extract_messaging_fields(
     }
 
 
-def parse_whatsapp_intent(prompt: str) -> dict[str, str]:
+def parse_whatsapp_intent(prompt: str) -> Dict[str, str]:
     """Parse WhatsApp recipient (contact name or phone) and message from text."""
     res = _extract_messaging_fields(
         prompt,
@@ -899,7 +898,7 @@ def parse_whatsapp_intent(prompt: str) -> dict[str, str]:
     }
 
 
-def parse_telegram_intent(prompt: str) -> dict[str, str]:
+def parse_telegram_intent(prompt: str) -> Dict[str, str]:
     """Parse Telegram recipient (@username, contact name, or phone) and message from text."""
     return _extract_messaging_fields(
         prompt,
@@ -927,7 +926,7 @@ def open_whatsapp(
     phone: str = "",
     message: str = "",
     stream: Any = None,
-) -> tuple[bool, str]:
+) -> Tuple[bool, str]:
     """Open WhatsApp Desktop application or fallback to web, pre-filling contact/message."""
     copied = copy_to_clipboard(message) if message else False
 
@@ -1058,7 +1057,7 @@ def open_telegram(
     message: str = "",
     trigger_ui_search: bool = True,
     stream: Any = None,
-) -> tuple[bool, str]:
+) -> Tuple[bool, str]:
     """Open Telegram Desktop app (exe or tg: URI) or fallback to Telegram Web, staging contact/message."""
     copied = copy_to_clipboard(message) if message else False
 
@@ -1195,8 +1194,8 @@ def open_telegram(
 
 
 def parse_automation_intent(
-    prompt: str, sub_action: str | None = None
-) -> dict[str, Any] | None:
+    prompt: str, sub_action: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
     """Detect whether a prompt should trigger computer/browser automation.
 
     Returns an intent dict {'kind': ...} or None if the prompt is normal chat/coding.
@@ -1569,11 +1568,11 @@ def parse_automation_intent(
 
 def execute_automation_task(
     prompt: str,
-    sub_action: str | None = None,
+    sub_action: Optional[str] = None,
     stream: Any = sys.stdout,
-    executor: Callable[[list[str]], int] | None = None,
-    model_fn: Callable[[str], str] | None = None,
-) -> tuple[bool, str]:
+    executor: Optional[Callable[[List[str]], int]] = None,
+    model_fn: Optional[Callable[[str], str]] = None,
+) -> Tuple[bool, str]:
     """Execute a computer or browser automation instruction safely."""
     raw = (prompt or "").strip()
     if (

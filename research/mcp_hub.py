@@ -14,10 +14,9 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
     from research import credential_store, mcp_client
@@ -28,7 +27,7 @@ else:
     from capabilities import Risk, ToolRequest
 
 
-BUILTIN_MCP_REGISTRY_CATALOG: list[dict[str, Any]] = [
+BUILTIN_MCP_REGISTRY_CATALOG: List[Dict[str, Any]] = [
     {
         "id": "github-mcp-official",
         "name": "github-mcp",
@@ -299,11 +298,11 @@ BUILTIN_MCP_REGISTRY_CATALOG: list[dict[str, Any]] = [
 class MCPVaultManager:
     """Stores MCP server bearer/PAT credentials encrypted with DPAPI (or 0o600 on POSIX)."""
 
-    def __init__(self, vault_path: Path | None = None) -> None:
+    def __init__(self, vault_path: Optional[Path] = None) -> None:
         self.vault_path = vault_path or (Path.home() / ".pai" / "mcp_vault.json")
         self._lock = threading.Lock()
 
-    def _load_raw(self) -> dict[str, str]:
+    def _load_raw(self) -> Dict[str, str]:
         if not self.vault_path.is_file():
             return {}
         try:
@@ -326,7 +325,7 @@ class MCPVaultManager:
                 self.vault_path, json.dumps(cur, indent=2)
             )
 
-    def get_secret(self, ref_name: str) -> str | None:
+    def get_secret(self, ref_name: str) -> Optional[str]:
         clean_ref = re.sub(r"[^a-zA-Z0-9_\-:.]", "_", (ref_name or "").strip())
         if not clean_ref:
             return None
@@ -351,7 +350,7 @@ class MCPVaultManager:
             )
             return True
 
-    def list_refs(self) -> list[str]:
+    def list_refs(self) -> List[str]:
         with self._lock:
             return sorted(self._load_raw().keys())
 
@@ -368,7 +367,7 @@ class ToolFirewallRecord:
     tainted: bool
     duration_ms: float = 0.0
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
 
@@ -385,7 +384,7 @@ class ToolIndex:
         self._hub = hub
 
     def compact_index_prompt(
-        self, max_chars: int = 1200, allowed_toolsets: Sequence[str] | None = None
+        self, max_chars: int = 1200, allowed_toolsets: Optional[Sequence[str]] = None
     ) -> str:
         """Builds a compact (~20-40 token/server) catalog for LLM system prompts, optionally scoped by role toolsets."""
         servers = self._hub.get_live_clients()
@@ -394,7 +393,7 @@ class ToolIndex:
         allowed_set = {
             str(x).strip().lower() for x in (allowed_toolsets or ()) if str(x).strip()
         }
-        lines: list[str] = [
+        lines: List[str] = [
             "Connected MCP Capability Servers (use pai_search_tools / pai_describe_tool before calling):"
         ]
         total = len(lines[0])
@@ -433,16 +432,16 @@ class ToolIndex:
     def search_tools(
         self,
         query: str = "",
-        server: str | None = None,
+        server: Optional[str] = None,
         limit: int = 10,
-        allowed_toolsets: Sequence[str] | None = None,
-    ) -> list[dict[str, Any]]:
+        allowed_toolsets: Optional[Sequence[str]] = None,
+    ) -> List[Dict[str, Any]]:
         """Searches connected MCP servers cleanly returning concise descriptors scoped by optional role toolsets."""
         tokens = [tok for tok in re.findall(r"[a-zA-Z0-9_]{2,}", (query or "").lower())]
         allowed_set = {
             str(x).strip().lower() for x in (allowed_toolsets or ()) if str(x).strip()
         }
-        matches: list[tuple[int, dict[str, Any]]] = []
+        matches: List[Tuple[int, Dict[str, Any]]] = []
         clients = self._hub.get_live_clients()
         for s_name, client in clients.items():
             if server and s_name != server:
@@ -482,15 +481,15 @@ class ToolIndex:
 
     def to_openai_function_tools(
         self,
-        server: str | None = None,
-        allowed_toolsets: Sequence[str] | None = None,
+        server: Optional[str] = None,
+        allowed_toolsets: Optional[Sequence[str]] = None,
         limit: int = 24,
-    ) -> list[dict[str, Any]]:
+    ) -> List[Dict[str, Any]]:
         """Converts connected MCP tools into bounded OpenAI-compatible function-calling schemas."""
         allowed_set = {
             str(x).strip().lower() for x in (allowed_toolsets or ()) if str(x).strip()
         }
-        out: list[dict[str, Any]] = []
+        out: List[Dict[str, Any]] = []
         for s_name, client in sorted(self._hub.get_live_clients().items()):
             if server and s_name != server:
                 continue
@@ -520,7 +519,7 @@ class ToolIndex:
                     return out
         return out
 
-    def describe_tool(self, server: str, tool_name: str) -> dict[str, Any] | None:
+    def describe_tool(self, server: str, tool_name: str) -> Optional[Dict[str, Any]]:
         """Hydrates the full JSON inputSchema for one tool on demand."""
         client = self._hub.get_live_clients().get(server)
         if not client:
@@ -545,19 +544,19 @@ class MCPHubManager:
 
     def __init__(
         self,
-        config_path: Path | None = None,
-        vault: MCPVaultManager | None = None,
-        offline_check_fn: Callable[[], bool] | None = None,
+        config_path: Optional[Path] = None,
+        vault: Optional[MCPVaultManager] = None,
+        offline_check_fn: Optional[Callable[[], bool]] = None,
     ) -> None:
         self.config_path = config_path or (Path.home() / ".pai" / "mcp_servers.json")
         self.vault = vault or MCPVaultManager()
         self.offline_check_fn = offline_check_fn
         self._lock = threading.Lock()
-        self._firewall_log: list[ToolFirewallRecord] = []
-        self._clients: dict[str, mcp_client.MCPClient] = {}
+        self._firewall_log: List[ToolFirewallRecord] = []
+        self._clients: Dict[str, mcp_client.MCPClient] = {}
         self.tool_index = ToolIndex(self)
 
-    def get_live_clients(self) -> dict[str, mcp_client.MCPClient]:
+    def get_live_clients(self) -> Dict[str, mcp_client.MCPClient]:
         with self._lock:
             return dict(self._clients)
 
@@ -587,12 +586,12 @@ class MCPHubManager:
             if len(self._firewall_log) > 250:
                 self._firewall_log = self._firewall_log[-250:]
 
-    def get_firewall_log(self, limit: int = 50) -> list[dict[str, Any]]:
+    def get_firewall_log(self, limit: int = 50) -> List[Dict[str, Any]]:
         with self._lock:
             return [r.to_dict() for r in reversed(self._firewall_log[-max(1, limit) :])]
 
     @staticmethod
-    def build_policy_from_config(cfg: dict[str, Any]) -> mcp_client.MCPServerPolicy:
+    def build_policy_from_config(cfg: Dict[str, Any]) -> mcp_client.MCPServerPolicy:
         cmd_or_url = str(cfg.get("command") or cfg.get("url") or "").strip()
         is_loopback = mcp_client._is_loopback_http_url(cmd_or_url)
         return mcp_client.MCPServerPolicy(
@@ -613,13 +612,13 @@ class MCPHubManager:
 
     @staticmethod
     def _build_runtime_env_and_args(
-        cfg: dict[str, Any],
-        cmd_tokens: list[str],
-        secret_value: str | None,
-    ) -> tuple[list[str], dict[str, str]]:
+        cfg: Dict[str, Any],
+        cmd_tokens: List[str],
+        secret_value: Optional[str],
+    ) -> Tuple[List[str], Dict[str, str]]:
         """Applies GitHub MCP toolset/read-only/lockdown flags and vaulted env vars safely."""
         tokens = list(cmd_tokens)
-        env: dict[str, str] = {}
+        env: Dict[str, str] = {}
         name_low = str(cfg.get("name", "")).lower()
         is_github_mcp = "github" in name_low or any(
             "github-mcp-server" in t for t in tokens
@@ -648,10 +647,10 @@ class MCPHubManager:
 
     def connect_server_config(
         self,
-        cfg: dict[str, Any],
-        confirm_fn: Callable[[ToolRequest], bool] | None = None,
+        cfg: Dict[str, Any],
+        confirm_fn: Optional[Callable[[ToolRequest], bool]] = None,
         allow_unpinned: bool = False,
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         """Connects a single configured MCP server live, returning tool/resource/prompt counts."""
         name = str(cfg.get("name") or "").strip()
         transport_kind = str(cfg.get("transport") or "stdio").strip().lower()
@@ -728,8 +727,8 @@ class MCPHubManager:
             client.close()
             raise
 
-        old_hub: mcp_client.MCPClient | None = None
-        old_reg: mcp_client.MCPClient | None = None
+        old_hub: Optional[mcp_client.MCPClient] = None
+        old_reg: Optional[mcp_client.MCPClient] = None
         with self._lock:
             existing_hub = self._clients.get(name)
             if existing_hub is not None and existing_hub is not client:
@@ -780,8 +779,8 @@ class MCPHubManager:
 
     def register_client_for_session(self, client: mcp_client.MCPClient) -> None:
         """Registers an already-instantiated MCPClient (e.g. in-process WindowsMCP or test double)."""
-        old_hub: mcp_client.MCPClient | None = None
-        old_reg: mcp_client.MCPClient | None = None
+        old_hub: Optional[mcp_client.MCPClient] = None
+        old_reg: Optional[mcp_client.MCPClient] = None
         with self._lock:
             existing_hub = self._clients.get(client.name)
             if existing_hub is not None and existing_hub is not client:
@@ -819,9 +818,9 @@ class MCPHubManager:
         self,
         server: str,
         tool_name: str,
-        arguments: dict[str, Any],
+        arguments: Dict[str, Any],
         tainted: bool = False,
-        confirm: Callable[[ToolRequest], bool] | None = None,
+        confirm: Optional[Callable[[ToolRequest], bool]] = None,
     ) -> mcp_client.MCPToolResult:
         """Executes an MCP tool through server policy, HITL confirmation, and ToolFirewall audit log."""
         t0 = time.perf_counter()
@@ -862,7 +861,7 @@ class MCPHubManager:
             raise
 
     @staticmethod
-    def search_registry_catalog(query: str = "") -> list[dict[str, Any]]:
+    def search_registry_catalog(query: str = "") -> List[Dict[str, Any]]:
         """Searches the offline curated GitHub-starred MCP Registry catalog (no unrequested network calls)."""
         q = (query or "").strip().lower()
         items = [dict(item) for item in BUILTIN_MCP_REGISTRY_CATALOG]
@@ -885,7 +884,7 @@ class MCPHubManager:
 
     def sync_github_verified_catalog(
         self, query: str = "", timeout: float = 6.0
-    ) -> tuple[bool, list[dict[str, Any]], str]:
+    ) -> Tuple[bool, List[Dict[str, Any]], str]:
         """Refreshes star counts & discovers high-star GitHub MCP servers under strict air-gap/SSRF guards."""
         if self.offline_check_fn is not None and not self.offline_check_fn():
             return (
@@ -910,7 +909,7 @@ class MCPHubManager:
         import urllib.request
 
         catalog = self.search_registry_catalog(query)
-        by_repo: dict[str, dict[str, Any]] = {
+        by_repo: Dict[str, Dict[str, Any]] = {
             str(it.get("source") or "").lower(): it
             for it in catalog
             if "/" in str(it.get("source") or "")

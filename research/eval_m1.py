@@ -6,7 +6,7 @@ Measures pass@1 baseline on the frozen 20 hand-crafted coding tasks.
 import json
 import os
 import time
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple
 
 from eval_m1_dataset import TASKS
 from hardware_telemetry import HardwareBudget
@@ -21,8 +21,8 @@ from safe_code_runner import run_isolated_task_eval
 
 
 def run_single_task_eval(
-    code_str: str, entry_point: str, hidden_tests: list[Any], timeout_sec: float = 3.0
-) -> tuple[bool, str]:
+    code_str: str, entry_point: str, hidden_tests: List[Any], timeout_sec: float = 3.0
+) -> Tuple[bool, str]:
     """Executes generated code in an isolated subprocess sandbox and runs hidden tests."""
     for idx, test_fn in enumerate(hidden_tests):
         passed, msg = run_isolated_task_eval(
@@ -36,9 +36,9 @@ def run_single_task_eval(
 def evaluate_model(
     reasoner: Any,
     model_name: str,
-    tasks: list[dict[str, Any]],
-    output_dir: str | None = None,
-) -> dict[str, Any]:
+    tasks: List[Dict[str, Any]],
+    output_dir: Optional[str] = None,
+) -> Dict[str, Any]:
     print("\n=======================================================")
     print(f"Evaluating model: {model_name} on {len(tasks)} tasks...")
     print("=======================================================")

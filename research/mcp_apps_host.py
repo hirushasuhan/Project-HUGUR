@@ -14,10 +14,9 @@ from __future__ import annotations
 
 import html
 import re
-from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from typing import Any
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
 if __package__ == "research":
@@ -47,11 +46,11 @@ DEFAULT_CSP_HEADER = (
 
 @dataclass
 class McpAppCspConfig:
-    connect_domains: list[str] = field(default_factory=list)
-    resource_domains: list[str] = field(default_factory=list)
-    frame_domains: list[str] = field(default_factory=list)
+    connect_domains: List[str] = field(default_factory=list)
+    resource_domains: List[str] = field(default_factory=list)
+    frame_domains: List[str] = field(default_factory=list)
 
-    def to_meta(self) -> dict[str, list[str]]:
+    def to_meta(self) -> Dict[str, List[str]]:
         return {
             "connectDomains": list(self.connect_domains),
             "resourceDomains": list(self.resource_domains),
@@ -68,7 +67,7 @@ class McpUiResource:
     mime_type: str = MCP_APP_MIME
     csp: McpAppCspConfig = field(default_factory=McpAppCspConfig)
 
-    def to_descriptor(self) -> dict[str, Any]:
+    def to_descriptor(self) -> Dict[str, Any]:
         return {
             "uri": self.uri,
             "title": self.title,
@@ -224,7 +223,7 @@ def normalize_loopback_csp_origin(domain: Any) -> str:
     return f"{scheme}://{host}"
 
 
-def validate_ui_resource(res: McpUiResource) -> tuple[bool, str]:
+def validate_ui_resource(res: McpUiResource) -> Tuple[bool, str]:
     """Validates URI, MIME, 10 MiB size cap, and strict CSP invariants (`T50`)."""
     if not _UI_URI_RE.match(res.uri or ""):
         return (
@@ -274,7 +273,7 @@ def build_csp_header(csp: McpAppCspConfig) -> str:
     )
 
 
-def _is_csp_http_equiv(attrs: Sequence[tuple[str, str | None]]) -> bool:
+def _is_csp_http_equiv(attrs: Sequence[Tuple[str, Optional[str]]]) -> bool:
     for attr_name, attr_val in attrs:
         if (attr_name or "").strip().lower() != "http-equiv":
             continue
@@ -311,23 +310,23 @@ class _CspHtmlScanner(HTMLParser):
     def __init__(self, raw_html: str) -> None:
         super().__init__(convert_charrefs=False)
         self._raw = raw_html
-        self._line_starts: list[int] = [0]
+        self._line_starts: List[int] = [0]
         idx = raw_html.find("\n")
         while idx != -1:
             self._line_starts.append(idx + 1)
             idx = raw_html.find("\n", idx + 1)
         self._inert_depth = 0
-        self.remove_spans: list[tuple[int, int]] = []
-        self.first_head_end: int | None = None
-        self.first_html_end: int | None = None
-        self.first_doctype_end: int | None = None
+        self.remove_spans: List[Tuple[int, int]] = []
+        self.first_head_end: Optional[int] = None
+        self.first_html_end: Optional[int] = None
+        self.first_doctype_end: Optional[int] = None
 
     def _pos_to_index(self) -> int:
         lineno, col = self.getpos()
         line_idx = max(0, min(lineno - 1, len(self._line_starts) - 1))
         return self._line_starts[line_idx] + col
 
-    def _tag_span(self) -> tuple[int, int] | None:
+    def _tag_span(self) -> Optional[Tuple[int, int]]:
         tag_text = self.get_starttag_text()
         if not tag_text:
             return None
@@ -338,7 +337,7 @@ class _CspHtmlScanner(HTMLParser):
         return start, end
 
     def _record_tag(
-        self, tag: str, attrs: list[tuple[str, str | None]], *, is_self_closing: bool
+        self, tag: str, attrs: List[Tuple[str, Optional[str]]], *, is_self_closing: bool
     ) -> None:
         low = tag.lower()
         if low in self._INERT_CONTAINER_ELEMENTS:
@@ -358,10 +357,12 @@ class _CspHtmlScanner(HTMLParser):
         elif low == "html" and self.first_html_end is None:
             self.first_html_end = end
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
         self._record_tag(tag, attrs, is_self_closing=False)
 
-    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+    def handle_startendtag(
+        self, tag: str, attrs: List[Tuple[str, Optional[str]]]
+    ) -> None:
         self._record_tag(tag, attrs, is_self_closing=True)
 
     def handle_endtag(self, tag: str) -> None:
@@ -417,7 +418,7 @@ def inject_csp_meta(html_content: str, csp_header: str) -> str:
         insert_pos = 0
         insert_text = f"{meta_tag}\n"
 
-    chunks: list[str] = []
+    chunks: List[str] = []
     cursor = 0
     inserted = False
     for start, end in sorted(scanner.remove_spans):
@@ -775,11 +776,11 @@ class McpAppsHostManager:
     """Registry and secure dispatcher for SEP-1865 `ui://` workstation panes."""
 
     def __init__(self) -> None:
-        self._resources: dict[str, McpUiResource] = {}
-        self._tool_handlers: dict[
-            str, tuple[bool, Callable[[dict[str, Any]], dict[str, Any]]]
+        self._resources: Dict[str, McpUiResource] = {}
+        self._tool_handlers: Dict[
+            str, Tuple[bool, Callable[[Dict[str, Any]], Dict[str, Any]]]
         ] = {}
-        self._feedback_notes: list[dict[str, Any]] = []
+        self._feedback_notes: List[Dict[str, Any]] = []
         self._register_defaults()
 
     def _register_defaults(self) -> None:
@@ -831,7 +832,7 @@ class McpAppsHostManager:
             handler=self._default_save_eval_feedback,
         )
 
-    def _default_save_eval_feedback(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _default_save_eval_feedback(self, args: Dict[str, Any]) -> Dict[str, Any]:
         note = ingest.defang_envelope_markers(str(args.get("note") or "")[:600])
         if ingest.scan_secret_content(note) is not None:
             raise ValueError("Blocked secret-bearing eval note.")
@@ -851,14 +852,14 @@ class McpAppsHostManager:
         name: str,
         *,
         destructive: bool,
-        handler: Callable[[dict[str, Any]], dict[str, Any]],
+        handler: Callable[[Dict[str, Any]], Dict[str, Any]],
     ) -> None:
         self._tool_handlers[str(name)] = (bool(destructive), handler)
 
-    def list_resources(self) -> list[dict[str, Any]]:
+    def list_resources(self) -> List[Dict[str, Any]]:
         return [r.to_descriptor() for r in self._resources.values()]
 
-    def get_resource_payload(self, uri: str) -> dict[str, Any] | None:
+    def get_resource_payload(self, uri: str) -> Optional[Dict[str, Any]]:
         res = self._resources.get(uri)
         if not res:
             return None
@@ -875,10 +876,10 @@ class McpAppsHostManager:
     def dispatch_app_tool_call(
         self,
         tool_name: str,
-        arguments: dict[str, Any] | None = None,
+        arguments: Optional[Dict[str, Any]] = None,
         *,
         confirm: bool = False,
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         """Executes an MCP App `callServerTool` request with HITL enforcement (`T50`)."""
         if tool_name not in self._tool_handlers:
             return {"ok": False, "error": f"Unknown MCP App tool '{tool_name}'."}

@@ -1,5 +1,5 @@
 # Personal Agentic AI - Research Prototype dependencies
-# The prototype runs on the Python standard library alone (Python 3.12+; developed on 3.14):
+# The prototype runs on the Python standard library alone (Python 3.8+; developed on 3.14):
 #   ctypes (Win32 APIs), socket/ssl/urllib (ingestion), html.parser, tracemalloc, hashlib (updater), unittest.
 #
 # OPTIONAL

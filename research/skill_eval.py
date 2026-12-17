@@ -10,9 +10,8 @@ from __future__ import annotations
 import math
 import random
 import re
-from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
     from research import ingest
@@ -29,7 +28,7 @@ class ExpectationResult:
     evidence: str
     discriminating: bool = True
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
 
@@ -41,10 +40,10 @@ class SkillBenchmarkRun:
     pass_rate: float
     tokens_used: int
     duration_ms: float
-    expectations: list[ExpectationResult] = field(default_factory=list)
-    eval_critique: list[str] = field(default_factory=list)
+    expectations: List[ExpectationResult] = field(default_factory=list)
+    eval_critique: List[str] = field(default_factory=list)
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
 
@@ -55,11 +54,11 @@ class TriggerEvalReport:
     false_positive_rate: float
     heldout_accuracy: float
     passed_slo: bool
-    false_positives: list[str] = field(default_factory=list)
-    false_negatives: list[str] = field(default_factory=list)
+    false_positives: List[str] = field(default_factory=list)
+    false_negatives: List[str] = field(default_factory=list)
     refined_description: str = ""
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
 
@@ -69,7 +68,7 @@ class SkillGrader:
     @staticmethod
     def _match_assertion_deterministic(
         output_text: str, assertion: str
-    ) -> tuple[bool, str]:
+    ) -> Tuple[bool, str]:
         out = str(output_text or "")
         low_out = out.lower()
         clean_a = str(assertion or "").strip()
@@ -156,10 +155,10 @@ class SkillGrader:
         configuration: str = "with_skill",
         run_number: int = 1,
         duration_ms: float = 0.0,
-        baseline_output: str | None = None,
+        baseline_output: Optional[str] = None,
     ) -> SkillBenchmarkRun:
-        results: list[ExpectationResult] = []
-        critiques: list[str] = []
+        results: List[ExpectationResult] = []
+        critiques: List[str] = []
         passed_cnt = 0
 
         for ast_text in assertions:
@@ -205,7 +204,7 @@ class SkillGrader:
         assertions: Sequence[str],
         *,
         seed: int = 42,
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         """Randomizes A/B presentation before scoring to suppress positional bias."""
         rng = random.Random(seed)
         swapped = rng.choice([True, False])
@@ -236,15 +235,15 @@ class SkillGrader:
         }
 
     @staticmethod
-    def aggregate_benchmark(runs: Sequence[SkillBenchmarkRun]) -> dict[str, Any]:
-        grouped: dict[str, list[SkillBenchmarkRun]] = {
+    def aggregate_benchmark(runs: Sequence[SkillBenchmarkRun]) -> Dict[str, Any]:
+        grouped: Dict[str, List[SkillBenchmarkRun]] = {
             "with_skill": [],
             "without_skill": [],
         }
         for r in runs:
             grouped.setdefault(r.configuration, []).append(r)
 
-        def _stats(vals: list[float]) -> dict[str, float]:
+        def _stats(vals: List[float]) -> Dict[str, float]:
             if not vals:
                 return {"mean": 0.0, "stddev": 0.0, "n": 0}
             mean = sum(vals) / len(vals)
@@ -303,7 +302,7 @@ class TriggerOptimizer:
         description: str,
         positive_queries: Sequence[str],
         negative_near_miss_queries: Sequence[str],
-        scanner_fn: Callable[[str], dict[str, Any]] | None = None,
+        scanner_fn: Optional[Callable[[str], Dict[str, Any]]] = None,
     ) -> TriggerEvalReport:
         """Filters near-miss keywords and checks candidates fail-closed through PluginScanner."""
         if ingest.scan_secret_content(description) is not None:

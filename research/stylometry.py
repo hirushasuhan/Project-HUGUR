@@ -19,6 +19,7 @@ import re
 import statistics
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import List, Optional
 
 # AI cliché words to track and avoid
 AI_CLICHE_WORDS = {
@@ -90,12 +91,12 @@ def strip_quoted_tails_and_signatures(text: str) -> str:
     return text.strip()
 
 
-def tokenize(text: str) -> list[str]:
+def tokenize(text: str) -> List[str]:
     """Extracts lowercase words, including Unicode characters and internal apostrophes."""
     return [w.lower() for w in re.findall(r"[^\W\d_]+(?:['’][^\W\d_]+)*", text)]
 
 
-def split_sentences(text: str) -> list[str]:
+def split_sentences(text: str) -> List[str]:
     """Splits text into sentences based on punctuation and paragraph breaks."""
     raw = re.split(r"(?<=[.!?])\s+|\n{2,}", text)
     return [s.strip() for s in raw if re.search(r"\w", s)]
@@ -111,8 +112,8 @@ class StylometricMetrics:
     contraction_rate_per_100: float
     bullet_rate_per_1000_words: float
     ai_cliche_density_per_1000: float
-    preferred_greeting: str | None = None
-    preferred_sign_off: str | None = None
+    preferred_greeting: Optional[str] = None
+    preferred_sign_off: Optional[str] = None
     preferred_tone: str = "concise, warm, direct"
 
 
@@ -121,8 +122,8 @@ class WritingVoiceProfile:
     user_id: str
     sample_count: int
     metrics: StylometricMetrics
-    guidelines: list[str] = field(default_factory=list)
-    forbidden_words: list[str] = field(default_factory=list)
+    guidelines: List[str] = field(default_factory=list)
+    forbidden_words: List[str] = field(default_factory=list)
     created_at: str = ""
 
 
@@ -134,9 +135,9 @@ class StylometryAnalyzer:
 
     def analyze_samples(
         self,
-        samples: list[str],
+        samples: List[str],
         user_id: str = "default_user",
-        preferred_tone: str | None = None,
+        preferred_tone: Optional[str] = None,
     ) -> WritingVoiceProfile:
         """Processes multiple text samples and computes aggregate stylometrics."""
         cleaned_samples = []
@@ -173,13 +174,13 @@ class StylometryAnalyzer:
                 forbidden_words=list(AI_CLICHE_WORDS)[:12],
             )
 
-        all_words: list[str] = []
-        sentence_lengths: list[int] = []
+        all_words: List[str] = []
+        sentence_lengths: List[int] = []
         contraction_count = 0
         bullet_count = 0
         cliche_count = 0
-        greetings: list[str] = []
-        sign_offs: list[str] = []
+        greetings: List[str] = []
+        sign_offs: List[str] = []
 
         for sample in cleaned_samples:
             words = tokenize(sample)
@@ -274,7 +275,7 @@ class StylometryAnalyzer:
         )
 
     def save_profile(
-        self, profile: WritingVoiceProfile, dest_path: Path | None = None
+        self, profile: WritingVoiceProfile, dest_path: Optional[Path] = None
     ) -> Path:
         """Saves writing voice profile to ~/.pai/memory/voice_profile.json."""
         if dest_path is None:
@@ -297,7 +298,7 @@ class StylometryAnalyzer:
         )
         return dest_path
 
-    def delete_profile(self, dest_path: Path | None = None) -> bool:
+    def delete_profile(self, dest_path: Optional[Path] = None) -> bool:
         """Deletes writing voice profile from disk."""
         if dest_path is None:
             dest_path = Path.home() / ".pai" / "memory" / "voice_profile.json"
@@ -310,8 +311,8 @@ class StylometryAnalyzer:
         return False
 
     def load_profile(
-        self, source_path: Path | None = None
-    ) -> WritingVoiceProfile | None:
+        self, source_path: Optional[Path] = None
+    ) -> Optional[WritingVoiceProfile]:
         """Loads writing voice profile from disk."""
         if source_path is None:
             source_path = Path.home() / ".pai" / "memory" / "voice_profile.json"

@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
 
 try:
@@ -54,8 +54,8 @@ EXPECTED_ASSISTANT_KEYS = frozenset(
 )
 
 
-def _make_rich_pipeline_result(**overrides: Any) -> dict[str, Any]:
-    res: dict[str, Any] = {
+def _make_rich_pipeline_result(**overrides: Any) -> Dict[str, Any]:
+    res: Dict[str, Any] = {
         "success": True,
         "response": "Use a partial composite index on pending orders.",
         "thinking": "Evaluating selectivity and write amplification.",
@@ -107,7 +107,7 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
         bridge_server._chat_job_manager.sessions_dir = cls._orig_sessions_dir
         cls._tmp.cleanup()
 
-    def _post_json(self, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    def _post_json(self, path: str, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         headers = {
             "Content-Type": "application/json",
             "X-PAI-Token": PAI_BRIDGE_TOKEN,
@@ -126,7 +126,7 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
 
     def _wait_for_job_terminal(
         self, task_id: str, timeout: float = 5.0
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             job = bridge_server._chat_job_manager.get_job(task_id)
@@ -138,18 +138,18 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
     def test_chat_and_chat_submit_persist_identical_14_key_assistant_rec_and_dag_meta(
         self,
     ) -> None:
-        captured: list[tuple[str, dict[str, Any], dict[str, Any], dict[str, Any]]] = []
+        captured: List[Tuple[str, Dict[str, Any], Dict[str, Any], Dict[str, Any]]] = []
         real_save = bridge_server._chat_job_manager.save_turn_to_session_disk
 
         def spy_save(
             session_id: str,
-            user_record: dict[str, Any],
-            assistant_record: dict[str, Any],
+            user_record: Dict[str, Any],
+            assistant_record: Dict[str, Any],
             *,
             parent_turn_id: Any = bridge_server._DAG_UNSET,
             topic_id: str = "",
             regenerate: bool = False,
-        ) -> dict[str, Any]:
+        ) -> Dict[str, Any]:
             captured.append(
                 (
                     session_id,
@@ -173,9 +173,9 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
 
         def fake_pipeline(
             self_handler: PAIBridgeHandler,
-            body: dict[str, Any],
-            task_id: str | None = None,
-        ) -> dict[str, Any]:
+            body: Dict[str, Any],
+            task_id: Optional[str] = None,
+        ) -> Dict[str, Any]:
             return _make_rich_pipeline_result()
 
         with (
@@ -249,9 +249,9 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
     ) -> None:
         def fake_pipeline(
             self_handler: PAIBridgeHandler,
-            body: dict[str, Any],
-            task_id: str | None = None,
-        ) -> dict[str, Any]:
+            body: Dict[str, Any],
+            task_id: Optional[str] = None,
+        ) -> Dict[str, Any]:
             return _make_rich_pipeline_result()
 
         with (
@@ -284,22 +284,22 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
             self.assertEqual(mock_save.call_args.args[0], submit_ack["session_id"])
 
     def test_fallback_model_compatibility_when_res_omits_model(self) -> None:
-        captured_models: list[str] = []
+        captured_models: List[str] = []
 
         def spy_save(
             session_id: str,
-            user_record: dict[str, Any],
-            assistant_record: dict[str, Any],
+            user_record: Dict[str, Any],
+            assistant_record: Dict[str, Any],
             **kwargs: Any,
-        ) -> dict[str, Any]:
+        ) -> Dict[str, Any]:
             captured_models.append(assistant_record["model"])
             return {}
 
         def fake_pipeline_no_model(
             self_handler: PAIBridgeHandler,
-            body: dict[str, Any],
-            task_id: str | None = None,
-        ) -> dict[str, Any]:
+            body: Dict[str, Any],
+            task_id: Optional[str] = None,
+        ) -> Dict[str, Any]:
             res = _make_rich_pipeline_result()
             res.pop("model", None)
             return res
@@ -353,13 +353,13 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
             "active_path": [{"turn_id": "turn_u_1"}, {"turn_id": "turn_a_1"}],
             "branches": [{"topic_id": "body_topic_override"}],
         }
-        res: dict[str, Any] = {
+        res: Dict[str, Any] = {
             "success": True,
             "response": "Answer",
             "thinking": "Thoughts",
             "topic_routing": None,
         }
-        body: dict[str, Any] = {
+        body: Dict[str, Any] = {
             "topic_id": "body_topic_override",
             "parent_turn_id": None,
             "regenerate": True,
@@ -407,9 +407,9 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
     def test_failed_pipeline_does_not_persist_on_either_endpoint(self) -> None:
         def fake_failed_pipeline(
             self_handler: PAIBridgeHandler,
-            body: dict[str, Any],
-            task_id: str | None = None,
-        ) -> dict[str, Any]:
+            body: Dict[str, Any],
+            task_id: Optional[str] = None,
+        ) -> Dict[str, Any]:
             return {"success": False, "error": "Simulated pipeline failure"}
 
         with (

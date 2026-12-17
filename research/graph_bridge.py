@@ -34,10 +34,9 @@ import threading
 import time
 import uuid
 from collections import Counter, defaultdict, deque
-from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 if __package__ == "research":
     from research import ingest
@@ -242,7 +241,7 @@ def _edge_topo_hash(u: str, v: str, rel: str) -> int:
     )
 
 
-def _topology_hash(nodes: Iterable[str], edges: Iterable[tuple[str, str, str]]) -> str:
+def _topology_hash(nodes: Iterable[str], edges: Iterable[Tuple[str, str, str]]) -> str:
     """Order-independent XOR SHA-256 fingerprint (matching `graphify/cluster.py`)."""
     acc = 0
     for nid in nodes:
@@ -252,13 +251,13 @@ def _topology_hash(nodes: Iterable[str], edges: Iterable[tuple[str, str, str]]) 
     return f"{acc:032x}"
 
 
-def _walk_order_key(rel_path: str) -> tuple[tuple[int, str], ...]:
+def _walk_order_key(rel_path: str) -> Tuple[Tuple[int, str], ...]:
     """Deterministic key matching sorted top-down directory traversal order."""
     parts = rel_path.split("/")
     return tuple((1, p) for p in parts[:-1]) + ((0, parts[-1]),)
 
 
-def _unique_ngrams(text: str, n: int) -> set[str]:
+def _unique_ngrams(text: str, n: int) -> Set[str]:
     length = len(text)
     if length < n:
         return set()
@@ -267,9 +266,9 @@ def _unique_ngrams(text: str, n: int) -> set[str]:
 
 def _extract_generic_file_text(
     rel_path: str, text: str, lang: str = "text"
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     file_nid = f"file::{rel_path}"
-    nodes: list[dict[str, Any]] = [
+    nodes: List[Dict[str, Any]] = [
         {
             "id": file_nid,
             "label": Path(rel_path).name,
@@ -279,7 +278,7 @@ def _extract_generic_file_text(
             "lang": lang,
         }
     ]
-    edges: list[dict[str, Any]] = []
+    edges: List[Dict[str, Any]] = []
     if rel_path.endswith(".md"):
         for m in _MD_HEADING_RE.finditer(text[:24000]):
             title = m.group(2).strip()[:80]
@@ -349,9 +348,9 @@ def _extract_generic_file_text(
 
 def _extract_python_file_ast(
     rel_path: str, text: str
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     file_nid = f"file::{rel_path}"
-    nodes: list[dict[str, Any]] = [
+    nodes: List[Dict[str, Any]] = [
         {
             "id": file_nid,
             "label": Path(rel_path).name,
@@ -361,15 +360,15 @@ def _extract_python_file_ast(
             "lang": "python",
         }
     ]
-    edges: list[dict[str, Any]] = []
+    edges: List[Dict[str, Any]] = []
     try:
         tree = ast.parse(text, filename=rel_path)
     except SyntaxError:
         return _extract_generic_file_text(rel_path, text, lang="python")
 
-    scope_stack: list[str] = []
-    seen_calls: set[tuple[str, str]] = set()
-    stack: list[Any] = list(reversed(tree.body))
+    scope_stack: List[str] = []
+    seen_calls: Set[Tuple[str, str]] = set()
+    stack: List[Any] = list(reversed(tree.body))
 
     stack_pop = stack.pop
     stack_append = stack.append
@@ -893,10 +892,10 @@ def _extract_python_file_ast(
 
 
 def _extract_python_batch_worker(
-    batch: Sequence[tuple[int, str, str]],
-) -> list[tuple[int, list[dict[str, Any]], list[dict[str, Any]]]]:
+    batch: Sequence[Tuple[int, str, str]],
+) -> List[Tuple[int, List[Dict[str, Any]], List[Dict[str, Any]]]]:
     """Top-level picklable worker for bounded ProcessPoolExecutor extraction."""
-    out: list[tuple[int, list[dict[str, Any]], list[dict[str, Any]]]] = []
+    out: List[Tuple[int, List[Dict[str, Any]], List[Dict[str, Any]]]] = []
     for idx, rel_path, text in batch:
         f_nodes, f_edges = _extract_python_file_ast(rel_path, text)
         out.append((idx, f_nodes, f_edges))
@@ -904,12 +903,12 @@ def _extract_python_batch_worker(
 
 
 def _partition_python_tasks(
-    tasks: Sequence[tuple[str, str, int, int, str]],
+    tasks: Sequence[Tuple[str, str, int, int, str]],
     num_chunks: int,
-) -> list[list[tuple[int, str, str]]]:
+) -> List[List[Tuple[int, str, str]]]:
     """Load-balances Python parse tasks into chunks by text length."""
     bucket_count = max(1, min(num_chunks, len(tasks)))
-    buckets: list[list[tuple[int, str, str]]] = [[] for _ in range(bucket_count)]
+    buckets: List[List[Tuple[int, str, str]]] = [[] for _ in range(bucket_count)]
     weights = [0] * bucket_count
     indexed = sorted(
         (
@@ -942,20 +941,20 @@ class GraphBuildReport:
 @dataclass
 class GraphQueryPack:
     text: str
-    seed_node_ids: list[str] = field(default_factory=list)
-    cluster_ids: list[int] = field(default_factory=list)
-    files_touched: list[str] = field(default_factory=list)
-    overlay_warnings: list[str] = field(default_factory=list)
+    seed_node_ids: List[str] = field(default_factory=list)
+    cluster_ids: List[int] = field(default_factory=list)
+    files_touched: List[str] = field(default_factory=list)
+    overlay_warnings: List[str] = field(default_factory=list)
     query_ms: float = 0.0
 
 
 @dataclass
 class AffectedReport:
-    seeds: list[str]
-    affected_nodes: list[str]
-    affected_files: list[str]
-    affected_tests: list[str]
-    cycles_detected: list[list[str]]
+    seeds: List[str]
+    affected_nodes: List[str]
+    affected_files: List[str]
+    affected_tests: List[str]
+    cycles_detected: List[List[str]]
 
 
 class WorkspaceGraphBridge:
@@ -976,47 +975,47 @@ class WorkspaceGraphBridge:
 
         self._lock = threading.RLock()
         self._io_lock = threading.Lock()
-        self.nodes: dict[str, dict[str, Any]] = {}
-        self.edges: list[dict[str, Any]] = []
-        self.adj_out: dict[str, list[tuple[str, str]]] = defaultdict(list)
-        self.adj_in: dict[str, list[tuple[str, str]]] = defaultdict(list)
-        self.communities: dict[str, int] = {}
-        self._file_cache: dict[str, Any] = {}
+        self.nodes: Dict[str, Dict[str, Any]] = {}
+        self.edges: List[Dict[str, Any]] = []
+        self.adj_out: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
+        self.adj_in: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
+        self.communities: Dict[str, int] = {}
+        self._file_cache: Dict[str, Any] = {}
         self._file_cache_loaded: bool = False
 
         # In-memory search indexes for O(candidates) query_context
-        self._exact_label: dict[str, set[str]] = {}
-        self._label_bigrams: dict[str, set[str]] = {}
-        self._label_trigrams: dict[str, set[str]] = {}
-        self._path_bigrams: dict[str, set[str]] = {}
-        self._path_trigrams: dict[str, set[str]] = {}
-        self._node_search_meta: dict[str, tuple[str, str, bool]] = {}
+        self._exact_label: Dict[str, Set[str]] = {}
+        self._label_bigrams: Dict[str, Set[str]] = {}
+        self._label_trigrams: Dict[str, Set[str]] = {}
+        self._path_bigrams: Dict[str, Set[str]] = {}
+        self._path_trigrams: Dict[str, Set[str]] = {}
+        self._node_search_meta: Dict[str, Tuple[str, str, bool]] = {}
 
         # Per-file incremental resolution & reverse dependency state
-        self._file_nodes: dict[str, list[str]] = {}
-        self._node_order: dict[str, tuple[tuple[tuple[int, str], ...], int]] = {}
-        self._file_resolved_edges: dict[str, list[dict[str, Any]]] = {}
-        self._file_edge_spans: dict[str, tuple[int, int]] = {}
-        self._ordered_files: list[str] = []
-        self._ordered_file_keys: list[tuple[tuple[int, str], ...]] = []
-        self._by_label: dict[str, list[str]] = {}
-        self._stem_files: dict[str, list[str]] = {}
-        self._sym_dependents: dict[str, set[str]] = {}
-        self._mod_dependents: dict[str, set[str]] = {}
-        self._direct_dependents: dict[str, set[str]] = {}
-        self._file_sym_refs: dict[str, set[str]] = {}
-        self._file_mod_refs: dict[str, set[str]] = {}
-        self._file_direct_refs: dict[str, set[str]] = {}
+        self._file_nodes: Dict[str, List[str]] = {}
+        self._node_order: Dict[str, Tuple[Tuple[Tuple[int, str], ...], int]] = {}
+        self._file_resolved_edges: Dict[str, List[Dict[str, Any]]] = {}
+        self._file_edge_spans: Dict[str, Tuple[int, int]] = {}
+        self._ordered_files: List[str] = []
+        self._ordered_file_keys: List[Tuple[Tuple[int, str], ...]] = []
+        self._by_label: Dict[str, List[str]] = {}
+        self._stem_files: Dict[str, List[str]] = {}
+        self._sym_dependents: Dict[str, Set[str]] = {}
+        self._mod_dependents: Dict[str, Set[str]] = {}
+        self._direct_dependents: Dict[str, Set[str]] = {}
+        self._file_sym_refs: Dict[str, Set[str]] = {}
+        self._file_mod_refs: Dict[str, Set[str]] = {}
+        self._file_direct_refs: Dict[str, Set[str]] = {}
         self._topo_acc: int = 0
         self._last_topo_hash: str = ""
         self._incremental_ready: bool = False
-        self._secret_file_cache: dict[str, bool] = {}
+        self._secret_file_cache: Dict[str, bool] = {}
 
         # Non-blocking delta persistence & compaction state
         self._persist_gen: int = 0
         self._delta_entries: int = 0
         self._delta_bytes: int = 0
-        self._compact_thread: threading.Thread | None = None
+        self._compact_thread: Optional[threading.Thread] = None
 
         self._load_existing()
 
@@ -1028,7 +1027,7 @@ class WorkspaceGraphBridge:
         self._secret_file_cache[rel] = is_sec
         return is_sec
 
-    def _safe_rel_path(self, candidate: Path) -> str | None:
+    def _safe_rel_path(self, candidate: Path) -> Optional[str]:
         if ingest._is_symlink_or_reparse(str(candidate)):
             return None
         try:
@@ -1052,7 +1051,7 @@ class WorkspaceGraphBridge:
         self._path_trigrams.clear()
         self._node_search_meta.clear()
 
-    def _index_node_search(self, nid: str, nd: dict[str, Any]) -> None:
+    def _index_node_search(self, nid: str, nd: Dict[str, Any]) -> None:
         lbl_low = str(nd.get("label") or "").lower()
         sf_low = str(nd.get("source_file") or "").lower()
         is_doc = nd.get("kind") == "doc_section"
@@ -1139,10 +1138,10 @@ class WorkspaceGraphBridge:
 
     @staticmethod
     def _ngram_candidates(
-        bigrams: dict[str, set[str]],
-        trigrams: dict[str, set[str]],
+        bigrams: Dict[str, Set[str]],
+        trigrams: Dict[str, Set[str]],
         term: str,
-    ) -> set[str] | None:
+    ) -> Optional[Set[str]]:
         tlen = len(term)
         if tlen < 2:
             return None
@@ -1151,7 +1150,7 @@ class WorkspaceGraphBridge:
         if tlen == 3:
             return trigrams.get(term)
         tris = _unique_ngrams(term, 3)
-        postings: list[set[str]] = []
+        postings: List[Set[str]] = []
         for tg in tris:
             p = trigrams.get(tg)
             if not p:
@@ -1189,7 +1188,7 @@ class WorkspaceGraphBridge:
         self._incremental_ready = False
 
     def _update_file_raw_edge_refs(
-        self, rel: str, raw_edges: Sequence[dict[str, Any]] | None
+        self, rel: str, raw_edges: Optional[Sequence[Dict[str, Any]]]
     ) -> None:
         old_syms = self._file_sym_refs.pop(rel, None)
         if old_syms:
@@ -1218,9 +1217,9 @@ class WorkspaceGraphBridge:
 
         if not raw_edges:
             return
-        new_syms: set[str] = set()
-        new_mods: set[str] = set()
-        new_direct: set[str] = set()
+        new_syms: Set[str] = set()
+        new_mods: Set[str] = set()
+        new_direct: Set[str] = set()
         for ed in raw_edges:
             tgt = ed["target"]
             if tgt.startswith("sym::"):
@@ -1252,10 +1251,10 @@ class WorkspaceGraphBridge:
                 self._direct_dependents.setdefault(d, set()).add(rel)
 
     def _resolve_file_edges(
-        self, raw_edges: Sequence[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
-        resolved: list[dict[str, Any]] = []
-        edge_dedup: set[tuple[str, str, str]] = set()
+        self, raw_edges: Sequence[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        resolved: List[Dict[str, Any]] = []
+        edge_dedup: Set[Tuple[str, str, str]] = set()
         by_label = self._by_label
         stem_files = self._stem_files
         all_nodes = self.nodes
@@ -1321,7 +1320,7 @@ class WorkspaceGraphBridge:
                     )
         return resolved
 
-    def _build_full_from_cache(self, cache: dict[str, Any]) -> None:
+    def _build_full_from_cache(self, cache: Dict[str, Any]) -> None:
         """Rebuilds all graph structures, search indexes, and incremental maps from file_cache."""
         self._reset_incremental_state()
         self._clear_search_indexes()
@@ -1337,10 +1336,10 @@ class WorkspaceGraphBridge:
         topo_acc = 0
         for rel, wk in zip(ordered_rels, self._ordered_file_keys):
             entry = cache[rel]
-            file_node_map: dict[str, dict[str, Any]] = {}
+            file_node_map: Dict[str, Dict[str, Any]] = {}
             for nd in entry.get("nodes") or ():
                 file_node_map[nd["id"]] = nd
-            f_nids: list[str] = []
+            f_nids: List[str] = []
             for idx, (nid, nd) in enumerate(file_node_map.items()):
                 self.nodes[nid] = nd
                 f_nids.append(nid)
@@ -1381,13 +1380,13 @@ class WorkspaceGraphBridge:
         self._incremental_ready = True
 
     def _apply_delta_updates(
-        self, upserts: dict[str, dict[str, Any]], deletes: set[str]
+        self, upserts: Dict[str, Dict[str, Any]], deletes: Set[str]
     ) -> None:
         """Patches nodes, edges, adjacency, search indexes, and XOR topology hash in place."""
-        dirty_labels: set[str] = set()
-        dirty_stems: set[str] = set()
-        dirty_direct_nodes: set[str] = set()
-        files_to_reresolve: set[str] = set()
+        dirty_labels: Set[str] = set()
+        dirty_stems: Set[str] = set()
+        dirty_direct_nodes: Set[str] = set()
+        files_to_reresolve: Set[str] = set()
 
         touched_files = set(deletes) | set(upserts.keys())
 
@@ -1440,10 +1439,10 @@ class WorkspaceGraphBridge:
                     self._ordered_files.insert(pos, rel)
                     self._ordered_file_keys.insert(pos, wk)
 
-            file_node_map: dict[str, dict[str, Any]] = {}
+            file_node_map: Dict[str, Dict[str, Any]] = {}
             for nd in entry.get("nodes") or ():
                 file_node_map[nd["id"]] = nd
-            f_nids: list[str] = []
+            f_nids: List[str] = []
             for idx, (nid, nd) in enumerate(file_node_map.items()):
                 self.nodes[nid] = nd
                 f_nids.append(nid)
@@ -1500,14 +1499,14 @@ class WorkspaceGraphBridge:
 
         # Phase 4: Re-resolve affected files and patch edges, adj_out, adj_in, _topo_acc
         ordered_reresolve = sorted(files_to_reresolve, key=_walk_order_key)
-        touched_in_targets: set[str] = set()
-        span_changes: list[tuple[str, list[dict[str, Any]]]] = []
+        touched_in_targets: Set[str] = set()
+        span_changes: List[Tuple[str, List[Dict[str, Any]]]] = []
 
         for rel in ordered_reresolve:
             old_edges = self._file_resolved_edges.get(rel, [])
             is_deleted = rel in deletes or rel not in self._file_cache
             if is_deleted:
-                new_edges: list[dict[str, Any]] = []
+                new_edges: List[Dict[str, Any]] = []
                 self._file_resolved_edges.pop(rel, None)
             else:
                 new_edges = self._resolve_file_edges(
@@ -1601,12 +1600,12 @@ class WorkspaceGraphBridge:
 
     def _scandir_workspace(
         self, max_files: int
-    ) -> tuple[list[tuple[str, str, str, os.stat_result]], int]:
+    ) -> Tuple[List[Tuple[str, str, str, os.stat_result]], int]:
         """Walks workspace using os.scandir with directory-level symlink/reparse guards."""
-        found: list[tuple[str, str, str, os.stat_result]] = []
+        found: List[Tuple[str, str, str, os.stat_result]] = []
         skipped_cnt = 0
         # Stack items: (abs_dir_path, rel_dir_posix)
-        stack: list[tuple[str, str]] = [(str(self.root), "")]
+        stack: List[Tuple[str, str]] = [(str(self.root), "")]
         is_win = sys.platform == "win32"
         reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
@@ -1618,8 +1617,8 @@ class WorkspaceGraphBridge:
             except OSError:
                 continue
 
-            sub_dirs: list[tuple[str, str]] = []
-            reg_files: list[os.DirEntry[str]] = []
+            sub_dirs: List[Tuple[str, str]] = []
+            reg_files: List[os.DirEntry[str]] = []
             for entry in entries:
                 name = entry.name
                 try:
@@ -1692,15 +1691,15 @@ class WorkspaceGraphBridge:
 
     def _extract_python_file(
         self, rel_path: str, text: str
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         return _extract_python_file_ast(rel_path, text)
 
     def _extract_generic_file(
         self, rel_path: str, text: str, lang: str = "text"
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         return _extract_generic_file_text(rel_path, text, lang=lang)
 
-    def _load_file_cache_from_disk(self) -> dict[str, Any]:
+    def _load_file_cache_from_disk(self) -> Dict[str, Any]:
         if self.cache_path.is_file() and not ingest._is_symlink_or_reparse(
             str(self.cache_path)
         ):
@@ -1712,11 +1711,11 @@ class WorkspaceGraphBridge:
         return {}
 
     def _parse_python_tasks(
-        self, pending_py_tasks: Sequence[tuple[str, str, int, int, str]]
-    ) -> list[tuple[list[dict[str, Any]], list[dict[str, Any]]]]:
-        py_results: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]] | None = (
-            None
-        )
+        self, pending_py_tasks: Sequence[Tuple[str, str, int, int, str]]
+    ) -> List[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]:
+        py_results: Optional[
+            List[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]
+        ] = None
         worker_count = min(_MAX_PARSE_WORKERS, os.cpu_count() or 1)
         is_daemon = bool(getattr(multiprocessing.current_process(), "daemon", False))
         if (
@@ -1726,8 +1725,8 @@ class WorkspaceGraphBridge:
         ):
             chunks = _partition_python_tasks(pending_py_tasks, worker_count * 2)
             try:
-                ordered_results: list[
-                    tuple[list[dict[str, Any]], list[dict[str, Any]]] | None
+                ordered_results: List[
+                    Optional[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]
                 ] = [None] * len(pending_py_tasks)
                 with concurrent.futures.ProcessPoolExecutor(
                     max_workers=worker_count
@@ -1760,14 +1759,14 @@ class WorkspaceGraphBridge:
         self,
         incremental: bool = True,
         max_files: int = 1200,
-        changed_paths: Sequence[str] | None = None,
+        changed_paths: Optional[Sequence[str]] = None,
     ) -> GraphBuildReport:
         """Builds or incrementally updates AST + doc graph with SHA-256 cache."""
         t0 = time.perf_counter()
         if not self.root.is_dir():
             raise FileNotFoundError(f"Workspace path not found: {self.root}")
 
-        file_cache: dict[str, Any] = {}
+        file_cache: Dict[str, Any] = {}
         use_delta_path = False
         if incremental:
             with self._lock:
@@ -1781,10 +1780,10 @@ class WorkspaceGraphBridge:
 
         now_ns = time.time_ns()
         parsed_cnt = cached_cnt = skipped_cnt = 0
-        upserts: dict[str, dict[str, Any]] = {}
-        deletes: set[str] = set()
-        stat_refreshed: dict[str, Any] = {}
-        pending_py_tasks: list[tuple[str, str, int, int, str]] = []
+        upserts: Dict[str, Dict[str, Any]] = {}
+        deletes: Set[str] = set()
+        stat_refreshed: Dict[str, Any] = {}
+        pending_py_tasks: List[Tuple[str, str, int, int, str]] = []
 
         # Fast path when WorkspaceGraphWatcher provides exact changed paths
         if (
@@ -1793,8 +1792,8 @@ class WorkspaceGraphBridge:
             and changed_paths is not None
             and len(file_cache) + len(changed_paths) <= max_files
         ):
-            norm_changed: list[str] = []
-            seen_norm: set[str] = set()
+            norm_changed: List[str] = []
+            seen_norm: Set[str] = set()
             for raw_p in changed_paths:
                 if not raw_p:
                     continue
@@ -1950,8 +1949,8 @@ class WorkspaceGraphBridge:
         else:
             # Full os.scandir workspace traversal
             entries, skipped_cnt = self._scandir_workspace(max_files)
-            new_cache: dict[str, Any] = {}
-            seen_rels: set[str] = set()
+            new_cache: Dict[str, Any] = {}
+            seen_rels: Set[str] = set()
 
             for abs_path, rel_fast, suffix, st in entries:
                 cached = file_cache.get(rel_fast) if incremental else None
@@ -2076,7 +2075,7 @@ class WorkspaceGraphBridge:
                             graph_path=str(self.graph_path),
                         )
 
-            stat_refreshed: dict[str, Any] = {}
+            stat_refreshed: Dict[str, Any] = {}
             if incremental and use_delta_path:
                 deletes = set(file_cache.keys()) - seen_rels
                 for rel, entry in new_cache.items():
@@ -2088,7 +2087,7 @@ class WorkspaceGraphBridge:
                         stat_refreshed[rel] = entry
             else:
                 # Full rebuild path
-                partition_to_write: tuple[str, dict[str, int]] | None = None
+                partition_to_write: Optional[Tuple[str, Dict[str, int]]] = None
                 with self._lock:
                     self._build_full_from_cache(new_cache)
                     topo = f"{self._topo_acc:032x}"
@@ -2190,9 +2189,9 @@ class WorkspaceGraphBridge:
     def _compute_or_load_communities(
         self,
         *,
-        topo: str | None = None,
+        topo: Optional[str] = None,
         write_disk: bool = True,
-    ) -> tuple[dict[str, int], tuple[str, dict[str, int]] | None]:
+    ) -> Tuple[Dict[str, int], Optional[Tuple[str, Dict[str, int]]]]:
         if topo is None:
             topo = (
                 f"{self._topo_acc:032x}"
@@ -2222,7 +2221,7 @@ class WorkspaceGraphBridge:
                 pass
 
         # Group deterministically via networkx louvain when available, else directory/component propagation
-        partition: dict[str, int] = {}
+        partition: Dict[str, int] = {}
         try:
             import networkx as nx  # type: ignore
 
@@ -2238,8 +2237,8 @@ class WorkspaceGraphBridge:
                     partition[m] = cid
         except Exception:
             # Pure-Python connected-component / directory grouping fallback
-            dir_groups: dict[str, list[str]] = defaultdict(list)
-            parent_cache: dict[str, str] = {}
+            dir_groups: Dict[str, List[str]] = defaultdict(list)
+            parent_cache: Dict[str, str] = {}
             for nid, nd in sorted(self.nodes.items()):
                 sf = nd.get("source_file") or ""
                 parent = parent_cache.get(sf)
@@ -2265,11 +2264,11 @@ class WorkspaceGraphBridge:
     def _write_full_snapshots(
         self,
         gen: int,
-        file_cache: dict[str, Any],
-        nodes: dict[str, dict[str, Any]],
-        edges: list[dict[str, Any]],
-        communities: dict[str, int],
-        partition_to_write: tuple[str, dict[str, int]] | None = None,
+        file_cache: Dict[str, Any],
+        nodes: Dict[str, Dict[str, Any]],
+        edges: List[Dict[str, Any]],
+        communities: Dict[str, int],
+        partition_to_write: Optional[Tuple[str, Dict[str, int]]] = None,
     ) -> None:
         with self._io_lock:
             if partition_to_write is not None:
@@ -2311,9 +2310,9 @@ class WorkspaceGraphBridge:
 
     def _append_delta_journal(
         self,
-        upserts: dict[str, dict[str, Any]],
-        deletes: set[str],
-        partition_to_write: tuple[str, dict[str, int]] | None = None,
+        upserts: Dict[str, Dict[str, Any]],
+        deletes: Set[str],
+        partition_to_write: Optional[Tuple[str, Dict[str, int]]] = None,
     ) -> None:
         record = {
             "v": 1,
@@ -2402,7 +2401,7 @@ class WorkspaceGraphBridge:
         if t is not None and t.is_alive():
             t.join(timeout=timeout)
 
-    def _save_graph_files(self, file_cache: dict[str, Any]) -> None:
+    def _save_graph_files(self, file_cache: Dict[str, Any]) -> None:
         _atomic_write_json(self.cache_path, file_cache)
         _atomic_write_json(
             self.graph_path,
@@ -2502,15 +2501,15 @@ class WorkspaceGraphBridge:
             self._topo_acc = 0
             self._last_topo_hash = ""
 
-    def all_symbol_names(self) -> list[str]:
+    def all_symbol_names(self) -> List[str]:
         return [
             str(nd.get("label") or "")
             for nd in self.nodes.values()
             if nd.get("kind") != "doc_section" and nd.get("label")
         ]
 
-    def god_nodes(self, limit: int = 8) -> list[dict[str, Any]]:
-        ranked: list[tuple[int, str, dict[str, Any]]] = []
+    def god_nodes(self, limit: int = 8) -> List[Dict[str, Any]]:
+        ranked: List[Tuple[int, str, Dict[str, Any]]] = []
         for nid, nd in self.nodes.items():
             lbl = str(nd.get("label") or "")
             if lbl.lower() in _BUILTIN_NOISE_LABELS or nd.get("kind") in (
@@ -2534,8 +2533,8 @@ class WorkspaceGraphBridge:
             for deg, nid, nd in ranked[:limit]
         ]
 
-    def surprising_connections(self, limit: int = 8) -> list[dict[str, Any]]:
-        bridges: list[dict[str, Any]] = []
+    def surprising_connections(self, limit: int = 8) -> List[Dict[str, Any]]:
+        bridges: List[Dict[str, Any]] = []
         for ed in self.edges:
             if ed["relation"] in ("defines", "contains_doc"):
                 continue
@@ -2555,10 +2554,10 @@ class WorkspaceGraphBridge:
                 )
         return bridges[:limit]
 
-    def find_import_cycles(self, limit: int = 6) -> list[list[str]]:
-        cycles: list[list[str]] = []
-        state: dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
-        stack: list[str] = []
+    def find_import_cycles(self, limit: int = 6) -> List[List[str]]:
+        cycles: List[List[str]] = []
+        state: Dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
+        stack: List[str] = []
 
         def _dfs(u: str) -> None:
             if len(cycles) >= limit:
@@ -2587,7 +2586,7 @@ class WorkspaceGraphBridge:
         norm_targets = {
             str(f).replace("\\", "/").lstrip("./").lower() for f in changed_files if f
         }
-        seeds: list[str] = []
+        seeds: List[str] = []
         for nid, nd in self.nodes.items():
             sf = str(nd.get("source_file") or "").lower()
             if sf in norm_targets or any(
@@ -2595,8 +2594,8 @@ class WorkspaceGraphBridge:
             ):
                 seeds.append(nid)
 
-        visited: set[str] = set(seeds)
-        q: deque[tuple[str, int]] = deque((s, 0) for s in seeds)
+        visited: Set[str] = set(seeds)
+        q: deque[Tuple[str, int]] = deque((s, 0) for s in seeds)
         while q:
             cur, dist = q.popleft()
             if dist >= hops:
@@ -2631,7 +2630,7 @@ class WorkspaceGraphBridge:
         mode: str = "bfs",
         depth: int = 2,
         token_budget: int = 1800,
-        seeds: Sequence[str] | None = None,
+        seeds: Optional[Sequence[str]] = None,
     ) -> GraphQueryPack:
         """Token-budgeted, seed-first + file-first subgraph retrieval with Reflect overlay."""
         t0 = time.perf_counter()
@@ -2643,7 +2642,7 @@ class WorkspaceGraphBridge:
             for t in re.findall(r"[A-Za-z0-9_.\-]{2,}", question or "")
             if t.lower() not in _RELATIONAL_INTENT_VERBS
         ]
-        scores: dict[str, float] = {}
+        scores: Dict[str, float] = {}
         if seeds:
             seed_ids = [s for s in seeds if s in self.nodes]
         else:
@@ -2709,7 +2708,7 @@ class WorkspaceGraphBridge:
                 text="", query_ms=round((time.perf_counter() - t0) * 1000.0, 2)
             )
 
-        visited: dict[str, int] = {s: 0 for s in seed_ids}
+        visited: Dict[str, int] = {s: 0 for s in seed_ids}
         frontier: deque[str] = deque(seed_ids)
         while frontier:
             cur = frontier.popleft() if mode == "bfs" else frontier.pop()
@@ -2737,11 +2736,11 @@ class WorkspaceGraphBridge:
             ),
         )
 
-        lines: list[str] = ["[WORKSPACE STRUCTURAL GRAPH]"]
+        lines: List[str] = ["[WORKSPACE STRUCTURAL GRAPH]"]
         used_chars = len(lines[0])
-        files_touched: set[str] = set()
-        cluster_ids: set[int] = set()
-        warnings: list[str] = []
+        files_touched: Set[str] = set()
+        cluster_ids: Set[int] = set()
+        warnings: List[str] = []
 
         for nid in ordered:
             nd = self.nodes.get(nid)
@@ -2819,13 +2818,13 @@ class WorkspaceGraphWatcher:
         self.bridge = bridge
         self.debounce_sec = max(0.3, float(debounce_sec))
         self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-        self._last_sig: tuple[int, float] | None = None
-        self._last_stats: dict[str, tuple[int, int]] = {}
+        self._thread: Optional[threading.Thread] = None
+        self._last_sig: Optional[Tuple[int, float]] = None
+        self._last_stats: Dict[str, Tuple[int, int]] = {}
 
-    def _scan_workspace_stats(self) -> dict[str, tuple[int, int]]:
-        stats_map: dict[str, tuple[int, int]] = {}
-        stack: list[tuple[str, str]] = [(str(self.bridge.root), "")]
+    def _scan_workspace_stats(self) -> Dict[str, Tuple[int, int]]:
+        stats_map: Dict[str, Tuple[int, int]] = {}
+        stack: List[Tuple[str, str]] = [(str(self.bridge.root), "")]
         is_win = sys.platform == "win32"
         reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
@@ -2869,17 +2868,17 @@ class WorkspaceGraphWatcher:
                 stats_map[rel] = (st.st_mtime_ns, st.st_size)
         return stats_map
 
-    def _workspace_mtime_sig(self) -> tuple[int, float]:
+    def _workspace_mtime_sig(self) -> Tuple[int, float]:
         stats_map = self._scan_workspace_stats()
         if not stats_map:
             return (0, 0.0)
         latest_ns = max(v[0] for v in stats_map.values())
         return (len(stats_map), latest_ns / 1e9)
 
-    def _poll_changed_paths(self) -> list[str]:
+    def _poll_changed_paths(self) -> List[str]:
         cur_stats = self._scan_workspace_stats()
         prev_stats = self._last_stats
-        changed: list[str] = []
+        changed: List[str] = []
         for rel, sig in cur_stats.items():
             if prev_stats.get(rel) != sig:
                 changed.append(rel)

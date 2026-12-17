@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import sys
 from dataclasses import dataclass, field
+from typing import List
 
 ALLOWED_IMPORTS = {
     "math",
@@ -72,13 +73,13 @@ class Violation:
 @dataclass
 class GuardReport:
     ok: bool
-    violations: list[Violation] = field(default_factory=list)
-    warnings: list[Violation] = field(default_factory=list)
+    violations: List[Violation] = field(default_factory=list)
+    warnings: List[Violation] = field(default_factory=list)
 
 
 def check_source(source: str) -> GuardReport:
-    v: list[Violation] = []
-    w: list[Violation] = []
+    v: List[Violation] = []
+    w: List[Violation] = []
     if len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
         return GuardReport(
             False, [Violation("size", 0, f"source exceeds {MAX_SOURCE_BYTES} bytes")]

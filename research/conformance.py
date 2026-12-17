@@ -20,7 +20,7 @@ import os
 import random
 import subprocess
 import sys
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple
 
 from hardware_telemetry import HardwareTelemetry
 from ingest import (
@@ -55,7 +55,7 @@ from verify_loop import (
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(HERE, "conformance")
 
-URL_CASES: list[tuple[str, str]] = [
+URL_CASES: List[Tuple[str, str]] = [
     # --- Original 28 golden vectors ---
     ("http://8.8.8.8/", "accept"),
     ("https://1.1.1.1/dns-query", "accept"),
@@ -149,9 +149,9 @@ URL_CASES: list[tuple[str, str]] = [
 ]
 
 
-def tier_policy_vectors() -> list[dict[str, Any]]:
+def tier_policy_vectors() -> List[Dict[str, Any]]:
     t = HardwareTelemetry(cpu_sample_ms=0)
-    cases: list[dict[str, Any]] = []
+    cases: List[Dict[str, Any]] = []
 
     def add(avail, load, cpu, battery, cores):
         t.cpu_count = cores
@@ -193,7 +193,7 @@ def tier_policy_vectors() -> list[dict[str, Any]]:
     return cases
 
 
-def url_policy_vectors() -> list[dict[str, str]]:
+def url_policy_vectors() -> List[Dict[str, str]]:
     out = []
     for url, expected in URL_CASES:
         out.append({"url": url, "expected": expected})
@@ -208,7 +208,7 @@ def evaluate_url(url: str) -> str:
         return "reject"
 
 
-def ingest_vectors() -> dict[str, Any]:
+def ingest_vectors() -> Dict[str, Any]:
     """
     Generates Phase 2 safe-ingestion golden vectors from the Python reference implementation:
     - Canonical ingestion limits (`get_ingest_limits`)
@@ -303,7 +303,7 @@ def ingest_vectors() -> dict[str, Any]:
 
     # Secret-shaped test inputs are stored as `text_parts` lists whose individual pieces
     # are non-matching prefixes/suffixes, joined at runtime via "".join(text_parts).
-    secret_content_inputs: list[tuple[str, str | None, list[str]]] = [
+    secret_content_inputs: List[Tuple[str, Optional[str], List[str]]] = [
         # Positive probes (split into inert pieces at rest)
         (
             "pos_01_pem_private_key",
@@ -603,14 +603,14 @@ def _build_nested_list_value(depth: int) -> Any:
     return val
 
 
-def _build_nested_list_envelope(depth: int) -> dict[str, Any]:
-    env: dict[str, Any] = {"t": "int", "v": 1}
+def _build_nested_list_envelope(depth: int) -> Dict[str, Any]:
+    env: Dict[str, Any] = {"t": "int", "v": 1}
     for _ in range(depth):
         env = {"t": "list", "v": [env]}
     return env
 
 
-def verify_loop_vectors() -> dict[str, Any]:
+def verify_loop_vectors() -> Dict[str, Any]:
     """
     Generates Phase 2 verify-loop golden vectors from the Python reference implementation:
     - Tagged RPC value codec (`encode_value` / `decode_value` across primitives, special floats,
@@ -625,7 +625,7 @@ def verify_loop_vectors() -> dict[str, Any]:
     - AST canonical example extraction (`extract_example_assertions`) covering allowed literals
       vs rejected `open()`, `__import__`, attribute chains, comprehensions, lambdas, ellipsis, and inexact floats
     """
-    codec_samples: list[tuple[str, Any]] = [
+    codec_samples: List[Tuple[str, Any]] = [
         ("codec_01_bool_true", True),
         ("codec_02_bool_false", False),
         ("codec_03_int_zero", 0),
@@ -661,7 +661,7 @@ def verify_loop_vectors() -> dict[str, Any]:
         for cid, val in codec_samples
     ]
 
-    codec_invalid_envelopes: list[tuple[str, Any]] = [
+    codec_invalid_envelopes: List[Tuple[str, Any]] = [
         ("inv_01_not_a_dict", [1, 2, 3]),
         ("inv_02_missing_v_key", {"t": "int"}),
         ("inv_03_unknown_tag", {"t": "custom_object", "v": 123}),
@@ -1271,7 +1271,7 @@ def write_vectors(directory: str = OUT_DIR) -> None:
 
 
 # ---------------------------------------------------------------- Differential Fuzzing
-def generate_fuzz_dataset(num_cases: int, seed: int) -> dict[str, Any]:
+def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
     rng = random.Random(seed)
     t = HardwareTelemetry(cpu_sample_ms=0)
 
@@ -1973,7 +1973,7 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> dict[str, Any]:
                 if not (isinstance(elt, float) and elt != elt):
                     fs.add(elt)
             return frozenset(fs)
-        d: dict[Any, Any] = {}
+        d: Dict[Any, Any] = {}
         for _ in range(rng.randint(0, 3)):
             k = _gen_random_py_val(depth + 1, True)
             if not (isinstance(k, float) and k != k):
@@ -2153,7 +2153,7 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> dict[str, Any]:
         exit_c = rng.choice([0, 0, 1])
         res_st = rng.choice(["ok", "ok", "ok", "timeout"])
 
-        base_payload: dict[str, Any] = {
+        base_payload: Dict[str, Any] = {
             "session_nonce": p_nonce if rng.random() < 0.85 else "00" * 16,
             "status": status_s,
             "discovered": disc,

@@ -16,7 +16,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from credential_store import harden_secret_file, write_secret_file
@@ -38,7 +38,7 @@ def _get_quota_store_path() -> Path:
 class QuotaLedger:
     """Thread-safe 4D Quota Accounting and Cooldown Manager."""
 
-    _instance: QuotaLedger | None = None
+    _instance: Optional[QuotaLedger] = None
     _singleton_lock = threading.Lock()
 
     @classmethod
@@ -51,10 +51,10 @@ class QuotaLedger:
     def __init__(self, persistent: bool = True):
         self._lock = threading.Lock()
         self._persistent = persistent
-        self._usage: dict[str, dict[str, Any]] = {}
-        self._leases: dict[str, dict[str, Any]] = {}
-        self._cooldowns: dict[
-            str, dict[str, Any]
+        self._usage: Dict[str, Dict[str, Any]] = {}
+        self._leases: Dict[str, Dict[str, Any]] = {}
+        self._cooldowns: Dict[
+            str, Dict[str, Any]
         ] = {}  # bucket -> {cooldown_until, ladder_idx}
         if self._persistent:
             self._load_state()
@@ -142,7 +142,7 @@ class QuotaLedger:
         rpd_cap: int = 10000,
         tpm_cap: int = 100000,
         tpd_cap: int = 2000000,
-    ) -> tuple[bool, str]:
+    ) -> Tuple[bool, str]:
         """Check if provider+key is currently eligible to receive requests."""
         bucket = self._get_bucket(provider, key)
         now = time.time()
@@ -246,7 +246,7 @@ class QuotaLedger:
         success: bool = True,
         status_code: int = 200,
         actual_tokens: int = 0,
-        retry_after: float | None = None,
+        retry_after: Optional[float] = None,
     ) -> None:
         """Release an in-flight lease and record actual usage or trigger cooldown."""
         now = time.time()
@@ -293,7 +293,7 @@ class QuotaLedger:
         provider: str,
         key: str,
         status_code: int = 429,
-        retry_after: float | None = None,
+        retry_after: Optional[float] = None,
     ) -> float:
         """Explicitly record rate limit / failure and bench the key."""
         bucket = self._get_bucket(provider, key)
@@ -303,7 +303,7 @@ class QuotaLedger:
             return duration
 
     def _apply_cooldown_ladder(
-        self, bucket: str, retry_after: float | None = None
+        self, bucket: str, retry_after: Optional[float] = None
     ) -> float:
         now = time.time()
         if retry_after and retry_after > 0:
@@ -324,7 +324,7 @@ class QuotaLedger:
         }
         return duration
 
-    def get_provider_status(self, provider: str, keys: list[str]) -> dict[str, Any]:
+    def get_provider_status(self, provider: str, keys: List[str]) -> Dict[str, Any]:
         """Return combined quota and health status for a provider across its keys."""
         now = time.time()
         today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")

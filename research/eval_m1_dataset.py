@@ -4,9 +4,9 @@ Hand-crafted suite of 20 diverse coding tasks with hidden unit tests.
 This frozen dataset serves as the yardstick for measuring pass@1 baseline.
 """
 
-from typing import Any
+from typing import Any, Dict, List
 
-TASKS: list[dict[str, Any]] = [
+TASKS: List[Dict[str, Any]] = [
     {
         "id": "task_01",
         "name": "reverse_words",

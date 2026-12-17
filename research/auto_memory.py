@@ -21,11 +21,10 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 if os.name == "nt":
     fcntl = None
@@ -56,8 +55,8 @@ except ModuleNotFoundError:
 VALID_MEMORY_TYPES = ("user", "feedback", "project", "reference")
 
 _LOCK_REGISTRY_GUARD = threading.Lock()
-_LOCK_REGISTRY: dict[str, threading.RLock] = {}
-_LOCK_DEPTH: dict[str, int] = {}
+_LOCK_REGISTRY: Dict[str, threading.RLock] = {}
+_LOCK_DEPTH: Dict[str, int] = {}
 
 
 def _get_thread_lock(lock_key: str) -> threading.RLock:
@@ -75,12 +74,12 @@ class MemoryEntry:
     mem_type: str
     content: str
     source: str = "user"  # "user", "inferred", "system"
-    tags: list[str] = field(default_factory=list)
+    tags: List[str] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
 
 
-def get_memory_directory(workspace_path: str | None = None) -> Path:
+def get_memory_directory(workspace_path: Optional[str] = None) -> Path:
     """Resolves the active memory storage directory.
 
     If a workspace path is provided and contains a `.pai/` directory,
@@ -106,7 +105,7 @@ def get_memory_directory(workspace_path: str | None = None) -> Path:
 class AutoMemoryManager:
     """Manages persistent categorized memory entries."""
 
-    def __init__(self, workspace_path: str | None = None):
+    def __init__(self, workspace_path: Optional[str] = None):
         self.workspace_path = workspace_path
         self.base_dir = get_memory_directory(workspace_path)
 
@@ -176,7 +175,7 @@ class AutoMemoryManager:
 
     def _read_type_file(
         self, mem_type: str, strict: bool = False
-    ) -> dict[str, dict[str, Any]]:
+    ) -> Dict[str, Dict[str, Any]]:
         target_f = self._file_for_type(mem_type)
         try:
             raw = target_f.read_text(encoding="utf-8")
@@ -204,7 +203,7 @@ class AutoMemoryManager:
             return {}
         return data
 
-    def _write_type_file(self, mem_type: str, data: dict[str, dict[str, Any]]) -> None:
+    def _write_type_file(self, mem_type: str, data: Dict[str, Dict[str, Any]]) -> None:
         target_f = self._file_for_type(mem_type)
         target_f.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(data, indent=2, ensure_ascii=False)
@@ -237,7 +236,7 @@ class AutoMemoryManager:
         key: str,
         content: str,
         source: str = "user",
-        tags: list[str] | None = None,
+        tags: Optional[List[str]] = None,
     ) -> MemoryEntry:
         """Saves or updates a memory entry after secret scanning."""
         if mem_type not in VALID_MEMORY_TYPES:
@@ -284,7 +283,7 @@ class AutoMemoryManager:
             self._write_type_file(mem_type, records)
             return entry
 
-    def get(self, mem_type: str, key: str) -> MemoryEntry | None:
+    def get(self, mem_type: str, key: str) -> Optional[MemoryEntry]:
         """Retrieves a specific memory entry."""
         clean_key = re.sub(r"[^a-zA-Z0-9_\-]", "_", key.strip().lower())
         records = self._read_type_file(mem_type)
@@ -304,9 +303,9 @@ class AutoMemoryManager:
                 return True
             return False
 
-    def list_all(self, mem_type: str | None = None) -> dict[str, list[MemoryEntry]]:
+    def list_all(self, mem_type: Optional[str] = None) -> Dict[str, List[MemoryEntry]]:
         """Lists all memories, grouped by category."""
-        results: dict[str, list[MemoryEntry]] = {}
+        results: Dict[str, List[MemoryEntry]] = {}
         types_to_scan = [mem_type] if mem_type else VALID_MEMORY_TYPES
 
         for mt in types_to_scan:
@@ -321,7 +320,7 @@ class AutoMemoryManager:
 
         return results
 
-    def clear(self, mem_type: str | None = None) -> None:
+    def clear(self, mem_type: Optional[str] = None) -> None:
         """Clears memories of a specific type or all types."""
         types_to_clear = [mem_type] if mem_type else VALID_MEMORY_TYPES
         for mt in types_to_clear:
@@ -346,7 +345,7 @@ class AutoMemoryManager:
     def format_context_for_prompt(self, max_items_per_type: int = 5) -> str:
         """Formats memory entries into escaped untrusted-data blocks for prompt grounding."""
         all_mems = self.list_all()
-        sections: list[str] = []
+        sections: List[str] = []
         category_headers = (
             ("user", "[User Profile]"),
             ("feedback", "[User Feedback & Preferences]"),
@@ -367,7 +366,7 @@ class AutoMemoryManager:
         )
 
 
-def detect_memory_intent(user_prompt: str) -> tuple[str, str, str] | None:
+def detect_memory_intent(user_prompt: str) -> Optional[Tuple[str, str, str]]:
     """Detects explicit user memory directives like:
     - 'Remember that I am a backend Rust developer' -> ('user', 'role', ...)
     - 'Don't use semicolons in Python' -> ('feedback', 'no_semicolons', ...)
@@ -425,7 +424,7 @@ def detect_memory_intent(user_prompt: str) -> tuple[str, str, str] | None:
     return None
 
 
-def detect_implicit_preferences(user_prompt: str) -> list[tuple[str, str, str]]:
+def detect_implicit_preferences(user_prompt: str) -> List[Tuple[str, str, str]]:
     """Extracts durable user working-style, stack, language, and UI preferences from natural chats.
 
     Returns a list of (mem_type, key, content) tuples suitable for AutoMemoryManager.save().
@@ -436,7 +435,7 @@ def detect_implicit_preferences(user_prompt: str) -> list[tuple[str, str, str]]:
         return []
 
     low = p.lower()
-    prefs: list[tuple[str, str, str]] = []
+    prefs: List[Tuple[str, str, str]] = []
 
     # 1. Explicit self-statements ("I prefer...", "I like...", "make it without...", "always use...")
     m_pref = re.search(

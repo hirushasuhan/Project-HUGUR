@@ -14,9 +14,8 @@ import re
 import secrets
 import time
 import uuid
-from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable, Dict, List, Optional
 
 if __package__:
     from . import automation, ingest
@@ -74,13 +73,13 @@ class OrchestratorResult:
     ok: bool
     status: str  # "completed" | "pending_confirmation" | "aborted" | "error"
     summary: str
-    steps: list[dict[str, Any]] = field(default_factory=list)
-    pending_action: dict[str, Any] | None = None
+    steps: List[Dict[str, Any]] = field(default_factory=list)
+    pending_action: Optional[Dict[str, Any]] = None
     vision_used: bool = False
     error: str = ""
 
 
-def _parse_json_action(raw_text: str) -> dict[str, Any] | None:
+def _parse_json_action(raw_text: str) -> Optional[Dict[str, Any]]:
     """Extract a single JSON object action from model output."""
     text = (raw_text or "").strip()
     if not text:
@@ -101,7 +100,7 @@ def _parse_json_action(raw_text: str) -> dict[str, Any] | None:
 
 
 def _is_sensitive_step(
-    action: str, params: dict[str, Any], target_app: str = ""
+    action: str, params: Dict[str, Any], target_app: str = ""
 ) -> bool:
     """Return True if an action requires explicit HITL Approve & Send confirmation."""
     act = (action or "").lower()
@@ -125,10 +124,10 @@ class DesktopOrchestrator:
 
     def __init__(
         self,
-        controller: DesktopController | None = None,
-        plan_fn: Callable[[str], str] | None = None,
-        vision_fn: Callable[[str, str], str] | None = None,
-        session_confirm: Callable[[ToolRequest], bool] | None = None,
+        controller: Optional[DesktopController] = None,
+        plan_fn: Optional[Callable[[str], str]] = None,
+        vision_fn: Optional[Callable[[str, str], str]] = None,
+        session_confirm: Optional[Callable[[ToolRequest], bool]] = None,
     ):
         self.controller = controller or DesktopController(confirm=session_confirm)
         self.plan_fn = plan_fn
@@ -143,7 +142,7 @@ class DesktopOrchestrator:
         message: str = "",
     ) -> OrchestratorResult:
         """Prepare Telegram or WhatsApp message via UIA/input and pause for Approve & Send."""
-        steps: list[dict[str, Any]] = []
+        steps: List[Dict[str, Any]] = []
         app_norm = app.strip().lower()
         app_label = "Telegram" if app_norm == "telegram" else "WhatsApp"
 
@@ -274,7 +273,7 @@ class DesktopOrchestrator:
         )
 
     def execute_confirmed_action(
-        self, pending_action: dict[str, Any]
+        self, pending_action: Dict[str, Any]
     ) -> OrchestratorResult:
         """Execute a user-approved HITL action (e.g. Approve & Send)."""
         if not pending_action:
@@ -286,7 +285,7 @@ class DesktopOrchestrator:
             )
 
         kind = pending_action.get("kind", "")
-        steps: list[dict[str, Any]] = []
+        steps: List[Dict[str, Any]] = []
 
         if kind == "send_message":
             app_label = pending_action.get("app", "Telegram")
@@ -376,7 +375,7 @@ class DesktopOrchestrator:
         )
 
     # ------------------------------------------------------------------ General Observe-Plan-Act-Verify loop
-    def _dispatch_action(self, action: str, params: dict[str, Any]) -> dict[str, Any]:
+    def _dispatch_action(self, action: str, params: Dict[str, Any]) -> Dict[str, Any]:
         act = (action or "").strip().lower()
         if act == "focus":
             return self.controller.focus_window(str(params.get("query", "")))
@@ -448,13 +447,13 @@ class DesktopOrchestrator:
                 error="no_planner",
             )
 
-        steps_log: list[dict[str, Any]] = []
+        steps_log: List[Dict[str, Any]] = []
         vision_used = False
         cap = max(1, min(int(max_steps), MAX_STEPS))
         pivot_ctrl = StuckPivotController(max_stalls=3)
         current_strategy = "uia"
         zoom_hint = ""
-        last_shot_meta: dict[str, Any] = {}
+        last_shot_meta: Dict[str, Any] = {}
 
         for step_idx in range(1, cap + 1):
             try:

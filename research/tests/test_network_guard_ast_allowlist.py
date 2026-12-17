@@ -22,18 +22,18 @@ import ast
 import os
 import tempfile
 import unittest
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 
-SCAN_SUBDIRS: tuple[str, ...] = ("research", "desktop")
-EXEMPT_MODULES: frozenset[str] = frozenset({"research/net_guard.py"})
+SCAN_SUBDIRS: Tuple[str, ...] = ("research", "desktop")
+EXEMPT_MODULES: FrozenSet[str] = frozenset({"research/net_guard.py"})
 
 # Recognized redirect guard handler class names accepted inside urllib.request.build_opener(...)
-APPROVED_REDIRECT_GUARDS: frozenset[str] = frozenset(
+APPROVED_REDIRECT_GUARDS: FrozenSet[str] = frozenset(
     {
         "NoRedirect",
         "_NoRedirect",
@@ -47,7 +47,7 @@ APPROVED_REDIRECT_GUARDS: frozenset[str] = frozenset(
 )
 
 # Raw socket network APIs subject to allowlist enforcement
-RAW_SOCKET_CALLS: frozenset[str] = frozenset(
+RAW_SOCKET_CALLS: FrozenSet[str] = frozenset(
     {
         "socket",
         "create_connection",
@@ -65,7 +65,7 @@ RAW_SOCKET_CALLS: frozenset[str] = frozenset(
 # Adding any new entry requires security review. Prefer research/net_guard.py
 # (net_guard.guarded_urlopen, net_guard.validate_url, net_guard.NoRedirect,
 # or net_guard.GuardedRedirect) for all new or refactored code.
-APPROVED_URLLIB_OPEN_MODULES: dict[str, str] = {
+APPROVED_URLLIB_OPEN_MODULES: Dict[str, str] = {
     "research/humanizer_engine.py": "Legacy local Ollama logprob probe (audited; out of scope for targeted migration).",
     "research/measure_cold_profile.py": "Standalone local Ollama cold-start benchmark helper.",
     "research/pai.py": "Legacy CLI local Ollama inference/health requests (audited; out of scope for targeted migration).",
@@ -73,14 +73,14 @@ APPROVED_URLLIB_OPEN_MODULES: dict[str, str] = {
     "desktop/desktop_launcher.py": "Localhost desktop bridge startup/health probes.",
 }
 
-APPROVED_UNGUARDED_OPENER_MODULES: dict[str, str] = {
+APPROVED_UNGUARDED_OPENER_MODULES: Dict[str, str] = {
     "research/local_sidecars.py": "Legacy loopback llama-server sidecar proxy-bypass openers (audited; out of scope for targeted migration).",
     "research/service_manager.py": "Legacy loopback Ollama service health/API openers (audited; out of scope for targeted migration).",
 }
 
-APPROVED_HTTP_CLIENT_MODULES: dict[str, str] = {}
+APPROVED_HTTP_CLIENT_MODULES: Dict[str, str] = {}
 
-APPROVED_SOCKET_MODULES: dict[str, str] = {
+APPROVED_SOCKET_MODULES: Dict[str, str] = {
     "research/raw_http.py": "IP-pinned raw HTTP/HTTPS transport executed strictly after net_guard.validate_url.",
     "research/reasoner.py": "Local LLM reasoner host address check for loopback/private model endpoints.",
     "research/run_m2a_matrix.py": "Adversarial M2a sandbox containment matrix loopback listener/probe.",
@@ -91,7 +91,7 @@ APPROVED_SOCKET_MODULES: dict[str, str] = {
     "desktop/platform_ops.py": "Loopback-only TCP port release probe (is_ollama_port_open restricted to 127.0.0.1/::1/localhost).",
 }
 
-ALLOWLIST_BY_CATEGORY: dict[str, dict[str, str]] = {
+ALLOWLIST_BY_CATEGORY: Dict[str, Dict[str, str]] = {
     "urllib.request.urlopen": APPROVED_URLLIB_OPEN_MODULES,
     "unguarded urllib.request.build_opener": APPROVED_UNGUARDED_OPENER_MODULES,
     "http.client connection": APPROVED_HTTP_CLIENT_MODULES,
@@ -115,9 +115,9 @@ class NetworkAstViolation:
         )
 
 
-def _attr_chain(node: ast.AST) -> tuple[str, ...] | None:
+def _attr_chain(node: ast.AST) -> Optional[Tuple[str, ...]]:
     """Return dotted attribute chain for Name/Attribute nodes, or None for dynamic expressions."""
-    parts: list[str] = []
+    parts: List[str] = []
     cur: ast.AST = node
     while isinstance(cur, ast.Attribute):
         parts.append(cur.attr)
@@ -131,15 +131,15 @@ def _attr_chain(node: ast.AST) -> tuple[str, ...] | None:
 
 def _collect_import_bindings(
     tree: ast.AST,
-) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
+) -> Tuple[Dict[str, str], Dict[str, Tuple[str, str]]]:
     """
     Collect local module and symbol bindings from import statements.
     Returns:
       - module_aliases: local_name -> canonical_module (e.g. {'ur': 'urllib.request', 'urllib': 'urllib'})
       - symbol_aliases: local_name -> (canonical_module, symbol_name)
     """
-    module_aliases: dict[str, str] = {}
-    symbol_aliases: dict[str, tuple[str, str]] = {}
+    module_aliases: Dict[str, str] = {}
+    symbol_aliases: Dict[str, Tuple[str, str]] = {}
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -167,9 +167,9 @@ def _collect_import_bindings(
 
 def _resolve_call_target(
     func_node: ast.AST,
-    module_aliases: dict[str, str],
-    symbol_aliases: dict[str, tuple[str, str]],
-) -> tuple[str, str] | None:
+    module_aliases: Dict[str, str],
+    symbol_aliases: Dict[str, Tuple[str, str]],
+) -> Optional[Tuple[str, str]]:
     """Resolve a Call.func AST node to (canonical_module, symbol_name) if statically determinable."""
     chain = _attr_chain(func_node)
     if not chain:
@@ -199,8 +199,8 @@ def scan_python_source(
     source: str,
     rel_path: str,
     *,
-    allowlists: dict[str, dict[str, str]] | None = None,
-) -> list[NetworkAstViolation]:
+    allowlists: Optional[Dict[str, Dict[str, str]]] = None,
+) -> List[NetworkAstViolation]:
     """Scan a single Python source string for unauthorized raw network calls."""
     norm_path = rel_path.replace("\\", "/")
     if norm_path in EXEMPT_MODULES:
@@ -209,7 +209,7 @@ def scan_python_source(
     active_allowlists = ALLOWLIST_BY_CATEGORY if allowlists is None else allowlists
     tree = ast.parse(source, filename=norm_path)
     module_aliases, symbol_aliases = _collect_import_bindings(tree)
-    violations: list[NetworkAstViolation] = []
+    violations: List[NetworkAstViolation] = []
 
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -218,7 +218,7 @@ def scan_python_source(
         if not resolved:
             continue
         mod, sym = resolved
-        category: str | None = None
+        category: Optional[str] = None
 
         if mod == "urllib.request" and sym in ("urlopen", "urlretrieve"):
             category = "urllib.request.urlopen"
@@ -258,10 +258,10 @@ def scan_repository(
     repo_root: Path,
     *,
     subdirs: Sequence[str] = SCAN_SUBDIRS,
-    allowlists: dict[str, dict[str, str]] | None = None,
-) -> list[NetworkAstViolation]:
+    allowlists: Optional[Dict[str, Dict[str, str]]] = None,
+) -> List[NetworkAstViolation]:
     """Scan all non-test Python files under the given repo subdirectories."""
-    violations: list[NetworkAstViolation] = []
+    violations: List[NetworkAstViolation] = []
     for subdir in subdirs:
         base = repo_root / subdir
         if not base.is_dir():

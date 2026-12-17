@@ -25,10 +25,9 @@ import hashlib
 import json
 import os
 import time
-from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Any
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 
 class Risk(IntEnum):
@@ -47,15 +46,15 @@ class Tool:
     name: str
     risk: Risk
     func: Callable[..., Any]
-    path_args: tuple[str, ...] = ()
+    path_args: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class Grant:
     tool: str
-    roots: tuple[str, ...] = ()  # allowed directory roots for the tool's path arguments
-    expires: float | None = None  # epoch seconds
-    max_calls: int | None = None
+    roots: Tuple[str, ...] = ()  # allowed directory roots for the tool's path arguments
+    expires: Optional[float] = None  # epoch seconds
+    max_calls: Optional[int] = None
 
 
 @dataclass
@@ -76,12 +75,12 @@ class AuditEntry:
     allowed: bool
     reason: str
     tainted: bool
-    confirmed: bool | None
+    confirmed: Optional[bool]
     prev_hash: str
     hash: str = ""
 
 
-def _summ(args: dict[str, Any]) -> str:
+def _summ(args: Dict[str, Any]) -> str:
     return json.dumps(args, default=str, ensure_ascii=False)[:200]
 
 
@@ -90,15 +89,15 @@ class ToolBroker:
         self,
         tools: Sequence[Tool],
         grants: Sequence[Grant],
-        confirm: Callable[[ToolRequest], bool] | None = None,
+        confirm: Optional[Callable[[ToolRequest], bool]] = None,
         clock: Callable[[], float] = time.time,
     ):
         self._tools = {t.name: t for t in tools}
         self._grants = {g.tool: g for g in grants}  # no API to add grants later
-        self._calls: dict[str, int] = {}
+        self._calls: Dict[str, int] = {}
         self._confirm = confirm
         self._clock = clock
-        self.audit: list[AuditEntry] = []
+        self.audit: List[AuditEntry] = []
 
     # ------------------------------------------------------------------ audit
     def _record(self, tool, args, allowed, reason, tainted, confirmed=None) -> None:
@@ -159,7 +158,7 @@ class ToolBroker:
                 continue
         return False
 
-    def invoke(self, name: str, args: dict[str, Any], tainted: bool) -> Any:
+    def invoke(self, name: str, args: Dict[str, Any], tainted: bool) -> Any:
         """`tainted` must be True whenever untrusted data (web, files, other programs) was in the task's context."""
         args = copy.deepcopy(args)  # what is confirmed is exactly what runs
         tool, grant = self._tools.get(name), self._grants.get(name)
@@ -232,9 +231,9 @@ class ToolBroker:
 
 
 def create_agent_capability_broker(
-    additional_tools: Sequence[Tool] | None = None,
-    additional_grants: Sequence[Grant] | None = None,
-    confirm: Callable[[ToolRequest], bool] | None = None,
+    additional_tools: Optional[Sequence[Tool]] = None,
+    additional_grants: Optional[Sequence[Grant]] = None,
+    confirm: Optional[Callable[[ToolRequest], bool]] = None,
 ) -> ToolBroker:
     """
     Constructs a ToolBroker pre-configured with agent tools (GraphQL, MCP, safe I/O).

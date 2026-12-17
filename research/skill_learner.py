@@ -21,10 +21,9 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
     from research import ingest
@@ -53,7 +52,7 @@ class LearnedSkillSummary:
     evolved: bool
     usage_count: int
     confidence: float
-    tags: list[str] = field(default_factory=list)
+    tags: List[str] = field(default_factory=list)
     summary: str = ""
 
 
@@ -67,7 +66,7 @@ class InstinctRecord:
     domain: str = "workflow"
     confidence: float = 0.55
     scope: str = "project"  # "project" | "global"
-    project_ids: list[str] = field(default_factory=list)
+    project_ids: List[str] = field(default_factory=list)
     evidence_count: int = 1
     updated_at: float = 0.0
 
@@ -87,7 +86,7 @@ def compute_project_scope_id(project_path: str = "") -> str:
 # ---------------------------------------------------------------------------
 # Agency-Agents Specialist Catalog (zero-emoji, security-audited definitions)
 # ---------------------------------------------------------------------------
-AGENCY_SPECIALIST_SKILLS: list[dict[str, Any]] = [
+AGENCY_SPECIALIST_SKILLS: List[Dict[str, Any]] = [
     {
         "id": "agency_frontend_developer",
         "name": "Agency: Frontend Developer",
@@ -312,7 +311,7 @@ AGENCY_SPECIALIST_SKILLS: list[dict[str, Any]] = [
 # ---------------------------------------------------------------------------
 # NEXUS Scenario Runbooks (adapted from agency-agents/strategy/runbooks.json)
 # ---------------------------------------------------------------------------
-NEXUS_RUNBOOKS: dict[str, dict[str, Any]] = {
+NEXUS_RUNBOOKS: Dict[str, Dict[str, Any]] = {
     "startup_mvp": {
         "slug": "startup_mvp",
         "title": "Startup MVP Build",
@@ -437,7 +436,7 @@ NEXUS_RUNBOOKS: dict[str, dict[str, Any]] = {
 
 def classify_nexus_runbook(
     task_prompt: str, requested_runbook: str = "auto"
-) -> dict[str, Any]:
+) -> Dict[str, Any]:
     """Selects the best-fit NEXUS runbook for a sprint/Cowork task."""
     req = (requested_runbook or "auto").strip().lower()
     if req != "auto" and req in NEXUS_RUNBOOKS:
@@ -543,8 +542,8 @@ def format_nexus_handoff(
     phase: str,
     objective: str,
     current_state: str,
-    relevant_files: Sequence[str] | None = None,
-    acceptance_criteria: Sequence[str] | None = None,
+    relevant_files: Optional[Sequence[str]] = None,
+    acceptance_criteria: Optional[Sequence[str]] = None,
     learned_skills_context: str = "",
     attempt: int = 1,
     max_attempts: int = 3,
@@ -577,7 +576,7 @@ def format_nexus_handoff(
 # ---------------------------------------------------------------------------
 # Self-Evolving Workflow & Preference Skill Distiller
 # ---------------------------------------------------------------------------
-_SKILL_DOMAINS: list[dict[str, Any]] = [
+_SKILL_DOMAINS: List[Dict[str, Any]] = [
     {
         "slug": "learned_web_app_html",
         "name": "Learned: Web App & HTML/CSS/JS Workflow",
@@ -722,9 +721,9 @@ _STATION_IDENTITY_RE = re.compile(
 def assess_workflow_worthiness(
     prompt: str,
     response: str,
-    tool_trace: Sequence[dict[str, Any]] | None = None,
-    history: Sequence[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
+    tool_trace: Optional[Sequence[Dict[str, Any]]] = None,
+    history: Optional[Sequence[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     """Determines whether a chat turn represents a repeatable workflow worthy of saving as a Skill."""
     u_txt = (prompt or "").strip()
     a_txt = (response or "").strip()
@@ -796,7 +795,7 @@ def assess_workflow_worthiness(
 
     score = 0
     kind = "trivial"
-    reasons: list[str] = []
+    reasons: List[str] = []
     if has_code_block:
         score += 3 if (has_build_or_fix or len(a_txt) >= 140) else 2
         kind = "recipe"
@@ -947,12 +946,12 @@ def render_canonical_skill_md(
     )
 
 
-def _extract_concrete_techniques(user_prompt: str, assistant_reply: str) -> list[str]:
+def _extract_concrete_techniques(user_prompt: str, assistant_reply: str) -> List[str]:
     """Extracts specific technical stack choices and user conventions observed in a turn."""
     combined = f"{user_prompt}\n{assistant_reply}"
     low = combined.lower()
     u_low = (user_prompt or "").lower()
-    techniques: list[str] = []
+    techniques: List[str] = []
 
     if re.search(r"<!doctype\s+html|<html\b", low):
         if "<style" in low and "<script" in low:
@@ -1008,7 +1007,7 @@ def _extract_concrete_techniques(user_prompt: str, assistant_reply: str) -> list
 class SkillDistiller:
     """Distills, evolves, and retrieves reusable skills from user chats and sprints."""
 
-    def __init__(self, plugin_mgr: PluginBundleManager | None = None) -> None:
+    def __init__(self, plugin_mgr: Optional[PluginBundleManager] = None) -> None:
         self.plugin_mgr = plugin_mgr or PluginBundleManager()
 
     def ensure_agency_presets_seeded(self, enable_core: bool = True) -> int:
@@ -1027,7 +1026,7 @@ class SkillDistiller:
                 seeded += 1
         return seeded
 
-    def _load_existing_bundle(self, skill_id: str) -> dict[str, Any] | None:
+    def _load_existing_bundle(self, skill_id: str) -> Optional[Dict[str, Any]]:
         for p in self.plugin_mgr.load_all_custom_plugins():
             if p.get("id") == skill_id:
                 return p
@@ -1039,15 +1038,15 @@ class SkillDistiller:
         name: str,
         category: str,
         icon: str,
-        tags: list[str],
-        new_notes: list[str],
+        tags: List[str],
+        new_notes: List[str],
         default_guidance: str,
         source_session_id: str = "",
         pinned: bool = False,
-    ) -> LearnedSkillSummary | None:
+    ) -> Optional[LearnedSkillSummary]:
         """Creates or evolves a learned SKILL.md bundle after fail-closed security validation."""
         # Sanitize all notes & reject secrets fail-closed
-        safe_notes: list[str] = []
+        safe_notes: List[str] = []
         for note in new_notes:
             clean = re.sub(r"[\r\n]+", " ", str(note or "")).strip()
             if not clean or len(clean) < 6:
@@ -1067,7 +1066,7 @@ class SkillDistiller:
         ]
 
         # Extract existing bullet points from previous SKILL.md if present
-        existing_bullets: list[str] = []
+        existing_bullets: List[str] = []
         if existing and existing.get("skill_prompt"):
             for line in str(existing["skill_prompt"]).splitlines():
                 line_s = line.strip()
@@ -1111,7 +1110,7 @@ class SkillDistiller:
         ]
         _ = skill_md_compat
 
-        manifest: dict[str, Any] = {
+        manifest: Dict[str, Any] = {
             "id": skill_id,
             "slug": slug,
             "slash_command": f"/{slug}",
@@ -1159,7 +1158,7 @@ class SkillDistiller:
         session_id: str = "",
         project_path: str = "",
         force_save: bool = False,
-    ) -> LearnedSkillSummary | None:
+    ) -> Optional[LearnedSkillSummary]:
         """Evaluates a completed chat turn and distills/evolves a reusable skill if substantive."""
         u_txt = (user_prompt or "").strip()
         a_txt = (assistant_reply or "").strip()
@@ -1199,7 +1198,7 @@ class SkillDistiller:
             return None
 
         techniques = _extract_concrete_techniques(u_txt, a_txt)
-        first_learned: LearnedSkillSummary | None = None
+        first_learned: Optional[LearnedSkillSummary] = None
 
         # 1. Domain Workflow Skill Evolution
         for spec in _SKILL_DOMAINS:
@@ -1308,15 +1307,15 @@ class SkillDistiller:
         self,
         prompt: str = "",
         response: str = "",
-        history: Sequence[dict[str, str]] | None = None,
-        task_summary: dict[str, Any] | None = None,
+        history: Optional[Sequence[Dict[str, str]]] = None,
+        task_summary: Optional[Dict[str, Any]] = None,
         project_path: str = "",
         scope: str = "global",
         source: str = "distilled-chat",
-        llm_fn: Callable[[str, str], tuple[bool, str]] | None = None,
-    ) -> dict[str, Any]:
+        llm_fn: Optional[Callable[[str, str], Tuple[bool, str]]] = None,
+    ) -> Dict[str, Any]:
         """Distills a chat turn, multi-turn session, or completed Cowork task into an editable SKILL.md draft."""
-        segments: list[str] = []
+        segments: List[str] = []
         primary_goal = (prompt or "").strip()
         primary_reply = (response or "").strip()
 
@@ -1357,7 +1356,7 @@ class SkillDistiller:
             source = "distilled-cowork"
 
         if history and isinstance(history, Sequence):
-            hist_lines: list[str] = []
+            hist_lines: List[str] = []
             for h in list(history)[-12:]:
                 if not isinstance(h, dict):
                     continue
@@ -1412,7 +1411,7 @@ class SkillDistiller:
         )
 
         # Extract candidate steps from numbered lists or shell/code commands
-        extracted_steps: list[str] = []
+        extracted_steps: List[str] = []
         for ln in (primary_reply or safe_transcript).splitlines():
             ls = ln.strip()
             if re.match(r"^\d+[.)]\s+\S+", ls):
@@ -1614,11 +1613,11 @@ class SkillDistiller:
         description: str,
         skill_md: str,
         category: str = "Workflow Skill",
-        tags: Sequence[str] | None = None,
+        tags: Optional[Sequence[str]] = None,
         scope: str = "global",
         project_path: str = "",
         skill_id: str = "",
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         """Security-scans and persists an edited/reviewed workflow SKILL.md to global or workspace storage."""
         clean_md = (skill_md or "").strip()
         if not clean_md:
@@ -1689,11 +1688,11 @@ class SkillDistiller:
     def learn_from_sprint(
         self,
         task_prompt: str,
-        code_updates: dict[str, str] | None = None,
+        code_updates: Optional[Dict[str, str]] = None,
         qa_verdict: str = "",
         plan: str = "",
         workspace_dir: str = "",
-    ) -> LearnedSkillSummary | None:
+    ) -> Optional[LearnedSkillSummary]:
         """Distills reusable skills after a MultiAgentTeam or Cowork sprint finishes."""
         file_names = list((code_updates or {}).keys())
         sample_code = "\n".join(
@@ -1709,7 +1708,7 @@ class SkillDistiller:
             force_save=bool(file_names),
         )
 
-    def list_learned_skills(self) -> list[dict[str, Any]]:
+    def list_learned_skills(self) -> List[Dict[str, Any]]:
         """Returns all auto-learned skills sorted by usage count and recency."""
         learned = []
         for p in self.plugin_mgr.load_all_custom_plugins():
@@ -1726,7 +1725,7 @@ class SkillDistiller:
     def _instincts_path(self) -> Path:
         return self.plugin_mgr.bundles_dir.parent / "instincts.json"
 
-    def _load_instincts(self) -> list[dict[str, Any]]:
+    def _load_instincts(self) -> List[Dict[str, Any]]:
         p = self._instincts_path()
         if not p.is_file():
             return []
@@ -1736,7 +1735,7 @@ class SkillDistiller:
         except Exception:
             return []
 
-    def _save_instincts(self, items: list[dict[str, Any]]) -> None:
+    def _save_instincts(self, items: List[Dict[str, Any]]) -> None:
         p = self._instincts_path()
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".tmp")
@@ -1753,7 +1752,7 @@ class SkillDistiller:
         domain: str = "workflow",
         project_path: str = "",
         confidence_delta: float = 0.15,
-    ) -> InstinctRecord | None:
+    ) -> Optional[InstinctRecord]:
         """Records an atomic instinct, isolated by project hash until proven across >= 2 projects."""
         t_clean = re.sub(r"[\r\n]+", " ", str(trigger or "")).strip()[:140]
         a_clean = re.sub(r"[\r\n]+", " ", str(action or "")).strip()[:220]
@@ -1830,11 +1829,11 @@ class SkillDistiller:
 
     def list_instincts(
         self, project_path: str = "", include_global: bool = True
-    ) -> list[dict[str, Any]]:
+    ) -> List[Dict[str, Any]]:
         """Returns global and matching-project instincts without cross-project contamination."""
         proj_id = compute_project_scope_id(project_path)
         items = self._load_instincts()
-        filtered: list[dict[str, Any]] = []
+        filtered: List[Dict[str, Any]] = []
         for it in items:
             scope = it.get("scope", "project")
             pids = it.get("project_ids") or []
@@ -1862,7 +1861,7 @@ class SkillDistiller:
         ]
         if not instincts:
             return ""
-        lines: list[str] = []
+        lines: List[str] = []
         used = 0
         for ins in instincts[:5]:
             entry = f"- [Instinct:{ins.get('scope', 'project')} conf={ins.get('confidence', 0.6):.2f}] {ins.get('action')}"
@@ -1875,11 +1874,11 @@ class SkillDistiller:
     def build_skills_context(
         self,
         query: str,
-        base_catalog: Sequence[dict[str, Any]] | None = None,
+        base_catalog: Optional[Sequence[Dict[str, Any]]] = None,
         max_chars: int = 2400,
         project_path: str = "",
-        force_skill_ids: Sequence[str] | None = None,
-    ) -> tuple[str, list[dict[str, Any]]]:
+        force_skill_ids: Optional[Sequence[str]] = None,
+    ) -> Tuple[str, List[Dict[str, Any]]]:
         """Selects relevant learned/workspace/agency skills + scoped instincts for prompt injection."""
         instinct_blk = self.format_instincts_context(
             project_path=project_path, max_chars=min(650, max_chars // 3)
@@ -1954,12 +1953,12 @@ class SkillDistiller:
     def optimize_skill_with_autoresearch(
         self,
         skill_id: str,
-        llm_fn: Callable[[str, str], tuple[bool, str]],
-        scenarios: Sequence[str] | None = None,
-        criteria: Sequence[str] | None = None,
+        llm_fn: Callable[[str, str], Tuple[bool, str]],
+        scenarios: Optional[Sequence[str]] = None,
+        criteria: Optional[Sequence[str]] = None,
         max_rounds: int = 3,
         project_path: str = "",
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         """Karpathy-style Executor -> Analyst -> Mutator self-improvement loop with security gates.
 
         Generates or evaluates test scenarios, scores binary pass/fail criteria, proposes ONE surgical
@@ -2007,10 +2006,10 @@ class SkillDistiller:
             ]
         )[:6]
 
-        def _evaluate_prompt(candidate_text: str) -> tuple[float, list[dict[str, Any]]]:
+        def _evaluate_prompt(candidate_text: str) -> Tuple[float, List[Dict[str, Any]]]:
             total_checks = 0
             passed_checks = 0
-            failures: list[dict[str, Any]] = []
+            failures: List[Dict[str, Any]] = []
             for idx, sc in enumerate(test_scenarios):
                 ok_exec, out_exec = llm_fn(
                     f"<skill_under_test>\n{candidate_text}\n</skill_under_test>", sc
@@ -2039,7 +2038,7 @@ class SkillDistiller:
                     if ok_j
                     else []
                 )
-                sc_failed: list[str] = []
+                sc_failed: List[str] = []
                 for ci, crit in enumerate(eval_criteria):
                     total_checks += 1
                     v = verdicts[ci] if ci < len(verdicts) else "FAIL"
@@ -2062,7 +2061,7 @@ class SkillDistiller:
         baseline_score, cur_failures = _evaluate_prompt(orig_prompt)
         best_prompt = orig_prompt
         best_score = baseline_score
-        changelog: list[dict[str, Any]] = []
+        changelog: List[Dict[str, Any]] = []
 
         for rnd in range(1, max(1, min(int(max_rounds), 5)) + 1):
             if not cur_failures or best_score >= 1.0:
@@ -2159,13 +2158,13 @@ class SkillDistiller:
     def optimize_skill_with_gepa_traces(
         self,
         skill_id: str,
-        trace_diagnostics: Sequence[dict[str, Any]],
-        llm_fn: Callable[[str, str], tuple[bool, str]],
-        scenarios: Sequence[str] | None = None,
-        criteria: Sequence[str] | None = None,
+        trace_diagnostics: Sequence[Dict[str, Any]],
+        llm_fn: Callable[[str, str], Tuple[bool, str]],
+        scenarios: Optional[Sequence[str]] = None,
+        criteria: Optional[Sequence[str]] = None,
         max_rounds: int = 3,
         project_path: str = "",
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         """GEPA-style reflective trace evolution feeding weakest-step trace diagnostics before mutation."""
         diag_summary = "\n".join(
             f"- trace={d.get('trace_id', '?')} weakest={d.get('weakest_step', '?')} reason={str(d.get('reason', ''))[:160]}"
@@ -2200,11 +2199,11 @@ class SkillDistiller:
         skill_id: str,
         prompt: str,
         assertions: Sequence[str],
-        llm_fn: Callable[[str, str], tuple[bool, str]],
+        llm_fn: Callable[[str, str], Tuple[bool, str]],
         *,
         project_path: str = "",
         runs: int = 2,
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         """Runs blind A/B expectation grading (`with_skill` vs baseline) using SkillGrader."""
         if __package__ == "research":
             from research.skill_eval import SkillGrader

@@ -18,6 +18,7 @@ import ssl
 import time
 import urllib.parse
 from dataclasses import dataclass
+from typing import Dict, Optional
 
 from net_guard import validate_url
 
@@ -32,7 +33,7 @@ class RawHttpError(Exception):
 class RawResponse:
     status: int
     reason: str
-    headers: dict[str, str]  # lower-cased names
+    headers: Dict[str, str]  # lower-cased names
     body: bytes
     truncated: bool
     remote_ip: str
@@ -91,7 +92,7 @@ class RawHttpClient:
         )
 
     def get(
-        self, url: str, accept: str = "*/*", max_bytes: int | None = None
+        self, url: str, accept: str = "*/*", max_bytes: Optional[int] = None
     ) -> RawResponse:
         limit = max_bytes if max_bytes is not None else self.max_bytes
         parts, ips = validate_url(url, self.allow_private)
@@ -124,7 +125,7 @@ class RawHttpClient:
                 status = int(status_s)
             except ValueError:
                 raise RawHttpError(f"bad status line: {lines[0][:80]!r}")
-            headers: dict[str, str] = {}
+            headers: Dict[str, str] = {}
             for ln in lines[1:]:
                 k, sep, v = ln.partition(":")
                 if sep:

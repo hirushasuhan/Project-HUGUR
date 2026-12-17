@@ -16,7 +16,7 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Protocol
+from typing import Any, Dict, Optional, Protocol, Tuple
 
 from hardware_telemetry import HardwareBudget
 
@@ -43,9 +43,9 @@ class Reasoner(Protocol):
     def reason(
         self,
         query: str,
-        context: str | None,
+        context: Optional[str],
         budget: HardwareBudget,
-        nonce: str | None = None,
+        nonce: Optional[str] = None,
     ) -> str:
         """`context` is verified-but-untrusted external text (or None). Must not execute it."""
         ...
@@ -59,9 +59,9 @@ class TemplateReasoner:
     def reason(
         self,
         query: str,
-        context: str | None,
+        context: Optional[str],
         budget: HardwareBudget,
-        nonce: str | None = None,
+        nonce: Optional[str] = None,
     ) -> str:
         lines = [
             f"=== HUGUR Synthesis [{budget.compute_tier} COMPUTE TIER] ===",
@@ -113,9 +113,9 @@ class NeuroSymbolicReasoner:
     def reason(
         self,
         query: str,
-        context: str | None,
+        context: Optional[str],
         budget: HardwareBudget,
-        nonce: str | None = None,
+        nonce: Optional[str] = None,
     ) -> str:
         intent = self.core.classify_intent(query)
         graph = self.core.build_execution_graph(
@@ -184,9 +184,9 @@ class LocalLLMReasoner:
         model: str = "local",
         timeout: float = 120.0,
         max_response_chars: int = 16000,
-        think: bool | None = None,
+        think: Optional[bool] = None,
         temperature: float = 0.2,
-        seed: int | None = None,
+        seed: Optional[int] = None,
     ):
         self.base_url = base_url.rstrip("/")
         self._check_loopback(self.base_url)
@@ -223,10 +223,10 @@ class LocalLLMReasoner:
                     f"model host resolves to non-loopback address {ip}; refusing (local-only policy)"
                 )
 
-    _profiles_cache: dict[str, Any] | None = None
+    _profiles_cache: Optional[Dict[str, Any]] = None
 
     @classmethod
-    def _load_profiles(cls) -> dict[str, Any]:
+    def _load_profiles(cls) -> Dict[str, Any]:
         if cls._profiles_cache is not None:
             return cls._profiles_cache
         profiles_path = os.path.join(
@@ -239,7 +239,7 @@ class LocalLLMReasoner:
         except Exception:
             return {}
 
-    def _get_model_delta_mb(self) -> tuple[float, float]:
+    def _get_model_delta_mb(self) -> Tuple[float, float]:
         """Returns (host_delta_mb, headroom_mb) for this model from model_profiles.json."""
         profiles = self._load_profiles()
         headroom = float(profiles.get("headroom_mb", 512.0))
@@ -291,9 +291,9 @@ class LocalLLMReasoner:
     def reason(
         self,
         query: str,
-        context: str | None,
+        context: Optional[str],
         budget: HardwareBudget,
-        nonce: str | None = None,
+        nonce: Optional[str] = None,
     ) -> str:
         # Model RAM fit check (A2): available_ram_mb >= host_delta_mb + 512 (Pre-load check with hysteresis)
         is_warm = self._is_model_loaded()

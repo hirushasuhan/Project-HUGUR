@@ -19,10 +19,9 @@ import stat
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 if __package__ == "research":
     from research import (
@@ -58,16 +57,16 @@ class ContextTelemetry:
     total_tokens_est: int
     utilization_pct: float
     compacted_turns: int
-    sections: dict[str, int] = field(default_factory=dict)
+    sections: Dict[str, int] = field(default_factory=dict)
     context_mode: str = "chat"
     kv_prefix_chars: int = 0
     saved_tokens_est: int = 0
-    ccr_refs: list[str] = field(default_factory=list)
+    ccr_refs: List[str] = field(default_factory=list)
     topic_decision: str = "same_topic"
     topic_id: str = "main"
     workspace_attached: bool = False
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
 
@@ -76,18 +75,18 @@ class ContextWindowAssembler:
 
     @staticmethod
     def compact_history_with_observation_masking(
-        history_turns: list[dict[str, str]],
+        history_turns: List[Dict[str, str]],
         max_chars: int = 5600,
         recent_full_turns: int = 4,
         bulky_threshold: int = 1100,
-    ) -> tuple[str, int]:
+    ) -> Tuple[str, int]:
         """Compacts older verbose tool/code outputs and summarizes prior phases when turns grow long."""
         if not history_turns:
             return "", 0
         compacted_count = 0
         total = len(history_turns)
-        older_summaries: list[str] = []
-        rendered: list[str] = []
+        older_summaries: List[str] = []
+        rendered: List[str] = []
 
         # Strategic phase compaction: keep recent 4 messages (2 exchanges) verbatim; condense earlier turns up to 14 bullets
         use_phase_summary = total >= 5
@@ -114,7 +113,7 @@ class ContextWindowAssembler:
                 compacted_count += 1
             rendered.append(f"{role}: {content}")
 
-        parts_out: list[str] = []
+        parts_out: List[str] = []
         if older_summaries:
             summary_block = (
                 "<compacted_phase_summary>\n"
@@ -144,12 +143,12 @@ class ContextWindowAssembler:
         grounding_context: str = "",
         project_context: str = "",
         extra_guidance: str = "",
-        history_turns: list[dict[str, str]] | None = None,
-        budget_shares: dict[str, float] | None = None,
+        history_turns: Optional[List[Dict[str, str]]] = None,
+        budget_shares: Optional[Dict[str, float]] = None,
         context_mode: str = "chat",
         topic_decision: str = "same_topic",
         topic_id: str = "main",
-    ) -> tuple[str, ContextTelemetry]:
+    ) -> Tuple[str, ContextTelemetry]:
         """Assembles prompt sections strictly bounded within `budget.num_ctx` tokens."""
         max_total_chars = max(
             4000, (budget.num_ctx - min(budget.max_tokens, budget.num_ctx // 3)) * 4
@@ -161,14 +160,14 @@ class ContextWindowAssembler:
         op_idx = sys_str.find("<operational_parameters>")
         kv_prefix_chars = op_idx if op_idx > 0 else len(sys_str)
 
-        sections: dict[str, int] = {
+        sections: Dict[str, int] = {
             "system_core": estimate_tokens(sys_str),
             "user_query": estimate_tokens(usr_str),
         }
         shares = budget_shares or {}
 
         saved_tokens_est = 0
-        ccr_refs: list[str] = []
+        ccr_refs: List[str] = []
 
         effective_history = (
             [] if topic_decision == "isolated_side_branch" else (history_turns or [])
@@ -330,7 +329,7 @@ _RETRIEVAL_CACHE_MAX_ENTRIES = 2000
 class _CachedFileEntry:
     """Compact, immutable stat-validated cache record for workspace retrieval."""
 
-    stat_sig: tuple[int, int, int]  # (st_mtime_ns, st_size, st_ino)
+    stat_sig: Tuple[int, int, int]  # (st_mtime_ns, st_size, st_ino)
     rejected: bool = False
     reject_reason: str = ""
     rel: str = ""
@@ -340,9 +339,9 @@ class _CachedFileEntry:
     text_len: int = 0
     head_low: str = ""
     snippet_2800: str = ""
-    symbols: tuple[str, ...] = ()
+    symbols: Tuple[str, ...] = ()
     sym_low: str = ""
-    imports: tuple[str, ...] = ()
+    imports: Tuple[str, ...] = ()
 
 
 class _CandidateIndexCache:
@@ -353,7 +352,9 @@ class _CandidateIndexCache:
         self._lock = threading.RLock()
         self._entries: OrderedDict[str, _CachedFileEntry] = OrderedDict()
 
-    def get(self, key: str, stat_sig: tuple[int, int, int]) -> _CachedFileEntry | None:
+    def get(
+        self, key: str, stat_sig: Tuple[int, int, int]
+    ) -> Optional[_CachedFileEntry]:
         with self._lock:
             entry = self._entries.get(key)
             if entry is None:
@@ -405,7 +406,7 @@ def iterative_retrieve_workspace_context(
         return ""
 
     # Pass 1 (DISPATCH): Discover safe files + extract lightweight symbol indexes
-    candidates: list[dict[str, Any]] = []
+    candidates: List[Dict[str, Any]] = []
     folder_str = os.fspath(folder_path)
     for root, dirs, files in os.walk(folder_path, followlinks=False):
         dirs[:] = [
@@ -476,7 +477,7 @@ def iterative_retrieve_workspace_context(
                         )
                         continue
                     symbols = tuple(_SYMBOL_DEF_RE.findall(text[:8000])[:24])
-                    imports_list: list[str] = []
+                    imports_list: List[str] = []
                     for im in _IMPORT_REF_RE.findall(text[:4000]):
                         for grp in im:
                             if grp:
@@ -587,7 +588,7 @@ def iterative_retrieve_workspace_context(
     candidates.sort(key=lambda c: (-float(c["score"]), c["text_len"], c["rel"]))
 
     # Pass 4 (PACK): Budgeted progressive snippet assembly (highest-signal files first)
-    snippets: list[str] = []
+    snippets: List[str] = []
     used = 0
     per_file_cap = 2800 if len(candidates) <= 6 else 2200
     for cand in candidates:
@@ -626,7 +627,7 @@ Once you have enough evidence, reply directly to the user WITHOUT emitting <tool
 class PendingHITLToolAction:
     server: str
     tool: str
-    arguments: dict[str, Any]
+    arguments: Dict[str, Any]
     risk: str
     tainted: bool
     reason: str
@@ -635,9 +636,9 @@ class PendingHITLToolAction:
 @dataclass
 class ToolLoopOutcome:
     final_reply: str
-    tool_trace: list[dict[str, Any]] = field(default_factory=list)
+    tool_trace: List[Dict[str, Any]] = field(default_factory=list)
     context_tainted: bool = False
-    pending_hitl: PendingHITLToolAction | None = None
+    pending_hitl: Optional[PendingHITLToolAction] = None
     turns_used: int = 0
 
 
@@ -647,9 +648,9 @@ class AgentToolLoop:
     def __init__(
         self,
         hub: mcp_hub.MCPHubManager,
-        llm_fn: Callable[[str, str], tuple[bool, str]],
+        llm_fn: Callable[[str, str], Tuple[bool, str]],
         max_turns: int = 5,
-        crash: crash_reasoning_mcp.CRASHTracker | None = None,
+        crash: Optional[crash_reasoning_mcp.CRASHTracker] = None,
     ) -> None:
         self.hub = hub
         self.llm_fn = llm_fn
@@ -657,7 +658,7 @@ class AgentToolLoop:
         self.crash = crash
 
     @staticmethod
-    def parse_tool_call(raw_output: str) -> dict[str, Any] | None:
+    def parse_tool_call(raw_output: str) -> Optional[Dict[str, Any]]:
         m = _TOOL_CALL_RE.search(raw_output or "")
         if not m:
             return None
@@ -674,7 +675,7 @@ class AgentToolLoop:
         system_prompt: str,
         user_prompt: str,
         initial_tainted: bool = False,
-        confirm_fn: Callable[[ToolRequest], bool] | None = None,
+        confirm_fn: Optional[Callable[[ToolRequest], bool]] = None,
     ) -> ToolLoopOutcome:
         """Runs bounded multi-turn discovery + tool execution when live MCP servers exist."""
         live_clients = self.hub.get_live_clients()
@@ -687,8 +688,8 @@ class AgentToolLoop:
             )
 
         tainted = bool(initial_tainted)
-        trace: list[dict[str, Any]] = []
-        scratch: list[str] = []
+        trace: List[Dict[str, Any]] = []
+        scratch: List[str] = []
         augmented_sys = f"{system_prompt}\n\n{_META_TOOL_PROTOCOL}"
 
         last_reply = ""

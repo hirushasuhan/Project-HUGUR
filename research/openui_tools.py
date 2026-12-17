@@ -9,8 +9,7 @@ for OpenUI components (`Query()` / `Mutation()`), enforcing:
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from research import hardware_deep_probe, ingest, pc_diagnostics
@@ -22,7 +21,7 @@ except ImportError:
     from capabilities import PermissionDenied
 
 
-READONLY_BUILTIN_TOOLS: dict[str, Callable[[dict[str, Any]], Any]] = {
+READONLY_BUILTIN_TOOLS: Dict[str, Callable[[Dict[str, Any]], Any]] = {
     "hugur_disk_report": lambda _args: pc_diagnostics.get_disk_storage_report(),
     "hugur_battery_report": lambda _args: pc_diagnostics.get_battery_power_report(),
     "hugur_processes_report": lambda args: pc_diagnostics.get_top_processes_report(
@@ -38,7 +37,7 @@ READONLY_BUILTIN_TOOLS: dict[str, Callable[[dict[str, Any]], Any]] = {
 }
 
 
-def list_readonly_openui_tool_names() -> list[str]:
+def list_readonly_openui_tool_names() -> List[str]:
     """Return read-only OpenUI workstation Query() tool names."""
     return sorted(READONLY_BUILTIN_TOOLS.keys())
 
@@ -81,11 +80,11 @@ def _normalize_mcp_result(res: Any) -> Any:
 
 def execute_openui_tool(
     tool_name: str,
-    arguments: dict[str, Any] | None = None,
+    arguments: Optional[Dict[str, Any]] = None,
     *,
     confirm: bool = False,
     mcp_hub: Any = None,
-) -> tuple[int, dict[str, Any]]:
+) -> Tuple[int, Dict[str, Any]]:
     """Execute an OpenUI Query()/Mutation() tool call safely.
 
     Returns (http_status, response_dict).

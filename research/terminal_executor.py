@@ -32,7 +32,7 @@ import urllib.request
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple
 
 _log = logging.getLogger(__name__)
 
@@ -106,7 +106,7 @@ _PS_UNSAFE_STAGE_CHARS = frozenset({"(", ")", "{", "}", "@", "$", '"', "'"})
 @dataclass(frozen=True)
 class _ParsedCommand:
     ok: bool
-    stages: tuple[tuple[str, ...], ...] = ()
+    stages: Tuple[Tuple[str, ...], ...] = ()
     reason: str = ""
 
 
@@ -142,11 +142,11 @@ def _parse_terminal_command(
     if not allow_pipes and "|" in cmd:
         return _ParsedCommand(ok=False, reason="Pipe operator '|' is not permitted.")
 
-    stages: list[tuple[str, ...]] = []
-    cur_stage: list[str] = []
-    cur_tok: list[str] = []
+    stages: List[Tuple[str, ...]] = []
+    cur_stage: List[str] = []
+    cur_tok: List[str] = []
     tok_started = False
-    in_quote: str | None = None
+    in_quote: Optional[str] = None
 
     for ch in cmd:
         if in_quote is not None:
@@ -199,7 +199,7 @@ def _normalize_exe_stem(token: str) -> str:
     return base
 
 
-def _is_safe_ps_readonly_stage(stage: tuple[str, ...], *, is_first: bool) -> bool:
+def _is_safe_ps_readonly_stage(stage: Tuple[str, ...], *, is_first: bool) -> bool:
     if not stage:
         return False
     cmdlet = stage[0].lower()
@@ -220,10 +220,10 @@ def _is_safe_ps_readonly_stage(stage: tuple[str, ...], *, is_first: bool) -> boo
 
 
 _SESSION_ALLOW_LOCK = threading.Lock()
-_SESSION_ALLOWED_PREFIXES: dict[str, set[str]] = {}
+_SESSION_ALLOWED_PREFIXES: Dict[str, set[str]] = {}
 
 _DEV_SERVER_LOCK = threading.Lock()
-_ACTIVE_DEV_SERVERS: dict[str, dict[str, Any]] = {}
+_ACTIVE_DEV_SERVERS: Dict[str, Dict[str, Any]] = {}
 
 _DEV_SERVER_RE = re.compile(
     r"(?i)^(?:npm\s+run\s+(?:dev|start|serve|preview)|pnpm\s+(?:run\s+)?(?:dev|start)|yarn\s+(?:dev|start)|"
@@ -320,7 +320,7 @@ class _LoopbackRedirectBlocked(ValueError):
     """Raised when a loopback preview target or redirect leaves the loopback allowlist."""
 
 
-def _preview_origin(parsed: urllib.parse.SplitResult) -> tuple[str, str, int]:
+def _preview_origin(parsed: urllib.parse.SplitResult) -> Tuple[str, str, int]:
     scheme = (parsed.scheme or "").lower()
     host = (parsed.hostname or "").lower()
     try:
@@ -335,7 +335,7 @@ def _preview_origin(parsed: urllib.parse.SplitResult) -> tuple[str, str, int]:
 def _validate_loopback_preview_url(
     raw_url: str,
     *,
-    expected_origin: tuple[str, str, int] | None = None,
+    expected_origin: Optional[Tuple[str, str, int]] = None,
 ) -> str:
     """Validate that a preview URL uses http:// on a strictly allowlisted loopback host."""
     candidate = str(raw_url or "").strip()
@@ -368,7 +368,7 @@ class _LoopbackOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
     def __init__(
         self,
         max_hops: int = _MAX_PREVIEW_REDIRECTS,
-        expected_origin: tuple[str, str, int] | None = None,
+        expected_origin: Optional[Tuple[str, str, int]] = None,
     ) -> None:
         self._max_hops = max(0, int(max_hops))
         self._hops = 0
@@ -405,7 +405,7 @@ class _LoopbackOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, resolved_url)
 
 
-def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> dict[str, Any]:
+def inspect_loopback_web_preview(url: str, timeout: float = 2.5) -> Dict[str, Any]:
     """Fetch a loopback URL safely to verify HTTP status, page title, and script/canvas presence."""
     clean_url = _normalize_dev_url(url)
     if not clean_url:
@@ -716,7 +716,7 @@ def _sanitize_output(text: str, max_chars: int = 6000) -> str:
     return clean
 
 
-def _norm_cwd_key(cwd: str | None) -> str:
+def _norm_cwd_key(cwd: Optional[str]) -> str:
     if not cwd:
         return "_global_"
     try:
@@ -869,10 +869,10 @@ def extract_permission_prefix(command: str) -> str:
 
 
 def allow_prefix_for_session(
-    cwd: str | None,
+    cwd: Optional[str],
     command: str,
     shell_kind: str = "powershell",
-) -> str | None:
+) -> Optional[str]:
     """Registers a validated command prefix for the active workspace session (never bypasses blocked list)."""
     tier, _ = assess_terminal_command(shell_kind, command, cwd=cwd)
     if tier == "blocked":
@@ -887,7 +887,9 @@ def allow_prefix_for_session(
     return pref
 
 
-def is_session_allowed(shell_kind: str, command: str, cwd: str | None = None) -> bool:
+def is_session_allowed(
+    shell_kind: str, command: str, cwd: Optional[str] = None
+) -> bool:
     """Checks if a safe, non-chained command matches a user-approved prefix for the workspace."""
     _ = shell_kind
     pref = extract_permission_prefix(command)
@@ -900,7 +902,7 @@ def is_session_allowed(shell_kind: str, command: str, cwd: str | None = None) ->
     return pref in snapshot
 
 
-def clear_session_allowlist(cwd: str | None = None) -> None:
+def clear_session_allowlist(cwd: Optional[str] = None) -> None:
     # Atomic under _SESSION_ALLOW_LOCK: entire clear/pop executes within the lock.
     with _SESSION_ALLOW_LOCK:
         if cwd is None:
@@ -918,8 +920,8 @@ def is_dev_server_command(command: str) -> bool:
 
 
 def assess_terminal_command(
-    shell_kind: str, command: str, cwd: str | None = None
-) -> tuple[str, str]:
+    shell_kind: str, command: str, cwd: Optional[str] = None
+) -> Tuple[str, str]:
     """Returns ('blocked'|'readonly'|'session_allowed'|'confirm_required', reason)."""
     raw_cmd = command if isinstance(command, str) else ""
     cmd = raw_cmd.strip()
@@ -984,10 +986,10 @@ def assess_terminal_command(
 def start_dev_server_task(
     command: str,
     shell_kind: str = "powershell",
-    cwd: str | None = None,
+    cwd: Optional[str] = None,
     approved: bool = False,
     startup_wait: float = 3.5,
-) -> dict[str, Any]:
+) -> Dict[str, Any]:
     """Starts a long-running dev server (npm run dev, vite, uvicorn) cleanly in background with startup capture."""
     tier, reason = assess_terminal_command(shell_kind, command, cwd=cwd)
     if tier == "blocked":
@@ -1027,7 +1029,7 @@ def start_dev_server_task(
         )
 
     try:
-        kwargs: dict[str, Any] = {
+        kwargs: Dict[str, Any] = {
             "cwd": str(work_dir),
             "stdout": subprocess.PIPE,
             "stderr": subprocess.STDOUT,
@@ -1042,7 +1044,7 @@ def start_dev_server_task(
 
         lines: collections.deque[str] = collections.deque(maxlen=200)
         server_lock = threading.Lock()
-        url_state: dict[str, str] = {"url": ""}
+        url_state: Dict[str, str] = {"url": ""}
         url_evt = threading.Event()
         done_evt = threading.Event()
         wake_evt = threading.Event()
@@ -1092,7 +1094,7 @@ def start_dev_server_task(
                 0, raw_snapshot, work_dir, probe_timeout=0.0
             )
 
-        def _reap_if_exiting() -> int | None:
+        def _reap_if_exiting() -> Optional[int]:
             rc_now = proc.poll()
             if rc_now is not None:
                 return rc_now
@@ -1245,7 +1247,7 @@ def start_dev_server_task(
         return {"success": False, "kind": "terminal", "error": str(exc)}
 
 
-def get_dev_server_status(server_id: str) -> dict[str, Any]:
+def get_dev_server_status(server_id: str) -> Dict[str, Any]:
     """Re-probe stdout and descendant listening ports of an active background dev server."""
     with _DEV_SERVER_LOCK:
         rec = _ACTIVE_DEV_SERVERS.get(server_id)
@@ -1292,7 +1294,7 @@ def get_dev_server_status(server_id: str) -> dict[str, Any]:
     }
 
 
-def stop_dev_server(server_id: str) -> dict[str, Any]:
+def stop_dev_server(server_id: str) -> Dict[str, Any]:
     with _DEV_SERVER_LOCK:
         rec = _ACTIVE_DEV_SERVERS.pop(server_id, None)
     if not rec:
@@ -1358,7 +1360,7 @@ def stop_dev_server(server_id: str) -> dict[str, Any]:
         return {"success": False, "error": str(exc)}
 
 
-def list_dev_servers() -> list[dict[str, Any]]:
+def list_dev_servers() -> List[Dict[str, Any]]:
     with _DEV_SERVER_LOCK:
         dead = [
             k for k, v in _ACTIVE_DEV_SERVERS.items() if v["proc"].poll() is not None
@@ -1366,7 +1368,7 @@ def list_dev_servers() -> list[dict[str, Any]]:
         for dk in dead:
             _ACTIVE_DEV_SERVERS.pop(dk, None)
         records = list(_ACTIVE_DEV_SERVERS.values())
-    result: list[dict[str, Any]] = []
+    result: List[Dict[str, Any]] = []
     for v in records:
         server_lock = v.get("lock")
         url_state = v.get("url_state")
@@ -1390,10 +1392,10 @@ def list_dev_servers() -> list[dict[str, Any]]:
 def run_terminal_task(
     command: str,
     shell_kind: str = "powershell",
-    cwd: str | None = None,
+    cwd: Optional[str] = None,
     approved: bool = False,
     timeout: float = 25.0,
-) -> dict[str, Any]:
+) -> Dict[str, Any]:
     """Executes PowerShell (`-NoProfile -NonInteractive -Command`) or CMD safely."""
     tier, reason = assess_terminal_command(shell_kind, command, cwd=cwd)
     if tier == "blocked":
@@ -1449,7 +1451,7 @@ def run_terminal_task(
 
     t0 = time.monotonic()
     try:
-        kwargs: dict[str, Any] = {
+        kwargs: Dict[str, Any] = {
             "cwd": str(work_dir),
             "capture_output": True,
             "text": True,
@@ -1503,7 +1505,7 @@ def run_terminal_task(
         }
 
 
-def detect_terminal_intent(prompt: str) -> dict[str, str] | None:
+def detect_terminal_intent(prompt: str) -> Optional[Dict[str, str]]:
     """Detects explicit /ps, /powershell, /cmd or clear PowerShell/CMD terminal tasks."""
     raw = (prompt or "").strip()
     if not raw:
@@ -1577,7 +1579,7 @@ def detect_terminal_intent(prompt: str) -> dict[str, str] | None:
 
 def extract_proposed_terminal_command(
     reply_text: str, has_project: bool = False
-) -> tuple[str, dict[str, str] | None]:
+) -> Tuple[str, Optional[Dict[str, str]]]:
     """Parses and strips <propose_terminal> tags (or explicit workspace run directives) safely."""
     clean = str(reply_text or "")
     tag_re = re.compile(
@@ -1585,7 +1587,7 @@ def extract_proposed_terminal_command(
         re.IGNORECASE,
     )
     m = tag_re.search(clean)
-    proposed: dict[str, str] | None = None
+    proposed: Optional[Dict[str, str]] = None
     if m:
         sh = (m.group(1) or "powershell").lower()
         cmd = re.sub(r"[\r\n]+", " ", m.group(2) or "").strip()

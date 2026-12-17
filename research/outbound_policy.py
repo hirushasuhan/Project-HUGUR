@@ -11,8 +11,8 @@ from __future__ import annotations
 import time
 import urllib.parse
 from collections import deque
-from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Deque, Iterable, Optional
 
 try:
     from net_guard import OfflineModeRejected, UrlRejected, is_internet_enabled
@@ -35,7 +35,7 @@ class OutboundEvent:
 class OutboundPolicy:
     def __init__(
         self,
-        allowed_domains: Iterable[str] | None = DEFAULT_ALLOWED_DOMAINS,
+        allowed_domains: Optional[Iterable[str]] = DEFAULT_ALLOWED_DOMAINS,
         offline: bool = False,
         max_log: int = 200,
     ):
@@ -46,7 +46,7 @@ class OutboundPolicy:
             else tuple(d.lower().lstrip(".") for d in allowed_domains)
         )
         self.offline = bool(offline)
-        self.log: deque[OutboundEvent] = deque(maxlen=max_log)
+        self.log: Deque[OutboundEvent] = deque(maxlen=max_log)
 
     def check(self, url: str, purpose: str = "") -> None:
         """Records the attempt and raises UrlRejected if policy forbids it."""

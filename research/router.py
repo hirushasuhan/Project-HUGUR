@@ -38,7 +38,7 @@ import sys
 import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import (
@@ -191,7 +191,7 @@ CONTEXTUAL_SINGLISH_PARTICLES = frozenset(
 )
 
 
-def detect_singlish_or_sinhala(text: str | None) -> bool:
+def detect_singlish_or_sinhala(text: Optional[str]) -> bool:
     """
     Deterministic, zero-model-call detector for Sinhala script or Sri Lankan Singlish prompts (M7).
     1. Returns True if any character is in the Sinhala Unicode block (U+0D80..U+0DFF).
@@ -221,12 +221,12 @@ def detect_singlish_or_sinhala(text: str | None) -> bool:
 
 
 def check_singlish_promotion_gate(
-    candidate_score: float | None,
+    candidate_score: Optional[float],
     baseline_score: float,
     threshold: float = DEFAULT_SINGLISH_THRESHOLD,
     license_verified: bool = True,
     class_quality_passed: bool = True,
-) -> tuple[bool, str]:
+) -> Tuple[bool, str]:
     """
     M7 Singlish Response-Quality Release / Promotion Gate:
     - Blocks promotion if license is unverified (`license_verified=False`).
@@ -275,11 +275,11 @@ class ModelCandidate:
     license_status: str = "verified"
     unverified_notice: str = ""
     endpoint: str = ""
-    tags: list[str] = field(default_factory=list)
-    singlish_score: float | None = None
+    tags: List[str] = field(default_factory=list)
+    singlish_score: Optional[float] = None
     singlish_threshold: float = DEFAULT_SINGLISH_THRESHOLD
-    singlish_class_scores: dict[str, float] = field(default_factory=dict)
-    quality_checked_classes: list[str] = field(default_factory=list)
+    singlish_class_scores: Dict[str, float] = field(default_factory=dict)
+    quality_checked_classes: List[str] = field(default_factory=list)
 
     @property
     def min_available_ram_mb(self) -> float:
@@ -289,12 +289,12 @@ class ModelCandidate:
     def has_verified_license(self) -> bool:
         return self.license_status == "verified" and self.license_id != "unverified"
 
-    def get_singlish_score(self, task_class: str | None = None) -> float | None:
+    def get_singlish_score(self, task_class: Optional[str] = None) -> Optional[float]:
         if task_class and task_class in self.singlish_class_scores:
             return float(self.singlish_class_scores[task_class])
         return self.singlish_score
 
-    def meets_singlish_gate_for(self, task_class: str | None = None) -> bool:
+    def meets_singlish_gate_for(self, task_class: Optional[str] = None) -> bool:
         score = self.get_singlish_score(task_class)
         return score is not None and score >= self.singlish_threshold
 
@@ -324,17 +324,17 @@ class ModelCandidate:
 
 @dataclass
 class RouteDecision:
-    selected_model: str | None
+    selected_model: Optional[str]
     kind: str  # "local" | "cloud" | "none"
     data_leaves_machine: bool
     task_class: str
-    reason_codes: list[str]
-    rejected_models: list[dict[str, str]]
+    reason_codes: List[str]
+    rejected_models: List[Dict[str, str]]
     switches_count: int
     thinking_mode: bool
     explanation: str
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
     def report(self) -> str:
@@ -360,7 +360,7 @@ class RouteDecision:
 
 
 # Canonical task class aliases (strict CLI origin only)
-COMMAND_TO_TASK_CLASS: dict[str, str] = {
+COMMAND_TO_TASK_CLASS: Dict[str, str] = {
     "code": "code",
     "generate": "code",
     "analyze": "analyze",
@@ -386,20 +386,20 @@ class ModelRouter:
 
     def __init__(
         self,
-        profiles_path: str | None = None,
-        machine_profile_path: str | None = None,
-        user_config_path: str | None = None,
+        profiles_path: Optional[str] = None,
+        machine_profile_path: Optional[str] = None,
+        user_config_path: Optional[str] = None,
         load_system_profile: bool = False,
-        live_total_ram_gb: float | None = None,
-        live_machine_id: str | None = None,
-        live_os: str | None = None,
+        live_total_ram_gb: Optional[float] = None,
+        live_machine_id: Optional[str] = None,
+        live_os: Optional[str] = None,
         reference_profile_mode: bool = False,
     ):
         self.root_dir = os.path.dirname(os.path.abspath(__file__))
         if profiles_path is None:
             profiles_path = os.path.join(self.root_dir, "model_profiles.json")
         self.profiles_path = profiles_path
-        self.candidates: dict[str, ModelCandidate] = {}
+        self.candidates: Dict[str, ModelCandidate] = {}
         self._load_candidates()
 
         self.machine_profile_path = machine_profile_path
@@ -444,7 +444,7 @@ class ModelRouter:
         val_os = self.live_os if (load_system_profile or live_os is not None) else None
 
         # Load machine profile
-        self.machine_profile: dict[str, Any] | None = None
+        self.machine_profile: Optional[Dict[str, Any]] = None
         if machine_profile_path:
             self.machine_profile = load_machine_profile(
                 machine_profile_path,
@@ -463,7 +463,7 @@ class ModelRouter:
                 )
 
         # Load user configuration
-        self.user_config: dict[str, Any] | None = None
+        self.user_config: Optional[Dict[str, Any]] = None
         if user_config_path:
             self.user_config = load_user_config(user_config_path)
         elif load_system_profile:
@@ -531,7 +531,9 @@ class ModelRouter:
         self.candidates[candidate.name] = candidate
 
     @staticmethod
-    def resolve_task_class(command: str, context: str | None = None) -> str | None:
+    def resolve_task_class(
+        command: str, context: Optional[str] = None
+    ) -> Optional[str]:
         """
         Resolves task class strictly from CLI command name.
         T21 Defense: context is NEVER inspected to infer task class.
@@ -542,7 +544,7 @@ class ModelRouter:
         cmd_clean = command.strip().lower()
         return COMMAND_TO_TASK_CLASS.get(cmd_clean, None)
 
-    def get_live_resident_model(self, base_url: str | None = None) -> str | None:
+    def get_live_resident_model(self, base_url: Optional[str] = None) -> Optional[str]:
         """
         Queries the model server (/api/ps) and returns the verified resident model
         matching the allowed candidate catalog.
@@ -594,9 +596,9 @@ class ModelRouter:
     def check_candidate_fit(
         self,
         candidate: ModelCandidate,
-        avail_ram_mb: float | None,
-        resident_model: str | None = None,
-    ) -> tuple[bool, str]:
+        avail_ram_mb: Optional[float],
+        resident_model: Optional[str] = None,
+    ) -> Tuple[bool, str]:
         """
         Evaluates admission fit rule for a model candidate.
         Cloud models bypass local host RAM checks.
@@ -697,11 +699,11 @@ class ModelRouter:
     def route(
         self,
         command: str,
-        context: str | None = None,
-        budget: HardwareBudget | None = None,
-        resident_model: str | None = None,
+        context: Optional[str] = None,
+        budget: Optional[HardwareBudget] = None,
+        resident_model: Optional[str] = None,
         gemma4_opt_in: bool = False,
-        prompt_text: str | None = None,
+        prompt_text: Optional[str] = None,
         is_singlish: bool = False,
     ) -> RouteDecision:
         """
@@ -726,8 +728,8 @@ class ModelRouter:
         tier = budget.compute_tier if budget else "BALANCED"
         reasons = list(budget.reasons) if budget else []
 
-        reason_codes: list[str] = []
-        rejected_models: list[dict[str, str]] = []
+        reason_codes: List[str] = []
+        rejected_models: List[Dict[str, str]] = []
 
         # Check user config allow-list (T21)
         user_allowed = (
@@ -768,7 +770,7 @@ class ModelRouter:
             ]
 
         # Validate resident_model against allow-list catalog (cannot spoof arbitrary resident name)
-        valid_resident: str | None = None
+        valid_resident: Optional[str] = None
         if resident_model:
             if resident_model in self.candidates:
                 if is_allowed(resident_model):
@@ -793,7 +795,7 @@ class ModelRouter:
 
         def _find_singlish_qualified_candidate(
             exclude_name: str,
-        ) -> ModelCandidate | None:
+        ) -> Optional[ModelCandidate]:
             """
             When a Singlish prompt is active and a candidate does not qualify for Singlish
             preference in `task_class`, searches `preferred_candidates` for an allowed, fitting
@@ -803,7 +805,7 @@ class ModelRouter:
             3. Verified licence (`has_verified_license`)
             Prefers the candidate with the highest class-specific Singlish score.
             """
-            best_alt: ModelCandidate | None = None
+            best_alt: Optional[ModelCandidate] = None
             for alt_name in preferred_candidates:
                 if alt_name == exclude_name or alt_name not in self.candidates:
                     continue
@@ -837,10 +839,10 @@ class ModelRouter:
             return best_alt
 
         def make_decision(
-            selected_model: str | None,
+            selected_model: Optional[str],
             kind: str,
             data_leaves_machine: bool,
-            codes: list[str],
+            codes: List[str],
             switches: int,
             thinking: bool,
             explanation: str,

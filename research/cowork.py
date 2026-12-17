@@ -24,7 +24,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple
 
 
 @dataclass
@@ -36,25 +36,25 @@ class CoworkTask:
     status: str = "PENDING"  # PENDING, RUNNING, PAUSED, STALLED_RECOVERING, COMPLETED, FAILED, CANCELLED
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
-    checklist: list[dict[str, Any]] = field(default_factory=list)
-    deliverables: list[dict[str, str]] = field(
+    checklist: List[Dict[str, Any]] = field(default_factory=list)
+    deliverables: List[Dict[str, str]] = field(
         default_factory=list
     )  # [{'name': ..., 'path': ..., 'type': ...}]
-    transcript: list[dict[str, Any]] = field(default_factory=list)
+    transcript: List[Dict[str, Any]] = field(default_factory=list)
     result_summary: str = ""
-    error_message: str | None = None
+    error_message: Optional[str] = None
     mode: str = "team"  # team | deep | council
     runbook: str = "auto"  # startup_mvp | frontend_ui_craft | backend_architecture | security_hardening | bug_fix_micro | game_simulation | research_strategy
     nexus_mode: str = "NEXUS-Sprint"
-    skills_used: list[str] = field(default_factory=list)
+    skills_used: List[str] = field(default_factory=list)
     model_name: str = ""
     max_iterations: int = 12
     current_iteration: int = 0
     quality_score: float = 0.0
-    graph_path: str | None = None
+    graph_path: Optional[str] = None
     stall_count: int = 0
-    last_stall_reason: str | None = None
-    checkpoint: dict[str, Any] = field(default_factory=dict)
+    last_stall_reason: Optional[str] = None
+    checkpoint: Dict[str, Any] = field(default_factory=dict)
     pause_requested: bool = False
     cancel_requested: bool = False
 
@@ -82,8 +82,8 @@ class StuckDetectorWatchdog:
         self.step_timeout_sec = max(1.0, float(step_timeout_sec))
         self.max_low_conf_streak = max(1, int(max_low_conf_streak))
         self.max_recoveries = max(1, int(max_recoveries))
-        self._recent_outputs: list[tuple[Any, str, set[str]]] = []
-        self._recent_tool_failures: dict[str, int] = {}
+        self._recent_outputs: List[Tuple[Any, str, set[str]]] = []
+        self._recent_tool_failures: Dict[str, int] = {}
         self._low_conf_streak: int = 0
         self._last_progress_ts: float = time.time()
 
@@ -99,7 +99,7 @@ class StuckDetectorWatchdog:
             return 0.0
         return len(a & b) / len(a | b)
 
-    def reset_for_recovery(self, now: float | None = None) -> None:
+    def reset_for_recovery(self, now: Optional[float] = None) -> None:
         """Resets sliding loop & low-confidence streak counters right after a clean recovery branch."""
         self._recent_outputs.clear()
         self._recent_tool_failures.clear()
@@ -108,7 +108,7 @@ class StuckDetectorWatchdog:
 
     def record_tool_failure(
         self, server: str, tool_name: str, args_summary: str = ""
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         """Detects repeated failing MCP tool invocations (same server/tool/args >= 2 failures)."""
         sig = f"{server}:{tool_name}:{(args_summary or '')[:120]}"
         cnt = self._recent_tool_failures.get(sig, 0) + 1
@@ -126,7 +126,7 @@ class StuckDetectorWatchdog:
             "failures": cnt,
         }
 
-    def check_heartbeat(self, now: float | None = None) -> tuple[bool, float]:
+    def check_heartbeat(self, now: Optional[float] = None) -> Tuple[bool, float]:
         """Returns (is_timed_out, elapsed_seconds)."""
         cur = now if now is not None else time.time()
         elapsed = max(0.0, cur - self._last_progress_ts)
@@ -137,8 +137,8 @@ class StuckDetectorWatchdog:
         step_id: Any,
         output_text: str,
         confidence: float = 0.7,
-        now: float | None = None,
-    ) -> dict[str, Any]:
+        now: Optional[float] = None,
+    ) -> Dict[str, Any]:
         """Evaluates step output, timing, and confidence to detect whether execution has stalled."""
         cur_ts = now if now is not None else time.time()
         timed_out, elapsed = self.check_heartbeat(now=cur_ts)
@@ -223,15 +223,15 @@ class ConnectedFolder:
 class ConnectedFoldersManager:
     """Manages mounted local directories for PAI Cowork sessions."""
 
-    def __init__(self, config_path: Path | None = None):
+    def __init__(self, config_path: Optional[Path] = None):
         if config_path is None:
             base = Path.home() / ".pai" / "cowork"
             base.mkdir(parents=True, exist_ok=True)
             config_path = base / "connected_folders.json"
         self.config_path = config_path
-        self._folders: dict[str, ConnectedFolder] = self._load()
+        self._folders: Dict[str, ConnectedFolder] = self._load()
 
-    def _load(self) -> dict[str, ConnectedFolder]:
+    def _load(self) -> Dict[str, ConnectedFolder]:
         if not self.config_path.is_file():
             return {}
         try:
@@ -248,7 +248,7 @@ class ConnectedFoldersManager:
         )
 
     def connect_folder(
-        self, host_path: str, name: str | None = None
+        self, host_path: str, name: Optional[str] = None
     ) -> ConnectedFolder:
         """Mounts a local folder into the Cowork environment."""
         p = Path(host_path).resolve()
@@ -279,10 +279,10 @@ class ConnectedFoldersManager:
             return True
         return False
 
-    def list_folders(self) -> list[ConnectedFolder]:
+    def list_folders(self) -> List[ConnectedFolder]:
         return list(self._folders.values())
 
-    def resolve_computer_link(self, computer_url: str) -> Path | None:
+    def resolve_computer_link(self, computer_url: str) -> Optional[Path]:
         """Resolves `computer://<folder_id>/<subpath>` to absolute host path."""
         m = re.match(r"^computer://([^/]+)(?:/(.*))?$", computer_url.strip())
         if not m:
@@ -304,16 +304,16 @@ class ConnectedFoldersManager:
 class CoworkOrchestrator:
     """Dispatch Orchestrator coordinating user interaction and background task sessions."""
 
-    def __init__(self, workspace_path: str | None = None):
+    def __init__(self, workspace_path: Optional[str] = None):
         self.workspace_path = workspace_path
         self.folders_manager = ConnectedFoldersManager()
         self.storage_dir = Path.home() / ".pai" / "cowork" / "tasks"
         self.storage_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._tasks: dict[str, CoworkTask] = self._load_tasks()
+        self._tasks: Dict[str, CoworkTask] = self._load_tasks()
 
-    def _load_tasks(self) -> dict[str, CoworkTask]:
-        tasks: dict[str, CoworkTask] = {}
+    def _load_tasks(self) -> Dict[str, CoworkTask]:
+        tasks: Dict[str, CoworkTask] = {}
         valid_fields = {f.name for f in CoworkTask.__dataclass_fields__.values()}
         for f in self.storage_dir.glob("task_*.json"):
             try:
@@ -329,7 +329,7 @@ class CoworkOrchestrator:
             self.storage_dir.mkdir(parents=True, exist_ok=True)
             target = self.storage_dir / f"task_{task.task_id}.json"
             payload = json.dumps(asdict(task), indent=2, ensure_ascii=False)
-            tmp_path: str | None = None
+            tmp_path: Optional[str] = None
             try:
                 with tempfile.NamedTemporaryFile(
                     mode="w",
@@ -354,8 +354,8 @@ class CoworkOrchestrator:
         self,
         title: str,
         goal: str,
-        workspace_dir: str | None = None,
-        checklist_items: list[str] | None = None,
+        workspace_dir: Optional[str] = None,
+        checklist_items: Optional[List[str]] = None,
         mode: str = "team",
         max_iterations: int = 12,
         runbook: str = "auto",
@@ -365,7 +365,7 @@ class CoworkOrchestrator:
         tid = uuid.uuid4().hex[:10]
         ws = workspace_dir or self.workspace_path or str(Path.cwd())
 
-        selected_rb: dict[str, Any] = {}
+        selected_rb: Dict[str, Any] = {}
         try:
             try:
                 from research.skill_learner import classify_nexus_runbook
@@ -377,7 +377,7 @@ class CoworkOrchestrator:
         except Exception:
             selected_rb = {}
 
-        summoned_handles: list[str] = []
+        summoned_handles: List[str] = []
         try:
             try:
                 from research.agency_registry import resolve_agent_mentions
@@ -456,8 +456,8 @@ class CoworkOrchestrator:
         self,
         task_id: str,
         step_index: int,
-        crash_state: dict[str, Any] | None = None,
-        graph_path: str | None = None,
+        crash_state: Optional[Dict[str, Any]] = None,
+        graph_path: Optional[str] = None,
         notes: str = "",
     ) -> bool:
         """Atomically persists exact step checkpoint and graph reference for seamless pause/stall resume."""
@@ -485,7 +485,7 @@ class CoworkOrchestrator:
         step_index: int,
         branch_id: str,
         max_recoveries: int = 3,
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         """Records stall diagnosis on disk and either prepares an exact-step recovery branch or fails cleanly."""
         with self._lock:
             task = self._tasks.get(task_id)
@@ -558,7 +558,7 @@ class CoworkOrchestrator:
             self._save_task(task)
             return True
 
-    def resume_task(self, task_id: str) -> CoworkTask | None:
+    def resume_task(self, task_id: str) -> Optional[CoworkTask]:
         """Clears pause flag and returns task ready to resume from its saved checkpoint."""
         with self._lock:
             task = self._tasks.get(task_id)
@@ -599,7 +599,7 @@ class CoworkOrchestrator:
         task_id: str,
         min_quality: float = 0.6,
         require_all_checklist: bool = True,
-    ) -> tuple[bool, list[str]]:
+    ) -> Tuple[bool, List[str]]:
         """
         Objective quality completion gate: verifies checklist completion, quality_score,
         deliverable file validity (syntax parse for Python/JSON), and ThoughtGraph leaf closure.
@@ -613,7 +613,7 @@ class CoworkOrchestrator:
             deliverables_snapshot = [dict(d) for d in task.deliverables]
             graph_path = task.graph_path
 
-        issues: list[str] = []
+        issues: List[str] = []
         if require_all_checklist:
             pending = [
                 it.get("id") for it in checklist_snapshot if not it.get("completed")
@@ -682,7 +682,7 @@ class CoworkOrchestrator:
         task_id: str,
         message: str,
         sender: str = "Worker",
-        completed_step_id: int | None = None,
+        completed_step_id: Optional[int] = None,
     ) -> bool:
         """Appends an event to task transcript and updates checklist."""
         with self._lock:
@@ -711,7 +711,7 @@ class CoworkOrchestrator:
         self,
         task_id: str,
         summary: str,
-        deliverables: list[dict[str, str]] | None = None,
+        deliverables: Optional[List[Dict[str, str]]] = None,
     ) -> bool:
         """Marks task as completed and saves deliverables."""
         with self._lock:
@@ -742,10 +742,10 @@ class CoworkOrchestrator:
     def generate_author_handoff(
         self,
         task_id: str,
-        decisions: list[str],
-        risks: list[str],
-        verified_commands: list[str],
-    ) -> str | None:
+        decisions: List[str],
+        risks: List[str],
+        verified_commands: List[str],
+    ) -> Optional[str]:
         """Generates a Cursor-style author handoff artifact for code review.
 
         Sections:
@@ -808,22 +808,22 @@ class CoworkOrchestrator:
             self._save_task(task)
             return handoff_text
 
-    def list_tasks(self, limit: int = 15) -> list[CoworkTask]:
+    def list_tasks(self, limit: int = 15) -> List[CoworkTask]:
         """Returns sorted list of most recent tasks."""
         with self._lock:
             return sorted(
                 self._tasks.values(), key=lambda t: t.updated_at, reverse=True
             )[:limit]
 
-    def get_task(self, task_id: str) -> CoworkTask | None:
+    def get_task(self, task_id: str) -> Optional[CoworkTask]:
         with self._lock:
             return self._tasks.get(task_id)
 
     def format_cowork_dispatch_reply(
-        self, message: str, task: CoworkTask | None = None
-    ) -> dict[str, Any]:
+        self, message: str, task: Optional[CoworkTask] = None
+    ) -> Dict[str, Any]:
         """Encapsulates output in Anthropic SendUserMessage format."""
-        envelope: dict[str, Any] = {
+        envelope: Dict[str, Any] = {
             "type": "SendUserMessage",
             "message": message,
             "timestamp": time.time(),

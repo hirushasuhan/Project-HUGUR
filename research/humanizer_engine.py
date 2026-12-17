@@ -30,9 +30,8 @@ import statistics
 import urllib.error
 import urllib.request
 import zlib
-from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 try:
     import numpy as _np  # type: ignore
@@ -49,7 +48,7 @@ except Exception:  # pragma: no cover
 # 1. Watermark & Tracking Character Scrubbing (Turnitout-Humanizer)
 # ---------------------------------------------------------------------------
 
-ZERO_WIDTH_CHARS: dict[str, str] = {
+ZERO_WIDTH_CHARS: Dict[str, str] = {
     "\u200b": "ZERO WIDTH SPACE",
     "\u200c": "ZERO WIDTH NON-JOINER",
     "\u200d": "ZERO WIDTH JOINER",
@@ -73,7 +72,7 @@ ZERO_WIDTH_CHARS: dict[str, str] = {
 NBSP_CHARS = ("\u00a0", "\u2007", "\u202f", "\u2002", "\u2003", "\u2009", "\u200a")
 
 
-def scrub_watermarks(text: str) -> tuple[str, dict[str, Any]]:
+def scrub_watermarks(text: str) -> Tuple[str, Dict[str, Any]]:
     """Strip invisible Unicode watermarks and normalize tracking spaces."""
     if not text:
         return "", {
@@ -83,8 +82,8 @@ def scrub_watermarks(text: str) -> tuple[str, dict[str, Any]]:
             "kinds": [],
         }
 
-    zw_counts: dict[str, int] = {}
-    out_chars: list[str] = []
+    zw_counts: Dict[str, int] = {}
+    out_chars: List[str] = []
     nbsp_count = 0
 
     for ch in text:
@@ -178,7 +177,7 @@ _AI_REF_LZMA_LEN = len(lzma.compress(_AI_REFERENCE_CORPUS))
 _HU_REF_LZMA_LEN = len(lzma.compress(_HUMAN_REFERENCE_CORPUS))
 
 
-def compute_zippy_metrics(text: str) -> tuple[float, float]:
+def compute_zippy_metrics(text: str) -> Tuple[float, float]:
     """Return (compression_predictability [0..1], cross_compression_ai_bias [-1..1])."""
     raw = text.encode("utf-8", errors="replace")
     n = len(raw)
@@ -268,7 +267,7 @@ class OllamaLogprobScorer:
     BASE_URL = "http://127.0.0.1:11434"
 
     @classmethod
-    def pick_fast_model(cls, timeout: float = 0.8) -> str | None:
+    def pick_fast_model(cls, timeout: float = 0.8) -> Optional[str]:
         """Return a fast local Ollama model name if Ollama is online, else None."""
         try:
             try:
@@ -302,10 +301,10 @@ class OllamaLogprobScorer:
     def score_text(
         cls,
         text: str,
-        model: str | None = None,
+        model: Optional[str] = None,
         max_probes: int = 6,
         timeout: float = 4.0,
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         """Probe content-word positions for Top-5/Top-15 continuation match & logprob."""
         chosen_model = model or cls.pick_fast_model(timeout=0.7)
         if not chosen_model:
@@ -319,7 +318,7 @@ class OllamaLogprobScorer:
             }
 
         sents = split_sentences(text)
-        probes: list[tuple[str, str]] = []
+        probes: List[Tuple[str, str]] = []
         pos = 0
         for s in sents:
             idx = text.find(s, pos)
@@ -350,7 +349,7 @@ class OllamaLogprobScorer:
 
         top5_hits = 0
         top15_hits = 0
-        lps: list[float] = []
+        lps: List[float] = []
         completed = 0
 
         for idx_p, (pref, tgt) in enumerate(probes):
@@ -423,7 +422,7 @@ class OllamaLogprobScorer:
 # 4. Taxonomies: AI Tells (blader/humanizer + Humanizer-zh + Turnitout)
 # ---------------------------------------------------------------------------
 
-AI_BUZZWORD_REPLACEMENTS: dict[str, tuple[str, str]] = {
+AI_BUZZWORD_REPLACEMENTS: Dict[str, Tuple[str, str]] = {
     "it is crucial to note that": ("", ""),
     "it is essential to note that": ("", ""),
     "it is important to remember that": ("", ""),
@@ -668,7 +667,7 @@ AI_BUZZWORD_REPLACEMENTS: dict[str, tuple[str, str]] = {
     "heretofore": ("until now", "so far"),
 }
 
-_BUZZWORD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+_BUZZWORD_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = tuple(
     (phrase, re.compile(rf"\b{re.escape(phrase)}\b", re.IGNORECASE))
     for phrase in sorted(AI_BUZZWORD_REPLACEMENTS.keys(), key=len, reverse=True)
 )
@@ -686,7 +685,7 @@ ADJ_NOUN_PAIR_RE = re.compile(
     re.IGNORECASE,
 )
 
-NOMINALIZATION_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+NOMINALIZATION_PATTERNS: List[Tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bthe\s+utilization\s+of\b", re.IGNORECASE), "using"),
     (re.compile(r"\bthe\s+implementation\s+of\b", re.IGNORECASE), "implementing"),
     (re.compile(r"\bthe\s+optimization\s+of\b", re.IGNORECASE), "optimizing"),
@@ -699,7 +698,7 @@ NOMINALIZATION_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bprovide\s+an\s+overview\s+of\b", re.IGNORECASE), "summarize"),
 ]
 
-STAGED_OPENERS_RE: list[tuple[re.Pattern[str], str]] = [
+STAGED_OPENERS_RE: List[Tuple[re.Pattern[str], str]] = [
     (
         re.compile(
             r"^\s*(?:it is|it's)\s+(?:worth|important|crucial|essential)\s+(?:noting|to\s+note|to\s+mention)\s+that\s+",
@@ -732,7 +731,7 @@ STAGED_OPENERS_RE: list[tuple[re.Pattern[str], str]] = [
     ),
 ]
 
-GRAND_CLOSERS_RE: list[tuple[re.Pattern[str], str]] = [
+GRAND_CLOSERS_RE: List[Tuple[re.Pattern[str], str]] = [
     (
         re.compile(
             r"^\s*(?:in\s+conclusion|ultimately|all\s+in\s+all|to\s+summarize|in\s+summary|to\s+conclude),\s*",
@@ -748,7 +747,7 @@ GRAND_CLOSERS_RE: list[tuple[re.Pattern[str], str]] = [
     ),
 ]
 
-CHAT_LEFTOVERS_RE: list[re.Pattern[str]] = [
+CHAT_LEFTOVERS_RE: List[re.Pattern[str]] = [
     re.compile(
         r"^\s*(?:certainly|sure|of\s+course|great\s+question|absolutely)[!,.]\s+(?:here\s+(?:is|are)\s+[^.:\n]{0,80}[:.]\s*)?",
         re.IGNORECASE,
@@ -760,7 +759,7 @@ CHAT_LEFTOVERS_RE: list[re.Pattern[str]] = [
     re.compile(r"\n*\s*(?:i\s+hope\s+this\s+helps[!.]?)\s*$", re.IGNORECASE),
 ]
 
-FORMAL_CONNECTOR_STARTERS: dict[str, tuple[str, str]] = {
+FORMAL_CONNECTOR_STARTERS: Dict[str, Tuple[str, str]] = {
     "moreover": ("Also,", "On top of that,"),
     "furthermore": ("Beyond that,", "What's more,"),
     "additionally": ("Also,", "On top of that,"),
@@ -776,7 +775,7 @@ FORMAL_CONNECTOR_STARTERS: dict[str, tuple[str, str]] = {
     "similarly": ("Likewise,", "In the same way,"),
 }
 
-PARTICIPLE_TAIL_MAP: dict[str, str] = {
+PARTICIPLE_TAIL_MAP: Dict[str, str] = {
     "highlighting": "highlights",
     "underscoring": "points to",
     "ensuring": "keeps",
@@ -840,7 +839,7 @@ PASSIVE_BE_RE = re.compile(
 )
 
 CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
-CJK_AI_REPLACEMENTS: dict[str, str] = {
+CJK_AI_REPLACEMENTS: Dict[str, str] = {
     "此外，": "另外，",
     "总而言之，": "总的来说，",
     "综上所述，": "整体来看，",
@@ -859,7 +858,7 @@ CJK_AI_REPLACEMENTS: dict[str, str] = {
 }
 CJK_NEGATIVE_PARALLEL_RE = re.compile(r"不仅([^，。；\n]{2,40})，更([^。；\n]{2,50})")
 
-CONTRACTIONS_MAP: dict[str, str] = {
+CONTRACTIONS_MAP: Dict[str, str] = {
     "do not": "don't",
     "does not": "doesn't",
     "did not": "didn't",
@@ -883,7 +882,7 @@ CONTRACTIONS_MAP: dict[str, str] = {
     "you are": "you're",
 }
 
-_CONTRACTION_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple(
+_CONTRACTION_PATTERNS: Tuple[Tuple[str, str, re.Pattern[str]], ...] = tuple(
     (full_form, short_form, re.compile(rf"\b{re.escape(full_form)}\b", re.IGNORECASE))
     for full_form, short_form in CONTRACTIONS_MAP.items()
 )
@@ -919,7 +918,7 @@ _ABBREV_SAFE = re.compile(
 )
 
 
-def split_sentences(text: str) -> list[str]:
+def split_sentences(text: str) -> List[str]:
     """Split text into sentences cleanly while avoiding breaks inside abbreviations or decimals."""
     clean = text.strip()
     if not clean:
@@ -930,7 +929,7 @@ def split_sentences(text: str) -> list[str]:
     protected = _ABBREV_SAFE.sub(lambda m: m.group(0).replace(".", dot_tok), protected)
 
     raw_parts = re.split(r"(?<=[.!?。！？])\s+|(?<=[。！？])(?=[^\s])|\n+", protected)
-    sentences: list[str] = []
+    sentences: List[str] = []
     for p in raw_parts:
         s = p.replace(dot_tok, ".").strip()
         if s:
@@ -938,7 +937,7 @@ def split_sentences(text: str) -> list[str]:
     return sentences
 
 
-def tokenize_words(text: str) -> list[str]:
+def tokenize_words(text: str) -> List[str]:
     """Tokenize English words or CJK characters for statistical analysis."""
     if CJK_CHAR_RE.search(text):
         return re.findall(r"[A-Za-z0-9_'-]+|[\u4e00-\u9fff]", text)
@@ -1091,15 +1090,15 @@ class SemanticVerification:
     passed: bool
     similarity_score: float
     anchor_retention: float
-    missing_anchors: list[str] = field(default_factory=list)
-    polarity_warnings: list[str] = field(default_factory=list)
-    modality_warnings: list[str] = field(default_factory=list)
+    missing_anchors: List[str] = field(default_factory=list)
+    polarity_warnings: List[str] = field(default_factory=list)
+    modality_warnings: List[str] = field(default_factory=list)
 
 
 class SemanticGuard:
     """Locks immutable spans & proper entities and validates meaning preservation."""
 
-    LOCK_PATTERNS: tuple[re.Pattern[str], ...] = (
+    LOCK_PATTERNS: Tuple[re.Pattern[str], ...] = (
         re.compile(r"```[\s\S]*?```"),
         re.compile(r"`[^`\n]+`"),
         re.compile(r"\$\$[\s\S]*?\$\$|\$[^$\n]+\$"),
@@ -1124,10 +1123,10 @@ class SemanticGuard:
     def lock_spans(
         cls,
         text: str,
-        protected_terms: Sequence[str] | None = None,
-    ) -> tuple[str, dict[str, str]]:
+        protected_terms: Optional[Sequence[str]] = None,
+    ) -> Tuple[str, Dict[str, str]]:
         """Replace code, math, URLs, citations, and protected terms with immutable tokens."""
-        locks: dict[str, str] = {}
+        locks: Dict[str, str] = {}
         counter = 0
         masked = text
 
@@ -1155,7 +1154,7 @@ class SemanticGuard:
         return masked, locks
 
     @staticmethod
-    def unlock_spans(text: str, locks: dict[str, str]) -> str:
+    def unlock_spans(text: str, locks: Dict[str, str]) -> str:
         """Restore locked tokens back to their exact original strings."""
         restored = text
         for token in sorted(
@@ -1165,10 +1164,10 @@ class SemanticGuard:
         return restored
 
     @classmethod
-    def extract_entities(cls, text: str) -> list[str]:
+    def extract_entities(cls, text: str) -> List[str]:
         """Extract mid-sentence capitalized proper nouns / places / species."""
         seen: set[str] = set()
-        entities: list[str] = []
+        entities: List[str] = []
         for s in split_sentences(text):
             # Skip index 0 word (sentence start capitalization)
             words = s.split()
@@ -1185,11 +1184,11 @@ class SemanticGuard:
     def extract_anchors(
         cls,
         text: str,
-        protected_terms: Sequence[str] | None = None,
+        protected_terms: Optional[Sequence[str]] = None,
         include_proper_entities: bool = True,
-    ) -> list[str]:
+    ) -> List[str]:
         """Extract factual anchors (numbers, dates, citations, URLs, terms, entities)."""
-        anchors: list[str] = []
+        anchors: List[str] = []
         for pat in cls.LOCK_PATTERNS:
             anchors.extend(pat.findall(text))
         anchors.extend(cls.NUMBER_TOKEN_RE.findall(text))
@@ -1203,7 +1202,7 @@ class SemanticGuard:
                     rf"(?<!\w){re.escape(t)}(?!\w)", text, re.IGNORECASE
                 ):
                     anchors.append(t.lower())
-        dedup: list[str] = []
+        dedup: List[str] = []
         seen: set[str] = set()
         for a in anchors:
             low = a.strip().lower()
@@ -1224,8 +1223,8 @@ class SemanticGuard:
                 return 0.0
             return len(wa & wb) / math.sqrt(len(wa) * len(wb))
 
-        va: dict[str, int] = {}
-        vb: dict[str, int] = {}
+        va: Dict[str, int] = {}
+        vb: Dict[str, int] = {}
         for i in range(len(a_norm) - n + 1):
             g = a_norm[i : i + n]
             va[g] = va.get(g, 0) + 1
@@ -1290,7 +1289,7 @@ class SemanticGuard:
         cls,
         original: str,
         candidate: str,
-        protected_terms: Sequence[str] | None = None,
+        protected_terms: Optional[Sequence[str]] = None,
         allow_heavy_paraphrase: bool = False,
     ) -> SemanticVerification:
         """Check whether candidate preserves numbers, entities, polarity, and meaning."""
@@ -1298,7 +1297,7 @@ class SemanticGuard:
             original, protected_terms, include_proper_entities=True
         )
         cand_lower = candidate.lower()
-        missing: list[str] = []
+        missing: List[str] = []
         for anc in orig_anchors:
             if anc.lower() not in cand_lower:
                 missing.append(anc)
@@ -1322,7 +1321,7 @@ class SemanticGuard:
             1 for w in tokenize_words(cand_neg_src) if w.lower() in NEGATION_WORDS
         )
 
-        polarity_warnings: list[str] = []
+        polarity_warnings: List[str] = []
         implicit_neg_credit = (
             1
             if (
@@ -1342,7 +1341,7 @@ class SemanticGuard:
         orig_cert = sum(1 for w in orig_words if w in MODAL_CERTAINTY)
         cand_cert = sum(1 for w in cand_words if w in MODAL_CERTAINTY)
 
-        modality_warnings: list[str] = []
+        modality_warnings: List[str] = []
         if orig_unc > cand_unc and cand_cert > orig_cert:
             modality_warnings.append(
                 "Uncertainty qualifier weakened while certainty escalated (e.g. 'may' -> 'will')."
@@ -1404,7 +1403,7 @@ class SemanticGuard:
 # ---------------------------------------------------------------------------
 
 # (human_mean, human_std, ai_mean, ai_std, ai_direction)
-FEATURE_CALIBRATION: dict[str, tuple[float, float, float, float, int]] = {
+FEATURE_CALIBRATION: Dict[str, Tuple[float, float, float, float, int]] = {
     "compression_predictability": (0.46, 0.08, 0.62, 0.08, 1),
     "zippy_cross_bias": (-0.15, 0.18, 0.24, 0.18, 1),
     "burstiness_cv": (0.54, 0.15, 0.27, 0.10, -1),
@@ -1425,7 +1424,7 @@ FEATURE_CALIBRATION: dict[str, tuple[float, float, float, float, int]] = {
     "paragraph_uniformity": (0.45, 0.22, 0.85, 0.12, 1),
 }
 
-FEATURE_WEIGHTS: dict[str, float] = {
+FEATURE_WEIGHTS: Dict[str, float] = {
     "compression_predictability": 1.15,
     "zippy_cross_bias": 1.50,
     "burstiness_cv": 1.35,
@@ -1463,7 +1462,7 @@ class PyODStylometricScorer:
     """Implements PyOD ECOD, COPOD, Cosine-KNN, and Logprob fusion."""
 
     @staticmethod
-    def _compute_sentence_ecod_dispersion(sentences: list[str]) -> float:
+    def _compute_sentence_ecod_dispersion(sentences: List[str]) -> float:
         """Use SciPy/NumPy empirical CDF (PyOD ECOD) across sentence lengths & modifiers."""
         if len(sentences) < 3:
             return 0.5
@@ -1490,7 +1489,7 @@ class PyODStylometricScorer:
     @classmethod
     def extract_features(
         cls, text: str, watermarks_found: int = 0
-    ) -> tuple[dict[str, float], list[dict[str, Any]]]:
+    ) -> Tuple[Dict[str, float], List[Dict[str, Any]]]:
         words = tokenize_words(text)
         sentences = split_sentences(text)
         n_words = max(len(words), 1)
@@ -1509,7 +1508,7 @@ class PyODStylometricScorer:
         short_sentence_ratio = sum(1 for l in sent_lens if l <= 10) / len(sent_lens)  # noqa: E741
         long_sentence_ratio = sum(1 for l in sent_lens if l >= 20) / len(sent_lens)  # noqa: E741
 
-        bins: dict[int, int] = {}
+        bins: Dict[int, int] = {}
         for l in sent_lens:  # noqa: E741
             b = min(8, l // 6)
             bins[b] = bins.get(b, 0) + 1
@@ -1520,15 +1519,15 @@ class PyODStylometricScorer:
                 sent_entropy -= p * math.log2(p)
 
         lower_text = text.lower()
-        patterns_found: list[dict[str, Any]] = []
+        patterns_found: List[Dict[str, Any]] = []
         vocab_hits = 0
-        span_starts: list[int] = []
-        span_ends: list[int] = []
+        span_starts: List[int] = []
+        span_ends: List[int] = []
 
         for phrase, pat in _BUZZWORD_PATTERNS:
             if phrase not in lower_text:
                 continue
-            non_overlapping: list[re.Match[str]] = []
+            non_overlapping: List[re.Match[str]] = []
             for m in pat.finditer(text):
                 start, end = m.start(), m.end()
                 pos = bisect.bisect_left(span_starts, start)
@@ -1655,7 +1654,7 @@ class PyODStylometricScorer:
         rhetorical_template_density = min(1.0, template_hits / n_sents)
 
         connector_hits = 0
-        starters: list[str] = []
+        starters: List[str] = []
         for s in sentences:
             s_words = tokenize_words(s)
             if not s_words:
@@ -1774,17 +1773,17 @@ class PyODStylometricScorer:
 
     @staticmethod
     def score_features(
-        features: dict[str, float],
+        features: Dict[str, float],
         word_count: int,
         watermarks_found: int,
-        logprob_stats: dict[str, Any] | None = None,
-    ) -> dict[str, float]:
+        logprob_stats: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, float]:
         """Compute ECOD, COPOD, Cosine-KNN margin, and Logprob-fused AI probability."""
         ecod_ai_tail = 0.0
         ecod_human_tail = 0.0
         copod_joint = 0.0
-        ai_vec: list[float] = []
-        obs_vec: list[float] = []
+        ai_vec: List[float] = []
+        obs_vec: List[float] = []
 
         weighted_margin = 0.0
         total_weight = 0.0
@@ -1864,7 +1863,7 @@ class AIDetector:
     """Full document & sentence-level AI text detector."""
 
     @classmethod
-    def analyze(cls, text: str, allow_ollama_probe: bool = False) -> dict[str, Any]:
+    def analyze(cls, text: str, allow_ollama_probe: bool = False) -> Dict[str, Any]:
         cleaned, wm_stats = scrub_watermarks(text or "")
         words = tokenize_words(cleaned)
         sentences = split_sentences(cleaned)
@@ -1937,10 +1936,10 @@ class AIDetector:
         mean_sent_len = statistics.mean(sent_lens) if sent_lens else 15.0
         std_sent_len = statistics.pstdev(sent_lens) if len(sent_lens) > 1 else 6.0
 
-        sentence_analysis: list[dict[str, Any]] = []
+        sentence_analysis: List[Dict[str, Any]] = []
         for idx, sent in enumerate(sentences):
             s_words = tokenize_words(sent)
-            s_flags: list[str] = []
+            s_flags: List[str] = []
             s_score = scores["ai_probability"] * 0.42
 
             sent_lower = sent.lower()
@@ -2192,7 +2191,7 @@ _VULGAR_SLANG_RE = re.compile(
 class TextHumanizer:
     """Multi-pass syntactic, lexical & closed-loop adversarial humanizer."""
 
-    SAFE_ALTERNATIVES: dict[str, tuple[str, ...]] = {
+    SAFE_ALTERNATIVES: Dict[str, Tuple[str, ...]] = {
         "delve into": ("examine", "look into", "explore"),
         "delving into": ("examining", "looking into", "exploring"),
         "delves into": ("examines", "looks into", "explores"),
@@ -2533,12 +2532,12 @@ class TextHumanizer:
         return _ensure_capital_start(s)
 
     @staticmethod
-    def _rebalance_burstiness(sentences: list[str], strength: str) -> list[str]:
+    def _rebalance_burstiness(sentences: List[str], strength: str) -> List[str]:
         if len(sentences) < 2 or strength == "light":
             return sentences
 
         split_threshold = 17 if strength == "strong" else 21
-        out: list[str] = []
+        out: List[str] = []
         i = 0
         while i < len(sentences):
             curr = sentences[i]
@@ -2616,15 +2615,15 @@ class TextHumanizer:
         paragraph: str,
         tone: str,
         strength: str,
-        protected_terms: Sequence[str] | None,
-    ) -> tuple[str, list[dict[str, str]]]:
+        protected_terms: Optional[Sequence[str]],
+    ) -> Tuple[str, List[Dict[str, str]]]:
         masked, locks = SemanticGuard.lock_spans(paragraph, protected_terms)
         sentences = split_sentences(masked)
         if not sentences:
             return paragraph, []
 
-        rewritten_sents: list[str] = []
-        changes: list[dict[str, str]] = []
+        rewritten_sents: List[str] = []
+        changes: List[Dict[str, str]] = []
 
         for idx, sent in enumerate(sentences):
             cand = cls._rewrite_sentence_deterministic(
@@ -2658,7 +2657,7 @@ class TextHumanizer:
                         }
                     )
 
-        expanded_sents: list[str] = []
+        expanded_sents: List[str] = []
         for rs in rewritten_sents:
             expanded_sents.extend(split_sentences(rs))
 
@@ -2690,11 +2689,11 @@ class TextHumanizer:
     def _build_chunk_prompt(
         cls,
         chunk_text: str,
-        anchors: list[str],
+        anchors: List[str],
         tone: str,
         variant_idx: int,
         voice_sample: str = "",
-    ) -> tuple[str, str]:
+    ) -> Tuple[str, str]:
         anchors_str = (
             ", ".join(anchors)
             if anchors
@@ -2746,11 +2745,11 @@ class TextHumanizer:
     @classmethod
     def _build_refinement_prompt(
         cls,
-        flagged_sentences: list[dict[str, Any]],
-        anchors: list[str],
+        flagged_sentences: List[Dict[str, Any]],
+        anchors: List[str],
         tone: str,
         high_logprob: bool = False,
-    ) -> tuple[str, str]:
+    ) -> Tuple[str, str]:
         lines = [
             f'{i + 1}. "{s["text"]}"  [Flags: {", ".join(s.get("flags") or ["Uniform cadence / predictable phrasing"])}]'
             for i, s in enumerate(flagged_sentences)
@@ -2779,11 +2778,11 @@ class TextHumanizer:
     @classmethod
     def _invoke_llm(
         cls,
-        llm_callback: Callable[..., tuple[bool, str]],
+        llm_callback: Callable[..., Tuple[bool, str]],
         sys_p: str,
         usr_p: str,
         temperature: float = 0.78,
-    ) -> tuple[bool, str]:
+    ) -> Tuple[bool, str]:
         """Support both 2-arg (sys, usr) and 3-arg (sys, usr, temperature) callbacks."""
         try:
             return llm_callback(sys_p, usr_p, temperature)  # type: ignore[call-arg]
@@ -2797,11 +2796,11 @@ class TextHumanizer:
         mode: str = "deterministic",
         tone: str = "academic",
         strength: str = "balanced",
-        protected_terms: Sequence[str] | None = None,
+        protected_terms: Optional[Sequence[str]] = None,
         voice_sample: str = "",
-        llm_callback: Callable[..., tuple[bool, str]] | None = None,
+        llm_callback: Optional[Callable[..., Tuple[bool, str]]] = None,
         allow_ollama_probe: bool = False,
-    ) -> dict[str, Any]:
+    ) -> Dict[str, Any]:
         """Run detection -> chunked multi-candidate tournament -> Round 2 refinement -> re-detection."""
         raw_text = text or ""
         if not raw_text.strip():
@@ -2828,13 +2827,13 @@ class TextHumanizer:
             raw_text, allow_ollama_probe=allow_ollama_probe
         )
 
-        pass_history: list[dict[str, Any]] = [
+        pass_history: List[Dict[str, Any]] = [
             {"stage": "Original", "ai_score": before_report["ai_probability"]}
         ]
 
         paragraphs = re.split(r"(\n\s*\n)", scrubbed)
-        det_parts: list[str] = []
-        all_changes: list[dict[str, str]] = []
+        det_parts: List[str] = []
+        all_changes: List[Dict[str, str]] = []
 
         for part in paragraphs:
             if (
@@ -2855,11 +2854,11 @@ class TextHumanizer:
 
         candidate_text = "".join(det_parts).strip()
         used_engine = "deterministic"
-        llm_fallback_reason: str | None = None
+        llm_fallback_reason: Optional[str] = None
 
         # Phase 2: Paragraph-Chunked Multi-Candidate Adversarial Tournament
         if norm_mode == "hybrid" and llm_callback is not None:
-            hybrid_parts: list[str] = []
+            hybrid_parts: List[str] = []
             chunk_successes = 0
             chunk_attempts = 0
             temps = (0.86, 0.98) if norm_strength in ("balanced", "strong") else (0.76,)
@@ -2880,7 +2879,7 @@ class TextHumanizer:
                 )
 
                 # Always include deterministic rewrite as safe contender in tournament
-                contenders: list[tuple[str, float, str]] = []
+                contenders: List[Tuple[str, float, str]] = []
                 det_sem = SemanticGuard.verify_preservation(
                     part, det_fallback, clean_terms, allow_heavy_paraphrase=True
                 )
@@ -3000,8 +2999,8 @@ class TextHumanizer:
                         if not ok_ref or not str(ref_reply).strip():
                             continue
                         ref_clean = strip_llm_artifacts(str(ref_reply))
-                        parsed_lines: dict[int, str] = {}
-                        fallback_seq: list[str] = []
+                        parsed_lines: Dict[int, str] = {}
+                        fallback_seq: List[str] = []
                         for ln in ref_clean.splitlines():
                             st_ln = ln.strip()
                             if not st_ln:
@@ -3234,7 +3233,7 @@ class GrammarChecker:
     )
 
     @classmethod
-    def apply_safe_fixes(cls, text: str, tone: str = "standard") -> tuple[str, int]:
+    def apply_safe_fixes(cls, text: str, tone: str = "standard") -> Tuple[str, int]:
         """Apply conservative, meaning-safe grammar and mechanics fixes."""
         if not text or not text.strip():
             return text, 0
@@ -3321,8 +3320,8 @@ class GrammarChecker:
         cls,
         text: str,
         tone: str = "standard",
-        llm_callback: Callable[..., tuple[bool, str]] | None = None,
-    ) -> dict[str, Any]:
+        llm_callback: Optional[Callable[..., Tuple[bool, str]]] = None,
+    ) -> Dict[str, Any]:
         """Inspect text for grammar, agreement, mechanics, and register issues."""
         raw = (text or "").strip()
         if not raw:
@@ -3338,7 +3337,7 @@ class GrammarChecker:
                 "auto_fix_count": 0,
             }
 
-        issues: list[dict[str, str]] = []
+        issues: List[Dict[str, str]] = []
 
         # Rule 1: Subject-verb concord checks
         for rx, msg in (
@@ -3463,7 +3462,7 @@ class GrammarChecker:
                     )
 
         # Deduplicate issues preserving order
-        dedup: list[dict[str, str]] = []
+        dedup: List[Dict[str, str]] = []
         seen_keys = set()
         for it in issues:
             k = (it["rule"], it["original"].lower())
@@ -3573,13 +3572,13 @@ class PlagiarismChecker:
         wb = [w.lower() for w in tokenize_words(text_b)]
         if not wa or not wb:
             return 0
-        wb_index: dict[str, list[int]] = {}
+        wb_index: Dict[str, List[int]] = {}
         for j, w in enumerate(wb):
             wb_index.setdefault(w, []).append(j)
         best = 0
-        prev_row: dict[int, int] = {}
+        prev_row: Dict[int, int] = {}
         for w in wa:
-            curr_row: dict[int, int] = {}
+            curr_row: Dict[int, int] = {}
             for j in wb_index.get(w, ()):
                 val = prev_row.get(j - 1, 0) + 1
                 curr_row[j] = val
@@ -3589,10 +3588,10 @@ class PlagiarismChecker:
         return best
 
     @classmethod
-    def extract_search_queries(cls, text: str, max_queries: int = 3) -> list[str]:
+    def extract_search_queries(cls, text: str, max_queries: int = 3) -> List[str]:
         """Select representative distinctive sentences/phrases for web originality checks."""
         sents = split_sentences(text)
-        candidates: list[tuple[int, str]] = []
+        candidates: List[Tuple[int, str]] = []
         for s in sents:
             words = tokenize_words(s)
             if len(words) >= 8:
@@ -3616,10 +3615,10 @@ class PlagiarismChecker:
         cls,
         text: str,
         reference_text: str = "",
-        web_results: list[dict[str, Any]] | None = None,
+        web_results: Optional[List[Dict[str, Any]]] = None,
         web_checked: bool = False,
-        status_note: str | None = None,
-    ) -> dict[str, Any]:
+        status_note: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Score originality using 4/5-gram shingling, longest matching phrase, and optional web snippets."""
         raw = (text or "").strip()
         if not raw:
@@ -3641,10 +3640,10 @@ class PlagiarismChecker:
         sh4_main = cls._word_shingles(raw, n=4)
         sents = split_sentences(raw)
 
-        sim_scores: list[float] = []
+        sim_scores: List[float] = []
         longest_run = 0
-        matched_sources: list[dict[str, Any]] = []
-        flagged_passages: list[dict[str, Any]] = []
+        matched_sources: List[Dict[str, Any]] = []
+        flagged_passages: List[Dict[str, Any]] = []
 
         # 1. Reference / Source text comparison (Paraphrase uniqueness)
         ref_clean = (reference_text or "").strip()
@@ -3670,7 +3669,7 @@ class PlagiarismChecker:
 
         # 2. Live Web snippet matching (if web_results supplied by bridge)
         if web_results:
-            by_url: dict[str, dict[str, Any]] = {}
+            by_url: Dict[str, Dict[str, Any]] = {}
             all_web_sh4 = set()
             all_web_sh5 = set()
             for item in web_results:

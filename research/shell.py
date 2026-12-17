@@ -42,9 +42,8 @@ import tempfile
 import threading
 import time
 import webbrowser
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple, Union
 
 CANONICAL_SLASH_COMMANDS = {
     "analyze",
@@ -166,7 +165,7 @@ BRIGHT_CYAN = "\033[96m"
 BRIGHT_BLUE = "\033[94m"
 BRIGHT_MAGENTA = "\033[95m"
 
-_original_console_mode: int | None = None
+_original_console_mode: Optional[int] = None
 
 
 def enable_windows_vt() -> bool:
@@ -276,7 +275,7 @@ def can_encode_blocks(stream=sys.stdout) -> bool:
         return False
 
 
-def get_terminal_dimensions() -> tuple[int, int]:
+def get_terminal_dimensions() -> Tuple[int, int]:
     """Returns (columns, lines) of the terminal, defaulting to (80, 24) on error."""
     try:
         size = shutil.get_terminal_size(fallback=(80, 24))
@@ -285,7 +284,7 @@ def get_terminal_dimensions() -> tuple[int, int]:
         return 80, 24
 
 
-_active_model_override: str | None = None
+_active_model_override: Optional[str] = None
 
 
 def get_resident_model_name() -> str:
@@ -308,7 +307,7 @@ def get_resident_model_name() -> str:
     return "no model loaded yet"
 
 
-def get_available_models() -> list[str]:
+def get_available_models() -> List[str]:
     """Returns list of installed local model names from Ollama, or fallback catalog."""
     try:
         from pai import probe_ollama_server
@@ -328,7 +327,7 @@ def get_available_models() -> list[str]:
     return ["qwen2.5-coder:7b", "qwen2.5-coder:1.5b", "llama3.2:3b", "llama3.2:1b"]
 
 
-def resolve_model_name(query: str) -> str | None:
+def resolve_model_name(query: str) -> Optional[str]:
     """Resolves exact or fuzzy model name to an available model."""
     q = query.strip().lower()
     avail = get_available_models()
@@ -350,7 +349,7 @@ def resolve_model_name(query: str) -> str | None:
     return None
 
 
-def switch_active_model(target_model_str: str, stream=sys.stdout) -> tuple[bool, str]:
+def switch_active_model(target_model_str: str, stream=sys.stdout) -> Tuple[bool, str]:
     """
     Switches active resident model override in the shell.
     Supports both local models and 3rd-party Cloud AI models (Gemini, OpenAI, etc.).
@@ -446,13 +445,13 @@ def format_models_list(color_enabled: bool = False) -> str:
     return "\n".join(lines)
 
 
-def get_shell_logo_lines(color_enabled: bool = False, stream=sys.stdout) -> list[str]:
+def get_shell_logo_lines(color_enabled: bool = False, stream=sys.stdout) -> List[str]:
     """
     Returns 3 logo lines with horizontal gradient (Cyan -> Blue -> Magenta).
     Falls back to compact ASCII logo if stream cannot encode Unicode block characters.
     """
     use_blocks = can_encode_blocks(stream)
-    lines: list[str] = []
+    lines: List[str] = []
     if use_blocks:
         for row in HUGUR_UNICODE_BLOCK_LOGO:
             p = row[0:10]
@@ -478,7 +477,7 @@ def get_shell_logo_lines(color_enabled: bool = False, stream=sys.stdout) -> list
     return lines
 
 
-def get_install_root_version(install_root: Path | None = None) -> str:
+def get_install_root_version(install_root: Optional[Path] = None) -> str:
     """Returns application version from manifest.json at the install root (field 'version').
 
     If manifest.json is missing, unreadable, or malformed, returns 'dev'.
@@ -500,7 +499,7 @@ def get_install_root_version(install_root: Path | None = None) -> str:
 
 
 def get_shell_info_line(
-    cols: int, color_enabled: bool = False, install_root: Path | None = None
+    cols: int, color_enabled: bool = False, install_root: Optional[Path] = None
 ) -> str:
     """Returns width-adaptive info line declaring model, offline/stateless mode, and provenance."""
     model_name = get_resident_model_name()
@@ -534,8 +533,8 @@ def get_pinned_header_lines(
     cols: int,
     color_enabled: bool = False,
     stream=sys.stdout,
-    install_root: Path | None = None,
-) -> list[str]:
+    install_root: Optional[Path] = None,
+) -> List[str]:
     """Returns exactly 5 header lines: 3 logo lines, 1 info line, 1 separator line."""
     logo_lines = get_shell_logo_lines(color_enabled=color_enabled, stream=stream)
     info_line = get_shell_info_line(
@@ -606,8 +605,8 @@ def setup_pinned_layout(stream=sys.stdout) -> None:
 
 
 def check_and_apply_resize(
-    current_dims: tuple[int, int], stream=sys.stdout
-) -> tuple[int, int]:
+    current_dims: Tuple[int, int], stream=sys.stdout
+) -> Tuple[int, int]:
     """Detects terminal resize, redraws pinned header, and updates DECSTBM scroll margins."""
     new_dims = get_terminal_dimensions()
     if new_dims == current_dims:
@@ -669,7 +668,7 @@ class ThinkingSpinner:
     def __init__(self, stream=sys.stdout):
         self.stream = stream
         self._stop_event = threading.Event()
-        self._thread: threading.Thread | None = None
+        self._thread: Optional[threading.Thread] = None
         self._start_time: float = 0.0
         self.enabled = False
         try:
@@ -732,10 +731,10 @@ def _entry_encoded_bytes(cmd: str, out: str) -> int:
     )
 
 
-_session_history: collections.deque[tuple[str, str, str]] = collections.deque(
+_session_history: Deque[Tuple[str, str, str]] = collections.deque(
     maxlen=MAX_HISTORY_ITEMS
 )
-_session_chat_turns: list[dict] = []
+_session_chat_turns: List[dict] = []
 
 
 def add_to_session_history(command: str, output: str) -> None:
@@ -754,7 +753,7 @@ def add_to_session_history(command: str, output: str) -> None:
         total_bytes -= _entry_encoded_bytes(popped[1], popped[2])
 
 
-def get_session_history(limit: int | None = None) -> list[tuple[str, str, str]]:
+def get_session_history(limit: Optional[int] = None) -> List[Tuple[str, str, str]]:
     """Returns list of in-memory history entries up to limit (default 20)."""
     items = list(_session_history)
     if limit is not None and limit > 0:
@@ -768,7 +767,7 @@ def clear_session_history() -> None:
 
 
 def format_session_history(
-    limit: int | None = None, color_enabled: bool = False
+    limit: Optional[int] = None, color_enabled: bool = False
 ) -> str:
     """Formats session history for console display."""
     items = get_session_history(limit)
@@ -797,7 +796,7 @@ class CaptureStream:
     """
 
     def __init__(
-        self, underlying_stream, on_first_write: Callable[[], None] | None = None
+        self, underlying_stream, on_first_write: Optional[Callable[[], None]] = None
     ):
         self.underlying_stream = underlying_stream
         self.on_first_write = on_first_write
@@ -837,7 +836,7 @@ class CaptureStream:
         return getattr(self.underlying_stream, "encoding", "utf-8")
 
 
-def get_current_system_clock_context() -> tuple[str, str, str]:
+def get_current_system_clock_context() -> Tuple[str, str, str]:
     """
     Returns current local date, time, and timezone from system clock.
     Format: ('2026-10-28 (Wednesday)', '23:30:00', 'Sri Lanka Standard Time (UTC+0530)')
@@ -857,7 +856,7 @@ def is_interactive_terminal() -> bool:
         return False
 
 
-def tokenize_windows_line_with_spans(line: str) -> list[tuple[str, int, int]]:
+def tokenize_windows_line_with_spans(line: str) -> List[Tuple[str, int, int]]:
     """
     Tokenizes a Windows command line without stripping backslashes (Findings DW & EC),
     returning ``(token, start_idx, end_idx)`` tuples where ``start_idx`` and ``end_idx``
@@ -866,10 +865,10 @@ def tokenize_windows_line_with_spans(line: str) -> list[tuple[str, int, int]]:
     Single quotes / apostrophes (') are treated as literal characters (e.g. C:\\Users\\O'Brien\\notes.txt).
     Raises ValueError on unclosed double quote.
     """
-    tokens: list[tuple[str, int, int]] = []
-    current: list[str] = []
+    tokens: List[Tuple[str, int, int]] = []
+    current: List[str] = []
     in_quote = False
-    start_idx: int | None = None
+    start_idx: Optional[int] = None
     i = 0
     n = len(line)
 
@@ -905,7 +904,7 @@ def tokenize_windows_line_with_spans(line: str) -> list[tuple[str, int, int]]:
     return tokens
 
 
-def tokenize_windows_line(line: str) -> list[str]:
+def tokenize_windows_line(line: str) -> List[str]:
     """
     Tokenizes a Windows command line without stripping backslashes (Findings DW & EC).
     Only double quotes (\") are treated as quote delimiters on Windows (Finding EC).
@@ -921,7 +920,7 @@ def tokenize_windows_line(line: str) -> list[str]:
     return [tok for tok, _, _ in tokenize_windows_line_with_spans(line)]
 
 
-def scan_local_wifi(timeout: float = 8.0) -> list[dict]:
+def scan_local_wifi(timeout: float = 8.0) -> List[dict]:
     """Scans visible Wi-Fi networks on Windows via netsh wlan show networks mode=bssid."""
     import subprocess
 
@@ -942,7 +941,7 @@ def scan_local_wifi(timeout: float = 8.0) -> list[dict]:
     except Exception:
         return []
 
-    networks: list[dict] = []
+    networks: List[dict] = []
     current: dict = {}
     for line in out.splitlines():
         line = line.strip()
@@ -964,7 +963,7 @@ def scan_local_wifi(timeout: float = 8.0) -> list[dict]:
 
 
 def format_wifi_report(
-    networks: list[dict], color_enabled: bool = False, stream=sys.stdout
+    networks: List[dict], color_enabled: bool = False, stream=sys.stdout
 ) -> str:
     """Formats Wi-Fi networks into a clean, readable terminal table with signal indicators."""
     if not networks:
@@ -1027,7 +1026,7 @@ def set_terminal_title(title: str, stream=sys.stdout) -> None:
 
 
 def get_compact_prompt_header(
-    color_enabled: bool = False, install_root: Path | None = None
+    color_enabled: bool = False, install_root: Optional[Path] = None
 ) -> str:
     """Returns compact status bar displayed immediately above the prompt."""
     ver = get_install_root_version(install_root)
@@ -1069,7 +1068,7 @@ def resolve_target_dir(target_str: str) -> Path:
     return Path(clean).expanduser().resolve()
 
 
-def save_session_output_to_file(target_path_str: str) -> tuple[bool, str]:
+def save_session_output_to_file(target_path_str: str) -> Tuple[bool, str]:
     """
     Saves the last command output or chat response from in-memory session history to target_path.
     Extracts fenced code if present (e.g. ```lang ... ```); otherwise saves full response.
@@ -1196,10 +1195,10 @@ def save_session_output_to_file(target_path_str: str) -> tuple[bool, str]:
         return False, f"Failed to save file: {e}"
 
 
-_session_active_project: Path | None = None
+_session_active_project: Optional[Path] = None
 
 
-def get_active_project_dir() -> Path | None:
+def get_active_project_dir() -> Optional[Path]:
     """Returns the currently active project directory in this session, if set and exists."""
     global _session_active_project
     if _session_active_project and _session_active_project.is_dir():
@@ -1244,7 +1243,7 @@ def get_active_project_dir() -> Path | None:
     return None
 
 
-def set_active_project_dir(path: str | Path) -> Path | None:
+def set_active_project_dir(path: Union[str, Path]) -> Optional[Path]:
     """Sets the active project directory for this session."""
     global _session_active_project
     try:
@@ -1304,7 +1303,7 @@ def format_project_status(active_p: Path, color_enabled: bool = False) -> str:
     return "\n".join(lines)
 
 
-def resolve_target_file(target_str: str) -> Path | None:
+def resolve_target_file(target_str: str) -> Optional[Path]:
     """
     Resolves a target file path from string.
     Supports absolute paths, relative paths, special directories (Downloads, Desktop, Documents),
@@ -1383,8 +1382,8 @@ _TRUNCATION_PLACEHOLDER_PATTERNS = (
 
 
 def _collect_sibling_project_context(
-    project_dir: Path | None,
-    exclude_names: set | None = None,
+    project_dir: Optional[Path],
+    exclude_names: Optional[set] = None,
     max_chars: int = 3500,
 ) -> str:
     """Gather concise context snippets from key sibling project files."""
@@ -1399,7 +1398,7 @@ def _collect_sibling_project_context(
         "app.py",
         "package.json",
     )
-    candidates: list[Path] = []
+    candidates: List[Path] = []
     seen = set()
     for name in priority_names:
         p = project_dir / name
@@ -1421,7 +1420,7 @@ def _collect_sibling_project_context(
     except Exception:
         pass
 
-    chunks: list[str] = []
+    chunks: List[str] = []
     remaining = max_chars
     lang_map = {
         "html": "html",
@@ -1473,7 +1472,7 @@ def _has_truncation_stub_marker(original: str, candidate: str) -> bool:
     return False
 
 
-def _verify_generated_syntax(file_path: Path, content: str) -> str | None:
+def _verify_generated_syntax(file_path: Path, content: str) -> Optional[str]:
     """Validate basic syntax of generated code for .py, .json, .js, and .html files."""
     suffix = file_path.suffix.lower()
     if suffix == ".py":
@@ -1540,10 +1539,10 @@ def _verify_generated_syntax(file_path: Path, content: str) -> str | None:
         # Lightweight fallback delimiter balance check ignoring quotes & comments
         pairs = {"(": ")", "{": "}", "[": "]"}
         closing = {")": "(", "}": "{", "]": "["}
-        stack: list[str] = []
+        stack: List[str] = []
         i = 0
         n = len(content)
-        in_str: str | None = None
+        in_str: Optional[str] = None
         in_line_comment = False
         in_block_comment = False
         escaped = False
@@ -1613,7 +1612,7 @@ def _is_ollama_offline_text(text: str) -> bool:
     )
 
 
-def _preflight_ollama_interactive(stream: Any) -> tuple[bool, str]:
+def _preflight_ollama_interactive(stream: Any) -> Tuple[bool, str]:
     """Ensure local Ollama service is reachable before launching background spinners."""
     if not (getattr(stream, "isatty", lambda: False)() and sys.stdin.isatty()):
         return True, ""
@@ -1634,9 +1633,9 @@ def _repair_code_syntax(
     fpath: Path,
     broken_code: str,
     syntax_err: str,
-    exec_fn: Callable[[list[str]], int],
+    exec_fn: Callable[[List[str]], int],
     stream: Any,
-) -> str | None:
+) -> Optional[str]:
     """Attempt one targeted self-repair pass when generated code fails syntax validation."""
     suffix = fpath.suffix.lstrip(".").lower() or "text"
     repair_prompt = (
@@ -1677,8 +1676,8 @@ def edit_target_file(
     target_str: str,
     instructions: str,
     stream=sys.stdout,
-    executor: Callable[[list[str]], int] | None = None,
-) -> tuple[bool, str, str | None]:
+    executor: Optional[Callable[[List[str]], int]] = None,
+) -> Tuple[bool, str, Optional[str]]:
     """
     Reads an existing local file, applies user modification instructions using the resident model,
     creates a .bak backup file, and saves the updated content back to disk.
@@ -1763,7 +1762,7 @@ def edit_target_file(
         except Exception:
             pass
 
-    candidate_models: list[str | None] = [_active_model_override]
+    candidate_models: List[Optional[str]] = [_active_model_override]
     for fb in ("qwen3.5:4b", "qwen2.5-coder:1.5b", "llama3.2:3b", "llama3.2:1b"):
         if fb not in candidate_models:
             candidate_models.append(fb)
@@ -1996,7 +1995,7 @@ def edit_target_file(
     return True, "\n".join(msg_lines), primary_updated_content
 
 
-def parse_natural_folder_intent(line: str) -> tuple[str, str] | None:
+def parse_natural_folder_intent(line: str) -> Optional[Tuple[str, str]]:
     """
     Detects natural language intent to create a folder or project.
     Returns (target_dir_str, original_prompt) or None.
@@ -2166,7 +2165,7 @@ def parse_natural_folder_intent(line: str) -> tuple[str, str] | None:
     return str(target_path), stripped
 
 
-def parse_natural_save_intent(line: str) -> str | None:
+def parse_natural_save_intent(line: str) -> Optional[str]:
     """
     Detects natural language intent to save output or code from chat to a file or folder.
     Returns target path string (e.g. 'Downloads/dron simulator', 'Downloads', 'app.py') or None.
@@ -2396,7 +2395,7 @@ def create_project_scaffold(
     target_dir_str: str,
     project_type_or_prompt: str = "",
     stream=sys.stdout,
-) -> tuple[bool, str, list[str]]:
+) -> Tuple[bool, str, List[str]]:
     """
     Creates a new project directory and scaffolds initial files based on type or instructions.
     Supports web (HTML/CSS/JS), Python, and custom project scaffolding.
@@ -2411,7 +2410,7 @@ def create_project_scaffold(
         return False, f"Error creating directory '{target_path}': {e}", []
 
     prompt_lower = (project_type_or_prompt or "").lower()
-    created_files: list[str] = []
+    created_files: List[str] = []
 
     is_drone_game = any(
         k in prompt_lower
@@ -3065,8 +3064,8 @@ def analyze_and_fix_bugs(
     target_str: str,
     instructions: str = "",
     stream=sys.stdout,
-    executor: Callable[[list[str]], int] | None = None,
-) -> tuple[bool, str, list[str]]:
+    executor: Optional[Callable[[List[str]], int]] = None,
+) -> Tuple[bool, str, List[str]]:
     """
     Analyzes a target file or project folder for bugs, errors, and logic flaws,
     creates .bak backup(s), validates syntax, and applies fixes directly to the file(s).
@@ -3096,8 +3095,8 @@ def analyze_and_fix_bugs(
             [],
         )
 
-    fixed_files: list[str] = []
-    reports: list[str] = []
+    fixed_files: List[str] = []
+    reports: List[str] = []
 
     if is_file:
         files_to_check = [resolved]
@@ -3275,7 +3274,7 @@ def analyze_and_fix_bugs(
             else "Identified and resolved code issues."
         )
 
-        candidate_writes: list[tuple[Path, str, str]] = []
+        candidate_writes: List[Tuple[Path, str, str]] = []
         if extracted:
             for m in extracted:
                 blk_fname = m.group(1)
@@ -3301,7 +3300,7 @@ def analyze_and_fix_bugs(
             candidate_writes.append((fpath, model_out.strip(), orig_content))
 
         # Keep only the longest block per destination file so explanatory snippets don't clobber main fix
-        best_by_dest: dict[Path, tuple[str, str]] = {}
+        best_by_dest: Dict[Path, Tuple[str, str]] = {}
         for dest_p, blk_body, existing_t in candidate_writes:
             prev_pair = best_by_dest.get(dest_p)
             if prev_pair is None or len(blk_body) > len(prev_pair[0]):
@@ -3378,7 +3377,9 @@ def analyze_and_fix_bugs(
 # =============================================================================
 
 
-def open_in_browser(target: str | None = None, stream=sys.stdout) -> tuple[bool, str]:
+def open_in_browser(
+    target: Optional[str] = None, stream=sys.stdout
+) -> Tuple[bool, str]:
     """
     Opens a file, project preview, or URL in the system's default web browser.
     Auto-detects index.html, game.html, or common web files if no target is provided.
@@ -3395,7 +3396,7 @@ def open_in_browser(target: str | None = None, stream=sys.stdout) -> tuple[bool,
             return False, f"Failed to open URL in browser: {e}"
 
     # 2. File / Directory target resolution
-    target_path: Path | None = None
+    target_path: Optional[Path] = None
     if target_str:
         resolved = resolve_target_file(target_str)
         if resolved and resolved.exists():
@@ -3583,7 +3584,7 @@ def ensure_starter_skills() -> None:
                 pass
 
 
-def list_skills() -> list[dict[str, Any]]:
+def list_skills() -> List[Dict[str, Any]]:
     """Loads and returns all skills from ~/.pai/skills/ sorted by name."""
     ensure_starter_skills()
     skills_dir = get_skills_dir()
@@ -3598,7 +3599,7 @@ def list_skills() -> list[dict[str, Any]]:
     return skills
 
 
-def get_skill(name: str) -> dict[str, Any] | None:
+def get_skill(name: str) -> Optional[Dict[str, Any]]:
     """Finds a skill by exact or fuzzy name/slug."""
     q = name.strip().lower()
     for s in list_skills():
@@ -3614,8 +3615,8 @@ def save_skill(
     name: str,
     description: str,
     guidance: str,
-    tags: list[str] | None = None,
-) -> tuple[bool, str]:
+    tags: Optional[List[str]] = None,
+) -> Tuple[bool, str]:
     """Saves or updates a persistent skill in ~/.pai/skills/{slug}.json."""
     ensure_starter_skills()
     slug = re.sub(r"[^a-zA-Z0-9_\-]+", "-", name.strip().lower()).strip("-")
@@ -3680,7 +3681,7 @@ def save_skill(
         return False, f"Failed to save skill '{slug}': {e}"
 
 
-def delete_skill(name: str) -> tuple[bool, str]:
+def delete_skill(name: str) -> Tuple[bool, str]:
     """Deletes a learned skill from ~/.pai/skills/."""
     skill = get_skill(name)
     if not skill:
@@ -3697,7 +3698,7 @@ def delete_skill(name: str) -> tuple[bool, str]:
     return False, f"Error: Skill file not found: {skill_file}"
 
 
-def find_matching_skills(query: str, limit: int = 2) -> list[dict[str, Any]]:
+def find_matching_skills(query: str, limit: int = 2) -> List[Dict[str, Any]]:
     """
     Finds skills that match keywords in the user query.
     Returns up to `limit` highest-scoring skills.
@@ -3710,7 +3711,7 @@ def find_matching_skills(query: str, limit: int = 2) -> list[dict[str, Any]]:
     if not query_tokens:
         return []
 
-    scored: list[tuple[int, dict[str, Any]]] = []
+    scored: List[Tuple[int, Dict[str, Any]]] = []
     for s in skills:
         score = 0
         name = s.get("name", "").lower()
@@ -3780,7 +3781,7 @@ def format_skills_list(color_enabled: bool = False) -> str:
     return "\n".join(lines)
 
 
-def format_skill_detail(skill: dict[str, Any], color_enabled: bool = False) -> str:
+def format_skill_detail(skill: Dict[str, Any], color_enabled: bool = False) -> str:
     """Formats detailed view of a skill."""
     name = skill.get("name", "")
     desc = skill.get("description", "")
@@ -3808,8 +3809,8 @@ def format_skill_detail(skill: dict[str, Any], color_enabled: bool = False) -> s
 
 def get_shell_banner(
     endpoint: str = "http://127.0.0.1:11434",
-    color_enabled: bool | None = None,
-    install_root: Path | None = None,
+    color_enabled: Optional[bool] = None,
+    install_root: Optional[Path] = None,
     stream=sys.stdout,
 ) -> str:
     """Constructs the interactive shell startup banner stating active model, developer credit, and honest limitations."""
@@ -3868,8 +3869,8 @@ def get_shell_banner(
 
 def get_pinned_shell_notice_lines(
     endpoint: str = "http://127.0.0.1:11434",
-    color_enabled: bool | None = None,
-) -> list[str]:
+    color_enabled: Optional[bool] = None,
+) -> List[str]:
     """
     Constructs the honest disclaimer, model info, and help hint lines to display
     in the scrolling chat region upon pinned shell startup (Finding FM).
@@ -3890,7 +3891,7 @@ def get_pinned_shell_notice_lines(
     ]
 
 
-def parse_shell_line(line: str) -> tuple[str, list[str]]:
+def parse_shell_line(line: str) -> Tuple[str, List[str]]:
     """
     Parses a single shell input line using Windows-aware tokenizer (Finding DW).
     Returns (action: str, argv: List[str]).
@@ -4900,7 +4901,7 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
     return "chat", ["chat", "--", stripped]
 
 
-def execute_subcommand(argv: list[str]) -> int:
+def execute_subcommand(argv: List[str]) -> int:
     """
     Executes canonical subcommand by delegating to pai.main().
     Exercises identical capability broker, sandbox, and telemetry invariants.
@@ -4923,8 +4924,8 @@ def execute_subcommand(argv: list[str]) -> int:
 
 
 def run_interactive_shell(
-    input_fn: Callable[[str], str] | None = None,
-    output_fn: Callable[[str], None] | None = None,
+    input_fn: Optional[Callable[[str], str]] = None,
+    output_fn: Optional[Callable[[str], None]] = None,
     prompt_str: str = "hugur> ",
     stream=sys.stdout,
 ) -> int:
@@ -5666,7 +5667,7 @@ def run_interactive_shell(
                 except ImportError:
                     from research import pc_diagnostics
                 ifaces = pc_diagnostics.get_connected_wifi_interfaces()
-                conn_lines: list[str] = []
+                conn_lines: List[str] = []
                 for iface in ifaces:
                     if str(iface.get("state") or "").lower() == "connected":
                         conn_lines.append(

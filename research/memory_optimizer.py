@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional
 
 try:
     from research import local_sidecars, memory_probe
@@ -42,10 +42,10 @@ except ModuleNotFoundError:
 
 def _read_linux_ram_stats(
     meminfo_path: Path = Path("/proc/meminfo"),
-) -> dict[str, float] | None:
+) -> Optional[Dict[str, float]]:
     """Parses Linux /proc/meminfo for physical RAM, load %, and swap availability."""
     try:
-        info: dict[str, int] = {}
+        info: Dict[str, int] = {}
         for line in meminfo_path.read_text(
             encoding="ascii", errors="ignore"
         ).splitlines():
@@ -75,7 +75,7 @@ def _read_linux_ram_stats(
         return None
 
 
-def get_host_ram_stats() -> dict[str, float]:
+def get_host_ram_stats() -> Dict[str, float]:
     """Reads live physical and swap/pagefile memory metrics cleanly across Windows and Linux."""
     if sys.platform == "win32":
         win_stats = memory_probe.get_windows_ram_stats()
@@ -126,7 +126,7 @@ def trim_own_and_sidecar_working_sets() -> int:
     return memory_probe.trim_current_process_working_set()
 
 
-def list_loaded_ollama_models(timeout: float = 1.2) -> list[str]:
+def list_loaded_ollama_models(timeout: float = 1.2) -> List[str]:
     """Queries loopback Ollama `/api/ps` for currently VRAM/RAM-resident models."""
     try:
         data = fetch_ollama_ps(
@@ -144,11 +144,11 @@ def list_loaded_ollama_models(timeout: float = 1.2) -> list[str]:
 
 
 def evict_ollama_loaded_models(
-    except_model: str | None = None, timeout: float = 2.0
-) -> list[str]:
+    except_model: Optional[str] = None, timeout: float = 2.0
+) -> List[str]:
     """Evicts resident Ollama models from VRAM/RAM immediately using keep_alive=0."""
     loaded = list_loaded_ollama_models(timeout=1.0)
-    evicted: list[str] = []
+    evicted: List[str] = []
     except_low = (except_model or "").strip().lower()
 
     for m_name in loaded:
@@ -187,14 +187,14 @@ def _get_linux_top_external_memory_consumers(
     limit: int = 5,
     proc_root: Path = Path("/proc"),
     min_mb: float = 120.0,
-) -> list[dict[str, Any]]:
+) -> List[Dict[str, Any]]:
     """Read-only Linux /proc/<pid>/comm + /proc/<pid>/statm survey (T53: never reads cmdline)."""
     try:
         page_size = os.sysconf("SC_PAGE_SIZE")
     except Exception:
         page_size = 4096
 
-    grouped: dict[str, float] = {}
+    grouped: Dict[str, float] = {}
     own_pid = os.getpid()
     try:
         entries = list(proc_root.iterdir())
@@ -239,7 +239,7 @@ def _get_linux_top_external_memory_consumers(
     return rows[: max(1, int(limit))]
 
 
-def get_top_external_memory_consumers(limit: int = 5) -> list[dict[str, Any]]:
+def get_top_external_memory_consumers(limit: int = 5) -> List[Dict[str, Any]]:
     """Read-only survey of top non-system desktop apps for user advisory (no killing)."""
     if sys.platform.startswith("linux"):
         return _get_linux_top_external_memory_consumers(limit=limit)
@@ -277,13 +277,13 @@ def get_top_external_memory_consumers(limit: int = 5) -> list[dict[str, Any]]:
 
 def prepare_memory_for_engine(
     target_engine: str,
-    sidecar_mgr: local_sidecars.SidecarRuntimeManager | None = None,
+    sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
     target_model: str = "",
     stop_all_sidecars: bool = False,
-) -> dict[str, Any]:
+) -> Dict[str, Any]:
     """Prepares host RAM + VRAM before launching heavy inference (`llama.cpp`, `sd.cpp`, `ollama`, `manual`)."""
     before = get_host_ram_stats()
-    actions: list[str] = []
+    actions: List[str] = []
     mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
 
     # 1. Mutual-exclusion swap between llama.cpp, stable-diffusion.cpp, and Ollama
@@ -347,9 +347,9 @@ def _safe_future_result(fut: concurrent.futures.Future, default: Any) -> Any:
 
 
 def get_memory_optimizer_status(
-    sidecar_mgr: local_sidecars.SidecarRuntimeManager | None = None,
+    sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
     include_top_apps: bool = False,
-) -> dict[str, Any]:
+) -> Dict[str, Any]:
     """Returns live RAM, VRAM, active resident engines, and optional heavy-app advisory."""
     ram = get_host_ram_stats()
     mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()

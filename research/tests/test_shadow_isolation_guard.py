@@ -37,6 +37,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from typing import Dict
 from unittest import mock
 
 _tests_dir = os.path.dirname(os.path.abspath(__file__))
@@ -141,7 +142,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
         tempfile.tempdir = self._orig_tempdir
         self.tmpdir.cleanup()
 
-    def _build_sub_env(self) -> dict[str, str]:
+    def _build_sub_env(self) -> Dict[str, str]:
         env = os.environ.copy()
         env["HOME"] = str(self.mock_home)
         env["USERPROFILE"] = str(self.mock_home)
