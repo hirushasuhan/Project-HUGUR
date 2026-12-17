@@ -809,7 +809,12 @@ class RuntimeLifecycleManager:
             thread_name_prefix="pai-mem-probe",
         ) as pool:
             f_vram = pool.submit(_probe_vram_metrics)
-            f_llama = pool.submit(mgr.is_llama_server_running, timeout=0.35)
+            is_llama_fn = getattr(mgr, "is_llama_server_running", None)
+            f_llama = (
+                pool.submit(is_llama_fn, timeout=0.35)
+                if callable(is_llama_fn)
+                else None
+            )
             f_ollama = pool.submit(_probe_ollama_loaded_details, timeout=0.5)
             f_apps = (
                 pool.submit(get_top_external_memory_consumers, limit=4)
@@ -825,7 +830,11 @@ class RuntimeLifecycleManager:
                     "vram_used_pct": 0.0,
                 },
             )
-            llama_up = bool(_safe_future_result(f_llama, False))
+            llama_up = (
+                bool(_safe_future_result(f_llama, False))
+                if f_llama is not None
+                else False
+            )
             ollama_raw = _safe_future_result(f_ollama, [])
             ollama_details = list(ollama_raw) if isinstance(ollama_raw, list) else []
             top_apps_raw = _safe_future_result(f_apps, []) if f_apps is not None else []
