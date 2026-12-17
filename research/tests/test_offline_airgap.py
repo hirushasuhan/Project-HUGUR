@@ -1310,6 +1310,50 @@ class TestDesktopLocalFirstDefaultsAndPersistence(unittest.TestCase):
             "Online + Fact-Check · Prompts and replies sent to web APIs", app_js
         )
 
+    def test_ui_unified_consent_routing_and_inline_offline_recovery(self):
+        ui_dir = REPO_ROOT / "desktop" / "ui"
+        index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+
+        # 1. Shared top-level consent modal helper accessible across views
+        self.assertIn("\nfunction openOnlineConsentModal(mode, options)", app_js)
+        self.assertIn("\nfunction initOnlineConsentModal()", app_js)
+
+        # 2. Skills tab intercepts internet & factcheck enables via openOnlineConsentModal
+        #    and rolls back failed /api/skills/toggle calls with warning toast
+        self.assertIn('if (skill.id === "internet") {', app_js)
+        self.assertIn('openOnlineConsentModal("internet");', app_js)
+        self.assertIn('if (skill.id === "factcheck") {', app_js)
+        self.assertIn(
+            'openOnlineConsentModal(isInternetOnline() ? "factcheck" : "factcheck_and_internet");',
+            app_js,
+        )
+        self.assertIn("e.target.checked = !val;", app_js)
+        self.assertIn(
+            'showToast(d.error || `Failed to toggle skill "${skill.name}"`, "warning", "Skill Toggle Blocked");',
+            app_js,
+        )
+
+        # 3. Negative control: updateInternetUIState must not disable #toggle-factcheck offline
+        self.assertNotIn("toggleFactcheck.disabled = true;", app_js)
+        self.assertIn("toggleFactcheck.disabled = false;", app_js)
+        self.assertIn('lbl.classList.add("is-offline-dependent");', app_js)
+
+        # 4. Inline recovery CTA in Cloud AI view (Web Search subview retired)
+        self.assertIn('id="cloud-offline-banner"', index_html)
+        self.assertIn('id="btn-cloud-enable-online"', index_html)
+        self.assertIn("Enable Online Mode...", index_html)
+        self.assertIn(
+            'cloudOfflineBanner.classList.toggle("hidden", Boolean(isOnline));', app_js
+        )
+
+        # 5. Cloud AI provider hub shows Offline (Air-Gap) badge and gates model switch & ping
+        self.assertIn('statusText = "Offline (Air-Gap)";', app_js)
+        self.assertIn('statusClass = "status-offline";', app_js)
+        self.assertIn(
+            "if (!isInternetOnline() && isCloudModelName(modelName)) {", app_js
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
