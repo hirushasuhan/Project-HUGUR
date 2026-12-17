@@ -3723,6 +3723,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/models/import_gguf"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/storage"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/switch"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/eject"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/save_model"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/delete_model"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/add_key"): _WORKSPACE_FREE_POLICY,
@@ -13175,7 +13176,46 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     {"success": False, "error": "Model name required"}, status=400
                 )
-        # 3b. Unified Model Hub POST endpoints (Watch Folders, Reindex, Download Queue)
+        # 3b. Targeted Resident Model Eject / Sidecar Stop
+        elif path == "/api/models/eject":
+            eject_all = bool(body.get("eject_all", False))
+            engine = str(body.get("engine") or "ollama").strip().lower()
+            model_name = str(body.get("model") or "").strip()
+            if not eject_all and engine not in ("ollama", "llama.cpp"):
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Unsupported engine; expected 'ollama' or 'llama.cpp'.",
+                    },
+                    status=400,
+                )
+            elif not eject_all and engine == "ollama" and not model_name:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Model name required for targeted Ollama eviction.",
+                    },
+                    status=400,
+                )
+            elif model_name and (
+                len(model_name) > 256 or any(ord(c) < 32 for c in model_name)
+            ):
+                self._send_json(
+                    {"success": False, "error": "Invalid model name."}, status=400
+                )
+            else:
+                res_eject = memory_optimizer.eject_resident_model(
+                    model=model_name,
+                    engine=engine,
+                    eject_all=eject_all,
+                    sidecar_mgr=_get_active_sidecar_manager(),
+                )
+                if isinstance(res_eject.get("status"), dict):
+                    _bridge_event_bus.publish(
+                        "memory", {"success": True, **res_eject["status"]}
+                    )
+                self._send_json({"success": True, **res_eject})
+        # 3c. Unified Model Hub POST endpoints (Watch Folders, Reindex, Download Queue)
         elif path == "/api/hub/watch_folders":
             action = str(body.get("action") or "add").strip().lower()
             if action == "add":
