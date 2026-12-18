@@ -4347,6 +4347,7 @@ def set_current_model(m: str) -> None:
 _VIRTUAL_MODEL_PRESETS = {"auto", "auto:fast", "auto:smart", "fusion"}
 _MODEL_PRELOAD_LOCK = threading.Lock()
 _LOADING_MODEL_NAME: Optional[str] = None
+_LOADING_MODEL_RUNTIME: Optional[str] = None
 _LOADING_MODEL_STARTED_AT: float = 0.0
 _LOADING_MODEL_TTL_SEC: float = 180.0
 _LOADING_MODEL_GENERATION: int = 0
@@ -4356,7 +4357,7 @@ _PENDING_PRELOAD_REQUEST: Optional[Tuple[int, str, str, Optional[Path]]] = None
 
 
 def _model_names_match(a: str, b: str) -> bool:
-    """Case-insensitive model name comparison normalizing optional ':latest' tag."""
+    """Preload-scoped case-insensitive model name comparison normalizing ':latest'."""
     na = (a or "").strip().lower()
     nb = (b or "").strip().lower()
     if not na or not nb:
@@ -4381,13 +4382,14 @@ def _validate_model_name_param(m: str) -> Tuple[bool, str]:
 
 def _get_loading_model() -> Optional[str]:
     """Returns the model name currently warming into VRAM/RAM, or None."""
-    global _LOADING_MODEL_NAME, _LOADING_MODEL_STARTED_AT
+    global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
     with _MODEL_PRELOAD_LOCK:
         if (
             _LOADING_MODEL_NAME
             and (time.time() - _LOADING_MODEL_STARTED_AT) > _LOADING_MODEL_TTL_SEC
         ):
             _LOADING_MODEL_NAME = None
+            _LOADING_MODEL_RUNTIME = None
             _LOADING_MODEL_STARTED_AT = 0.0
         return _LOADING_MODEL_NAME
 
@@ -4395,31 +4397,48 @@ def _get_loading_model() -> Optional[str]:
 def _clear_loading_model(
     expected_model: Optional[str] = None,
     expected_generation: Optional[int] = None,
+    expected_runtime: Optional[str] = None,
 ) -> bool:
-    """Clears loading_model state unconditionally or only if generation/model matches."""
-    global _LOADING_MODEL_NAME, _LOADING_MODEL_STARTED_AT
+    """Clears loading_model state unconditionally or only if generation/model/runtime matches."""
+    global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
     global _LOADING_MODEL_GENERATION, _PENDING_PRELOAD_REQUEST
     with _MODEL_PRELOAD_LOCK:
         if expected_generation is not None:
             if _LOADING_MODEL_GENERATION != expected_generation:
                 return False
             _LOADING_MODEL_NAME = None
+            _LOADING_MODEL_RUNTIME = None
             _LOADING_MODEL_STARTED_AT = 0.0
             return True
-        if expected_model is None:
+        if expected_model is None and expected_runtime is None:
             _LOADING_MODEL_NAME = None
+            _LOADING_MODEL_RUNTIME = None
             _LOADING_MODEL_STARTED_AT = 0.0
             _PENDING_PRELOAD_REQUEST = None
             _LOADING_MODEL_GENERATION += 1
             return True
-        if _LOADING_MODEL_NAME and _model_names_match(
-            _LOADING_MODEL_NAME, expected_model
-        ):
+        if expected_model is not None:
+            if _LOADING_MODEL_NAME and _model_names_match(
+                _LOADING_MODEL_NAME, expected_model
+            ):
+                _LOADING_MODEL_NAME = None
+                _LOADING_MODEL_RUNTIME = None
+                _LOADING_MODEL_STARTED_AT = 0.0
+                _LOADING_MODEL_GENERATION += 1
+                if _PENDING_PRELOAD_REQUEST and _model_names_match(
+                    _PENDING_PRELOAD_REQUEST[1], expected_model
+                ):
+                    _PENDING_PRELOAD_REQUEST = None
+                return True
+            return False
+        if _LOADING_MODEL_NAME and _LOADING_MODEL_RUNTIME == expected_runtime:
             _LOADING_MODEL_NAME = None
+            _LOADING_MODEL_RUNTIME = None
             _LOADING_MODEL_STARTED_AT = 0.0
             _LOADING_MODEL_GENERATION += 1
-            if _PENDING_PRELOAD_REQUEST and _model_names_match(
-                _PENDING_PRELOAD_REQUEST[1], expected_model
+            if (
+                _PENDING_PRELOAD_REQUEST
+                and _PENDING_PRELOAD_REQUEST[2] == expected_runtime
             ):
                 _PENDING_PRELOAD_REQUEST = None
             return True
@@ -4505,7 +4524,8 @@ def _preload_coordinator_loop() -> None:
 
 def _start_async_model_preload(model_name: str) -> bool:
     """Starts bounded single-flight async weight warming for a local Ollama or llama.cpp model."""
-    global _LOADING_MODEL_NAME, _LOADING_MODEL_STARTED_AT, _LOADING_MODEL_GENERATION
+    global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
+    global _LOADING_MODEL_GENERATION
     global _PRELOAD_WORKER_ACTIVE, _PRELOAD_WORKER_THREAD, _PENDING_PRELOAD_REQUEST
     runtime, gguf_path = _resolve_local_model_runtime(model_name)
     if runtime == "non_local":
@@ -4523,6 +4543,7 @@ def _start_async_model_preload(model_name: str) -> bool:
         _LOADING_MODEL_GENERATION += 1
         gen = _LOADING_MODEL_GENERATION
         _LOADING_MODEL_NAME = model_name
+        _LOADING_MODEL_RUNTIME = runtime
         _LOADING_MODEL_STARTED_AT = time.time()
         _PENDING_PRELOAD_REQUEST = (gen, model_name, runtime, gguf_path)
         if not _PRELOAD_WORKER_ACTIVE:
@@ -4543,6 +4564,7 @@ def _start_async_model_preload(model_name: str) -> bool:
                 _PENDING_PRELOAD_REQUEST = None
                 if _LOADING_MODEL_GENERATION == gen:
                     _LOADING_MODEL_NAME = None
+                    _LOADING_MODEL_RUNTIME = None
                     _LOADING_MODEL_STARTED_AT = 0.0
             raise
     return True
@@ -13428,10 +13450,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     eject_all=eject_all,
                     sidecar_mgr=_get_active_sidecar_manager(),
                 )
-                if model_name and not eject_all:
+                if eject_all:
+                    _clear_loading_model()
+                elif model_name:
                     _clear_loading_model(expected_model=model_name)
                 else:
-                    _clear_loading_model()
+                    _clear_loading_model(expected_runtime=engine)
                 if isinstance(res_eject.get("status"), dict):
                     res_eject["status"]["loading_model"] = _get_loading_model()
                     _bridge_event_bus.publish(

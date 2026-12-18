@@ -452,6 +452,207 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_eject_endpoint_preserves_pr112_targeted_ollama_llamacpp_eject_all_and_negative_controls(
+        self,
+    ) -> None:
+        """Verifies #112's POST /api/models/eject contract (targeted Ollama, targeted llama.cpp,
+        eject_all, and 400 negative controls) remains intact alongside loading_model hooks.
+        """
+        repo_root = str(Path(__file__).resolve().parent.parent.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from desktop import bridge_server
+
+        server = bridge_server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), bridge_server.PAIBridgeHandler
+        )
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+
+        headers = {
+            "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+            "Content-Type": "application/json",
+        }
+
+        def _req(method: str, path: str, body: dict | None = None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            data = json.dumps(body).encode("utf-8") if body is not None else None
+            conn.request(method, path, body=data, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", errors="replace")
+            conn.close()
+            return resp.status, json.loads(raw)
+
+        fake_mgr = local_sidecars.SidecarRuntimeManager()
+        bs_mem = bridge_server.memory_optimizer
+        preload_gate = threading.Event()
+        preload_started = threading.Event()
+
+        def _blocked_worker(model_name: str, runtime: str, gguf_path):
+            preload_started.set()
+            preload_gate.wait(timeout=3.0)
+
+        try:
+            with (
+                patch.object(
+                    bridge_server, "_get_active_sidecar_manager", return_value=fake_mgr
+                ),
+                patch.object(
+                    bridge_server,
+                    "_preload_local_model_worker",
+                    side_effect=_blocked_worker,
+                ),
+                patch.object(bs_mem, "prepare_memory_for_engine", return_value=None),
+                patch.object(
+                    bs_mem,
+                    "eject_resident_model",
+                    side_effect=lambda **kwargs: {
+                        "evicted_models": (
+                            [kwargs["model"]]
+                            if kwargs.get("engine") == "ollama" and kwargs.get("model")
+                            else (
+                                ["qwen2.5-coder:14b"] if kwargs.get("eject_all") else []
+                            )
+                        ),
+                        "stopped_llama": bool(
+                            kwargs.get("eject_all")
+                            or kwargs.get("engine") == "llama.cpp"
+                        ),
+                        "status": {
+                            "vram_used_mb": 0,
+                            "vram_total_mb": 8192,
+                            "resident_models": [],
+                        },
+                    },
+                ) as mock_eject,
+            ):
+                # Start an Ollama preload so we can verify per-engine isolation of loading_model
+                st_sw, body_sw = _req(
+                    "POST",
+                    "/api/models/switch",
+                    {"model": "qwen2.5-coder:14b", "preload": True},
+                )
+                self.assertEqual(st_sw, 200)
+                self.assertEqual(body_sw["loading_model"], "qwen2.5-coder:14b")
+                self.assertTrue(preload_started.wait(timeout=2.0))
+
+                # 1. Negative controls (#112): bad engine, missing Ollama model, control chars -> 400
+                for bad_payload in (
+                    {"engine": "shell", "model": "qwen2.5-coder:14b"},
+                    {"engine": "ollama", "model": ""},
+                    {"engine": "ollama", "model": "qwen\x00evil"},
+                ):
+                    st_bad, body_bad = _req("POST", "/api/models/eject", bad_payload)
+                    self.assertEqual(st_bad, 400)
+                    self.assertFalse(body_bad["success"])
+                mock_eject.assert_not_called()
+                self.assertEqual(
+                    bridge_server._get_loading_model(), "qwen2.5-coder:14b"
+                )
+
+                # 2. Targeted llama.cpp eject (named or engine-only) does NOT clear Ollama loading_model
+                st_lc1, body_lc1 = _req(
+                    "POST",
+                    "/api/models/eject",
+                    {"engine": "llama.cpp", "model": "llama.cpp (Bonsai 2.5)"},
+                )
+                self.assertEqual(st_lc1, 200)
+                self.assertTrue(body_lc1["success"])
+                self.assertTrue(body_lc1["stopped_llama"])
+                self.assertEqual(body_lc1["evicted_models"], [])
+                self.assertEqual(
+                    body_lc1["status"]["loading_model"], "qwen2.5-coder:14b"
+                )
+                self.assertEqual(mock_eject.call_args.kwargs["engine"], "llama.cpp")
+                self.assertFalse(mock_eject.call_args.kwargs["eject_all"])
+
+                st_lc2, body_lc2 = _req(
+                    "POST",
+                    "/api/models/eject",
+                    {"engine": "llama.cpp", "model": ""},
+                )
+                self.assertEqual(st_lc2, 200)
+                self.assertTrue(body_lc2["stopped_llama"])
+                self.assertEqual(
+                    body_lc2["status"]["loading_model"], "qwen2.5-coder:14b"
+                )
+
+                # 3. Targeted Ollama eject for a DIFFERENT model preserves loading_model
+                st_ol_other, body_ol_other = _req(
+                    "POST",
+                    "/api/models/eject",
+                    {"engine": "ollama", "model": "llama3.2:3b"},
+                )
+                self.assertEqual(st_ol_other, 200)
+                self.assertEqual(body_ol_other["evicted_models"], ["llama3.2:3b"])
+                self.assertFalse(body_ol_other["stopped_llama"])
+                self.assertEqual(
+                    body_ol_other["status"]["loading_model"], "qwen2.5-coder:14b"
+                )
+
+                # 4. Targeted Ollama eject for the MATCHING model clears loading_model
+                st_ol_match, body_ol_match = _req(
+                    "POST",
+                    "/api/models/eject",
+                    {"engine": "ollama", "model": "qwen2.5-coder:14b"},
+                )
+                self.assertEqual(st_ol_match, 200)
+                self.assertEqual(body_ol_match["evicted_models"], ["qwen2.5-coder:14b"])
+                self.assertFalse(body_ol_match["stopped_llama"])
+                self.assertIsNone(body_ol_match["status"]["loading_model"])
+                self.assertIsNone(bridge_server._get_loading_model())
+
+                # 5. Targeted llama.cpp engine-only eject clears a llama.cpp loading_model
+                preload_gate.set()
+                time.sleep(0.05)
+                preload_gate.clear()
+                preload_started.clear()
+                st_sw2, body_sw2 = _req(
+                    "POST",
+                    "/api/models/switch",
+                    {"model": "ternary-bonsai-2.5", "preload": True},
+                )
+                self.assertEqual(st_sw2, 200)
+                self.assertEqual(body_sw2["loading_model"], "ternary-bonsai-2.5")
+                self.assertTrue(preload_started.wait(timeout=2.0))
+
+                st_lc_clear, body_lc_clear = _req(
+                    "POST",
+                    "/api/models/eject",
+                    {"engine": "llama.cpp", "model": ""},
+                )
+                self.assertEqual(st_lc_clear, 200)
+                self.assertTrue(body_lc_clear["stopped_llama"])
+                self.assertIsNone(body_lc_clear["status"]["loading_model"])
+
+                # 6. eject_all=True routes eject_all=True and clears any active loading_model
+                preload_gate.set()
+                time.sleep(0.05)
+                preload_gate.clear()
+                preload_started.clear()
+                _req(
+                    "POST",
+                    "/api/models/switch",
+                    {"model": "qwen2.5-coder:14b", "preload": True},
+                )
+                self.assertTrue(preload_started.wait(timeout=2.0))
+
+                st_all, body_all = _req(
+                    "POST", "/api/models/eject", {"eject_all": True}
+                )
+                self.assertEqual(st_all, 200)
+                self.assertTrue(body_all["success"])
+                self.assertTrue(body_all["stopped_llama"])
+                self.assertEqual(body_all["evicted_models"], ["qwen2.5-coder:14b"])
+                self.assertIsNone(body_all["status"]["loading_model"])
+                self.assertTrue(mock_eject.call_args.kwargs["eject_all"])
+        finally:
+            preload_gate.set()
+            bridge_server._clear_loading_model()
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
