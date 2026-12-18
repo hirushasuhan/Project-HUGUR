@@ -458,12 +458,20 @@
                     <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
                     <span>Distill Skill</span>
                   </button>
+                  <button type="button" id="btn-toggle-params-inspector" class="btn-msg-action btn-toggle-params" aria-pressed="false" aria-controls="chat-params-inspector" title="Toggle per-chat Inference Parameters Inspector">
+                    <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+                    <span>Params</span>
+                    <span class="params-active-dot hidden" id="params-active-dot" aria-hidden="true"></span>
+                  </button>
                   <button type="button" id="btn-pc-abort" class="btn-pc-abort hidden" title="Emergency Stop PC Automation">
                     <span>Stop PC</span>
                   </button>
                 </div>
               </div>
 
+              <!-- Chat Body + Collapsible Right-Side Inference Inspector -->
+              <div class="chat-body-split">
+                <div class="chat-main-column">
               <!-- Active Project Banner (in chat) -->
               <div id="chat-project-banner" class="project-banner hidden">
                 <svg class="banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
@@ -627,6 +635,65 @@
                 </button>
               </form>
             </div>
+                </div><!-- /.chat-main-column -->
+
+                <!-- Collapsible Right-Side Inference Parameters Inspector -->
+                <aside id="chat-params-inspector" class="chat-params-inspector collapsed" aria-label="Inference Parameters" aria-hidden="true">
+                  <div class="params-inspector-header">
+                    <h2 class="params-inspector-title">Inference Parameters</h2>
+                    <div class="params-inspector-header-actions">
+                      <button type="button" id="btn-reset-chat-params" class="btn-params-reset" title="Reset all inference overrides for this chat to Auto defaults">Reset to Auto</button>
+                      <button type="button" id="btn-close-params-inspector" class="btn-params-close" title="Close Inference Parameters" aria-label="Close Inference Parameters">&times;</button>
+                    </div>
+                  </div>
+                  <div class="params-inspector-body">
+                    <div class="params-field">
+                      <label class="params-label" for="chat-param-system-prompt">System Prompt</label>
+                      <textarea id="chat-param-system-prompt" class="params-textarea font-mono-target" rows="4" maxlength="8000" placeholder="Optional custom instructions for this chat (e.g., concise code reviewer, output format)..."></textarea>
+                    </div>
+
+                    <div class="params-field">
+                      <div class="params-label-row">
+                        <label class="params-label" for="chat-param-temperature">Temperature</label>
+                        <span class="params-value" id="chat-param-temperature-val">0.30</span>
+                      </div>
+                      <input type="range" id="chat-param-temperature" class="params-slider" min="0" max="2" step="0.05" value="0.30" />
+                    </div>
+
+                    <div class="params-field">
+                      <div class="params-label-row">
+                        <label class="params-label" for="chat-param-top-p">Top-P</label>
+                        <span class="params-value" id="chat-param-top-p-val">0.90</span>
+                      </div>
+                      <input type="range" id="chat-param-top-p" class="params-slider" min="0.05" max="1" step="0.05" value="0.90" />
+                    </div>
+
+                    <div class="params-field params-field-inline">
+                      <label class="params-label" for="chat-param-max-tokens">Max Tokens</label>
+                      <div class="params-inline-controls">
+                        <input type="number" id="chat-param-max-tokens" class="params-number-input" min="1" max="131072" step="64" placeholder="Auto" />
+                        <button type="button" id="btn-chat-param-max-tokens-auto" class="btn-params-auto active" title="Use adaptive Auto max tokens">Auto</button>
+                      </div>
+                    </div>
+
+                    <div class="params-field">
+                      <div class="params-field-inline">
+                        <label class="params-label" for="chat-param-num-ctx">Context Length</label>
+                        <select id="chat-param-num-ctx" class="params-select">
+                          <option value="" selected>Auto (Adaptive)</option>
+                          <option value="2048">2,048 tokens</option>
+                          <option value="4096">4,096 tokens</option>
+                          <option value="8192">8,192 tokens</option>
+                          <option value="16384">16,384 tokens</option>
+                          <option value="32768">32,768 tokens</option>
+                          <option value="65536">65,536 tokens</option>
+                        </select>
+                      </div>
+                      <p class="params-helper-text">Clamped safely to local RAM/VRAM budget</p>
+                    </div>
+                  </div>
+                </aside>
+              </div><!-- /.chat-body-split -->
           </div>
           <!-- Right-side ConversationDAG Branches Drawer -->
           <aside class="branches-drawer collapsed" id="branches-drawer" aria-label="Conversation Branches" aria-hidden="true" inert>

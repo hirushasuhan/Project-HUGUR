@@ -3794,6 +3794,234 @@ async function parseAndAddAttachment(file, source = "picker") {
 }
 
 // ==========================================================================
+// Per-Chat Inference Parameters Inspector (System Prompt, Temp, Top-P, Tokens, Ctx)
+// ==========================================================================
+
+const DEFAULT_CHAT_INFERENCE_PARAMS = Object.freeze({
+  temperature: 0.3,
+  top_p: 0.9,
+  max_tokens: null,
+  num_ctx: null,
+  custom_system_prompt: "",
+});
+
+function normalizeChatInferenceParams(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  let temperature = DEFAULT_CHAT_INFERENCE_PARAMS.temperature;
+  if (src.temperature !== undefined && src.temperature !== null && src.temperature !== "") {
+    const t = Number(src.temperature);
+    if (Number.isFinite(t)) {
+      temperature = Math.round(Math.max(0, Math.min(2, t)) * 100) / 100;
+    }
+  }
+
+  let top_p = DEFAULT_CHAT_INFERENCE_PARAMS.top_p;
+  if (src.top_p !== undefined && src.top_p !== null && src.top_p !== "") {
+    const p = Number(src.top_p);
+    if (Number.isFinite(p) && p > 0) {
+      top_p = Math.round(Math.min(1, p) * 100) / 100;
+    }
+  }
+
+  let max_tokens = null;
+  if (src.max_tokens !== undefined && src.max_tokens !== null && src.max_tokens !== "") {
+    const m = parseInt(src.max_tokens, 10);
+    if (Number.isFinite(m) && m > 0) {
+      max_tokens = Math.min(m, 131072);
+    }
+  }
+
+  let num_ctx = null;
+  if (src.num_ctx !== undefined && src.num_ctx !== null && src.num_ctx !== "") {
+    const c = parseInt(src.num_ctx, 10);
+    if (Number.isFinite(c) && c > 0) {
+      num_ctx = Math.min(c, 262144);
+    }
+  }
+
+  const custom_system_prompt = typeof src.custom_system_prompt === "string"
+    ? src.custom_system_prompt.slice(0, 8000)
+    : "";
+
+  return { temperature, top_p, max_tokens, num_ctx, custom_system_prompt };
+}
+
+function hasActiveInferenceOverrides(params) {
+  const p = normalizeChatInferenceParams(params);
+  return (
+    Math.abs(p.temperature - DEFAULT_CHAT_INFERENCE_PARAMS.temperature) > 1e-6 ||
+    Math.abs(p.top_p - DEFAULT_CHAT_INFERENCE_PARAMS.top_p) > 1e-6 ||
+    p.max_tokens !== null ||
+    p.num_ctx !== null ||
+    p.custom_system_prompt.trim().length > 0
+  );
+}
+
+function getActiveSessionObj() {
+  return chatSessions.find(s => s.id === activeSessionId) || null;
+}
+
+function getActiveSessionInferenceParams() {
+  const session = getActiveSessionObj();
+  return normalizeChatInferenceParams(session ? session.inferenceParams : null);
+}
+
+function updateParamsToggleIndicator(params) {
+  const btn = document.getElementById("btn-toggle-params-inspector");
+  const dot = document.getElementById("params-active-dot");
+  const hasOverrides = hasActiveInferenceOverrides(params);
+  if (btn) {
+    btn.classList.toggle("has-overrides", hasOverrides);
+  }
+  if (dot) {
+    dot.classList.toggle("hidden", !hasOverrides);
+  }
+}
+
+function syncParamsInspectorFromSession(session) {
+  const p = normalizeChatInferenceParams(session ? session.inferenceParams : null);
+  const sysInput = document.getElementById("chat-param-system-prompt");
+  const tempSlider = document.getElementById("chat-param-temperature");
+  const tempVal = document.getElementById("chat-param-temperature-val");
+  const topPSlider = document.getElementById("chat-param-top-p");
+  const topPVal = document.getElementById("chat-param-top-p-val");
+  const maxTokInput = document.getElementById("chat-param-max-tokens");
+  const maxTokAutoBtn = document.getElementById("btn-chat-param-max-tokens-auto");
+  const ctxSelect = document.getElementById("chat-param-num-ctx");
+
+  if (sysInput) sysInput.value = p.custom_system_prompt;
+  if (tempSlider) tempSlider.value = p.temperature.toFixed(2);
+  if (tempVal) tempVal.textContent = p.temperature.toFixed(2);
+  if (topPSlider) topPSlider.value = p.top_p.toFixed(2);
+  if (topPVal) topPVal.textContent = p.top_p.toFixed(2);
+  if (maxTokInput) maxTokInput.value = p.max_tokens !== null ? String(p.max_tokens) : "";
+  if (maxTokAutoBtn) maxTokAutoBtn.classList.toggle("active", p.max_tokens === null);
+  if (ctxSelect) {
+    const valStr = p.num_ctx !== null ? String(p.num_ctx) : "";
+    if (valStr && !Array.from(ctxSelect.options).some(o => o.value === valStr)) {
+      const opt = document.createElement("option");
+      opt.value = valStr;
+      opt.textContent = `${Number(valStr).toLocaleString()} tokens`;
+      ctxSelect.appendChild(opt);
+    }
+    ctxSelect.value = valStr;
+  }
+  updateParamsToggleIndicator(p);
+}
+
+function persistActiveSessionInferenceParams(partialUpdate) {
+  const session = getActiveSessionObj();
+  const current = normalizeChatInferenceParams(session ? session.inferenceParams : null);
+  const merged = normalizeChatInferenceParams({ ...current, ...partialUpdate });
+  if (session) {
+    session.inferenceParams = merged;
+    saveChatSessions();
+  }
+  updateParamsToggleIndicator(merged);
+  return merged;
+}
+
+function setParamsInspectorOpen(isOpen) {
+  const inspector = document.getElementById("chat-params-inspector");
+  const toggleBtn = document.getElementById("btn-toggle-params-inspector");
+  if (!inspector) return;
+  inspector.classList.toggle("collapsed", !isOpen);
+  inspector.setAttribute("aria-hidden", String(!isOpen));
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-pressed", String(isOpen));
+    toggleBtn.classList.toggle("active", isOpen);
+  }
+}
+
+function initChatParamsInspector() {
+  const toggleBtn = document.getElementById("btn-toggle-params-inspector");
+  const closeBtn = document.getElementById("btn-close-params-inspector");
+  const resetBtn = document.getElementById("btn-reset-chat-params");
+  const inspector = document.getElementById("chat-params-inspector");
+  const sysInput = document.getElementById("chat-param-system-prompt");
+  const tempSlider = document.getElementById("chat-param-temperature");
+  const tempVal = document.getElementById("chat-param-temperature-val");
+  const topPSlider = document.getElementById("chat-param-top-p");
+  const topPVal = document.getElementById("chat-param-top-p-val");
+  const maxTokInput = document.getElementById("chat-param-max-tokens");
+  const maxTokAutoBtn = document.getElementById("btn-chat-param-max-tokens-auto");
+  const ctxSelect = document.getElementById("chat-param-num-ctx");
+
+  // Always start collapsed by default for a clean chat workspace
+  setParamsInspectorOpen(false);
+  syncParamsInspectorFromSession(getActiveSessionObj());
+
+  toggleBtn?.addEventListener("click", () => {
+    const isCollapsed = inspector?.classList.contains("collapsed");
+    setParamsInspectorOpen(Boolean(isCollapsed));
+  });
+
+  closeBtn?.addEventListener("click", () => {
+    setParamsInspectorOpen(false);
+  });
+
+  sysInput?.addEventListener("input", () => {
+    persistActiveSessionInferenceParams({ custom_system_prompt: sysInput.value });
+  });
+
+  tempSlider?.addEventListener("input", () => {
+    const next = persistActiveSessionInferenceParams({ temperature: tempSlider.value });
+    if (tempVal) tempVal.textContent = next.temperature.toFixed(2);
+  });
+
+  topPSlider?.addEventListener("input", () => {
+    const next = persistActiveSessionInferenceParams({ top_p: topPSlider.value });
+    if (topPVal) topPVal.textContent = next.top_p.toFixed(2);
+  });
+
+  const handleMaxTokensUpdate = (strictClean = false) => {
+    const raw = (maxTokInput?.value || "").trim();
+    if (!raw) {
+      persistActiveSessionInferenceParams({ max_tokens: null });
+      maxTokAutoBtn?.classList.add("active");
+      return;
+    }
+    const parsed = parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      const clamped = Math.min(parsed, 131072);
+      persistActiveSessionInferenceParams({ max_tokens: clamped });
+      if (strictClean && maxTokInput && String(clamped) !== raw) {
+        maxTokInput.value = String(clamped);
+      }
+      maxTokAutoBtn?.classList.remove("active");
+    } else if (strictClean) {
+      if (maxTokInput) maxTokInput.value = "";
+      persistActiveSessionInferenceParams({ max_tokens: null });
+      maxTokAutoBtn?.classList.add("active");
+    }
+  };
+
+  maxTokInput?.addEventListener("input", () => handleMaxTokensUpdate(false));
+  maxTokInput?.addEventListener("change", () => handleMaxTokensUpdate(true));
+
+  maxTokAutoBtn?.addEventListener("click", () => {
+    if (maxTokInput) maxTokInput.value = "";
+    persistActiveSessionInferenceParams({ max_tokens: null });
+    maxTokAutoBtn.classList.add("active");
+  });
+
+  ctxSelect?.addEventListener("change", () => {
+    const raw = (ctxSelect.value || "").trim();
+    persistActiveSessionInferenceParams({ num_ctx: raw ? parseInt(raw, 10) : null });
+  });
+
+  resetBtn?.addEventListener("click", () => {
+    const session = getActiveSessionObj();
+    const defaults = normalizeChatInferenceParams(DEFAULT_CHAT_INFERENCE_PARAMS);
+    if (session) {
+      session.inferenceParams = defaults;
+      saveChatSessions();
+    }
+    syncParamsInspectorFromSession(session);
+  });
+}
+
+// ==========================================================================
 // Local SQLite RAG: Documents & Collections Drawer Controller
 // ==========================================================================
 function setDocumentsDrawerOpen(isOpen, options = {}) {
@@ -5234,11 +5462,13 @@ function createNewChatSession(render = true) {
     title: "New Conversation",
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
-    messages: []
+    messages: [],
+    inferenceParams: normalizeChatInferenceParams(DEFAULT_CHAT_INFERENCE_PARAMS),
   };
   chatSessions.unshift(newSession);
   activeSessionId = newId;
   saveChatSessions();
+  syncParamsInspectorFromSession(newSession);
 
   chatHistory = [];
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
@@ -5273,6 +5503,7 @@ function createNewChatSession(render = true) {
 
 function loadSessionMessages(session) {
   if (!session) return;
+  syncParamsInspectorFromSession(session);
   if (currentChatTitle) {
     currentChatTitle.textContent = session.title || "New Conversation";
   }
@@ -5412,6 +5643,7 @@ function switchChatSession(id) {
   activeSessionId = id;
   localStorage.setItem("pai_active_chat_session_id", id);
   loadSessionMessages(session);
+  syncParamsInspectorFromSession(session);
   renderChatHistorySidebar();
 }
 
@@ -5754,6 +5986,7 @@ function renderChatHistorySidebar() {
 
 function setupChat() {
   initChatHistory();
+  initChatParamsInspector();
   setupSlashCommands();
   setupMentionAutocomplete();
   setupPcControlBar();
@@ -6346,6 +6579,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
   try {
     const uiModeSelect = document.getElementById("select-openui-mode");
     const uiModeVal = (uiModeSelect && uiModeSelect.value) || localStorage.getItem("hugur_openui_mode") || "auto";
+    const activeInfParams = getActiveSessionInferenceParams();
     const payload = {
       prompt: promptToSend,
       model: activeModel,
@@ -6359,6 +6593,11 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       ui_mode: uiModeVal,
       client_surface: "desktop_studio",
       attachments: sentAttachments,
+      temperature: activeInfParams.temperature,
+      top_p: activeInfParams.top_p,
+      max_tokens: activeInfParams.max_tokens,
+      num_ctx: activeInfParams.num_ctx,
+      custom_system_prompt: activeInfParams.custom_system_prompt,
       collection_ids: [...activeRagCollectionIds],
     };
     if (dagOptions.hasExplicitParent) {
