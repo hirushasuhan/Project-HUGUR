@@ -1033,6 +1033,144 @@ select option:checked {
   display: none !important;
 }
 
+.header-vram-bar {
+  display: inline-flex;
+  align-items: center;
+  width: 38px;
+  height: 4px;
+  background: var(--border-subtle);
+  border-radius: 999px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.header-vram-bar-fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: #6ee7b7;
+  border-radius: 999px;
+  transition: width 0.25s ease, background-color 0.2s ease;
+}
+body.light-theme .header-vram-bar-fill {
+  background: #059669;
+}
+.header-vram-bar-fill.vram-warn {
+  background: var(--accent-amber);
+}
+.header-vram-bar-fill.vram-crit {
+  background: var(--accent-red);
+}
+
+.header-eject-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-main);
+  font-size: 11px;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  flex-shrink: 0;
+}
+.header-eject-btn:hover:not(:disabled) {
+  border-color: var(--border-glow);
+  background: var(--bg-card-hover);
+}
+.header-eject-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.header-eject-btn.hidden {
+  display: none !important;
+}
+
+.mem-pop-engines-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.mem-pop-engines-list:empty {
+  display: none;
+}
+.mem-pop-engine-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+.mem-pop-engine-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mem-pop-engine-name {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mem-pop-engine-meta {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.mem-pop-eject-btn {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card-hover);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.mem-pop-eject-btn:hover:not(:disabled) {
+  background: var(--border-frost);
+  color: var(--text-main);
+  border-color: var(--border-glow);
+}
+.mem-pop-eject-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.cmd-memory-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cmd-memory-actions .cmd-optimize-btn {
+  flex: 1;
+}
+.cmd-eject-all-btn {
+  flex-shrink: 0;
+  padding: 7px 10px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.cmd-eject-all-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .header-downloading-pill {
   display: inline-flex;
   align-items: center;
@@ -2870,6 +3008,48 @@ body.light-theme .slash-cmd-pill {
   color: var(--text-main);
   text-align: left;
 }
+.cmd-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  flex-shrink: 0;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  background: var(--bg-surface);
+}
+.cmd-status-badge.hidden { display: none !important; }
+.cmd-status-badge.is-loaded {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.55);
+  color: #34d399;
+}
+body.light-theme .cmd-status-badge.is-loaded {
+  background: rgba(5, 150, 105, 0.12);
+  border-color: rgba(5, 150, 105, 0.45);
+  color: #047857;
+}
+.cmd-status-badge.is-loading {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: var(--accent-amber);
+  animation: cmd-status-pulse 1.2s ease-in-out infinite;
+}
+.cmd-status-badge.is-standby {
+  background: var(--bg-surface);
+  border-color: var(--border-subtle);
+  color: var(--text-dim);
+}
+@keyframes cmd-status-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
 .cmd-trigger-sep {
   color: var(--text-dim);
   flex-shrink: 0;
@@ -4514,6 +4694,14 @@ body.light-theme .gguf-inline-error {
 }
 .model-actions .btn { height: 30px; font-size: 12px; padding: 0 12px; }
 
+.model-card-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
 .active-badge {
   font-size: 10.5px;
   font-family: var(--font-mono);
@@ -4528,6 +4716,34 @@ body.light-theme .gguf-inline-error {
   flex-shrink: 0;
 }
 .active-badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--accent-green); }
+
+.resident-badge {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  background: rgba(16, 185, 129, 0.12);
+  color: #34d399;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.resident-badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #34d399; }
+body.light-theme .resident-badge {
+  border-color: rgba(5, 150, 105, 0.45);
+  background: rgba(5, 150, 105, 0.1);
+  color: #047857;
+}
+body.light-theme .resident-badge::before { background: #047857; }
+
+.btn-unload-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
 
 .btn-delete-model {
   background: transparent;
@@ -6099,10 +6315,12 @@ body:has(#floating-download-widget:not(.hidden)) .floating-update-widget { botto
 }
 
 @media (max-width: 1380px) {
-  .top-nav { padding: 6px 10px; gap: 6px; }
+  .top-nav { padding: 6px 8px; gap: 4px; }
+  .view-crumb { max-width: 82px; }
   .nav-control-label { display: none; }
   .toggle-pill { padding: 2px 6px; font-size: 11px; gap: 4px; }
-  .theme-toggle-btn { padding: 0 8px; font-size: 11px; }
+  .header-eject-btn, .theme-toggle-btn { padding: 0 7px; font-size: 10.5px; gap: 3px; }
+  .header-vram-bar { width: 30px; }
   .custom-model-trigger { max-width: 380px; min-width: 180px; padding: 3px 8px; font-size: 11px; }
   .nav-control-select { max-width: 96px; min-width: 64px; }
 }
