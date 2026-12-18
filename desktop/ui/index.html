@@ -222,6 +222,7 @@
                         <span class="cmd-mem-engines-label">Resident Engines:</span>
                         <span class="cmd-mem-engines-val" id="popover-mem-engines-val">Idle (none resident)</span>
                       </div>
+                      <div id="mem-pop-engines-list" class="mem-pop-engines-list"></div>
                       <div class="cmd-mem-apps-wrap hidden" id="popover-mem-apps-wrap">
                         <div class="cmd-mem-apps-label">Top Memory Apps:</div>
                         <div class="cmd-mem-apps-list" id="popover-mem-apps-list"></div>
@@ -237,9 +238,14 @@
                       </div>
                       <div class="cmd-mem-advisory hidden" id="popover-mem-advisory"></div>
                     </div>
-                    <button type="button" class="btn btn-primary cmd-optimize-btn" id="btn-popover-optimize-mem">
-                      Optimize &amp; Free Memory
-                    </button>
+                    <div class="cmd-memory-actions">
+                      <button type="button" class="btn btn-secondary cmd-eject-all-btn" id="btn-eject-all-models" disabled>
+                        Eject All
+                      </button>
+                      <button type="button" class="btn btn-primary cmd-optimize-btn" id="btn-popover-optimize-mem">
+                        Optimize &amp; Free Memory
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
