@@ -3723,6 +3723,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/models/import_gguf"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/storage"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/switch"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/eject"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/save_model"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/delete_model"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/add_key"): _WORKSPACE_FREE_POLICY,
@@ -4530,32 +4531,6 @@ def load_projects_data() -> Dict[str, Any]:
 def save_projects_data(data: Dict[str, Any]) -> None:
     cfg = get_projects_config_path()
     cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-
-
-def _resolve_registered_project_dir(p_str: str) -> Optional[Path]:
-    """Resolve p_str and verify it equals or is contained within a registered project root."""
-    raw = (p_str or "").strip()
-    if not raw:
-        return None
-    try:
-        candidate = Path(os.path.expanduser(raw)).resolve()
-    except (OSError, ValueError):
-        return None
-
-    data = load_projects_data()
-    for entry in data.get("projects", []):
-        if not isinstance(entry, dict):
-            continue
-        reg_str = str(entry.get("path") or "").strip()
-        if not reg_str:
-            continue
-        try:
-            reg_root = Path(os.path.expanduser(reg_str)).resolve()
-        except (OSError, ValueError):
-            continue
-        if candidate == reg_root or candidate.is_relative_to(reg_root):
-            return candidate
-    return None
 
 
 def get_current_project_path() -> str:
@@ -13231,7 +13206,46 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     {"success": False, "error": "Model name required"}, status=400
                 )
-        # 3b. Unified Model Hub POST endpoints (Watch Folders, Reindex, Download Queue)
+        # 3b. Targeted Resident Model Eject / Sidecar Stop
+        elif path == "/api/models/eject":
+            eject_all = bool(body.get("eject_all", False))
+            engine = str(body.get("engine") or "ollama").strip().lower()
+            model_name = str(body.get("model") or "").strip()
+            if not eject_all and engine not in ("ollama", "llama.cpp"):
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Unsupported engine; expected 'ollama' or 'llama.cpp'.",
+                    },
+                    status=400,
+                )
+            elif not eject_all and engine == "ollama" and not model_name:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Model name required for targeted Ollama eviction.",
+                    },
+                    status=400,
+                )
+            elif model_name and (
+                len(model_name) > 256 or any(ord(c) < 32 for c in model_name)
+            ):
+                self._send_json(
+                    {"success": False, "error": "Invalid model name."}, status=400
+                )
+            else:
+                res_eject = memory_optimizer.eject_resident_model(
+                    model=model_name,
+                    engine=engine,
+                    eject_all=eject_all,
+                    sidecar_mgr=_get_active_sidecar_manager(),
+                )
+                if isinstance(res_eject.get("status"), dict):
+                    _bridge_event_bus.publish(
+                        "memory", {"success": True, **res_eject["status"]}
+                    )
+                self._send_json({"success": True, **res_eject})
+        # 3c. Unified Model Hub POST endpoints (Watch Folders, Reindex, Download Queue)
         elif path == "/api/hub/watch_folders":
             action = str(body.get("action") or "add").strip().lower()
             if action == "add":

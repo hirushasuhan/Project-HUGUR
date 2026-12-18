@@ -482,6 +482,86 @@
     border-radius: var(--radius-sm);
     flex-shrink: 0;
   }
+  .mem-pop-engines-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 150px;
+    overflow-y: auto;
+  }
+  .mem-pop-engines-list:empty {
+    display: none;
+  }
+  .mem-pop-engine-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 6px;
+    border-radius: var(--radius-xs);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+  }
+  .mem-pop-engine-info {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .mem-pop-engine-name {
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--text-main);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mem-pop-engine-meta {
+    font-size: var(--text-2xs);
+    color: var(--text-muted);
+  }
+  .mem-pop-eject-btn {
+    flex-shrink: 0;
+    padding: 3px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-card-hover);
+    border: 1px solid var(--border-strong);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .mem-pop-eject-btn:hover:not(:disabled) {
+    background: var(--border-frost);
+    color: var(--text-main);
+    border-color: var(--border-glow);
+  }
+  .mem-pop-eject-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .cmd-memory-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .cmd-memory-actions .cmd-optimize-btn {
+    flex: 1;
+  }
+  .cmd-eject-all-btn {
+    flex-shrink: 0;
+    padding: 7px 10px;
+    font-size: var(--text-xs);
+    font-family: var(--font-mono);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .cmd-eject-all-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
 
   .cmd-option.is-local-model {
     align-items: flex-start;
