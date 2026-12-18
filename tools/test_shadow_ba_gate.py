@@ -125,9 +125,20 @@ class TestFindingBAGate(unittest.TestCase):
         """
         with tempfile.TemporaryDirectory() as tmp_clone_dir:
             clone_path = Path(tmp_clone_dir) / "clone"
-            # Fast local shared clone
+            # Fast local shared clone. Disable background maintenance so it cannot
+            # write loose objects while TemporaryDirectory removes the clone.
             subprocess.run(
-                ["git", "clone", "-s", str(REPO_ROOT), str(clone_path)],
+                [
+                    "git",
+                    "clone",
+                    "-c",
+                    "gc.auto=0",
+                    "-c",
+                    "maintenance.auto=false",
+                    "-s",
+                    str(REPO_ROOT),
+                    str(clone_path),
+                ],
                 check=True,
                 capture_output=True,
                 text=True,

@@ -2130,6 +2130,14 @@
   }
   .model-actions .btn { height: 30px; font-size: var(--text-xs); padding: 0 12px; }
 
+  .model-card-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
   .active-badge {
     font-size: var(--text-2xs);
     font-family: var(--font-mono);
@@ -2144,6 +2152,28 @@
     flex-shrink: 0;
   }
   .active-badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--accent-green); }
+
+  .resident-badge {
+    font-size: var(--text-2xs);
+    font-family: var(--font-mono);
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--status-success-border-strong);
+    background: var(--status-success-bg);
+    color: var(--status-success-fg);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .resident-badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--status-success-fg); }
+
+  .btn-unload-model {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
 
   .btn-delete-model {
     background: transparent;
@@ -5170,10 +5200,12 @@
   }
 
   @media (max-width: 1380px) {
-    .top-nav { padding: 6px 10px; gap: 6px; }
+    .top-nav { padding: 6px 8px; gap: 4px; }
+    .view-crumb { max-width: 82px; }
     .nav-control-label { display: none; }
     .toggle-pill { padding: 2px 6px; font-size: var(--text-xs); gap: 4px; }
-    .theme-toggle-btn { padding: 0 8px; font-size: var(--text-xs); }
+    .header-eject-btn, .theme-toggle-btn { padding: 0 7px; font-size: var(--text-2xs); gap: 3px; }
+    .header-vram-bar { width: 30px; }
     .custom-model-trigger { max-width: 380px; min-width: 180px; padding: 3px 8px; font-size: var(--text-xs); }
     .nav-control-select { max-width: 96px; min-width: 64px; }
   }
