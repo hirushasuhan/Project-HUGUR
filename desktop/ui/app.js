@@ -1867,7 +1867,7 @@ function setupNavigation() {
     btnComposerPrivacyAction.addEventListener("click", async () => {
       const isOnline = isInternetOnline();
       if (!isOnline) {
-        openOnlineConsentModal("internet");
+        openOnlineConsentModal("internet", btnComposerPrivacyAction);
       } else {
         await applyInternetState(false);
       }
@@ -1884,7 +1884,7 @@ function setupNavigation() {
     // Opting in to Online mode: require explicit outbound consent disclosure first
     e.preventDefault();
     toggleInternet.checked = false;
-    openOnlineConsentModal("internet");
+    openOnlineConsentModal("internet", toggleInternet);
   });
 
   toggleFactcheck.addEventListener("change", async (e) => {
@@ -1894,9 +1894,9 @@ function setupNavigation() {
       e.preventDefault();
       toggleFactcheck.checked = false;
       if (!isInternetOnline()) {
-        openOnlineConsentModal("factcheck_and_internet");
+        openOnlineConsentModal("factcheck_and_internet", toggleFactcheck);
       } else {
-        openOnlineConsentModal("factcheck");
+        openOnlineConsentModal("factcheck", toggleFactcheck);
       }
       return;
     }
@@ -1931,7 +1931,7 @@ function isCloudModelName(modelName) {
 
 function closeOnlineConsentModal() {
   const onlineConsentModal = document.getElementById("online-consent-modal");
-  if (onlineConsentModal) onlineConsentModal.classList.add("hidden");
+  if (onlineConsentModal) ModalController.close(onlineConsentModal);
   pendingOnlineConsentMode = null;
   pendingOnlineConsentOptions = null;
 }
@@ -1941,10 +1941,17 @@ function openOnlineConsentModal(mode, options) {
   const onlineConsentTitle = document.getElementById("online-consent-title");
   const onlineConsentLead = document.getElementById("online-consent-lead");
   const btnCancelOnlineConsent = document.getElementById("btn-cancel-online-consent-modal");
+  const btnCloseOnlineConsent = document.getElementById("btn-close-online-consent-modal");
   const btnConfirmOnlineConsent = document.getElementById("btn-confirm-online-consent-modal");
 
+  const isDomElement = Boolean(options && typeof options === "object" && typeof options.nodeType === "number");
+  const resolvedOptions = !isDomElement && options && typeof options === "object" ? options : null;
+  const resolvedOpener = isDomElement
+    ? options
+    : (resolvedOptions && resolvedOptions.opener) || document.activeElement;
+
   pendingOnlineConsentMode = mode || "internet";
-  pendingOnlineConsentOptions = options && typeof options === "object" ? options : null;
+  pendingOnlineConsentOptions = resolvedOptions;
 
   if (onlineConsentTitle && onlineConsentLead && btnConfirmOnlineConsent && btnCancelOnlineConsent) {
     if (pendingOnlineConsentMode === "factcheck") {
@@ -1968,7 +1975,16 @@ function openOnlineConsentModal(mode, options) {
     }
   }
   if (onlineConsentModal) {
-    onlineConsentModal.classList.remove("hidden");
+    ModalController.open(onlineConsentModal, {
+      initialFocus: "#btn-cancel-online-consent-modal",
+      onCancel: () => {
+        const canClose = Boolean(btnCloseOnlineConsent && !btnCloseOnlineConsent.disabled);
+        const canCancel = Boolean(btnCancelOnlineConsent && !btnCancelOnlineConsent.disabled);
+        if (!canClose && !canCancel) return false;
+        handleOnlineConsentCancel();
+      },
+      opener: resolvedOpener,
+    });
   }
 }
 
@@ -7704,7 +7720,9 @@ let _interactiveDockSubmitFn = null;
 
 function hideChatInteractiveDock() {
   const dock = document.getElementById("chat-interactive-dock");
-  if (dock) dock.classList.add("hidden");
+  if (dock) {
+    ModalController.close(dock, { fallbackFocus: document.getElementById("chat-input") });
+  }
   _interactiveDockSubmitFn = null;
 }
 
@@ -7717,11 +7735,6 @@ function initChatInteractiveDock() {
   dock._wired = true;
 
   dismissBtn?.addEventListener("click", hideChatInteractiveDock);
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !dock.classList.contains("hidden")) {
-      hideChatInteractiveDock();
-    }
-  });
   form?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const val = (input?.value || "").trim();
@@ -7782,8 +7795,11 @@ function showChatQuestionDock(questionObj) {
     optList.appendChild(btn);
   });
 
-  dock.classList.remove("hidden");
-  input?.focus();
+  ModalController.open(dock, {
+    initialFocus: input,
+    fallbackFocus: () => document.getElementById("chat-input"),
+    onCancel: hideChatInteractiveDock,
+  });
 }
 
 function wireDevServerStopButtons(containerEl) {
@@ -7951,7 +7967,11 @@ function showChatPermissionDock(pending, onSubmitDecision) {
     optList.appendChild(btn);
   });
 
-  dock.classList.remove("hidden");
+  ModalController.open(dock, {
+    initialFocus: () => optList.querySelector("button") || input,
+    fallbackFocus: () => document.getElementById("chat-input"),
+    onCancel: hideChatInteractiveDock,
+  });
 }
 
 function isResponseWorkflowWorthy(text, userPrompt = "", extra = {}) {
@@ -10117,7 +10137,6 @@ function showPaiModal(options = {}) {
 
   const isAlertDialog = Boolean(options.danger || options.badgeTone === "danger" || options.badgeTone === "warn");
   modal.setAttribute("role", isAlertDialog ? "alertdialog" : "dialog");
-  modal.classList.remove("hidden");
 
   return new Promise((resolve) => {
     let settled = false;
@@ -10126,19 +10145,14 @@ function showPaiModal(options = {}) {
       if (settled) return;
       settled = true;
       _paiModalActiveClose = null;
-      modal.classList.add("hidden");
-      modal.setAttribute("role", "dialog");
       modal.removeEventListener("click", onBackdropClick);
       confirmBtn?.removeEventListener("click", onConfirm);
       cancelBtn?.removeEventListener("click", onCancel);
       closeBtn?.removeEventListener("click", onCancel);
       copyBtn?.removeEventListener("click", onCopy);
       inputEl?.removeEventListener("keydown", onInputKeyDown);
-      if (previousFocus && previousFocus.isConnected && typeof previousFocus.focus === "function") {
-        try { previousFocus.focus(); } catch (_) {}
-      } else if (document.body && typeof document.body.focus === "function") {
-        try { document.body.focus(); } catch (_) {}
-      }
+      modal.setAttribute("role", "dialog");
+      ModalController.close(modal);
       resolve(result);
     };
 
@@ -10189,24 +10203,25 @@ function showPaiModal(options = {}) {
     copyBtn?.addEventListener("click", onCopy);
     inputEl?.addEventListener("keydown", onInputKeyDown);
 
-    setTimeout(() => {
-      if (settled) return;
-      if (mode === "prompt" && inputEl) {
-        inputEl.focus();
-        inputEl.select();
-      } else if (options.danger) {
-        if (cancelBtn && !cancelBtn.classList.contains("hidden") && !cancelBtn.disabled) {
-          cancelBtn.focus();
-        } else if (closeBtn && !closeBtn.disabled) {
-          closeBtn.focus();
-        } else if (typeof modal.focus === "function") {
-          if (!modal.hasAttribute("tabindex")) modal.setAttribute("tabindex", "-1");
-          modal.focus();
-        }
-      } else if (confirmBtn && !confirmBtn.disabled) {
-        confirmBtn.focus();
-      }
-    }, 10);
+    const initialFocusTarget = mode === "prompt" && inputEl
+      ? inputEl
+      : (options.danger ? cancelBtn : confirmBtn);
+
+    ModalController.open(modal, {
+      opener: previousFocus,
+      destructive: Boolean(options.danger),
+      initialFocus: initialFocusTarget,
+      onCancel: () => {
+        const canClose = Boolean(closeBtn && !closeBtn.disabled);
+        const canCancel = Boolean(cancelBtn && !cancelBtn.classList.contains("hidden") && !cancelBtn.disabled);
+        if ((closeBtn || cancelBtn) && !canClose && !canCancel) return false;
+        onCancel();
+      },
+    });
+
+    if (mode === "prompt" && inputEl) {
+      try { inputEl.select(); } catch (_) {}
+    }
   });
 }
 
@@ -13173,6 +13188,11 @@ let _skillModalState = {
   sourceBtn: null,
 };
 
+function closeSkillDistillModal() {
+  const modal = document.getElementById("skill-distill-modal");
+  if (modal) ModalController.close(modal);
+}
+
 function initSkillDistillModal() {
   const modal = document.getElementById("skill-distill-modal");
   const form = document.getElementById("form-skill-distill");
@@ -13184,7 +13204,7 @@ function initSkillDistillModal() {
   if (!modal || !form || modal._wired) return;
   modal._wired = true;
 
-  const closeModal = () => modal.classList.add("hidden");
+  const closeModal = closeSkillDistillModal;
   closeBtn?.addEventListener("click", closeModal);
   cancelBtn?.addEventListener("click", closeModal);
   modal.addEventListener("click", (e) => {
@@ -13339,7 +13359,10 @@ async function openSkillDistillModal(opts = {}) {
     scanBadge.textContent = isEdit ? "LOADING..." : "DISTILLING...";
   }
   if (loadingEl) loadingEl.classList.remove("hidden");
-  modal.classList.remove("hidden");
+  ModalController.open(modal, {
+    initialFocus: nameInp,
+    onCancel: closeSkillDistillModal,
+  });
 
   try {
     let payloadSkill = null;
@@ -13349,7 +13372,7 @@ async function openSkillDistillModal(opts = {}) {
       const d = await res.json();
       if (!d.success || !d.skill) {
         showToast(d.error || "Could not load SKILL.md", "error");
-        modal.classList.add("hidden");
+        closeSkillDistillModal();
         return;
       }
       payloadSkill = d.skill;
@@ -13375,7 +13398,7 @@ async function openSkillDistillModal(opts = {}) {
       const d = await res.json();
       if (!d.success || !d.draft) {
         showToast(d.error || "Could not distill workflow skill.", "warning");
-        modal.classList.add("hidden");
+        closeSkillDistillModal();
         return;
       }
       payloadSkill = d.draft;
@@ -13401,7 +13424,7 @@ async function openSkillDistillModal(opts = {}) {
     }
   } catch (err) {
     showToast(`Skill preview failed: ${err.message}`, "error");
-    modal.classList.add("hidden");
+    closeSkillDistillModal();
   } finally {
     if (loadingEl) loadingEl.classList.add("hidden");
   }
@@ -14256,8 +14279,7 @@ function setupModels() {
 
   function closeInstallModal() {
     if (modelInstallModal) {
-      modelInstallModal.classList.add("hidden");
-      modelInstallModal.style.display = "none";
+      ModalController.close(modelInstallModal);
     }
   }
 
@@ -14944,15 +14966,18 @@ function openDeleteModelModal(modelObj, btnElement) {
   if (confirmBtn) confirmBtn.disabled = false;
   if (confirmLabel) confirmLabel.textContent = "Uninstall & Free Space";
 
-  modal.classList.remove("hidden");
-  modal.style.display = "flex";
+  ModalController.open(modal, {
+    destructive: true,
+    initialFocus: "#btn-cancel-delete-modal",
+    onCancel: closeDeleteModelModal,
+    opener: btnElement || document.activeElement,
+  });
 }
 
 function closeDeleteModelModal() {
   const modal = document.getElementById("model-delete-confirm-modal");
   if (modal) {
-    modal.classList.add("hidden");
-    modal.style.display = "none";
+    ModalController.close(modal);
   }
   pendingDeleteModel = null;
   pendingDeleteBtn = null;
@@ -16228,9 +16253,11 @@ async function openModelInstallModal(modelInfo, autoStart = false) {
 
   if (!modal) return;
 
-  // Unhide modal immediately for instant click response and ensure display is flex
-  modal.classList.remove("hidden");
-  modal.style.display = "flex";
+  // Unhide modal immediately for instant click response
+  ModalController.open(modal, {
+    initialFocus: pathInput || "#btn-cancel-install-modal",
+    onCancel: () => ModalController.close(modal),
+  });
 
   const mTag = modelInfo.tag || modelInfo.name;
   if (titleEl) titleEl.textContent = `Install AI Model: ${modelInfo.name || modelInfo.tag}`;
@@ -16838,16 +16865,16 @@ function openApiKeyModal(pId, pData) {
     }
   }
 
-  modal.classList.remove("hidden");
-  modal.style.display = "flex";
-  setTimeout(() => keyInp.focus(), 60);
+  ModalController.open(modal, {
+    initialFocus: keyInp,
+    onCancel: closeApiKeyModal,
+  });
 }
 
 function closeApiKeyModal() {
   const modal = document.getElementById("api-key-modal");
   if (modal) {
-    modal.classList.add("hidden");
-    modal.style.display = "none";
+    ModalController.close(modal);
   }
 }
 
@@ -16860,15 +16887,17 @@ function openRemoveKeyModal(pId, pData) {
   if (descEl) {
     descEl.textContent = `Are you sure you want to remove the most recently added API key from the ${pendingRemoveProviderName} pool?`;
   }
-  modal.classList.remove("hidden");
-  modal.style.display = "flex";
+  ModalController.open(modal, {
+    destructive: true,
+    initialFocus: "#btn-cancel-remove-key-modal",
+    onCancel: closeRemoveKeyModal,
+  });
 }
 
 function closeRemoveKeyModal() {
   const modal = document.getElementById("api-key-remove-modal");
   if (modal) {
-    modal.classList.add("hidden");
-    modal.style.display = "none";
+    ModalController.close(modal);
   }
   pendingRemoveProviderId = null;
   pendingRemoveProviderName = null;
@@ -18939,7 +18968,7 @@ function dismissPreflightModal() {
   preflightDismissed = true;
   stopPreflightPolling();
   if (preflightModal) {
-    preflightModal.classList.add("hidden");
+    ModalController.close(preflightModal);
   }
 }
 
@@ -19131,8 +19160,11 @@ function showPreflightModal(data) {
     }
   }
 
-  if (!preflightDismissed) {
-    preflightModal.classList.remove("hidden");
+  if (!preflightDismissed && preflightModal) {
+    ModalController.open(preflightModal, {
+      initialFocus: "#btn-dismiss-preflight",
+      onCancel: dismissPreflightModal,
+    });
   }
 }
 
@@ -20026,10 +20058,10 @@ function setupUpdateSystem() {
     openSoftwareUpdateModal();
   });
   btnCloseUpdateModal?.addEventListener("click", () => {
-    updateModal?.classList.add("hidden");
+    closeSoftwareUpdateModal();
   });
   btnCancelUpdateModal?.addEventListener("click", () => {
-    updateModal?.classList.add("hidden");
+    closeSoftwareUpdateModal();
   });
 
   const btnMinimizeUpdateModal = document.getElementById("btn-minimize-update-modal");
@@ -20352,7 +20384,8 @@ function openSoftwareUpdateModal() {
     let htmlNotes = escapeHtml(relNotes)
       .replace(/### (.*)/g, '<h4 style="font-size: 13px; font-weight: 600; margin: 6px 0; color: var(--text-normal);">$1</h4>')
       .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-      .replace(/^- (.*)/gm, '<li style="margin-left: 18px; margin-bottom: 4px; color: var(--text-dim);">$1</li>');
+      .replace(/^- (.*)/gm, '<li style="margin-left: 18px; margin-bottom: 4px; color: var(--text-dim);">$1</li>')
+      .replace(/(?:<li\b[^>]*>[\s\S]*?<\/li>\s*)+/g, '<ul style="margin: 4px 0; padding: 0;">$&</ul>');
     notesEl.innerHTML = htmlNotes;
   }
 
@@ -20396,7 +20429,19 @@ function openSoftwareUpdateModal() {
     }
   }
 
-  modal.classList.remove("hidden");
+  if (typeof ModalController !== "undefined") {
+    ModalController.open(modal, {
+      initialFocus: "#btn-cancel-update-modal",
+      onCancel: typeof closeSoftwareUpdateModal === "function" ? closeSoftwareUpdateModal : undefined,
+    });
+  } else {
+    modal.classList.remove("hidden");
+  }
+}
+
+function closeSoftwareUpdateModal() {
+  const modal = document.getElementById("update-modal");
+  if (modal) ModalController.close(modal);
 }
 
 async function simulateSoftwareUpdateFlow() {
@@ -20440,11 +20485,10 @@ async function simulateSoftwareUpdateFlow() {
 let isSoftwareUpdatePaused = false;
 
 function minimizeSoftwareUpdateModal() {
-  const updateModal = document.getElementById("update-modal");
   const floatingWidget = document.getElementById("floating-update-widget");
   const headerPill = document.getElementById("header-update-pill");
 
-  if (updateModal) updateModal.classList.add("hidden");
+  closeSoftwareUpdateModal();
   if (floatingWidget) {
     floatingWidget.classList.remove("hidden");
     delete floatingWidget.dataset.dismissed;
@@ -20645,8 +20689,7 @@ async function startSoftwareUpdateDownload(options = {}) {
   updatePauseUI(false);
 
   if (shouldMinimize) {
-    const updateModal = document.getElementById("update-modal");
-    if (updateModal) updateModal.classList.add("hidden");
+    closeSoftwareUpdateModal();
     showToast("HUGUR update is downloading in the background. You can continue working.", "info", "Background Update", 4000);
   } else {
     showToast("Downloading update payload. You can minimize to background and continue working.", "info", "Download Started", 4500);
@@ -21913,12 +21956,14 @@ function setupDesktopContextMenu() {
       modelSel.innerHTML = buildGroupedModelOptionsHtml("", true, availableModels);
     }
 
-    coworkModal.classList.remove("hidden");
-    titleInp?.focus();
+    ModalController.open(coworkModal, {
+      initialFocus: titleInp,
+      onCancel: closeCoworkTaskModal,
+    });
   }
 
   function closeCoworkTaskModal() {
-    if (coworkModal) coworkModal.classList.add("hidden");
+    if (coworkModal) ModalController.close(coworkModal);
   }
 
   coworkFolderSelect?.addEventListener("change", () => {
@@ -22099,12 +22144,14 @@ function setupDesktopContextMenu() {
     if (!styleModal) return;
     const sampleInp = document.getElementById("style-modal-samples");
     if (sampleInp) sampleInp.value = "";
-    styleModal.classList.remove("hidden");
-    sampleInp?.focus();
+    ModalController.open(styleModal, {
+      initialFocus: sampleInp,
+      onCancel: closeStyleModal,
+    });
   }
 
   function closeStyleModal() {
-    if (styleModal) styleModal.classList.add("hidden");
+    if (styleModal) ModalController.close(styleModal);
   }
 
   document.getElementById("btn-cowork-voice-setup")?.addEventListener("click", openStyleModal);

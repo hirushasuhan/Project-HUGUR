@@ -11729,6 +11729,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "/app.js",
             "/keyboard_menu_helper.js",
             "/mcp_app_host.js",
+            "/modal_controller.js",
             "/openui_host.js",
         ):
             js_file = ui_dir / path.lstrip("/")
