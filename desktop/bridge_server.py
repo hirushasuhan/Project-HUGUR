@@ -1608,12 +1608,15 @@ _ALLOWED_ORIGINS = frozenset(
 
 
 def _is_valid_origin(origin: str, bound_port: int) -> bool:
-    """Return True if origin is Tauri or same loopback host:port."""
+    """Return True if origin is Tauri or same loopback host:port (127.0.0.1 or localhost)."""
     if not origin:
         return True  # Same-origin requests omit Origin
     if origin in _ALLOWED_ORIGINS:
         return True
-    return origin == f"http://127.0.0.1:{bound_port}"
+    return origin in (
+        f"http://127.0.0.1:{bound_port}",
+        f"http://localhost:{bound_port}",
+    )
 
 
 def _is_valid_host(host_header: str, bound_port: int) -> bool:
@@ -4614,6 +4617,19 @@ def _trigger_ollama_background_boot(timeout: float = 8.0) -> bool:
         _OLLAMA_BOOT_THREAD = thread
         thread.start()
         return True
+
+
+def _check_ollama_online(timeout: float = 0.5) -> bool:
+    """Fast loopback probe checking whether the local Ollama daemon is responding."""
+    try:
+        try:
+            from research.service_manager import OllamaServiceManager
+        except ImportError:
+            from service_manager import OllamaServiceManager
+        return bool(OllamaServiceManager.get_instance().is_running(timeout=timeout))
+    except Exception:
+        _log.debug("_check_ollama_online probe failed", exc_info=True)
+        return False
 
 
 def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
@@ -16756,6 +16772,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _build_status_payload(self) -> Dict[str, Any]:
         p_data = load_projects_data()
+        ollama_online = _check_ollama_online()
         active_m = get_current_model()
         try:
             active_ctx = _get_adaptive_budget(
@@ -16771,6 +16788,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "active_project": p_data.get("active_project", ""),
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
+            "bridge_ok": True,
+            "ollama_online": ollama_online,
+            "engine_status": "ready" if ollama_online else "degraded",
             "vision_ready": is_vision_model_installed(),
             "active_model_vision": is_model_vision_capable(
                 active_m, allow_ollama_probe=False
