@@ -1063,6 +1063,36 @@
             <p>Download, browse, and manage open-weight models powered by your local Ollama &amp; llama.cpp engines.</p>
           </div>
 
+          <!-- Hardware Readiness & Storage Bar -->
+          <div class="model-storage-banner hw-readiness-bar mb-4" id="models-hardware-readiness-bar">
+            <div class="hw-readiness-header">
+              <span class="model-storage-label">HARDWARE READINESS &amp; STORAGE</span>
+            </div>
+            <div class="hw-readiness-row">
+              <div class="hw-readiness-storage">
+                <span class="model-storage-path font-mono-target" id="model-storage-path-display">Loading path...</span>
+                <span class="storage-free-badge" id="storage-free-display">-- GB Free</span>
+              </div>
+              <div class="hw-readiness-controls">
+                <div class="hw-profile-control">
+                  <label id="label-setting-hw-profile" for="setting-hw-profile" class="hw-profile-label">KV &amp; Context Profile:</label>
+                  <select id="setting-hw-profile" class="select-field hw-profile-select" aria-labelledby="label-setting-hw-profile">
+                    <option value="auto_balanced">Auto Balanced (Default)</option>
+                    <option value="max_context">Max Context Window (q4_0 KV)</option>
+                    <option value="max_speed">Max Decode Speed (GPU Priority)</option>
+                    <option value="qlora_training_guard">QLoRA Training Guard (Strict Headroom)</option>
+                  </select>
+                </div>
+                <span class="badge badge-subtle hw-tier-pill" id="hw-compute-tier-badge">Balanced Tier</span>
+                <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-change-model-path" title="Select custom folder or drive to save models">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+                  <span>Change Storage Folder</span>
+                </button>
+              </div>
+            </div>
+            <div id="hw-inline-advisory" class="hw-advisory-banner hidden"></div>
+          </div>
+
           <!-- Active Background Model Download Strip Banner (legacy Ollama pull compatibility) -->
           <div id="models-active-download-strip" class="models-active-download-strip hidden mb-3">
             <div class="models-strip-left flex-center-gap">
@@ -1241,6 +1271,10 @@
                   <p class="text-muted text-xs">Index nested .gguf weights incrementally with hardware fit telemetry. Unlinking a folder only removes index records and never deletes disk files.</p>
                 </div>
                 <div class="hub-watch-actions">
+                  <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-import-local-gguf" title="Link an existing local folder of .gguf weights without copying files">
+                    <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                    <span>Import Local GGUF</span>
+                  </button>
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-hub-add-watch-folder">+ Add Watch Folder</button>
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-hub-reindex">Re-index</button>
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-models">Refresh All</button>
@@ -1249,22 +1283,6 @@
 
               <div id="hub-detected-folders-bar" class="hub-detected-bar hidden"></div>
               <div id="hub-watch-folders-list" class="hub-watch-chips"></div>
-
-              <!-- Compact Storage Destination Bar -->
-              <div class="hub-storage-row">
-                <div class="hub-storage-meta">
-                  <span class="text-xs text-muted">Managed Download Storage:</span>
-                  <span class="font-mono text-xs" id="model-storage-path-display">Loading path...</span>
-                </div>
-                <div class="hub-storage-controls">
-                  <span class="storage-free-badge" id="storage-free-display">-- GB Free</span>
-                  <button type="button" class="btn btn-secondary btn-xs" id="btn-change-model-path">Change Storage Folder</button>
-                  <button type="button" class="btn btn-secondary btn-xs flex-center-gap" id="btn-import-local-gguf" title="Link an existing local folder of .gguf weights without copying files">
-                    <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
-                    <span>Import Local GGUF</span>
-                  </button>
-                </div>
-              </div>
               <div class="linked-gguf-roots-bar" id="linked-gguf-roots-bar" aria-label="Linked External GGUF Folders"></div>
             </div>
 
@@ -2254,25 +2272,24 @@
               </div>
             </div>
 
-            <!-- Inline Hardware & Context Resource Manager -->
-            <div class="hw-inline-controls" id="hw-resource-inline-panel">
+            <!-- Concise Read-Only Hardware Readiness Summary (KV controls & per-model fit live in Model Manager) -->
+            <div class="hw-inline-controls settings-hw-summary" id="settings-hw-summary-bar">
               <div class="hw-inline-toolbar">
                 <div class="flex-center-gap" style="flex-wrap: wrap;">
-                  <label id="label-setting-hw-profile" for="setting-hw-profile" class="telemetry-label" style="margin-right: 4px;">KV &amp; Context Profile:</label>
-                  <select id="setting-hw-profile" class="select-field" aria-labelledby="label-setting-hw-profile" style="min-width: 190px; padding: 5px 10px; font-size: 12px;">
-                    <option value="auto_balanced">Auto Balanced (Default)</option>
-                    <option value="max_context">Max Context Window (q8_0 KV)</option>
-                    <option value="max_speed">Max Decode Speed (GPU Priority)</option>
-                    <option value="qlora_training_guard">QLoRA Training Guard (Strict Headroom)</option>
-                  </select>
-                  <span class="badge badge-subtle" id="hw-compute-tier-badge">TIER: --</span>
+                  <span class="telemetry-label">Active KV Profile:</span>
+                  <span class="telemetry-val font-mono-target" id="settings-hw-profile-summary">Auto Balanced</span>
+                  <span class="badge badge-subtle" id="settings-hw-tier-summary">Balanced Tier</span>
+                  <span class="hw-fit-meta" id="settings-hw-models-summary">Per-model VRAM fit &amp; KV sizing available in Model Manager.</span>
                 </div>
-                <div class="flex-center-gap">
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-reclaim-hw-mem" title="Evict idle local models &amp; trim working set">Reclaim Idle VRAM / RAM</button>
+                <div class="flex-center-gap" style="flex-wrap: wrap;">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-settings-open-models" title="Open Model Manager to adjust KV profile and review per-model VRAM fit">
+                    <span>Manage KV &amp; Model Fit</span>
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-settings-optimize-mem" title="Open unified Pre-Inference RAM &amp; VRAM Optimizer">
+                    <span>Optimize RAM / VRAM</span>
+                  </button>
                 </div>
               </div>
-              <div id="hw-inline-advisory" class="hw-advisory-banner hidden"></div>
-              <div id="hw-fit-matrix-list" class="hw-fit-grid"></div>
             </div>
           </div>
         </section>
