@@ -1690,7 +1690,6 @@ body.light-theme .chat-history-item.active {
   resize: vertical;
   min-height: 76px;
   max-height: 180px;
-  outline: none;
   transition: border-color var(--trans-fast);
 }
 .params-textarea:focus {
@@ -1707,7 +1706,6 @@ body.light-theme .chat-history-item.active {
   height: 3px;
   background: var(--border-frost);
   border-radius: 2px;
-  outline: none;
   cursor: pointer;
 }
 .params-slider::-webkit-slider-thumb {
@@ -1751,13 +1749,10 @@ body.light-theme .chat-history-item.active {
   font-variant-numeric: tabular-nums;
   text-align: right;
   color: var(--text-main);
-  outline: none;
-  box-shadow: none;
   transition: border-color var(--trans-fast);
 }
 .params-number-input:focus {
   border-color: var(--border-strong);
-  box-shadow: none;
 }
 .params-number-input::placeholder {
   color: var(--text-dim);
@@ -1792,7 +1787,6 @@ body.light-theme .chat-history-item.active {
   padding: 0 8px;
   font-size: 11px;
   color: var(--text-secondary);
-  outline: none;
   cursor: pointer;
   transition: border-color var(--trans-fast);
 }
