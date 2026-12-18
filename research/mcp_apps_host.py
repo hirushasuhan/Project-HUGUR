@@ -78,68 +78,6 @@ class McpUiResource:
         }
 
 
-_FORBIDDEN_CSP_ORIGIN_CHARS = frozenset({";", ",", '"', "'", "*"})
-_ALLOWED_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
-
-
-def _has_ascii_control_chars(value: str) -> bool:
-    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
-
-
-def _normalize_loopback_origin(dom: Any) -> str:
-    """Validates and canonicalizes a single MCP App CSP loopback origin (`T50`)."""
-    if not isinstance(dom, str) or not dom:
-        raise ValueError(f"Blocked empty or invalid CSP domain {dom!r} (T50).")
-    if _has_ascii_control_chars(dom) or any(ch.isspace() for ch in dom):
-        raise ValueError(
-            f"Blocked CSP domain {dom!r} containing whitespace or control characters (T50)."
-        )
-    if any(ch in _FORBIDDEN_CSP_ORIGIN_CHARS for ch in dom):
-        raise ValueError(
-            f"Blocked CSP domain {dom!r} containing forbidden CSP delimiter or wildcard (T50)."
-        )
-
-    candidate = dom if "://" in dom else f"https://{dom}"
-    parsed = urlparse(candidate)
-    scheme = (parsed.scheme or "").lower()
-    if scheme not in ("http", "https"):
-        raise ValueError(f"Blocked non-HTTP(S) CSP domain {dom!r} (T50).")
-
-    host = (parsed.hostname or "").lower()
-    if host not in _ALLOWED_LOOPBACK_HOSTS:
-        raise ValueError(
-            f"Blocked external CSP domain '{dom}' outside local loopback allowlist (T50)."
-        )
-
-    if parsed.path or parsed.params or parsed.query or parsed.fragment:
-        raise ValueError(
-            f"Blocked CSP domain {dom!r} containing path, params, query, or fragment (T50)."
-        )
-    if parsed.username is not None or parsed.password is not None:
-        raise ValueError(f"Blocked CSP domain {dom!r} containing userinfo (T50).")
-
-    try:
-        port = parsed.port
-    except ValueError as exc:
-        raise ValueError(
-            f"Blocked CSP domain {dom!r} with invalid port (T50)."
-        ) from exc
-
-    if port is not None and not (1 <= port <= 65535):
-        raise ValueError(
-            f"Blocked CSP domain {dom!r} with out-of-range port {port} (T50)."
-        )
-
-    expected_netloc = f"{host}:{port}" if port is not None else host
-    if parsed.netloc.lower() != expected_netloc:
-        raise ValueError(f"Blocked malformed CSP domain netloc {dom!r} (T50).")
-
-    canonical = f"{scheme}://{expected_netloc}"
-    if candidate.lower() != canonical:
-        raise ValueError(f"Blocked non-canonical CSP domain {dom!r} (T50).")
-    return canonical
-
-
 def normalize_loopback_csp_origin(domain: Any) -> str:
     """Validates and normalizes a CSP domain entry to a canonical loopback origin (T50).
 
