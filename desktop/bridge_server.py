@@ -4656,32 +4656,6 @@ def save_projects_data(data: Dict[str, Any]) -> None:
     cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-def _resolve_registered_project_dir(p_str: str) -> Optional[Path]:
-    """Resolve p_str and verify it equals or is contained within a registered project root."""
-    raw = (p_str or "").strip()
-    if not raw:
-        return None
-    try:
-        candidate = Path(os.path.expanduser(raw)).resolve()
-    except (OSError, ValueError):
-        return None
-
-    data = load_projects_data()
-    for entry in data.get("projects", []):
-        if not isinstance(entry, dict):
-            continue
-        reg_str = str(entry.get("path") or "").strip()
-        if not reg_str:
-            continue
-        try:
-            reg_root = Path(os.path.expanduser(reg_str)).resolve()
-        except (OSError, ValueError):
-            continue
-        if candidate == reg_root or candidate.is_relative_to(reg_root):
-            return candidate
-    return None
-
-
 def get_current_project_path() -> str:
     """Return the active project workspace path from projects.json, or an empty string."""
     data = load_projects_data()
@@ -13339,7 +13313,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             "lifecycle": _runtime_lifecycle_mgr.get_lifecycle_dict(),
                         }
                     )
-        # 3b. Model / Engine Eject (VRAM & RAM Eviction)
+        # 3b. Model / Engine Eject (VRAM & RAM Eviction + Targeted Sidecar Stop)
         elif path == "/api/models/eject":
             eject_all = bool(body.get("eject_all", False))
             target_engine = (
@@ -13354,19 +13328,101 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     },
                     status=400,
                 )
+            elif not eject_all and target_engine == "ollama" and not target_model:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Model name required for targeted Ollama eviction.",
+                    },
+                    status=400,
+                )
             elif target_model and not _validate_model_name_param(target_model)[0]:
                 _, err_m = _validate_model_name_param(target_model)
                 self._send_json({"success": False, "error": err_m}, status=400)
             else:
                 try:
-                    res_ej = memory_optimizer.evict_engine(
-                        target_engine=target_engine or "all",
-                        model_name=target_model,
-                        sidecar_mgr=_get_active_sidecar_manager(),
-                        lifecycle_mgr=_runtime_lifecycle_mgr,
-                    )
-                    self._send_json(res_ej)
+                    active_sc = _get_active_sidecar_manager()
+                    if eject_all or target_engine in ("ollama", "llama.cpp"):
+                        _runtime_lifecycle_mgr.begin_evict(
+                            target_engine=target_engine or "all",
+                            model_name=target_model,
+                        )
+                        res_eject = memory_optimizer.eject_resident_model(
+                            model=target_model,
+                            engine=target_engine or "all",
+                            eject_all=eject_all,
+                            sidecar_mgr=active_sc,
+                        )
+                        evicted_models = list(res_eject.get("evicted_models") or [])
+                        stopped_llama = bool(res_eject.get("stopped_llama", False))
+                        evicted = list(evicted_models)
+                        if stopped_llama and "llama.cpp" not in evicted:
+                            evicted.append("llama.cpp")
+                        if eject_all:
+                            sd_proc = getattr(active_sc, "_sd_proc", None)
+                            if (
+                                sd_proc is not None
+                                and getattr(sd_proc, "poll", lambda: 0)() is None
+                            ):
+                                try:
+                                    sd_proc.terminate()
+                                    sd_proc.wait(timeout=3.0)
+                                except Exception:
+                                    try:
+                                        sd_proc.kill()
+                                    except Exception:
+                                        pass
+                                setattr(active_sc, "_sd_proc", None)
+                                evicted.append("sd.cpp")
+                        status_snap = (
+                            res_eject.get("status")
+                            if isinstance(res_eject.get("status"), dict)
+                            else {}
+                        )
+                        if status_snap.get("ollama_loaded_models"):
+                            _runtime_lifecycle_mgr.mark_resident(
+                                status_snap["ollama_loaded_models"][0],
+                                engine="ollama",
+                            )
+                        elif status_snap.get("llama_running"):
+                            _runtime_lifecycle_mgr.mark_resident(
+                                "llama.cpp sidecar", engine="llama.cpp"
+                            )
+                        elif status_snap.get("sd_running"):
+                            _runtime_lifecycle_mgr.mark_resident(
+                                "sd.cpp sidecar", engine="sd.cpp"
+                            )
+                        else:
+                            _runtime_lifecycle_mgr.mark_idle("Standby")
+                        if isinstance(status_snap, dict) and status_snap:
+                            _bridge_event_bus.publish(
+                                "memory", {"success": True, **status_snap}
+                            )
+                        self._send_json(
+                            {
+                                "success": True,
+                                "target_engine": target_engine or "all",
+                                "model": target_model,
+                                "evicted": evicted,
+                                "snapshot": status_snap,
+                                **res_eject,
+                            }
+                        )
+                    else:
+                        res_ej = memory_optimizer.evict_engine(
+                            target_engine=target_engine or "all",
+                            model_name=target_model,
+                            sidecar_mgr=active_sc,
+                            lifecycle_mgr=_runtime_lifecycle_mgr,
+                        )
+                        snap = res_ej.get("snapshot")
+                        if isinstance(snap, dict):
+                            _bridge_event_bus.publish(
+                                "memory", {"success": True, **snap}
+                            )
+                        self._send_json(res_ej)
                 except Exception as exc:
+                    _runtime_lifecycle_mgr.mark_error(f"Eviction failed: {exc}")
                     self._send_json({"success": False, "error": str(exc)}, status=500)
         # 3c. Unified Model Hub POST endpoints (Watch Folders, Reindex, Download Queue)
         elif path == "/api/hub/watch_folders":

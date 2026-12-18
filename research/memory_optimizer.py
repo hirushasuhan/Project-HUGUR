@@ -137,7 +137,7 @@ _OLLAMA_PROBE_STATE = threading.local()
 
 
 def list_loaded_ollama_models_detailed(timeout: float = 1.2) -> List[Dict[str, Any]]:
-    """Queries loopback Ollama `/api/ps` for structured VRAM/RAM residency details."""
+    """Queries loopback Ollama `/api/ps` for currently VRAM/RAM-resident models with per-model allocations."""
     try:
         data = fetch_ollama_ps(
             OLLAMA_LOOPBACK_ENDPOINT,
@@ -152,16 +152,25 @@ def list_loaded_ollama_models_detailed(timeout: float = 1.2) -> List[Dict[str, A
             name = str(m.get("name") or m.get("model") or "").strip()
             if not name:
                 continue
-            size_bytes = int(m.get("size") or 0)
-            vram_bytes = int(m.get("size_vram") or 0)
+            try:
+                size_bytes = max(0, int(m.get("size") or 0))
+            except (TypeError, ValueError):
+                size_bytes = 0
+            try:
+                size_vram_bytes = max(0, int(m.get("size_vram") or 0))
+            except (TypeError, ValueError):
+                size_vram_bytes = 0
             size_mb = (
                 round(size_bytes / (1024.0 * 1024.0), 1) if size_bytes > 0 else 0.0
             )
             vram_mb = (
-                round(vram_bytes / (1024.0 * 1024.0), 1) if vram_bytes > 0 else 0.0
+                round(size_vram_bytes / (1024.0 * 1024.0), 1)
+                if size_vram_bytes > 0
+                else 0.0
             )
+            ram_mb = round(max(0, size_bytes - size_vram_bytes) / (1024.0 * 1024.0), 1)
             gpu_pct = (
-                round(min(100.0, (vram_bytes / float(size_bytes)) * 100.0), 0)
+                round(min(100.0, (size_vram_bytes / float(size_bytes)) * 100.0), 0)
                 if size_bytes > 0
                 else 0.0
             )
@@ -172,8 +181,11 @@ def list_loaded_ollama_models_detailed(timeout: float = 1.2) -> List[Dict[str, A
                     "name": name,
                     "engine": "ollama",
                     "status": "resident",
-                    "vram_mb": vram_mb,
+                    "size_bytes": size_bytes,
+                    "size_vram_bytes": size_vram_bytes,
                     "size_mb": size_mb,
+                    "vram_mb": vram_mb,
+                    "ram_mb": ram_mb,
                     "gpu_offload_pct": int(gpu_pct),
                     "quantization": str(details.get("quantization_level") or ""),
                     "can_unload": True,
@@ -186,16 +198,37 @@ def list_loaded_ollama_models_detailed(timeout: float = 1.2) -> List[Dict[str, A
 
 
 def list_loaded_ollama_models(timeout: float = 1.2) -> List[str]:
-    """Queries loopback Ollama `/api/ps` for currently VRAM/RAM-resident models."""
+    """Queries loopback Ollama `/api/ps` for currently VRAM/RAM-resident model names."""
     return [m["name"] for m in list_loaded_ollama_models_detailed(timeout=timeout)]
 
 
 _ORIG_DETECT_NVIDIA_VRAM_MB = local_sidecars._detect_nvidia_vram_mb
+_ORIG_DETECT_NVIDIA_VRAM_STATS = local_sidecars._detect_nvidia_vram_stats
+_ORIG_DETECT_NVIDIA_VRAM_METRICS = local_sidecars.detect_nvidia_vram_metrics
 _ORIG_LIST_LOADED_OLLAMA_MODELS = list_loaded_ollama_models
+_DEFAULT_LIST_LOADED_OLLAMA_MODELS = list_loaded_ollama_models
+
+
+def _format_vram_stats_dict(stats: Dict[str, Any]) -> Dict[str, Any]:
+    tot = stats.get("vram_total_mb")
+    used = stats.get("vram_used_mb")
+    free = stats.get("vram_free_mb")
+    pct = stats.get("vram_used_pct")
+    if pct is None:
+        if tot and used is not None:
+            pct = round(min(100.0, max(0.0, (float(used) / float(tot)) * 100.0)), 1)
+        else:
+            pct = 0.0
+    return {
+        "vram_total_mb": tot,
+        "vram_used_mb": used,
+        "vram_free_mb": free,
+        "vram_used_pct": float(pct),
+    }
 
 
 def _probe_vram_metrics() -> Dict[str, Any]:
-    """Probes live NVIDIA VRAM metrics, honoring overrides of `_detect_nvidia_vram_mb`."""
+    """Probes live NVIDIA VRAM metrics, honoring test overrides of any VRAM probe helper."""
     empty: Dict[str, Any] = {
         "vram_total_mb": None,
         "vram_used_mb": None,
@@ -210,9 +243,28 @@ def _probe_vram_metrics() -> Dict[str, Any]:
             "vram_free_mb": None,
             "vram_used_pct": 0.0,
         }
+    if local_sidecars._detect_nvidia_vram_stats is not _ORIG_DETECT_NVIDIA_VRAM_STATS:
+        vram_stats = local_sidecars._detect_nvidia_vram_stats()
+        return (
+            _format_vram_stats_dict(vram_stats)
+            if isinstance(vram_stats, dict)
+            else empty
+        )
+    if (
+        local_sidecars.detect_nvidia_vram_metrics
+        is not _ORIG_DETECT_NVIDIA_VRAM_METRICS
+    ):
+        metrics = local_sidecars.detect_nvidia_vram_metrics()
+        return _format_vram_stats_dict(metrics) if isinstance(metrics, dict) else empty
+
+    vram_stats = local_sidecars._detect_nvidia_vram_stats()
+    if isinstance(vram_stats, dict) and vram_stats.get("vram_total_mb") is not None:
+        return _format_vram_stats_dict(vram_stats)
+
     metrics = local_sidecars.detect_nvidia_vram_metrics()
     if isinstance(metrics, dict) and metrics.get("vram_total_mb") is not None:
-        return metrics
+        return _format_vram_stats_dict(metrics)
+
     vram_total = local_sidecars._detect_nvidia_vram_mb()
     if vram_total is not None:
         return {
@@ -242,8 +294,11 @@ def _probe_ollama_loaded_details(timeout: float = 0.5) -> List[Dict[str, Any]]:
                 "name": str(name),
                 "engine": "ollama",
                 "status": "resident",
+                "size_bytes": 0,
+                "size_vram_bytes": 0,
                 "vram_mb": 0.0,
                 "size_mb": 0.0,
+                "ram_mb": 0.0,
                 "gpu_offload_pct": 0,
                 "quantization": "",
                 "can_unload": True,
@@ -270,24 +325,49 @@ def _evict_single_ollama_model(model_name: str, timeout: float) -> bool:
 def evict_ollama_loaded_models(
     except_model: Optional[str] = None,
     only_model: Optional[str] = None,
+    target_model: Optional[str] = None,
     timeout: float = 2.0,
 ) -> List[str]:
-    """Evicts resident Ollama models from VRAM/RAM immediately using keep_alive=0."""
+    """Evicts resident Ollama models from VRAM/RAM immediately using keep_alive=0.
+
+    When `target_model` is provided, only that matching resident model is evicted.
+    When `only_model` is provided, only that model is evicted.
+    Otherwise all resident models except `except_model` (if any) are evicted.
+    """
+    target_clean = (target_model or "").strip()
+    if target_clean and (
+        len(target_clean) > 256 or any(ord(c) < 32 for c in target_clean)
+    ):
+        return []
+    only_clean = (only_model or "").strip()
+    if only_clean and (len(only_clean) > 256 or any(ord(c) < 32 for c in only_clean)):
+        return []
     loaded = list_loaded_ollama_models(timeout=1.0)
     except_low = (except_model or "").strip().lower()
-    only_low = (only_model or "").strip().lower()
+    target_low = target_clean.lower()
+    only_low = only_clean.lower()
 
-    candidates = list(loaded)
-    if only_low and not any(m.lower() == only_low for m in candidates):
-        candidates.append(only_model.strip())  # type: ignore[union-attr]
-
-    targets = [
-        m_name
-        for m_name in candidates
-        if m_name
-        and not (except_low and m_name.lower() == except_low)
-        and not (only_low and m_name.lower() != only_low)
-    ]
+    if target_low:
+        targets = [
+            m_name for m_name in loaded if m_name and m_name.lower() == target_low
+        ]
+    elif only_low:
+        candidates = list(loaded)
+        if not any(m.lower() == only_low for m in candidates):
+            candidates.append(only_clean)
+        targets = [
+            m_name
+            for m_name in candidates
+            if m_name
+            and not (except_low and m_name.lower() == except_low)
+            and m_name.lower() == only_low
+        ]
+    else:
+        targets = [
+            m_name
+            for m_name in loaded
+            if m_name and not (except_low and m_name.lower() == except_low)
+        ]
     if not targets:
         return []
     if len(targets) == 1:
@@ -306,6 +386,50 @@ def evict_ollama_loaded_models(
             if _safe_future_result(fut, False):
                 evicted.append(m_name)
     return evicted
+
+
+def eject_resident_model(
+    model: str = "",
+    engine: str = "ollama",
+    eject_all: bool = False,
+    sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
+) -> Dict[str, Any]:
+    """Evicts a single resident model/engine or all resident local models without clearing unrelated state.
+
+    Single-model eviction never stops unrelated sidecars or trims host RAM working sets.
+    """
+    mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
+    eng = (engine or "ollama").strip().lower()
+    evicted_models: List[str] = []
+    stopped_llama = False
+
+    if eject_all:
+        evicted_models = evict_ollama_loaded_models()
+        if (
+            mgr.is_llama_server_running(timeout=0.4)
+            or getattr(mgr, "_llama_proc", None) is not None
+        ):
+            mgr.stop_llama_server()
+            stopped_llama = True
+    elif eng == "llama.cpp":
+        if (
+            mgr.is_llama_server_running(timeout=0.4)
+            or getattr(mgr, "_llama_proc", None) is not None
+        ):
+            mgr.stop_llama_server()
+            stopped_llama = True
+    elif eng == "ollama":
+        evicted_models = evict_ollama_loaded_models(target_model=model)
+
+    if evicted_models or stopped_llama:
+        time.sleep(0.25)
+
+    status = get_memory_optimizer_status(sidecar_mgr=mgr, include_top_apps=False)
+    return {
+        "evicted_models": evicted_models,
+        "stopped_llama": stopped_llama,
+        "status": status,
+    }
 
 
 _LINUX_EXCLUDED_PROCS = {
@@ -481,11 +605,24 @@ def prepare_memory_for_engine(
     if include_post_telemetry:
         after = get_host_ram_stats()
         freed_mb = round(max(0.0, after["avail_ram_mb"] - before["avail_ram_mb"]), 1)
-        vram_mb = local_sidecars._detect_nvidia_vram_mb()
+        vram_stats = local_sidecars._detect_nvidia_vram_stats()
+        vram_total_mb = (
+            vram_stats["vram_total_mb"]
+            if isinstance(vram_stats, dict)
+            else local_sidecars._detect_nvidia_vram_mb()
+        )
+        vram_used_mb = (
+            vram_stats.get("vram_used_mb") if isinstance(vram_stats, dict) else None
+        )
+        vram_free_mb = (
+            vram_stats.get("vram_free_mb") if isinstance(vram_stats, dict) else None
+        )
     else:
         after = before
         freed_mb = 0.0
-        vram_mb = None
+        vram_total_mb = None
+        vram_used_mb = None
+        vram_free_mb = None
 
     advisory = ""
     if after["avail_ram_mb"] < 1500.0:
@@ -500,7 +637,10 @@ def prepare_memory_for_engine(
         "avail_ram_mb": after["avail_ram_mb"],
         "total_ram_mb": after["total_ram_mb"],
         "memory_load_pct": after["memory_load_pct"],
-        "vram_mb": vram_mb,
+        "vram_mb": vram_total_mb,
+        "vram_total_mb": vram_total_mb,
+        "vram_used_mb": vram_used_mb,
+        "vram_free_mb": vram_free_mb,
         "freed_mb": freed_mb,
         "actions": actions,
         "advisory": advisory,
@@ -520,12 +660,40 @@ def _build_engine_inventory(
     llama_up: bool,
     ollama_details: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """Assembles structured engine inventory and summary lists from probe results."""
+    """Assembles structured engine inventory, resident model list, and summary lists from probe results."""
     sd_proc = getattr(mgr, "_sd_proc", None)
     sd_up = bool(sd_proc is not None and getattr(sd_proc, "poll", lambda: 0)() is None)
     ollama_loaded = [
         str(m["name"]) for m in ollama_details if isinstance(m, dict) and m.get("name")
     ]
+
+    resident_models: List[Dict[str, Any]] = []
+    for m in ollama_details:
+        if isinstance(m, dict) and m.get("name"):
+            resident_models.append(
+                {
+                    "name": m["name"],
+                    "engine": "ollama",
+                    "vram_mb": m.get("vram_mb", 0.0),
+                    "size_mb": m.get("size_mb", 0.0),
+                    "ram_mb": m.get("ram_mb", 0.0),
+                    "status": "resident",
+                }
+            )
+    if llama_up:
+        llama_label = (
+            str(getattr(mgr, "_active_model_name", "") or "").strip() or "Bonsai 2.5"
+        )
+        resident_models.append(
+            {
+                "name": f"llama.cpp ({llama_label})",
+                "engine": "llama.cpp",
+                "vram_mb": None,
+                "size_mb": None,
+                "ram_mb": None,
+                "status": "running",
+            }
+        )
 
     active_engines: List[str] = []
     engines: List[Dict[str, Any]] = []
@@ -543,7 +711,9 @@ def _build_engine_inventory(
 
     if llama_up:
         llama_model = str(
-            getattr(mgr, "_active_llama_model", "") or "llama.cpp sidecar"
+            getattr(mgr, "_active_llama_model", "")
+            or getattr(mgr, "_active_model_name", "")
+            or "llama.cpp sidecar"
         )
         engines.append(
             {
@@ -607,6 +777,8 @@ def _build_engine_inventory(
         "sd_running": sd_up,
         "ollama_loaded_models": ollama_loaded,
         "ollama_details": ollama_details,
+        "ollama_models_detail": ollama_details,
+        "resident_models": resident_models,
         "active_engines": active_engines,
         "engines": engines,
     }
@@ -882,6 +1054,17 @@ class RuntimeLifecycleManager:
         vram_used_mb = vram_metrics.get("vram_used_mb")
         vram_free_mb = vram_metrics.get("vram_free_mb")
         vram_used_pct = float(vram_metrics.get("vram_used_pct") or 0.0)
+        if vram_total_mb is not None and vram_used_mb is None:
+            ollama_vram_sum = round(
+                sum(float(m.get("vram_mb") or 0.0) for m in ollama_details), 1
+            )
+            vram_used_mb = min(float(vram_total_mb), ollama_vram_sum)
+            vram_free_mb = round(max(0.0, float(vram_total_mb) - vram_used_mb), 1)
+            if float(vram_total_mb) > 0:
+                vram_used_pct = round(
+                    min(100.0, max(0.0, (vram_used_mb / float(vram_total_mb)) * 100.0)),
+                    1,
+                )
 
         return {
             **ram,
@@ -893,6 +1076,8 @@ class RuntimeLifecycleManager:
             "llama_running": inv["llama_running"],
             "sd_running": inv["sd_running"],
             "ollama_loaded_models": inv["ollama_loaded_models"],
+            "ollama_models_detail": inv["ollama_models_detail"],
+            "resident_models": inv["resident_models"],
             "active_engines": inv["active_engines"],
             "engines": inv["engines"],
             "state": lc["state"],
