@@ -315,14 +315,26 @@ const chatDropOverlay = document.getElementById("chat-drop-overlay");
 // Chat History & Saved Sessions DOM
 const chatHistorySidebar = document.getElementById("chat-history-sidebar");
 const btnNewChat = document.getElementById("btn-new-chat");
+const chatHistorySearchInput = document.getElementById("chat-history-search");
+const btnClearChatSearch = document.getElementById("btn-clear-chat-search");
 const chatHistoryList = document.getElementById("chat-history-list");
+const btnExportAllHistory = document.getElementById("btn-export-all-history");
 const btnClearAllHistory = document.getElementById("btn-clear-all-history");
 const btnToggleChatHistory = document.getElementById("btn-toggle-chat-history");
+const chatSessionIndicator = document.getElementById("chat-session-indicator");
 const currentChatTitle = document.getElementById("current-chat-title");
+const btnExportCurrentChat = document.getElementById("btn-export-current-chat");
+const chatHeaderExportMenu = document.getElementById("chat-header-export-menu");
 
 let currentChatAttachments = [];
 let chatSessions = [];
 let activeSessionId = null;
+let chatHistorySearchQuery = "";
+let editingSessionId = null;
+let activeRowExportMenu = null;
+let activeRowExportRow = null;
+let lastSidebarClickId = null;
+let lastSidebarClickAt = 0;
 
 // Projects DOM
 const createProjectForm = document.getElementById("create-project-form");
@@ -4197,7 +4209,10 @@ function initChatHistory() {
   try {
     const raw = localStorage.getItem("pai_chat_sessions");
     if (raw) {
-      chatSessions = JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      chatSessions = Array.isArray(parsed)
+        ? parsed.filter(s => s && typeof s === "object" && typeof s.id === "string")
+        : [];
     }
   } catch (e) {
     console.warn("Could not read stored chat sessions:", e);
@@ -4260,9 +4275,81 @@ function initChatHistory() {
     setChatHistoryCollapsed(true, { persist: window.innerWidth > 900 });
   });
 
+  // Live search input
+  if (chatHistorySearchInput) {
+    chatHistorySearchInput.addEventListener("input", () => {
+      chatHistorySearchQuery = chatHistorySearchInput.value || "";
+      btnClearChatSearch?.classList.toggle("hidden", !chatHistorySearchQuery);
+      closeAllChatExportMenus();
+      renderChatHistorySidebar();
+    });
+    chatHistorySearchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && chatHistorySearchInput.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        clearChatHistorySearch();
+      }
+    });
+  }
+  btnClearChatSearch?.addEventListener("click", () => {
+    clearChatHistorySearch();
+    chatHistorySearchInput?.focus();
+  });
+
+  // Bulk export all sessions as JSON
+  btnExportAllHistory?.addEventListener("click", () => {
+    closeAllChatExportMenus();
+    exportAllChatSessions();
+  });
+
+  // Inline rename from #current-chat-title in chat header
+  if (currentChatTitle) {
+    currentChatTitle.addEventListener("click", () => startHeaderTitleRename());
+    currentChatTitle.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " " || e.key === "F2") {
+        e.preventDefault();
+        startHeaderTitleRename();
+      }
+    });
+  }
+
+  // Header single-chat export dropdown
+  if (btnExportCurrentChat && chatHeaderExportMenu) {
+    btnExportCurrentChat.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = chatHeaderExportMenu.classList.contains("hidden");
+      closeAllChatExportMenus();
+      if (willOpen) {
+        chatHeaderExportMenu.classList.remove("hidden");
+        btnExportCurrentChat.setAttribute("aria-expanded", "true");
+      }
+    });
+    btnExportCurrentChat.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        closeAllChatExportMenus();
+        chatHeaderExportMenu.classList.remove("hidden");
+        btnExportCurrentChat.setAttribute("aria-expanded", "true");
+        chatHeaderExportMenu.querySelector(".chat-export-menu-item")?.focus();
+      }
+    });
+    chatHeaderExportMenu.addEventListener("click", (e) => {
+      const itemBtn = e.target.closest(".chat-export-menu-item");
+      if (!itemBtn) return;
+      e.stopPropagation();
+      const fmt = itemBtn.getAttribute("data-export-format") || "md";
+      closeAllChatExportMenus();
+      exportChatSession(activeSessionId, fmt);
+    });
+    chatHeaderExportMenu.addEventListener("keydown", (e) => {
+      handleExportMenuKeydown(e, chatHeaderExportMenu, btnExportCurrentChat);
+    });
+  }
+
   // Auto-collapse overlay drawer when snapping into compact viewport or clicking outside / Escape
   let lastNarrowMode = window.innerWidth <= 900;
   window.addEventListener("resize", () => {
+    closeAllChatExportMenus();
     const isNarrow = window.innerWidth <= 900;
     if (isNarrow && !lastNarrowMode && chatHistorySidebar) {
       setChatHistoryCollapsed(true);
@@ -4271,6 +4358,16 @@ function initChatHistory() {
   });
 
   document.addEventListener("click", (e) => {
+    if (activeRowExportMenu && !activeRowExportMenu.contains(e.target)) {
+      closeAllChatExportMenus();
+    } else if (
+      chatHeaderExportMenu &&
+      !chatHeaderExportMenu.classList.contains("hidden") &&
+      !chatHeaderExportMenu.contains(e.target) &&
+      !btnExportCurrentChat?.contains(e.target)
+    ) {
+      closeAllChatExportMenus();
+    }
     if (window.innerWidth <= 900 && chatHistorySidebar && !chatHistorySidebar.classList.contains("collapsed")) {
       if (!chatHistorySidebar.contains(e.target) && !btnToggleChatHistory?.contains(e.target)) {
         setChatHistoryCollapsed(true);
@@ -4280,6 +4377,14 @@ function initChatHistory() {
 
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (hasOpenChatExportMenu()) {
+      e.preventDefault();
+      closeAllChatExportMenus();
+      return;
+    }
+    if (editingSessionId) {
+      return;
+    }
     if (window.innerWidth > 900 || !chatHistorySidebar || chatHistorySidebar.classList.contains("collapsed")) return;
     const hasOpenModal = Boolean(
       document.querySelector('.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)')
@@ -4293,6 +4398,7 @@ function initChatHistory() {
   });
 
   btnNewChat?.addEventListener("click", () => {
+    clearChatHistorySearch(false);
     createNewChatSession();
     if (window.innerWidth <= 900) {
       setChatHistoryCollapsed(true);
@@ -4315,6 +4421,7 @@ function initChatHistory() {
   });
 
   btnToggleChatHistory?.addEventListener("click", () => {
+    closeAllChatExportMenus();
     if (chatHistorySidebar) {
       setChatHistoryCollapsed(!chatHistorySidebar.classList.contains("collapsed"), { persist: true });
     }
@@ -5227,6 +5334,17 @@ function regenerateAssistantMessage(msgEl, promptForRetry) {
   });
 }
 
+function clearChatHistorySearch(rerender = true) {
+  chatHistorySearchQuery = "";
+  if (chatHistorySearchInput) {
+    chatHistorySearchInput.value = "";
+  }
+  btnClearChatSearch?.classList.add("hidden");
+  if (rerender) {
+    renderChatHistorySidebar();
+  }
+}
+
 function createNewChatSession(render = true) {
   const newId = "session_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6);
   const newSession = {
@@ -5234,6 +5352,8 @@ function createNewChatSession(render = true) {
     title: "New Conversation",
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
+    pinned: false,
+    titleEdited: false,
     messages: []
   };
   chatSessions.unshift(newSession);
@@ -5440,6 +5560,9 @@ function deleteChatSession(id, e) {
 }
 
 function clearAllChatSessions() {
+  closeAllChatExportMenus();
+  editingSessionId = null;
+  clearChatHistorySearch(false);
   chatSessions = [];
   saveChatSessions();
   fetch(`${API_BASE}/api/chat/attachments/delete`, {
@@ -5520,6 +5643,8 @@ function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options =
       title: "New Conversation",
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
+      pinned: false,
+      titleEdited: false,
       messages: []
     };
     chatSessions.unshift(session);
@@ -5533,7 +5658,7 @@ function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options =
   session.messages.push(assistantRecord);
   session.updatedAt = new Date().toISOString();
 
-  if (session.title === "New Conversation" || session.messages.filter(m => m.role === 'user').length <= 1) {
+  if (!session.titleEdited && (session.title === "New Conversation" || session.messages.filter(m => m.role === 'user').length <= 1)) {
     let clean = (userRecord.text || "").replace(/^[\/\#\*\-\s]+/, "").trim();
     if (clean.length > 28) {
       clean = clean.substring(0, 28) + "...";
@@ -5709,8 +5834,507 @@ async function reconcileBackendChatJobs() {
   }
 }
 
+function getSessionSortTimestamp(session) {
+  const raw = (session && (session.updatedAt || session.createdAt)) || "";
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function sortSessionsByUpdatedDesc(a, b) {
+  return getSessionSortTimestamp(b) - getSessionSortTimestamp(a);
+}
+
+function matchesChatSearch(session, query) {
+  const q = (query || "").trim().toLowerCase();
+  if (!q) return true;
+  if (typeof session.title === "string" && session.title.toLowerCase().includes(q)) {
+    return true;
+  }
+  if (Array.isArray(session.messages)) {
+    return session.messages.some(m => m && typeof m.text === "string" && m.text.toLowerCase().includes(q));
+  }
+  return false;
+}
+
+function togglePinChatSession(id, e) {
+  e?.stopPropagation();
+  closeAllChatExportMenus();
+  const session = chatSessions.find(s => s.id === id);
+  if (!session) return;
+  session.pinned = !Boolean(session.pinned);
+  saveChatSessions();
+  renderChatHistorySidebar();
+  showToast(session.pinned ? "Conversation pinned" : "Conversation unpinned", "info");
+}
+
+function renameChatSession(id, rawTitle) {
+  const session = chatSessions.find(s => s.id === id);
+  if (!session) return false;
+  const trimmed = (rawTitle || "").trim();
+  if (!trimmed) return false;
+  session.title = trimmed;
+  session.titleEdited = true;
+  if (currentChatTitle && session.id === activeSessionId) {
+    currentChatTitle.textContent = session.title;
+  }
+  saveChatSessions();
+  renderChatHistorySidebar();
+  return true;
+}
+
+function startSidebarRename(sessionId) {
+  closeAllChatExportMenus();
+  const session = chatSessions.find(s => s.id === sessionId);
+  if (!session) return;
+  editingSessionId = sessionId;
+  renderChatHistorySidebar();
+  const input = chatHistoryList?.querySelector(".chat-history-rename-input");
+  if (input) {
+    input.focus();
+    input.select();
+  }
+}
+
+function startHeaderTitleRename() {
+  if (!currentChatTitle || !chatSessionIndicator) return;
+  if (chatSessionIndicator.querySelector(".current-chat-title-input")) return;
+  const session = chatSessions.find(s => s.id === activeSessionId);
+  if (!session) return;
+
+  closeAllChatExportMenus();
+  const originalTitle = session.title || "New Conversation";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "current-chat-title-input";
+  input.value = originalTitle;
+  input.setAttribute("aria-label", "Edit current conversation title");
+  input.maxLength = 120;
+
+  currentChatTitle.classList.add("hidden");
+  chatSessionIndicator.appendChild(input);
+  input.focus();
+  input.select();
+
+  let finished = false;
+  const cleanup = (restoreFocus = false) => {
+    if (input.parentNode) input.remove();
+    currentChatTitle.classList.remove("hidden");
+    if (restoreFocus) currentChatTitle.focus();
+  };
+  const commit = () => {
+    if (finished) return;
+    finished = true;
+    const next = input.value.trim();
+    cleanup(false);
+    if (next && next !== originalTitle) {
+      renameChatSession(session.id, next);
+      showToast("Conversation renamed", "info");
+    } else if (next) {
+      session.titleEdited = true;
+      saveChatSessions();
+    }
+  };
+  const cancel = () => {
+    if (finished) return;
+    finished = true;
+    cleanup(true);
+  };
+
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      commit();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      cancel();
+    }
+  });
+  input.addEventListener("blur", () => commit());
+}
+
+function sanitizeExportFilename(rawName, fallback = "hugur-chat") {
+  let cleaned = String(rawName || "")
+    .replace(/[\x00-\x1f\x7f]/g, "")
+    .replace(/[\/\\<>:"|?*]+/g, "-")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^[\.\-\s]+|[\.\-\s]+$/g, "");
+  if (cleaned.length > 64) {
+    cleaned = cleaned.substring(0, 64).replace(/[\.\-]+$/, "");
+  }
+  return cleaned || fallback;
+}
+
+function stripBase64ImagesFromMarkdown(text) {
+  if (typeof text !== "string") return "";
+  return text
+    .replace(/!\[([^\]]*)\]\(data:image\/[^)]+\)/gi, (_m, alt) => `[Image omitted${alt ? `: ${alt}` : ""}]`)
+    .replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+/gi, "[image data omitted]");
+}
+
+function formatSessionAsMarkdown(session) {
+  const title = session.title || "New Conversation";
+  const lines = [
+    `# ${title}`,
+    "",
+    `- **Session ID:** ${session.id || ""}`,
+    `- **Created:** ${session.createdAt || "Unknown"}`,
+    `- **Updated:** ${session.updatedAt || "Unknown"}`,
+    `- **Pinned:** ${session.pinned ? "Yes" : "No"}`,
+    "",
+    "---",
+    ""
+  ];
+
+  const messages = Array.isArray(session.messages) ? session.messages : [];
+  if (messages.length === 0) {
+    lines.push("_No messages in this conversation._", "");
+    return lines.join("\n");
+  }
+
+  messages.forEach(msg => {
+    if (!msg || typeof msg !== "object") return;
+    const roleLabel = msg.role === "user" ? "User" : (msg.role === "assistant" ? "Assistant" : String(msg.role || "Message"));
+    const ts = msg.timestamp ? ` (${msg.timestamp})` : "";
+    lines.push(`## ${roleLabel}${ts}`, "");
+
+    if (msg.is_image) {
+      const caption = stripBase64ImagesFromMarkdown(msg.text || "").trim();
+      const fileLabel = msg.filename ? `: ${msg.filename}` : "";
+      lines.push(`_[Generated image${fileLabel} — binary image data omitted]_`);
+      if (caption) lines.push("", caption);
+    } else {
+      const body = stripBase64ImagesFromMarkdown(msg.text || "").trim();
+      lines.push(body || "_(empty message)_");
+    }
+
+    if (Array.isArray(msg.attachments) && msg.attachments.length > 0) {
+      const names = msg.attachments
+        .map(att => (att && (att.name || att.filename)) || "attachment")
+        .filter(Boolean);
+      if (names.length > 0) {
+        lines.push("", `_Attachments: ${names.join(", ")}_`);
+      }
+    }
+
+    lines.push("");
+  });
+
+  return lines.join("\n");
+}
+
+function formatSessionAsJson(session) {
+  const payload = {
+    id: session.id,
+    title: session.title || "New Conversation",
+    createdAt: session.createdAt || null,
+    updatedAt: session.updatedAt || null,
+    pinned: Boolean(session.pinned),
+    titleEdited: Boolean(session.titleEdited),
+    exportedAt: new Date().toISOString(),
+    messages: Array.isArray(session.messages) ? session.messages : []
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+function formatAllSessionsAsJson(sessions) {
+  const payload = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    sessionCount: Array.isArray(sessions) ? sessions.length : 0,
+    sessions: Array.isArray(sessions) ? sessions : []
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+function triggerBlobDownload(content, filename, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const a = document.createElement("a");
+  const url = URL.createObjectURL(blob);
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function exportChatSession(sessionId, format = "md") {
+  const session = chatSessions.find(s => s.id === sessionId);
+  if (!session) {
+    showToast("No conversation selected to export.", "info");
+    return;
+  }
+  const baseName = sanitizeExportFilename(session.title, "hugur-chat");
+  if (format === "json") {
+    const jsonText = formatSessionAsJson(session);
+    triggerBlobDownload(jsonText, `${baseName}.json`, "application/json;charset=utf-8");
+    showToast(`Exported "${session.title || "Conversation"}" as JSON`, "success");
+  } else {
+    const mdText = formatSessionAsMarkdown(session);
+    triggerBlobDownload(mdText, `${baseName}.md`, "text/markdown;charset=utf-8");
+    showToast(`Exported "${session.title || "Conversation"}" as Markdown`, "success");
+  }
+}
+
+function exportAllChatSessions() {
+  if (!Array.isArray(chatSessions) || chatSessions.length === 0) {
+    showToast("No saved conversations to export.", "info");
+    return;
+  }
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const filename = sanitizeExportFilename(`hugur-chats-backup-${dateTag}`, "hugur-chats-backup") + ".json";
+  const jsonText = formatAllSessionsAsJson(chatSessions);
+  triggerBlobDownload(jsonText, filename, "application/json;charset=utf-8");
+  showToast(`Exported ${chatSessions.length} saved conversation${chatSessions.length === 1 ? "" : "s"} as JSON`, "success");
+}
+
+function hasOpenChatExportMenu() {
+  return Boolean(
+    activeRowExportMenu ||
+    (chatHeaderExportMenu && !chatHeaderExportMenu.classList.contains("hidden"))
+  );
+}
+
+function closeAllChatExportMenus() {
+  if (chatHeaderExportMenu && !chatHeaderExportMenu.classList.contains("hidden")) {
+    chatHeaderExportMenu.classList.add("hidden");
+    btnExportCurrentChat?.setAttribute("aria-expanded", "false");
+  }
+  if (activeRowExportMenu) {
+    activeRowExportMenu.remove();
+    activeRowExportMenu = null;
+  }
+  if (activeRowExportRow) {
+    activeRowExportRow.classList.remove("menu-open");
+    const trigger = activeRowExportRow.querySelector(".btn-export-session");
+    trigger?.setAttribute("aria-expanded", "false");
+    activeRowExportRow = null;
+  }
+}
+
+function handleExportMenuKeydown(e, menuEl, triggerEl) {
+  const items = Array.from(menuEl.querySelectorAll(".chat-export-menu-item"));
+  if (!items.length) return;
+  const idx = items.indexOf(document.activeElement);
+  if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    closeAllChatExportMenus();
+    triggerEl?.focus();
+  } else if (e.key === "ArrowDown") {
+    e.preventDefault();
+    items[(idx + 1) % items.length].focus();
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    items[(idx - 1 + items.length) % items.length].focus();
+  }
+}
+
+function openRowExportMenu(sessionId, triggerBtn, rowEl) {
+  const wasSame = activeRowExportRow === rowEl && activeRowExportMenu;
+  closeAllChatExportMenus();
+  if (wasSame) return;
+
+  const menu = document.createElement("div");
+  menu.className = "chat-export-menu floating";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", "Export conversation format");
+  menu.innerHTML = `
+    <button type="button" class="chat-export-menu-item" data-export-format="md" role="menuitem" aria-label="Export as Markdown">
+      <span>Export as Markdown (.md)</span>
+    </button>
+    <button type="button" class="chat-export-menu-item" data-export-format="json" role="menuitem" aria-label="Export as JSON">
+      <span>Export as JSON (.json)</span>
+    </button>
+  `;
+
+  document.body.appendChild(menu);
+  const rect = triggerBtn.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  let left = rect.left;
+  let top = rect.bottom + 4;
+  if (left + menuRect.width > window.innerWidth - 8) {
+    left = Math.max(8, window.innerWidth - menuRect.width - 8);
+  }
+  if (top + menuRect.height > window.innerHeight - 8) {
+    top = Math.max(8, rect.top - menuRect.height - 4);
+  }
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+
+  activeRowExportMenu = menu;
+  activeRowExportRow = rowEl;
+  rowEl.classList.add("menu-open");
+  triggerBtn.setAttribute("aria-expanded", "true");
+
+  menu.addEventListener("click", (e) => {
+    const itemBtn = e.target.closest(".chat-export-menu-item");
+    if (!itemBtn) return;
+    e.stopPropagation();
+    const fmt = itemBtn.getAttribute("data-export-format") || "md";
+    closeAllChatExportMenus();
+    exportChatSession(sessionId, fmt);
+  });
+  menu.addEventListener("keydown", (e) => {
+    handleExportMenuKeydown(e, menu, triggerBtn);
+  });
+}
+
+function createChatHistoryItemElement(session) {
+  const isRunning = isSessionGenerating(session.id);
+  const isPinned = Boolean(session.pinned);
+  const isEditing = editingSessionId === session.id;
+  const item = document.createElement("div");
+  item.className = `chat-history-item${session.id === activeSessionId ? " active" : ""}${isPinned ? " pinned" : ""}${isEditing ? " editing" : ""}`;
+  item.dataset.sessionId = session.id;
+  item.title = session.title || "Conversation";
+
+  if (isEditing) {
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "chat-history-rename-input";
+    input.value = session.title || "New Conversation";
+    input.setAttribute("aria-label", "Rename conversation");
+    input.maxLength = 120;
+
+    let finished = false;
+    const commit = () => {
+      if (finished) return;
+      finished = true;
+      const next = input.value.trim();
+      const prev = session.title || "New Conversation";
+      editingSessionId = null;
+      if (next && next !== prev) {
+        renameChatSession(session.id, next);
+        showToast("Conversation renamed", "info");
+      } else {
+        if (next) {
+          session.titleEdited = true;
+          saveChatSessions();
+        }
+        renderChatHistorySidebar();
+      }
+    };
+    const cancel = () => {
+      if (finished) return;
+      finished = true;
+      editingSessionId = null;
+      renderChatHistorySidebar();
+    };
+
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        commit();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        cancel();
+      }
+    });
+    input.addEventListener("blur", () => commit());
+    item.appendChild(input);
+    return item;
+  }
+
+  const sessionTitle = session.title || "New Conversation";
+  const leadingIcon = isPinned
+    ? `<svg class="chat-history-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg>`
+    : `<svg class="chat-history-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>`;
+
+  const safeTitle = escapeHtml(session.title || "New Conversation");
+  item.innerHTML = `
+    <button type="button" class="chat-history-item-content chat-history-select-btn" title="${safeTitle}" ${isActive ? 'aria-current="page"' : ""}>
+      ${leadingIcon}
+      <span class="chat-history-item-title">${safeTitle}</span>
+    </button>
+    <div class="chat-history-item-actions">
+      ${isRunning ? `<span class="chat-generating-spinner" title="AI thinking & generating in background..." aria-label="Generating response"></span>` : ""}
+      <div class="chat-history-row-buttons">
+        <button type="button" class="btn-session-action btn-pin-session${isPinned ? " is-pinned" : ""}" title="${isPinned ? "Unpin conversation" : "Pin conversation"}" aria-label="${isPinned ? "Unpin conversation" : "Pin conversation"}" aria-pressed="${isPinned ? "true" : "false"}">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="${isPinned ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 17v5"></path>
+            <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path>
+          </svg>
+        </button>
+        <button type="button" class="btn-session-action btn-rename-session" title="Rename conversation" aria-label="Rename conversation">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 20h9"></path>
+            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+          </svg>
+        </button>
+        <button type="button" class="btn-session-action btn-export-session" title="Export conversation" aria-label="Export conversation" aria-haspopup="menu" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+        </button>
+        ${renderAccessibleIconButtonHtml({
+          label: `Delete conversation: ${sessionTitle}`,
+          title: "Delete conversation",
+          className: "btn-session-action btn-delete-session",
+          iconHtml: `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`,
+        })}
+      </div>
+    </div>
+  `;
+
+  const btnSelect = item.querySelector(".chat-history-select-btn");
+  btnSelect?.addEventListener("click", () => {
+    const now = Date.now();
+    if (lastSidebarClickId === session.id && (now - lastSidebarClickAt) < 380) {
+      lastSidebarClickId = null;
+      lastSidebarClickAt = 0;
+      startSidebarRename(session.id);
+      return;
+    }
+    lastSidebarClickId = session.id;
+    lastSidebarClickAt = now;
+    switchChatSession(session.id);
+  });
+
+  btnSelect?.addEventListener("dblclick", (e) => {
+    e.stopPropagation();
+    startSidebarRename(session.id);
+  });
+
+  item.addEventListener("keydown", (e) => {
+    if (e.key === "F2") {
+      e.preventDefault();
+      startSidebarRename(session.id);
+    }
+  });
+
+  const btnPin = item.querySelector(".btn-pin-session");
+  btnPin?.addEventListener("click", (e) => togglePinChatSession(session.id, e));
+
+  const btnRename = item.querySelector(".btn-rename-session");
+  btnRename?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    startSidebarRename(session.id);
+  });
+
+  const btnExport = item.querySelector(".btn-export-session");
+  btnExport?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openRowExportMenu(session.id, btnExport, item);
+  });
+
+  const btnDel = item.querySelector(".btn-delete-session");
+  btnDel?.addEventListener("click", (e) => deleteChatSession(session.id, e));
+
+  return item;
+}
+
 function renderChatHistorySidebar() {
   if (!chatHistoryList) return;
+  closeAllChatExportMenus();
   chatHistoryList.innerHTML = "";
 
   if (!chatSessions || chatSessions.length === 0) {
@@ -5718,38 +6342,40 @@ function renderChatHistorySidebar() {
     return;
   }
 
-  chatSessions.forEach(session => {
-    const isRunning = isSessionGenerating(session.id);
-    const isActive = session.id === activeSessionId;
-    const sessionTitle = session.title || "New Conversation";
-    const item = document.createElement("div");
-    item.className = `chat-history-item ${isActive ? "active" : ""}`;
+  const filtered = chatSessions.filter(s => matchesChatSearch(s, chatHistorySearchQuery));
+  if (filtered.length === 0) {
+    chatHistoryList.innerHTML = `<div class="chat-history-empty" style="padding: 16px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;">No matching conversations</div>`;
+    return;
+  }
 
-    item.innerHTML = `
-      <button type="button" class="chat-history-item-content chat-history-select-btn" title="${escapeHtml(sessionTitle)}" ${isActive ? 'aria-current="page"' : ""}>
-        <svg class="chat-history-item-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
-        </svg>
-        <span class="chat-history-item-title">${escapeHtml(sessionTitle)}</span>
-      </button>
-      <div class="chat-history-item-actions">
-        ${isRunning ? `<span class="chat-generating-spinner" title="AI thinking & generating in background..." aria-label="Generating response"></span>` : ""}
-        ${renderAccessibleIconButtonHtml({
-          label: `Delete conversation: ${sessionTitle}`,
-          title: "Delete conversation",
-          className: "btn-delete-session",
-          iconHtml: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`,
-        })}
-      </div>
-    `;
+  const pinnedSessions = filtered.filter(s => Boolean(s.pinned)).sort(sortSessionsByUpdatedDesc);
+  const unpinnedSessions = filtered.filter(s => !Boolean(s.pinned)).sort(sortSessionsByUpdatedDesc);
 
-    const btnSelect = item.querySelector(".chat-history-select-btn");
-    btnSelect?.addEventListener("click", () => switchChatSession(session.id));
-    const btnDel = item.querySelector(".btn-delete-session");
-    btnDel?.addEventListener("click", (e) => deleteChatSession(session.id, e));
+  if (pinnedSessions.length > 0) {
+    const pinnedHeader = document.createElement("div");
+    pinnedHeader.className = "chat-history-group-header";
+    pinnedHeader.dataset.group = "pinned";
+    pinnedHeader.textContent = "Pinned";
+    chatHistoryList.appendChild(pinnedHeader);
 
-    chatHistoryList.appendChild(item);
-  });
+    pinnedSessions.forEach(session => {
+      chatHistoryList.appendChild(createChatHistoryItemElement(session));
+    });
+  }
+
+  if (unpinnedSessions.length > 0) {
+    if (pinnedSessions.length > 0) {
+      const savedHeader = document.createElement("div");
+      savedHeader.className = "chat-history-group-header";
+      savedHeader.dataset.group = "saved";
+      savedHeader.textContent = "Saved Chats";
+      chatHistoryList.appendChild(savedHeader);
+    }
+
+    unpinnedSessions.forEach(session => {
+      chatHistoryList.appendChild(createChatHistoryItemElement(session));
+    });
+  }
 }
 
 function setupChat() {
@@ -6046,13 +6672,15 @@ function setupChat() {
         title: promptToSend.substring(0, 28) || "New Conversation",
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
+        pinned: false,
+        titleEdited: false,
         messages: []
       };
       chatSessions.unshift(currentSession);
     }
     currentSession.messages.push(userMsgRecord);
     currentSession.updatedAt = new Date().toISOString();
-    if (currentSession.title === "New Conversation" || currentSession.messages.filter(m => m.role === 'user').length <= 1) {
+    if (!currentSession.titleEdited && (currentSession.title === "New Conversation" || currentSession.messages.filter(m => m.role === 'user').length <= 1)) {
       let clean = promptToSend.replace(/^[\/\#\*\-\s]+/, "").trim();
       if (clean.length > 28) clean = clean.substring(0, 28) + "...";
       currentSession.title = clean || "Conversation";
