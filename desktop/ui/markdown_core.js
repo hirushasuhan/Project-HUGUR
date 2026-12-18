@@ -1,0 +1,706 @@
+/**
+ * HUGUR Studio Shared Markdown & Hybrid OpenUI Parser Core
+ *
+ * Pure computation module usable from:
+ * - Main UI thread (via <script src="markdown_core.js">)
+ * - Dedicated local Web Worker (via importScripts("markdown_core.js"))
+ * - Node.js test/benchmark harnesses (via CommonJS exports)
+ *
+ * Preserves all FINDING-09 (sanitizeUrl, escapeHtml) and T55 (stripScriptsMarker)
+ * security controls without accessing network or host APIs.
+ */
+(function (global) {
+  "use strict";
+
+  const _OPENUI_FENCE_START = /^```(?:openui-lang|openui)\s*$/i;
+  const _FENCE_CLOSE = /^```\s*$/;
+  const _SCRIPTS_MARKER_RE = /^\]\]>openui:scripts\b[\s\S]*$/m;
+
+  // Sanitizes external URLs before inserting into anchor href attributes (FINDING-09)
+  function sanitizeUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== "string") return "#";
+    const trimmed = rawUrl.trim();
+    const lower = trimmed.toLowerCase();
+    if (lower.startsWith("javascript:") || lower.startsWith("vbscript:") || lower.startsWith("data:")) {
+      return "#";
+    }
+    if (/^(https?:|mailto:|file:|\/|\.\/|#)/i.test(trimmed)) {
+      return trimmed;
+    }
+    return "#";
+  }
+
+  function escapeHtml(text) {
+    if (!text) return "";
+    return String(text)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#039;");
+  }
+
+  function _renderColorProgressBar(pct, inverse = false, note = "") {
+    const cleanPct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+    let cls = "meter-good";
+    if (inverse) {
+      cls = cleanPct >= 88 ? "meter-crit" : (cleanPct >= 68 ? "meter-warn" : "meter-good");
+    } else {
+      cls = cleanPct >= 70 ? "meter-good" : (cleanPct >= 40 ? "meter-warn" : "meter-crit");
+    }
+    const safeNote = note ? ` <span class="chat-meter-note">${escapeHtml(note)}</span>` : "";
+    return `<span class="chat-meter-wrap" title="${cleanPct}%"><span class="chat-meter-track"><span class="chat-meter-fill ${cls}" style="width: ${Math.max(4, cleanPct)}%;"></span></span><span class="chat-meter-pct ${cls}">${cleanPct}%</span>${safeNote}</span>`;
+  }
+
+  function _applyInlineMd(rawEscaped) {
+    let s = rawEscaped;
+    // Convert legacy `[#####]` / `[###..]` or colored emoji percentage badges to crisp Red/Yellow/Green bars
+    const barSpans = [];
+    s = s.replace(
+      /(?:<strong>)?(\d{1,3})%(?:<\/strong>)?\s*(?:`)?\[([#.]{3,10})\](?:`)?/gi,
+      (_, pctStr) => {
+        const idx = barSpans.length;
+        barSpans.push(_renderColorProgressBar(parseInt(pctStr, 10), false));
+        return `__COLOR_BAR_${idx}__`;
+      }
+    );
+    s = s.replace(/`?\[(#+)(\.*)\]`?/g, (_, hashes, dots) => {
+      const total = Math.max(1, hashes.length + dots.length);
+      const pct = Math.round((hashes.length / total) * 100);
+      const idx = barSpans.length;
+      barSpans.push(_renderColorProgressBar(pct, false));
+      return `__COLOR_BAR_${idx}__`;
+    });
+    s = s.replace(/(?:🟢|🟡|🔴)\s*(\d{1,3})%(?:\s*\((Strong|Fair|Weak)\))?/gi, (_, pctStr, lbl) => {
+      const idx = barSpans.length;
+      barSpans.push(_renderColorProgressBar(parseInt(pctStr, 10), false, lbl || ""));
+      return `__COLOR_BAR_${idx}__`;
+    });
+    // Inline code first (protect inner chars cleanly)
+    const codeSpans = [];
+    s = s.replace(/`([^`]+)`/g, (_, inner) => {
+      const idx = codeSpans.length;
+      codeSpans.push(`<code class="font-mono-target">${inner}</code>`);
+      return `__INLINE_CODE_${idx}__`;
+    });
+    // Markdown links [text](url)
+    s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, lbl, rawUrl) => {
+      const clean = sanitizeUrl(rawUrl.replace(/&amp;/g, "&"));
+      return `<a href="${escapeHtml(clean)}" target="_blank" rel="noopener noreferrer">${lbl}</a>`;
+    });
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+    s = s.replace(/__INLINE_CODE_(\d+)__/g, (_, idx) => codeSpans[Number(idx)] || "");
+    s = s.replace(/__COLOR_BAR_(\d+)__/g, (_, idx) => barSpans[Number(idx)] || "");
+    return s;
+  }
+
+  function _isMdTableRow(line) {
+    const t = line.trim();
+    return t.startsWith("|") && t.endsWith("|") && t.split("|").length >= 3;
+  }
+
+  function _isMdTableSep(line) {
+    const t = line.trim();
+    if (!t.includes("|") || !t.includes("-")) return false;
+    return /^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(t);
+  }
+
+  function _splitTableCells(line) {
+    const inner = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+    return inner.split("|").map((c) => c.trim());
+  }
+
+  function renderScrollableCodeRegion(contentHtml, options) {
+    const {
+      label = "Scrollable code block",
+      preClass = "",
+      codeClass = "",
+      wrapInCode = false,
+    } = options || {};
+    const normalizedLabel = String(label || "Scrollable code block").trim() || "Scrollable code block";
+    const classes = ["a11y-scroll-region"];
+    if (preClass) {
+      for (const cls of String(preClass).trim().split(/\s+/)) {
+        if (cls && !classes.includes(cls)) classes.push(cls);
+      }
+    }
+    const inner = wrapInCode
+      ? `<code${codeClass ? ` class="${escapeHtml(codeClass)}"` : ""}>${contentHtml}</code>`
+      : contentHtml;
+    return `<pre class="${escapeHtml(classes.join(" "))}" tabindex="0" role="region" aria-label="${escapeHtml(normalizedLabel)}">${inner}</pre>`;
+  }
+
+  function renderAccessibleTable(headersHtml, rowsHtml, options) {
+    const {
+      wrapperClass = "md-table-wrap",
+      tableClass = "md-table",
+      caption = "Data table",
+      ariaLabel = "",
+      ariaLabelledBy = "",
+    } = options || {};
+    const safeCaption = String(caption || "Data table").trim() || "Data table";
+    const wrapClasses = ["a11y-scroll-region"];
+    if (wrapperClass) {
+      for (const cls of String(wrapperClass).trim().split(/\s+/)) {
+        if (cls && !wrapClasses.includes(cls)) wrapClasses.push(cls);
+      }
+    }
+    const regionNameAttr = ariaLabelledBy
+      ? `aria-labelledby="${escapeHtml(String(ariaLabelledBy).trim())}"`
+      : `aria-label="${escapeHtml(String(ariaLabel || safeCaption).trim())}"`;
+    const thead = `<thead><tr>${(Array.isArray(headersHtml) ? headersHtml : []).map((h) => `<th scope="col">${h}</th>`).join("")}</tr></thead>`;
+    const tbody = `<tbody>${(Array.isArray(rowsHtml) ? rowsHtml : []).join("")}</tbody>`;
+    const tableClassAttr = tableClass ? ` class="${escapeHtml(String(tableClass).trim())}"` : "";
+    return `<div class="${escapeHtml(wrapClasses.join(" "))}" tabindex="0" role="region" ${regionNameAttr}><table${tableClassAttr}><caption class="sr-only">${escapeHtml(safeCaption)}</caption>${thead}${tbody}</table></div>`;
+  }
+
+  /**
+   * Parse Markdown text into an ordered array of top-level sanitized HTML block strings.
+   * Joining the returned array with "\n" produces the exact output of formatMarkdown().
+   */
+  function formatMarkdownBlocks(text) {
+    if (!text) return [];
+    // Extract fenced code blocks before escaping/block parsing
+    const codeBlocks = [];
+    const withPlaceholders = String(text).replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
+      const rawLang = (lang || "").trim();
+      const language = escapeHtml(rawLang || "code");
+      const codeRegion = renderScrollableCodeRegion(escapeHtml(code.trim()), {
+        label: rawLang ? `Code block (${rawLang})` : "Code block",
+        wrapInCode: true,
+        codeClass: `language-${rawLang || "code"} font-mono-target`,
+      });
+      const idx = codeBlocks.length;
+      codeBlocks.push(`
+      <div class="code-block-wrapper">
+        <div class="code-block-header">
+          <span class="code-lang font-mono-target">${language}</span>
+          <button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy code block">
+            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+            <span>Copy</span>
+          </button>
+        </div>
+        ${codeRegion}
+      </div>
+    `);
+      return `\n__CODE_BLOCK_${idx}__\n`;
+    });
+
+    const lines = escapeHtml(withPlaceholders).split(/\r?\n/);
+    const out = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const rawLine = lines[i];
+      const trimmed = rawLine.trim();
+
+      if (!trimmed) {
+        i++;
+        continue;
+      }
+
+      const cbMatch = trimmed.match(/^__CODE_BLOCK_(\d+)__$/);
+      if (cbMatch) {
+        out.push(codeBlocks[Number(cbMatch[1])] || "");
+        i++;
+        continue;
+      }
+
+      // Markdown Table
+      if (i + 1 < lines.length && _isMdTableRow(rawLine) && _isMdTableSep(lines[i + 1])) {
+        const headers = _splitTableCells(rawLine);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && _isMdTableRow(lines[i])) {
+          rows.push(_splitTableCells(lines[i]));
+          i++;
+        }
+        const headerCells = headers.map((h) => _applyInlineMd(h));
+        const bodyRows = rows.map((r) => `<tr>${r.map((c, cIdx) => {
+          const hdr = String(headers[cIdx] || "").toLowerCase();
+          const plainCell = String(c || "").replace(/<[^>]+>/g, "").trim();
+          const pctOnly = plainCell.match(/^(\d{1,3}(?:\.\d+)?)%$/);
+          if (pctOnly && /(signal|usage|used|battery|health|load|progress|confidence|score)/.test(hdr)) {
+            const inv = /(usage|used|load)/.test(hdr);
+            return `<td>${_renderColorProgressBar(parseFloat(pctOnly[1]), inv)}</td>`;
+          }
+          return `<td>${_applyInlineMd(c)}</td>`;
+        }).join("")}</tr>`);
+        out.push(renderAccessibleTable(headerCells, bodyRows, {
+          wrapperClass: "md-table-wrap",
+          tableClass: "md-table",
+          caption: "Chat data table",
+          ariaLabel: "Chat data table",
+        }));
+        continue;
+      }
+
+      // Horizontal Rule
+      if (/^[-*_]{3,}$/.test(trimmed)) {
+        out.push("<hr />");
+        i++;
+        continue;
+      }
+
+      // Headings
+      if (trimmed.startsWith("#### ")) {
+        out.push(`<h4>${_applyInlineMd(trimmed.slice(5))}</h4>`);
+        i++;
+        continue;
+      }
+      if (trimmed.startsWith("### ")) {
+        out.push(`<h3>${_applyInlineMd(trimmed.slice(4))}</h3>`);
+        i++;
+        continue;
+      }
+      if (trimmed.startsWith("## ")) {
+        out.push(`<h2>${_applyInlineMd(trimmed.slice(3))}</h2>`);
+        i++;
+        continue;
+      }
+      if (trimmed.startsWith("# ")) {
+        out.push(`<h2>${_applyInlineMd(trimmed.slice(2))}</h2>`);
+        i++;
+        continue;
+      }
+
+      // Blockquote
+      if (trimmed.startsWith("&gt; ")) {
+        const bq = [];
+        while (i < lines.length && lines[i].trim().startsWith("&gt; ")) {
+          bq.push(_applyInlineMd(lines[i].trim().slice(5)));
+          i++;
+        }
+        out.push(`<blockquote>${bq.join("<br />")}</blockquote>`);
+        continue;
+      }
+
+      // Unordered list
+      if (/^[-*]\s+/.test(trimmed)) {
+        const items = [];
+        while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+          items.push(`<li>${_applyInlineMd(lines[i].trim().replace(/^[-*]\s+/, ""))}</li>`);
+          i++;
+        }
+        out.push(`<ul class="md-list">${items.join("")}</ul>`);
+        continue;
+      }
+
+      // Ordered list
+      if (/^\d+\.\s+/.test(trimmed)) {
+        const items = [];
+        while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+          items.push(`<li>${_applyInlineMd(lines[i].trim().replace(/^\d+\.\s+/, ""))}</li>`);
+          i++;
+        }
+        out.push(`<ol class="md-list">${items.join("")}</ol>`);
+        continue;
+      }
+
+      // Paragraph block (accumulate consecutive plain lines until blank or block start)
+      const para = [];
+      while (i < lines.length) {
+        const l = lines[i].trim();
+        if (
+          !l ||
+          /^__CODE_BLOCK_\d+__$/.test(l) ||
+          /^#{1,4}\s/.test(l) ||
+          /^[-*_]{3,}$/.test(l) ||
+          l.startsWith("&gt; ") ||
+          /^[-*]\s+/.test(l) ||
+          /^\d+\.\s+/.test(l) ||
+          (i + 1 < lines.length && _isMdTableRow(lines[i]) && _isMdTableSep(lines[i + 1]))
+        ) {
+          break;
+        }
+        para.push(_applyInlineMd(l));
+        i++;
+      }
+      if (para.length) {
+        out.push(`<p>${para.join("<br />")}</p>`);
+      }
+    }
+
+    return out;
+  }
+
+  function formatMarkdown(text) {
+    if (!text) return "";
+    return formatMarkdownBlocks(text).join("\n");
+  }
+
+  /**
+   * Strip any `]]>openui:scripts` blocks (HUGUR blocks dynamic script payloads, Threat T55).
+   */
+  function stripScriptsMarker(dsl) {
+    if (!dsl) return "";
+    return String(dsl).replace(_SCRIPTS_MARKER_RE, "").trim();
+  }
+
+  function hasOpenUISegments(rawText) {
+    if (!rawText) return false;
+    if (/```(?:openui-lang|openui)\b/i.test(rawText)) return true;
+    if (!rawText.includes("```") && /^\s*root\s*=\s*(?:Card|Stack)\s*\(/m.test(rawText)) return true;
+    return false;
+  }
+
+  /**
+   * Split assistant text into ordered `{ type: "markdown" | "openui", content, complete }` segments.
+   */
+  function parseHybridSegments(rawText, isStreaming) {
+    const text = String(rawText || "");
+    if (!text.trim()) return [];
+
+    // Fast path: bare openui-lang program without fences
+    if (!text.includes("```") && /^\s*root\s*=\s*(?:Card|Stack)\s*\(/m.test(text)) {
+      const m = text.match(/^\s*root\s*=\s*(?:Card|Stack)\s*\(/m);
+      const idx = m ? m.index : 0;
+      const prefix = text.slice(0, idx).trim();
+      const dsl = stripScriptsMarker(text.slice(idx));
+      const segs = [];
+      if (prefix) segs.push({ type: "markdown", content: prefix, complete: true });
+      if (dsl) segs.push({ type: "openui", content: dsl, complete: !isStreaming });
+      return segs;
+    }
+
+    const lines = text.split(/\r?\n/);
+    const segments = [];
+    let mdBuf = [];
+    let uiBuf = [];
+    let inOpenUI = false;
+    let inOtherFence = false;
+
+    const flushMd = () => {
+      const joined = mdBuf.join("\n").trim();
+      mdBuf = [];
+      if (joined) segments.push({ type: "markdown", content: joined, complete: true });
+    };
+
+    const flushUi = (complete) => {
+      const cleaned = stripScriptsMarker(uiBuf.join("\n"));
+      uiBuf = [];
+      if (cleaned) segments.push({ type: "openui", content: cleaned, complete: !!complete });
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const trimmed = line.trim();
+
+      if (inOpenUI) {
+        if (_FENCE_CLOSE.test(trimmed)) {
+          inOpenUI = false;
+          flushUi(true);
+        } else {
+          uiBuf.push(line);
+        }
+        continue;
+      }
+
+      if (inOtherFence) {
+        mdBuf.push(line);
+        if (_FENCE_CLOSE.test(trimmed)) {
+          inOtherFence = false;
+        }
+        continue;
+      }
+
+      if (_OPENUI_FENCE_START.test(trimmed)) {
+        flushMd();
+        inOpenUI = true;
+        continue;
+      }
+
+      if (trimmed.startsWith("```")) {
+        inOtherFence = true;
+        mdBuf.push(line);
+        continue;
+      }
+
+      mdBuf.push(line);
+    }
+
+    if (inOpenUI) {
+      flushUi(!isStreaming);
+    } else {
+      flushMd();
+    }
+    return segments;
+  }
+
+  /**
+   * Parse a streaming assistant payload into either plain Markdown blocks or
+   * hybrid segments (each Markdown segment pre-parsed into sanitized HTML blocks).
+   */
+  function parseStreamingPayload(rawText, isStreaming) {
+    const raw = String(rawText || "");
+    if (!hasOpenUISegments(raw)) {
+      return {
+        hasOpenUI: false,
+        blocks: formatMarkdownBlocks(raw),
+        segments: [],
+      };
+    }
+
+    const rawSegments = parseHybridSegments(raw, !!isStreaming);
+    if (!rawSegments.length) {
+      return {
+        hasOpenUI: false,
+        blocks: formatMarkdownBlocks(raw),
+        segments: [],
+      };
+    }
+
+    const segments = rawSegments.map((seg) => {
+      if (seg.type === "markdown") {
+        return {
+          type: "markdown",
+          content: seg.content,
+          complete: !!seg.complete,
+          blocks: formatMarkdownBlocks(seg.content),
+        };
+      }
+      return {
+        type: "openui",
+        content: seg.content,
+        complete: !!seg.complete,
+      };
+    });
+
+    return {
+      hasOpenUI: segments.some((s) => s.type === "openui"),
+      blocks: [],
+      segments,
+    };
+  }
+
+  /**
+   * Create a latest-wins Web Worker client with per-taskId single in-flight queueing,
+   * monotonic generation IDs, stale-response dropping, and transparent synchronous fallback.
+   */
+  function createStreamingParseClient(opts = {}) {
+    const workerUrl = opts.workerUrl || "markdown_worker.js";
+    const createWorker =
+      typeof opts.createWorker === "function"
+        ? opts.createWorker
+        : () => {
+            if (typeof Worker === "undefined") return null;
+            return new Worker(workerUrl);
+          };
+
+    let worker = null;
+    let workerUnavailable = false;
+    let nextGen = 0;
+    const jobStates = new Map();
+
+    function _getOrCreateState(taskId) {
+      const key = String(taskId || "__default__");
+      let st = jobStates.get(key);
+      if (!st) {
+        st = {
+          minValidGen: 0,
+          lastAppliedGen: 0,
+          inFlight: null,
+          pending: null,
+        };
+        jobStates.set(key, st);
+      }
+      return st;
+    }
+
+    function _fallbackSyncAll() {
+      for (const [taskId, st] of jobStates.entries()) {
+        const latest = st.pending || st.inFlight;
+        st.inFlight = null;
+        st.pending = null;
+        if (!latest || latest.gen < st.minValidGen || latest.gen <= st.lastAppliedGen) continue;
+        st.lastAppliedGen = latest.gen;
+        const result = parseStreamingPayload(latest.text, latest.isStreaming);
+        if (typeof latest.onResult === "function") {
+          latest.onResult(result, { taskId, gen: latest.gen, fallback: true });
+        }
+      }
+    }
+
+    function _disableWorker() {
+      workerUnavailable = true;
+      if (worker) {
+        try {
+          worker.terminate();
+        } catch (_) {}
+        worker = null;
+      }
+      _fallbackSyncAll();
+    }
+
+    function _dispatchNext(taskId, st) {
+      if (!st || st.inFlight || !st.pending) return;
+      const req = st.pending;
+      st.pending = null;
+      if (req.gen < st.minValidGen) return;
+      st.inFlight = req;
+      try {
+        worker.postMessage({
+          type: "parse",
+          taskId,
+          gen: req.gen,
+          text: req.text,
+          isStreaming: !!req.isStreaming,
+        });
+      } catch (_) {
+        st.inFlight = null;
+        st.pending = req;
+        _disableWorker();
+      }
+    }
+
+    function _handleWorkerMessage(ev) {
+      const msg = ev && ev.data ? ev.data : null;
+      if (!msg || typeof msg !== "object") return;
+      const taskId = String(msg.taskId || "__default__");
+      const gen = Number(msg.gen || 0);
+      const st = jobStates.get(taskId);
+      if (!st) return;
+
+      const matchedInFlight = st.inFlight && st.inFlight.gen === gen ? st.inFlight : null;
+      if (matchedInFlight) {
+        st.inFlight = null;
+      }
+
+      if (msg.type === "parsed" && matchedInFlight && gen >= st.minValidGen && gen > st.lastAppliedGen) {
+        st.lastAppliedGen = gen;
+        if (typeof matchedInFlight.onResult === "function") {
+          matchedInFlight.onResult(msg.result, { taskId, gen, fallback: false });
+        }
+      } else if (msg.type === "error" && matchedInFlight && gen >= st.minValidGen && gen > st.lastAppliedGen) {
+        st.lastAppliedGen = gen;
+        const fallbackResult = parseStreamingPayload(matchedInFlight.text, matchedInFlight.isStreaming);
+        if (typeof matchedInFlight.onResult === "function") {
+          matchedInFlight.onResult(fallbackResult, { taskId, gen, fallback: true });
+        }
+      }
+
+      // Immediately dispatch queued latest-wins snapshot if still valid
+      if (jobStates.get(taskId) === st && !workerUnavailable && worker) {
+        _dispatchNext(taskId, st);
+      }
+    }
+
+    function _ensureWorker() {
+      if (workerUnavailable) return false;
+      if (worker) return true;
+      try {
+        const w = createWorker();
+        if (!w || typeof w.postMessage !== "function") {
+          workerUnavailable = true;
+          return false;
+        }
+        w.onmessage = _handleWorkerMessage;
+        w.onerror = () => {
+          _disableWorker();
+        };
+        worker = w;
+        return true;
+      } catch (_) {
+        workerUnavailable = true;
+        worker = null;
+        return false;
+      }
+    }
+
+    return {
+      isUsingWorker() {
+        return !workerUnavailable && !!worker;
+      },
+
+      requestParse(taskId, text, isStreaming, onResult) {
+        const key = String(taskId || "__default__");
+        const st = _getOrCreateState(key);
+        const gen = ++nextGen;
+        const req = {
+          gen,
+          text: String(text || ""),
+          isStreaming: !!isStreaming,
+          onResult,
+        };
+
+        if (!_ensureWorker()) {
+          st.inFlight = null;
+          st.pending = null;
+          st.lastAppliedGen = gen;
+          const result = parseStreamingPayload(req.text, req.isStreaming);
+          if (typeof onResult === "function") {
+            onResult(result, { taskId: key, gen, fallback: true });
+          }
+          return gen;
+        }
+
+        if (!st.inFlight) {
+          st.pending = req;
+          _dispatchNext(key, st);
+        } else {
+          // Latest-wins coalescing: keep at most one queued request per active job
+          st.pending = req;
+        }
+        return gen;
+      },
+
+      invalidate(taskId) {
+        const key = String(taskId || "__default__");
+        const st = jobStates.get(key);
+        if (!st) return;
+        st.minValidGen = ++nextGen;
+        st.inFlight = null;
+        st.pending = null;
+      },
+
+      cancel(taskId) {
+        const key = String(taskId || "__default__");
+        ++nextGen;
+        jobStates.delete(key);
+      },
+
+      invalidateAll() {
+        const barrier = ++nextGen;
+        for (const st of jobStates.values()) {
+          st.minValidGen = barrier;
+          st.inFlight = null;
+          st.pending = null;
+        }
+      },
+
+      dispose() {
+        ++nextGen;
+        jobStates.clear();
+        if (worker) {
+          try {
+            worker.terminate();
+          } catch (_) {}
+          worker = null;
+        }
+      },
+    };
+  }
+
+  const Core = {
+    sanitizeUrl,
+    escapeHtml,
+    _renderColorProgressBar,
+    _applyInlineMd,
+    _isMdTableRow,
+    _isMdTableSep,
+    _splitTableCells,
+    formatMarkdownBlocks,
+    formatMarkdown,
+    stripScriptsMarker,
+    hasOpenUISegments,
+    parseHybridSegments,
+    parseStreamingPayload,
+    createStreamingParseClient,
+  };
+
+  global.HugurMarkdownCore = Core;
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = Core;
+  }
+})(typeof self !== "undefined" ? self : typeof window !== "undefined" ? window : globalThis);
