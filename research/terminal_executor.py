@@ -191,14 +191,6 @@ def _parse_terminal_command(
     return _ParsedCommand(ok=True, stages=tuple(stages))
 
 
-def _normalize_exe_stem(token: str) -> str:
-    base = (token or "").lower().replace("\\", "/").rsplit("/", 1)[-1]
-    for ext in (".exe", ".cmd", ".bat"):
-        if base.endswith(ext):
-            return base[: -len(ext)]
-    return base
-
-
 def _is_safe_ps_readonly_stage(stage: Tuple[str, ...], *, is_first: bool) -> bool:
     if not stage:
         return False

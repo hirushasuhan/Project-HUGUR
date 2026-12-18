@@ -4767,32 +4767,6 @@ def save_projects_data(data: Dict[str, Any]) -> None:
     cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-def _resolve_registered_project_dir(p_str: str) -> Optional[Path]:
-    """Resolve p_str and verify it equals or is contained within a registered project root."""
-    raw = (p_str or "").strip()
-    if not raw:
-        return None
-    try:
-        candidate = Path(os.path.expanduser(raw)).resolve()
-    except (OSError, ValueError):
-        return None
-
-    data = load_projects_data()
-    for entry in data.get("projects", []):
-        if not isinstance(entry, dict):
-            continue
-        reg_str = str(entry.get("path") or "").strip()
-        if not reg_str:
-            continue
-        try:
-            reg_root = Path(os.path.expanduser(reg_str)).resolve()
-        except (OSError, ValueError):
-            continue
-        if candidate == reg_root or candidate.is_relative_to(reg_root):
-            return candidate
-    return None
-
-
 def get_current_project_path() -> str:
     """Return the active project workspace path from projects.json, or an empty string."""
     data = load_projects_data()
@@ -11759,7 +11733,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(content)
                 return
-        elif path in ("/app.js", "/mcp_app_host.js", "/openui_host.js"):
+        elif path in (
+            "/app.js",
+            "/keyboard_menu_helper.js",
+            "/mcp_app_host.js",
+            "/openui_host.js",
+        ):
             js_file = ui_dir / path.lstrip("/")
             if js_file.is_file():
                 content = js_file.read_bytes()
@@ -13445,16 +13424,68 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             "loading_model": _get_loading_model(),
                         }
                     )
-        # 3a. Model Eject (1-click VRAM unload for a named model or all resident local models)
+        # 3a. Model Eject (1-click VRAM unload, Model Manager unload, and popover per-model/all eject)
         elif path == "/api/models/eject":
-            m = str(body.get("model") or "").strip()
-            if m:
-                ok_m, err_m = _validate_model_name_param(m)
-                if not ok_m:
-                    self._send_json({"success": False, "error": err_m}, status=400)
-                    return
-            eject_res = _eject_local_models(target_model=m or None)
-            self._send_json({"success": True, **eject_res})
+            has_engine = "engine" in body and body.get("engine") is not None
+            has_eject_all = "eject_all" in body
+            model_name = str(body.get("model") or "").strip()
+            if has_engine or has_eject_all:
+                eject_all = bool(body.get("eject_all", False))
+                engine = str(body.get("engine") or "ollama").strip().lower()
+                if not eject_all and engine not in ("ollama", "llama.cpp"):
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": "Unsupported engine; expected 'ollama' or 'llama.cpp'.",
+                        },
+                        status=400,
+                    )
+                elif not eject_all and engine == "ollama" and not model_name:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": "Model name required for targeted Ollama eviction.",
+                        },
+                        status=400,
+                    )
+                else:
+                    if model_name:
+                        ok_m, err_m = _validate_model_name_param(model_name)
+                        if not ok_m:
+                            self._send_json(
+                                {"success": False, "error": err_m}, status=400
+                            )
+                            return
+                    res_eject = memory_optimizer.eject_resident_model(
+                        model=model_name,
+                        engine=engine,
+                        eject_all=eject_all,
+                        sidecar_mgr=_get_active_sidecar_manager(),
+                    )
+                    if model_name and not eject_all:
+                        _clear_loading_model(expected_model=model_name)
+                    else:
+                        _clear_loading_model()
+                    if isinstance(res_eject.get("status"), dict):
+                        res_eject["status"]["loading_model"] = _get_loading_model()
+                        _bridge_event_bus.publish(
+                            "memory", {"success": True, **res_eject["status"]}
+                        )
+                        res_eject.setdefault("memory_status", res_eject["status"])
+                    self._send_json({"success": True, **res_eject})
+            else:
+                if model_name:
+                    ok_m, err_m = _validate_model_name_param(model_name)
+                    if not ok_m:
+                        self._send_json({"success": False, "error": err_m}, status=400)
+                        return
+                eject_res = _eject_local_models(target_model=model_name or None)
+                if isinstance(eject_res.get("memory_status"), dict):
+                    _bridge_event_bus.publish(
+                        "memory", {"success": True, **eject_res["memory_status"]}
+                    )
+                    eject_res.setdefault("status", eject_res["memory_status"])
+                self._send_json({"success": True, **eject_res})
         # 3b. Unified Model Hub POST endpoints (Watch Folders, Reindex, Download Queue)
         elif path == "/api/hub/watch_folders":
             action = str(body.get("action") or "add").strip().lower()

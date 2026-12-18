@@ -37,8 +37,18 @@ class TestLiveVramPreloadAndEject(unittest.TestCase):
     def test_detect_nvidia_vram_stats_parses_total_used_free_and_picks_largest_gpu(
         self,
     ) -> None:
-        fake_stdout = "4096, 512, 3584\n8192, 4915, 3277\n"
+        fake_stdout = "512, 3584, 4096\n4915, 3277, 8192\n"
         with (
+            patch.object(
+                local_sidecars.hardware_deep_probe,
+                "_query_gpus_via_nvml",
+                return_value=None,
+            ),
+            patch.object(
+                local_sidecars.hardware_deep_probe,
+                "_query_gpus_via_nvidia_smi",
+                return_value=None,
+            ),
             patch.object(
                 local_sidecars,
                 "_find_nvidia_smi_binary",
