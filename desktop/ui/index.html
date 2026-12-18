@@ -192,10 +192,14 @@
                 <button type="button" class="custom-model-trigger" id="custom-model-trigger" aria-haspopup="dialog" aria-controls="custom-model-menu" aria-expanded="false" title="Select AI model, inspect VRAM fit, switch KV profile, and optimize memory">
                   <span class="cmd-trigger-summary">
                     <span class="cmd-trigger-text" id="cmd-trigger-text">Auto (Balanced Routing)</span>
+                    <span class="cmd-status-badge hidden" id="cmd-model-status-badge">Standby</span>
                     <span class="cmd-trigger-sep hidden" id="cmd-trigger-fit-sep" aria-hidden="true">·</span>
                     <span class="cmd-trigger-fit hidden" id="cmd-trigger-fit"></span>
                     <span class="cmd-trigger-sep" id="cmd-trigger-mem-sep" aria-hidden="true">·</span>
                     <span class="cmd-trigger-mem" id="cmd-trigger-mem">RAM --</span>
+                    <span class="header-vram-bar" id="header-vram-bar" aria-hidden="true">
+                      <span class="header-vram-bar-fill" id="header-vram-bar-fill" style="width: 0%;"></span>
+                    </span>
                   </span>
                   <svg class="cmd-chevron" aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
                 </button>
@@ -222,6 +226,7 @@
                         <span class="cmd-mem-engines-label">Resident Engines:</span>
                         <span class="cmd-mem-engines-val" id="popover-mem-engines-val">Idle (none resident)</span>
                       </div>
+                      <div id="mem-pop-engines-list" class="mem-pop-engines-list"></div>
                       <div class="cmd-mem-apps-wrap hidden" id="popover-mem-apps-wrap">
                         <div class="cmd-mem-apps-label">Top Memory Apps:</div>
                         <div class="cmd-mem-apps-list" id="popover-mem-apps-list"></div>
@@ -237,9 +242,14 @@
                       </div>
                       <div class="cmd-mem-advisory hidden" id="popover-mem-advisory"></div>
                     </div>
-                    <button type="button" class="btn btn-primary cmd-optimize-btn" id="btn-popover-optimize-mem">
-                      Optimize &amp; Free Memory
-                    </button>
+                    <div class="cmd-memory-actions">
+                      <button type="button" class="btn btn-secondary cmd-eject-all-btn" id="btn-eject-all-models" disabled>
+                        Eject All
+                      </button>
+                      <button type="button" class="btn btn-primary cmd-optimize-btn" id="btn-popover-optimize-mem">
+                        Optimize &amp; Free Memory
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -265,6 +275,11 @@
         <div class="top-nav-right">
           <!-- Header Utilities & Theme Mode Toggle -->
           <div class="header-utils-box">
+            <!-- 1-Click Local Model Eject Button -->
+            <button type="button" id="btn-header-eject-model" class="header-eject-btn hidden" title="Unload resident local model from VRAM (1-click Eject)">
+              <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 5 5 14 19 14 12 5"></polygon><line x1="5" x2="19" y1="19" y2="19"></line></svg>
+              <span>Eject</span>
+            </button>
             <!-- Background Downloading Pill -->
             <button type="button" id="header-downloading-pill" class="header-downloading-pill hidden" title="Click to view live model download progress">
               <span class="pulse-indicator"></span>
