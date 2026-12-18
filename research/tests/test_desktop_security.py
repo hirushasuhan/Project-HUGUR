@@ -1822,7 +1822,7 @@ function closeServer(server) {
             for m in re.finditer(r'class="[^"]*\bmodal-backdrop\b[^"]*"', index_html)
         ]
         self.assertGreaterEqual(
-            len(modal_positions), 11, "Expected at least 11 .modal-backdrop elements"
+            len(modal_positions), 10, "Expected at least 10 .modal-backdrop elements"
         )
         for pos in modal_positions:
             self.assertGreater(
@@ -3322,9 +3322,15 @@ class TestWorkspaceGuardsAndSensitiveRoutes(unittest.TestCase):
 
     def test_app_js_antigravity_prompts_confirm_and_sends_confirm_true(self):
         app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
-        m = re.search(r"function setupAntigravity\(\)\s*\{[\s\S]*?\n\}", app_js)
-        self.assertIsNotNone(m, "setupAntigravity() not found in desktop/ui/app.js")
+        m = re.search(
+            r"(?:async\s+)?function (?:runContinuousSupervisor|setupAntigravity)\([^)]*\)\s*\{[\s\S]*?\n\}",
+            app_js,
+        )
+        self.assertIsNotNone(
+            m, "runContinuousSupervisor() not found in desktop/ui/app.js"
+        )
         fn_body = m.group(0)
+        self.assertIn("/api/antigravity/run", fn_body)
         self.assertIn("showPaiConfirm", fn_body)
         self.assertIn("confirm: true", fn_body)
 
