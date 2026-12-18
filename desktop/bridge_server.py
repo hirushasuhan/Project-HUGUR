@@ -7793,8 +7793,14 @@ def detect_system_hardware(
             tot_mb = float(mem.get("total_phys_mb") or 16384.0)
             av_mb = float(mem.get("avail_phys_mb") or tot_mb)
             gpu_names = []
+            vram_max_mb = 0.0
             for g in gpu_list:
                 v_tot = g.get("vram_total_mb")
+                if v_tot:
+                    try:
+                        vram_max_mb = max(vram_max_mb, float(v_tot))
+                    except (TypeError, ValueError):
+                        pass
                 label = g.get("name") or "Graphics Adapter"
                 gpu_names.append(
                     f"{label} ({round(v_tot / 1024.0, 1)} GB VRAM)" if v_tot else label
@@ -7807,6 +7813,8 @@ def detect_system_hardware(
                 "cores": int(cpu.get("physical_cores") or (os.cpu_count() or 4)),
                 "threads": int(cpu.get("logical_cores") or (os.cpu_count() or 4)),
                 "gpus": gpu_names or ["Integrated / Dedicated Graphics Adapter"],
+                "vram_total_mb": round(vram_max_mb, 1),
+                "vram_total_gb": round(vram_max_mb / 1024.0, 1),
                 "ram_total_gb": round(tot_mb / 1024.0, 2),
                 "ram_avail_gb": round(av_mb / 1024.0, 2),
                 "storage": deep.get("storage")
@@ -8311,6 +8319,381 @@ def parse_uploaded_file_content(
         return {"success": False, "error": f"Failed to parse {filename}: {e}"}
 
 
+_FIRST_MODEL_PRIORITY: Dict[str, int] = {
+    "qwen2.5-coder:7b": 100,
+    "mistral:7b": 90,
+    "deepseek-r1:7b": 85,
+    "llama3.2:3b": 70,
+    "phi3.5:3.8b": 65,
+    "llama3.2:1b": 50,
+    "qwen2.5-coder:1.5b": 45,
+}
+
+_EXCLUDED_FIRST_MODEL_CATEGORIES = {
+    "vision understanding",
+    "image generation",
+    "free cloud image generation",
+}
+
+
+def _parse_model_size_bytes(size_str: Any, size_gb: Any = None) -> int:
+    """Parse human-readable size strings like '4.7 GB' or '986 MB' into bytes."""
+    if size_gb is not None:
+        try:
+            gb_val = float(size_gb)
+            if gb_val > 0:
+                return int(gb_val * (1024**3))
+        except (TypeError, ValueError):
+            pass
+    text = str(size_str or "").strip().upper()
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(TB|GB|MB|KB|B)\b", text)
+    if not m:
+        return int(2.0 * (1024**3))
+    val = float(m.group(1))
+    unit = m.group(2)
+    mult = {
+        "B": 1,
+        "KB": 1024,
+        "MB": 1024**2,
+        "GB": 1024**3,
+        "TB": 1024**4,
+    }.get(unit, 1024**3)
+    return int(val * mult)
+
+
+def _extract_vram_mb_from_hw(hw: Optional[Dict[str, Any]]) -> float:
+    """Extract dedicated GPU VRAM in MB from detect_system_hardware() output."""
+    if not isinstance(hw, dict):
+        return 0.0
+    for key in ("vram_total_mb", "dedicated_vram_mb"):
+        raw = hw.get(key)
+        if raw is not None:
+            try:
+                val = float(raw)
+                if val > 0:
+                    return val
+            except (TypeError, ValueError):
+                pass
+    raw_gb = hw.get("vram_total_gb")
+    if raw_gb is not None:
+        try:
+            val_gb = float(raw_gb)
+            if val_gb > 0:
+                return val_gb * 1024.0
+        except (TypeError, ValueError):
+            pass
+    best_mb = 0.0
+    for g in hw.get("gpus") or []:
+        m = re.search(r"(\d+(?:\.\d+)?)\s*GB\s*VRAM", str(g), flags=re.IGNORECASE)
+        if m:
+            best_mb = max(best_mb, float(m.group(1)) * 1024.0)
+        else:
+            m_mb = re.search(
+                r"(\d+(?:\.\d+)?)\s*MB\s*VRAM", str(g), flags=re.IGNORECASE
+            )
+            if m_mb:
+                best_mb = max(best_mb, float(m_mb.group(1)))
+    return best_mb
+
+
+def select_recommended_first_model(
+    hw: Optional[Dict[str, Any]],
+    storage: Optional[Dict[str, Any]] = None,
+    candidates: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Score DEFAULT_RECOMMENDED_MODELS with pai_setup.evaluate_model_fit and pick the best first model."""
+    try:
+        from research.pai_setup import HardwareProfile, evaluate_model_fit
+    except Exception:
+        from pai_setup import HardwareProfile, evaluate_model_fit
+
+    hw_dict = hw if isinstance(hw, dict) else {}
+    st_dict = (
+        storage
+        if isinstance(storage, dict)
+        else (
+            hw_dict.get("storage") if isinstance(hw_dict.get("storage"), dict) else {}
+        )
+    )
+
+    raw_catalog = candidates if candidates is not None else DEFAULT_RECOMMENDED_MODELS
+    eligible: List[Dict[str, Any]] = []
+    for item in raw_catalog:
+        if not isinstance(item, dict):
+            continue
+        if item.get("runtime") in (
+            "llama.cpp",
+            "llama.cpp-ternary",
+            "stable-diffusion.cpp",
+            "cloud",
+        ):
+            continue
+        if str(item.get("model_type") or "chat").lower() != "chat":
+            continue
+        if (
+            str(item.get("category") or "").strip().lower()
+            in _EXCLUDED_FIRST_MODEL_CATEGORIES
+        ):
+            continue
+        tag = str(item.get("tag") or item.get("name") or "").strip()
+        if not tag:
+            continue
+        eligible.append(item)
+
+    if not eligible:
+        eligible = [dict(DEFAULT_RECOMMENDED_MODELS[0])]
+
+    def _compact_fallback(
+        reason: str, fits_disk: bool = True, fits_ram: bool = True
+    ) -> Dict[str, Any]:
+        # Prefer llama3.2:3b if disk allows, else llama3.2:1b
+        free_gb_val = 0.0
+        try:
+            free_gb_val = float(st_dict.get("free_gb") or 0.0)
+        except (TypeError, ValueError):
+            free_gb_val = 0.0
+        preferred_tag = "llama3.2:1b" if (0 < free_gb_val < 5.0) else "llama3.2:3b"
+        chosen = next(
+            (
+                m
+                for m in eligible
+                if str(m.get("tag") or m.get("name") or "").lower() == preferred_tag
+            ),
+            eligible[0],
+        )
+        size_bytes = _parse_model_size_bytes(chosen.get("size"), chosen.get("size_gb"))
+        return {
+            "name": chosen.get("name") or chosen.get("tag") or preferred_tag,
+            "tag": chosen.get("tag") or chosen.get("name") or preferred_tag,
+            "size": chosen.get("size") or f"{round(size_bytes / (1024**3), 1)} GB",
+            "size_gb": round(size_bytes / (1024**3), 2),
+            "desc": chosen.get("desc") or "",
+            "category": chosen.get("category") or "Chat & Fast Reasoning",
+            "fit_tier": "cpu",
+            "fit_label": "CPU Fit",
+            "fit_reason": reason,
+            "fits_disk": fits_disk,
+            "fits_ram": fits_ram,
+        }
+
+    # Parse RAM, VRAM, and disk telemetry
+    ram_total_gb = None
+    ram_avail_gb = None
+    try:
+        if (
+            hw_dict.get("ram_total_gb") is not None
+            and float(hw_dict["ram_total_gb"]) > 0
+        ):
+            ram_total_gb = float(hw_dict["ram_total_gb"])
+    except (TypeError, ValueError):
+        ram_total_gb = None
+    try:
+        if (
+            hw_dict.get("ram_avail_gb") is not None
+            and float(hw_dict["ram_avail_gb"]) > 0
+        ):
+            ram_avail_gb = float(hw_dict["ram_avail_gb"])
+    except (TypeError, ValueError):
+        ram_avail_gb = None
+
+    vram_mb = _extract_vram_mb_from_hw(hw_dict)
+    avail_ram_mb: Optional[float] = (
+        (ram_avail_gb * 1024.0)
+        if ram_avail_gb is not None
+        else ((ram_total_gb * 1024.0 * 0.7) if ram_total_gb is not None else None)
+    )
+
+    if avail_ram_mb is None and vram_mb <= 0:
+        return _compact_fallback(
+            "Compact fallback (hardware RAM/VRAM telemetry unavailable)"
+        )
+
+    free_gb = None
+    try:
+        if st_dict.get("free_gb") is not None and float(st_dict["free_gb"]) > 0:
+            free_gb = float(st_dict["free_gb"])
+    except (TypeError, ValueError):
+        free_gb = None
+    # If storage telemetry is unavailable, use a neutral non-blocking value while noting it
+    free_disk_bytes = (
+        int(free_gb * (1024**3)) if free_gb is not None else int(64 * (1024**3))
+    )
+    drive_label = str(
+        st_dict.get("drive") or ("C:" if sys.platform == "win32" else "/")
+    )
+
+    total_gb = None
+    try:
+        if st_dict.get("total_gb") is not None and float(st_dict["total_gb"]) > 0:
+            total_gb = float(st_dict["total_gb"])
+    except (TypeError, ValueError):
+        total_gb = None
+    total_disk_bytes = (
+        int(total_gb * (1024**3))
+        if total_gb is not None
+        else max(free_disk_bytes, int(128 * (1024**3)))
+    )
+
+    survey = HardwareProfile(
+        total_ram_mb=float((ram_total_gb or 8.0) * 1024.0),
+        avail_ram_mb=avail_ram_mb,
+        free_disk_bytes=free_disk_bytes,
+        total_disk_bytes=total_disk_bytes,
+        model_drive=drive_label,
+        gpu_name=(hw_dict.get("gpus") or ["Integrated / CPU"])[0]
+        if isinstance(hw_dict.get("gpus"), list) and hw_dict.get("gpus")
+        else "Integrated / CPU",
+        dedicated_vram_mb=vram_mb,
+        gpu_driver_version=None,
+        cpu_cores=int(hw_dict.get("cores") or 4),
+        cpu_logical=int(hw_dict.get("threads") or hw_dict.get("cores") or 4),
+        cpu_name=str(hw_dict.get("cpu") or "CPU"),
+        npu_detected=False,
+        npu_name=None,
+    )
+
+    tier_rank = {"full": 3, "partial": 2, "cpu": 1}
+    tier_labels = {
+        "full": "Full GPU Fit",
+        "partial": "Partial GPU Offload",
+        "cpu": "CPU Fit",
+    }
+
+    scored: List[Tuple[Tuple[int, int, int, int], Dict[str, Any]]] = []
+    for item in eligible:
+        tag = str(item.get("tag") or item.get("name") or "").strip()
+        size_bytes = _parse_model_size_bytes(item.get("size"), item.get("size_gb"))
+        size_mb = size_bytes / (1024.0 * 1024.0)
+        # Estimate RAM needed for CPU execution: weights + ~1.25x runtime/KV overhead (minimum 2048 MB)
+        min_ram_mb = max(2048, int(size_mb * 1.25 + 512))
+        model_spec = {
+            "id": tag,
+            "display_name": item.get("name") or tag,
+            "family": tag.split(":")[0],
+            "tasks": [item.get("category") or "chat"],
+            "download_bytes": size_bytes,
+            "disk_bytes": size_bytes,
+            "min_ram_mb": min_ram_mb,
+            "license": {"license_status": "verified"},
+        }
+        report = evaluate_model_fit(model_spec, survey)
+        fit_tier = (
+            report.fits_gpu if report.fits_gpu in ("full", "partial", "cpu") else "cpu"
+        )
+        priority = _FIRST_MODEL_PRIORITY.get(tag.lower(), 40)
+
+        # Build concise human-readable fit reason
+        if fit_tier == "full":
+            vram_gb_disp = round(vram_mb / 1024.0, 1)
+            fit_reason = f"Full GPU Fit ({vram_gb_disp:g} GB VRAM)"
+        elif fit_tier == "partial":
+            vram_gb_disp = round(vram_mb / 1024.0, 1)
+            fit_reason = f"Partial GPU Offload ({vram_gb_disp:g} GB VRAM + System RAM)"
+        else:
+            if report.fits_ram:
+                fit_reason = "CPU Fit (System RAM)"
+            else:
+                fit_reason = "Compact CPU Fallback (Limited RAM)"
+
+        # Ranking tuple:
+        # 1. fits_disk (must fit disk first)
+        # 2. runnable without RAM rejection (full GPU fit OR fits_ram)
+        # 3. GPU fit tier (full > partial > cpu)
+        # 4. Model capability priority
+        runnable = 1 if (fit_tier == "full" or report.fits_ram) else 0
+        rank_key = (
+            1 if report.fits_disk else 0,
+            runnable,
+            tier_rank.get(fit_tier, 1),
+            priority,
+        )
+        scored.append(
+            (
+                rank_key,
+                {
+                    "name": item.get("name") or tag,
+                    "tag": tag,
+                    "size": item.get("size")
+                    or f"{round(size_bytes / (1024**3), 1)} GB",
+                    "size_gb": round(size_bytes / (1024**3), 2),
+                    "desc": item.get("desc") or "",
+                    "category": item.get("category") or "Chat & Fast Reasoning",
+                    "fit_tier": fit_tier,
+                    "fit_label": tier_labels.get(fit_tier, "CPU Fit"),
+                    "fit_reason": fit_reason,
+                    "fits_disk": bool(report.fits_disk),
+                    "fits_ram": bool(report.fits_ram),
+                },
+            )
+        )
+
+    if not scored:
+        return _compact_fallback("Compact fallback")
+
+    # If no model fits RAM or GPU, safely pick the smallest/compact model that fits disk
+    runnable_candidates = [
+        pair for pair in scored if pair[0][0] == 1 and pair[0][1] == 1
+    ]
+    if not runnable_candidates:
+        return _compact_fallback(
+            "Compact CPU Fit (Low available RAM or disk)",
+            fits_disk=any(pair[1]["fits_disk"] for pair in scored),
+            fits_ram=False,
+        )
+
+    runnable_candidates.sort(key=lambda pair: pair[0], reverse=True)
+    return runnable_candidates[0][1]
+
+
+def _get_zero_key_cloud_recommendation() -> Dict[str, Any]:
+    """Return the preferred built-in zero-key cloud provider config from CLOUD_PROVIDERS."""
+    preferred_order = ("pollinations", "kilo", "llm7", "ovh", "aihorde")
+    chosen_id = None
+    chosen_cfg: Dict[str, Any] = {}
+    for pid in preferred_order:
+        cfg = CLOUD_PROVIDERS.get(pid)
+        if (
+            isinstance(cfg, dict)
+            and cfg.get("zero_key")
+            and cfg.get("type", "chat") == "chat"
+        ):
+            chosen_id = pid
+            chosen_cfg = cfg
+            break
+    if not chosen_id:
+        for pid, cfg in CLOUD_PROVIDERS.items():
+            if (
+                isinstance(cfg, dict)
+                and cfg.get("zero_key")
+                and cfg.get("type", "chat") == "chat"
+            ):
+                chosen_id = pid
+                chosen_cfg = cfg
+                break
+    if not chosen_id:
+        return {
+            "provider": "pollinations",
+            "display_name": "Pollinations.ai",
+            "model_name": "openai",
+            "provider_url": "https://text.pollinations.ai/openai/chat/completions",
+            "privacy_note": "Zero-key cloud routes via Pollinations.ai (prompts leave device).",
+        }
+    display = (
+        str(chosen_cfg.get("display_name") or chosen_id)
+        .replace(" (Zero-Key)", "")
+        .strip()
+    )
+    if chosen_id == "pollinations":
+        display = "Pollinations.ai"
+    return {
+        "provider": chosen_id,
+        "display_name": display,
+        "model_name": str(chosen_cfg.get("default_model") or "openai"),
+        "provider_url": str(chosen_cfg.get("endpoint") or ""),
+        "privacy_note": f"Zero-key cloud routes via {display} (prompts leave device).",
+    }
+
+
 def get_system_preflight() -> Dict[str, Any]:
     """Inspect local prerequisites without blocking on Ollama boot, and scan models."""
     py_ver = platform.python_version()
@@ -8358,8 +8741,12 @@ def get_system_preflight() -> Dict[str, Any]:
     except Exception:
         active_ctx = 16384
 
-    # 4. Hardware telemetry
+    # 4. Hardware telemetry & hardware-fit first model recommendation
     hw = detect_system_hardware()
+    storage_path = get_model_storage_path()
+    storage_info = get_disk_free_for_path(storage_path)
+    recommended_first_model = select_recommended_first_model(hw, storage=storage_info)
+    zero_key_cloud = _get_zero_key_cloud_recommendation()
     ready = bool(ollama_online and model_count > 0)
 
     return {
@@ -8378,7 +8765,7 @@ def get_system_preflight() -> Dict[str, Any]:
             "status": "healthy"
             if ollama_online
             else ("not_running" if ollama_installed else "missing"),
-            "models_path": get_model_storage_path(),
+            "models_path": storage_path,
         },
         "models": {
             "count": model_count,
@@ -8387,10 +8774,12 @@ def get_system_preflight() -> Dict[str, Any]:
             "active_model": active_m,
             "vision_ready": is_vision_model_installed(),
             "active_context_window": active_ctx,
-            "storage_path": get_model_storage_path(),
-            "storage": get_disk_free_for_path(get_model_storage_path()),
+            "storage_path": storage_path,
+            "storage": storage_info,
         },
         "hardware": hw,
+        "recommended_first_model": recommended_first_model,
+        "zero_key_cloud": zero_key_cloud,
     }
 
 

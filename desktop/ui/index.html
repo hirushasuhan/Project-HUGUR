@@ -494,6 +494,24 @@
                   <p>Ask me anything, attach a project workspace, activate the <strong>AI Team Mode</strong> to inspect & synthesize full-stack code, draft documentation, or inspect live web data.</p>
                 </div>
               </div>
+              <div class="starter-prompts-grid" id="starter-prompts-grid" role="group" aria-label="Starter prompt suggestions">
+                <button type="button" class="starter-prompt-card" data-prompt="Debug a code snippet: Find the root cause and propose a clean fix">
+                  <span class="starter-prompt-title">Debug a code snippet</span>
+                  <span class="starter-prompt-desc">Find the root cause and propose a clean fix</span>
+                </button>
+                <button type="button" class="starter-prompt-card" data-prompt="Summarize a document: Extract key decisions, risks, and action items">
+                  <span class="starter-prompt-title">Summarize a document</span>
+                  <span class="starter-prompt-desc">Extract key decisions, risks, and action items</span>
+                </button>
+                <button type="button" class="starter-prompt-card" data-prompt="Compare architectures: Evaluate tradeoffs across performance and cost">
+                  <span class="starter-prompt-title">Compare architectures</span>
+                  <span class="starter-prompt-desc">Evaluate tradeoffs across performance and cost</span>
+                </button>
+                <button type="button" class="starter-prompt-card" data-prompt="Draft a quick script: Write a tested Python utility for local files">
+                  <span class="starter-prompt-title">Draft a quick script</span>
+                  <span class="starter-prompt-desc">Write a tested Python utility for local files</span>
+                </button>
+              </div>
             </div>
 
             <div class="chat-input-area">
@@ -2188,6 +2206,9 @@
               <div class="flex-center-gap" style="flex-wrap: wrap;">
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-open-hw-inspector" title="Open live CPU / Commit / VRAM / KV Cache MCP App">
                   <span>Deep Hardware &amp; KV Inspector</span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-open-preflight-diagnostics" title="Run and view full System Environment & Model Preflight diagnostics">
+                  <span>System Preflight</span>
                 </button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-diagnostics">
                   <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
