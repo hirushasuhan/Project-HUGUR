@@ -1900,6 +1900,8 @@ if (toastSectionStart === -1 || toastSectionEnd === -1) {
 }
 const toastBlock = src.slice(toastSectionStart, toastSectionEnd);
 const escapeHtmlSrc = extractFn("escapeHtml");
+const markSvgDecorativeSrc = extractFn("_markSvgDecorativeHtml");
+const renderAccessibleIconButtonSrc = extractFn("renderAccessibleIconButtonHtml");
 
 function makeHarness(customToastBlock) {
   const children = [];
@@ -1965,7 +1967,7 @@ function makeHarness(customToastBlock) {
     },
   };
   vm.createContext(ctx);
-  vm.runInContext(`${escapeHtmlSrc}\n\n${customToastBlock}\nthis.__activeToasts = activeToasts;`, ctx);
+  vm.runInContext(`${escapeHtmlSrc}\n\n${markSvgDecorativeSrc}\n\n${renderAccessibleIconButtonSrc}\n\n${customToastBlock}\nthis.__activeToasts = activeToasts;`, ctx);
   return { ctx, children, activeTimers, clearedTimers };
 }
 
@@ -2113,6 +2115,7 @@ const bundle = [
 
 let openedUrls = [];
 let imgEl = null;
+let openImgBtn = null;
 let saveBtn = null;
 let regenBtn = null;
 let bodyEl = {
@@ -2127,12 +2130,19 @@ let bodyEl = {
       addEventListener(ev, fn) { this._listeners[ev] = fn; },
       click() { if (this._listeners.click) this._listeners.click(); },
     };
+    openImgBtn = {
+      disabled: false,
+      _listeners: {},
+      addEventListener(ev, fn) { this._listeners[ev] = fn; },
+      click() { if (this._listeners.click) this._listeners.click(); },
+    };
     saveBtn = { disabled: false, _listeners: {}, addEventListener(ev, fn) { this._listeners[ev] = fn; } };
     regenBtn = { _listeners: {}, addEventListener(ev, fn) { this._listeners[ev] = fn; } };
   },
   get innerHTML() { return this._html; },
   querySelector(sel) {
     if (sel === ".generated-chat-image") return imgEl;
+    if (sel === ".generated-chat-image-btn") return openImgBtn;
     if (sel === ".btn-download-image") return saveBtn;
     if (sel === ".btn-regenerate-msg") return regenBtn;
     return null;
@@ -2179,14 +2189,15 @@ ctx.updateAssistantMessageImage("msg-1", validPng + '" data-canary="1', "a cat",
 assert.ok(!bodyEl.innerHTML.includes("data-canary"), "data-canary leaked into innerHTML");
 assert.ok(!bodyEl.innerHTML.includes("onclick="), "inline onclick present in innerHTML");
 assert.strictEqual(imgEl.src, "");
+assert.strictEqual(openImgBtn.disabled, true);
 assert.strictEqual(saveBtn.disabled, true);
 
-// 3. updateAssistantMessageImage works for valid data URL and binds click handler
+// 3. updateAssistantMessageImage works for valid data URL and binds click handler on semantic button
 ctx.updateAssistantMessageImage("msg-1", validPng, "a cat", "dall-e-3", "pai_image_1.png");
 assert.ok(!bodyEl.innerHTML.includes("onclick="), "inline onclick present for valid image");
 assert.strictEqual(imgEl.src, validPng);
 assert.strictEqual(imgEl.alt, "a cat");
-imgEl.click();
+openImgBtn.click();
 assert.deepStrictEqual(openedUrls, [[validPng, "_blank"]]);
 
 // 4. startModelDownload escapes modelName HTML tags
@@ -2226,9 +2237,12 @@ assert.ok(btnPullModel.innerHTML.includes("&lt;span data-model-canary=&quot;1&qu
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');
 const escMatch = src.match(/function escapeHtml\(text\)\s*\{[\s\S]*?\n\}/);
+const markSvgMatch = src.match(/function _markSvgDecorativeHtml\(svgHtml\)\s*\{[\s\S]*?\n\}/);
+const safeAttrMatch = src.match(/function _assertSafeA11yAttrName\(name\)\s*\{[\s\S]*?\n\}/);
+const iconBtnMatch = src.match(/function renderAccessibleIconButtonHtml\(opts\)\s*\{[\s\S]*?\n\}/);
 const renderMatch = src.match(/function renderSkillsList\(skills\)\s*\{[\s\S]*?\n\}/);
-if (!escMatch || !renderMatch) {
-  throw new Error('Could not extract escapeHtml or renderSkillsList');
+if (!escMatch || !markSvgMatch || !safeAttrMatch || !iconBtnMatch || !renderMatch) {
+  throw new Error('Could not extract accessible rendering helpers or renderSkillsList');
 }
 const cards = [];
 const skillsCatalogGrid = { innerHTML: '', appendChild(el) { cards.push(el); } };
@@ -2243,9 +2257,17 @@ const document = {
   },
 };
 const SVG_ICONS = { zap: '<svg></svg>', shield: '<svg></svg>' };
+const helperSrc = [
+  escMatch[0],
+  markSvgMatch[0],
+  safeAttrMatch[0],
+  iconBtnMatch[0],
+  renderMatch[0],
+  'return renderSkillsList;',
+].join('\n');
 const fn = new Function(
   'skillsCatalogGrid', 'document', 'SVG_ICONS',
-  escMatch[0] + '\n' + renderMatch[0] + '\nreturn renderSkillsList;'
+  helperSrc
 );
 const renderSkillsList = fn(skillsCatalogGrid, document, SVG_ICONS);
 renderSkillsList([{

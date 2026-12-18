@@ -376,20 +376,6 @@ def _suite_timeout_guard(timeout_seconds: int) -> Iterator[None]:
             faulthandler.cancel_dump_traceback_later()
 
 
-def _run_suite_in_research_dir(
-    suite: unittest.TestSuite,
-    verbosity: int = 2,
-) -> unittest.TestResult:
-    """Runs a unittest.TestSuite with cwd set to research/ and restores cwd afterwards."""
-    orig_cwd = os.getcwd()
-    try:
-        os.chdir(str(RESEARCH_DIR))
-        runner = unittest.TextTestRunner(verbosity=verbosity)
-        return runner.run(suite)
-    finally:
-        os.chdir(orig_cwd)
-
-
 def run_sandbox_suite(
     platform_name: Optional[str] = None,
     *,
