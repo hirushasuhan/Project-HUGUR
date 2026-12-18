@@ -14,6 +14,7 @@ body.dark-theme {
   --bg-sidebar: #050505;
   --bg-nav: #000000;
   --bg-surface: #0a0a0a;
+  --bg-surface-hover: #121212;
   --bg-card: #0a0a0a;
   --bg-card-hover: #121212;
   --bg-elevated: #141414;
@@ -108,6 +109,7 @@ body.light-theme {
   --bg-sidebar: #fafafa;
   --bg-nav: #ffffff;
   --bg-surface: #ffffff;
+  --bg-surface-hover: #f5f5f5;
   --bg-card: #ffffff;
   --bg-card-hover: #f5f5f5;
   --bg-elevated: #ffffff;
@@ -6552,7 +6554,7 @@ body:has(#floating-download-widget:not(.hidden)) .floating-update-widget { botto
   border-radius: 6px;
   font-size: 11.5px;
   border: 1px solid var(--border-subtle);
-  background: var(--bg-surface-hover, rgba(59, 130, 246, 0.08));
+  background: var(--bg-surface-hover);
   color: var(--text-main);
   margin-right: 6px;
 }
@@ -6857,12 +6859,14 @@ body:has(#floating-download-widget:not(.hidden)) .floating-update-widget { botto
   text-align: right;
 }
 .vis-link {
-  color: #38bdf8;
-  text-decoration: none;
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 2px;
   font-weight: 600;
 }
 .vis-link:hover {
-  text-decoration: underline;
+  text-decoration-color: var(--text-primary);
 }
 /* Web Citations Collapsible Drawer & Pill Chips */
 body.hide-web-citations .grounding-collapsible {
@@ -7009,10 +7013,10 @@ body.hide-web-citations .grounding-collapsible {
   border: 1px solid var(--border-subtle);
   text-transform: uppercase;
 }
-.mcp-tier-badge.official { color: #22c55e; border-color: rgba(34, 197, 94, 0.4); background: rgba(34, 197, 94, 0.12); }
-.mcp-tier-badge.verified { color: #38bdf8; border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.12); }
-.mcp-tier-badge.reference { color: #a855f7; border-color: rgba(168, 85, 247, 0.4); background: rgba(168, 85, 247, 0.12); }
-.mcp-tier-badge.native { color: #f59e0b; border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.12); }
+.mcp-tier-badge.official { color: var(--accent-green); border-color: rgba(34, 197, 94, 0.4); background: rgba(34, 197, 94, 0.12); }
+.mcp-tier-badge.verified { color: var(--text-primary); border-color: var(--border-strong); background: var(--bg-card-hover); }
+.mcp-tier-badge.reference { color: var(--text-secondary); border-color: var(--border-frost); background: var(--bg-surface); }
+.mcp-tier-badge.native { color: var(--accent-amber); border-color: rgba(234, 179, 8, 0.4); background: rgba(234, 179, 8, 0.12); }
 .mcp-star-badge {
   font-size: 10.5px;
   font-weight: 700;
@@ -7656,7 +7660,7 @@ body.light-theme .hm-verdict-banner.risk-human .hm-banner-title-row strong { col
   padding: 12px 14px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
-  border-left: 3px solid var(--accent-cyan, #06b6d4);
+  border-left: 3px solid var(--text-primary);
   border-radius: var(--radius-md);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
   display: flex;
@@ -7664,13 +7668,13 @@ body.light-theme .hm-verdict-banner.risk-human .hm-banner-title-row strong { col
   gap: 8px;
 }
 body.light-theme .chat-interactive-dock {
-  background: #ffffff;
-  border-color: #d4d4d8;
-  border-left-color: #0284c7;
+  background: var(--bg-elevated);
+  border-color: var(--border-frost);
+  border-left-color: var(--text-primary);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.09);
 }
 .chat-interactive-dock.permission-mode {
-  border-left-color: #f59e0b;
+  border-left-color: var(--accent-amber);
 }
 .chat-interactive-dock.hidden { display: none !important; }
 .cid-header {
@@ -7692,18 +7696,18 @@ body.light-theme .chat-interactive-dock {
   text-transform: uppercase;
   padding: 2px 7px;
   border-radius: 999px;
-  background: rgba(6, 182, 212, 0.14);
-  color: #22d3ee;
-  border: 1px solid rgba(6, 182, 212, 0.35);
+  background: var(--bg-card-hover);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
   flex-shrink: 0;
 }
 .chat-interactive-dock.permission-mode .cid-badge {
-  background: rgba(245, 158, 11, 0.16);
-  color: #fbbf24;
-  border-color: rgba(245, 158, 11, 0.4);
+  background: rgba(234, 179, 8, 0.14);
+  color: var(--accent-amber);
+  border-color: rgba(234, 179, 8, 0.4);
 }
-body.light-theme .cid-badge { color: #0284c7; }
-body.light-theme .chat-interactive-dock.permission-mode .cid-badge { color: #b45309; }
+body.light-theme .cid-badge { color: var(--text-primary); }
+body.light-theme .chat-interactive-dock.permission-mode .cid-badge { color: var(--accent-amber); }
 .cid-title {
   font-size: 13px;
   font-weight: 600;
@@ -7771,27 +7775,27 @@ body.light-theme .cid-safety-banner {
   text-align: left;
 }
 .cid-option-btn:hover {
-  border-color: var(--accent-cyan, #06b6d4);
+  border-color: var(--border-glow);
   background: var(--bg-card-hover);
 }
 .cid-option-btn.tone-allow {
-  border-color: rgba(16, 185, 129, 0.45);
-  background: rgba(16, 185, 129, 0.14);
-  color: #10b981;
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.12);
+  color: var(--accent-green);
   font-weight: 600;
 }
 .cid-option-btn.tone-session {
-  border-color: rgba(59, 130, 246, 0.45);
-  background: rgba(59, 130, 246, 0.14);
-  color: #60a5fa;
+  border-color: var(--border-strong);
+  background: var(--bg-card-hover);
+  color: var(--text-primary);
   font-weight: 600;
 }
 .cid-option-btn.tone-decline {
   border-color: rgba(239, 68, 68, 0.35);
-  color: #f87171;
+  color: var(--accent-red);
 }
-body.light-theme .cid-option-btn.tone-session { color: #1d4ed8; }
-body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
+body.light-theme .cid-option-btn.tone-session { color: var(--text-primary); }
+body.light-theme .cid-option-btn.tone-decline { color: var(--accent-red); }
 .cid-option-num {
   font-family: var(--font-mono);
   font-size: 10.5px;
