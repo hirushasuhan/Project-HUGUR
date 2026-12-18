@@ -4355,6 +4355,21 @@ _PRELOAD_WORKER_THREAD: Optional[threading.Thread] = None
 _PENDING_PRELOAD_REQUEST: Optional[Tuple[int, str, str, Optional[Path]]] = None
 
 
+def _model_names_match(a: str, b: str) -> bool:
+    """Case-insensitive model name comparison normalizing optional ':latest' tag."""
+    na = (a or "").strip().lower()
+    nb = (b or "").strip().lower()
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    if ":" not in na and f"{na}:latest" == nb:
+        return True
+    if ":" not in nb and f"{nb}:latest" == na:
+        return True
+    return False
+
+
 def _validate_model_name_param(m: str) -> Tuple[bool, str]:
     """Rejects control characters or oversized model identifiers."""
     if len(m) > 200:
@@ -4397,13 +4412,13 @@ def _clear_loading_model(
             _PENDING_PRELOAD_REQUEST = None
             _LOADING_MODEL_GENERATION += 1
             return True
-        if _LOADING_MODEL_NAME and memory_optimizer._model_names_match(
+        if _LOADING_MODEL_NAME and _model_names_match(
             _LOADING_MODEL_NAME, expected_model
         ):
             _LOADING_MODEL_NAME = None
             _LOADING_MODEL_STARTED_AT = 0.0
             _LOADING_MODEL_GENERATION += 1
-            if _PENDING_PRELOAD_REQUEST and memory_optimizer._model_names_match(
+            if _PENDING_PRELOAD_REQUEST and _model_names_match(
                 _PENDING_PRELOAD_REQUEST[1], expected_model
             ):
                 _PENDING_PRELOAD_REQUEST = None
@@ -4422,7 +4437,7 @@ def _resolve_local_model_runtime(
     mgr = sidecar_mgr or _get_active_sidecar_manager()
     try:
         for entry in mgr.list_installed_gguf_models():
-            if memory_optimizer._model_names_match(str(entry.get("name") or ""), clean):
+            if _model_names_match(str(entry.get("name") or ""), clean):
                 p = Path(str(entry.get("path") or ""))
                 return "llama.cpp", p if p.is_file() else None
     except Exception as exc:
@@ -4500,7 +4515,7 @@ def _start_async_model_preload(model_name: str) -> bool:
         if (
             _PRELOAD_WORKER_ACTIVE
             and _LOADING_MODEL_NAME
-            and memory_optimizer._model_names_match(_LOADING_MODEL_NAME, model_name)
+            and _model_names_match(_LOADING_MODEL_NAME, model_name)
             and _PENDING_PRELOAD_REQUEST is None
         ):
             _LOADING_MODEL_STARTED_AT = time.time()
@@ -4531,51 +4546,6 @@ def _start_async_model_preload(model_name: str) -> bool:
                     _LOADING_MODEL_STARTED_AT = 0.0
             raise
     return True
-
-
-def _eject_local_models(
-    target_model: Optional[str] = None,
-    sidecar_mgr: Optional[SidecarRuntimeManager] = None,
-) -> Dict[str, Any]:
-    """Unloads a named local model or all resident local models without uninstalling weights."""
-    mgr = sidecar_mgr or _get_active_sidecar_manager()
-    clean = (target_model or "").strip()
-    evicted_ollama: List[str] = []
-    stopped_llama = False
-
-    if clean:
-        runtime, _ = _resolve_local_model_runtime(clean, sidecar_mgr=mgr)
-        if runtime == "llama.cpp":
-            if (
-                mgr.is_llama_server_running(timeout=0.4)
-                or getattr(mgr, "_llama_proc", None) is not None
-            ):
-                mgr.stop_llama_server()
-                stopped_llama = True
-        else:
-            evicted_ollama = memory_optimizer.evict_ollama_loaded_models(
-                target_model=clean
-            )
-        _clear_loading_model(expected_model=clean)
-    else:
-        evicted_ollama = memory_optimizer.evict_ollama_loaded_models()
-        if (
-            mgr.is_llama_server_running(timeout=0.4)
-            or getattr(mgr, "_llama_proc", None) is not None
-        ):
-            mgr.stop_llama_server()
-            stopped_llama = True
-        _clear_loading_model()
-
-    mem_status = memory_optimizer.get_memory_optimizer_status(
-        sidecar_mgr=mgr, include_top_apps=False
-    )
-    mem_status["loading_model"] = _get_loading_model()
-    return {
-        "evicted_models": evicted_ollama,
-        "stopped_llama": stopped_llama,
-        "memory_status": mem_status,
-    }
 
 
 _CURRENT_ACTIVE_OLLAMA_PATH: Optional[str] = None
@@ -13424,69 +13394,51 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             "loading_model": _get_loading_model(),
                         }
                     )
-        # 3a. Model Eject (1-click VRAM unload, Model Manager unload, and popover per-model/all eject)
+        # 3b. Targeted Resident Model Eject / Sidecar Stop
         elif path == "/api/models/eject":
-            has_engine = "engine" in body and body.get("engine") is not None
-            has_eject_all = "eject_all" in body
+            eject_all = bool(body.get("eject_all", False))
+            engine = str(body.get("engine") or "ollama").strip().lower()
             model_name = str(body.get("model") or "").strip()
-            if has_engine or has_eject_all:
-                eject_all = bool(body.get("eject_all", False))
-                engine = str(body.get("engine") or "ollama").strip().lower()
-                if not eject_all and engine not in ("ollama", "llama.cpp"):
-                    self._send_json(
-                        {
-                            "success": False,
-                            "error": "Unsupported engine; expected 'ollama' or 'llama.cpp'.",
-                        },
-                        status=400,
-                    )
-                elif not eject_all and engine == "ollama" and not model_name:
-                    self._send_json(
-                        {
-                            "success": False,
-                            "error": "Model name required for targeted Ollama eviction.",
-                        },
-                        status=400,
-                    )
-                else:
-                    if model_name:
-                        ok_m, err_m = _validate_model_name_param(model_name)
-                        if not ok_m:
-                            self._send_json(
-                                {"success": False, "error": err_m}, status=400
-                            )
-                            return
-                    res_eject = memory_optimizer.eject_resident_model(
-                        model=model_name,
-                        engine=engine,
-                        eject_all=eject_all,
-                        sidecar_mgr=_get_active_sidecar_manager(),
-                    )
-                    if model_name and not eject_all:
-                        _clear_loading_model(expected_model=model_name)
-                    else:
-                        _clear_loading_model()
-                    if isinstance(res_eject.get("status"), dict):
-                        res_eject["status"]["loading_model"] = _get_loading_model()
-                        _bridge_event_bus.publish(
-                            "memory", {"success": True, **res_eject["status"]}
-                        )
-                        res_eject.setdefault("memory_status", res_eject["status"])
-                    self._send_json({"success": True, **res_eject})
+            if not eject_all and engine not in ("ollama", "llama.cpp"):
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Unsupported engine; expected 'ollama' or 'llama.cpp'.",
+                    },
+                    status=400,
+                )
+            elif not eject_all and engine == "ollama" and not model_name:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Model name required for targeted Ollama eviction.",
+                    },
+                    status=400,
+                )
+            elif model_name and (
+                len(model_name) > 256 or any(ord(c) < 32 for c in model_name)
+            ):
+                self._send_json(
+                    {"success": False, "error": "Invalid model name."}, status=400
+                )
             else:
-                if model_name:
-                    ok_m, err_m = _validate_model_name_param(model_name)
-                    if not ok_m:
-                        self._send_json({"success": False, "error": err_m}, status=400)
-                        return
-                eject_res = _eject_local_models(target_model=model_name or None)
-                if isinstance(eject_res.get("memory_status"), dict):
+                res_eject = memory_optimizer.eject_resident_model(
+                    model=model_name,
+                    engine=engine,
+                    eject_all=eject_all,
+                    sidecar_mgr=_get_active_sidecar_manager(),
+                )
+                if model_name and not eject_all:
+                    _clear_loading_model(expected_model=model_name)
+                else:
+                    _clear_loading_model()
+                if isinstance(res_eject.get("status"), dict):
+                    res_eject["status"]["loading_model"] = _get_loading_model()
                     _bridge_event_bus.publish(
-                        "memory", {"success": True, **eject_res["memory_status"]}
+                        "memory", {"success": True, **res_eject["status"]}
                     )
-                    eject_res.setdefault("status", eject_res["memory_status"])
-                self._send_json({"success": True, **eject_res})
-        # 3b. Unified Model Hub POST endpoints (Watch Folders, Reindex, Download Queue)
+                self._send_json({"success": True, **res_eject})
+        # 3c. Unified Model Hub POST endpoints (Watch Folders, Reindex, Download Queue)
         elif path == "/api/hub/watch_folders":
             action = str(body.get("action") or "add").strip().lower()
             if action == "add":

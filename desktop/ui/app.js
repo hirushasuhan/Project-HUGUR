@@ -14836,8 +14836,8 @@ function renderInstalledModels(models) {
   managedModels.forEach((m) => {
     const residentInfo = getResidentModelEntry(m.name, _latestMemoryStatus);
     const isResident = Boolean(residentInfo);
-    const vramLabel = (residentInfo && Number(residentInfo.size_vram_mb || 0) > 0)
-      ? `${(Number(residentInfo.size_vram_mb) / 1024).toFixed(1)} GB VRAM`
+    const vramLabel = (residentInfo && Number(residentInfo.vram_mb || 0) > 0)
+      ? `${(Number(residentInfo.vram_mb) / 1024).toFixed(1)} GB VRAM`
       : "";
 
     const card = document.createElement("div");
@@ -14880,7 +14880,7 @@ function renderInstalledModels(models) {
         ${!m.is_active ? `<button class="btn btn-primary btn-sm btn-activate-model" data-name="${escapeHtml(m.name)}">Activate</button>` : ""}
         ${isResident ? `<button class="btn btn-secondary btn-sm btn-unload-model" data-name="${escapeHtml(m.name)}" title="Unload this model from VRAM without uninstalling from disk">
           <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 5 5 14 19 14 12 5"></polygon><line x1="5" x2="19" y1="19" y2="19"></line></svg>
-          Unload
+          <span>Unload</span>
         </button>` : ""}
         ${removeBtnHtml}
       </div>
@@ -14896,7 +14896,12 @@ function renderInstalledModels(models) {
     const unloadBtn = card.querySelector(".btn-unload-model");
     if (unloadBtn) {
       unloadBtn.addEventListener("click", async () => {
-        await ejectLocalModel(m.name, unloadBtn);
+        await ejectResidentModel({
+          model: m.name,
+          engine: (residentInfo && residentInfo.engine) || "ollama",
+          ejectAll: false,
+          triggerBtn: unloadBtn,
+        });
       });
     }
 
@@ -22488,11 +22493,9 @@ function _formatMemGb(mb, decimals = 1) {
   return (Number(mb || 0) / 1024).toFixed(decimals);
 }
 
-const MEM_POLL_IDLE_MS = 15000;
 const MEM_POLL_ACTIVE_MS = 5000;
 let _memOptTimer = null;
 let _pendingPreloadModel = null;
-let _isEjectingModel = false;
 let _memFastPollsRemaining = 0;
 
 function modelNamesMatch(a, b) {
@@ -22527,16 +22530,20 @@ function isLocalModelName(modelName) {
 
 function getNormalizedLoadedModels(memStatus) {
   if (!memStatus) return [];
-  const src = Array.isArray(memStatus.ollama_loaded_details) && memStatus.ollama_loaded_details.length > 0
-    ? memStatus.ollama_loaded_details
+  const src = Array.isArray(memStatus.ollama_models_detail) && memStatus.ollama_models_detail.length > 0
+    ? memStatus.ollama_models_detail
     : (Array.isArray(memStatus.ollama_loaded_models) ? memStatus.ollama_loaded_models : []);
   return src
     .map((entry) => {
       if (typeof entry === "string") {
-        return { name: entry, size_vram_mb: 0, size_mb: 0 };
+        return { name: entry, engine: "ollama", vram_mb: 0, size_mb: 0 };
       }
       if (entry && typeof entry === "object" && entry.name) {
-        return entry;
+        return {
+          ...entry,
+          engine: entry.engine || "ollama",
+          vram_mb: Number(entry.vram_mb || 0),
+        };
       }
       return null;
     })
@@ -22551,7 +22558,7 @@ function getResidentModelEntry(modelName, memStatus) {
   if (memStatus.llama_running) {
     const low = String(modelName).toLowerCase();
     if (low.includes("ternary-bonsai") || low.endsWith(".gguf")) {
-      return { name: modelName, size_vram_mb: Number(memStatus.vram_used_mb || 0), size_mb: 0, runtime: "llama.cpp" };
+      return { name: modelName, engine: "llama.cpp", vram_mb: Number(memStatus.vram_used_mb || 0), size_mb: 0 };
     }
   }
   return null;
@@ -22565,7 +22572,7 @@ function hasAnyResidentLocalModel(memStatus) {
 function getResidencySignature(memStatus) {
   if (!memStatus) return "";
   const names = getNormalizedLoadedModels(memStatus)
-    .map((m) => `${m.name}:${Number(m.size_vram_mb || 0).toFixed(0)}`)
+    .map((m) => `${m.name}:${Number(m.vram_mb || 0).toFixed(0)}`)
     .sort()
     .join(",");
   return `${names}|llama:${memStatus.llama_running ? 1 : 0}|load:${memStatus.loading_model || ""}`;
@@ -22755,8 +22762,6 @@ function renderUnifiedMemoryPane(data) {
       vramValEl.textContent = `${(freeVramMb / 1024).toFixed(1)} GB free / ${(totalVramMb / 1024).toFixed(1)} GB`;
     } else if (hasVram) {
       vramValEl.textContent = `${(totalVramMb / 1024).toFixed(1)} GB dedicated`;
-    } else if (vramUsedMb != null && vramUsedMb > 0) {
-      vramValEl.textContent = `${(vramUsedMb / 1024).toFixed(1)} GB resident (Ollama)`;
     } else {
       vramValEl.textContent = "Shared / CPU (Vulkan)";
     }
@@ -22870,7 +22875,7 @@ function scheduleNextMemoryPoll() {
     _memOptTimer = null;
   }
   const isActiveTransition = Boolean(
-    _isEjectingModel ||
+    _memEjectInFlight ||
     _pendingPreloadModel ||
     (_latestMemoryStatus && _latestMemoryStatus.loading_model) ||
     _memFastPollsRemaining > 0
@@ -22971,53 +22976,6 @@ async function refreshMemoryOptimizerPill(includeApps = false) {
   }
 }
 
-async function ejectLocalModel(modelName = null, triggerBtn = null) {
-  _isEjectingModel = true;
-  if (triggerBtn) triggerBtn.disabled = true;
-  try {
-    const payload = modelName ? { model: modelName } : {};
-    const res = await fetch(`${API_BASE}/api/models/eject`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (data && data.success) {
-      if (data.memory_status) {
-        applyMemoryStatusPayload({ success: true, ...data.memory_status });
-      } else if (data.status && typeof data.status === "object") {
-        applyMemoryStatusPayload({ success: true, ...data.status });
-      } else {
-        await refreshMemoryOptimizerPill(false);
-      }
-      const evicted = Array.isArray(data.evicted_models) ? data.evicted_models : [];
-      const stoppedLlama = Boolean(data.stopped_llama);
-      let msg = modelName
-        ? `Unloaded ${modelName} from memory.`
-        : "Resident local model(s) ejected from VRAM.";
-      if (evicted.length > 0 && stoppedLlama) {
-        msg = `Unloaded ${evicted.join(", ")} and stopped llama.cpp sidecar.`;
-      } else if (evicted.length > 0) {
-        msg = `Unloaded ${evicted.join(", ")} from VRAM.`;
-      } else if (stoppedLlama) {
-        msg = "Stopped llama.cpp sidecar and freed VRAM.";
-      }
-      showToast(msg, "success", "Model Ejected");
-      if (typeof renderInstalledModels === "function" && Array.isArray(availableModels) && availableModels.length > 0) {
-        renderInstalledModels(availableModels);
-      }
-    } else {
-      showToast((data && data.error) || "Failed to eject model.", "error");
-    }
-  } catch (err) {
-    showToast(`Failed to eject model: ${err.message}`, "error");
-  } finally {
-    _isEjectingModel = false;
-    if (triggerBtn) triggerBtn.disabled = false;
-    triggerActiveMemoryPolling(false);
-  }
-}
-
 function renderResidentModelsList(data) {
   const listEl = document.getElementById("mem-pop-engines-list");
   const ejectAllBtn = document.getElementById("btn-eject-all-models");
@@ -23103,11 +23061,14 @@ async function ejectResidentModel({ model = "", engine = "ollama", ejectAll = fa
   if (_memEjectInFlight) return;
   _memEjectInFlight = true;
   const ejectAllBtn = document.getElementById("btn-eject-all-models");
-  const prevLabel = triggerBtn ? triggerBtn.textContent : "";
+  const triggerLabelEl = triggerBtn ? (triggerBtn.querySelector("span") || triggerBtn) : null;
+  const prevLabel = triggerLabelEl ? triggerLabelEl.textContent : "";
 
   if (triggerBtn) {
     triggerBtn.disabled = true;
-    triggerBtn.textContent = engine === "llama.cpp" ? "Stopping..." : "Ejecting...";
+    if (triggerLabelEl) {
+      triggerLabelEl.textContent = engine === "llama.cpp" ? "Stopping..." : "Ejecting...";
+    }
   }
   if (ejectAllBtn) {
     ejectAllBtn.disabled = true;
@@ -23130,8 +23091,6 @@ async function ejectResidentModel({ model = "", engine = "ollama", ejectAll = fa
     }
     if (data.status && typeof data.status === "object") {
       applyMemoryStatusPayload({ success: true, ...data.status });
-    } else if (data.memory_status && typeof data.memory_status === "object") {
-      applyMemoryStatusPayload({ success: true, ...data.memory_status });
     } else {
       await refreshMemoryOptimizerPill(false);
     }
@@ -23142,9 +23101,6 @@ async function ejectResidentModel({ model = "", engine = "ollama", ejectAll = fa
     } else {
       showToast(`Ejected ${model} from memory.`, "success", "Model Ejected");
     }
-    if (typeof renderInstalledModels === "function" && Array.isArray(availableModels) && availableModels.length > 0) {
-      renderInstalledModels(availableModels);
-    }
   } catch (err) {
     showToast(`Failed to eject model: ${err.message}`, "error");
     await refreshMemoryOptimizerPill(false);
@@ -23152,7 +23108,7 @@ async function ejectResidentModel({ model = "", engine = "ollama", ejectAll = fa
     _memEjectInFlight = false;
     if (triggerBtn && document.body.contains(triggerBtn)) {
       triggerBtn.disabled = false;
-      triggerBtn.textContent = prevLabel;
+      if (triggerLabelEl) triggerLabelEl.textContent = prevLabel;
     }
     if (ejectAllBtn) {
       ejectAllBtn.textContent = "Eject All";
@@ -23258,7 +23214,7 @@ function setupMemoryOptimizer() {
   if (ejectBtn && !ejectBtn._boundEject) {
     ejectBtn._boundEject = true;
     ejectBtn.addEventListener("click", async () => {
-      await ejectLocalModel(null, ejectBtn);
+      await ejectResidentModel({ ejectAll: true, triggerBtn: ejectBtn });
     });
   }
 
