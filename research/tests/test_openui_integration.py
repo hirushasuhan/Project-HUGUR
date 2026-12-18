@@ -1188,12 +1188,15 @@ class MockElement {
 // 1. Load openui_host.js with mock React/Renderer
 const renderedCalls = [];
 const reactRoots = new Map();
+const rootEl = new MockElement("html");
+rootEl.setAttribute("data-theme", "dark");
 const bodyEl = new MockElement("body");
 const allOpenUISlots = [];
 
 const sandbox = {
   window: null,
   document: {
+    documentElement: rootEl,
     body: bodyEl,
     createElement(tag) { return new MockElement(tag); },
     createDocumentFragment() { return new MockElement("#fragment"); },
@@ -1341,6 +1344,7 @@ assert.equal(sandbox.formatMarkdownCalls.length, initialFormatCalls + 2);
 
 // Theme switch triggers exactly one re-render, and preserves cached handleAction & toolProvider identity
 const firstRenderProps = renderedCalls[0].props;
+rootEl.setAttribute("data-theme", "light");
 bodyEl.classList.add("light-theme");
 sandbox.HugurOpenUIHost.refreshAllThemes();
 assert.equal(uiRoot1.renderCount, 2);

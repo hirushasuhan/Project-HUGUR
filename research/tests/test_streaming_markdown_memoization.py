@@ -184,8 +184,11 @@ function createMockDom(onDomWrite) {
   }
 
   const byId = Object.create(null);
+  const documentElement = new MockNode("HTML");
+  documentElement.setAttribute("data-theme", "dark");
   const body = new MockNode("BODY");
   const document = {
+    documentElement,
     body,
     createElement(tag) {
       const el = new MockNode(tag);
@@ -478,7 +481,7 @@ function testHybridMemoization() {
   }
 
   // Verify theme change triggers re-render on OpenUI roots
-  document.body.classList.add("light-theme");
+  document.documentElement.setAttribute("data-theme", "light");
   const seg1BeforeTheme = root1.renders.length;
   context.renderHybridContentIntoContainer(container, curText, { isStreaming: true });
   if (root1.renders.length !== seg1BeforeTheme + 1) {

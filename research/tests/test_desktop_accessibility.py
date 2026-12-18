@@ -78,6 +78,7 @@ class TestDesktopAccessibility(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+        cls.tokens_css = (UI_DIR / "tokens.css").read_text(encoding="utf-8")
         cls.style_css = (UI_DIR / "style.css").read_text(encoding="utf-8")
         cls.app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
         cls.mcp_host_js = (UI_DIR / "mcp_app_host.js").read_text(encoding="utf-8")
@@ -245,13 +246,13 @@ class TestDesktopAccessibility(unittest.TestCase):
 
     def test_light_theme_tokens_meet_wcag_aa_contrast(self) -> None:
         light_block_match = re.search(
-            r"body\.light-theme\s*\{(.*?)\}",
-            self.style_css,
+            r':root\[data-theme="light"\]\s*\{(.*?)\}',
+            self.tokens_css,
             re.S,
         )
         self.assertIsNotNone(
             light_block_match,
-            "body.light-theme block must be defined in desktop/ui/style.css",
+            ':root[data-theme="light"] block must be defined in desktop/ui/tokens.css',
         )
         tokens = dict(
             re.findall(
@@ -292,7 +293,7 @@ class TestDesktopAccessibility(unittest.TestCase):
             self.assertIn(
                 token,
                 tokens,
-                f"Missing {token} in body.light-theme",
+                f'Missing {token} in :root[data-theme="light"]',
             )
             ratio = _contrast_ratio(tokens[token], bg_base)
             self.assertGreaterEqual(

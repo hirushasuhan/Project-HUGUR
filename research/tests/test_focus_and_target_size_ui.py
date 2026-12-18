@@ -16,6 +16,7 @@ from pathlib import Path
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 
+TOKENS_CSS = REPO_ROOT / "desktop" / "ui" / "tokens.css"
 STYLE_CSS = REPO_ROOT / "desktop" / "ui" / "style.css"
 OPENUI_THEME_CSS = REPO_ROOT / "desktop" / "ui" / "openui_theme.css"
 
@@ -50,15 +51,16 @@ class TestFocusTokensAndTargetSizes(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
+        cls.tokens_css = TOKENS_CSS.read_text(encoding="utf-8")
         cls.style_css = STYLE_CSS.read_text(encoding="utf-8")
         cls.openui_css = OPENUI_THEME_CSS.read_text(encoding="utf-8")
 
     def test_focus_tokens_defined_in_dark_and_light_themes(self) -> None:
         dark_block = _find_rule_block(
-            self.style_css,
-            r':root,\s*:root\[data-theme="dark"\],\s*body\.dark-theme',
+            self.tokens_css,
+            r':root,\s*:root\[data-theme="dark"\]',
         )
-        self.assertTrue(dark_block, "Dark theme token block not found in style.css")
+        self.assertTrue(dark_block, "Dark theme token block not found in tokens.css")
         for decl in (
             "--focus-ring-color: #ffffff;",
             "--focus-ring-offset-color: #000000;",
@@ -68,10 +70,10 @@ class TestFocusTokensAndTargetSizes(unittest.TestCase):
             self.assertIn(decl, dark_block)
 
         light_block = _find_rule_block(
-            self.style_css,
-            r':root\[data-theme="light"\],\s*body\.light-theme',
+            self.tokens_css,
+            r':root\[data-theme="light"\]',
         )
-        self.assertTrue(light_block, "Light theme token block not found in style.css")
+        self.assertTrue(light_block, "Light theme token block not found in tokens.css")
         for decl in (
             "--focus-ring-color: #000000;",
             "--focus-ring-offset-color: #ffffff;",

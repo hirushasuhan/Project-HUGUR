@@ -1773,17 +1773,18 @@ function closeServer(server) {
         ):
             self.assertIn(modal_id, index_html)
         self.assertIn("#pai-dialog-modal", style_css)
-        self.assertIn("body.light-theme .slash-cmd-pill", style_css)
+        self.assertIn(':root[data-theme="light"] .slash-cmd-pill', style_css)
 
     def test_overlay_z_index_tokens_and_toast_dom_order(self):
         import re
 
         ui_dir = REPO_ROOT / "desktop" / "ui"
         index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        tokens_css = (ui_dir / "tokens.css").read_text(encoding="utf-8")
         style_css = (ui_dir / "style.css").read_text(encoding="utf-8")
 
         token_re = re.compile(r"(--z-[a-z-]+)\s*:\s*(\d+)\s*;")
-        tokens = {name: int(val) for name, val in token_re.findall(style_css)}
+        tokens = {name: int(val) for name, val in token_re.findall(tokens_css)}
 
         expected_order = [
             "--z-drawer",
