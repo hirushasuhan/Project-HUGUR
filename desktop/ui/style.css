@@ -9219,6 +9219,85 @@ body.light-theme .engine-health-popover {
   padding: 8px 0;
 }
 
+/* Progressive technical disclosures & raw diagnostic JSON panels */
+.tech-details-disclosure {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-surface, var(--bg-card));
+  padding: 8px 12px;
+  font-size: 12px;
+}
+
+.tech-details-disclosure > summary {
+  cursor: pointer;
+  user-select: none;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  font-weight: 500;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tech-details-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.tech-details-disclosure > summary::before {
+  content: "\25B8";
+  display: inline-block;
+  transition: transform 0.15s ease;
+}
+
+.tech-details-disclosure[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.tech-details-disclosure > summary:hover {
+  color: var(--text-main);
+}
+
+.tech-details-body {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.aux-raw-json-details {
+  margin-top: 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-input, var(--bg-surface));
+  padding: 6px 10px;
+}
+
+.aux-raw-json-details > summary {
+  cursor: pointer;
+  user-select: none;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-dim);
+}
+
+.aux-raw-json-details > summary:hover {
+  color: var(--text-main);
+}
+
+.aux-raw-json-details > pre {
+  margin: 8px 0 0 0;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* Shared keyboard focus indicator for scrollable code, terminal, and table regions (WCAG 2.2 SC 2.4.7). */
 .a11y-scroll-region:focus-visible {
   outline: 2px solid var(--text-main);
@@ -11173,7 +11252,6 @@ input.hub-search-input,
   font-family: var(--font-sans);
   font-size: 12px;
 }
-
 /* ==========================================================================
    Centralized Security & Verification Drawer + Inline Status Strip
    ========================================================================== */
