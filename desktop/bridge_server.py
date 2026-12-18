@@ -4467,6 +4467,233 @@ def set_current_model(m: str) -> None:
         set_active_cloud_model(m)
 
 
+_VIRTUAL_MODEL_PRESETS = {"auto", "auto:fast", "auto:smart", "fusion"}
+_MODEL_PRELOAD_LOCK = threading.Lock()
+_LOADING_MODEL_NAME: Optional[str] = None
+_LOADING_MODEL_RUNTIME: Optional[str] = None
+_LOADING_MODEL_STARTED_AT: float = 0.0
+_LOADING_MODEL_TTL_SEC: float = 180.0
+_LOADING_MODEL_GENERATION: int = 0
+_PRELOAD_WORKER_ACTIVE: bool = False
+_PRELOAD_WORKER_THREAD: Optional[threading.Thread] = None
+_PENDING_PRELOAD_REQUEST: Optional[Tuple[int, str, str, Optional[Path]]] = None
+
+
+def _model_names_match(a: str, b: str) -> bool:
+    """Preload-scoped case-insensitive model name comparison normalizing ':latest'."""
+    na = (a or "").strip().lower()
+    nb = (b or "").strip().lower()
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    if ":" not in na and f"{na}:latest" == nb:
+        return True
+    if ":" not in nb and f"{nb}:latest" == na:
+        return True
+    return False
+
+
+def _get_loading_model() -> Optional[str]:
+    """Returns the model name currently warming into VRAM/RAM, or None."""
+    global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
+    with _MODEL_PRELOAD_LOCK:
+        if (
+            _LOADING_MODEL_NAME
+            and (time.time() - _LOADING_MODEL_STARTED_AT) > _LOADING_MODEL_TTL_SEC
+        ):
+            _LOADING_MODEL_NAME = None
+            _LOADING_MODEL_RUNTIME = None
+            _LOADING_MODEL_STARTED_AT = 0.0
+        return _LOADING_MODEL_NAME
+
+
+def _clear_loading_model(
+    expected_model: Optional[str] = None,
+    expected_generation: Optional[int] = None,
+    expected_runtime: Optional[str] = None,
+) -> bool:
+    """Clears loading_model state unconditionally or only if generation/model/runtime matches."""
+    global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
+    global _LOADING_MODEL_GENERATION, _PENDING_PRELOAD_REQUEST
+    with _MODEL_PRELOAD_LOCK:
+        if expected_generation is not None:
+            if _LOADING_MODEL_GENERATION != expected_generation:
+                return False
+            _LOADING_MODEL_NAME = None
+            _LOADING_MODEL_RUNTIME = None
+            _LOADING_MODEL_STARTED_AT = 0.0
+            return True
+        if expected_model is None and expected_runtime is None:
+            _LOADING_MODEL_NAME = None
+            _LOADING_MODEL_RUNTIME = None
+            _LOADING_MODEL_STARTED_AT = 0.0
+            _PENDING_PRELOAD_REQUEST = None
+            _LOADING_MODEL_GENERATION += 1
+            return True
+        if expected_model is not None:
+            if _LOADING_MODEL_NAME and _model_names_match(
+                _LOADING_MODEL_NAME, expected_model
+            ):
+                _LOADING_MODEL_NAME = None
+                _LOADING_MODEL_RUNTIME = None
+                _LOADING_MODEL_STARTED_AT = 0.0
+                _LOADING_MODEL_GENERATION += 1
+                if _PENDING_PRELOAD_REQUEST and _model_names_match(
+                    _PENDING_PRELOAD_REQUEST[1], expected_model
+                ):
+                    _PENDING_PRELOAD_REQUEST = None
+                return True
+            return False
+        if _LOADING_MODEL_NAME and _LOADING_MODEL_RUNTIME == expected_runtime:
+            _LOADING_MODEL_NAME = None
+            _LOADING_MODEL_RUNTIME = None
+            _LOADING_MODEL_STARTED_AT = 0.0
+            _LOADING_MODEL_GENERATION += 1
+            if (
+                _PENDING_PRELOAD_REQUEST
+                and _PENDING_PRELOAD_REQUEST[2] == expected_runtime
+            ):
+                _PENDING_PRELOAD_REQUEST = None
+            return True
+        return False
+
+
+def _resolve_local_model_runtime(
+    model_name: str,
+    sidecar_mgr: Optional[SidecarRuntimeManager] = None,
+) -> Tuple[str, Optional[Path]]:
+    """Classifies model_name as ('ollama', None), ('llama.cpp', Path), or ('non_local', None)."""
+    clean = (model_name or "").strip()
+    if not clean or clean.lower() in _VIRTUAL_MODEL_PRESETS or is_cloud_model(clean):
+        return "non_local", None
+    mgr = sidecar_mgr or _get_active_sidecar_manager()
+    try:
+        for entry in mgr.list_installed_gguf_models():
+            if _model_names_match(str(entry.get("name") or ""), clean):
+                p = Path(str(entry.get("path") or ""))
+                return "llama.cpp", p if p.is_file() else None
+    except Exception as exc:
+        append_log(
+            f"[Preload] Failed to inspect installed GGUF models for '{clean}': {exc}"
+        )
+    if "ternary-bonsai" in clean.lower() or clean.lower().endswith(".gguf"):
+        return "llama.cpp", None
+    return "ollama", None
+
+
+def _preload_local_model_worker(
+    model_name: str, runtime: str, gguf_path: Optional[Path]
+) -> None:
+    """Background worker that warms local model weights into VRAM/RAM."""
+    try:
+        if runtime == "llama.cpp":
+            mgr = _get_active_sidecar_manager()
+            mgr.ensure_llama_server(model_path=gguf_path, timeout=90.0)
+        elif runtime == "ollama":
+            payload = json.dumps(
+                {"model": model_name, "prompt": "", "stream": False}
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                "http://127.0.0.1:11434/api/generate",
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": "HUGUR-Preload/1.0",
+                },
+                method="POST",
+            )
+            with net_guard.guarded_urlopen(req, timeout=120.0, allow_loopback=True):
+                pass
+    except Exception as exc:
+        append_log(f"[Preload] Failed to warm model '{model_name}' ({runtime}): {exc}")
+
+
+def _preload_coordinator_loop() -> None:
+    """Single-flight bounded preload loop: runs one warm at a time and coalesces switches."""
+    global _PRELOAD_WORKER_ACTIVE, _PRELOAD_WORKER_THREAD, _PENDING_PRELOAD_REQUEST
+    try:
+        while True:
+            with _MODEL_PRELOAD_LOCK:
+                req = _PENDING_PRELOAD_REQUEST
+                _PENDING_PRELOAD_REQUEST = None
+                if req is None:
+                    _PRELOAD_WORKER_ACTIVE = False
+                    _PRELOAD_WORKER_THREAD = None
+                    return
+                gen, model_name, runtime, gguf_path = req
+            preload_failed = False
+            preload_err = ""
+            try:
+                _preload_local_model_worker(model_name, runtime, gguf_path)
+            except Exception as exc:
+                preload_failed = True
+                preload_err = str(exc)
+                append_log(
+                    f"[Preload] Coordinator error for '{model_name}' ({runtime}): {exc}"
+                )
+            finally:
+                if _clear_loading_model(expected_generation=gen):
+                    if preload_failed:
+                        _runtime_lifecycle_mgr.mark_error(
+                            f"Preload failed: {preload_err}", model_name=model_name
+                        )
+                    else:
+                        _runtime_lifecycle_mgr.mark_resident(model_name, engine=runtime)
+    finally:
+        with _MODEL_PRELOAD_LOCK:
+            _PRELOAD_WORKER_ACTIVE = False
+            _PRELOAD_WORKER_THREAD = None
+
+
+def _start_async_model_preload(model_name: str) -> bool:
+    """Starts bounded single-flight async weight warming for a local Ollama or llama.cpp model."""
+    global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
+    global _LOADING_MODEL_GENERATION
+    global _PRELOAD_WORKER_ACTIVE, _PRELOAD_WORKER_THREAD, _PENDING_PRELOAD_REQUEST
+    runtime, gguf_path = _resolve_local_model_runtime(model_name)
+    if runtime == "non_local":
+        return False
+    spawn_thread: Optional[threading.Thread] = None
+    with _MODEL_PRELOAD_LOCK:
+        if (
+            _PRELOAD_WORKER_ACTIVE
+            and _LOADING_MODEL_NAME
+            and _model_names_match(_LOADING_MODEL_NAME, model_name)
+            and _PENDING_PRELOAD_REQUEST is None
+        ):
+            _LOADING_MODEL_STARTED_AT = time.time()
+            return True
+        _LOADING_MODEL_GENERATION += 1
+        gen = _LOADING_MODEL_GENERATION
+        _LOADING_MODEL_NAME = model_name
+        _LOADING_MODEL_RUNTIME = runtime
+        _LOADING_MODEL_STARTED_AT = time.time()
+        _PENDING_PRELOAD_REQUEST = (gen, model_name, runtime, gguf_path)
+        if not _PRELOAD_WORKER_ACTIVE:
+            _PRELOAD_WORKER_ACTIVE = True
+            spawn_thread = threading.Thread(
+                target=_preload_coordinator_loop,
+                name="hugur_model_preload",
+                daemon=True,
+            )
+            _PRELOAD_WORKER_THREAD = spawn_thread
+    if spawn_thread is not None:
+        try:
+            spawn_thread.start()
+        except Exception:
+            with _MODEL_PRELOAD_LOCK:
+                _PRELOAD_WORKER_ACTIVE = False
+                _PRELOAD_WORKER_THREAD = None
+                _PENDING_PRELOAD_REQUEST = None
+                if _LOADING_MODEL_GENERATION == gen:
+                    _LOADING_MODEL_NAME = None
+                    _LOADING_MODEL_RUNTIME = None
+                    _LOADING_MODEL_STARTED_AT = 0.0
+            raise
+    return True
+
+
 _CURRENT_ACTIVE_OLLAMA_PATH: Optional[str] = None
 _OLLAMA_BOOT_LOCK = threading.Lock()
 _OLLAMA_BOOT_THREAD: Optional[threading.Thread] = None
@@ -12235,6 +12462,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 sidecar_mgr=_get_active_sidecar_manager(),
                 include_top_apps=inc_apps,
             )
+            st_mem["loading_model"] = _get_loading_model()
             self._send_json({"success": True, **st_mem})
         elif path == "/api/system/runtime_stream":
             self._handle_runtime_stream()
@@ -13264,9 +13492,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                                 "created": False,
                             }
                         )
-        # 3. Model Switch
+        # 3. Model Switch (with optional async local preload)
         elif path == "/api/models/switch":
             m = str(body.get("model") or "").strip()
+            preload = bool(body.get("preload", False))
             if not m:
                 self._send_json(
                     {"success": False, "error": "Model name required"}, status=400
@@ -13304,12 +13533,34 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             "PAIBridgeHandler.do_POST /api/models/switch memory prep suppressed",
                             exc_info=True,
                         )
-                    preload_flag = bool(body.get("preload", True))
-                    _trigger_local_model_load_lifecycle(m, preload=preload_flag)
+                    if preload:
+                        preloading = _start_async_model_preload(m)
+                        if preloading:
+                            low_m = m.lower()
+                            lc_engine = (
+                                "llama.cpp"
+                                if ("gguf" in low_m or "bonsai" in low_m)
+                                else "ollama"
+                            )
+                            _runtime_lifecycle_mgr.begin_load(
+                                m,
+                                engine=lc_engine,
+                                progress_pct=15,
+                                message=f"Loading {m}...",
+                            )
+                        else:
+                            _runtime_lifecycle_mgr.get_snapshot(
+                                sidecar_mgr=_get_active_sidecar_manager()
+                            )
+                    else:
+                        preloading = False
+                        _trigger_local_model_load_lifecycle(m, preload=False)
                     self._send_json(
                         {
                             "success": True,
                             "active_model": m,
+                            "preloading": preloading,
+                            "loading_model": _get_loading_model(),
                             "lifecycle": _runtime_lifecycle_mgr.get_lifecycle_dict(),
                         }
                     )
@@ -13353,7 +13604,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             eject_all=eject_all,
                             sidecar_mgr=active_sc,
                         )
-                        evicted_models = list(res_eject.get("evicted_models") or [])
+                        if eject_all or target_engine == "all":
+                            _clear_loading_model()
+                        elif target_model:
+                            _clear_loading_model(expected_model=target_model)
+                        else:
+                            _clear_loading_model(expected_runtime=target_engine)
+                        evicted_models = list(
+                            res_eject.get("evicted_models")
+                            or res_eject.get("evicted")
+                            or []
+                        )
                         stopped_llama = bool(res_eject.get("stopped_llama", False))
                         evicted = list(evicted_models)
                         if stopped_llama and "llama.cpp" not in evicted:
@@ -13379,6 +13640,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             if isinstance(res_eject.get("status"), dict)
                             else {}
                         )
+                        if isinstance(status_snap, dict) and status_snap:
+                            status_snap["loading_model"] = _get_loading_model()
                         if status_snap.get("ollama_loaded_models"):
                             _runtime_lifecycle_mgr.mark_resident(
                                 status_snap["ollama_loaded_models"][0],
@@ -13415,8 +13678,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             sidecar_mgr=active_sc,
                             lifecycle_mgr=_runtime_lifecycle_mgr,
                         )
+                        if target_engine == "all":
+                            _clear_loading_model()
+                        elif target_model:
+                            _clear_loading_model(expected_model=target_model)
+                        else:
+                            _clear_loading_model(expected_runtime=target_engine)
                         snap = res_ej.get("snapshot")
                         if isinstance(snap, dict):
+                            snap["loading_model"] = _get_loading_model()
                             _bridge_event_bus.publish(
                                 "memory", {"success": True, **snap}
                             )
