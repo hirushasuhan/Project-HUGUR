@@ -26,6 +26,22 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  ui-stylelint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Run Stylelint Design-Token Governance Check
+        run: |
+          npx --yes stylelint@18 "desktop/ui/**/*.css"
+
   python-lint:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -703,7 +719,7 @@ jobs:
     name: ci-gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [python-lint, release-preflight, trust-root-guard, threat-model-sync, codeowners-parity, python-research, rust-core, linux-portability, packaging-ci]
+    needs: [ui-stylelint, python-lint, release-preflight, trust-root-guard, threat-model-sync, codeowners-parity, python-research, rust-core, linux-portability, packaging-ci]
     if: always()
     steps:
       - name: Verify all required CI jobs succeeded

@@ -192,7 +192,8 @@ class TestDesktopContextMenuStatic(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.html_text = INDEX_HTML.read_text(encoding="utf-8")
-        cls.css_text = STYLE_CSS.read_text(encoding="utf-8")
+        css_files = [STYLE_CSS, *sorted((UI_DIR / "styles").glob("*.css"))]
+        cls.css_text = "\n".join(p.read_text(encoding="utf-8") for p in css_files)
         cls.inspector = _ContextMenuHtmlInspector()
         cls.inspector.feed(cls.html_text)
 

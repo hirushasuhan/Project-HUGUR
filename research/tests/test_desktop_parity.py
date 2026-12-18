@@ -643,9 +643,10 @@ class TestAssetManifestParity(unittest.TestCase):
         from desktop import asset_manifest
 
         self.assertIsInstance(asset_manifest.UI_FILES, tuple)
-        self.assertEqual(len(asset_manifest.UI_FILES), 11)
-        self.assertEqual(len(set(asset_manifest.UI_FILES)), 11)
+        self.assertEqual(len(asset_manifest.UI_FILES), 12)
+        self.assertEqual(len(set(asset_manifest.UI_FILES)), 12)
         self.assertIn("keyboard_menu_helper.js", asset_manifest.UI_FILES)
+        self.assertIn("theme_init.js", asset_manifest.UI_FILES)
         actual_ui_files = {
             p.name for p in (REPO_ROOT / "desktop" / "ui").iterdir() if p.is_file()
         }

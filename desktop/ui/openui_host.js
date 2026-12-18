@@ -9,7 +9,7 @@
 
   const _mountedRoots = new WeakMap();
   let _currentThemeMode = () =>
-    document.body && document.body.classList.contains("light-theme") ? "light" : "dark";
+    document.documentElement && document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
 
   const _OPENUI_FENCE_START = /^```(?:openui-lang|openui)\s*$/i;
   const _FENCE_CLOSE = /^```\s*$/;
@@ -659,10 +659,10 @@
     },
   };
 
-  // Observe body theme class changes so OpenUI charts/tables/forms sync Dark <-> Light live
-  if (typeof MutationObserver !== "undefined" && document.body) {
+  // Observe documentElement data-theme changes so OpenUI charts/tables/forms sync Dark <-> Light live
+  if (typeof MutationObserver !== "undefined" && document.documentElement) {
     const obs = new MutationObserver(() => Host.refreshAllThemes());
-    obs.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
   }
 
   global.HugurOpenUIHost = Host;

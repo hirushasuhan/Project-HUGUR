@@ -78,7 +78,8 @@ class TestDesktopAccessibility(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
-        cls.style_css = (UI_DIR / "style.css").read_text(encoding="utf-8")
+        css_paths = [UI_DIR / "style.css", *sorted((UI_DIR / "styles").glob("*.css"))]
+        cls.style_css = "\n".join(p.read_text(encoding="utf-8") for p in css_paths)
         cls.app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
         cls.mcp_host_js = (UI_DIR / "mcp_app_host.js").read_text(encoding="utf-8")
         cls.parsed = _AccessibilityHTMLParser()
@@ -245,13 +246,13 @@ class TestDesktopAccessibility(unittest.TestCase):
 
     def test_light_theme_tokens_meet_wcag_aa_contrast(self) -> None:
         light_block_match = re.search(
-            r"body\.light-theme\s*\{(.*?)\}",
+            r':root\[data-theme="light"\]\s*\{(.*?)\}',
             self.style_css,
             re.S,
         )
         self.assertIsNotNone(
             light_block_match,
-            "body.light-theme block must be defined in desktop/ui/style.css",
+            ':root[data-theme="light"] block must be defined in desktop/ui/styles/tokens.css',
         )
         tokens = dict(
             re.findall(

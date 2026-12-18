@@ -1740,7 +1740,9 @@ function closeServer(server) {
         ui_dir = REPO_ROOT / "desktop" / "ui"
         app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
         index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
-        style_css = (ui_dir / "style.css").read_text(encoding="utf-8")
+        components_css = (ui_dir / "styles" / "components.css").read_text(
+            encoding="utf-8"
+        )
 
         native_dialog_re = re.compile(
             r"(?<![.\w])(?:window\.)?(?:alert|confirm|prompt)\s*\("
@@ -1772,18 +1774,28 @@ function closeServer(server) {
             'id="pai-dialog-cancel"',
         ):
             self.assertIn(modal_id, index_html)
-        self.assertIn("#pai-dialog-modal", style_css)
-        self.assertIn("body.light-theme .slash-cmd-pill", style_css)
+        self.assertIn("#pai-dialog-modal", components_css)
+        self.assertIn('[data-theme="light"] .slash-cmd-pill', components_css)
 
     def test_overlay_z_index_tokens_and_toast_dom_order(self):
         import re
 
         ui_dir = REPO_ROOT / "desktop" / "ui"
         index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
-        style_css = (ui_dir / "style.css").read_text(encoding="utf-8")
+        tokens_css = (ui_dir / "styles" / "tokens.css").read_text(encoding="utf-8")
+        modular_css = "\n".join(
+            (ui_dir / "styles" / name).read_text(encoding="utf-8")
+            for name in (
+                "tokens.css",
+                "reset.css",
+                "layout.css",
+                "components.css",
+                "views.css",
+            )
+        )
 
         token_re = re.compile(r"(--z-[a-z-]+)\s*:\s*(\d+)\s*;")
-        tokens = {name: int(val) for name, val in token_re.findall(style_css)}
+        tokens = {name: int(val) for name, val in token_re.findall(tokens_css)}
 
         expected_order = [
             "--z-drawer",
@@ -1810,10 +1822,10 @@ function closeServer(server) {
                 f"Expected {lower} ({tokens[lower]}) < {higher} ({tokens[higher]})",
             )
 
-        self.assertIn("#pai-dialog-modal { z-index: var(--z-dialog); }", style_css)
-        self.assertIn("z-index: var(--z-toast);", style_css)
-        self.assertIn("z-index: var(--z-modal);", style_css)
-        self.assertIn("z-index: var(--z-submenu);", style_css)
+        self.assertIn("#pai-dialog-modal { z-index: var(--z-dialog); }", modular_css)
+        self.assertIn("z-index: var(--z-toast);", modular_css)
+        self.assertIn("z-index: var(--z-modal);", modular_css)
+        self.assertIn("z-index: var(--z-submenu);", modular_css)
 
         toast_pos = index_html.find('id="toast-container"')
         self.assertGreater(toast_pos, -1, "#toast-container not found in index.html")
