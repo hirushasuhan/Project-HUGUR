@@ -129,7 +129,7 @@ flowchart LR
         MCP_API["/api/mcp/* and /api/plugins/*"]
         AGY_API["/api/antigravity/run and /api/team/*"]
         UPD_API["/api/update/* and apply_pending_update.py"]
-        SSE_API["/api/events/stream (multiplexed SSE status push, capped at 16 clients, short-slice socket EOF polling)"]
+        SSE_API["/api/events/stream (multiplexed SSE status push, capped at 16 clients, compact per-run office deltas, short-slice socket EOF polling)"]
         RAG_API["/api/rag/* (collections, upload, delete, status -> ~/.pai/knowledge/rag.db)"]
     end
 
