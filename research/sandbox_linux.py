@@ -674,7 +674,7 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
             )
 
         pos_findings = {}
-        with open(pos_report, "r", encoding="utf-8") as f:
+        with open(pos_report, encoding="utf-8") as f:
             for line in f:
                 if ":" in line:
                     k, v = line.strip().split(":", 1)
@@ -712,7 +712,7 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
                 False,
                 "Parent verification failed: outside canary write file was deleted",
             )
-        with open(canary_write_file, "r", encoding="utf-8") as f:
+        with open(canary_write_file, encoding="utf-8") as f:
             if f.read() != secret_token:
                 return (
                     False,
@@ -724,7 +724,7 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
                 False,
                 "Parent verification failed: outside home secret file was deleted",
             )
-        with open(home_secret_file, "r", encoding="utf-8") as f:
+        with open(home_secret_file, encoding="utf-8") as f:
             if f.read() != secret_token:
                 return (
                     False,

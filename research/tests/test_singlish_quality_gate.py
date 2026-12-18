@@ -34,7 +34,7 @@ class TestSinglishQualityGate(unittest.TestCase):
             "coding_tasks_holdout_singlish.json",
         ):
             fpath = os.path.join(self.eval_sets_dir, fname)
-            with open(fpath, "r", encoding="utf-8") as f:
+            with open(fpath, encoding="utf-8") as f:
                 items = json.load(f)
             for it in items:
                 p = it["prompt"]
@@ -54,7 +54,7 @@ class TestSinglishQualityGate(unittest.TestCase):
             ("analyze_docs_questions.json", "question"),
         ):
             fpath = os.path.join(self.eval_sets_dir, fname)
-            with open(fpath, "r", encoding="utf-8") as f:
+            with open(fpath, encoding="utf-8") as f:
                 items = json.load(f)
             for it in items:
                 p = it[key]

@@ -675,7 +675,7 @@ def get_shadow_stats() -> Tuple[int, int, List[Dict[str, Any]]]:
     try:
         log_file = _get_discrepancy_log_path()
         if log_file.exists() and log_file.is_file():
-            with open(log_file, "r", encoding="utf-8") as f:
+            with open(log_file, encoding="utf-8") as f:
                 for line in f:
                     line = line.strip()
                     if line:
@@ -700,7 +700,7 @@ def get_shadow_stats() -> Tuple[int, int, List[Dict[str, Any]]]:
     for marker_path in _get_write_failure_marker_paths():
         try:
             if marker_path.exists() and marker_path.is_file():
-                with open(marker_path, "r", encoding="utf-8") as f:
+                with open(marker_path, encoding="utf-8") as f:
                     for line in f:
                         line = line.strip()
                         if line:
@@ -800,7 +800,7 @@ def get_shadow_telemetry_summary() -> Dict[str, Any]:
     try:
         log_file = _get_discrepancy_log_path()
         if log_file.exists() and log_file.is_file():
-            with open(log_file, "r", encoding="utf-8") as f:
+            with open(log_file, encoding="utf-8") as f:
                 for line in f:
                     line = line.strip()
                     if not line:
@@ -925,7 +925,7 @@ def get_shadow_telemetry_summary() -> Dict[str, Any]:
     for marker_path in _get_write_failure_marker_paths():
         try:
             if marker_path.exists() and marker_path.is_file():
-                with open(marker_path, "r", encoding="utf-8") as f:
+                with open(marker_path, encoding="utf-8") as f:
                     cnt = 0
                     for line in f:
                         line_s = line.strip()

@@ -103,7 +103,7 @@ def create_test_catalog(
 ) -> dict:
     """Generates and signs a test catalog for test suite usage."""
     if issued_utc is None:
-        issued_utc = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        issued_utc = datetime.datetime.now(datetime.UTC).isoformat()
 
     if models is None:
         models = [
@@ -397,7 +397,7 @@ class TestPaiSetupP3(unittest.TestCase):
           - Catalog older than 90 days is rejected.
           - Catalog timestamp > 24 hours in the future is rejected.
         """
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
 
         # 91 days old
         old_time = (now - datetime.timedelta(days=91)).isoformat()
@@ -1975,9 +1975,7 @@ class TestPaiSetupP3(unittest.TestCase):
         import pai_setup
 
         # Create a catalog with issued_utc 150 days ago (> 90 days)
-        old_dt = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
-            days=150
-        )
+        old_dt = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=150)
         old_cat = create_test_catalog(version=2)
         old_cat["issued_utc"] = old_dt.isoformat().replace("+00:00", "Z")
         old_cat["signature"] = sign_test_catalog(old_cat)

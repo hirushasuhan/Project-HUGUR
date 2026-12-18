@@ -227,15 +227,13 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
 
 
 def _node_topo_hash(nid: str) -> int:
-    return int.from_bytes(
-        hashlib.sha256(f"N:{nid}".encode("utf-8")).digest()[:16], "big"
-    )
+    return int.from_bytes(hashlib.sha256(f"N:{nid}".encode()).digest()[:16], "big")
 
 
 def _edge_topo_hash(u: str, v: str, rel: str) -> int:
     a, b = (u, v) if u <= v else (v, u)
     return int.from_bytes(
-        hashlib.sha256(f"E:{a}|{b}|{rel}".encode("utf-8")).digest()[:16], "big"
+        hashlib.sha256(f"E:{a}|{b}|{rel}".encode()).digest()[:16], "big"
     )
 
 

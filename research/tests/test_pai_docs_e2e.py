@@ -268,7 +268,7 @@ class TestPaiDocsE2E(unittest.TestCase):
 
         # Inspect exported file
         self.assertTrue(os.path.exists(export_path))
-        with open(export_path, "r", encoding="utf-8") as f_exp:
+        with open(export_path, encoding="utf-8") as f_exp:
             exp_content = f_exp.read()
 
         # Dangerous formula characters MUST be neutralized with leading single quote

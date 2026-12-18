@@ -169,7 +169,7 @@ class RawHttpClient:
             return RawResponse(
                 status, " ".join(reason), headers, data, truncated, ips[0]
             )
-        except (socket.timeout, TimeoutError):
+        except TimeoutError:
             raise RawHttpError("socket timeout")
         finally:
             try:

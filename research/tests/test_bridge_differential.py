@@ -525,7 +525,7 @@ class TestBridgeDifferential(unittest.TestCase):
                     "test_solution.py must be staged on success",
                 )
 
-                with open(tests_path, "r", encoding="utf-8") as f:
+                with open(tests_path, encoding="utf-8") as f:
                     content = f.read()
                 self.assertIn("def test_pai_canonical_examples():", content)
                 self.assertIn("assert double(2) == 4", content)
@@ -1620,16 +1620,15 @@ class TestBridgeDifferential(unittest.TestCase):
 
         # 1. Multi-line NDJSON batch with blank lines and one malformed record
         ndjson_payload = (
-            '{"op": "handshake"}\n'
-            "\n"
-            "{malformed json\n"
-            '{"op": "is_secret_file", "path": ".env"}\n'
-        ).encode("utf-8")
+            b'{"op": "handshake"}\n'
+            b"\n"
+            b"{malformed json\n"
+            b'{"op": "is_secret_file", "path": ".env"}\n'
+        )
         proc = subprocess.run(
             [binary, "--bridge"],
             input=ndjson_payload,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             check=False,
             timeout=10,
         )
@@ -1662,8 +1661,7 @@ class TestBridgeDifferential(unittest.TestCase):
         proc_pretty = subprocess.run(
             [binary, "--bridge"],
             input=pretty_payload,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             check=False,
             timeout=10,
         )

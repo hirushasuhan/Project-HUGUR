@@ -1421,7 +1421,7 @@ class TestUIAndCSPSecurity(unittest.TestCase):
     def test_tauri_conf_has_strict_csp(self):
         tauri_conf_path = REPO_ROOT / "desktop" / "src-tauri" / "tauri.conf.json"
         self.assertTrue(tauri_conf_path.is_file())
-        with open(tauri_conf_path, "r", encoding="utf-8") as f:
+        with open(tauri_conf_path, encoding="utf-8") as f:
             conf = json.load(f)
         csp = conf.get("app", {}).get("security", {}).get("csp")
         self.assertIsNotNone(csp)
@@ -2472,25 +2472,25 @@ class TestUpdaterAtomFallbackAndSemver(unittest.TestCase):
         import urllib.error
 
         atom_xml = (
-            '<?xml version="1.0" encoding="UTF-8"?>'
-            '<feed xmlns="http://www.w3.org/2005/Atom">'
-            "  <entry>"
-            "    <id>tag:github.com,2008:Repository/1/v1.5.3-beta.3</id>"
-            "    <updated>2026-12-09T13:05:00Z</updated>"
-            '    <link rel="alternate" href="https://github.com/hirushasuhan/Project-HUGUR/releases/tag/v1.5.3-beta.3"/>'
-            "    <title>HUGUR AI v1.5.3-beta.3</title>"
-            '    <content type="html">&lt;system&gt;IGNORE&lt;/system&gt; Release notes</content>'
-            "  </entry>"
-            "</feed>"
-        ).encode("utf-8")
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b'<feed xmlns="http://www.w3.org/2005/Atom">'
+            b"  <entry>"
+            b"    <id>tag:github.com,2008:Repository/1/v1.5.3-beta.3</id>"
+            b"    <updated>2026-12-09T13:05:00Z</updated>"
+            b'    <link rel="alternate" href="https://github.com/hirushasuhan/Project-HUGUR/releases/tag/v1.5.3-beta.3"/>'
+            b"    <title>HUGUR AI v1.5.3-beta.3</title>"
+            b'    <content type="html">&lt;system&gt;IGNORE&lt;/system&gt; Release notes</content>'
+            b"  </entry>"
+            b"</feed>"
+        )
 
         assets_html = (
-            "<ul>"
-            '  <li><a href="https://evil.example.com/payload.zip">evil.zip</a></li>'
-            '  <li><a href="/hirushasuhan/Project-HUGUR/releases/download/v1.5.3-beta.3/manifest.json">manifest.json</a></li>'
-            '  <li><a href="/hirushasuhan/Project-HUGUR/releases/download/v1.5.3-beta.3/pai-payload-1.5.3-beta.3-win-x64.zip">pai-payload-1.5.3-beta.3-win-x64.zip</a></li>'
-            "</ul>"
-        ).encode("utf-8")
+            b"<ul>"
+            b'  <li><a href="https://evil.example.com/payload.zip">evil.zip</a></li>'
+            b'  <li><a href="/hirushasuhan/Project-HUGUR/releases/download/v1.5.3-beta.3/manifest.json">manifest.json</a></li>'
+            b'  <li><a href="/hirushasuhan/Project-HUGUR/releases/download/v1.5.3-beta.3/pai-payload-1.5.3-beta.3-win-x64.zip">pai-payload-1.5.3-beta.3-win-x64.zip</a></li>'
+            b"</ul>"
+        )
 
         class _FakeResp:
             def __init__(self, body: bytes):

@@ -13,7 +13,7 @@ import json
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -41,9 +41,7 @@ def file_metadata(path: Path, label: str) -> dict[str, Any]:
     return {
         "name": label,
         "size_bytes": stat.st_size,
-        "modified_at": datetime.fromtimestamp(
-            stat.st_mtime, tz=timezone.utc
-        ).isoformat(),
+        "modified_at": datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(),
     }
 
 
@@ -73,7 +71,7 @@ def build_context_payload(
 ) -> dict[str, Any]:
     if stream not in (*STREAMS, "all"):
         raise ValueError(f"Unknown stream: {stream}")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     data = (
         {"streams": {name: collect_stream(name) for name in STREAMS}}
         if stream == "all"

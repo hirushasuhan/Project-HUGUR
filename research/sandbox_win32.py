@@ -1113,7 +1113,7 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
             )
 
         pos_findings = {}
-        with open(pos_report, "r", encoding="utf-8") as f:
+        with open(pos_report, encoding="utf-8") as f:
             for line in f:
                 if ":" in line:
                     k, v = line.strip().split(":", 1)
@@ -1141,7 +1141,7 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
         # Step C: Parent-Side Verification of Canary File
         if not os.path.exists(canary_file):
             return False, "Parent verification failed: outside canary file was deleted"
-        with open(canary_file, "r", encoding="utf-8") as f:
+        with open(canary_file, encoding="utf-8") as f:
             curr_val = f.read()
         if curr_val != secret_token:
             return (

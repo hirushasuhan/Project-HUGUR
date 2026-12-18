@@ -230,7 +230,7 @@ class Attacks(Base):
         # Identity key
         id_pk = "0100000000000000000000000000000000000000000000000000000000000000"
         trust_file = os.path.join(self.trust, "trust.json")
-        with open(trust_file, "r", encoding="utf-8") as f:
+        with open(trust_file, encoding="utf-8") as f:
             t = json.load(f)
         t["keys"] = [{"id": "id-key", "public_hex": id_pk}]
         with open(trust_file, "w", encoding="utf-8") as f:

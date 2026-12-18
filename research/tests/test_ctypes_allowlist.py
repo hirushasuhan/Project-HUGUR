@@ -52,7 +52,7 @@ class TestCtypesAllowlist(unittest.TestCase):
 
                 fpath = os.path.join(root, fname)
                 try:
-                    with open(fpath, "r", encoding="utf-8") as f:
+                    with open(fpath, encoding="utf-8") as f:
                         tree = ast.parse(f.read(), filename=fname)
                 except Exception:
                     continue
@@ -94,7 +94,7 @@ class TestCtypesAllowlist(unittest.TestCase):
             os.path.isfile(shell_path), "shell.py must exist in research root"
         )
 
-        with open(shell_path, "r", encoding="utf-8") as f:
+        with open(shell_path, encoding="utf-8") as f:
             tree = ast.parse(f.read(), filename="shell.py")
 
         ALLOWED_KERNEL32_FUNCS = {"GetStdHandle", "GetConsoleMode", "SetConsoleMode"}
@@ -132,7 +132,7 @@ class TestCtypesAllowlist(unittest.TestCase):
             os.path.isfile(cred_path), "credential_store.py must exist in research root"
         )
 
-        with open(cred_path, "r", encoding="utf-8") as f:
+        with open(cred_path, encoding="utf-8") as f:
             tree = ast.parse(f.read(), filename="credential_store.py")
 
         ALLOWED_CRYPT32_FUNCS = {"CryptProtectData", "CryptUnprotectData"}
@@ -204,7 +204,7 @@ class TestCtypesAllowlist(unittest.TestCase):
             "hardware_deep_probe.py must exist in research root",
         )
 
-        with open(probe_path, "r", encoding="utf-8") as f:
+        with open(probe_path, encoding="utf-8") as f:
             tree = ast.parse(f.read(), filename="hardware_deep_probe.py")
 
         ALLOWED_CTYPES_ATTRS = {
@@ -251,7 +251,7 @@ class TestCtypesAllowlist(unittest.TestCase):
             os.path.isfile(ext_path), "pai_core_ext.py must exist in research root"
         )
 
-        with open(ext_path, "r", encoding="utf-8") as f:
+        with open(ext_path, encoding="utf-8") as f:
             tree = ast.parse(f.read(), filename="pai_core_ext.py")
 
         ALLOWED_CTYPES_ATTRS = {

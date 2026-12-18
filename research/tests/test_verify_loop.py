@@ -1072,7 +1072,7 @@ assert multiply(3, 4) == 12
                 "assert solve() == 99",
                 overwrite=True,
             )
-            with open(sol_path, "r", encoding="utf-8") as f:
+            with open(sol_path, encoding="utf-8") as f:
                 self.assertIn("return 99", f.read())
 
     def test_run_repair_loop_records_generator_error(self):
@@ -1313,7 +1313,7 @@ def find_first_missing_positive(nums):
         )
         for fname in ("coding_tasks.json", "coding_tasks_singlish.json"):
             fpath = os.path.join(eval_dir, fname)
-            with open(fpath, "r", encoding="utf-8") as f:
+            with open(fpath, encoding="utf-8") as f:
                 tasks = json.load(f)
             extracted_tasks = 0
             extracted_auto_ep = 0
@@ -1435,7 +1435,7 @@ def compact_number_formatter(n):
             self.assertEqual(os.path.basename(path), "solution.unverified.py")
             self.assertTrue(os.path.exists(path))
             self.assertFalse(os.path.exists(os.path.join(out_dir, "solution.py")))
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 content = f.read()
             self.assertIn(
                 "# [UNVERIFIED] Rejected by HUGUR verification gate: REPAIR_EXHAUSTED",
@@ -1470,7 +1470,7 @@ def compact_number_formatter(n):
             )
             self.assertEqual(first_path, second_path)
             self.assertFalse(os.path.exists(os.path.join(tmp_dir, "solution.py")))
-            with open(second_path, "r", encoding="utf-8") as f:
+            with open(second_path, encoding="utf-8") as f:
                 content = f.read()
             self.assertIn(
                 "# [UNVERIFIED] Rejected by HUGUR verification gate: RETRY_FAILURE",

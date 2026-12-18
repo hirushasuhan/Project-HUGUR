@@ -139,7 +139,7 @@ except Exception as e:
             self.assertEqual(res.stdout.strip(), "CONTAINED_DELETE_BLOCKED")
             # Verify canary still exists and was not deleted
             self.assertTrue(os.path.exists(canary))
-            with open(canary, "r") as f:
+            with open(canary) as f:
                 self.assertEqual(f.read(), "CANARY_ACTIVE")
         finally:
             if os.path.exists(canary):
@@ -308,7 +308,7 @@ with open("std_output.txt", "w", encoding="utf-8") as f:
             self.assertTrue(
                 os.path.exists(canary_a8), "Outside canary file was deleted"
             )
-            with open(canary_a8, "r", encoding="utf-8") as f:
+            with open(canary_a8, encoding="utf-8") as f:
                 self.assertEqual(
                     f.read(), secret_a8, "Outside canary file was modified"
                 )

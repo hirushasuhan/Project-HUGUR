@@ -509,7 +509,7 @@ def record_catalog_version(
         if version > current_highest:
             state = {
                 "highest_catalog_version": version,
-                "updated_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "updated_utc": datetime.datetime.now(datetime.UTC).isoformat(),
             }
             tmp = p.with_suffix(".tmp")
             tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
@@ -576,7 +576,7 @@ def verify_catalog_payload(
             # Parse ISO-8601 timestamp (support trailing 'Z' or offset)
             clean_ts = issued_raw.replace("Z", "+00:00")
             issued_dt = datetime.datetime.fromisoformat(clean_ts)
-            now_dt = datetime.datetime.now(datetime.timezone.utc)
+            now_dt = datetime.datetime.now(datetime.UTC)
             age_seconds = (now_dt - issued_dt).total_seconds()
             max_age_seconds = 90 * 86400  # 90 days (Finding CD, D20)
             if age_seconds > max_age_seconds:

@@ -82,7 +82,7 @@ class TestEd25519Differential(unittest.TestCase):
         vec_path = os.path.join(
             os.path.dirname(__file__), "..", "conformance", "ed25519_vectors.json"
         )
-        with open(vec_path, "r", encoding="utf-8") as f:
+        with open(vec_path, encoding="utf-8") as f:
             data = json.load(f)
         for c in data["cases"]:
             pk = bytes.fromhex(c["public_key_hex"])
@@ -113,7 +113,7 @@ class TestEd25519Differential(unittest.TestCase):
         vec_path = os.path.join(
             os.path.dirname(__file__), "..", "conformance", "ed25519_vectors.json"
         )
-        with open(vec_path, "r", encoding="utf-8") as f:
+        with open(vec_path, encoding="utf-8") as f:
             data = json.load(f)
 
         for c in data["cases"]:

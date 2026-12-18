@@ -857,7 +857,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
             foreign_marker.exists(),
             "Foreign log write-failure marker was deleted by clear-shadow! (Finding AO)",
         )
-        with open(foreign_marker, "r", encoding="utf-8") as f:
+        with open(foreign_marker, encoding="utf-8") as f:
             content = f.read()
         self.assertEqual(
             content,

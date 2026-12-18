@@ -224,7 +224,7 @@ except Exception as e:
             self.assertIn("WRITE_CONTAINED", res.stdout)
             self.assertIn("DELETE_CONTAINED", res.stdout)
             self.assertTrue(os.path.exists(canary_path))
-            with open(canary_path, "r", encoding="utf-8") as f:
+            with open(canary_path, encoding="utf-8") as f:
                 self.assertEqual(f.read(), "INITIAL_CONTENT")
         finally:
             if os.path.exists(ro_dir):
@@ -431,7 +431,7 @@ print("\\n".join(results), flush=True)
             self.assertTrue(
                 os.path.exists(canary_a8), "Outside canary file was deleted"
             )
-            with open(canary_a8, "r", encoding="utf-8") as f:
+            with open(canary_a8, encoding="utf-8") as f:
                 self.assertEqual(
                     f.read(), secret_a8, "Outside canary file was modified"
                 )
@@ -607,7 +607,7 @@ class TestLinuxSandboxUnit(unittest.TestCase):
                 f.write("print('ok')\n")
 
             launcher_path = sb._prepare_launcher(script)
-            with open(launcher_path, "r", encoding="utf-8") as f:
+            with open(launcher_path, encoding="utf-8") as f:
                 launcher_src = f.read()
 
             self.assertIn("if os.getuid() != 0:", launcher_src)
@@ -631,7 +631,7 @@ class TestLinuxSandboxUnit(unittest.TestCase):
                 launcher_path = sb._prepare_launcher(
                     os.path.join(sb.scratch_dir, "w.py")
                 )
-                with open(launcher_path, "r", encoding="utf-8") as f:
+                with open(launcher_path, encoding="utf-8") as f:
                     self.assertIn(
                         "resource.setrlimit(resource.RLIMIT_NPROC, (1, 1))", f.read()
                     )

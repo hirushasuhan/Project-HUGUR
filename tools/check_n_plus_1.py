@@ -101,7 +101,7 @@ def verify_installed_copy(
 
     res["manifest_found"] = True
     try:
-        with open(manifest_p, "r", encoding="utf-8") as f:
+        with open(manifest_p, encoding="utf-8") as f:
             manifest_doc = json.load(f)
     except Exception as e:
         res["errors"].append(f"Failed to parse manifest.json: {e}")
@@ -199,9 +199,7 @@ def check_n_plus_1_progress(
         cmd = [sys.executable, str(pai_py), "doctor", "--json", "--skip-smoke"]
 
     try:
-        proc = subprocess.run(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-        )
+        proc = subprocess.run(cmd, capture_output=True, text=True)
     except Exception:
         proc = None
 
@@ -216,9 +214,7 @@ def check_n_plus_1_progress(
                 "--json",
                 "--skip-smoke",
             ]
-            proc = subprocess.run(
-                fallback_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-            )
+            proc = subprocess.run(fallback_cmd, capture_output=True, text=True)
 
     data = None
     if proc.stdout.strip():

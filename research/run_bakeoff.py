@@ -54,15 +54,11 @@ def evaluate_model_bakeoff(
     root_dir = os.path.dirname(os.path.abspath(__file__))
     eval_dir = os.path.join(root_dir, "eval_sets")
 
-    with open(os.path.join(eval_dir, "coding_tasks.json"), "r", encoding="utf-8") as f:
+    with open(os.path.join(eval_dir, "coding_tasks.json"), encoding="utf-8") as f:
         coding_tasks = json.load(f)
-    with open(
-        os.path.join(eval_dir, "singlish_prompts.json"), "r", encoding="utf-8"
-    ) as f:
+    with open(os.path.join(eval_dir, "singlish_prompts.json"), encoding="utf-8") as f:
         singlish_prompts = json.load(f)
-    with open(
-        os.path.join(eval_dir, "doc_analysis_tasks.json"), "r", encoding="utf-8"
-    ) as f:
+    with open(os.path.join(eval_dir, "doc_analysis_tasks.json"), encoding="utf-8") as f:
         doc_tasks = json.load(f)
 
     reasoner = LocalLLMReasoner(
@@ -262,7 +258,7 @@ def evaluate_model_bakeoff(
     eval_hashes = {}
     if os.path.exists(hashes_file):
         try:
-            with open(hashes_file, "r", encoding="utf-8") as f:
+            with open(hashes_file, encoding="utf-8") as f:
                 eval_hashes = json.load(f).get("file_hashes_sha256", {})
         except Exception:
             pass
@@ -272,7 +268,7 @@ def evaluate_model_bakeoff(
     model_prof = {}
     if os.path.exists(profiles_path):
         try:
-            with open(profiles_path, "r", encoding="utf-8") as f:
+            with open(profiles_path, encoding="utf-8") as f:
                 model_prof = json.load(f).get("profiles", {}).get(model_name, {})
         except Exception:
             pass
@@ -340,7 +336,7 @@ def evaluate_model_bakeoff(
     existing_data = {}
     if os.path.exists(out_file):
         try:
-            with open(out_file, "r", encoding="utf-8") as f:
+            with open(out_file, encoding="utf-8") as f:
                 existing_data = json.load(f)
         except Exception:
             existing_data = {}
