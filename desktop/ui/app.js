@@ -2836,11 +2836,6 @@ function setupSlashCommands() {
     "/deps", "/release-radar", "/scope"
   ]);
 
-  function updateActiveSlashItem() {
-    chatAutocompleteController.syncActiveItem("slash");
-    activeSlashIndex = chatAutocompleteController.getActiveIndex("slash");
-  }
-
   function renderSlashList(filterText = "") {
     const raw = String(filterText || "");
     const q = raw.trim().toLowerCase();
@@ -3096,11 +3091,6 @@ function setupMentionAutocomplete() {
     if (!m) return null;
     const atPos = pos - m[1].length - 1;
     return { start: atPos, end: pos, query: m[1] || "" };
-  }
-
-  function updateActiveMentionItem() {
-    chatAutocompleteController.syncActiveItem("mention");
-    activeMentionIndex = chatAutocompleteController.getActiveIndex("mention");
   }
 
   function renderDivisionChips({ preserveFocusDivision = null } = {}) {
@@ -5539,10 +5529,6 @@ function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options =
   renderChatHistorySidebar();
 }
 
-function saveTurnToActiveSession(userRecord, assistantRecord) {
-  saveTurnToSessionById(activeSessionId, userRecord, assistantRecord);
-}
-
 function getActiveJobForSession(sessionId) {
   if (!sessionId) return undefined;
   return Array.from(activeChatJobs.values()).find(j => j.targetSessionId === sessionId);
@@ -6567,6 +6553,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
     if (activeSessionId === targetSessionId) {
       chatInput?.focus();
     }
+    refreshMemoryOptimizerPill(false);
   }
 }
 
@@ -7074,6 +7061,7 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
   if (isAppWindowHidden() && !hasPendingBackgroundTasks()) {
     connectStatusStream("disconnected");
   }
+  refreshMemoryOptimizerPill(false);
 }
 
 async function streamChatJobUntilComplete(taskId) {
@@ -22430,6 +22418,11 @@ let _latestFitMatrixByModel = {};
 let _activeHwProfile = "auto_balanced";
 let _hwProfileInitialized = false;
 let _activeTriggerLabel = "Auto (Balanced Routing)";
+let _memEjectInFlight = false;
+
+function _formatMemGb(mb, decimals = 1) {
+  return (Number(mb || 0) / 1024).toFixed(decimals);
+}
 
 function formatFitModeInfo(fitMode) {
   const mode = String(fitMode || "").toUpperCase();
@@ -22502,13 +22495,27 @@ function updateUnifiedHeaderTrigger() {
 
   if (memEl && _latestMemoryStatus) {
     const availMb = Number(_latestMemoryStatus.avail_ram_mb || 0);
-    const availGb = (availMb / 1024).toFixed(1);
-    const vramStr = _latestMemoryStatus.vram_mb
-      ? `${(Number(_latestMemoryStatus.vram_mb) / 1024).toFixed(1)}G VRAM`
-      : "CPU";
+    const availGb = _formatMemGb(availMb, 1);
+    const vramTotalMb = _latestMemoryStatus.vram_total_mb != null
+      ? Number(_latestMemoryStatus.vram_total_mb)
+      : (_latestMemoryStatus.vram_mb != null ? Number(_latestMemoryStatus.vram_mb) : 0);
+    const hasVram = Number.isFinite(vramTotalMb) && vramTotalMb > 0;
+    const vramUsedMb = _latestMemoryStatus.vram_used_mb != null && Number.isFinite(Number(_latestMemoryStatus.vram_used_mb))
+      ? Number(_latestMemoryStatus.vram_used_mb)
+      : null;
+    const vramFreeMb = _latestMemoryStatus.vram_free_mb != null && Number.isFinite(Number(_latestMemoryStatus.vram_free_mb))
+      ? Number(_latestMemoryStatus.vram_free_mb)
+      : (hasVram && vramUsedMb != null ? Math.max(0, vramTotalMb - vramUsedMb) : null);
+    let vramStr = "CPU";
+    if (hasVram && vramUsedMb != null) {
+      vramStr = `${_formatMemGb(vramUsedMb, 1)}/${_formatMemGb(vramTotalMb, 1)}G VRAM`;
+    } else if (hasVram) {
+      vramStr = `${_formatMemGb(vramTotalMb, 1)}G VRAM`;
+    }
     memEl.textContent = `${availGb}G RAM · ${vramStr}`;
     if (trigger) {
-      trigger.classList.toggle("mem-low", availMb < 1500);
+      const vramTight = hasVram && vramFreeMb != null && (vramFreeMb < 1024 || (vramFreeMb / vramTotalMb) < 0.15);
+      trigger.classList.toggle("mem-low", Boolean(availMb < 1500 || vramTight));
     }
   }
 }
@@ -22535,21 +22542,29 @@ function renderUnifiedMemoryPane(data) {
     ramBadgeEl.className = `cmd-mem-badge ${ramState.cls}`;
   }
 
-  const totalVramMb = Number(data.vram_mb || 0);
+  const totalVramMb = data.vram_total_mb != null ? Number(data.vram_total_mb) : Number(data.vram_mb || 0);
+  const hasVram = Number.isFinite(totalVramMb) && totalVramMb > 0;
+  const vramUsedMb = data.vram_used_mb != null && Number.isFinite(Number(data.vram_used_mb)) ? Number(data.vram_used_mb) : null;
   const sampleFit = _latestFitMatrixList.length > 0 ? _latestFitMatrixList[0] : null;
-  const freeVramMb = sampleFit && sampleFit.vram_free_mb != null ? Number(sampleFit.vram_free_mb) : null;
+  const freeVramMb = data.vram_free_mb != null && Number.isFinite(Number(data.vram_free_mb))
+    ? Number(data.vram_free_mb)
+    : (hasVram && vramUsedMb != null
+      ? Math.max(0, totalVramMb - vramUsedMb)
+      : (sampleFit && sampleFit.vram_free_mb != null ? Number(sampleFit.vram_free_mb) : null));
   if (vramValEl) {
-    if (totalVramMb > 0 && freeVramMb != null && freeVramMb >= 0) {
+    if (hasVram && vramUsedMb != null) {
+      vramValEl.textContent = `${_formatMemGb(vramUsedMb, 1)} / ${_formatMemGb(totalVramMb, 1)} GB used (${_formatMemGb(freeVramMb, 1)} GB free)`;
+    } else if (hasVram && freeVramMb != null && freeVramMb >= 0) {
       vramValEl.textContent = `${(freeVramMb / 1024).toFixed(1)} GB free / ${(totalVramMb / 1024).toFixed(1)} GB`;
-    } else if (totalVramMb > 0) {
+    } else if (hasVram) {
       vramValEl.textContent = `${(totalVramMb / 1024).toFixed(1)} GB dedicated`;
     } else {
       vramValEl.textContent = "Shared / CPU (Vulkan)";
     }
   }
   if (vramBadgeEl) {
-    const vramTight = totalVramMb > 0 && freeVramMb != null && freeVramMb < 1024;
-    vramBadgeEl.textContent = totalVramMb > 0 ? (vramTight ? "Tight" : "Ready") : "CPU";
+    const vramTight = hasVram && freeVramMb != null && (freeVramMb < 1024 || (freeVramMb / totalVramMb) < 0.15);
+    vramBadgeEl.textContent = hasVram ? (vramTight ? "Tight" : "Ready") : "CPU";
     vramBadgeEl.className = `cmd-mem-badge ${vramTight ? "warning" : "healthy"}`;
   }
 
@@ -22557,6 +22572,8 @@ function renderUnifiedMemoryPane(data) {
     const engines = Array.isArray(data.active_engines) ? data.active_engines : [];
     enginesValEl.textContent = engines.length > 0 ? engines.join(", ") : "Idle (none resident)";
   }
+
+  renderResidentModelsList(data);
 
   const topApps = Array.isArray(data.top_external_apps) ? data.top_external_apps : [];
   if (appsWrapEl && appsListEl) {
@@ -22601,8 +22618,12 @@ function applyMemoryStatusPayload(data) {
   const legacyPillText = document.getElementById("header-memory-text");
   if (legacyPill || legacyPillText) {
     const availMb = Number(data.avail_ram_mb || 0);
-    const availGb = (availMb / 1024).toFixed(1);
-    const vramGb = data.vram_mb ? `${(Number(data.vram_mb) / 1024).toFixed(1)}G` : "CPU";
+    const availGb = _formatMemGb(availMb, 1);
+    const vramTotalMb = data.vram_total_mb != null ? Number(data.vram_total_mb) : Number(data.vram_mb || 0);
+    const vramUsedMb = data.vram_used_mb != null && Number.isFinite(Number(data.vram_used_mb)) ? Number(data.vram_used_mb) : null;
+    const vramGb = vramTotalMb > 0
+      ? (vramUsedMb != null ? `${_formatMemGb(vramUsedMb, 1)}/${_formatMemGb(vramTotalMb, 1)}G` : `${_formatMemGb(vramTotalMb, 1)}G`)
+      : "CPU";
     if (legacyPillText) legacyPillText.textContent = `RAM ${availGb}G · ${vramGb}`;
     if (legacyPill) legacyPill.classList.toggle("mem-low", availMb < 1500);
   }
@@ -22686,6 +22707,146 @@ async function refreshMemoryOptimizerPill(includeApps = false) {
       renderUnifiedMemoryUnavailable();
     }
     return null;
+  }
+}
+
+function renderResidentModelsList(data) {
+  const listEl = document.getElementById("mem-pop-engines-list");
+  const ejectAllBtn = document.getElementById("btn-eject-all-models");
+  if (!data) return;
+
+  let resident = Array.isArray(data.resident_models) ? data.resident_models : null;
+  if (!resident) {
+    resident = [];
+    const olList = Array.isArray(data.ollama_loaded_models) ? data.ollama_loaded_models : [];
+    for (const mName of olList) {
+      resident.push({ name: String(mName), engine: "ollama", vram_mb: null, size_mb: null, status: "resident" });
+    }
+    if (data.llama_running) {
+      resident.push({ name: "llama.cpp (Bonsai 2.5)", engine: "llama.cpp", vram_mb: null, size_mb: null, status: "running" });
+    }
+  }
+
+  if (listEl) {
+    listEl.textContent = "";
+    for (const item of resident) {
+      const eng = String(item.engine || "ollama").toLowerCase();
+      const rawName = String(item.name || "").trim();
+      if (!rawName) continue;
+
+      const row = document.createElement("div");
+      row.className = "mem-pop-engine-row";
+
+      const info = document.createElement("div");
+      info.className = "mem-pop-engine-info";
+
+      const nameEl = document.createElement("div");
+      nameEl.className = "mem-pop-engine-name";
+      nameEl.textContent = eng === "ollama" ? `${rawName} (Ollama)` : rawName;
+      nameEl.title = nameEl.textContent;
+
+      const metaEl = document.createElement("div");
+      metaEl.className = "mem-pop-engine-meta";
+      if (eng === "ollama") {
+        const mVram = Number(item.vram_mb || 0);
+        const mSize = Number(item.size_mb || 0);
+        if (mVram >= 1024) {
+          metaEl.textContent = `${_formatMemGb(mVram, 1)} GB VRAM`;
+        } else if (mVram > 0) {
+          metaEl.textContent = `${Math.round(mVram)} MB VRAM`;
+        } else if (mSize >= 1024) {
+          metaEl.textContent = `${_formatMemGb(mSize, 1)} GB RAM`;
+        } else if (mSize > 0) {
+          metaEl.textContent = `${Math.round(mSize)} MB RAM`;
+        } else {
+          metaEl.textContent = "Resident";
+        }
+      } else {
+        metaEl.textContent = item.status === "running" ? "Active sidecar" : "Idle";
+      }
+
+      info.appendChild(nameEl);
+      info.appendChild(metaEl);
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "mem-pop-eject-btn";
+      btn.textContent = eng === "llama.cpp" ? "Stop" : "Eject";
+      btn.disabled = _memEjectInFlight;
+      btn.setAttribute("data-eject-engine", eng);
+      btn.setAttribute("data-eject-model", rawName);
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        ejectResidentModel({ model: rawName, engine: eng, ejectAll: false, triggerBtn: btn });
+      });
+
+      row.appendChild(info);
+      row.appendChild(btn);
+      listEl.appendChild(row);
+    }
+  }
+
+  if (ejectAllBtn) {
+    ejectAllBtn.disabled = _memEjectInFlight || resident.length === 0;
+  }
+}
+
+async function ejectResidentModel({ model = "", engine = "ollama", ejectAll = false, triggerBtn = null } = {}) {
+  if (_memEjectInFlight) return;
+  _memEjectInFlight = true;
+  const ejectAllBtn = document.getElementById("btn-eject-all-models");
+  const prevLabel = triggerBtn ? triggerBtn.textContent : "";
+
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = engine === "llama.cpp" ? "Stopping..." : "Ejecting...";
+  }
+  if (ejectAllBtn) {
+    ejectAllBtn.disabled = true;
+    if (ejectAll) ejectAllBtn.textContent = "Ejecting...";
+  }
+
+  try {
+    const res = await fetch(`${API_BASE}/api/models/eject`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: ejectAll ? "" : model,
+        engine: ejectAll ? "ollama" : engine,
+        eject_all: Boolean(ejectAll),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data || !data.success) {
+      throw new Error((data && data.error) || `HTTP ${res.status}`);
+    }
+    if (data.status && typeof data.status === "object") {
+      applyMemoryStatusPayload({ success: true, ...data.status });
+    } else {
+      await refreshMemoryOptimizerPill(false);
+    }
+    if (ejectAll) {
+      showToast("Ejected all resident local models.", "success", "VRAM Cleared");
+    } else if (engine === "llama.cpp") {
+      showToast("Stopped llama.cpp sidecar.", "success", "Engine Stopped");
+    } else {
+      showToast(`Ejected ${model} from memory.`, "success", "Model Ejected");
+    }
+  } catch (err) {
+    showToast(`Failed to eject model: ${err.message}`, "error");
+    await refreshMemoryOptimizerPill(false);
+  } finally {
+    _memEjectInFlight = false;
+    if (triggerBtn && document.body.contains(triggerBtn)) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = prevLabel;
+    }
+    if (ejectAllBtn) {
+      ejectAllBtn.textContent = "Eject All";
+    }
+    if (_latestMemoryStatus) {
+      renderResidentModelsList(_latestMemoryStatus);
+    }
   }
 }
 
@@ -22777,12 +22938,21 @@ async function runSharedMemoryOptimization({
 function setupMemoryOptimizer() {
   const popProfileSel = document.getElementById("popover-hw-profile");
   const popOptBtn = document.getElementById("btn-popover-optimize-mem");
+  const btnEjectAll = document.getElementById("btn-eject-all-models");
 
   if (popProfileSel && !popProfileSel._boundHwProf) {
     popProfileSel._boundHwProf = true;
     popProfileSel.addEventListener("change", async (e) => {
       e.stopPropagation();
       await applyHardwareResourceProfile(popProfileSel.value, "popover");
+    });
+  }
+
+  if (btnEjectAll && !btnEjectAll._boundEjectAll) {
+    btnEjectAll._boundEjectAll = true;
+    btnEjectAll.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      ejectResidentModel({ ejectAll: true });
     });
   }
 
