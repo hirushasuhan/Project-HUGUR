@@ -669,7 +669,7 @@ function initAccessibilityEnhancer() {
 
 window.enhanceControlAccessibility = enhanceControlAccessibility;
 
-// Initial Setup: Gate main window visibility until core resources finish loading
+// Initial Setup: Reveal main window immediately after bridge readiness & minimal model checks
 document.addEventListener("DOMContentLoaded", async () => {
   initAccessibilityEnhancer();
   const isTauri = Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
@@ -689,6 +689,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupNavigation();
   setupCustomModelDropdown();
   setupChat();
+  setupZeroKeySetupBanner();
   setupVirtualModelsBar();
   setupProjects();
   setupTeam();
@@ -706,48 +707,47 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupDeveloperLocalServer();
   setupDesktopContextMenu();
 
-  await reportStartupProgress("Loading AI models, hardware profile, projects & agents...", 55);
-  let deferredPreflight = null;
-  let startupWindowRevealed = false;
-  const maybeShowPreflightModal = (pf) => {
-    if (pf && pf.success && pf.models) {
-      if (!preflightDismissed && (!pf.ready || (pf.ollama && !pf.ollama.running))) {
-        showPreflightModal(pf);
-      }
-    }
-  };
-  const startupTasks = Promise.allSettled([
-    checkStartupPreflight(true).then((pf) => {
-      deferredPreflight = pf;
-      if (startupWindowRevealed) {
-        maybeShowPreflightModal(pf);
-      }
-    }),
+  await reportStartupProgress("Checking AI engine & cloud readiness...", 62);
+  let startupPreflight = null;
+  const minimalModelTasks = Promise.allSettled([
+    checkStartupPreflight(true).then((pf) => { startupPreflight = pf; }),
     loadCloudModels(),
-    loadModelStoragePath(),
-    refreshMemoryOptimizerPill(false),
-    loadProjects(),
-    loadMcpServers().then(() => syncDynamicMcpPromptsToSlashCommands()),
-    TrustStateStore.syncFromServer(),
-  ]);
-  await Promise.race([startupTasks, new Promise((r) => setTimeout(r, 3000))]);
+  ]).then(async () => {
+    await ensureZeroKeyFallbackOnStartup(startupPreflight);
+    updateZeroKeySetupBanner();
+  });
+
+  // Never block window reveal beyond 3000ms after bridge readiness (non-blocking preflight finishes in <200ms)
+  await Promise.race([minimalModelTasks, new Promise((r) => setTimeout(r, 3000))]);
 
   initSecurityDrawer();
-  initLiveEnvironmentTelemetry();
   await reportStartupProgress("Workstation ready.", 100);
 
-  // Allow browser/WebView one paint frame so lists/models render cleanly before window reveal
+  // Allow browser/WebView one paint frame so chat & banner render cleanly before window reveal
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   if (browserOverlay) {
     browserOverlay.style.display = "none";
   }
   await invokeTauri("app_window_ready");
 
-  startupWindowRevealed = true;
-  maybeShowPreflightModal(deferredPreflight);
+  // Defer heavy background hydration (projects, storage, MCP servers, trust state & prompt sync) until after reveal
+  setTimeout(() => {
+    hydrateDeferredStartupCatalogs();
+    loadMcpServers().then(() => syncDynamicMcpPromptsToSlashCommands());
+  }, 0);
 
   setupWindowLifecycleCoordinator();
 });
+
+function hydrateDeferredStartupCatalogs() {
+  Promise.allSettled([
+    loadModelStoragePath(),
+    refreshMemoryOptimizerPill(false),
+    loadProjects(),
+    TrustStateStore.syncFromServer(),
+  ]);
+  initLiveEnvironmentTelemetry();
+}
 
 // ============================================================================
 // Tauri Window Lifecycle Coordinator & Multiplexed SSE Status Stream
@@ -1934,6 +1934,7 @@ function closeOnlineConsentModal() {
   if (onlineConsentModal) onlineConsentModal.classList.add("hidden");
   pendingOnlineConsentMode = null;
   pendingOnlineConsentOptions = null;
+  pendingZeroKeyPreset = null;
 }
 
 function openOnlineConsentModal(mode, options) {
@@ -1945,6 +1946,12 @@ function openOnlineConsentModal(mode, options) {
 
   pendingOnlineConsentMode = mode || "internet";
   pendingOnlineConsentOptions = options && typeof options === "object" ? options : null;
+  pendingZeroKeyPreset =
+    pendingOnlineConsentMode === "zero_key_cloud"
+      ? ((options && options.preset) ||
+          (options && options.model_name ? options : null) ||
+          ZERO_KEY_CLOUD_PRESETS[0])
+      : null;
 
   if (onlineConsentTitle && onlineConsentLead && btnConfirmOnlineConsent && btnCancelOnlineConsent) {
     if (pendingOnlineConsentMode === "factcheck") {
@@ -1959,6 +1966,13 @@ function openOnlineConsentModal(mode, options) {
         "Fact-Checking requires Online mode. Confirming sends chat prompts and up to 3 sentences from every model reply to external web APIs (Wikipedia, DuckDuckGo, Wikidata, OpenAlex, and arXiv).";
       btnCancelOnlineConsent.textContent = "Stay Offline";
       btnConfirmOnlineConsent.textContent = "Enable Online & Fact-Check";
+    } else if (pendingOnlineConsentMode === "zero_key_cloud") {
+      const providerLabel = (pendingZeroKeyPreset && pendingZeroKeyPreset.name) || "Zero-Key Cloud";
+      onlineConsentTitle.textContent = "Enable Online Mode for Zero-Key Cloud?";
+      onlineConsentLead.textContent =
+        `Enabling Online mode allows HUGUR Studio to send chat prompts to external zero-key cloud providers (such as ${providerLabel}) until local Ollama is installed.`;
+      btnCancelOnlineConsent.textContent = "Stay Offline";
+      btnConfirmOnlineConsent.textContent = "Enable Online & Zero-Key Cloud";
     } else {
       onlineConsentTitle.textContent = "Enable Online Web Grounding?";
       onlineConsentLead.textContent =
@@ -1976,7 +1990,7 @@ function handleOnlineConsentCancel() {
   const mode = pendingOnlineConsentMode;
   const opts = pendingOnlineConsentOptions;
   closeOnlineConsentModal();
-  if (mode === "internet" || mode === "factcheck_and_internet") {
+  if (mode === "internet" || mode === "factcheck_and_internet" || mode === "zero_key_cloud") {
     if (toggleInternet) toggleInternet.checked = false;
   }
   if (mode === "factcheck" || mode === "factcheck_and_internet") {
@@ -1986,6 +2000,9 @@ function handleOnlineConsentCancel() {
     Boolean(toggleInternet && toggleInternet.checked),
     Boolean(toggleFactcheck && toggleFactcheck.checked)
   );
+  if (typeof updateZeroKeySetupBanner === "function") {
+    updateZeroKeySetupBanner();
+  }
   if (opts && typeof opts.onCancel === "function") {
     opts.onCancel();
   }
@@ -1994,6 +2011,7 @@ function handleOnlineConsentCancel() {
 async function handleOnlineConsentConfirm() {
   const mode = pendingOnlineConsentMode;
   const opts = pendingOnlineConsentOptions;
+  const presetToActivate = pendingZeroKeyPreset;
   closeOnlineConsentModal();
   let confirmedOk = false;
   if (mode === "internet") {
@@ -2005,6 +2023,11 @@ async function handleOnlineConsentConfirm() {
     if (onlineOk) {
       confirmedOk = await applyFactcheckState(true);
     }
+  } else if (mode === "zero_key_cloud") {
+    confirmedOk = await applyInternetState(true);
+    if (confirmedOk && presetToActivate) {
+      await activateZeroKeyPreset(presetToActivate, { silent: false });
+    }
   }
   if (confirmedOk && opts && typeof opts.onConfirm === "function") {
     await opts.onConfirm();
@@ -2014,6 +2037,7 @@ async function handleOnlineConsentConfirm() {
 function initOnlineConsentModal() {
   if (_onlineConsentModalBound) return;
   _onlineConsentModalBound = true;
+  openOnlineConsentModalFn = openOnlineConsentModal;
   const btnCancelOnlineConsent = document.getElementById("btn-cancel-online-consent-modal");
   const btnCloseOnlineConsent = document.getElementById("btn-close-online-consent-modal");
   const btnConfirmOnlineConsent = document.getElementById("btn-confirm-online-consent-modal");
@@ -2222,6 +2246,12 @@ function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
 
   if (typeof populateModelSelectors === "function" && Array.isArray(availableModels)) {
     populateModelSelectors(availableModels);
+  }
+  if (typeof latestPreflightData !== "undefined" && latestPreflightData && latestPreflightData.cloud) {
+    latestPreflightData.cloud.internet_enabled = Boolean(isOnline);
+  }
+  if (typeof updateZeroKeySetupBanner === "function") {
+    updateZeroKeySetupBanner();
   }
   if (window.__lastTeamRosterState && typeof renderTeamRoster === "function") {
     renderTeamRoster(window.__lastTeamRosterState.roster, window.__lastTeamRosterState.availableModels);
@@ -15833,7 +15863,9 @@ function populateModelSelectors(models) {
           opt.selected = true;
           activeModel = mName;
           hasSelected = true;
-          activeDisplayLabel = `${mName} (${provTitle})`;
+          activeDisplayLabel = (isZeroKey && mName === prov.default_model)
+            ? provTitle
+            : `${mName} (${provTitle})`;
         }
         grpProv.appendChild(opt);
 
@@ -16154,6 +16186,9 @@ async function switchModel(modelName) {
         showToast(`Model switched to ${modelName}`, "success");
       }
       loadInstalledModels();
+      if (typeof updateZeroKeySetupBanner === "function") {
+        updateZeroKeySetupBanner();
+      }
     } else {
       _pendingPreloadModel = null;
       updateModelTriggerStatusBadge();
@@ -18915,6 +18950,451 @@ function initLiveEnvironmentTelemetry() {
 let preflightPollTimer = null;
 let preflightDismissed = false;
 let preflightPollInFlight = false;
+let latestPreflightData = null;
+let zeroKeyAutoRegistered = false;
+let pendingZeroKeyPreset = null;
+let openOnlineConsentModalFn = null;
+
+function isZeroKeyOnlineConsented(pf) {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return false;
+  }
+  if (pf && pf.cloud && typeof pf.cloud.internet_enabled === "boolean") {
+    return Boolean(pf.cloud.internet_enabled);
+  }
+  return Boolean(typeof toggleInternet !== "undefined" && toggleInternet && toggleInternet.checked);
+}
+
+const ZERO_KEY_BANNER_DISMISSED_KEY = "hugur_zero_key_banner_dismissed";
+const ZERO_KEY_CLOUD_PRESETS = [
+  {
+    id: "kilo",
+    name: "Kilo Gateway",
+    shortLabel: "Kilo Gateway (Zero-Key)",
+    model_name: "nvidia/nemotron-3-super-120b-a12b:free",
+    provider_url: "https://api.kilo.ai/api/gateway/v1",
+    model_type: "chat",
+  },
+  {
+    id: "llm7",
+    name: "LLM7.io",
+    shortLabel: "LLM7.io (Zero-Key)",
+    model_name: "gpt-oss-20b",
+    provider_url: "https://api.llm7.io/v1",
+    model_type: "chat",
+  },
+  {
+    id: "ovh",
+    name: "OVH AI",
+    shortLabel: "OVH AI (Zero-Key)",
+    model_name: "Meta-Llama-3_3-70B-Instruct",
+    provider_url: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+    model_type: "chat",
+  },
+  {
+    id: "aihorde",
+    name: "AI Horde",
+    shortLabel: "AI Horde (Zero-Key)",
+    model_name: "koboldcpp/Mixtral-8x7B-Instruct-v0.1",
+    provider_url: "https://oai.aihorde.net/v1",
+    model_type: "chat",
+  },
+  {
+    id: "pollinations",
+    name: "Pollinations",
+    shortLabel: "Pollinations (Zero-Key)",
+    model_name: "openai",
+    provider_url: "https://text.pollinations.ai/openai",
+    model_type: "chat",
+  },
+];
+
+function findZeroKeyPresetForModel(modelName) {
+  const m = String(modelName || "").trim();
+  if (!m) return null;
+  const direct = ZERO_KEY_CLOUD_PRESETS.find((p) => p.model_name === m);
+  if (direct) return direct;
+  const providers = window.__cloudProviders || [];
+  const matchedProv = providers.find((p) => p.zero_key && Array.isArray(p.models) && p.models.includes(m));
+  if (matchedProv) {
+    const byId = ZERO_KEY_CLOUD_PRESETS.find((p) => p.id === matchedProv.id);
+    if (byId) return byId;
+    return {
+      id: matchedProv.id,
+      name: String(matchedProv.name || matchedProv.id || "Zero-Key Cloud").replace(/\s*\(Zero-Key.*\)$/i, ""),
+      shortLabel: matchedProv.name || `${matchedProv.id} (Zero-Key)`,
+      model_name: m,
+      provider_url: "",
+      model_type: "chat",
+    };
+  }
+  return null;
+}
+
+function getOllamaOsGuidance(pf) {
+  const ol = (pf && pf.ollama) || {};
+  if (ol.platform_label && ol.download_url) {
+    return {
+      platform: ol.platform || "desktop",
+      label: ol.platform_label,
+      downloadUrl: ol.download_url,
+      installCommand: ol.install_command || "",
+      installHint: ol.install_hint || `Install Ollama for ${ol.platform_label} to run local AI models offline.`,
+    };
+  }
+  const ua = (typeof navigator !== "undefined" ? `${navigator.platform || ""} ${navigator.userAgent || ""}` : "").toLowerCase();
+  if (ua.includes("linux")) {
+    return {
+      platform: "linux",
+      label: "Linux",
+      downloadUrl: "https://ollama.com/download/linux",
+      installCommand: "curl -fsSL https://ollama.com/install.sh | sh",
+      installHint: "Run the official Linux install script in your terminal or visit ollama.com/download/linux.",
+    };
+  }
+  if (ua.includes("mac") || ua.includes("darwin")) {
+    return {
+      platform: "macos",
+      label: "macOS",
+      downloadUrl: "https://ollama.com/download/mac",
+      installCommand: "brew install ollama",
+      installHint: "Download Ollama for macOS or run brew install ollama.",
+    };
+  }
+  return {
+    platform: "windows",
+    label: "Windows",
+    downloadUrl: "https://ollama.com/download/windows",
+    installCommand: "winget install Ollama.Ollama",
+    installHint: "Download the Ollama Windows installer or run winget install Ollama.Ollama.",
+  };
+}
+
+async function activateZeroKeyPreset(preset, { silent = false } = {}) {
+  if (!preset || !preset.model_name || !preset.provider_url) return false;
+  if (!isZeroKeyOnlineConsented(latestPreflightData)) {
+    if (!silent && typeof openOnlineConsentModalFn === "function") {
+      openOnlineConsentModalFn("zero_key_cloud", preset);
+    }
+    return false;
+  }
+  try {
+    const saveRes = await fetch(`${API_BASE}/api/cloud/save_model`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model_name: preset.model_name,
+        provider_url: preset.provider_url,
+        api_key: "",
+        model_type: preset.model_type || "chat",
+        provider: preset.id,
+      }),
+    });
+    const saveData = await saveRes.json().catch(() => ({}));
+    const isBuiltinZeroKey = (window.__cloudProviders || []).some((p) => p.id === preset.id && p.zero_key);
+    if ((!saveRes.ok || !saveData.success) && !isBuiltinZeroKey) {
+      if (!silent) {
+        showToast(saveData.error || `Failed to activate ${preset.name}.`, "error");
+      }
+      return false;
+    }
+
+    const switchRes = await fetch(`${API_BASE}/api/models/switch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: preset.model_name }),
+    });
+    const switchData = await switchRes.json().catch(() => ({}));
+    if (switchRes.ok && switchData.success) {
+      activeModel = preset.model_name;
+    }
+
+    await loadCloudModels();
+    if (headerModelSelect) {
+      headerModelSelect.value = preset.model_name;
+    }
+    populateModelSelectors(availableModels);
+    updateTriggerLabel(preset.shortLabel || `${preset.name} (Zero-Key)`);
+    updateChatPlaceholderForActiveModel();
+    updateVirtualModelsBarActive(activeModel);
+    updateZeroKeySetupBanner();
+    if (!silent) {
+      showToast(`Switched to ${preset.shortLabel || preset.name}`, "success", "Zero-Key Cloud");
+    }
+    return true;
+  } catch (err) {
+    console.warn("Zero-key preset activation warning:", err);
+    if (!silent) {
+      showToast(`Failed to switch provider: ${err.message}`, "error");
+    }
+    return false;
+  }
+}
+
+async function ensureZeroKeyFallbackOnStartup(pf) {
+  if (zeroKeyAutoRegistered) return;
+  const localModels = (pf && pf.models && Array.isArray(pf.models.installed))
+    ? pf.models.installed
+    : (availableModels || []);
+  if (localModels.length > 0) {
+    // Returning user with local Ollama models: select local model and keep banner hidden.
+    return;
+  }
+
+  if (!isZeroKeyOnlineConsented(pf)) {
+    return;
+  }
+
+  const configuredCloud = (window.__configuredCloudModels && window.__configuredCloudModels.length > 0)
+    ? window.__configuredCloudModels
+    : ((pf && pf.cloud && Array.isArray(pf.cloud.configured_models)) ? pf.cloud.configured_models : []);
+  const hasSavedCloudChat = configuredCloud.some((cm) => (cm.model_type || "chat").toLowerCase() === "chat");
+  const hasUserApiKeys = (window.__cloudProviders || []).some((p) => !p.zero_key && (p.key_count || 0) > 0);
+
+  if (hasSavedCloudChat || hasUserApiKeys) {
+    // Respect user's already-configured cloud model; ensure a valid model is selected if activeModel is still "auto".
+    if ((!activeModel || activeModel === "auto") && configuredCloud.length > 0) {
+      const firstChat = configuredCloud.find((cm) => (cm.model_type || "chat").toLowerCase() === "chat");
+      if (firstChat && firstChat.model_name) {
+        activeModel = firstChat.model_name;
+        populateModelSelectors(availableModels);
+      }
+    }
+    return;
+  }
+
+  zeroKeyAutoRegistered = true;
+  const defaultPreset = ZERO_KEY_CLOUD_PRESETS[0]; // Kilo Gateway
+  await activateZeroKeyPreset(defaultPreset, { silent: true });
+}
+
+function renderZeroKeyProviderPopover() {
+  const popover = document.getElementById("zero-key-provider-popover");
+  if (!popover) return;
+  popover.innerHTML = "";
+  const activePreset = findZeroKeyPresetForModel(activeModel);
+
+  ZERO_KEY_CLOUD_PRESETS.forEach((preset) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const isAct = Boolean(activePreset && activePreset.id === preset.id);
+    btn.className = `zero-key-provider-option${isAct ? " is-active" : ""}`;
+    btn.setAttribute("role", "menuitem");
+    btn.dataset.providerId = preset.id;
+
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = preset.shortLabel;
+    const metaSpan = document.createElement("span");
+    metaSpan.className = "zero-key-provider-meta";
+    metaSpan.textContent = isAct ? "Active" : preset.model_name;
+
+    btn.appendChild(nameSpan);
+    btn.appendChild(metaSpan);
+    btn.addEventListener("click", async () => {
+      closeZeroKeyProviderPopover();
+      await activateZeroKeyPreset(preset, { silent: false });
+    });
+    popover.appendChild(btn);
+  });
+
+  const divider = document.createElement("div");
+  divider.className = "zero-key-provider-divider";
+  popover.appendChild(divider);
+
+  const manageBtn = document.createElement("button");
+  manageBtn.type = "button";
+  manageBtn.className = "zero-key-provider-option";
+  manageBtn.setAttribute("role", "menuitem");
+  manageBtn.textContent = "Configure Custom Cloud Keys...";
+  manageBtn.addEventListener("click", () => {
+    closeZeroKeyProviderPopover();
+    if (typeof switchTab === "function") switchTab("cloud");
+  });
+  popover.appendChild(manageBtn);
+}
+
+function closeZeroKeyProviderPopover() {
+  const popover = document.getElementById("zero-key-provider-popover");
+  const trigger = document.getElementById("btn-banner-switch-provider");
+  if (popover) popover.classList.add("hidden");
+  if (trigger) trigger.setAttribute("aria-expanded", "false");
+}
+
+function updateZeroKeySetupBanner() {
+  const banner = document.getElementById("zero-key-setup-banner");
+  if (!banner) return;
+  const titleEl = document.getElementById("zero-key-banner-title");
+  const subtitleEl = document.getElementById("zero-key-banner-subtitle");
+  const setupBtn = document.getElementById("btn-banner-setup-local");
+  const switchBtn = document.getElementById("btn-banner-switch-provider");
+
+  const hasLocalModels = Array.isArray(availableModels) && availableModels.length > 0;
+  if (hasLocalModels) {
+    banner.classList.add("hidden");
+    banner.classList.remove("is-offline");
+    closeZeroKeyProviderPopover();
+    return;
+  }
+
+  const isOffline = !isZeroKeyOnlineConsented(latestPreflightData);
+
+  const osGuidance = getOllamaOsGuidance(latestPreflightData);
+
+  if (isOffline) {
+    banner.classList.remove("hidden");
+    banner.classList.add("is-offline");
+    if (titleEl) {
+      titleEl.textContent = `Offline Mode — Local Ollama Required (${osGuidance.label})`;
+    }
+    if (subtitleEl) {
+      subtitleEl.textContent = `Local-only default is active. Install Ollama for ${osGuidance.label} to chat privately offline, or opt in to Online Mode to use zero-key cloud providers.`;
+    }
+    if (setupBtn) {
+      setupBtn.textContent = `Install Ollama (${osGuidance.label})`;
+    }
+    if (switchBtn) {
+      switchBtn.textContent = "Enable Online Cloud...";
+      switchBtn.classList.remove("hidden");
+    }
+    closeZeroKeyProviderPopover();
+    return;
+  }
+
+  let isDismissed = false;
+  try {
+    isDismissed = localStorage.getItem(ZERO_KEY_BANNER_DISMISSED_KEY) === "1";
+  } catch (_) {}
+  if (isDismissed) {
+    banner.classList.add("hidden");
+    closeZeroKeyProviderPopover();
+    return;
+  }
+
+  const activePreset = findZeroKeyPresetForModel(activeModel);
+  const configuredCloud = window.__configuredCloudModels || [];
+  const hasCustomPaidKey = (window.__cloudProviders || []).some((p) => !p.zero_key && (p.key_count || 0) > 0);
+  const usingCustomNonZeroModel = !activePreset
+    && activeModel
+    && activeModel !== "auto"
+    && (configuredCloud.some((cm) => cm.model_name === activeModel && !ZERO_KEY_CLOUD_PRESETS.some((p) => p.id === cm.provider)) || hasCustomPaidKey);
+
+  if (usingCustomNonZeroModel) {
+    banner.classList.add("hidden");
+    closeZeroKeyProviderPopover();
+    return;
+  }
+
+  const displayPreset = activePreset || ZERO_KEY_CLOUD_PRESETS[0];
+  banner.classList.remove("hidden", "is-offline");
+  if (titleEl) {
+    titleEl.textContent = `Ready to chat on Zero-Key Cloud (${displayPreset.name})`;
+  }
+  if (subtitleEl) {
+    subtitleEl.textContent = `No API key or download needed. Prompts route via ${displayPreset.name} (free cloud) until local Ollama is installed.`;
+  }
+  if (setupBtn) {
+    const olRunning = Boolean(latestPreflightData && latestPreflightData.ollama && latestPreflightData.ollama.running);
+    setupBtn.textContent = olRunning ? "Download Local Model" : "Set Up Local AI";
+  }
+  if (switchBtn) {
+    switchBtn.textContent = "Switch Provider";
+    switchBtn.classList.remove("hidden");
+  }
+}
+
+function setupZeroKeySetupBanner() {
+  const setupBtn = document.getElementById("btn-banner-setup-local");
+  const switchBtn = document.getElementById("btn-banner-switch-provider");
+  const popover = document.getElementById("zero-key-provider-popover");
+  const dismissBtn = document.getElementById("btn-banner-dismiss");
+
+  if (setupBtn) {
+    setupBtn.addEventListener("click", async () => {
+      closeZeroKeyProviderPopover();
+      let pf = latestPreflightData;
+      try {
+        const res = await fetch(`${API_BASE}/api/system/preflight`);
+        const fresh = await res.json();
+        if (fresh && fresh.success) {
+          latestPreflightData = fresh;
+          pf = fresh;
+        }
+      } catch (_) {}
+
+      if (pf && pf.ollama && pf.ollama.running && ((pf.models && pf.models.count) || 0) === 0) {
+        showToast("Downloading llama3.2:3b in the background — you can keep chatting while it installs.", "info", "Local AI Setup");
+        pullModel("llama3.2:3b");
+        return;
+      }
+
+      if (pf && pf.success) {
+        showPreflightModal(pf, true);
+      } else {
+        const fallbackOs = getOllamaOsGuidance(null);
+        showPreflightModal({
+          success: true,
+          ready: false,
+          python: { version: "3.12", status: "healthy" },
+          ollama: {
+            installed: false,
+            running: false,
+            platform: fallbackOs.platform,
+            platform_label: fallbackOs.label,
+            download_url: fallbackOs.downloadUrl,
+            install_command: fallbackOs.installCommand,
+            install_hint: fallbackOs.installHint,
+          },
+          models: { count: 0, installed: [] },
+        }, true);
+      }
+    });
+  }
+
+  if (switchBtn && popover) {
+    switchBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!isZeroKeyOnlineConsented(latestPreflightData)) {
+        closeZeroKeyProviderPopover();
+        if (typeof openOnlineConsentModalFn === "function") {
+          openOnlineConsentModalFn("zero_key_cloud", ZERO_KEY_CLOUD_PRESETS[0]);
+        }
+        return;
+      }
+      const willOpen = popover.classList.contains("hidden");
+      if (willOpen) {
+        renderZeroKeyProviderPopover();
+        popover.classList.remove("hidden");
+        switchBtn.setAttribute("aria-expanded", "true");
+      } else {
+        closeZeroKeyProviderPopover();
+      }
+    });
+
+    document.addEventListener("click", (e) => {
+      if (!popover.classList.contains("hidden") && !popover.contains(e.target) && e.target !== switchBtn) {
+        closeZeroKeyProviderPopover();
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeZeroKeyProviderPopover();
+    });
+  }
+
+  if (dismissBtn) {
+    dismissBtn.addEventListener("click", () => {
+      try {
+        localStorage.setItem(ZERO_KEY_BANNER_DISMISSED_KEY, "1");
+      } catch (_) {}
+      const banner = document.getElementById("zero-key-setup-banner");
+      if (banner) banner.classList.add("hidden");
+      closeZeroKeyProviderPopover();
+    });
+  }
+
+  window.addEventListener("online", updateZeroKeySetupBanner);
+  window.addEventListener("offline", updateZeroKeySetupBanner);
+}
+
 let preflightRequestInFlight = null;
 
 function fetchSystemPreflight() {
@@ -18987,13 +19467,16 @@ registerVisibilityListener((hidden) => {
   }
 });
 
-// 10. Startup Preflight Check
-async function checkStartupPreflight(deferModal = false) {
+// 10. Startup Preflight Check (non-blocking; modal only opens on explicit user request)
+async function checkStartupPreflight(deferModal = true) {
   try {
     const data = await fetchSystemPreflight();
+    if (data && data.success) {
+      latestPreflightData = data;
+    }
     if (data.success && data.models) {
-      if (!deferModal && !preflightDismissed && (!data.ready || (data.ollama && !data.ollama.running))) {
-        showPreflightModal(data);
+      if (!deferModal && !preflightDismissed) {
+        showPreflightModal(data, true);
       }
       availableModels = data.models.installed || [];
       renderInstalledModels(availableModels);
@@ -19006,6 +19489,7 @@ async function checkStartupPreflight(deferModal = false) {
           freeDisplay.textContent = `${data.models.storage.free_gb} GB Free (${data.models.storage.drive})`;
         }
       }
+      updateZeroKeySetupBanner();
     }
     return data;
   } catch (err) {
@@ -19014,8 +19498,14 @@ async function checkStartupPreflight(deferModal = false) {
   }
 }
 
-function showPreflightModal(data) {
+function showPreflightModal(data, forceOpen = false) {
+  if (forceOpen) {
+    preflightDismissed = false;
+  }
   if (preflightDismissed) return;
+  if (data && data.success) {
+    latestPreflightData = data;
+  }
   preflightStatusItems.innerHTML = "";
 
   const pyItem = document.createElement("div");
@@ -19023,7 +19513,7 @@ function showPreflightModal(data) {
   pyItem.innerHTML = `
     <div class="preflight-item-info">
       <span class="preflight-item-title">Python Runtime</span>
-      <span class="preflight-item-detail">v${data.python.version}</span>
+      <span class="preflight-item-detail">v${escapeHtml(String(data.python?.version || "3.12"))}</span>
     </div>
     <span class="preflight-badge healthy">Ready</span>
   `;
@@ -19031,17 +19521,38 @@ function showPreflightModal(data) {
 
   const olItem = document.createElement("div");
   olItem.className = "preflight-item";
-  const olHealthy = data.ollama.running;
+  const olHealthy = Boolean(data.ollama && data.ollama.running);
+  const olInstalled = Boolean(data.ollama && data.ollama.installed);
   olItem.innerHTML = `
     <div class="preflight-item-info">
       <span class="preflight-item-title">Ollama Local Engine</span>
-      <span class="preflight-item-detail">${olHealthy ? "127.0.0.1:11434 Active" : (data.ollama.installed ? "Service Starting... (Checking localhost:11434)" : "Not Installed")}</span>
+      <span class="preflight-item-detail">${olHealthy ? "127.0.0.1:11434 Active" : (olInstalled ? "Service Starting... (Checking localhost:11434)" : "Not Installed")}</span>
     </div>
-    <span class="preflight-badge ${olHealthy ? 'healthy' : (data.ollama.installed ? 'warning' : 'error')}">
-      ${olHealthy ? 'Online' : (data.ollama.installed ? 'Standby' : 'Missing')}
+    <span class="preflight-badge ${olHealthy ? 'healthy' : (olInstalled ? 'warning' : 'error')}">
+      ${olHealthy ? 'Online' : (olInstalled ? 'Standby' : 'Missing')}
     </span>
   `;
   preflightStatusItems.appendChild(olItem);
+
+  if (data.cloud) {
+    const cloudItem = document.createElement("div");
+    cloudItem.className = "preflight-item";
+    const cloudReady = Boolean(data.cloud.has_cloud_chat);
+    const zkCount = Array.isArray(data.cloud.zero_key_providers) ? data.cloud.zero_key_providers.length : 0;
+    const cloudDetail = !data.cloud.internet_enabled
+      ? "Offline Air-Gap Mode active"
+      : `${zkCount} built-in zero-key provider${zkCount === 1 ? "" : "s"} available`;
+    cloudItem.innerHTML = `
+      <div class="preflight-item-info">
+        <span class="preflight-item-title">Zero-Key Cloud Fallback</span>
+        <span class="preflight-item-detail">${escapeHtml(cloudDetail)}</span>
+      </div>
+      <span class="preflight-badge ${cloudReady ? 'healthy' : 'warning'}">
+        ${cloudReady ? 'Ready' : 'Offline'}
+      </span>
+    `;
+    preflightStatusItems.appendChild(cloudItem);
+  }
 
   if (data.hardware) {
     const hwItem = document.createElement("div");
@@ -19050,7 +19561,7 @@ function showPreflightModal(data) {
     hwItem.innerHTML = `
       <div class="preflight-item-info">
         <span class="preflight-item-title">System & Hardware</span>
-        <span class="preflight-item-detail">${escapeHtml(data.hardware.cpu || 'CPU')} &bull; ${escapeHtml(gpuName)} &bull; ${data.hardware.ram_total_gb || 16} GB RAM</span>
+        <span class="preflight-item-detail">${escapeHtml(data.hardware.cpu || 'CPU')} &bull; ${escapeHtml(gpuName)} &bull; ${escapeHtml(String(data.hardware.ram_total_gb || 16))} GB RAM</span>
       </div>
       <span class="preflight-badge healthy">Detected</span>
     `;
@@ -19059,7 +19570,7 @@ function showPreflightModal(data) {
 
   const mdItem = document.createElement("div");
   mdItem.className = "preflight-item";
-  const mdCount = data.models.count || 0;
+  const mdCount = (data.models && data.models.count) || 0;
   mdItem.innerHTML = `
     <div class="preflight-item-info">
       <span class="preflight-item-title">Local AI Models</span>
@@ -19071,14 +19582,34 @@ function showPreflightModal(data) {
   `;
   preflightStatusItems.appendChild(mdItem);
 
-  if (!data.ollama.installed) {
+  const osGuidance = getOllamaOsGuidance(data);
+  const safeDownloadUrl = sanitizeUrl(osGuidance.downloadUrl) || "https://ollama.com/download";
+
+  if (!olInstalled) {
     preflightActionBox.classList.remove("hidden");
-    preflightActionText.textContent = "Ollama is required to run local AI models privately on your device.";
+    preflightActionText.textContent = `Ollama is required to run local AI models privately on your ${osGuidance.label} device. ${osGuidance.installHint}`;
+    const cmdRowHtml = osGuidance.installCommand
+      ? `
+        <div class="preflight-cmd-row">
+          <code id="preflight-ollama-cmd">${escapeHtml(osGuidance.installCommand)}</code>
+          <button type="button" class="btn btn-secondary btn-xs" id="btn-preflight-copy-cmd">Copy</button>
+        </div>
+      `
+      : "";
     preflightActionButtons.innerHTML = `
-      <a href="https://ollama.com/download/windows" target="_blank" class="btn btn-primary btn-sm">
-        ${SVG_ICONS.globe} Download Ollama for Windows
+      <a href="${escapeHtml(safeDownloadUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
+        ${SVG_ICONS.globe} Download Ollama for ${escapeHtml(osGuidance.label)}
       </a>
+      ${cmdRowHtml}
     `;
+    document.getElementById("btn-preflight-copy-cmd")?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(osGuidance.installCommand);
+        showToast(`Copied ${osGuidance.label} Ollama install command.`, "success");
+      } catch (_) {
+        showToast(osGuidance.installCommand, "info", "Install Command");
+      }
+    });
     stopPreflightPolling();
   } else if (!olHealthy) {
     // Ollama is installed but starting/standby: poll automatically and provide manual start trigger
@@ -19098,13 +19629,13 @@ function showPreflightModal(data) {
       try {
         const res = await fetch(`${API_BASE}/api/system/preflight`);
         const updated = await res.json();
-        if (updated.success) showPreflightModal(updated);
+        if (updated.success) showPreflightModal(updated, true);
       } catch (_) {}
     });
     startPreflightPolling();
   } else if (mdCount === 0) {
     preflightActionBox.classList.remove("hidden");
-    preflightActionText.textContent = "No local models are currently installed. We recommend installing Meta Llama 3.2 3B (2.0 GB) for fast, lightweight local reasoning.";
+    preflightActionText.textContent = "No local models are currently installed. Download Meta Llama 3.2 3B (2.0 GB) in the background while you keep chatting.";
     preflightActionButtons.innerHTML = `
       <button type="button" class="btn btn-primary btn-sm" id="btn-preflight-pull-llama">
         ${SVG_ICONS.cpu} Download llama3.2:3b (Recommended)
@@ -19112,7 +19643,7 @@ function showPreflightModal(data) {
     `;
     document.getElementById("btn-preflight-pull-llama")?.addEventListener("click", () => {
       dismissPreflightModal();
-      switchTab("models");
+      showToast("Downloading llama3.2:3b in the background — chat remains usable.", "info", "Local AI Setup");
       pullModel("llama3.2:3b");
     });
     stopPreflightPolling();
@@ -19122,11 +19653,11 @@ function showPreflightModal(data) {
   }
 
   if (btnDismissPreflight) {
-    if (olHealthy) {
-      btnDismissPreflight.textContent = "Launch HUGUR Studio";
+    if (olHealthy || data.ready) {
+      btnDismissPreflight.textContent = "Continue to HUGUR Studio";
       btnDismissPreflight.className = "btn btn-primary";
     } else {
-      btnDismissPreflight.textContent = "Launch Anyway";
+      btnDismissPreflight.textContent = "Close";
       btnDismissPreflight.className = "btn btn-secondary";
     }
   }
@@ -19298,6 +19829,20 @@ function setupSettings() {
   document.getElementById("btn-refresh-diagnostics")?.addEventListener("click", () => {
     loadDoctorTelemetry({ fresh: true });
     showToast("System diagnostics refreshed!", "info");
+  });
+
+  document.getElementById("btn-open-preflight-modal")?.addEventListener("click", async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/system/preflight`);
+      const data = await res.json();
+      if (data && data.success) {
+        showPreflightModal(data, true);
+      } else {
+        showToast("Unable to load system preflight diagnostics.", "error");
+      }
+    } catch (err) {
+      showToast(`Preflight check failed: ${err.message}`, "error");
+    }
   });
 
   document.getElementById("btn-view-live-logs")?.addEventListener("click", () => {
