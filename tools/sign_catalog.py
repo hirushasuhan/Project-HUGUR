@@ -26,7 +26,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
@@ -93,7 +93,7 @@ def load_private_key_file(key_path: Path) -> ed25519.Ed25519PrivateKey:
     )
 
 
-def canonical_catalog_bytes(catalog_data: Dict[str, Any]) -> bytes:
+def canonical_catalog_bytes(catalog_data: dict[str, Any]) -> bytes:
     """
     Produces deterministic canonical UTF-8 bytes for signing.
     The 'signature' field is omitted during canonical serialization.
@@ -108,7 +108,7 @@ def sign_catalog(
     catalog_path: Path,
     key_path: Path,
     out_path: Path,
-    trust_file: Optional[Path] = None,
+    trust_file: Path | None = None,
 ) -> Path:
     """
     Signs catalog JSON payload with Ed25519 key, validates against production trust root,
@@ -201,7 +201,7 @@ def sign_catalog(
     return out_path
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Offline Deterministic Ed25519 Model Catalog Signing Tool (ADR-013, Findings EH & EK)."
     )

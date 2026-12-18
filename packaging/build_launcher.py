@@ -16,7 +16,6 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 logger = logging.getLogger("build_launcher")
 
@@ -33,7 +32,7 @@ class CompilerNotFoundError(LauncherBuildError):
     """Raised when Cargo/Rustc toolchain is not found on the host system."""
 
 
-def find_cargo_toolchain() -> Tuple[str, str]:
+def find_cargo_toolchain() -> tuple[str, str]:
     """Discovers `cargo` and `rustc` executables on PATH."""
     cargo_path = shutil.which("cargo")
     rustc_path = shutil.which("rustc")
@@ -45,7 +44,7 @@ def find_cargo_toolchain() -> Tuple[str, str]:
     return cargo_path, rustc_path
 
 
-def get_toolchain_info(compiler: Optional[str] = None) -> Dict[str, str]:
+def get_toolchain_info(compiler: str | None = None) -> dict[str, str]:
     """
     Discovers Rust toolchain executable and single-line versions for build provenance logs.
     """
@@ -115,7 +114,7 @@ def verify_launcher_pe(binary_path: Path) -> None:
             )
 
 
-def detect_rustc_host_triple(rustc_exec: str) -> Optional[str]:
+def detect_rustc_host_triple(rustc_exec: str) -> str | None:
     """Parses the `host: <triple>` line from `rustc -vV`."""
     try:
         proc = subprocess.run(
@@ -134,11 +133,11 @@ def detect_rustc_host_triple(rustc_exec: str) -> Optional[str]:
 
 def build_launcher(
     out_path: Path,
-    source_path: Optional[Path] = None,
-    compiler: Optional[str] = None,
-    icon_path: Optional[Path] = None,
-    trust_json_path: Optional[Path] = None,
-    target_dir: Optional[Path] = None,
+    source_path: Path | None = None,
+    compiler: str | None = None,
+    icon_path: Path | None = None,
+    trust_json_path: Path | None = None,
+    target_dir: Path | None = None,
 ) -> Path:
     """
     Compiles the Rust `pai-launcher` binary target via Cargo and copies it to `out_path`.
@@ -180,12 +179,12 @@ def build_launcher(
     else:
         env.pop("PAI_EMBED_TRUST_JSON", None)
 
-    rustflags_parts: List[str] = []
+    rustflags_parts: list[str] = []
     existing_rf = env.get("RUSTFLAGS", "").strip()
     if existing_rf:
         rustflags_parts.append(existing_rf)
 
-    explicit_target: Optional[str] = None
+    explicit_target: str | None = None
     # Static CRT on Windows MSVC avoids vcruntime140.dll dependency (system DLLs only).
     # Passing `--target <host_triple>` ensures Cargo only applies RUSTFLAGS to target artifacts,
     # preventing `+crt-static` from breaking host proc-macro compilation (e.g. serde_derive).

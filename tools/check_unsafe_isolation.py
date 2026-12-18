@@ -23,11 +23,10 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Tuple
 
 ALLOWED_UNSAFE_RELPATH = "core/src/win32.rs"
 
-FORBIDDEN_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+FORBIDDEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bunsafe\s*\{"), "unsafe block"),
     (re.compile(r"\bunsafe\s+(?:(?:async|const)\s+)*fn\b"), "unsafe fn"),
     (re.compile(r"\bunsafe\s+trait\b"), "unsafe trait"),
@@ -58,7 +57,7 @@ def strip_rust_comments_and_literals(source: str) -> str:
     Replaced characters become spaces (except newlines, which are preserved) so
     adjacent tokens never fuse and line numbers remain exact.
     """
-    out: List[str] = []
+    out: list[str] = []
     n = len(source)
     i = 0
 
@@ -204,9 +203,9 @@ def _match_char_literal(source: str, quote_idx: int) -> int | None:
     return None
 
 
-def collect_rust_targets(repo_root: Path) -> List[Path]:
+def collect_rust_targets(repo_root: Path) -> list[Path]:
     """Collect `core/build.rs` and all `.rs` files under `core/src/`."""
-    targets: List[Path] = []
+    targets: list[Path] = []
     build_rs = repo_root / "core" / "build.rs"
     if build_rs.exists() or build_rs.is_symlink():
         targets.append(build_rs)
@@ -236,7 +235,7 @@ def is_allowed_unsafe_path(path: Path, repo_root: Path) -> bool:
     return resolved_rel == ALLOWED_UNSAFE_RELPATH
 
 
-def scan_file(path: Path, repo_root: Path) -> List[Violation]:
+def scan_file(path: Path, repo_root: Path) -> list[Violation]:
     """Scan a single Rust source file for forbidden unsafe constructs."""
     if is_allowed_unsafe_path(path, repo_root):
         return []
@@ -246,7 +245,7 @@ def scan_file(path: Path, repo_root: Path) -> List[Violation]:
     stripped = strip_rust_comments_and_literals(source)
     raw_lines = source.splitlines()
 
-    violations: List[Violation] = []
+    violations: list[Violation] = []
     for pattern, kind in FORBIDDEN_PATTERNS:
         for match in pattern.finditer(stripped):
             line_no = stripped.count("\n", 0, match.start()) + 1
@@ -266,16 +265,16 @@ def scan_file(path: Path, repo_root: Path) -> List[Violation]:
     return violations
 
 
-def audit_unsafe_isolation(repo_root: Path) -> Tuple[bool, List[Violation], int]:
+def audit_unsafe_isolation(repo_root: Path) -> tuple[bool, list[Violation], int]:
     """Audit all target Rust files under `repo_root`."""
     targets = collect_rust_targets(repo_root)
-    all_violations: List[Violation] = []
+    all_violations: list[Violation] = []
     for path in targets:
         all_violations.extend(scan_file(path, repo_root))
     return len(all_violations) == 0, all_violations, len(targets)
 
 
-def main(argv: List[str] | None = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Verify Rust unsafe code is isolated strictly to core/src/win32.rs (ADR-009)."
     )

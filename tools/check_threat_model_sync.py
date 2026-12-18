@@ -27,24 +27,24 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-REQUIRED_THREAT_DOCS: Tuple[str, ...] = (
+REQUIRED_THREAT_DOCS: tuple[str, ...] = (
     "docs/TRUST_BOUNDARY_DIAGRAM.md",
     "docs/STRIDE_THREAT_MODEL.md",
     "docs/THREAT_MODEL.md",
 )
 
 # Header line index (1-based) where each document records its sync/update date.
-THREAT_DOC_HEADER_LINES: Dict[str, int] = {
+THREAT_DOC_HEADER_LINES: dict[str, int] = {
     "docs/TRUST_BOUNDARY_DIAGRAM.md": 3,
     "docs/STRIDE_THREAT_MODEL.md": 3,
     "docs/THREAT_MODEL.md": 1,
 }
 
 # Declarative rule map covering all six trigger categories in AGENTS.md:L14-L20.
-TRIGGER_RULES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+TRIGGER_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "Desktop API / UI",
         (
@@ -176,7 +176,7 @@ TRIGGER_RULES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
 )
 
 # Non-boundary paths excluded even when located under a matched prefix.
-EXCLUDED_PATTERNS: Tuple[str, ...] = (
+EXCLUDED_PATTERNS: tuple[str, ...] = (
     "research/tests/*",
     "tests/*",
     "tools/test_*.py",
@@ -203,18 +203,18 @@ class ExemptionResult:
     valid: bool
     reason: str
     source: str
-    error: Optional[str] = None
+    error: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
 class GateResult:
     passed: bool
-    triggered_files: Dict[str, List[str]]
-    missing_docs: List[str]
-    non_substantive_docs: List[str]
-    header_dates: Dict[str, Optional[str]]
-    exemption: Optional[ExemptionResult]
-    errors: List[str]
+    triggered_files: dict[str, list[str]]
+    missing_docs: list[str]
+    non_substantive_docs: list[str]
+    header_dates: dict[str, str | None]
+    exemption: ExemptionResult | None
+    errors: list[str]
 
 
 def normalize_path(path: str) -> str:
@@ -231,21 +231,21 @@ def is_excluded_path(path: str) -> bool:
     return any(fnmatch.fnmatch(norm, pattern) for pattern in EXCLUDED_PATTERNS)
 
 
-def match_trigger_categories(path: str) -> List[str]:
+def match_trigger_categories(path: str) -> list[str]:
     """Return all trigger category names matched by a changed file path."""
     norm = normalize_path(path)
     if not norm or is_excluded_path(norm):
         return []
-    categories: List[str] = []
+    categories: list[str] = []
     for category, patterns in TRIGGER_RULES:
         if any(fnmatch.fnmatch(norm, pattern) for pattern in patterns):
             categories.append(category)
     return categories
 
 
-def find_triggered_files(changed_files: Iterable[str]) -> Dict[str, List[str]]:
+def find_triggered_files(changed_files: Iterable[str]) -> dict[str, list[str]]:
     """Map each boundary-triggering file to its matched trigger categories."""
-    triggered: Dict[str, List[str]] = {}
+    triggered: dict[str, list[str]] = {}
     for raw_path in changed_files:
         norm = normalize_path(raw_path)
         if not norm:
@@ -257,9 +257,9 @@ def find_triggered_files(changed_files: Iterable[str]) -> Dict[str, List[str]]:
 
 
 def parse_exemption(
-    pr_body: Optional[str] = None,
-    pr_labels: Optional[Sequence[str]] = None,
-    explicit_reason: Optional[str] = None,
+    pr_body: str | None = None,
+    pr_labels: Sequence[str] | None = None,
+    explicit_reason: str | None = None,
 ) -> ExemptionResult:
     """Parse exemption declarations from PR body, PR labels, or explicit CLI flag.
 
@@ -276,7 +276,7 @@ def parse_exemption(
         return ExemptionResult(requested=False, valid=False, reason="", source="")
 
     reason = ""
-    sources: List[str] = []
+    sources: list[str] = []
 
     if has_explicit:
         sources.append("--exempt-reason")
@@ -329,13 +329,13 @@ def parse_exemption(
     )
 
 
-def load_github_event_metadata(event_path: Path) -> Tuple[str, List[str]]:
+def load_github_event_metadata(event_path: Path) -> tuple[str, list[str]]:
     """Read pull_request.body and pull_request.labels from a GitHub Actions event JSON."""
     data = json.loads(event_path.read_text(encoding="utf-8"))
     pr = data.get("pull_request") or {}
     body = pr.get("body") or ""
     raw_labels = pr.get("labels") or []
-    labels: List[str] = []
+    labels: list[str] = []
     for item in raw_labels:
         if isinstance(item, dict) and item.get("name"):
             labels.append(str(item["name"]))
@@ -362,7 +362,7 @@ def run_git(repo_root: Path, args: Sequence[str]) -> str:
     return proc.stdout
 
 
-def get_changed_files_from_git(repo_root: Path, base: str, head: str) -> List[str]:
+def get_changed_files_from_git(repo_root: Path, base: str, head: str) -> list[str]:
     """Return normalized file paths from `git diff --name-only <base>...<head>`."""
     if not base or not base.strip():
         raise RuntimeError("Missing required base ref for git diff.")
@@ -394,7 +394,7 @@ def has_substantive_diff(repo_root: Path, base: str, head: str, doc_path: str) -
     return False
 
 
-def extract_header_sync_date(doc_path: str, content: str) -> Optional[str]:
+def extract_header_sync_date(doc_path: str, content: str) -> str | None:
     """Extract YYYY-MM-DD sync/update date from the expected header line of a threat doc."""
     lines = content.splitlines()
     target_line_no = THREAT_DOC_HEADER_LINES.get(normalize_path(doc_path))
@@ -418,13 +418,13 @@ def read_doc_at_ref(repo_root: Path, ref: str, doc_path: str) -> str:
 def evaluate_gate(
     changed_files: Sequence[str],
     *,
-    repo_root: Optional[Path] = None,
-    base: Optional[str] = None,
-    head: Optional[str] = None,
+    repo_root: Path | None = None,
+    base: str | None = None,
+    head: str | None = None,
     check_git_content: bool = False,
-    pr_body: Optional[str] = None,
-    pr_labels: Optional[Sequence[str]] = None,
-    explicit_reason: Optional[str] = None,
+    pr_body: str | None = None,
+    pr_labels: Sequence[str] | None = None,
+    explicit_reason: str | None = None,
 ) -> GateResult:
     """Evaluate the threat-model sync gate against changed files and optional git diffs."""
     normalized_files = [normalize_path(f) for f in changed_files if normalize_path(f)]
@@ -469,9 +469,9 @@ def evaluate_gate(
         )
 
     missing_docs = [doc for doc in REQUIRED_THREAT_DOCS if doc not in changed_set]
-    non_substantive_docs: List[str] = []
-    header_dates: Dict[str, Optional[str]] = {}
-    errors: List[str] = []
+    non_substantive_docs: list[str] = []
+    header_dates: dict[str, str | None] = {}
+    errors: list[str] = []
 
     if missing_docs:
         errors.append(
@@ -529,7 +529,7 @@ def evaluate_gate(
 
 def format_markdown_summary(result: GateResult) -> str:
     """Format a GitHub Actions job summary block in Markdown."""
-    lines: List[str] = ["## Threat-Model Sync PR Gate", ""]
+    lines: list[str] = ["## Threat-Model Sync PR Gate", ""]
     if not result.triggered_files:
         lines.append("**Status:** PASS (no boundary-triggering paths modified)")
         return "\n".join(lines) + "\n"
@@ -578,7 +578,7 @@ def format_markdown_summary(result: GateResult) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_summary(summary_path: Optional[Path], markdown: str) -> None:
+def write_summary(summary_path: Path | None, markdown: str) -> None:
     """Append Markdown summary to GITHUB_STEP_SUMMARY or --summary-file if configured."""
     if summary_path is None:
         return
@@ -705,7 +705,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
@@ -715,8 +715,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         else Path(__file__).resolve().parent.parent
     )
 
-    pr_body: Optional[str] = None
-    pr_labels: List[str] = []
+    pr_body: str | None = None
+    pr_labels: list[str] = []
 
     event_path_str = args.github_event_path or os.environ.get("GITHUB_EVENT_PATH")
     if event_path_str:
