@@ -6559,11 +6559,13 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
 
 const _streamContainerStates = new WeakMap();
 const _hybridSlotStates = new WeakMap();
+const _streamThinkStates = new WeakMap();
 
 function resetStreamingContainerState(containerEl) {
   if (!containerEl) return;
   _streamContainerStates.delete(containerEl);
   _hybridSlotStates.delete(containerEl);
+  _streamThinkStates.delete(containerEl);
   delete containerEl._hugurLastMode;
   delete containerEl._hugurLastMdRaw;
   if (containerEl.children && containerEl.children.length) {
@@ -6571,6 +6573,7 @@ function resetStreamingContainerState(containerEl) {
       const child = containerEl.children[i];
       _streamContainerStates.delete(child);
       _hybridSlotStates.delete(child);
+      _streamThinkStates.delete(child);
       delete child._hugurLastMode;
       delete child._hugurLastMdRaw;
     }
@@ -6632,6 +6635,439 @@ function _appendHtmlBefore(containerEl, html, beforeNode) {
   }
 }
 
+function _trimCodeElementWhitespace(codeEl) {
+  if (!codeEl) return;
+  const kids = codeEl.childNodes || codeEl.children;
+  if (!kids) return;
+  // Trim leading whitespace across leading text nodes
+  while (codeEl.firstChild) {
+    const first = codeEl.firstChild;
+    const raw = typeof first.data === "string" ? first.data : (first.textContent || "");
+    const trimmed = raw.replace(/^\s+/, "");
+    if (!trimmed) {
+      codeEl.removeChild(first);
+      continue;
+    }
+    if (trimmed !== raw) {
+      if (typeof first.data === "string") first.data = trimmed;
+      else first.textContent = trimmed;
+    }
+    break;
+  }
+  // Trim trailing whitespace across trailing text nodes
+  while (codeEl.lastChild || (codeEl.children && codeEl.children.length)) {
+    const last = codeEl.lastChild || codeEl.children[codeEl.children.length - 1];
+    if (!last) break;
+    const raw = typeof last.data === "string" ? last.data : (last.textContent || "");
+    const trimmed = raw.replace(/\s+$/, "");
+    if (!trimmed) {
+      codeEl.removeChild(last);
+      continue;
+    }
+    if (trimmed !== raw) {
+      if (typeof last.data === "string") last.data = trimmed;
+      else last.textContent = trimmed;
+    }
+    break;
+  }
+}
+
+function _appendInlineHtmlNodes(parentEl, html, beforeNode) {
+  const inserted = [];
+  if (!html) return inserted;
+  const tmp = document.createElement("div");
+  tmp.innerHTML = html;
+  while (tmp.firstChild) {
+    const node = tmp.firstChild;
+    if (beforeNode) parentEl.insertBefore(node, beforeNode);
+    else parentEl.appendChild(node);
+    inserted.push(node);
+  }
+  return inserted;
+}
+
+function _createActiveMarkdownBlock(tailText) {
+  if (!tailText) return null;
+  let blockStart = 0;
+  const len = tailText.length;
+  while (blockStart < len) {
+    const nl = tailText.indexOf("\n", blockStart);
+    if (nl === -1) return null;
+    const rawEnd = nl > blockStart && tailText.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+    if (!tailText.slice(blockStart, rawEnd).trim()) {
+      blockStart = nl + 1;
+      continue;
+    }
+    break;
+  }
+  if (blockStart >= len) return null;
+
+  const firstNl = tailText.indexOf("\n", blockStart);
+  if (firstNl === -1) return null;
+  const firstRawEnd = firstNl > blockStart && tailText.charCodeAt(firstNl - 1) === 13 ? firstNl - 1 : firstNl;
+  const firstLine = tailText.slice(blockStart, firstRawEnd);
+  const firstTrim = firstLine.trim();
+
+  // 1. Fenced code block: opening ```lang\n
+  const fenceMatch = firstLine.match(/^```([a-zA-Z0-9_\-]*)$/);
+  if (fenceMatch) {
+    const rawLang = (fenceMatch[1] || "").trim();
+    const language = escapeHtml(rawLang || "code");
+    const wrapper = document.createElement("div");
+    wrapper.className = "code-block-wrapper";
+    const headerEl = document.createElement("div");
+    headerEl.className = "code-block-header";
+    headerEl.innerHTML = _buildCodeBlockHeaderInnerHtml(language);
+    const preEl = document.createElement("pre");
+    preEl.className = "a11y-scroll-region";
+    preEl.setAttribute("tabindex", "0");
+    preEl.setAttribute("role", "region");
+    preEl.setAttribute("aria-label", rawLang ? `Code block (${rawLang})` : "Code block");
+    const codeEl = document.createElement("code");
+    codeEl.className = `language-${rawLang || "code"} font-mono-target`;
+    preEl.appendChild(codeEl);
+    wrapper.appendChild(headerEl);
+    wrapper.appendChild(preEl);
+    return {
+      type: "code",
+      rootEl: wrapper,
+      codeEl,
+      previewNode: null,
+      blockStart,
+      consumedPos: firstNl + 1,
+      lastPreviewText: "",
+      closed: false,
+      afterNodes: [],
+      lastAfterText: "",
+    };
+  }
+
+  // 2. Markdown table: header + separator lines
+  const escFirst = escapeHtml(firstLine);
+  if (_isMdTableRow(escFirst)) {
+    const secondNl = tailText.indexOf("\n", firstNl + 1);
+    if (secondNl === -1) return null;
+    const secondRawEnd = secondNl > firstNl + 1 && tailText.charCodeAt(secondNl - 1) === 13 ? secondNl - 1 : secondNl;
+    const secondLine = tailText.slice(firstNl + 1, secondRawEnd);
+    if (!_isMdTableSep(escapeHtml(secondLine))) return null;
+
+    const headers = _splitTableCells(escFirst);
+    const headerMeta = _buildMdTableHeaderMeta(headers);
+    const wrapEl = document.createElement("div");
+    wrapEl.className = "a11y-scroll-region md-table-wrap";
+    wrapEl.setAttribute("tabindex", "0");
+    wrapEl.setAttribute("role", "region");
+    wrapEl.setAttribute("aria-label", "Chat data table");
+    const tableEl = document.createElement("table");
+    tableEl.className = "md-table";
+    const captionEl = document.createElement("caption");
+    captionEl.className = "sr-only";
+    captionEl.textContent = "Chat data table";
+    const theadEl = document.createElement("thead");
+    const headTr = document.createElement("tr");
+    headTr.innerHTML = headers.map((h) => `<th scope="col">${_applyInlineMd(h)}</th>`).join("");
+    theadEl.appendChild(headTr);
+    const tbodyEl = document.createElement("tbody");
+    tableEl.appendChild(captionEl);
+    tableEl.appendChild(theadEl);
+    tableEl.appendChild(tbodyEl);
+    wrapEl.appendChild(tableEl);
+    return {
+      type: "table",
+      rootEl: wrapEl,
+      tbodyEl,
+      headerMeta,
+      previewTr: null,
+      blockStart,
+      consumedPos: secondNl + 1,
+      lastPreviewText: "",
+      closed: false,
+      afterNodes: [],
+      lastAfterText: "",
+    };
+  }
+
+  // 3. Blockquote: > ...
+  if (firstTrim.startsWith("> ")) {
+    const bqEl = document.createElement("blockquote");
+    return {
+      type: "blockquote",
+      rootEl: bqEl,
+      lineCount: 0,
+      previewNodes: [],
+      blockStart,
+      consumedPos: blockStart,
+      lastPreviewText: "",
+      closed: false,
+      afterNodes: [],
+      lastAfterText: "",
+    };
+  }
+
+  // 4. Unordered list: - ... or * ...
+  if (/^[-*]\s+/.test(firstTrim)) {
+    const ulEl = document.createElement("ul");
+    ulEl.className = "md-list";
+    return {
+      type: "ul",
+      rootEl: ulEl,
+      itemRe: /^[-*]\s+/,
+      previewLi: null,
+      blockStart,
+      consumedPos: blockStart,
+      lastPreviewText: "",
+      closed: false,
+      afterNodes: [],
+      lastAfterText: "",
+    };
+  }
+
+  // 5. Ordered list: 1. ...
+  if (/^\d+\.\s+/.test(firstTrim)) {
+    const olEl = document.createElement("ol");
+    olEl.className = "md-list";
+    return {
+      type: "ol",
+      rootEl: olEl,
+      itemRe: /^\d+\.\s+/,
+      previewLi: null,
+      blockStart,
+      consumedPos: blockStart,
+      lastPreviewText: "",
+      closed: false,
+      afterNodes: [],
+      lastAfterText: "",
+    };
+  }
+
+  return null;
+}
+
+function _updateActiveMarkdownBlock(active, tailText, tailEl) {
+  if (!active.closed) {
+    if (active.type === "code") {
+      const remaining = tailText.slice(active.consumedPos);
+      const closeRel = remaining.indexOf("```");
+      if (closeRel !== -1) {
+        const beforeClose = remaining.slice(0, closeRel);
+        if (beforeClose) {
+          const textNode = document.createTextNode(beforeClose);
+          if (active.previewNode && active.previewNode.parentNode === active.codeEl) {
+            active.codeEl.insertBefore(textNode, active.previewNode);
+          } else {
+            active.codeEl.appendChild(textNode);
+          }
+        }
+        if (active.previewNode && active.previewNode.parentNode === active.codeEl) {
+          active.codeEl.removeChild(active.previewNode);
+        }
+        active.previewNode = null;
+        active.lastPreviewText = "";
+        _trimCodeElementWhitespace(active.codeEl);
+        active.consumedPos += closeRel + 3;
+        active.closed = true;
+      } else {
+        const lastNl = tailText.lastIndexOf("\n");
+        if (lastNl >= active.consumedPos) {
+          const completedChunk = tailText.slice(active.consumedPos, lastNl + 1);
+          const textNode = document.createTextNode(completedChunk);
+          if (active.previewNode && active.previewNode.parentNode === active.codeEl) {
+            active.codeEl.insertBefore(textNode, active.previewNode);
+          } else {
+            active.codeEl.appendChild(textNode);
+          }
+          active.consumedPos = lastNl + 1;
+        }
+        const rem = tailText.slice(active.consumedPos);
+        if (rem) {
+          if (!active.previewNode) {
+            active.previewNode = document.createTextNode(rem);
+            active.codeEl.appendChild(active.previewNode);
+            active.lastPreviewText = rem;
+          } else if (rem !== active.lastPreviewText) {
+            if (typeof active.previewNode.data === "string") active.previewNode.data = rem;
+            else active.previewNode.textContent = rem;
+            active.lastPreviewText = rem;
+          }
+        } else if (active.previewNode) {
+          if (active.previewNode.parentNode === active.codeEl) {
+            active.codeEl.removeChild(active.previewNode);
+          }
+          active.previewNode = null;
+          active.lastPreviewText = "";
+        }
+      }
+    } else if (active.type === "table") {
+      while (active.consumedPos < tailText.length) {
+        const nl = tailText.indexOf("\n", active.consumedPos);
+        if (nl === -1) break;
+        const rawEnd = nl > active.consumedPos && tailText.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+        const rawLine = tailText.slice(active.consumedPos, rawEnd);
+        const escLine = escapeHtml(rawLine);
+        if (_isMdTableRow(escLine)) {
+          const tr = document.createElement("tr");
+          tr.innerHTML = _renderMdTableRowCellsHtml(escLine, active.headerMeta);
+          if (active.previewTr && active.previewTr.parentNode === active.tbodyEl) {
+            active.tbodyEl.insertBefore(tr, active.previewTr);
+          } else {
+            active.tbodyEl.appendChild(tr);
+          }
+          active.consumedPos = nl + 1;
+        } else {
+          if (active.previewTr && active.previewTr.parentNode === active.tbodyEl) {
+            active.tbodyEl.removeChild(active.previewTr);
+          }
+          active.previewTr = null;
+          active.lastPreviewText = "";
+          active.closed = true;
+          break;
+        }
+      }
+      if (!active.closed) {
+        const rem = tailText.slice(active.consumedPos);
+        const escRem = escapeHtml(rem);
+        if (rem && _isMdTableRow(escRem)) {
+          if (!active.previewTr) {
+            active.previewTr = document.createElement("tr");
+            active.tbodyEl.appendChild(active.previewTr);
+          }
+          if (rem !== active.lastPreviewText) {
+            active.previewTr.innerHTML = _renderMdTableRowCellsHtml(escRem, active.headerMeta);
+            active.lastPreviewText = rem;
+          }
+        } else if (active.previewTr) {
+          if (active.previewTr.parentNode === active.tbodyEl) {
+            active.tbodyEl.removeChild(active.previewTr);
+          }
+          active.previewTr = null;
+          active.lastPreviewText = "";
+        }
+      }
+    } else if (active.type === "ul" || active.type === "ol") {
+      while (active.consumedPos < tailText.length) {
+        const nl = tailText.indexOf("\n", active.consumedPos);
+        if (nl === -1) break;
+        const rawEnd = nl > active.consumedPos && tailText.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+        const trimmed = tailText.slice(active.consumedPos, rawEnd).trim();
+        if (active.itemRe.test(trimmed)) {
+          const li = document.createElement("li");
+          li.innerHTML = _applyInlineMd(escapeHtml(trimmed.replace(active.itemRe, "")));
+          if (active.previewLi && active.previewLi.parentNode === active.rootEl) {
+            active.rootEl.insertBefore(li, active.previewLi);
+          } else {
+            active.rootEl.appendChild(li);
+          }
+          active.consumedPos = nl + 1;
+        } else {
+          if (active.previewLi && active.previewLi.parentNode === active.rootEl) {
+            active.rootEl.removeChild(active.previewLi);
+          }
+          active.previewLi = null;
+          active.lastPreviewText = "";
+          active.closed = true;
+          break;
+        }
+      }
+      if (!active.closed) {
+        const rem = tailText.slice(active.consumedPos);
+        const remTrim = rem.trim();
+        if (active.itemRe.test(remTrim)) {
+          if (!active.previewLi) {
+            active.previewLi = document.createElement("li");
+            active.rootEl.appendChild(active.previewLi);
+          }
+          if (rem !== active.lastPreviewText) {
+            active.previewLi.innerHTML = _applyInlineMd(escapeHtml(remTrim.replace(active.itemRe, "")));
+            active.lastPreviewText = rem;
+          }
+        } else if (active.previewLi) {
+          if (active.previewLi.parentNode === active.rootEl) {
+            active.rootEl.removeChild(active.previewLi);
+          }
+          active.previewLi = null;
+          active.lastPreviewText = "";
+        }
+      }
+    } else if (active.type === "blockquote") {
+      while (active.consumedPos < tailText.length) {
+        const nl = tailText.indexOf("\n", active.consumedPos);
+        if (nl === -1) break;
+        const rawEnd = nl > active.consumedPos && tailText.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+        const trimmed = tailText.slice(active.consumedPos, rawEnd).trim();
+        if (trimmed.startsWith("> ")) {
+          if (active.previewNodes.length) {
+            for (let k = 0; k < active.previewNodes.length; k++) {
+              const pn = active.previewNodes[k];
+              if (pn.parentNode === active.rootEl) active.rootEl.removeChild(pn);
+            }
+            active.previewNodes = [];
+            active.lastPreviewText = "";
+          }
+          if (active.lineCount > 0) {
+            active.rootEl.appendChild(document.createElement("br"));
+          }
+          _appendInlineHtmlNodes(active.rootEl, _applyInlineMd(escapeHtml(trimmed.slice(2))), null);
+          active.lineCount++;
+          active.consumedPos = nl + 1;
+        } else {
+          if (active.previewNodes.length) {
+            for (let k = 0; k < active.previewNodes.length; k++) {
+              const pn = active.previewNodes[k];
+              if (pn.parentNode === active.rootEl) active.rootEl.removeChild(pn);
+            }
+            active.previewNodes = [];
+            active.lastPreviewText = "";
+          }
+          active.closed = true;
+          break;
+        }
+      }
+      if (!active.closed) {
+        const rem = tailText.slice(active.consumedPos);
+        if (rem !== active.lastPreviewText) {
+          if (active.previewNodes.length) {
+            for (let k = 0; k < active.previewNodes.length; k++) {
+              const pn = active.previewNodes[k];
+              if (pn.parentNode === active.rootEl) active.rootEl.removeChild(pn);
+            }
+            active.previewNodes = [];
+          }
+          const remTrim = rem.trim();
+          if (remTrim.startsWith("> ")) {
+            if (active.lineCount > 0) {
+              const br = document.createElement("br");
+              active.rootEl.appendChild(br);
+              active.previewNodes.push(br);
+            }
+            const nodes = _appendInlineHtmlNodes(active.rootEl, _applyInlineMd(escapeHtml(remTrim.slice(2))), null);
+            for (let k = 0; k < nodes.length; k++) {
+              active.previewNodes.push(nodes[k]);
+            }
+          }
+          active.lastPreviewText = rem;
+        }
+      }
+    }
+  }
+
+  if (active.closed && tailEl) {
+    const afterText = tailText.slice(active.consumedPos);
+    if (afterText !== active.lastAfterText) {
+      if (active.afterNodes.length) {
+        for (let k = 0; k < active.afterNodes.length; k++) {
+          const an = active.afterNodes[k];
+          if (an.parentNode === tailEl) tailEl.removeChild(an);
+        }
+        active.afterNodes = [];
+      }
+      if (afterText.trim()) {
+        active.afterNodes = _appendInlineHtmlNodes(tailEl, formatMarkdown(afterText), null);
+      }
+      active.lastAfterText = afterText;
+    }
+  }
+}
+
 function _renderIncrementalMarkdown(containerEl, raw) {
   let state = _streamContainerStates.get(containerEl);
   const needsReset =
@@ -6654,6 +7090,7 @@ function _renderIncrementalMarkdown(containerEl, raw) {
       lastText: "",
       lastTailText: "",
       tailEl,
+      activeBlock: null,
     };
     _streamContainerStates.set(containerEl, state);
   }
@@ -6666,14 +7103,48 @@ function _renderIncrementalMarkdown(containerEl, raw) {
   const nextCommittedEnd = _advanceMarkdownStreamBoundary(raw, state);
   if (nextCommittedEnd > prevCommittedEnd) {
     const newlyCommitted = raw.slice(prevCommittedEnd, nextCommittedEnd);
-    if (newlyCommitted.trim()) {
+    if (state.activeBlock) {
+      _updateActiveMarkdownBlock(state.activeBlock, newlyCommitted, state.tailEl);
+      if (state.activeBlock.type === "code" && !state.activeBlock.closed) {
+        _trimCodeElementWhitespace(state.activeBlock.codeEl);
+      }
+      containerEl.insertBefore(state.activeBlock.rootEl, state.tailEl);
+      if (state.activeBlock.afterNodes && state.activeBlock.afterNodes.length) {
+        for (let k = 0; k < state.activeBlock.afterNodes.length; k++) {
+          containerEl.insertBefore(state.activeBlock.afterNodes[k], state.tailEl);
+        }
+      }
+      state.activeBlock = null;
+      state.tailEl.innerHTML = "";
+      state.lastTailText = "";
+    } else if (newlyCommitted.trim()) {
       _appendHtmlBefore(containerEl, formatMarkdown(newlyCommitted), state.tailEl);
     }
   }
 
   const tailText = raw.slice(nextCommittedEnd);
   if (tailText !== state.lastTailText) {
-    state.tailEl.innerHTML = tailText ? formatMarkdown(tailText) : "";
+    if (!tailText) {
+      state.activeBlock = null;
+      state.tailEl.innerHTML = "";
+      state.lastTailText = "";
+      return;
+    }
+
+    if (!state.activeBlock) {
+      const created = _createActiveMarkdownBlock(tailText);
+      if (created) {
+        state.tailEl.innerHTML = "";
+        state.tailEl.appendChild(created.rootEl);
+        state.activeBlock = created;
+      }
+    }
+
+    if (state.activeBlock) {
+      _updateActiveMarkdownBlock(state.activeBlock, tailText, state.tailEl);
+    } else {
+      state.tailEl.innerHTML = formatMarkdown(tailText);
+    }
     state.lastTailText = tailText;
   }
 }
@@ -6697,7 +7168,8 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
     if (host) host.unmountContainer(containerEl);
     const hasPlainDom =
       (containerEl.childNodes && containerEl.childNodes.length > 0) ||
-      (containerEl.children && containerEl.children.length > 0);
+      (containerEl.children && containerEl.children.length > 0) ||
+      !!containerEl.innerHTML;
     const unchangedPlain =
       !containerState &&
       containerEl._hugurLastMode === "plain" &&
@@ -6728,7 +7200,8 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
   if (!segments.length) {
     const hasPlainDom =
       (containerEl.childNodes && containerEl.childNodes.length > 0) ||
-      (containerEl.children && containerEl.children.length > 0);
+      (containerEl.children && containerEl.children.length > 0) ||
+      !!containerEl.innerHTML;
     const unchangedPlain =
       containerEl._hugurLastMode === "plain" &&
       containerEl._hugurLastMdRaw === raw &&
@@ -6855,6 +7328,54 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
   return hasOpenUI;
 }
 
+function _updateStreamThinkPre(pre, text) {
+  if (!pre) return;
+  const nextText = String(text || "");
+  const st = _streamThinkStates.get(pre);
+  if (st && nextText === st.lastText && (!st.textNode || st.textNode.parentNode === pre)) {
+    return;
+  }
+  if (
+    st &&
+    st.textNode &&
+    st.textNode.parentNode === pre &&
+    nextText.length > st.renderedLen &&
+    nextText.startsWith(st.lastText)
+  ) {
+    const delta = nextText.slice(st.renderedLen);
+    if (typeof st.textNode.appendData === "function") {
+      st.textNode.appendData(delta);
+    } else if (typeof document.createTextNode === "function") {
+      pre.appendChild(document.createTextNode(delta));
+    } else {
+      pre.textContent = nextText;
+    }
+    st.renderedLen = nextText.length;
+    st.lastText = nextText;
+    return;
+  }
+
+  if (typeof document.createTextNode === "function") {
+    while (pre.firstChild) {
+      pre.removeChild(pre.firstChild);
+    }
+    const textNode = document.createTextNode(nextText);
+    pre.appendChild(textNode);
+    _streamThinkStates.set(pre, {
+      textNode,
+      renderedLen: nextText.length,
+      lastText: nextText,
+    });
+  } else {
+    pre.textContent = nextText;
+    _streamThinkStates.set(pre, {
+      textNode: null,
+      renderedLen: nextText.length,
+      lastText: nextText,
+    });
+  }
+}
+
 function getAdaptiveStreamRenderIntervalMs(textLength) {
   const len = Number(textLength || 0);
   if (len >= 4096) return 100;
@@ -6887,12 +7408,31 @@ function renderStreamingJobPreview(jobInfo) {
     if (!thinkBox) {
       thinkBox = document.createElement("details");
       thinkBox.className = "thinking-accordion mb-2 stream-think-preview";
-      thinkBox.innerHTML = `<summary class="thinking-summary"><span>Thinking Process (Streaming...)</span></summary><div class="thinking-body"><pre></pre></div>`;
+      const summary = document.createElement("summary");
+      summary.className = "thinking-summary";
+      const summarySpan = document.createElement("span");
+      summarySpan.textContent = "Thinking Process (Streaming...)";
+      summary.appendChild(summarySpan);
+      const thinkBody = document.createElement("div");
+      thinkBody.className = "thinking-body";
+      const preEl = document.createElement("pre");
+      preEl.className = "a11y-scroll-region";
+      preEl.setAttribute("tabindex", "0");
+      preEl.setAttribute("role", "region");
+      preEl.setAttribute("aria-label", "Streaming thinking process");
+      thinkBody.appendChild(preEl);
+      thinkBox.appendChild(summary);
+      thinkBox.appendChild(thinkBody);
       body.insertBefore(thinkBox, body.firstChild);
     }
     const pre = thinkBox.querySelector("pre");
-    if (pre && pre.textContent !== jobInfo.streamThink) {
-      pre.textContent = jobInfo.streamThink;
+    if (pre) _updateStreamThinkPre(pre, jobInfo.streamThink);
+  } else {
+    const staleThinkBox = body.querySelector(".stream-think-preview");
+    if (staleThinkBox) {
+      const stalePre = staleThinkBox.querySelector("pre");
+      if (stalePre) _streamThinkStates.delete(stalePre);
+      if (staleThinkBox.parentNode) staleThinkBox.parentNode.removeChild(staleThinkBox);
     }
   }
 
@@ -7172,8 +7712,15 @@ async function streamChatJobUntilComplete(taskId) {
           delete liveBox._hugurLastMdRaw;
           delete liveBox._hugurLastMode;
         }
-        const thinkPre = botMsgEl?.querySelector(".stream-think-preview pre");
-        if (thinkPre) thinkPre.textContent = "";
+        const thinkBox = botMsgEl?.querySelector(".stream-think-preview");
+        if (thinkBox) {
+          const pre = thinkBox.querySelector("pre");
+          if (pre) {
+            _streamThinkStates.delete(pre);
+            pre.textContent = "";
+          }
+          if (thinkBox.parentNode) thinkBox.parentNode.removeChild(thinkBox);
+        }
         lastRenderAt = nowMs();
         renderStreamingJobPreview(jobInfo);
       } else if (evName === "think" && payload.delta) {
@@ -21159,31 +21706,59 @@ function _splitTableCells(line) {
   return inner.split("|").map((c) => c.trim());
 }
 
+function _buildCodeBlockHeaderInnerHtml(language) {
+  return `<span class="code-lang font-mono-target">${language}</span><button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy code block"><svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy</span></button>`;
+}
+
+function _buildCodeBlockHtml(lang, code) {
+  const rawLang = (lang || "").trim();
+  const language = escapeHtml(rawLang || "code");
+  const codeRegion = renderScrollableCodeRegion(escapeHtml(code.trim()), {
+    label: rawLang ? `Code block (${rawLang})` : "Code block",
+    wrapInCode: true,
+    codeClass: `language-${rawLang || "code"} font-mono-target`,
+  });
+  return `<div class="code-block-wrapper"><div class="code-block-header">${_buildCodeBlockHeaderInnerHtml(language)}</div>${codeRegion}</div>`;
+}
+
+function _buildMdTableHeaderMeta(headers) {
+  return headers.map((h) => {
+    const hdr = String(h || "").toLowerCase();
+    return {
+      isPctCol: /(signal|usage|used|battery|health|load|progress|confidence|score)/.test(hdr),
+      inverse: /(usage|used|load)/.test(hdr),
+    };
+  });
+}
+
+function _renderMdTableRowCellsHtml(escapedLine, headerMeta) {
+  const cells = _splitTableCells(escapedLine);
+  return cells.map((c, cIdx) => {
+    const meta = headerMeta[cIdx];
+    if (meta && meta.isPctCol) {
+      const plainCell = String(c || "").replace(/<[^>]+>/g, "").trim();
+      const pctOnly = plainCell.match(/^(\d{1,3}(?:\.\d+)?)%$/);
+      if (pctOnly) {
+        return `<td>${_renderColorProgressBar(parseFloat(pctOnly[1]), meta.inverse)}</td>`;
+      }
+    }
+    return `<td>${_applyInlineMd(c)}</td>`;
+  }).join("");
+}
+
 function formatMarkdown(text) {
   if (!text) return "";
   // Extract fenced code blocks before escaping/block parsing
   const codeBlocks = [];
-  const withPlaceholders = String(text).replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
-    const rawLang = (lang || "").trim();
-    const language = escapeHtml(rawLang || "code");
-    const codeRegion = renderScrollableCodeRegion(escapeHtml(code.trim()), {
-      label: rawLang ? `Code block (${rawLang})` : "Code block",
-      wrapInCode: true,
-      codeClass: `language-${rawLang || "code"} font-mono-target`,
-    });
+  let withPlaceholders = String(text).replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
     const idx = codeBlocks.length;
-    codeBlocks.push(`
-      <div class="code-block-wrapper">
-        <div class="code-block-header">
-          <span class="code-lang font-mono-target">${language}</span>
-          <button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy code block">
-            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-            <span>Copy</span>
-          </button>
-        </div>
-        ${codeRegion}
-      </div>
-    `);
+    codeBlocks.push(_buildCodeBlockHtml(lang, code));
+    return `\n__CODE_BLOCK_${idx}__\n`;
+  });
+  // Extract any unclosed trailing fenced code block so fallback parses never run _applyInlineMd on code lines
+  withPlaceholders = withPlaceholders.replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*)$/, (_, lang, code) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(_buildCodeBlockHtml(lang, code));
     return `\n__CODE_BLOCK_${idx}__\n`;
   });
 
@@ -21210,23 +21785,15 @@ function formatMarkdown(text) {
     // Markdown Table
     if (i + 1 < lines.length && _isMdTableRow(rawLine) && _isMdTableSep(lines[i + 1])) {
       const headers = _splitTableCells(rawLine);
+      const headerMeta = _buildMdTableHeaderMeta(headers);
       i += 2;
       const rows = [];
       while (i < lines.length && _isMdTableRow(lines[i])) {
-        rows.push(_splitTableCells(lines[i]));
+        rows.push(lines[i]);
         i++;
       }
       const headerCells = headers.map((h) => _applyInlineMd(h));
-      const bodyRows = rows.map((r) => `<tr>${r.map((c, cIdx) => {
-        const hdr = String(headers[cIdx] || "").toLowerCase();
-        const plainCell = String(c || "").replace(/<[^>]+>/g, "").trim();
-        const pctOnly = plainCell.match(/^(\d{1,3}(?:\.\d+)?)%$/);
-        if (pctOnly && /(signal|usage|used|battery|health|load|progress|confidence|score)/.test(hdr)) {
-          const inv = /(usage|used|load)/.test(hdr);
-          return `<td>${_renderColorProgressBar(parseFloat(pctOnly[1]), inv)}</td>`;
-        }
-        return `<td>${_applyInlineMd(c)}</td>`;
-      }).join("")}</tr>`);
+      const bodyRows = rows.map((rLine) => `<tr>${_renderMdTableRowCellsHtml(rLine, headerMeta)}</tr>`);
       out.push(renderAccessibleTable(headerCells, bodyRows, {
         wrapperClass: "md-table-wrap",
         tableClass: "md-table",
