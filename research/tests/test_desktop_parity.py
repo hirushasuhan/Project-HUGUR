@@ -505,7 +505,7 @@ class TestDesktopModelClassifierParity(unittest.TestCase):
         self.assertIn("function classifyModelTier(modelName)", app_js)
 
         strat_start = app_js.index("function classifyModelStrategy(modelName)")
-        strat_end = app_js.index("function setupVirtualModelsBar()")
+        strat_end = app_js.index("\n}\n", strat_start) + 3
         strat_body = app_js[strat_start:strat_end]
         self.assertIn("classifyModelTier(modelName)", strat_body)
         self.assertIn("MODEL_TIER_STRATEGY", strat_body)
@@ -522,11 +522,12 @@ const fs = require("fs");
 const vm = require("vm");
 const assert = require("assert");
 
-const src = fs.readFileSync(process.env.APP_JS, "utf8");
+const src = fs.readFileSync(process.env.APP_JS, "utf8").replace(/\r\n/g, "\n");
 const start1 = src.indexOf("const MODEL_TIER_KEYWORDS = {");
 const end1 = src.indexOf("function updateTriggerLabel(");
 const start2 = src.indexOf("function classifyModelStrategy(");
-const end2 = src.indexOf("function setupVirtualModelsBar(");
+const close2 = start2 !== -1 ? src.indexOf("\n}\n", start2) : -1;
+const end2 = close2 !== -1 ? close2 + 3 : -1;
 assert(start1 !== -1 && end1 > start1, "tier block not found");
 assert(start2 !== -1 && end2 > start2, "strategy block not found");
 
