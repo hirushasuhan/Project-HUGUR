@@ -12007,6 +12007,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "/keyboard_menu_helper.js",
             "/mcp_app_host.js",
             "/openui_host.js",
+            "/poller.js",
         ):
             js_file = ui_dir / path.lstrip("/")
             if js_file.is_file():
