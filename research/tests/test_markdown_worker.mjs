@@ -67,6 +67,10 @@ function loadAppJsSyncFallbackFormatMarkdown() {
     extractFn("_splitTableCells"),
     extractFn("renderScrollableCodeRegion"),
     extractFn("renderAccessibleTable"),
+    extractFn("_buildCodeBlockHeaderInnerHtml"),
+    extractFn("_buildCodeBlockHtml"),
+    extractFn("_buildMdTableHeaderMeta"),
+    extractFn("_renderMdTableRowCellsHtml"),
     extractFn("formatMarkdown"),
   ].join("\n\n");
   vm.runInNewContext(snippet, sandbox);
@@ -152,6 +156,14 @@ test("Parity and XSS sanitization: worker output matches synchronous formatMarkd
       "console.log(html);",
       "```",
       "After code.",
+    ].join("\n"),
+
+    // Unclosed trailing fenced code block (streaming fallback parity)
+    [
+      "Streaming snippet:",
+      "```python",
+      "def x(a, b):",
+      "    return a * b  # **not bold** <script>alert(1)</script>",
     ].join("\n"),
 
     // XSS & unsafe URL negative controls (FINDING-09)
@@ -317,100 +329,213 @@ test("Worker initialization failure falls back cleanly to synchronous parser", (
   assert.equal(received.blocks[0], '<p><strong>Hello</strong> <a href="#" target="_blank" rel="noopener noreferrer">bad</a>)</p>');
 });
 
-test("Block DOM patcher preserves unchanged leading DOM nodes across frames", () => {
-  // Minimal DOM mock sufficient for patchMarkdownBlocks
-  class MockNode {
-    constructor(html) {
-      this.outerHTML = html;
-      this.children = [];
-      this.childNodes = [];
+test("Rapid 500-frame worker stream coalesces to <=1 in-flight parse and matches final parity", () => {
+  const inProcessWorker = createInProcessWorkerHarness();
+  const dispatched = [];
+  let pendingWorkerMsgs = [];
+  const asyncMockWorker = {
+    onmessage: null,
+    onerror: null,
+    postMessage(msg) {
+      dispatched.push(msg);
+      pendingWorkerMsgs.push(msg);
+    },
+    terminate() {},
+  };
+  const flushOneWorkerMessage = () => {
+    const next = pendingWorkerMsgs.shift();
+    if (!next) return false;
+    let reply = null;
+    inProcessWorker.onmessage = (ev) => {
+      reply = ev.data;
+    };
+    inProcessWorker.postMessage(next);
+    if (reply && typeof asyncMockWorker.onmessage === "function") {
+      asyncMockWorker.onmessage({ data: reply });
     }
-    appendChild(node) {
-      this.children.push(node);
-      this.childNodes.push(node);
-      return node;
-    }
-    replaceChild(newNode, oldNode) {
-      const idx = this.children.indexOf(oldNode);
-      assert.notEqual(idx, -1);
-      this.children[idx] = newNode;
-      this.childNodes[idx] = newNode;
-      return oldNode;
-    }
-    removeChild(node) {
-      const idx = this.children.indexOf(node);
-      assert.notEqual(idx, -1);
-      this.children.splice(idx, 1);
-      this.childNodes.splice(idx, 1);
-      return node;
-    }
-    get lastElementChild() {
-      return this.children[this.children.length - 1] || null;
-    }
-    set textContent(v) {
-      if (v === "") {
-        this.children = [];
-        this.childNodes = [];
-      }
+    return true;
+  };
+
+  const client = MarkdownCore.createStreamingParseClient({
+    createWorker: () => asyncMockWorker,
+  });
+
+  const block = [
+    "## Frame Section",
+    "",
+    "Paragraph with **bold**, `code`, and [bad](javascript:alert(1)).",
+    "",
+    "| Metric | Usage |",
+    "| --- | --- |",
+    "| CPU | 72% |",
+    "",
+  ].join("\n");
+  let fullDoc = "";
+  while (fullDoc.length < 500 * 32 + 128) fullDoc += block;
+
+  let lastApplied = null;
+  let applyCount = 0;
+  for (let f = 1; f <= 500; f++) {
+    client.requestParse("burst-500", fullDoc.slice(0, f * 32), true, (res) => {
+      lastApplied = res;
+      applyCount++;
+    });
+    assert.ok(pendingWorkerMsgs.length <= 1, "Worker must never have more than 1 in-flight request per job");
+    if (f % 50 === 0) {
+      flushOneWorkerMessage();
     }
   }
+  while (flushOneWorkerMessage()) {}
 
-  const start = appJsSrc.indexOf("function patchMarkdownBlocks(");
-  assert.notEqual(start, -1);
+  assert.ok(dispatched.length < 500, `Expected latest-wins coalescing (<500 dispatches), got ${dispatched.length}`);
+  assert.ok(applyCount >= 2, "Expected multiple applied snapshots during 500-frame burst");
+  const expectedHtml = MarkdownCore.formatMarkdown(fullDoc.slice(0, 500 * 32));
+  assert.equal(lastApplied.blocks.join("\n"), expectedHtml);
+  assert.equal(expectedHtml.includes("javascript:alert"), false);
+});
+
+test("Committed chunk worker parsing (parse_chunk) preserves order and drops stale chunks on invalidate/cancel/session-switch", () => {
+  const inProcessWorker = createInProcessWorkerHarness();
+  const pending = [];
+  const mockWorker = {
+    onmessage: null,
+    onerror: null,
+    postMessage(msg) {
+      pending.push(msg);
+    },
+    terminate() {},
+  };
+  const deliver = (msg) => {
+    let reply = null;
+    inProcessWorker.onmessage = (ev) => {
+      reply = ev.data;
+    };
+    inProcessWorker.postMessage(msg);
+    mockWorker.onmessage({ data: reply });
+  };
+
+  const client = MarkdownCore.createStreamingParseClient({
+    createWorker: () => mockWorker,
+  });
+
+  const received = [];
+  client.requestChunkParse("job-1", "## Chunk 1\n\nBody 1 [bad](javascript:alert(1))\n\n", (html) => {
+    received.push(html);
+  });
+  client.requestChunkParse("job-1", "## Chunk 2\n\nBody 2\n\n", (html) => {
+    received.push(html);
+  });
+  assert.equal(pending.length, 1, "FIFO chunk queue keeps at most 1 chunk in-flight");
+  assert.equal(pending[0].type, "parse_chunk");
+
+  deliver(pending.shift());
+  assert.equal(received.length, 1);
+  assert.equal(received[0].includes("javascript:alert"), false);
+  assert.equal(pending.length, 1, "Second chunk dispatched after first completes");
+
+  // Invalidate before second chunk arrives (simulates SSE reset)
+  client.invalidate("job-1");
+  deliver(pending.shift());
+  assert.equal(received.length, 1, "Stale chunk after invalidate must be dropped");
+
+  // Session switch (invalidateAll) drops in-flight chunk
+  client.requestChunkParse("job-1", "After reset", (html) => received.push(html));
+  client.invalidateAll();
+  deliver(pending.shift());
+  assert.equal(received.length, 1, "Stale chunk after invalidateAll must be dropped");
+
+  // Cancel drops in-flight chunk
+  client.requestChunkParse("job-2", "Before cancel", (html) => received.push(html));
+  client.cancel("job-2");
+  deliver(pending.shift());
+  assert.equal(received.length, 1, "Stale chunk after cancel must be dropped");
+});
+
+test("Unified streaming state machine has no duplicate patchers and blocks stale worker DOM mutations", () => {
+  assert.equal(
+    appJsSrc.includes("function patchMarkdownBlocks("),
+    false,
+    "Duplicate patchMarkdownBlocks patcher must not exist in app.js"
+  );
+  assert.equal(
+    appJsSrc.includes("function applyParsedHybridContent("),
+    false,
+    "Duplicate applyParsedHybridContent patcher must not exist in app.js"
+  );
+
+  // Extract renderStreamingJobPreview and verify delayed worker callback after session switch / cancel is ignored
+  const fnStart = appJsSrc.indexOf("function renderStreamingJobPreview(");
+  assert.notEqual(fnStart, -1);
   let depth = 0;
   let inBody = false;
-  let end = start;
-  for (let i = start; i < appJsSrc.length; i++) {
+  let fnEnd = fnStart;
+  for (let i = fnStart; i < appJsSrc.length; i++) {
     if (appJsSrc[i] === "{") {
       depth++;
       inBody = true;
     } else if (appJsSrc[i] === "}") {
       depth--;
       if (inBody && depth === 0) {
-        end = i + 1;
+        fnEnd = i + 1;
         break;
       }
     }
   }
+  const fnBody = appJsSrc.slice(fnStart, fnEnd);
 
-  const sandbox = {
-    _mdBlockPatchCache: new WeakMap(),
-    document: {
-      createElement(tag) {
-        assert.equal(tag, "template");
-        return {
-          content: { childElementCount: 0, firstElementChild: null },
-          set innerHTML(html) {
-            const node = new MockNode(html);
-            this.content = { childElementCount: 1, firstElementChild: node };
-          },
-        };
-      },
+  let capturedCallback = null;
+  let domRenderCalls = 0;
+  const liveBox = { className: "stream-live-content" };
+  const msgBody = {
+    querySelector(sel) {
+      return sel === ".stream-live-content" ? liveBox : null;
+    },
+    appendChild() {},
+    insertBefore() {},
+  };
+  const botEl = {
+    querySelector(sel) {
+      return sel === ".msg-body" ? msgBody : null;
     },
   };
-  vm.runInNewContext(appJsSrc.slice(start, end), sandbox);
+  const jobInfo = {
+    taskId: "t-stale",
+    targetSessionId: "sess-A",
+    botMsgId: "bot-A",
+    streamText: "```openui-lang\nroot = Card([])\n```",
+  };
+  const activeChatJobs = new Map([["t-stale", jobInfo]]);
+  const ctx = {
+    window: { HugurMarkdownCore: MarkdownCore },
+    activeSessionId: "sess-A",
+    activeChatJobs,
+    isMessagesListSticky: true,
+    messagesList: { scrollTop: 0 },
+    document: { getElementById: () => botEl },
+    _getStreamingMarkdownClient: () => ({
+      canUseWorker: () => true,
+      requestParse(_taskKey, _text, _isStreaming, cb) {
+        capturedCallback = cb;
+      },
+    }),
+    renderHybridContentIntoContainer() {
+      domRenderCalls++;
+      return true;
+    },
+  };
+  vm.runInNewContext(`${fnBody}; renderStreamingJobPreview(jobInfo);`, Object.assign(ctx, { jobInfo }));
+  assert.equal(typeof capturedCallback, "function");
 
-  const container = new MockNode("");
-  const b1 = MarkdownCore.formatMarkdownBlocks("# Title\n\nFirst para");
-  sandbox.patchMarkdownBlocks(container, b1);
-  assert.equal(container.children.length, 2);
-  const titleNodeRef = container.children[0];
-  const para1NodeRef = container.children[1];
+  // Simulate session switch before worker replies -> callback must NOT render into DOM
+  ctx.activeSessionId = "sess-B";
+  capturedCallback(MarkdownCore.parseStreamingPayload(jobInfo.streamText, true));
+  assert.equal(domRenderCalls, 0, "Stale worker response after session switch must not mutate DOM");
 
-  // Stream second paragraph: leading title and first paragraph MUST keep exact node identity
-  const b2 = MarkdownCore.formatMarkdownBlocks("# Title\n\nFirst para\n\nSecond para");
-  sandbox.patchMarkdownBlocks(container, b2);
-  assert.equal(container.children.length, 3);
-  assert.strictEqual(container.children[0], titleNodeRef, "Unchanged heading node must be preserved");
-  assert.strictEqual(container.children[1], para1NodeRef, "Unchanged paragraph node must be preserved");
-  assert.equal(container.children[2].outerHTML, "<p>Second para</p>");
-
-  // Mutate trailing paragraph: leading nodes still preserved, trailing node replaced
-  const b3 = MarkdownCore.formatMarkdownBlocks("# Title\n\nFirst para\n\nSecond para extended");
-  sandbox.patchMarkdownBlocks(container, b3);
-  assert.strictEqual(container.children[0], titleNodeRef);
-  assert.strictEqual(container.children[1], para1NodeRef);
-  assert.equal(container.children[2].outerHTML, "<p>Second para extended</p>");
+  // Switch back to sess-A, but cancel/remove job from activeChatJobs -> still must NOT render
+  ctx.activeSessionId = "sess-A";
+  activeChatJobs.delete("t-stale");
+  capturedCallback(MarkdownCore.parseStreamingPayload(jobInfo.streamText, true));
+  assert.equal(domRenderCalls, 0, "Stale worker response after job cancel must not mutate DOM");
 });
 
 test("OpenUI host memoizes completed mounts and reuses handleAction & toolProvider", () => {

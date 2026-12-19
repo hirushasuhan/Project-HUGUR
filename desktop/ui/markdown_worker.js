@@ -11,7 +11,7 @@ importScripts("markdown_core.js");
 
 self.onmessage = function (ev) {
   const msg = ev && ev.data ? ev.data : null;
-  if (!msg || msg.type !== "parse") return;
+  if (!msg || (msg.type !== "parse" && msg.type !== "parse_chunk")) return;
 
   const taskId = msg.taskId;
   const gen = msg.gen;
@@ -24,6 +24,17 @@ self.onmessage = function (ev) {
         taskId,
         gen,
         error: "HugurMarkdownCore unavailable in worker",
+      });
+      return;
+    }
+
+    if (msg.type === "parse_chunk") {
+      const html = core.formatMarkdown(msg.text || "");
+      self.postMessage({
+        type: "parsed_chunk",
+        taskId,
+        gen,
+        html,
       });
       return;
     }

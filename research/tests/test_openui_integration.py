@@ -1215,6 +1215,7 @@ const sandbox = {
   },
   _streamContainerStates: new WeakMap(),
   _hybridSlotStates: new WeakMap(),
+  _streamThinkStates: new WeakMap(),
   _elementsById: new Map(),
   URL,
   TextDecoder,
@@ -1312,8 +1313,13 @@ vm.runInContext(hostSource, sandbox);
 vm.runInContext(extractFunction(appSource, "resetStreamingContainerState"), sandbox);
 vm.runInContext(extractFunction(appSource, "_advanceMarkdownStreamBoundary"), sandbox);
 vm.runInContext(extractFunction(appSource, "_appendHtmlBefore"), sandbox);
+vm.runInContext(extractFunction(appSource, "_trimCodeElementWhitespace"), sandbox);
+vm.runInContext(extractFunction(appSource, "_appendInlineHtmlNodes"), sandbox);
+vm.runInContext(extractFunction(appSource, "_createActiveMarkdownBlock"), sandbox);
+vm.runInContext(extractFunction(appSource, "_updateActiveMarkdownBlock"), sandbox);
 vm.runInContext(extractFunction(appSource, "_renderIncrementalMarkdown"), sandbox);
 vm.runInContext(extractFunction(appSource, "renderHybridContentIntoContainer"), sandbox);
+vm.runInContext(extractFunction(appSource, "_updateStreamThinkPre"), sandbox);
 vm.runInContext(extractFunction(appSource, "getAdaptiveStreamRenderIntervalMs"), sandbox);
 vm.runInContext(extractFunction(appSource, "renderStreamingJobPreview"), sandbox);
 vm.runInContext(extractFunction(appSource, "streamChatJobUntilComplete"), sandbox);

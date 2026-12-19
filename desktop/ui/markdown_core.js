@@ -155,6 +155,46 @@
     return `<div class="${escapeHtml(wrapClasses.join(" "))}" tabindex="0" role="region" ${regionNameAttr}><table${tableClassAttr}><caption class="sr-only">${escapeHtml(safeCaption)}</caption>${thead}${tbody}</table></div>`;
   }
 
+  function _buildCodeBlockHeaderInnerHtml(language) {
+    return `<span class="code-lang font-mono-target">${language}</span><button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy code block"><svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy</span></button>`;
+  }
+
+  function _buildCodeBlockHtml(lang, code) {
+    const rawLang = (lang || "").trim();
+    const language = escapeHtml(rawLang || "code");
+    const codeRegion = renderScrollableCodeRegion(escapeHtml(String(code || "").trim()), {
+      label: rawLang ? `Code block (${rawLang})` : "Code block",
+      wrapInCode: true,
+      codeClass: `language-${rawLang || "code"} font-mono-target`,
+    });
+    return `<div class="code-block-wrapper"><div class="code-block-header">${_buildCodeBlockHeaderInnerHtml(language)}</div>${codeRegion}</div>`;
+  }
+
+  function _buildMdTableHeaderMeta(headers) {
+    return headers.map((h) => {
+      const hdr = String(h || "").toLowerCase();
+      return {
+        isPctCol: /(signal|usage|used|battery|health|load|progress|confidence|score)/.test(hdr),
+        inverse: /(usage|used|load)/.test(hdr),
+      };
+    });
+  }
+
+  function _renderMdTableRowCellsHtml(escapedLine, headerMeta) {
+    const cells = _splitTableCells(escapedLine);
+    return cells.map((c, cIdx) => {
+      const meta = headerMeta[cIdx];
+      if (meta && meta.isPctCol) {
+        const plainCell = String(c || "").replace(/<[^>]+>/g, "").trim();
+        const pctOnly = plainCell.match(/^(\d{1,3}(?:\.\d+)?)%$/);
+        if (pctOnly) {
+          return `<td>${_renderColorProgressBar(parseFloat(pctOnly[1]), meta.inverse)}</td>`;
+        }
+      }
+      return `<td>${_applyInlineMd(c)}</td>`;
+    }).join("");
+  }
+
   /**
    * Parse Markdown text into an ordered array of top-level sanitized HTML block strings.
    * Joining the returned array with "\n" produces the exact output of formatMarkdown().
@@ -163,27 +203,15 @@
     if (!text) return [];
     // Extract fenced code blocks before escaping/block parsing
     const codeBlocks = [];
-    const withPlaceholders = String(text).replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
-      const rawLang = (lang || "").trim();
-      const language = escapeHtml(rawLang || "code");
-      const codeRegion = renderScrollableCodeRegion(escapeHtml(code.trim()), {
-        label: rawLang ? `Code block (${rawLang})` : "Code block",
-        wrapInCode: true,
-        codeClass: `language-${rawLang || "code"} font-mono-target`,
-      });
+    let withPlaceholders = String(text).replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
       const idx = codeBlocks.length;
-      codeBlocks.push(`
-      <div class="code-block-wrapper">
-        <div class="code-block-header">
-          <span class="code-lang font-mono-target">${language}</span>
-          <button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy code block">
-            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-            <span>Copy</span>
-          </button>
-        </div>
-        ${codeRegion}
-      </div>
-    `);
+      codeBlocks.push(_buildCodeBlockHtml(lang, code));
+      return `\n__CODE_BLOCK_${idx}__\n`;
+    });
+    // Extract any unclosed trailing fenced code block so fallback parses never run _applyInlineMd on code lines
+    withPlaceholders = withPlaceholders.replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*)$/, (_, lang, code) => {
+      const idx = codeBlocks.length;
+      codeBlocks.push(_buildCodeBlockHtml(lang, code));
       return `\n__CODE_BLOCK_${idx}__\n`;
     });
 
@@ -210,23 +238,15 @@
       // Markdown Table
       if (i + 1 < lines.length && _isMdTableRow(rawLine) && _isMdTableSep(lines[i + 1])) {
         const headers = _splitTableCells(rawLine);
+        const headerMeta = _buildMdTableHeaderMeta(headers);
         i += 2;
         const rows = [];
         while (i < lines.length && _isMdTableRow(lines[i])) {
-          rows.push(_splitTableCells(lines[i]));
+          rows.push(lines[i]);
           i++;
         }
         const headerCells = headers.map((h) => _applyInlineMd(h));
-        const bodyRows = rows.map((r) => `<tr>${r.map((c, cIdx) => {
-          const hdr = String(headers[cIdx] || "").toLowerCase();
-          const plainCell = String(c || "").replace(/<[^>]+>/g, "").trim();
-          const pctOnly = plainCell.match(/^(\d{1,3}(?:\.\d+)?)%$/);
-          if (pctOnly && /(signal|usage|used|battery|health|load|progress|confidence|score)/.test(hdr)) {
-            const inv = /(usage|used|load)/.test(hdr);
-            return `<td>${_renderColorProgressBar(parseFloat(pctOnly[1]), inv)}</td>`;
-          }
-          return `<td>${_applyInlineMd(c)}</td>`;
-        }).join("")}</tr>`);
+        const bodyRows = rows.map((rLine) => `<tr>${_renderMdTableRowCellsHtml(rLine, headerMeta)}</tr>`);
         out.push(renderAccessibleTable(headerCells, bodyRows, {
           wrapperClass: "md-table-wrap",
           tableClass: "md-table",
@@ -502,6 +522,8 @@
           lastAppliedGen: 0,
           inFlight: null,
           pending: null,
+          chunkInFlight: null,
+          chunkQueue: [],
         };
         jobStates.set(key, st);
       }
@@ -513,11 +535,25 @@
         const latest = st.pending || st.inFlight;
         st.inFlight = null;
         st.pending = null;
-        if (!latest || latest.gen < st.minValidGen || latest.gen <= st.lastAppliedGen) continue;
-        st.lastAppliedGen = latest.gen;
-        const result = parseStreamingPayload(latest.text, latest.isStreaming);
-        if (typeof latest.onResult === "function") {
-          latest.onResult(result, { taskId, gen: latest.gen, fallback: true });
+        if (latest && latest.gen >= st.minValidGen && latest.gen > st.lastAppliedGen) {
+          st.lastAppliedGen = latest.gen;
+          const result = parseStreamingPayload(latest.text, latest.isStreaming);
+          if (typeof latest.onResult === "function") {
+            latest.onResult(result, { taskId, gen: latest.gen, fallback: true });
+          }
+        }
+
+        const pendingChunks = [];
+        if (st.chunkInFlight) pendingChunks.push(st.chunkInFlight);
+        if (st.chunkQueue.length) pendingChunks.push(...st.chunkQueue);
+        st.chunkInFlight = null;
+        st.chunkQueue = [];
+        for (const chunkReq of pendingChunks) {
+          if (!chunkReq || chunkReq.gen < st.minValidGen) continue;
+          const html = formatMarkdown(chunkReq.text);
+          if (typeof chunkReq.onResult === "function") {
+            chunkReq.onResult(html, { taskId, gen: chunkReq.gen, fallback: true });
+          }
         }
       }
     }
@@ -554,6 +590,28 @@
       }
     }
 
+    function _dispatchNextChunk(taskId, st) {
+      if (!st || st.chunkInFlight || !st.chunkQueue.length) return;
+      while (st.chunkQueue.length) {
+        const req = st.chunkQueue.shift();
+        if (!req || req.gen < st.minValidGen) continue;
+        st.chunkInFlight = req;
+        try {
+          worker.postMessage({
+            type: "parse_chunk",
+            taskId,
+            gen: req.gen,
+            text: req.text,
+          });
+        } catch (_) {
+          st.chunkInFlight = null;
+          st.chunkQueue.unshift(req);
+          _disableWorker();
+        }
+        return;
+      }
+    }
+
     function _handleWorkerMessage(ev) {
       const msg = ev && ev.data ? ev.data : null;
       if (!msg || typeof msg !== "object") return;
@@ -561,6 +619,30 @@
       const gen = Number(msg.gen || 0);
       const st = jobStates.get(taskId);
       if (!st) return;
+
+      if (msg.type === "parsed_chunk" || (msg.type === "error" && st.chunkInFlight && st.chunkInFlight.gen === gen)) {
+        const matchedChunk = st.chunkInFlight && st.chunkInFlight.gen === gen ? st.chunkInFlight : null;
+        if (matchedChunk) {
+          st.chunkInFlight = null;
+        }
+        if (matchedChunk && gen >= st.minValidGen) {
+          if (msg.type === "parsed_chunk") {
+            const html = typeof msg.html === "string" ? msg.html : "";
+            if (typeof matchedChunk.onResult === "function") {
+              matchedChunk.onResult(html, { taskId, gen, fallback: false });
+            }
+          } else {
+            const fallbackHtml = formatMarkdown(matchedChunk.text);
+            if (typeof matchedChunk.onResult === "function") {
+              matchedChunk.onResult(fallbackHtml, { taskId, gen, fallback: true });
+            }
+          }
+        }
+        if (jobStates.get(taskId) === st && !workerUnavailable && worker) {
+          _dispatchNextChunk(taskId, st);
+        }
+        return;
+      }
 
       const matchedInFlight = st.inFlight && st.inFlight.gen === gen ? st.inFlight : null;
       if (matchedInFlight) {
@@ -613,6 +695,12 @@
         return !workerUnavailable && !!worker;
       },
 
+      canUseWorker() {
+        if (workerUnavailable) return false;
+        if (worker) return true;
+        return typeof opts.createWorker === "function" || typeof Worker !== "undefined";
+      },
+
       requestParse(taskId, text, isStreaming, onResult) {
         const key = String(taskId || "__default__");
         const st = _getOrCreateState(key);
@@ -645,6 +733,31 @@
         return gen;
       },
 
+      requestChunkParse(taskId, text, onResult) {
+        const key = String(taskId || "__default__");
+        const st = _getOrCreateState(key);
+        const gen = ++nextGen;
+        const req = {
+          gen,
+          text: String(text || ""),
+          onResult,
+        };
+
+        if (!_ensureWorker()) {
+          const html = formatMarkdown(req.text);
+          if (typeof onResult === "function") {
+            onResult(html, { taskId: key, gen, fallback: true });
+          }
+          return gen;
+        }
+
+        st.chunkQueue.push(req);
+        if (!st.chunkInFlight) {
+          _dispatchNextChunk(key, st);
+        }
+        return gen;
+      },
+
       invalidate(taskId) {
         const key = String(taskId || "__default__");
         const st = jobStates.get(key);
@@ -652,6 +765,8 @@
         st.minValidGen = ++nextGen;
         st.inFlight = null;
         st.pending = null;
+        st.chunkInFlight = null;
+        st.chunkQueue = [];
       },
 
       cancel(taskId) {
@@ -666,6 +781,8 @@
           st.minValidGen = barrier;
           st.inFlight = null;
           st.pending = null;
+          st.chunkInFlight = null;
+          st.chunkQueue = [];
         }
       },
 
@@ -682,6 +799,10 @@
     };
   }
 
+  function parseMarkdownChunk(rawText) {
+    return formatMarkdown(rawText);
+  }
+
   const Core = {
     sanitizeUrl,
     escapeHtml,
@@ -690,8 +811,15 @@
     _isMdTableRow,
     _isMdTableSep,
     _splitTableCells,
+    renderScrollableCodeRegion,
+    renderAccessibleTable,
+    _buildCodeBlockHeaderInnerHtml,
+    _buildCodeBlockHtml,
+    _buildMdTableHeaderMeta,
+    _renderMdTableRowCellsHtml,
     formatMarkdownBlocks,
     formatMarkdown,
+    parseMarkdownChunk,
     stripScriptsMarker,
     hasOpenUISegments,
     parseHybridSegments,
