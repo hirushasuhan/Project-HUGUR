@@ -11663,14 +11663,17 @@ function patchOfficeDeskCardInContainer(container, roleId, roleData, isSelected,
   };
   const rawStatus = String((roleData && roleData.status) || "WAITING").toUpperCase();
   const isPaused = (roleData && roleData.lifecycle_state === "paused") || rawStatus === "PAUSED";
-  let stateCls = "waiting";
-  let statusText = "Standby";
+  let stateCls = "";
+  let statusText = "Waiting";
   if (isPaused) {
-    stateCls = "skipped";
+    stateCls = "paused";
     statusText = "Paused";
   } else if (rawStatus === "WORKING") {
     stateCls = "working";
     statusText = "Working";
+  } else if (rawStatus === "FALLBACK_CLOUD" || (roleData && roleData.cloud_fallback_used && rawStatus !== "ERROR")) {
+    stateCls = rawStatus === "DONE" ? "done fallback" : "fallback";
+    statusText = rawStatus === "DONE" ? "Done (Cloud)" : "Cloud Fallback";
   } else if (rawStatus === "DONE") {
     stateCls = "done";
     statusText = "Done";
@@ -11815,7 +11818,8 @@ function renderVirtualOfficeStage(state, opts = {}) {
     if (batonEl.textContent !== nextBaton) batonEl.textContent = nextBaton;
   }
 
-  const orgChartSnap = (state.office_control && state.office_control.org_chart) || state.org_chart || null;
+  const orgChartSnap = (state.office_control && state.office_control.org_chart) || state.org_chart ||
+    (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.org_chart) || null;
   const roles = { ...(state.roles || {}) };
   if (orgChartSnap && typeof orgChartSnap === "object") {
     Object.entries(orgChartSnap).forEach(([rid, orgMeta]) => {
