@@ -2038,8 +2038,22 @@
   }
   .agency-role-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     margin-top: 8px;
+  }
+  .office-staffed-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-base);
+    color: var(--text-main);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    font-weight: 600;
+    white-space: nowrap;
   }
 
   /* Enhanced Markdown Tables, Lists & Graphical Telemetry Cards */
