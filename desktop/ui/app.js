@@ -347,8 +347,172 @@ const btnRunTeam = document.getElementById("btn-run-team");
 const teamTargetProjNote = document.getElementById("team-target-proj-note");
 const teamActivityFeed = document.getElementById("team-activity-feed");
 const teamDeliverableView = document.getElementById("team-deliverable-view");
-const delivTabBtns = document.querySelectorAll(".deliv-tab-btn");
+const delivTabBtns = document.querySelectorAll(".deliverables-tab-bar .deliv-tab-btn");
+let deliverablesTabController = null;
 const btnCopyDeliverable = document.getElementById("btn-copy-deliverable");
+
+/**
+ * Shared ARIA tablist, navigation current-page, and toggle-group controller
+ * (WCAG 2.2 1.3.1, 4.1.2, G108, H97).
+ */
+const AriaTabController = (() => {
+  function syncAriaCurrent(buttons, isMatch, currentValue = "page") {
+    Array.from(buttons || []).forEach((btn) => {
+      const active = Boolean(isMatch(btn));
+      btn.classList.toggle("active", active);
+      if (active) {
+        btn.setAttribute("aria-current", currentValue);
+      } else {
+        btn.removeAttribute("aria-current");
+      }
+    });
+  }
+
+  function syncAriaPressed(buttons, isMatch) {
+    Array.from(buttons || []).forEach((btn) => {
+      const pressed = Boolean(isMatch(btn));
+      btn.classList.toggle("active", pressed);
+      btn.setAttribute("aria-pressed", pressed ? "true" : "false");
+    });
+  }
+
+  function createTablist(options) {
+    const container = typeof options.container === "string"
+      ? document.querySelector(options.container)
+      : options.container;
+    if (!container) return null;
+
+    const tabSelector = options.tabSelector || "button";
+    const tabs = Array.from(container.querySelectorAll(tabSelector));
+    if (tabs.length === 0) return null;
+
+    const getKey = options.getKey || ((tab, idx) => tab.getAttribute("data-tab") || String(idx));
+    const getPanel = typeof options.getPanel === "function" ? options.getPanel : null;
+    const sharedPanel = typeof options.sharedPanel === "string"
+      ? document.getElementById(options.sharedPanel)
+      : (options.sharedPanel || null);
+    const idPrefix = options.idPrefix || "aria-tab";
+    const onSelect = typeof options.onSelect === "function" ? options.onSelect : null;
+
+    if (!container.hasAttribute("role")) {
+      container.setAttribute("role", "tablist");
+    }
+    if (options.label && !container.hasAttribute("aria-label")) {
+      container.setAttribute("aria-label", options.label);
+    }
+
+    if (sharedPanel) {
+      sharedPanel.setAttribute("role", "tabpanel");
+    }
+
+    tabs.forEach((tab, idx) => {
+      const key = getKey(tab, idx);
+      if (!tab.id) {
+        tab.id = `${idPrefix}-${key}`;
+      }
+      tab.setAttribute("role", "tab");
+
+      const panel = sharedPanel || (getPanel ? getPanel(key, tab) : null);
+      if (panel) {
+        if (!panel.id) {
+          panel.id = `${idPrefix}-panel-${key}`;
+        }
+        panel.setAttribute("role", "tabpanel");
+        tab.setAttribute("aria-controls", panel.id);
+        if (!sharedPanel) {
+          panel.setAttribute("aria-labelledby", tab.id);
+        }
+      }
+    });
+
+    function applyState(targetKeyOrTab, { focus = false, notify = false } = {}) {
+      let activeTab = null;
+      if (targetKeyOrTab instanceof Element) {
+        activeTab = tabs.includes(targetKeyOrTab) ? targetKeyOrTab : null;
+      } else {
+        activeTab = tabs.find((tab, idx) => getKey(tab, idx) === targetKeyOrTab) || null;
+      }
+      if (!activeTab) return null;
+
+      const activeKey = getKey(activeTab, tabs.indexOf(activeTab));
+
+      tabs.forEach((tab, idx) => {
+        const isSelected = tab === activeTab;
+        tab.classList.toggle("active", isSelected);
+        tab.setAttribute("aria-selected", isSelected ? "true" : "false");
+        tab.setAttribute("tabindex", isSelected ? "0" : "-1");
+
+        if (!sharedPanel && getPanel) {
+          const panel = getPanel(getKey(tab, idx), tab);
+          if (panel) {
+            panel.classList.toggle("hidden", !isSelected);
+          }
+        }
+      });
+
+      if (sharedPanel) {
+        sharedPanel.setAttribute("aria-labelledby", activeTab.id);
+      }
+
+      if (focus) {
+        activeTab.focus();
+      }
+      if (notify && onSelect) {
+        onSelect(activeKey, activeTab);
+      }
+      return activeKey;
+    }
+
+    if (!container._ariaTablistBound) {
+      container._ariaTablistBound = true;
+      tabs.forEach((tab) => {
+        tab.addEventListener("click", () => {
+          applyState(tab, { focus: false, notify: true });
+        });
+      });
+
+      container.addEventListener("keydown", (e) => {
+        const currentIndex = tabs.indexOf(document.activeElement);
+        if (currentIndex === -1) return;
+
+        let nextIndex = null;
+        if (e.key === "ArrowRight") {
+          nextIndex = (currentIndex + 1) % tabs.length;
+        } else if (e.key === "ArrowLeft") {
+          nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+        } else if (e.key === "Home") {
+          nextIndex = 0;
+        } else if (e.key === "End") {
+          nextIndex = tabs.length - 1;
+        }
+
+        if (nextIndex !== null) {
+          e.preventDefault();
+          applyState(tabs[nextIndex], { focus: true, notify: true });
+        }
+      });
+    }
+
+    const initialTab = tabs.find((t) => t.classList.contains("active")) || tabs[0];
+    applyState(initialTab, { focus: false, notify: false });
+
+    return {
+      activate: (keyOrTab, opts = {}) => applyState(keyOrTab, { focus: false, notify: true, ...opts }),
+      sync: (keyOrTab) => applyState(keyOrTab, { focus: false, notify: false }),
+      getActiveKey: () => {
+        const active = tabs.find((t) => t.getAttribute("aria-selected") === "true") || tabs[0];
+        return active ? getKey(active, tabs.indexOf(active)) : null;
+      },
+      tabs,
+    };
+  }
+
+  return {
+    createTablist,
+    syncAriaCurrent,
+    syncAriaPressed,
+  };
+})();
 
 // Skills DOM
 const skillsCatalogGrid = document.getElementById("skills-catalog-grid");
@@ -2251,13 +2415,11 @@ function switchTab(tab) {
     viewBreadcrumb.textContent = tabNames[tab] || tab;
   }
 
-  navItems.forEach((btn) => {
-    if (btn.getAttribute("data-tab") === tab || (tab === "cowork" && btn.getAttribute("data-tab") === "team")) {
-      btn.classList.add("active");
-    } else {
-      btn.classList.remove("active");
-    }
-  });
+  AriaTabController.syncAriaCurrent(
+    navItems,
+    (btn) => btn.getAttribute("data-tab") === tab || (tab === "cowork" && btn.getAttribute("data-tab") === "team"),
+    "page"
+  );
 
   tabViews.forEach((view) => {
     if (view.id === `view-${tab}`) {
@@ -5362,9 +5524,9 @@ function createNewChatSession(render = true) {
 
   if (render) {
     renderChatHistorySidebar();
+    chatInput?.focus();
   }
   syncSendButtonForActiveSession();
-  chatInput?.focus();
 }
 
 function loadSessionMessages(session) {
@@ -10445,17 +10607,18 @@ async function openProjectFile(basePath, filename, itemElem) {
 
 // 4. AI Team System (FIPA-ACL Multi-Agent SDLC)
 function setupTeam() {
-  delivTabBtns.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      delivTabBtns.forEach(b => b.classList.remove("active"));
-      btn.classList.add("active");
-      const tab = btn.getAttribute("data-tab");
-      renderDeliverableTab(tab);
-    });
+  deliverablesTabController = AriaTabController.createTablist({
+    container: ".deliverables-tab-bar",
+    tabSelector: ".deliv-tab-btn",
+    idPrefix: "deliv-tab",
+    label: "Sprint deliverables",
+    getKey: (btn) => btn.getAttribute("data-tab"),
+    sharedPanel: teamDeliverableView,
+    onSelect: (tab) => renderDeliverableTab(tab),
   });
 
   btnCopyDeliverable.addEventListener("click", () => {
-    const activeTab = document.querySelector(".deliv-tab-btn.active")?.getAttribute("data-tab") || "code";
+    const activeTab = document.querySelector(".deliverables-tab-bar .deliv-tab-btn.active")?.getAttribute("data-tab") || "code";
     let text = "";
     if (activeTab === "plan") text = currentDeliverables.plan;
     else if (activeTab === "specialist") text = currentDeliverables.specialist;
@@ -11205,15 +11368,16 @@ function renderHireCatalogResults() {
 }
 
 function bindOfficeControlPlaneEvents() {
-  document.querySelectorAll("#office-ctrl-tabs [data-ctrl-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const target = btn.getAttribute("data-ctrl-tab");
-      document.querySelectorAll("#office-ctrl-tabs [data-ctrl-tab]").forEach((b) => b.classList.toggle("active", b === btn));
-      ["tickets", "routines", "para"].forEach((p) => {
-        document.getElementById(`office-ctrl-pane-${p}`)?.classList.toggle("hidden", p !== target);
-      });
+  AriaTabController.createTablist({
+    container: "#office-ctrl-tabs",
+    tabSelector: "[data-ctrl-tab]",
+    idPrefix: "office-ctrl-tab",
+    label: "Office control plane views",
+    getKey: (btn) => btn.getAttribute("data-ctrl-tab"),
+    getPanel: (key) => document.getElementById(`office-ctrl-pane-${key}`),
+    onSelect: (target) => {
       if (target === "routines" || target === "para") fetchOfficeControlPlane();
-    });
+    },
   });
   document.getElementById("btn-refresh-office-ctrl")?.addEventListener("click", () => fetchOfficeControlPlane());
 
@@ -12291,7 +12455,11 @@ async function startAsyncOfficeAction(endpoint, payload, opts = {}) {
       if (finalSnap.status === "COMPLETED") {
         if (opts.deliverableTab && typeof renderDeliverableTab === "function") {
           renderDeliverableTab(opts.deliverableTab);
-          delivTabBtns.forEach(b => b.classList.toggle("active", b.dataset.tab === opts.deliverableTab));
+          if (deliverablesTabController) {
+            deliverablesTabController.sync(opts.deliverableTab);
+          } else {
+            delivTabBtns.forEach(b => b.classList.toggle("active", b.dataset.tab === opts.deliverableTab));
+          }
         }
         showToast(opts.doneTitle || "Workflow completed!", "success", opts.doneTitle || "Done");
         showSystemNotification("HUGUR Software Office", `${opts.doneTitle || "Task finished"} cleanly.`);
@@ -18044,15 +18212,11 @@ function updateVirtualModelsBarActive(modelName) {
   const current = modelName || activeModel || "auto";
   const strategyTier = classifyModelStrategy(current);
 
-  // Synchronize active highlight on the strategy presets
-  document.querySelectorAll(".btn-vmodel").forEach((btn) => {
-    const targetModel = btn.getAttribute("data-model");
-    if (targetModel === strategyTier) {
-      btn.classList.add("active");
-    } else {
-      btn.classList.remove("active");
-    }
-  });
+  // Synchronize active highlight and aria-pressed state on the strategy presets
+  AriaTabController.syncAriaPressed(
+    document.querySelectorAll("#virtual-models-bar .btn-vmodel"),
+    (btn) => btn.getAttribute("data-model") === strategyTier
+  );
 
   // Synchronize header dropdown to match active model if present
   if (headerModelSelect && headerModelSelect.value !== current) {
@@ -18696,17 +18860,13 @@ function setupHumanizerTool() {
   };
   inputEl.addEventListener("input", updateInputCounts);
 
-  document.querySelectorAll(".humanizer-subtab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const target = btn.getAttribute("data-hm-tab");
-      document.querySelectorAll(".humanizer-subtab").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      document.getElementById("hm-pane-output")?.classList.toggle("hidden", target !== "output");
-      document.getElementById("hm-pane-heatmap")?.classList.toggle("hidden", target !== "heatmap");
-      document.getElementById("hm-pane-patterns")?.classList.toggle("hidden", target !== "patterns");
-      document.getElementById("hm-pane-grammar")?.classList.toggle("hidden", target !== "grammar");
-      document.getElementById("hm-pane-plagiarism")?.classList.toggle("hidden", target !== "plagiarism");
-    });
+  AriaTabController.createTablist({
+    container: ".humanizer-subtabs",
+    tabSelector: ".humanizer-subtab",
+    idPrefix: "hm-tab",
+    label: "Humanizer output views",
+    getKey: (btn) => btn.getAttribute("data-hm-tab"),
+    getPanel: (key) => document.getElementById(`hm-pane-${key}`),
   });
 
   const getRiskClass = (prob) => {
@@ -23424,27 +23584,8 @@ function setupDesktopContextMenu() {
   });
 
   // Cowork Subnav Switcher
-  window.switchCoworkSubnav = function(subview) {
-    document.querySelectorAll(".cowork-subnav-btn").forEach(btn => {
-      if (btn.getAttribute("data-subview") === subview) {
-        btn.classList.add("active");
-      } else {
-        btn.classList.remove("active");
-      }
-    });
-
-    const subviews = ["sessions", "team", "deliverables", "memory"];
-    subviews.forEach(s => {
-      const el = document.getElementById(`cowork-subview-${s}`);
-      if (el) {
-        if (s === subview) {
-          el.classList.remove("hidden");
-        } else {
-          el.classList.add("hidden");
-        }
-      }
-    });
-
+  let coworkSubnavController = null;
+  function handleCoworkSubnavSideEffects(subview) {
     if (subview === "team") {
       loadTeamRoster();
     } else if (subview === "sessions") {
@@ -23456,14 +23597,24 @@ function setupDesktopContextMenu() {
         fetchOfficeStatusOnce(_activeOfficeRunId, "");
       }
     }
+  }
+
+  window.switchCoworkSubnav = function(subview) {
+    if (coworkSubnavController) {
+      coworkSubnavController.sync(subview);
+    }
+    handleCoworkSubnavSideEffects(subview);
   };
 
   function initCoworkSubnav() {
-    document.querySelectorAll(".cowork-subnav-btn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const target = btn.getAttribute("data-subview");
-        if (target) switchCoworkSubnav(target);
-      });
+    coworkSubnavController = AriaTabController.createTablist({
+      container: ".cowork-subnav-bar",
+      tabSelector: ".cowork-subnav-btn",
+      idPrefix: "cowork-tab",
+      label: "Cowork workstation views",
+      getKey: (btn) => btn.getAttribute("data-subview"),
+      getPanel: (key) => document.getElementById(`cowork-subview-${key}`),
+      onSelect: (target) => handleCoworkSubnavSideEffects(target),
     });
   }
   initCoworkSubnav();
