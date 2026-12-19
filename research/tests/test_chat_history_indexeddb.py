@@ -113,7 +113,11 @@ function createMockIndexedDB(options = {}) {
     failOpen: !!options.failOpen,
     failNextWriteTx: false,
     failWriteError: new Error("QuotaExceededError: simulated IDB write failure"),
+    holdNextWriteTx: false,
+    holdNextOpen: false,
   };
+  const heldWriteTxs = [];
+  const heldOpens = [];
 
   function cloneValue(val) {
     return val === undefined ? undefined : JSON.parse(JSON.stringify(val));
@@ -212,7 +216,10 @@ function createMockIndexedDB(options = {}) {
           },
         };
 
-        queueMicrotask(() => {
+        const shouldHold = isWrite && cfg.holdNextWriteTx;
+        if (shouldHold) cfg.holdNextWriteTx = false;
+
+        const runTx = () => {
           if (shouldFail) {
             tx.error = cfg.failWriteError;
             if (tx.onerror) tx.onerror({ target: tx });
@@ -225,7 +232,13 @@ function createMockIndexedDB(options = {}) {
             tx.error = err;
             if (tx.onerror) tx.onerror({ target: tx });
           }
-        });
+        };
+
+        if (shouldHold) {
+          heldWriteTxs.push(runTx);
+        } else {
+          queueMicrotask(runTx);
+        }
 
         return tx;
       },
@@ -237,6 +250,18 @@ function createMockIndexedDB(options = {}) {
     _databases: databases,
     _stats: stats,
     _cfg: cfg,
+    _releaseHeldWriteTxs() {
+      while (heldWriteTxs.length > 0) {
+        const fn = heldWriteTxs.shift();
+        queueMicrotask(fn);
+      }
+    },
+    _releaseHeldOpens() {
+      while (heldOpens.length > 0) {
+        const fn = heldOpens.shift();
+        queueMicrotask(fn);
+      }
+    },
     open(name) {
       stats.openCount += 1;
       const req = {
@@ -247,7 +272,7 @@ function createMockIndexedDB(options = {}) {
         result: null,
         error: null,
       };
-      queueMicrotask(() => {
+      const finishOpen = () => {
         if (cfg.failOpen) {
           req.error = new Error("Simulated IndexedDB open failure");
           if (req.onerror) req.onerror({ target: req });
@@ -260,7 +285,13 @@ function createMockIndexedDB(options = {}) {
           req.onupgradeneeded({ target: req });
         }
         if (req.onsuccess) req.onsuccess({ target: req });
-      });
+      };
+      if (cfg.holdNextOpen) {
+        cfg.holdNextOpen = false;
+        heldOpens.push(finishOpen);
+      } else {
+        queueMicrotask(finishOpen);
+      }
       return req;
     },
   };
@@ -333,7 +364,7 @@ function buildSandbox({ localStorage, indexedDB }) {
   vm.createContext(sandbox);
   vm.runInContext(
     storageAndInitBlock + "\n" + createSessionBlock + "\n" + switchDeleteSaveBlock + "\n" + saveTurnBlock + "\n" +
-    "globalThis.__exports = { chatHistoryStore, initChatHistory, ensureChatHistoryReady, ensureSessionMessagesLoaded, createNewChatSession, switchChatSession, deleteChatSession, clearAllChatSessions, saveChatSessions, saveTurnToSessionById, getState: () => ({ chatSessions, activeSessionId }) };",
+    "globalThis.__exports = { chatHistoryStore, initChatHistory, ensureChatHistoryReady, ensureSessionMessagesLoaded, createNewChatSession, switchChatSession, deleteChatSession, clearAllChatSessions, saveChatSessions, saveTurnToSessionById, setActiveSessionId: (id) => { activeSessionId = id; }, getState: () => ({ chatSessions, activeSessionId }) };",
     sandbox
   );
   return {
@@ -534,6 +565,7 @@ async function runAll() {
       const dbStores = idb._databases.get("hugur_chat_db").stores;
       assert(!dbStores.get("session_meta").data.has("session_25"), "session_meta record must be deleted");
       assert(!dbStores.get("session_messages").data.has("session_25"), "session_messages record must be deleted");
+      assert(ls.getItem("pai_chat_legacy_tombstones") === null, "Normal IDB delete must not write legacy tombstones");
 
       // 8. Storage write failure surfaces via showToast
       idb._cfg.failNextWriteTx = true;
@@ -546,6 +578,7 @@ async function runAll() {
       await sleep(300);
       assert(dbStores.get("session_meta").data.size === 1, "Only newly created empty session should remain after clearAll");
       assert(dbStores.get("session_messages").data.size === 1, "Only newly created empty session messages should remain after clearAll");
+      assert(ls.getItem("pai_chat_legacy_tombstones") === null, "Normal IDB clearAll must not write legacy tombstones");
     }
   }
   results.hydration_lazy_debounce_lifecycle = "ok";
@@ -567,6 +600,177 @@ async function runAll() {
     const fb = JSON.parse(ls.getItem("pai_active_chat_session_fallback") || "null");
     assert(fb && fb.id === activeId && fb.messages.length === 2, "Active session persisted in fallback key");
     results.indexeddb_unavailable_fallback = "ok";
+  }
+
+  // 10b. Fallback mode reload after delete & Clear All does not resurrect legacy sessions
+  //      while preserving pai_chat_sessions recovery copy and honoring tombstones on IDB recovery
+  {
+    const legacySessions = [makeRichSession(0, 1), makeRichSession(1, 1)];
+    const ls = createMockLocalStorage({
+      pai_chat_sessions: JSON.stringify(legacySessions),
+      pai_active_chat_session_id: "session_1",
+    });
+
+    // Delete session_0 in IDB-unavailable mode
+    const env1 = buildSandbox({ localStorage: ls, indexedDB: undefined });
+    await env1.api.initChatHistory();
+    assert(env1.api.getState().chatSessions.length === 2, "Fallback load should hydrate 2 legacy sessions");
+    await env1.api.deleteChatSession("session_0");
+    assert(ls.getItem("pai_chat_sessions") !== null, "Legacy recovery copy must remain intact after fallback delete");
+
+    // Reload in IDB-unavailable mode: session_0 must NOT resurrect
+    const env2 = buildSandbox({ localStorage: ls, indexedDB: undefined });
+    await env2.api.initChatHistory();
+    const idsAfterDeleteReload = env2.api.getState().chatSessions.map((s) => s.id);
+    assert(!idsAfterDeleteReload.includes("session_0"), "Deleted legacy session must not resurrect on reload in fallback mode");
+    assert(idsAfterDeleteReload.includes("session_1"), "Non-deleted legacy session must survive reload in fallback mode");
+
+    // When IDB later becomes available, migration must honor tombstones and clean up both legacy keys
+    const recoveredIdb = createMockIndexedDB();
+    const env3 = buildSandbox({ localStorage: ls, indexedDB: recoveredIdb });
+    await env3.api.initChatHistory();
+    const idsAfterRecovery = env3.api.getState().chatSessions.map((s) => s.id);
+    assert(!idsAfterRecovery.includes("session_0"), "Deleted legacy session must not resurrect when IDB recovers");
+    assert(idsAfterRecovery.includes("session_1"), "Remaining legacy session must migrate when IDB recovers");
+    assert(ls.getItem("pai_chat_sessions") === null, "Legacy key must be removed once IDB migration succeeds");
+    assert(ls.getItem("pai_chat_legacy_tombstones") === null, "Legacy tombstones must be cleaned up after IDB migration succeeds");
+
+    // Clear All in IDB-unavailable mode
+    const lsClear = createMockLocalStorage({
+      pai_chat_sessions: JSON.stringify([makeRichSession(0, 1), makeRichSession(1, 1)]),
+      pai_active_chat_session_id: "session_1",
+    });
+    const envClear1 = buildSandbox({ localStorage: lsClear, indexedDB: undefined });
+    await envClear1.api.initChatHistory();
+    await envClear1.api.clearAllChatSessions();
+    await envClear1.api.chatHistoryStore.flushDirty();
+    assert(lsClear.getItem("pai_chat_sessions") !== null, "Legacy recovery copy must remain intact after fallback clearAll");
+
+    // Reload in IDB-unavailable mode: neither legacy session may resurrect
+    const envClear2 = buildSandbox({ localStorage: lsClear, indexedDB: undefined });
+    await envClear2.api.initChatHistory();
+    const idsAfterClearReload = envClear2.api.getState().chatSessions.map((s) => s.id);
+    assert(!idsAfterClearReload.includes("session_0") && !idsAfterClearReload.includes("session_1"), "Cleared legacy sessions must not resurrect on reload in fallback mode");
+
+    // When IDB later recovers after Clear All, cleared legacy sessions must not resurrect
+    const recoveredIdb2 = createMockIndexedDB();
+    const envClear3 = buildSandbox({ localStorage: lsClear, indexedDB: recoveredIdb2 });
+    await envClear3.api.initChatHistory();
+    const idsAfterClearRecovery = envClear3.api.getState().chatSessions.map((s) => s.id);
+    assert(!idsAfterClearRecovery.includes("session_0") && !idsAfterClearRecovery.includes("session_1"), "Cleared legacy sessions must not resurrect when IDB recovers");
+    assert(lsClear.getItem("pai_chat_sessions") === null, "Legacy key removed once IDB recovers after clearAll");
+    assert(lsClear.getItem("pai_chat_legacy_tombstones") === null, "Legacy tombstones cleaned up once IDB recovers after clearAll");
+
+    results.fallback_delete_clear_reload = "ok";
+  }
+
+  // 10c. Failed-migration mode reload after delete & Clear All does not resurrect legacy sessions
+  {
+    const legacySessions = [makeRichSession(0, 1), makeRichSession(1, 1)];
+    const ls = createMockLocalStorage({
+      pai_chat_sessions: JSON.stringify(legacySessions),
+      pai_active_chat_session_id: "session_1",
+    });
+    const idb = createMockIndexedDB();
+    idb._cfg.failNextWriteTx = true;
+    const env1 = buildSandbox({ localStorage: ls, indexedDB: idb });
+    await env1.api.initChatHistory();
+    assert(ls.getItem("pai_chat_sessions") !== null, "Legacy key preserved on failed migration");
+    await env1.api.deleteChatSession("session_0");
+    assert(ls.getItem("pai_chat_sessions") !== null, "Legacy recovery copy preserved after delete in failed-migration mode");
+
+    // Reload with migration failing again: session_0 must not resurrect
+    idb._cfg.failNextWriteTx = true;
+    const env2 = buildSandbox({ localStorage: ls, indexedDB: idb });
+    await env2.api.initChatHistory();
+    const idsAfterDelete = env2.api.getState().chatSessions.map((s) => s.id);
+    assert(!idsAfterDelete.includes("session_0"), "Deleted legacy session must not resurrect on reload in failed-migration mode");
+    assert(idsAfterDelete.includes("session_1"), "Remaining legacy session must stay visible in failed-migration mode");
+
+    // Clear All in failed-migration mode
+    await env2.api.clearAllChatSessions();
+    assert(ls.getItem("pai_chat_sessions") !== null, "Legacy recovery copy preserved after clearAll in failed-migration mode");
+
+    // Reload with migration failing again: neither legacy session may resurrect
+    idb._cfg.failNextWriteTx = true;
+    const env3 = buildSandbox({ localStorage: ls, indexedDB: idb });
+    await env3.api.initChatHistory();
+    const idsAfterClear = env3.api.getState().chatSessions.map((s) => s.id);
+    assert(!idsAfterClear.includes("session_0") && !idsAfterClear.includes("session_1"), "Cleared legacy sessions must not resurrect on reload in failed-migration mode");
+    assert(ls.getItem("pai_chat_sessions") !== null, "Legacy recovery copy stays preserved while migration continues to fail");
+
+    results.failed_migration_delete_clear_reload = "ok";
+  }
+
+  // 10d. In-flight writes cannot recreate deleted or cleared records (IDB and fallback modes)
+  {
+    // IDB mode: in-flight put transaction vs deleteChatSession
+    const idb = createMockIndexedDB();
+    const ls = createMockLocalStorage({
+      pai_chat_sessions: JSON.stringify([makeRichSession(0, 1), makeRichSession(1, 1)]),
+      pai_active_chat_session_id: "session_0",
+    });
+    const env = buildSandbox({ localStorage: ls, indexedDB: idb });
+    await env.api.initChatHistory();
+    const dbStores = idb._databases.get("hugur_chat_db").stores;
+
+    idb._cfg.holdNextWriteTx = true;
+    const inflightWrite = env.api.saveChatSessions("session_0", { immediate: true });
+    const deletePromise = env.api.deleteChatSession("session_0");
+    idb._releaseHeldWriteTxs();
+    await Promise.all([inflightWrite, deletePromise]);
+    await env.api.chatHistoryStore.flushDirty();
+    assert(!dbStores.get("session_meta").data.has("session_0"), "In-flight write must not recreate deleted session_meta in IDB");
+    assert(!dbStores.get("session_messages").data.has("session_0"), "In-flight write must not recreate deleted session_messages in IDB");
+
+    // IDB mode: in-flight put transaction vs clearAllChatSessions
+    idb._cfg.holdNextWriteTx = true;
+    const inflightWrite2 = env.api.saveChatSessions("session_1", { immediate: true });
+    const clearPromise = env.api.clearAllChatSessions();
+    idb._releaseHeldWriteTxs();
+    await Promise.all([inflightWrite2, clearPromise]);
+    await env.api.chatHistoryStore.flushDirty();
+    assert(!dbStores.get("session_meta").data.has("session_1"), "In-flight write must not recreate cleared session_meta in IDB");
+    assert(!dbStores.get("session_messages").data.has("session_1"), "In-flight write must not recreate cleared session_messages in IDB");
+
+    // Fallback mode: queued write waiting on slow failing openDb vs delete & clearAll
+    const idbSlowFail = createMockIndexedDB({ failOpen: true });
+    const lsFb = createMockLocalStorage();
+    const envFb = buildSandbox({ localStorage: lsFb, indexedDB: idbSlowFail });
+    const stFb = envFb.api.getState();
+    stFb.chatSessions.push(makeRichSession(0, 1));
+    envFb.api.setActiveSessionId("session_0");
+    envFb.api.saveChatSessions("session_0");
+    idbSlowFail._cfg.holdNextOpen = true;
+    const queuedFlush = envFb.api.chatHistoryStore.flushDirty();
+    await sleep(10); // let pendingFlushPromise enter openDb() so open is genuinely in-flight
+    const fbDelete = envFb.api.chatHistoryStore.deleteSession("session_0");
+    idbSlowFail._releaseHeldOpens();
+    await Promise.all([queuedFlush, fbDelete]);
+    const msgsAfterFbDelete = await envFb.api.chatHistoryStore.loadSessionMessagesById("session_0");
+    assert(msgsAfterFbDelete.length === 0, "Queued fallback write must not recreate deleted session in memory");
+    const fbStored = JSON.parse(lsFb.getItem("pai_active_chat_session_fallback") || "null");
+    assert(!fbStored || fbStored.id !== "session_0", "Queued fallback write must not recreate deleted session in active fallback");
+
+    // Fallback mode: queued write waiting on slow failing openDb vs clearAll
+    const idbSlowFail2 = createMockIndexedDB({ failOpen: true });
+    const lsFb2 = createMockLocalStorage();
+    const envFb2 = buildSandbox({ localStorage: lsFb2, indexedDB: idbSlowFail2 });
+    const stFb2 = envFb2.api.getState();
+    stFb2.chatSessions.push(makeRichSession(1, 1));
+    envFb2.api.setActiveSessionId("session_1");
+    envFb2.api.saveChatSessions("session_1");
+    idbSlowFail2._cfg.holdNextOpen = true;
+    const queuedFlush2 = envFb2.api.chatHistoryStore.flushDirty();
+    await sleep(10); // let pendingFlushPromise enter openDb() so open is genuinely in-flight
+    const fbClear = envFb2.api.chatHistoryStore.clearAll();
+    idbSlowFail2._releaseHeldOpens();
+    await Promise.all([queuedFlush2, fbClear]);
+    const msgsAfterFbClear = await envFb2.api.chatHistoryStore.loadSessionMessagesById("session_1");
+    assert(msgsAfterFbClear.length === 0, "Queued fallback write must not recreate cleared session in memory");
+    assert(lsFb2.getItem("pai_active_chat_session_fallback") === null, "Queued fallback write must not recreate cleared active fallback");
+
+    results.inflight_write_delete_clear_guard = "ok";
   }
 
   // 11. Before-and-after benchmark at 5, 20, 50, and 100 sessions (20 turns, 20% AI Team)
@@ -691,6 +895,9 @@ class TestChatHistoryIndexedDB(unittest.TestCase):
         self.assertEqual(data["failed_migration_preserves_legacy"], "ok")
         self.assertEqual(data["hydration_lazy_debounce_lifecycle"], "ok")
         self.assertEqual(data["indexeddb_unavailable_fallback"], "ok")
+        self.assertEqual(data["fallback_delete_clear_reload"], "ok")
+        self.assertEqual(data["failed_migration_delete_clear_reload"], "ok")
+        self.assertEqual(data["inflight_write_delete_clear_guard"], "ok")
 
         # Verify benchmark assertions at 50 and 100 sessions
         b50 = data["benchmarks"]["50"]
