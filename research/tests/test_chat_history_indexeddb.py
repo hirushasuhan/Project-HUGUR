@@ -24,6 +24,7 @@ import json
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -41,7 +42,7 @@ const fs = require("fs");
 const vm = require("vm");
 const { performance } = require("perf_hooks");
 
-const appJsPath = process.argv[1];
+const appJsPath = process.argv[2];
 const src = fs.readFileSync(appJsPath, "utf8");
 
 function extractBlock(startMarker, endMarker) {
@@ -977,12 +978,22 @@ class TestChatHistoryIndexedDB(unittest.TestCase):
         if not node_bin:
             self.skipTest("node binary not available in PATH")
 
-        proc = subprocess.run(
-            [node_bin, "-e", _NODE_HARNESS, str(APP_JS_PATH)],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+        with tempfile.TemporaryDirectory(prefix="hugur_idb_test_") as tmpdir:
+            harness_path = Path(tmpdir) / "chat_history_indexeddb_harness.cjs"
+            harness_path.write_text(_NODE_HARNESS, encoding="utf-8")
+            cmd = [node_bin, str(harness_path), str(APP_JS_PATH)]
+            self.assertLess(
+                len(subprocess.list2cmdline(cmd)),
+                32767,
+                "Node command line must stay under Windows CreateProcessW 32,767-char limit",
+            )
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
         self.assertEqual(
             proc.returncode,
             0,
