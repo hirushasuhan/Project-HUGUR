@@ -192,10 +192,14 @@
                 <button type="button" class="custom-model-trigger" id="custom-model-trigger" aria-haspopup="dialog" aria-controls="custom-model-menu" aria-expanded="false" title="Select AI model, inspect VRAM fit, switch KV profile, and optimize memory">
                   <span class="cmd-trigger-summary">
                     <span class="cmd-trigger-text" id="cmd-trigger-text">Auto (Balanced Routing)</span>
+                    <span class="cmd-status-badge hidden" id="cmd-model-status-badge">Standby</span>
                     <span class="cmd-trigger-sep hidden" id="cmd-trigger-fit-sep" aria-hidden="true">·</span>
                     <span class="cmd-trigger-fit hidden" id="cmd-trigger-fit"></span>
                     <span class="cmd-trigger-sep" id="cmd-trigger-mem-sep" aria-hidden="true">·</span>
                     <span class="cmd-trigger-mem" id="cmd-trigger-mem">RAM --</span>
+                    <span class="header-vram-bar" id="header-vram-bar" aria-hidden="true">
+                      <span class="header-vram-bar-fill" id="header-vram-bar-fill" style="width: 0%;"></span>
+                    </span>
                   </span>
                   <svg class="cmd-chevron" aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
                 </button>
@@ -222,6 +226,7 @@
                         <span class="cmd-mem-engines-label">Resident Engines:</span>
                         <span class="cmd-mem-engines-val" id="popover-mem-engines-val">Idle (none resident)</span>
                       </div>
+                      <div id="mem-pop-engines-list" class="mem-pop-engines-list"></div>
                       <div class="cmd-mem-apps-wrap hidden" id="popover-mem-apps-wrap">
                         <div class="cmd-mem-apps-label">Top Memory Apps:</div>
                         <div class="cmd-mem-apps-list" id="popover-mem-apps-list"></div>
@@ -237,9 +242,14 @@
                       </div>
                       <div class="cmd-mem-advisory hidden" id="popover-mem-advisory"></div>
                     </div>
-                    <button type="button" class="btn btn-primary cmd-optimize-btn" id="btn-popover-optimize-mem">
-                      Optimize &amp; Free Memory
-                    </button>
+                    <div class="cmd-memory-actions">
+                      <button type="button" class="btn btn-secondary cmd-eject-all-btn" id="btn-eject-all-models" disabled>
+                        Eject All
+                      </button>
+                      <button type="button" class="btn btn-primary cmd-optimize-btn" id="btn-popover-optimize-mem">
+                        Optimize &amp; Free Memory
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -300,6 +310,11 @@
 
           <!-- Header Utilities & Theme Mode Toggle -->
           <div class="header-utils-box">
+            <!-- 1-Click Local Model Eject Button -->
+            <button type="button" id="btn-header-eject-model" class="header-eject-btn hidden" title="Unload resident local model from VRAM (1-click Eject)">
+              <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 5 5 14 19 14 12 5"></polygon><line x1="5" x2="19" y1="19" y2="19"></line></svg>
+              <span>Eject</span>
+            </button>
             <!-- Background Downloading Pill -->
             <button type="button" id="header-downloading-pill" class="header-downloading-pill hidden" title="Click to view live model download progress">
               <span class="pulse-indicator"></span>
@@ -2587,6 +2602,19 @@
 
               <!-- Inline Hire Specialist Drawer (Collapsed by default) -->
               <div class="office-hire-drawer hidden" id="office-hire-drawer">
+                <div class="office-hire-catalog" id="office-hire-catalog">
+                  <div class="office-hire-catalog-toolbar">
+                    <input type="text" id="hire-catalog-search" class="input-text" aria-label="Search specialist catalog roles" placeholder="Search 165 catalog roles (e.g. security, frontend, @ai-generated-code-auditor)..." autocomplete="off" />
+                    <select id="hire-catalog-division" class="select-field" aria-label="Filter catalog roles by division">
+                      <option value="all">All Divisions</option>
+                    </select>
+                    <span class="office-hire-catalog-meta text-xs text-muted" id="hire-catalog-meta">Pick a catalog role or enter a custom specialist below</span>
+                    <button type="button" class="btn btn-secondary btn-xs hidden" id="btn-clear-hire-catalog" title="Clear selected catalog role">Clear</button>
+                  </div>
+                  <div class="office-hire-catalog-list" id="hire-catalog-results" role="listbox" aria-label="Catalog specialist roles">
+                    <div class="text-xs text-muted p-2">Loading specialist catalog...</div>
+                  </div>
+                </div>
                 <div class="office-hire-grid">
                   <div class="form-group mb-0">
                     <label for="hire-role-title" class="form-label">Specialist Title</label>
@@ -2763,7 +2791,7 @@
               <div class="flex-between mb-2">
                 <h3 class="card-title flex-center-gap" style="font-size: 14px; font-weight: 700;">
                   <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle></svg>
-                  <span>Collaborative 7-Role AI Engineering Roster</span>
+                  <span id="team-roster-heading">Collaborative AI Engineering Roster (7 Roles)</span>
                 </h3>
                 <span class="text-xs text-muted">IEEE / FIPA-ACL Standard Architecture</span>
               </div>
@@ -3781,11 +3809,57 @@
     </div>
   </div>
 
+  <!-- Command Palette Modal (Ctrl+K) -->
+  <div id="command-palette-modal" class="modal-backdrop command-palette-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="command-palette-title">
+    <div class="modal-card command-palette-card">
+      <h2 id="command-palette-title" class="sr-only">Command Palette</h2>
+      <div class="command-palette-search">
+        <div class="command-palette-search-input-wrap">
+          <svg class="command-palette-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <circle cx="11" cy="11" r="7.5"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input type="text" id="command-palette-input" class="command-palette-input" placeholder="Search chats, models, commands..." autocomplete="off" spellcheck="false" aria-label="Search chats, models, tabs, and commands" />
+        </div>
+        <kbd class="command-palette-kbd">Esc</kbd>
+      </div>
+      <div id="command-palette-list" class="command-palette-list" role="listbox" aria-label="Command palette results"></div>
+      <div class="command-palette-footer">
+        <div class="command-palette-footer-hints">
+          <span><strong>Up/Down</strong> Navigate</span>
+          <span><strong>Enter</strong> Select</span>
+          <span><strong>Esc</strong> Close</span>
+        </div>
+        <button type="button" id="btn-palette-open-shortcuts" class="command-palette-footer-link">
+          <strong>Ctrl+/</strong> All Shortcuts
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcuts Help Modal (Ctrl+/ or ?) -->
+  <div id="shortcuts-help-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="shortcuts-help-title">
+    <div class="modal-card shortcuts-help-card">
+      <div class="modal-header flex-between">
+        <h3 class="modal-title" id="shortcuts-help-title" style="margin: 0;">Keyboard Shortcuts</h3>
+        <button type="button" class="btn-close-modal" id="btn-close-shortcuts-modal" title="Close" aria-label="Close Keyboard Shortcuts">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="modal-body shortcuts-help-body" id="shortcuts-help-list"></div>
+      <div class="modal-footer flex-between shortcuts-help-footer">
+        <span class="text-xs text-muted">Press <kbd class="command-palette-kbd">Ctrl+K</kbd> anytime to open the Command Palette</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-done-shortcuts-modal">Close</button>
+      </div>
+    </div>
+  </div>
+
   <!-- In-App Notification Toast Container -->
   <div id="toast-container" class="toast-container"></div>
 
   <script src="openui_host.js?v=20261210"></script>
   <script src="mcp_app_host.js?v=20261209b"></script>
+  <script src="poller.js?v=20261212"></script>
   <script src="keyboard_menu_helper.js?v=20261212"></script>
   <script src="app.js?v=20261209b"></script>
 </body>
