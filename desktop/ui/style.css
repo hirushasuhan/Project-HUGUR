@@ -269,6 +269,27 @@ body {
   pointer-events: none !important;
 }
 
+.skip-link {
+  position: fixed;
+  top: -100px;
+  left: 12px;
+  z-index: 100000;
+  padding: 8px 14px;
+  border-radius: var(--radius-xs);
+  background: var(--text-main);
+  color: var(--bg-base);
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+}
+.skip-link:focus,
+.skip-link:focus-visible {
+  top: 8px;
+  outline: 2px solid var(--border-glow);
+  outline-offset: 2px;
+}
+
 /* ==========================================================================
    Native Integrated Desktop Titlebar
    ========================================================================== */
@@ -1269,6 +1290,7 @@ body.light-theme .badge-warn { color: #b45309; background: rgba(245, 158, 11, 0.
   padding-bottom: 14px;
   border-bottom: 1px solid var(--border-subtle);
 }
+.panel-header h1,
 .panel-header h2 {
   font-size: 20px;
   font-weight: 700;
@@ -11165,6 +11187,7 @@ input.hub-search-input,
   gap: 16px;
 }
 
+.dev-header-title h1,
 .dev-header-title h2 {
   font-size: 20px;
   font-weight: 600;
