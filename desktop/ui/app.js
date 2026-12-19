@@ -588,12 +588,26 @@ function createBoundedPoller({
   backoffMultiplier = 1.5,
   maxIntervalMs = 8000,
   timeoutMs = 8000,
+  stopWhenHidden = false,
+  shouldRun = null,
   onTick,
   onError,
 } = {}) {
   let stopped = false;
   let timerId = null;
   let consecutiveFailures = 0;
+  let inFlight = false;
+  let activeAbortController = null;
+
+  const isBlockedByVisibilityOrGuard = () => {
+    if (stopWhenHidden && typeof isAppWindowHidden === "function" && isAppWindowHidden()) {
+      return true;
+    }
+    if (typeof shouldRun === "function" && !shouldRun()) {
+      return true;
+    }
+    return false;
+  };
 
   const stop = () => {
     stopped = true;
@@ -601,22 +615,60 @@ function createBoundedPoller({
       clearTimeout(timerId);
       timerId = null;
     }
+    if (activeAbortController) {
+      const ctrl = activeAbortController;
+      activeAbortController = null;
+      try {
+        ctrl.abort();
+      } catch (_) {}
+    }
   };
 
   const scheduleNext = (delay) => {
     if (stopped) return;
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
     timerId = setTimeout(runTick, delay);
   };
 
   const runTick = async () => {
-    if (stopped) return;
+    if (stopped || inFlight) return;
     timerId = null;
 
-    const targetUrl = typeof url === "function" ? url() : url;
-    const res = await fetchBridgeJson(targetUrl, { timeoutMs });
-    if (stopped) return;
+    if (isBlockedByVisibilityOrGuard()) {
+      stop();
+      return;
+    }
+
+    inFlight = true;
+    const reqController = typeof AbortController === "function" ? new AbortController() : null;
+    activeAbortController = reqController;
+
+    let res;
+    try {
+      const targetUrl = typeof url === "function" ? url() : url;
+      res = await fetchBridgeJson(targetUrl, {
+        timeoutMs,
+        signal: reqController ? reqController.signal : undefined,
+      });
+    } finally {
+      if (activeAbortController === reqController) {
+        activeAbortController = null;
+      }
+      inFlight = false;
+    }
+
+    if (stopped || isBlockedByVisibilityOrGuard()) {
+      stop();
+      return;
+    }
 
     if (!res.ok) {
+      if (res.kind === "aborted" && stopped) {
+        return;
+      }
       if (res.status === 403 || res.status === 404) {
         stop();
         if (typeof onError === "function") {
@@ -663,18 +715,23 @@ function createBoundedPoller({
     } catch (tickErr) {
       console.warn("Bounded poller tick callback error:", tickErr);
     }
-    if (shouldStop || stopped) {
+    if (shouldStop || stopped || isBlockedByVisibilityOrGuard()) {
       stop();
       return;
     }
     scheduleNext(intervalMs);
   };
 
-  scheduleNext(intervalMs);
+  if (isBlockedByVisibilityOrGuard()) {
+    stopped = true;
+  } else {
+    scheduleNext(intervalMs);
+  }
 
   return {
     stop,
     isRunning: () => !stopped,
+    isInFlight: () => inFlight,
   };
 }
 window.createBoundedPoller = createBoundedPoller;
@@ -1468,12 +1525,14 @@ const _officeFallbackPoller = (() => {
         intervalMs: 850,
         maxConsecutiveFailures: 5,
         timeoutMs: 8000,
+        stopWhenHidden: true,
+        shouldRun: () => Boolean(_activeOfficeSubscription && !isAppWindowHidden()),
         onTick: (data) => {
           if (!_activeOfficeSubscription || isAppWindowHidden()) {
             return true;
           }
           if (data && data.success) {
-            applyOfficeStatusSnapshot(data);
+            applyOfficeStatusSnapshot(data, { fromFullFetch: true });
           }
           return !_activeOfficeSubscription;
         },

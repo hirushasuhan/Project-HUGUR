@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -4719,6 +4720,59 @@ class TestConfirmActionHITLHardening(unittest.TestCase):
         self.assertNotIn("spec.prefix || cmd.split(/\\s+/)[0]", app_js)
         self.assertIn('resp.status === "restaged"', app_js)
         self.assertIn("this.upsertPendingAction(restaged, { autoOpen: true })", app_js)
+
+
+class TestBridgeStoreAndBoundedPollerJS(unittest.TestCase):
+    """Dynamic JS behavioral and negative-control tests for createBoundedPoller,
+    BridgeConnectionStore, and Office SSE fallback compatibility (#267/#262).
+    """
+
+    NODE_TEST_SCRIPT = REPO_ROOT / "tools" / "test_bridge_poller_store_js.js"
+
+    def _run_node_case(self, case_name: str) -> None:
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(
+            node_bin,
+            "Node.js is required to execute createBoundedPoller / BridgeConnectionStore behavioral tests",
+        )
+        self.assertTrue(
+            self.NODE_TEST_SCRIPT.is_file(),
+            f"Missing Node behavioral test script: {self.NODE_TEST_SCRIPT}",
+        )
+        proc = subprocess.run(
+            [node_bin, str(self.NODE_TEST_SCRIPT), "--case", case_name],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=30,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node behavioral case '{case_name}' failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        self.assertIn(f"PASS {case_name}", proc.stdout)
+
+    def test_poller_403_404_immediate_stop(self):
+        self._run_node_case("poller_403_404_immediate_stop")
+
+    def test_poller_5_consecutive_failures_backoff_cap(self):
+        self._run_node_case("poller_5_consecutive_failures_backoff_cap")
+
+    def test_poller_no_overlapping_requests(self):
+        self._run_node_case("poller_no_overlapping_requests")
+
+    def test_poller_stopped_and_hidden_window_cancellation(self):
+        self._run_node_case("poller_stopped_and_hidden_window_cancellation")
+
+    def test_store_exactly_once_panel_reload_after_reconnect(self):
+        self._run_node_case("store_exactly_once_panel_reload_after_reconnect")
+
+    def test_office_sse_fallback_with_267_262_ui(self):
+        self._run_node_case("office_sse_fallback_with_267_262_ui")
 
 
 if __name__ == "__main__":
