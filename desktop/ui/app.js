@@ -705,6 +705,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupModalAccessibilityController();
   setupDeveloperLocalServer();
   setupDesktopContextMenu();
+  setupCommandPaletteAndShortcuts();
 
   await reportStartupProgress("Loading AI models, hardware profile, projects & agents...", 55);
   let deferredPreflight = null;
@@ -2449,6 +2450,105 @@ const SLASH_COMMANDS = [
 let activeSlashIndex = 0;
 let _scanExternalWorkspaceSkills = false;
 
+const KEYBOARD_SHORTCUTS = [
+  { keys: "Ctrl+K", desc: "Open or close Command Palette (search chats, models, tabs, commands)", category: "Navigation & Workspace" },
+  { keys: "Ctrl+N", desc: "Start a new chat conversation", category: "Navigation & Workspace" },
+  { keys: "Ctrl+/", desc: "Open or close Keyboard Shortcuts help (? outside inputs)", category: "Navigation & Workspace" },
+  { keys: "Ctrl+B", desc: "Toggle collapsible left sidebar rail", category: "Navigation & Workspace" },
+  { keys: "Ctrl+Shift+D", desc: "Toggle Dark / Light monochrome theme", category: "Navigation & Workspace" },
+  { keys: "Ctrl+Shift+L", desc: "Toggle Developer Logs drawer", category: "Navigation & Workspace" },
+  { keys: "Ctrl+1..7", desc: "Switch workspace tabs (when focus is outside text inputs)", category: "Navigation & Workspace" },
+  { keys: "Enter", desc: "Send chat message", category: "Chat & Composer" },
+  { keys: "Shift+Enter", desc: "Insert a newline in the chat composer", category: "Chat & Composer" },
+  { keys: "ArrowUp", desc: "Edit your last sent message (when chat composer is empty)", category: "Chat & Composer" },
+  { keys: "Escape", desc: "Close open modal/popup, or stop active chat generation", category: "Chat & Composer" },
+  { keys: "Ctrl+S", desc: "Save active file in Projects editor", category: "Projects Editor" },
+];
+
+const CHAT_DRAFTS_STORAGE_KEY = "pai_chat_drafts";
+let chatDrafts = {};
+
+function loadChatDrafts() {
+  try {
+    const raw = localStorage.getItem(CHAT_DRAFTS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        chatDrafts = parsed;
+        return;
+      }
+    }
+  } catch (e) {
+    console.warn("Could not read stored chat drafts:", e);
+  }
+  chatDrafts = {};
+}
+
+function saveChatDrafts() {
+  try {
+    localStorage.setItem(CHAT_DRAFTS_STORAGE_KEY, JSON.stringify(chatDrafts));
+  } catch (_) {
+    // Ignore localStorage quota or privacy mode errors gracefully
+  }
+}
+
+function getChatDraft(sessionId) {
+  if (!sessionId) return "";
+  const val = chatDrafts[sessionId];
+  return typeof val === "string" ? val : "";
+}
+
+function hasChatDraft(sessionId) {
+  const val = getChatDraft(sessionId);
+  return val.trim().length > 0;
+}
+
+function setChatDraft(sessionId, text) {
+  if (!sessionId) return;
+  const str = typeof text === "string" ? text : "";
+  if (str.trim().length > 0) {
+    if (chatDrafts[sessionId] === str) return;
+    chatDrafts[sessionId] = str;
+  } else {
+    if (!(sessionId in chatDrafts)) return;
+    delete chatDrafts[sessionId];
+  }
+  saveChatDrafts();
+}
+
+function clearChatDraft(sessionId) {
+  if (!sessionId) return;
+  if (sessionId in chatDrafts) {
+    delete chatDrafts[sessionId];
+    saveChatDrafts();
+  }
+}
+
+function clearAllChatDrafts() {
+  chatDrafts = {};
+  saveChatDrafts();
+}
+
+function resizeChatInput() {
+  if (!chatInput) return;
+  chatInput.style.height = "auto";
+  const nextH = Math.min(chatInput.scrollHeight, 150);
+  chatInput.style.height = `${Math.max(nextH, 42)}px`;
+  chatInput.style.overflowY = chatInput.scrollHeight > 150 ? "auto" : "hidden";
+}
+
+function restoreChatDraftForSession(sessionId) {
+  if (!chatInput) return;
+  chatInput.value = getChatDraft(sessionId);
+  resizeChatInput();
+  if (slashCommandsPopup && !chatInput.value.startsWith("/")) {
+    slashCommandsPopup.classList.add("hidden");
+  }
+  if (mentionAgentsPopup && !chatInput.value.includes("@")) {
+    mentionAgentsPopup.classList.add("hidden");
+  }
+}
+
 function refreshSkillSlashCommands(pluginCommands = [], mcpPrompts = []) {
   // Remove previous dynamic entries and rebuild cleanly for the current workspace
   for (let i = SLASH_COMMANDS.length - 1; i >= 0; i--) {
@@ -2580,6 +2680,16 @@ function setupPcControlBar() {
     });
   }
 }
+
+const ZERO_ARG_SLASH_COMMANDS = new Set([
+  "/clear", "/team", "/supervisor", "/antigravity",
+  "/internet on", "/internet off", "/factcheck on", "/factcheck off",
+  "/mcp", "/plugins", "/skills", "/models", "/settings",
+  "/search", "/web", "/tools", "/humanize", "/humanizer", "/detector",
+  "/projects", "/help", "/wifi", "/doctor", "/disk", "/network",
+  "/battery", "/processes", "/time", "/github status", "/ci", "/pr",
+  "/deps", "/release-radar", "/scope"
+]);
 
 class ChatAutocompleteController {
   constructor(inputEl, statusEl) {
@@ -2805,16 +2915,6 @@ function setupSlashCommands() {
     optionIdPrefix: "slash-option",
   });
 
-  const ZERO_ARG_SLASH_COMMANDS = new Set([
-    "/clear", "/team", "/supervisor", "/antigravity",
-    "/internet on", "/internet off", "/factcheck on", "/factcheck off",
-    "/mcp", "/plugins", "/skills", "/models", "/settings",
-    "/search", "/web", "/tools", "/humanize", "/humanizer", "/detector",
-    "/projects", "/help", "/wifi", "/doctor", "/disk", "/network",
-    "/battery", "/processes", "/time", "/github status", "/ci", "/pr",
-    "/deps", "/release-radar", "/scope"
-  ]);
-
   function renderSlashList(filterText = "") {
     const raw = String(filterText || "");
     const q = raw.trim().toLowerCase();
@@ -2875,14 +2975,14 @@ function setupSlashCommands() {
     const isZeroArg = ZERO_ARG_SLASH_COMMANDS.has(String(cmd || "").toLowerCase());
     chatInput.value = isZeroArg ? cmd : (cmd + (cmd.includes(" ") ? "" : " "));
     chatAutocompleteController.close("slash", { restoreFocus: true });
+    resizeChatInput();
+    setChatDraft(activeSessionId, chatInput.value);
     chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
   }
 
   chatInput.addEventListener("input", () => {
-    chatInput.style.height = "auto";
-    const nextH = Math.min(chatInput.scrollHeight, 150);
-    chatInput.style.height = `${Math.max(nextH, 42)}px`;
-    chatInput.style.overflowY = chatInput.scrollHeight > 150 ? "auto" : "hidden";
+    resizeChatInput();
+    setChatDraft(activeSessionId, chatInput.value);
 
     const val = chatInput.value;
     if (val.startsWith("/")) {
@@ -4154,6 +4254,7 @@ function initDocumentsDrawer() {
 // ==========================================================================
 
 function initChatHistory() {
+  loadChatDrafts();
   try {
     const raw = localStorage.getItem("pai_chat_sessions");
     if (raw) {
@@ -4176,6 +4277,7 @@ function initChatHistory() {
       activeSessionId = chatSessions[0].id;
       loadSessionMessages(chatSessions[0]);
     }
+    restoreChatDraftForSession(activeSessionId);
   }
 
   function setChatHistoryCollapsed(collapsed, options = {}) {
@@ -5188,6 +5290,9 @@ function regenerateAssistantMessage(msgEl, promptForRetry) {
 }
 
 function createNewChatSession(render = true) {
+  if (activeSessionId && chatInput) {
+    setChatDraft(activeSessionId, chatInput.value);
+  }
   const newId = "session_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6);
   const newSession = {
     id: newId,
@@ -5199,6 +5304,7 @@ function createNewChatSession(render = true) {
   chatSessions.unshift(newSession);
   activeSessionId = newId;
   saveChatSessions();
+  restoreChatDraftForSession(newId);
 
   chatHistory = [];
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
@@ -5369,14 +5475,19 @@ function switchChatSession(id) {
   if (id === activeSessionId) return;
   const session = chatSessions.find(s => s.id === id);
   if (!session) return;
+  if (activeSessionId && chatInput) {
+    setChatDraft(activeSessionId, chatInput.value);
+  }
   activeSessionId = id;
   localStorage.setItem("pai_active_chat_session_id", id);
   loadSessionMessages(session);
+  restoreChatDraftForSession(id);
   renderChatHistorySidebar();
 }
 
 function deleteChatSession(id, e) {
   e?.stopPropagation();
+  clearChatDraft(id);
   chatSessions = chatSessions.filter(s => s.id !== id);
   saveChatSessions();
   if (id) {
@@ -5391,7 +5502,9 @@ function deleteChatSession(id, e) {
       activeSessionId = chatSessions[0].id;
       localStorage.setItem("pai_active_chat_session_id", activeSessionId);
       loadSessionMessages(chatSessions[0]);
+      restoreChatDraftForSession(activeSessionId);
     } else {
+      activeSessionId = null;
       createNewChatSession(false);
     }
   }
@@ -5400,7 +5513,9 @@ function deleteChatSession(id, e) {
 }
 
 function clearAllChatSessions() {
+  clearAllChatDrafts();
   chatSessions = [];
+  activeSessionId = null;
   saveChatSessions();
   fetch(`${API_BASE}/api/chat/attachments/delete`, {
     method: "POST",
@@ -5945,9 +6060,12 @@ function setupChat() {
     }
     if (lowerPrompt === "/help") {
       chatInput.value = "";
+      resizeChatInput();
+      clearChatDraft(activeSessionId);
       appendUserMessage("/help");
       const botId = "msg-" + Date.now();
       appendAssistantPlaceholder(botId, false);
+      const shortcutsMd = KEYBOARD_SHORTCUTS.map((s) => `- \`${s.keys}\` : ${s.desc}`).join("\n");
       const helpText = `### Available Slash Commands\n\n` +
         `- \`/mail <to/topic>\` : Draft email & open Gmail/Outlook compose with Subject and Body\n` +
         `- \`/youtube <query>\` or \`/yt\` : Search or play video/music on YouTube in browser\n` +
@@ -5963,7 +6081,9 @@ function setupChat() {
         `- \`/weather [city]\` : Fetch live real-time Open-Meteo weather forecast\n` +
         `- \`/web <query>\` : Search Wikipedia & DuckDuckGo with live web citations\n` +
         `- \`/mcp\`, \`/models\`, \`/projects\`, \`/clear\` : Navigate tools or clear chat\n\n` +
-        `*Tip:* Type \`/\` to pick a command with \`Tab\`/\`Enter\`, then type arguments and press \`Enter\` to run!`;
+        `### Keyboard Shortcuts\n\n` +
+        `${shortcutsMd}\n\n` +
+        `*Tip:* Type \`/\` to pick a command with \`Tab\`/\`Enter\`, or press \`Ctrl+K\` to open the Command Palette!`;
       updateAssistantMessage(botId, helpText, null, []);
       return;
     }
@@ -5989,6 +6109,8 @@ function setupChat() {
 
     lastSentPrompt = promptToSend;
     chatInput.value = "";
+    resizeChatInput();
+    clearChatDraft(activeSessionId);
     appendUserMessage(promptToSend, sentAttachments);
 
     const userMsgRecord = {
@@ -22641,10 +22763,35 @@ function setupDesktopContextMenu() {
     }
   });
 
+  // Capture-phase Escape tracker: ensures open modals/popups take precedence over generation abort
+  window.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const paletteModal = document.getElementById("command-palette-modal");
+    if (paletteModal && !paletteModal.classList.contains("hidden")) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCommandPalette();
+      return;
+    }
+    const shortcutsModal = document.getElementById("shortcuts-help-modal");
+    if (shortcutsModal && !shortcutsModal.classList.contains("hidden")) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeShortcutsHelpModal();
+      return;
+    }
+    if (hasOpenOverlayForEscape()) {
+      e.__hugurEscapeHandledOverlay = true;
+    }
+  }, true);
+
   // Desktop Global Shortcuts & Browser Interceptions
   window.addEventListener("keydown", (e) => {
+    const modKey = e.ctrlKey || e.metaKey;
+    const isEditableTarget = isEditableKeyboardTarget(e.target);
+
     // 1. Toggle Light / Dark Mode: Ctrl + Shift + D (Ctrl + Shift + L is dedicated to Developer Logs)
-    if (e.ctrlKey && e.shiftKey && (e.key === "D" || e.key === "d")) {
+    if (modKey && e.shiftKey && !e.altKey && (e.key === "D" || e.key === "d")) {
       e.preventDefault();
       const next = (currentColorMode === "light") ? "dark" : "light";
       setColorMode(next);
@@ -22653,17 +22800,51 @@ function setupDesktopContextMenu() {
     }
 
     // 1b. Toggle Sidebar Rail: Ctrl + B
-    if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === "b" || e.key === "B")) {
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "b" || e.key === "B")) {
       e.preventDefault();
       toggleSidebarCollapse();
       return;
     }
 
-    // 2. Focus Chat: Ctrl + K
-    if (e.ctrlKey && (e.key === "k" || e.key === "K")) {
+    // 2. Toggle Command Palette: Ctrl + K / Cmd + K
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "k" || e.key === "K")) {
       e.preventDefault();
+      toggleCommandPalette();
+      return;
+    }
+
+    // 2b. New Chat Session: Ctrl + N / Cmd + N
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "n" || e.key === "N")) {
+      e.preventDefault();
+      closeCommandPalette();
+      closeShortcutsHelpModal();
       switchTab("chat");
-      chatInput?.focus();
+      createNewChatSession();
+      return;
+    }
+
+    // 2c. Keyboard Shortcuts Help: Ctrl + / (or Cmd + /) or ? outside inputs
+    if (
+      (modKey && !e.shiftKey && !e.altKey && (e.key === "/" || e.code === "Slash")) ||
+      (!modKey && !e.altKey && e.key === "?" && !isEditableTarget)
+    ) {
+      e.preventDefault();
+      toggleShortcutsHelpModal();
+      return;
+    }
+
+    // 2d. Escape: Close remaining open modal/popup first, else stop active chat generation
+    if (e.key === "Escape") {
+      if (e.__hugurEscapeHandledOverlay) {
+        if (!e.defaultPrevented) {
+          closeTopmostGenericModal();
+        }
+        return;
+      }
+      if (!e.defaultPrevented && isSessionGenerating(activeSessionId)) {
+        e.preventDefault();
+        stopCurrentChatGeneration();
+      }
       return;
     }
 
@@ -25342,6 +25523,418 @@ function setupModalAccessibilityController() {
       }
     }
   }, true);
+}
+
+// ==========================================================================
+// Command Palette (Ctrl+K) & Keyboard Shortcuts Help Modal (Ctrl+/ or ?)
+// ==========================================================================
+
+let _paletteFlatItems = [];
+let _paletteActiveIndex = 0;
+
+function isEditableKeyboardTarget(target) {
+  if (!target || !(target instanceof Element)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  return Boolean(target.closest('[contenteditable="true"]'));
+}
+
+function isElementVisibleOverlay(el) {
+  if (!el) return false;
+  if (el.classList.contains("hidden") || el.hasAttribute("hidden")) return false;
+  if (el.style && el.style.display === "none") return false;
+  return true;
+}
+
+function hasOpenOverlayForEscape() {
+  const openModals = Array.from(document.querySelectorAll(".modal-backdrop")).some(isElementVisibleOverlay);
+  if (openModals) return true;
+  if (isElementVisibleOverlay(slashCommandsPopup)) return true;
+  if (isElementVisibleOverlay(mentionAgentsPopup)) return true;
+  if (isElementVisibleOverlay(document.getElementById("custom-model-menu"))) return true;
+  if (isElementVisibleOverlay(document.getElementById("engine-health-popover"))) return true;
+  if (isElementVisibleOverlay(document.getElementById("desktop-context-menu"))) return true;
+  if (isElementVisibleOverlay(document.getElementById("clarification-dock"))) return true;
+  if (window.innerWidth <= 900 && chatHistorySidebar && !chatHistorySidebar.classList.contains("collapsed")) return true;
+  if (document.querySelector(".edit-msg-textarea")) return true;
+  return false;
+}
+
+function closeTopmostGenericModal() {
+  const openModals = Array.from(document.querySelectorAll(".modal-backdrop")).filter(isElementVisibleOverlay);
+  if (!openModals.length) return;
+  const topModal = openModals[openModals.length - 1];
+  const closeBtn = topModal.querySelector(".btn-close-modal, .btn-modal-close");
+  if (closeBtn) {
+    closeBtn.click();
+  } else {
+    topModal.classList.add("hidden");
+    topModal.style.display = "none";
+  }
+}
+
+function buildCommandPaletteGroups(rawQuery) {
+  const q = String(rawQuery || "").trim().toLowerCase();
+  const matches = (...fields) => {
+    if (!q) return true;
+    return fields.some((f) => String(f || "").toLowerCase().includes(q));
+  };
+
+  const groups = [];
+
+  // 1. ACTIONS
+  const actionItems = [
+    {
+      id: "action:new-chat",
+      label: "New Chat",
+      shortcut: "Ctrl+N",
+      keywords: "new conversation session start chat",
+      run: () => {
+        switchTab("chat");
+        createNewChatSession();
+      },
+    },
+    {
+      id: "action:shortcuts",
+      label: "Keyboard Shortcuts",
+      shortcut: "Ctrl+/",
+      keywords: "help hotkeys keys bindings shortcuts",
+      run: () => openShortcutsHelpModal(),
+    },
+    {
+      id: "action:toggle-theme",
+      label: "Toggle Dark / Light Theme",
+      shortcut: "Ctrl+Shift+D",
+      keywords: "theme dark light mode appearance color",
+      run: () => {
+        const next = (currentColorMode === "light") ? "dark" : "light";
+        setColorMode(next);
+        showToast(`Switched to ${next.toUpperCase()} mode theme!`, "info", "Theme Changed");
+      },
+    },
+    {
+      id: "action:toggle-sidebar",
+      label: "Toggle Sidebar Rail",
+      shortcut: "Ctrl+B",
+      keywords: "sidebar rail collapse expand navigation",
+      run: () => toggleSidebarCollapse(),
+    },
+  ];
+  if (isSessionGenerating(activeSessionId)) {
+    actionItems.unshift({
+      id: "action:stop-generation",
+      label: "Stop Active Generation",
+      shortcut: "Esc",
+      keywords: "stop abort cancel generation streaming",
+      run: () => stopCurrentChatGeneration(),
+    });
+  }
+  const filteredActions = actionItems.filter((a) => matches(a.label, a.shortcut, a.keywords));
+  if (filteredActions.length) {
+    groups.push({ title: "Actions", items: filteredActions });
+  }
+
+  // 2. SAVED CHATS
+  const sessionItems = (chatSessions || [])
+    .filter((s) => matches(s.title || "New Conversation", getChatDraft(s.id)))
+    .slice(0, q ? 12 : 5)
+    .map((s) => {
+      const isCurrent = s.id === activeSessionId;
+      const meta = isCurrent ? "Active" : (hasChatDraft(s.id) ? "Draft saved" : "");
+      return {
+        id: `chat:${s.id}`,
+        label: s.title || "New Conversation",
+        meta,
+        run: () => {
+          switchTab("chat");
+          switchChatSession(s.id);
+          chatInput?.focus();
+        },
+      };
+    });
+  if (sessionItems.length) {
+    groups.push({ title: "Saved Chats", items: sessionItems });
+  }
+
+  // 3. SWITCH MODEL
+  const modelItems = [];
+  if (headerModelSelect && headerModelSelect.options) {
+    const currentVal = headerModelSelect.value || activeModel || "auto";
+    Array.from(headerModelSelect.options).forEach((opt) => {
+      const val = opt.value || "";
+      const label = (opt.textContent || val).trim();
+      const parentLabel = opt.parentElement && opt.parentElement.tagName === "OPTGROUP" ? (opt.parentElement.label || "") : "";
+      if (!matches(label, val, parentLabel)) return;
+      const isCurrent = val === currentVal;
+      let meta = isCurrent ? "Current" : "";
+      if (!meta) {
+        meta = parentLabel.toLowerCase().includes("strategy") ? "Strategy" : (parentLabel || "Model");
+      }
+      modelItems.push({
+        id: `model:${val}`,
+        label,
+        meta,
+        run: () => {
+          if (headerModelSelect) {
+            headerModelSelect.value = val;
+            headerModelSelect.dispatchEvent(new Event("change"));
+          }
+        },
+      });
+    });
+  }
+  const visibleModels = modelItems.slice(0, q ? 12 : 4);
+  if (visibleModels.length) {
+    groups.push({ title: "Switch Model", items: visibleModels });
+  }
+
+  // 4. WORKSPACE TABS
+  const tabDefs = [
+    { tab: "chat", label: "Chat & Reasoning", meta: "Ctrl+1" },
+    { tab: "cowork", label: "AI Team Cowork", meta: "Ctrl+6" },
+    { tab: "projects", label: "Projects", meta: "Ctrl+2" },
+    { tab: "tools", label: "Tools", meta: "Ctrl+5" },
+    { tab: "skills", label: "Plugins & MCPs", meta: "Tab" },
+    { tab: "models", label: "Model Manager", meta: "Ctrl+3" },
+    { tab: "cloud", label: "Cloud & Images", meta: "Ctrl+4" },
+    { tab: "developer", label: "Developer", meta: "Tab" },
+    { tab: "settings", label: "Settings & System", meta: "Ctrl+7" },
+  ];
+  const filteredTabs = tabDefs
+    .filter((t) => matches(t.label, t.tab, "tab navigate view"))
+    .map((t) => ({
+      id: `tab:${t.tab}`,
+      label: t.label,
+      meta: currentTab === t.tab ? "Active" : t.meta,
+      run: () => switchTab(t.tab),
+    }));
+  if (filteredTabs.length) {
+    groups.push({ title: "Navigation", items: filteredTabs });
+  }
+
+  // 5. SLASH COMMANDS
+  const cmdItems = (SLASH_COMMANDS || [])
+    .filter((c) => matches(c.cmd, c.desc, c.cat))
+    .slice(0, q ? 16 : 6)
+    .map((c) => ({
+      id: `cmd:${c.cmd}`,
+      label: c.cmd,
+      sub: c.desc,
+      meta: c.cat || "Command",
+      run: () => {
+        switchTab("chat");
+        if (chatInput) {
+          const isZeroArg = ZERO_ARG_SLASH_COMMANDS.has(String(c.cmd || "").toLowerCase());
+          chatInput.value = isZeroArg ? c.cmd : (c.cmd + (c.cmd.includes(" ") ? "" : " "));
+          resizeChatInput();
+          setChatDraft(activeSessionId, chatInput.value);
+          chatInput.focus();
+          chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+        }
+      },
+    }));
+  if (cmdItems.length) {
+    groups.push({ title: "Commands", items: cmdItems });
+  }
+
+  return groups;
+}
+
+function updateCommandPaletteSelection(nextIndex) {
+  const listEl = document.getElementById("command-palette-list");
+  if (!listEl || !_paletteFlatItems.length) return;
+  _paletteActiveIndex = ((nextIndex % _paletteFlatItems.length) + _paletteFlatItems.length) % _paletteFlatItems.length;
+  const buttons = listEl.querySelectorAll(".command-palette-item");
+  buttons.forEach((btn, idx) => {
+    const isAct = idx === _paletteActiveIndex;
+    btn.classList.toggle("active", isAct);
+    btn.setAttribute("aria-selected", isAct ? "true" : "false");
+    if (isAct) {
+      btn.scrollIntoView({ block: "nearest" });
+    }
+  });
+}
+
+function executeCommandPaletteItem(item) {
+  if (!item || typeof item.run !== "function") return;
+  closeCommandPalette();
+  item.run();
+}
+
+function renderCommandPalette(rawQuery = "") {
+  const listEl = document.getElementById("command-palette-list");
+  if (!listEl) return;
+
+  const groups = buildCommandPaletteGroups(rawQuery);
+  _paletteFlatItems = [];
+  _paletteActiveIndex = 0;
+
+  if (!groups.length) {
+    listEl.innerHTML = `<div class="command-palette-empty">No matching actions, chats, models, or commands.</div>`;
+    return;
+  }
+
+  let html = "";
+  let flatIdx = 0;
+  groups.forEach((group) => {
+    html += `<div class="command-palette-group">`;
+    html += `<div class="command-palette-group-title">${escapeHtml(group.title)}</div>`;
+    html += `<div class="command-palette-items">`;
+    group.items.forEach((item) => {
+      const idx = flatIdx++;
+      _paletteFlatItems.push(item);
+      const isAct = idx === 0;
+      const rightHtml = item.shortcut
+        ? `<kbd class="command-palette-kbd">${escapeHtml(item.shortcut)}</kbd>`
+        : (item.meta ? `<span class="command-palette-item-meta">${escapeHtml(item.meta)}</span>` : "");
+      const subHtml = item.sub ? `<span class="command-palette-item-sub">${escapeHtml(item.sub)}</span>` : "";
+      html += `
+        <button type="button" class="command-palette-item ${isAct ? "active" : ""}" role="option" aria-selected="${isAct ? "true" : "false"}" data-palette-idx="${idx}">
+          <span class="command-palette-item-main">
+            <span class="command-palette-item-label">${escapeHtml(item.label)}</span>
+            ${subHtml}
+          </span>
+          ${rightHtml}
+        </button>
+      `;
+    });
+    html += `</div></div>`;
+  });
+
+  listEl.innerHTML = html;
+  listEl.querySelectorAll(".command-palette-item").forEach((btn) => {
+    const idx = parseInt(btn.getAttribute("data-palette-idx"), 10);
+    btn.addEventListener("mouseenter", () => updateCommandPaletteSelection(idx));
+    btn.addEventListener("click", () => executeCommandPaletteItem(_paletteFlatItems[idx]));
+  });
+}
+
+function openCommandPalette() {
+  const modal = document.getElementById("command-palette-modal");
+  const input = document.getElementById("command-palette-input");
+  if (!modal) return;
+  closeShortcutsHelpModal();
+  if (activeSessionId && chatInput) {
+    setChatDraft(activeSessionId, chatInput.value);
+  }
+  modal.classList.remove("hidden");
+  if (input) {
+    input.value = "";
+    renderCommandPalette("");
+    input.focus();
+  }
+}
+
+function closeCommandPalette() {
+  const modal = document.getElementById("command-palette-modal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+}
+
+function toggleCommandPalette() {
+  const modal = document.getElementById("command-palette-modal");
+  if (!modal) return;
+  if (modal.classList.contains("hidden")) {
+    openCommandPalette();
+  } else {
+    closeCommandPalette();
+  }
+}
+
+function renderShortcutsHelpModal() {
+  const container = document.getElementById("shortcuts-help-list");
+  if (!container) return;
+  const byCategory = new Map();
+  KEYBOARD_SHORTCUTS.forEach((item) => {
+    const cat = item.category || "General";
+    if (!byCategory.has(cat)) byCategory.set(cat, []);
+    byCategory.get(cat).push(item);
+  });
+
+  let html = "";
+  byCategory.forEach((items, category) => {
+    html += `<div class="shortcuts-help-group">`;
+    html += `<div class="shortcuts-help-group-title">${escapeHtml(category)}</div>`;
+    html += `<div class="shortcuts-help-rows">`;
+    items.forEach((item) => {
+      html += `
+        <div class="shortcuts-help-row">
+          <span class="shortcuts-help-desc">${escapeHtml(item.desc)}</span>
+          <span class="shortcuts-help-keys"><kbd class="command-palette-kbd">${escapeHtml(item.keys)}</kbd></span>
+        </div>
+      `;
+    });
+    html += `</div></div>`;
+  });
+  container.innerHTML = html;
+}
+
+function openShortcutsHelpModal() {
+  const modal = document.getElementById("shortcuts-help-modal");
+  if (!modal) return;
+  closeCommandPalette();
+  renderShortcutsHelpModal();
+  modal.classList.remove("hidden");
+}
+
+function closeShortcutsHelpModal() {
+  const modal = document.getElementById("shortcuts-help-modal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+}
+
+function toggleShortcutsHelpModal() {
+  const modal = document.getElementById("shortcuts-help-modal");
+  if (!modal) return;
+  if (modal.classList.contains("hidden")) {
+    openShortcutsHelpModal();
+  } else {
+    closeShortcutsHelpModal();
+  }
+}
+
+function setupCommandPaletteAndShortcuts() {
+  const paletteModal = document.getElementById("command-palette-modal");
+  const paletteInput = document.getElementById("command-palette-input");
+  const btnPaletteShortcuts = document.getElementById("btn-palette-open-shortcuts");
+
+  const shortcutsModal = document.getElementById("shortcuts-help-modal");
+  const btnCloseShortcuts = document.getElementById("btn-close-shortcuts-modal");
+  const btnDoneShortcuts = document.getElementById("btn-done-shortcuts-modal");
+
+  paletteModal?.addEventListener("click", (e) => {
+    if (e.target === paletteModal) closeCommandPalette();
+  });
+
+  paletteInput?.addEventListener("input", () => {
+    renderCommandPalette(paletteInput.value);
+  });
+
+  paletteInput?.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      updateCommandPaletteSelection(_paletteActiveIndex + 1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      updateCommandPaletteSelection(_paletteActiveIndex - 1);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (_paletteFlatItems[_paletteActiveIndex]) {
+        executeCommandPaletteItem(_paletteFlatItems[_paletteActiveIndex]);
+      }
+    }
+  });
+
+  btnPaletteShortcuts?.addEventListener("click", () => {
+    openShortcutsHelpModal();
+  });
+
+  shortcutsModal?.addEventListener("click", (e) => {
+    if (e.target === shortcutsModal) closeShortcutsHelpModal();
+  });
+  btnCloseShortcuts?.addEventListener("click", closeShortcutsHelpModal);
+  btnDoneShortcuts?.addEventListener("click", closeShortcutsHelpModal);
 }
 
 // ============================================================================
