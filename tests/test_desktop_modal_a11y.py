@@ -157,8 +157,8 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
     def test_all_11_modals_have_required_dialog_aria_attributes(self):
         self.assertEqual(
             len(self.inspector.modals),
-            11,
-            f"Expected 11 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
+            13,
+            f"Expected 13 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
         )
         alertdialog_ids = {"model-delete-confirm-modal", "api-key-remove-modal"}
         expected_describedby = {
@@ -939,6 +939,178 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         )
         self.assertEqual(fallback_res["activeId"], "api-key-remove-modal")
         self.assertFalse(fallback_res["isDangerFocused"])
+
+    def test_chat_interactive_dock_focus_trap_inert_isolation_and_escape_restoration(
+        self,
+    ):
+        # #chat-interactive-dock (role="dialog") hosts HITL permission prompts and agent
+        # clarification questions; it must be managed by setupModalAccessibilityController().
+        res = self.page.evaluate(
+            """async () => {
+                const trigger = document.getElementById('chat-input');
+                trigger.focus();
+
+                showChatPermissionDock(
+                    {
+                        action_id: 'act-a11y-1',
+                        title: 'Run shell command',
+                        command: 'echo hello',
+                        safety: 'Verify command before approving.',
+                        options: ['Approve once', 'Deny'],
+                    },
+                    async () => {}
+                );
+                await new Promise(r => setTimeout(r, 30));
+
+                const dock = document.getElementById('chat-interactive-dock');
+                const titlebar = document.getElementById('desktop-titlebar');
+                const toastContainer = document.getElementById('toast-container');
+
+                const dockVisible = !dock.classList.contains('hidden');
+                const focusInsideOnOpen = dock.contains(document.activeElement);
+                const titlebarInertOnOpen = Boolean(titlebar && titlebar.inert);
+                const toastNonInertOnOpen = Boolean(toastContainer && !toastContainer.inert);
+
+                // Focus first focusable control inside dock (#cid-dismiss-btn), press Shift+Tab -> wraps inside dock
+                const dismissBtn = document.getElementById('cid-dismiss-btn');
+                dismissBtn.focus();
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 10));
+                const activeAfterShiftTab = document.activeElement ? document.activeElement.id : null;
+                const stayedInsideOnShiftTab = dock.contains(document.activeElement);
+
+                // Press Escape -> hides dock, restores background inert state, restores trigger focus
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 30));
+
+                const dockHiddenAfterEsc = dock.classList.contains('hidden');
+                const titlebarInertAfterEsc = Boolean(titlebar && titlebar.inert);
+                const restoredFocusId = document.activeElement ? document.activeElement.id : null;
+
+                return {
+                    dockVisible,
+                    focusInsideOnOpen,
+                    titlebarInertOnOpen,
+                    toastNonInertOnOpen,
+                    activeAfterShiftTab,
+                    stayedInsideOnShiftTab,
+                    dockHiddenAfterEsc,
+                    titlebarInertAfterEsc,
+                    restoredFocusId,
+                };
+            }"""
+        )
+        self.assertTrue(res["dockVisible"])
+        self.assertTrue(res["focusInsideOnOpen"])
+        self.assertTrue(res["titlebarInertOnOpen"])
+        self.assertTrue(res["toastNonInertOnOpen"])
+        self.assertTrue(res["stayedInsideOnShiftTab"])
+        self.assertEqual(res["activeAfterShiftTab"], "cid-custom-submit")
+        self.assertTrue(res["dockHiddenAfterEsc"])
+        self.assertFalse(res["titlebarInertAfterEsc"])
+        self.assertEqual(res["restoredFocusId"], "chat-input")
+
+    def test_focus_trap_skips_unchecked_radios_and_hidden_ancestor_controls(self):
+        # 1. Hidden ancestor using inline style="display: none" (without .hidden class)
+        #    must not pollute focusable list and break Tab wrapping.
+        hidden_ancestor_res = self.page.evaluate(
+            """async () => {
+                const modal = document.getElementById('writing-style-modal');
+                const wrapper = document.createElement('div');
+                wrapper.id = 'tmp-display-none-wrapper';
+                wrapper.style.display = 'none';
+                const hiddenBtn = document.createElement('button');
+                hiddenBtn.id = 'tmp-hidden-ancestor-btn';
+                hiddenBtn.textContent = 'Invisible';
+                wrapper.appendChild(hiddenBtn);
+                modal.querySelector('.modal-card').appendChild(wrapper);
+
+                modal.classList.remove('hidden');
+                modal.style.display = 'flex';
+                await new Promise(r => setTimeout(r, 30));
+
+                // Focus the actual last visible button in #writing-style-modal
+                const saveBtn = document.getElementById('btn-submit-style-modal');
+                saveBtn.focus();
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 10));
+                const activeAfterTab = document.activeElement ? document.activeElement.id : null;
+
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                wrapper.remove();
+                await new Promise(r => setTimeout(r, 20));
+                return { activeAfterTab };
+            }"""
+        )
+        self.assertEqual(hidden_ancestor_res["activeAfterTab"], "btn-close-style-modal")
+
+        # 2. Named radio group in #cowork-task-modal: when the checked radio is the last
+        #    tabbable control (followed only by an unchecked radio in the same group),
+        #    Tab must wrap to the first focusable control instead of leaking out.
+        radio_res = self.page.evaluate(
+            """async () => {
+                const modal = document.getElementById('cowork-task-modal');
+                const teamRadio = modal.querySelector('input[type="radio"][name="cowork-exec-mode"][value="team"]');
+                const soloRadio = modal.querySelector('input[type="radio"][name="cowork-exec-mode"][value="solo"]');
+                teamRadio.checked = true;
+                soloRadio.checked = false;
+
+                // Temporarily disable controls that come after the radio group in DOM order
+                const allControls = Array.from(modal.querySelectorAll('button, input, select, textarea'));
+                const soloIdx = allControls.indexOf(soloRadio);
+                const disabledLater = [];
+                for (let i = soloIdx + 1; i < allControls.length; i++) {
+                    if (!allControls[i].disabled) {
+                        allControls[i].disabled = true;
+                        disabledLater.push(allControls[i]);
+                    }
+                }
+
+                modal.classList.remove('hidden');
+                modal.style.display = 'flex';
+                await new Promise(r => setTimeout(r, 30));
+
+                teamRadio.focus();
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 10));
+                const activeAfterTab = document.activeElement ? document.activeElement.id : null;
+
+                disabledLater.forEach(el => { el.disabled = false; });
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+                return { activeAfterTab };
+            }"""
+        )
+        self.assertEqual(radio_res["activeAfterTab"], "btn-close-cowork-modal")
+
+    def test_update_modal_release_notes_keyboard_focusable_and_semantic_list(self):
+        res = self.page.evaluate(
+            """async () => {
+                openSoftwareUpdateModal();
+                await new Promise(r => setTimeout(r, 30));
+
+                const notesEl = document.getElementById('modal-release-notes-content');
+                const tabindex = notesEl ? notesEl.getAttribute('tabindex') : null;
+                const ariaLabel = notesEl ? (notesEl.getAttribute('aria-label') || '').trim() : '';
+                const listItems = notesEl ? Array.from(notesEl.querySelectorAll('li')) : [];
+                const bareListItems = listItems.filter(
+                    li => !li.parentElement || (li.parentElement.tagName !== 'UL' && li.parentElement.tagName !== 'OL')
+                ).length;
+
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+                return {
+                    tabindex,
+                    ariaLabel,
+                    listItemCount: listItems.length,
+                    bareListItems,
+                };
+            }"""
+        )
+        self.assertEqual(res["tabindex"], "0")
+        self.assertTrue(len(res["ariaLabel"]) > 0)
+        self.assertGreater(res["listItemCount"], 0)
+        self.assertEqual(res["bareListItems"], 0)
 
 
 if __name__ == "__main__":
