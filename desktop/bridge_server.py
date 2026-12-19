@@ -11897,6 +11897,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "/keyboard_menu_helper.js",
             "/mcp_app_host.js",
             "/openui_host.js",
+            "/poller.js",
             "/splash.js",
             "/theme_init.js",
         ):
