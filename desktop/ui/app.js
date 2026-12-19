@@ -7940,11 +7940,6 @@ function initChatInteractiveDock() {
   dock._wired = true;
 
   dismissBtn?.addEventListener("click", hideChatInteractiveDock);
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !dock.classList.contains("hidden")) {
-      hideChatInteractiveDock();
-    }
-  });
   form?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const val = (input?.value || "").trim();
@@ -21512,7 +21507,8 @@ function openSoftwareUpdateModal() {
     let htmlNotes = escapeHtml(relNotes)
       .replace(/### (.*)/g, '<h4 style="font-size: 13px; font-weight: 600; margin: 6px 0; color: var(--text-normal);">$1</h4>')
       .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-      .replace(/^- (.*)/gm, '<li style="margin-left: 18px; margin-bottom: 4px; color: var(--text-dim);">$1</li>');
+      .replace(/^- (.*)/gm, '<li style="margin-left: 18px; margin-bottom: 4px; color: var(--text-dim);">$1</li>')
+      .replace(/(?:<li[^>]*>[\s\S]*?<\/li>\s*)+/g, (match) => `<ul style="margin: 4px 0 8px 0; padding: 0;">${match}</ul>`);
     notesEl.innerHTML = htmlNotes;
   }
 
@@ -25225,6 +25221,7 @@ function setupModalAccessibilityController() {
     '[tabindex]:not([tabindex="-1"])',
   ].join(", ");
 
+  const MANAGED_DIALOG_SELECTOR = ".modal-backdrop, #chat-interactive-dock";
   const DESTRUCTIVE_SELECTOR = ".btn-danger, .btn-danger-solid";
   const DESTRUCTIVE_MODAL_IDS = new Set([
     "model-delete-confirm-modal",
@@ -25336,16 +25333,32 @@ function setupModalAccessibilityController() {
   function getFocusableElements(container) {
     if (!container) return [];
     const nodes = Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR));
-    return nodes.filter((el) => {
+    const visible = nodes.filter((el) => {
       if (!el || !el.isConnected) return false;
       if (el.hasAttribute("hidden") || el.classList.contains("hidden")) return false;
-      if (el.closest(".hidden")) return false;
+      if (el.closest(".hidden") || el.closest("[hidden]")) return false;
       if (el.closest("[inert]")) return false;
       if (el.getAttribute("aria-hidden") === "true") return false;
       if (el.style && (el.style.display === "none" || el.style.visibility === "hidden")) return false;
       if (typeof window.getComputedStyle === "function") {
         const cs = window.getComputedStyle(el);
         if (cs && (cs.display === "none" || cs.visibility === "hidden")) return false;
+        if (el.offsetParent === null && (!cs || cs.position !== "fixed")) return false;
+      }
+      return true;
+    });
+
+    const checkedRadios = new Map();
+    for (const el of visible) {
+      if (el.tagName === "INPUT" && el.type === "radio" && el.name && el.checked) {
+        checkedRadios.set(el.name, el);
+      }
+    }
+
+    return visible.filter((el) => {
+      if (el.tagName === "INPUT" && el.type === "radio" && el.name) {
+        const checked = checkedRadios.get(el.name);
+        if (checked && checked !== el) return false;
       }
       return true;
     });
@@ -25453,7 +25466,7 @@ function setupModalAccessibilityController() {
   }
 
   function syncOpenModals() {
-    const allModals = Array.from(document.querySelectorAll(".modal-backdrop"));
+    const allModals = Array.from(document.querySelectorAll(MANAGED_DIALOG_SELECTOR));
     // Remove closed modals first
     let lastClosed = null;
     for (let i = openStack.length - 1; i >= 0; i--) {
@@ -25570,6 +25583,12 @@ function setupModalAccessibilityController() {
           return;
         }
         break;
+      case "chat-interactive-dock":
+        if (typeof hideChatInteractiveDock === "function") {
+          hideChatInteractiveDock();
+          return;
+        }
+        break;
       case "skill-distill-modal": {
         const btn = document.getElementById("btn-close-skill-modal");
         if (btn) {
@@ -25596,7 +25615,7 @@ function setupModalAccessibilityController() {
     }
   }
 
-  const modals = Array.from(document.querySelectorAll(".modal-backdrop"));
+  const modals = Array.from(document.querySelectorAll(MANAGED_DIALOG_SELECTOR));
   const observer = new MutationObserver((mutations) => {
     const seen = new Set();
     for (const m of mutations) {

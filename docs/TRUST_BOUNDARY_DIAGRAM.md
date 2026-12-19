@@ -1,6 +1,6 @@
 # Trust Boundary Diagram & Inventory
 
-> **Living Security Architecture Document (synced 2026-12-18)**
+> **Living Security Architecture Document (synced 2026-12-19)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, HTTP route, Tauri command, CLI subcommand, IPC channel, network integration, model/cloud provider, MCP server/plugin, automation target, persistent store, or sandbox/updater path is added, modified, or removed, this document and [STRIDE_THREAT_MODEL.md](STRIDE_THREAT_MODEL.md) **must be updated in the same change**.
 
@@ -104,7 +104,7 @@ flowchart TB
 
 Desktop DAG rendering now reconciles messages by session and turn ID, unmounts removed OpenUI hosts, and bounds local WebView persistence writes (`T71`, `B1`/`B7`).
 
-Desktop modal and MCP drawer focus is trapped with ancestor-aware inert isolation, safe initial focus, and dedicated Escape handlers (`T72`, `B1`).
+Desktop modal, `#chat-interactive-dock` HITL prompt, and MCP drawer focus is trapped with ancestor-aware inert isolation, safe initial focus, radio-group/hidden-ancestor focus filtering, keyboard-focusable release notes (`#modal-release-notes-content`), and dedicated Escape handlers (`T72`, `B1`).
 
 Desktop hardware telemetry routes (`/api/doctor`, `/api/hardware/deep_status`, `/api/hardware/model_fit_matrix`) support optional composite flags (`include_fit_matrix`, `profile`, `fresh`, `include_sidecar`) over a thread-safe single-flight snapshot coordinator with 1.5 s TTL, immediate reclaim invalidation, allowlisted profile normalization, and parallel deadline-bounded loopback sidecar probes (`T84`, `B1`/`B5`).
 
