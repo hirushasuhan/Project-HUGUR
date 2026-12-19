@@ -75,9 +75,11 @@ const saveTurnBlock = extractBlock(
 function createMockLocalStorage(initial = {}) {
   const map = new Map(Object.entries(initial));
   const ops = { setItem: [], removeItem: [], getItem: [] };
+  const cfg = { throwOnRemoveKeys: new Set() };
   return {
     _map: map,
     _ops: ops,
+    _cfg: cfg,
     getItem(k) {
       ops.getItem.push(k);
       return map.has(k) ? map.get(k) : null;
@@ -88,6 +90,9 @@ function createMockLocalStorage(initial = {}) {
     },
     removeItem(k) {
       ops.removeItem.push(k);
+      if (cfg.throwOnRemoveKeys.has(k)) {
+        throw new Error(`Simulated localStorage.removeItem failure for ${k}`);
+      }
       map.delete(k);
     },
     clear() {
@@ -773,6 +778,99 @@ async function runAll() {
     results.inflight_write_delete_clear_guard = "ok";
   }
 
+  // 10e. Negative control: localStorage.removeItem(LEGACY_CHAT_SESSIONS_KEY) throwing
+  //      must retain legacy tombstones in both post-transaction and empty-valid-sessions
+  //      cleanup paths so later reloads/migrations cannot resurrect deleted/cleared chats
+  {
+    // Path 1: Post-transaction cleanup after Delete when removeItem throws
+    const lsDel = createMockLocalStorage({
+      pai_chat_sessions: JSON.stringify([makeRichSession(0, 1), makeRichSession(1, 1)]),
+      pai_active_chat_session_id: "session_1",
+    });
+    const envDelFb = buildSandbox({ localStorage: lsDel, indexedDB: undefined });
+    await envDelFb.api.initChatHistory();
+    await envDelFb.api.deleteChatSession("session_0");
+    assert(lsDel.getItem("pai_chat_legacy_tombstones") !== null, "Tombstones written after fallback delete");
+
+    lsDel._cfg.throwOnRemoveKeys.add("pai_chat_sessions");
+    const idbDel = createMockIndexedDB();
+    const envDelMig1 = buildSandbox({ localStorage: lsDel, indexedDB: idbDel });
+    await envDelMig1.api.initChatHistory();
+    assert(lsDel.getItem("pai_chat_sessions") !== null, "Legacy key survives when removeItem throws");
+    assert(
+      lsDel.getItem("pai_chat_legacy_tombstones") !== null,
+      "Legacy tombstones must be retained when removeItem(pai_chat_sessions) throws after transaction"
+    );
+    assert(
+      envDelMig1.toasts.some((t) => t.type === "error" && t.msg.includes("legacy cleanup")),
+      "Legacy cleanup removeItem failure must surface toast"
+    );
+
+    // Subsequent reload after removeItem recovers must NOT resurrect session_0 and must clean up both keys
+    lsDel._cfg.throwOnRemoveKeys.clear();
+    const envDelMig2 = buildSandbox({ localStorage: lsDel, indexedDB: idbDel });
+    await envDelMig2.api.initChatHistory();
+    const idsAfterDelRetry = envDelMig2.api.getState().chatSessions.map((s) => s.id);
+    assert(!idsAfterDelRetry.includes("session_0"), "Deleted legacy session must not resurrect on reload after removeItem failure");
+    assert(idsAfterDelRetry.includes("session_1"), "Surviving legacy session must remain present after removeItem retry");
+    assert(lsDel.getItem("pai_chat_sessions") === null, "Legacy key removed once removeItem succeeds");
+    assert(lsDel.getItem("pai_chat_legacy_tombstones") === null, "Tombstones cleaned up once removeItem succeeds");
+
+    // Path 2: Post-transaction cleanup after Clear All when removeItem throws
+    const lsClear = createMockLocalStorage({
+      pai_chat_sessions: JSON.stringify([makeRichSession(0, 1), makeRichSession(1, 1)]),
+      pai_active_chat_session_id: "session_1",
+    });
+    const envClearFb = buildSandbox({ localStorage: lsClear, indexedDB: undefined });
+    await envClearFb.api.initChatHistory();
+    await envClearFb.api.clearAllChatSessions();
+    assert(lsClear.getItem("pai_chat_legacy_tombstones") !== null, "Tombstones written after fallback clearAll");
+
+    lsClear._cfg.throwOnRemoveKeys.add("pai_chat_sessions");
+    const idbClear = createMockIndexedDB();
+    const envClearMig1 = buildSandbox({ localStorage: lsClear, indexedDB: idbClear });
+    await envClearMig1.api.initChatHistory();
+    assert(lsClear.getItem("pai_chat_sessions") !== null, "Legacy key survives after clearAll when removeItem throws");
+    assert(
+      lsClear.getItem("pai_chat_legacy_tombstones") !== null,
+      "Clear-all tombstones must be retained when removeItem(pai_chat_sessions) throws"
+    );
+
+    lsClear._cfg.throwOnRemoveKeys.clear();
+    const envClearMig2 = buildSandbox({ localStorage: lsClear, indexedDB: idbClear });
+    await envClearMig2.api.initChatHistory();
+    const idsAfterClearRetry = envClearMig2.api.getState().chatSessions.map((s) => s.id);
+    assert(
+      !idsAfterClearRetry.includes("session_0") && !idsAfterClearRetry.includes("session_1"),
+      "Cleared legacy sessions must not resurrect on reload after removeItem failure"
+    );
+    assert(lsClear.getItem("pai_chat_sessions") === null, "Legacy key removed after clearAll once removeItem succeeds");
+    assert(lsClear.getItem("pai_chat_legacy_tombstones") === null, "Clear-all tombstones cleaned up once removeItem succeeds");
+
+    // Path 3: Empty-valid-sessions cleanup path when removeItem throws
+    const lsEmpty = createMockLocalStorage({
+      pai_chat_sessions: JSON.stringify([null, { title: "invalid-no-id" }]),
+      pai_chat_legacy_tombstones: JSON.stringify({ clearedAll: true, deletedIds: [] }),
+    });
+    lsEmpty._cfg.throwOnRemoveKeys.add("pai_chat_sessions");
+    const idbEmpty = createMockIndexedDB();
+    const envEmpty1 = buildSandbox({ localStorage: lsEmpty, indexedDB: idbEmpty });
+    await envEmpty1.api.initChatHistory();
+    assert(lsEmpty.getItem("pai_chat_sessions") !== null, "Empty legacy key survives when removeItem throws");
+    assert(
+      lsEmpty.getItem("pai_chat_legacy_tombstones") !== null,
+      "Legacy tombstones must be retained when removeItem(pai_chat_sessions) throws on empty-valid-sessions path"
+    );
+
+    lsEmpty._cfg.throwOnRemoveKeys.clear();
+    const envEmpty2 = buildSandbox({ localStorage: lsEmpty, indexedDB: idbEmpty });
+    await envEmpty2.api.initChatHistory();
+    assert(lsEmpty.getItem("pai_chat_sessions") === null, "Empty legacy key removed once removeItem succeeds");
+    assert(lsEmpty.getItem("pai_chat_legacy_tombstones") === null, "Tombstones cleaned up on empty-valid-sessions retry");
+
+    results.legacy_cleanup_remove_failure_retains_tombstones = "ok";
+  }
+
   // 11. Before-and-after benchmark at 5, 20, 50, and 100 sessions (20 turns, 20% AI Team)
   const benchmarks = {};
   for (const n of [5, 20, 50, 100]) {
@@ -898,6 +996,7 @@ class TestChatHistoryIndexedDB(unittest.TestCase):
         self.assertEqual(data["fallback_delete_clear_reload"], "ok")
         self.assertEqual(data["failed_migration_delete_clear_reload"], "ok")
         self.assertEqual(data["inflight_write_delete_clear_guard"], "ok")
+        self.assertEqual(data["legacy_cleanup_remove_failure_retains_tombstones"], "ok")
 
         # Verify benchmark assertions at 50 and 100 sessions
         b50 = data["benchmarks"]["50"]
