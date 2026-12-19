@@ -7249,8 +7249,22 @@ body:has(#floating-download-widget:not(.hidden)) .floating-update-widget { botto
 }
 .agency-role-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
+}
+.office-staffed-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-base);
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 /* Enhanced Markdown Tables, Lists & Graphical Telemetry Cards */
@@ -9016,6 +9030,111 @@ body.light-theme .cid-option-btn.tone-decline { color: #dc2626; }
   border-radius: var(--radius-sm);
   border: 1px dashed var(--border-strong);
   background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.office-hire-catalog {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.office-hire-catalog-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.office-hire-catalog-toolbar #hire-catalog-search {
+  flex: 1 1 240px;
+  min-width: 180px;
+}
+
+.office-hire-catalog-toolbar #hire-catalog-division {
+  flex: 0 0 auto;
+  min-width: 150px;
+  max-width: 210px;
+}
+
+.office-hire-catalog-meta {
+  white-space: nowrap;
+}
+
+.office-hire-catalog-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 6px;
+  max-height: 176px;
+  overflow-y: auto;
+  padding: 2px 4px 2px 0;
+}
+
+.office-hire-catalog-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-base);
+  color: var(--text-main);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.office-hire-catalog-item:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-hover, var(--bg-surface));
+}
+
+.office-hire-catalog-item.selected {
+  border-color: var(--text-main);
+  box-shadow: inset 0 0 0 1px var(--text-main);
+}
+
+.office-hire-catalog-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.office-hire-catalog-item-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.office-hire-catalog-item-meta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  width: 100%;
+}
+
+.office-hire-catalog-item-desc {
+  font-size: 11px;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.3;
 }
 
 .office-hire-grid {
