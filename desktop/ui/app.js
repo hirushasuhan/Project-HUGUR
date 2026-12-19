@@ -1216,6 +1216,13 @@ function isAppWindowHidden() {
   return Boolean(_tauriWindowHidden || document.hidden);
 }
 
+if (window.HugurPoller && typeof window.HugurPoller.configureVisibility === "function") {
+  window.HugurPoller.configureVisibility({
+    isHidden: isAppWindowHidden,
+    useDocumentListeners: false,
+  });
+}
+
 function hasPendingBackgroundTasks() {
   const hasSoloCowork = _trackedSoloCoworkTasks.size > 0;
   const hasChatJobs = typeof activeChatJobs !== "undefined" && activeChatJobs && activeChatJobs.size > 0;
@@ -1230,112 +1237,51 @@ function registerVisibilityListener(fn) {
 }
 
 function createVisibilityDomTimer(fn, intervalMs) {
-  let timerId = null;
-  let active = true;
-
-  const scheduleNext = () => {
-    if (!active || isAppWindowHidden()) return;
-    if (timerId !== null) clearTimeout(timerId);
-    timerId = setTimeout(() => {
-      timerId = null;
-      if (!active || isAppWindowHidden()) return;
-      try {
-        fn();
-      } catch (_) {}
-      scheduleNext();
-    }, intervalMs);
-  };
-
-  const unsubscribe = registerVisibilityListener((hidden) => {
-    if (!active) return;
-    if (hidden) {
-      if (timerId !== null) {
-        clearTimeout(timerId);
-        timerId = null;
-      }
-    } else {
-      try {
-        fn();
-      } catch (_) {}
-      scheduleNext();
-    }
+  return createManagedPoller({
+    name: "visibilityDomTimer",
+    intervalMs,
+    hiddenIntervalMs: null,
+    autoStart: true,
+    immediate: false,
+    refreshOnVisible: true,
+    run: () => fn(),
   });
-
-  if (!isAppWindowHidden()) {
-    scheduleNext();
-  }
-
-  return {
-    stop() {
-      active = false;
-      if (timerId !== null) {
-        clearTimeout(timerId);
-        timerId = null;
-      }
-      unsubscribe();
-    },
-  };
 }
 
 function createSingleFlightPoller(fn, intervalMs, opts = {}) {
   const allowWhileHidden = Boolean(opts.allowWhileHidden);
-  let timerId = null;
-  let running = false;
-  let inFlight = false;
-  let generation = 0;
-
-  const scheduleNext = (gen) => {
-    if (!running || gen !== generation) return;
-    if (!allowWhileHidden && isAppWindowHidden()) return;
-    if (timerId !== null) clearTimeout(timerId);
-    timerId = setTimeout(() => {
-      timerId = null;
-      runTick(gen);
-    }, intervalMs);
-  };
-
-  const runTick = async (gen) => {
-    if (!running || gen !== generation) return;
-    if (!allowWhileHidden && isAppWindowHidden()) return;
-    if (inFlight) return;
-    inFlight = true;
-    try {
-      await fn();
-    } catch (_) {
-    } finally {
-      inFlight = false;
-      if (running && gen === generation) {
-        scheduleNext(gen);
-      }
-    }
-  };
+  const hiddenIntervalMs = allowWhileHidden
+    ? (opts.hiddenIntervalMs || Math.max(intervalMs, 5000))
+    : null;
+  const managed = createManagedPoller({
+    name: opts.name || "singleFlightPoller",
+    intervalMs,
+    hiddenIntervalMs,
+    autoStart: false,
+    refreshOnVisible: false,
+    run: async (ctx) => {
+      if (!allowWhileHidden && isAppWindowHidden()) return;
+      await fn(ctx);
+    },
+  });
 
   return {
     start(immediate = false) {
-      if (running) return;
+      if (managed.isRunning()) return;
       if (!allowWhileHidden && isAppWindowHidden()) return;
-      running = true;
-      generation += 1;
-      const gen = generation;
+      managed.start();
       if (immediate) {
-        runTick(gen);
-      } else {
-        scheduleNext(gen);
+        managed.triggerNow();
       }
     },
     stop() {
-      running = false;
-      generation += 1;
-      if (timerId !== null) {
-        clearTimeout(timerId);
-        timerId = null;
-      }
+      managed.stop();
     },
     isRunning() {
-      return running;
+      return managed.isRunning();
     },
     isInFlight() {
-      return inFlight;
+      return managed.isInFlight();
     },
   };
 }
@@ -1635,6 +1581,9 @@ function onAppWindowHidden(source = "unknown") {
   if (source === "tauri") {
     _tauriWindowHidden = true;
   }
+  if (window.HugurPoller && typeof window.HugurPoller.notifyVisibilityChange === "function") {
+    window.HugurPoller.notifyVisibilityChange(true);
+  }
   for (const fn of _visibilityListeners) {
     try { fn(true, source); } catch (_) {}
   }
@@ -1653,10 +1602,16 @@ function onAppWindowShown(source = "unknown") {
   }
   if (isAppWindowHidden()) return;
 
+  if (window.HugurPoller && typeof window.HugurPoller.notifyVisibilityChange === "function") {
+    window.HugurPoller.notifyVisibilityChange(false);
+  }
   for (const fn of _visibilityListeners) {
     try { fn(false, source); } catch (_) {}
   }
   _sseBackoffMs = 1000;
+  if (_officeRenderDirty && _lastOfficeState && typeof isVirtualOfficeVisible === "function" && isVirtualOfficeVisible() && typeof flushVirtualOfficeRender === "function") {
+    flushVirtualOfficeRender({ forceWires: true });
+  }
   connectStatusStream("foreground", { forceReconnect: true });
 }
 
@@ -7831,42 +7786,87 @@ function pollChatJobUntilComplete(taskId) {
       resolve();
     };
 
-    const poller = createBoundedPoller({
-      url: () => `/api/chat/status?task_id=${encodeURIComponent(taskId)}`,
+    const maxConsecutiveFailures = 5;
+    let consecutiveFailures = 0;
+
+    const poller = createManagedPoller({
+      name: `chatJob:${taskId}`,
       intervalMs: 1200,
-      maxConsecutiveFailures: 5,
-      timeoutMs: 8000,
-      onTick: (data, stop) => {
+      hiddenIntervalMs: 5000,
+      run: async (ctx) => {
         if (!activeChatJobs.has(taskId)) {
-          stop();
+          poller.stop();
           resolve();
-          return true;
+          return;
         }
         if (jobInfo.abortController?.signal?.aborted || jobInfo._finalized) {
-          stop();
+          poller.stop();
           finalizeAbortedChatJob(jobInfo, {
-            partial_text: data?.task?.partial_text,
-            partial_thinking: data?.task?.partial_thinking,
+            partial_text: jobInfo.streamText,
+            partial_thinking: jobInfo.streamThink,
           });
           resolve();
-          return true;
+          return;
         }
 
+        const res = await fetchBridgeJson(
+          `/api/chat/status?task_id=${encodeURIComponent(taskId)}`,
+          { timeoutMs: 8000 }
+        );
+
+        if (!activeChatJobs.has(taskId)) {
+          poller.stop();
+          resolve();
+          return;
+        }
+
+        if (!res.ok) {
+          if (res.status === 403 || res.status === 404) {
+            poller.stop();
+            const msg = res.status === 404
+              ? "Chat task could not be found (the local bridge may have restarted). You can send your message again."
+              : "Bridge rejected chat status polling (HTTP 403). Check your local session token or origin.";
+            failChatJob(msg);
+            return;
+          }
+
+          consecutiveFailures += 1;
+          if (consecutiveFailures >= maxConsecutiveFailures) {
+            poller.stop();
+            failChatJob(
+              res.message || "Lost connection to the local HUGUR bridge while waiting for the response."
+            );
+          }
+          return;
+        }
+
+        consecutiveFailures = 0;
+        const data = res.data;
         if (!data || !data.success || !data.task) {
-          return false;
+          return;
         }
 
         const task = data.task;
         const status = task.status;
 
-        if (status === "aborted") {
-          stop();
+        if (jobInfo.abortController?.signal?.aborted || jobInfo._finalized) {
+          poller.stop();
           finalizeAbortedChatJob(jobInfo, {
             partial_text: task.partial_text,
             partial_thinking: task.partial_thinking,
           });
           resolve();
-          return true;
+          return;
+        }
+
+        if (status === "aborted") {
+          poller.stop();
+          finalizeAbortedChatJob(jobInfo, {
+            partial_text: task.partial_text,
+            partial_thinking: task.partial_thinking,
+          });
+          resolve();
+          return;
         }
 
         if (status === "running") {
@@ -7877,35 +7877,35 @@ function pollChatJobUntilComplete(taskId) {
           if (task.partial_thinking && task.partial_thinking.length > (jobInfo.streamThink || "").length) {
             jobInfo.streamThink = task.partial_thinking;
           }
-          if (!isAppWindowHidden()) {
+          if (!ctx?.hidden && !isAppWindowHidden()) {
             renderStreamingJobPreview(jobInfo);
           }
-          return false;
+          return;
         }
 
         if (status === "completed") {
-          stop();
+          poller.stop();
           if (chatInput) chatInput.disabled = false;
           finalizeCompletedChatJob(taskId, jobInfo, task.result || {});
           resolve();
-          return true;
+          return;
         }
 
         if (status === "error") {
-          stop();
+          poller.stop();
           failChatJob(task.error || "Execution error in background engine.");
-          return true;
+          return;
         }
-
-        return false;
       },
-      onError: (errInfo) => {
-        const msg = errInfo.status === 404
-          ? "Chat task could not be found (the local bridge may have restarted). You can send your message again."
-          : errInfo.status === 403
-            ? "Bridge rejected chat status polling (HTTP 403). Check your local session token or origin."
-            : (errInfo.message || "Lost connection to the local HUGUR bridge while waiting for the response.");
-        failChatJob(msg);
+      onError: (e) => {
+        console.warn("Poll status tick error:", e);
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= maxConsecutiveFailures) {
+          poller.stop();
+          failChatJob(
+            (e && e.message) || "Lost connection to the local HUGUR bridge while waiting for the response."
+          );
+        }
       },
     });
     jobInfo.poller = poller;
@@ -11843,6 +11843,7 @@ let _renderedFipaRunId = "";
 let _renderedFipaMsgIds = new Set();
 
 function isVirtualOfficeVisible() {
+  if (isAppWindowHidden()) return false;
   if (typeof currentTab !== "undefined" && currentTab !== "cowork") return false;
   const sessionsEl = document.getElementById("cowork-subview-sessions");
   if (!sessionsEl) return false;
@@ -20549,7 +20550,6 @@ function initLiveEnvironmentTelemetry() {
 
 let preflightPollTimer = null;
 let preflightDismissed = false;
-let preflightPollInFlight = false;
 let preflightRequestInFlight = null;
 
 function fetchSystemPreflight() {
@@ -20564,8 +20564,8 @@ function fetchSystemPreflight() {
 }
 
 function stopPreflightPolling() {
-  if (preflightPollTimer !== null) {
-    clearTimeout(preflightPollTimer);
+  if (preflightPollTimer) {
+    preflightPollTimer.stop();
     preflightPollTimer = null;
   }
 }
@@ -20579,39 +20579,31 @@ function dismissPreflightModal() {
 }
 
 function startPreflightPolling() {
-  if (preflightPollTimer !== null || preflightDismissed || isAppWindowHidden()) return;
-
-  const tickPreflight = async () => {
-    preflightPollTimer = null;
-    if (preflightDismissed || isAppWindowHidden() || !preflightModal || preflightModal.classList.contains("hidden")) {
-      stopPreflightPolling();
-      return;
-    }
-    if (preflightPollInFlight) return;
-    preflightPollInFlight = true;
-    let shouldContinue = true;
-    try {
-      const data = await fetchSystemPreflight();
-      if (preflightDismissed || !preflightModal || preflightModal.classList.contains("hidden")) {
-        shouldContinue = false;
+  if (preflightPollTimer || preflightDismissed || isAppWindowHidden()) return;
+  preflightPollTimer = createManagedPoller({
+    name: "preflightStatus",
+    intervalMs: 1500,
+    hiddenIntervalMs: null,
+    run: async () => {
+      if (preflightDismissed || isAppWindowHidden() || !preflightModal || preflightModal.classList.contains("hidden")) {
+        stopPreflightPolling();
         return;
       }
-      if (data && data.success) {
-        showPreflightModal(data);
-        if (data.ollama && data.ollama.running) {
-          shouldContinue = false;
+      try {
+        const data = await fetchSystemPreflight();
+        if (preflightDismissed || !preflightModal || preflightModal.classList.contains("hidden")) {
+          stopPreflightPolling();
+          return;
         }
-      }
-    } catch (_) {
-    } finally {
-      preflightPollInFlight = false;
-      if (shouldContinue && !preflightDismissed && !isAppWindowHidden() && preflightModal && !preflightModal.classList.contains("hidden")) {
-        preflightPollTimer = setTimeout(tickPreflight, 1500);
-      }
-    }
-  };
-
-  preflightPollTimer = setTimeout(tickPreflight, 1500);
+        if (data && data.success) {
+          showPreflightModal(data);
+          if (data.ollama && data.ollama.running) {
+            stopPreflightPolling();
+          }
+        }
+      } catch (_) {}
+    },
+  });
 }
 
 registerVisibilityListener((hidden) => {
@@ -22323,29 +22315,51 @@ async function startSoftwareUpdateDownload(options = {}) {
   }
 }
 
+let _updateProgressDomCache = null;
+
+function getUpdateProgressDom() {
+  if (_updateProgressDomCache) return _updateProgressDomCache;
+  _updateProgressDomCache = {
+    progressBar: document.getElementById("update-progress-bar"),
+    modalProgressBar: document.getElementById("modal-progress-bar"),
+    metricsLabel: document.getElementById("update-progress-metrics"),
+    modalMetrics: document.getElementById("modal-progress-metrics"),
+    progressLabel: document.getElementById("update-progress-label"),
+    modalProgressLabel: document.getElementById("modal-progress-label"),
+    floatingWidget: document.getElementById("floating-update-widget"),
+    floatingBar: document.getElementById("floating-update-bar-fill"),
+    floatingPct: document.getElementById("floating-update-pct"),
+    floatingBytes: document.getElementById("floating-update-bytes"),
+    floatingTitle: document.getElementById("floating-update-title"),
+    floatingRestartBtn: document.getElementById("btn-floating-update-restart"),
+    floatingPulse: document.getElementById("floating-update-pulse"),
+    headerPill: document.getElementById("header-update-pill"),
+    headerText: document.getElementById("header-update-text"),
+  };
+  return _updateProgressDomCache;
+}
+
 function applySoftwareUpdateState(state, currentVersion) {
   if (!state || typeof state !== "object") return;
 
-  // Elements
-  const progressBar = document.getElementById("update-progress-bar");
-  const modalProgressBar = document.getElementById("modal-progress-bar");
-  const metricsLabel = document.getElementById("update-progress-metrics");
-  const modalMetrics = document.getElementById("modal-progress-metrics");
-  const progressLabel = document.getElementById("update-progress-label");
-  const modalProgressLabel = document.getElementById("modal-progress-label");
-
-  // Floating widget elements
-  const floatingWidget = document.getElementById("floating-update-widget");
-  const floatingBar = document.getElementById("floating-update-bar-fill");
-  const floatingPct = document.getElementById("floating-update-pct");
-  const floatingBytes = document.getElementById("floating-update-bytes");
-  const floatingTitle = document.getElementById("floating-update-title");
-  const floatingRestartBtn = document.getElementById("btn-floating-update-restart");
-  const floatingPulse = document.getElementById("floating-update-pulse");
-
-  // Header pill
-  const headerPill = document.getElementById("header-update-pill");
-  const headerText = document.getElementById("header-update-text");
+  const isHidden = isAppWindowHidden();
+  const {
+    progressBar,
+    modalProgressBar,
+    metricsLabel,
+    modalMetrics,
+    progressLabel,
+    modalProgressLabel,
+    floatingWidget,
+    floatingBar,
+    floatingPct,
+    floatingBytes,
+    floatingTitle,
+    floatingRestartBtn,
+    floatingPulse,
+    headerPill,
+    headerText,
+  } = getUpdateProgressDom();
 
   const pct = state.percentage || 0;
   const mbDownloaded = (state.bytes_downloaded / (1024 * 1024)).toFixed(1);
@@ -22354,48 +22368,56 @@ function applySoftwareUpdateState(state, currentVersion) {
   const speed = state.speed_mbps ? `${state.speed_mbps} MB/s` : "Normal";
   const targetVer = state.target_version || (currentCachedUpdate?.latest_version) || "1.4.0-beta.1";
 
-  if (progressBar) progressBar.style.width = `${pct}%`;
-  if (modalProgressBar) modalProgressBar.style.width = `${pct}%`;
-  if (floatingBar) floatingBar.style.width = `${Math.max(pct, 2)}%`;
+  if (!isHidden) {
+    if (progressBar) progressBar.style.width = `${pct}%`;
+    if (modalProgressBar) modalProgressBar.style.width = `${pct}%`;
+    if (floatingBar) floatingBar.style.width = `${Math.max(pct, 2)}%`;
 
-  const metricsText = `${mbDownloaded} MB / ${dispTotal} MB (${pct}%) • ${speed}`;
-  if (metricsLabel) metricsLabel.textContent = metricsText;
-  if (modalMetrics) modalMetrics.textContent = `${pct}% (${mbDownloaded} MB / ${dispTotal} MB)`;
-  if (floatingPct) floatingPct.textContent = `${pct}%`;
-  if (floatingBytes) floatingBytes.textContent = `${mbDownloaded} / ${dispTotal} MB • ${speed}`;
+    const metricsText = `${mbDownloaded} MB / ${dispTotal} MB (${pct}%) • ${speed}`;
+    if (metricsLabel) metricsLabel.textContent = metricsText;
+    if (modalMetrics) modalMetrics.textContent = `${pct}% (${mbDownloaded} MB / ${dispTotal} MB)`;
+    if (floatingPct) floatingPct.textContent = `${pct}%`;
+    if (floatingBytes) floatingBytes.textContent = `${mbDownloaded} / ${dispTotal} MB • ${speed}`;
+  }
 
   if (state.status === "paused") {
     _isSoftwareUpdateActive = true;
     isSoftwareUpdatePaused = true;
-    updatePauseUI(true);
-    if (floatingTitle) floatingTitle.textContent = `⏸ Paused: HUGUR v${targetVer}`;
-    if (headerText) headerText.textContent = `⏸ HUGUR Update: ${pct}%`;
+    if (!isHidden) {
+      updatePauseUI(true);
+      if (floatingTitle) floatingTitle.textContent = `⏸ Paused: HUGUR v${targetVer}`;
+      if (headerText) headerText.textContent = `⏸ HUGUR Update: ${pct}%`;
+    }
     return;
   } else if (state.status === "downloading") {
     _isSoftwareUpdateActive = true;
     isSoftwareUpdatePaused = false;
-    updatePauseUI(false);
-    if (floatingTitle) floatingTitle.textContent = `Downloading HUGUR v${targetVer}...`;
-    if (floatingPct) {
-      floatingPct.classList.remove("text-accent", "text-success", "text-warning", "text-muted");
-      floatingPct.style.color = "";
+    if (!isHidden) {
+      updatePauseUI(false);
+      if (floatingTitle) floatingTitle.textContent = `Downloading HUGUR v${targetVer}...`;
+      if (floatingPct) {
+        floatingPct.classList.remove("text-accent", "text-success", "text-warning", "text-muted");
+        floatingPct.style.color = "";
+      }
+      if (floatingBar) floatingBar.style.background = "";
+      if (floatingPulse) {
+        floatingPulse.style.background = "";
+        floatingPulse.style.animation = "";
+      }
+      if (headerText) headerText.textContent = `HUGUR Update: ${pct}%`;
+      if (headerPill) headerPill.classList.remove("hidden");
+      if (floatingWidget && !floatingWidget.dataset.dismissed) floatingWidget.classList.remove("hidden");
     }
-    if (floatingBar) floatingBar.style.background = "";
-    if (floatingPulse) {
-      floatingPulse.style.background = "";
-      floatingPulse.style.animation = "";
-    }
-    if (headerText) headerText.textContent = `HUGUR Update: ${pct}%`;
-    if (headerPill) headerPill.classList.remove("hidden");
-    if (floatingWidget && !floatingWidget.dataset.dismissed) floatingWidget.classList.remove("hidden");
   }
 
   if (state.status === "verifying") {
     _isSoftwareUpdateActive = true;
-    if (progressLabel) progressLabel.textContent = "Verifying package signatures and SHA-256 digest...";
-    if (modalProgressLabel) modalProgressLabel.textContent = "Verifying signatures and digest...";
-    if (floatingTitle) floatingTitle.textContent = `Verifying HUGUR v${targetVer}...`;
-    if (headerText) headerText.textContent = "Verifying...";
+    if (!isHidden) {
+      if (progressLabel) progressLabel.textContent = "Verifying package signatures and SHA-256 digest...";
+      if (modalProgressLabel) modalProgressLabel.textContent = "Verifying signatures and digest...";
+      if (floatingTitle) floatingTitle.textContent = `Verifying HUGUR v${targetVer}...`;
+      if (headerText) headerText.textContent = "Verifying...";
+    }
   }
 
   if (state.verification) {
