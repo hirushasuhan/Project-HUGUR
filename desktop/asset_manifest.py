@@ -15,6 +15,7 @@ UI_FILES: tuple[str, ...] = (
     "theme_init.js",
     "tokens.css",
     "style.css",
+    "poller.js",
     "app.js",
     "keyboard_menu_helper.js",
     "manifest.json",
