@@ -2044,15 +2044,41 @@ def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
     }
 
 
+_OFFICE_DELIVERABLE_KEYS: Tuple[str, ...] = (
+    "plan",
+    "specialist_assets",
+    "code_updates",
+    "qa_verdict",
+    "explorer_findings",
+    "citations",
+    "critical_files",
+    "debug_report",
+    "nexus_runbook",
+    "learned_skill",
+)
+_OFFICE_DELTA_SCALAR_KEYS: Tuple[str, ...] = (
+    "current_handoff",
+    "execution_policy",
+    "task",
+    "cowork_task_id",
+    "error",
+)
+
+
+def _canonical_office_json(val: Any) -> str:
+    return json.dumps(val, sort_keys=True, ensure_ascii=False, default=str)
+
+
 def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
-    """Thread-safely merge live telemetry or final deliverables into _TEAM_RUNS."""
+    """Thread-safely merge full telemetry into _TEAM_RUNS and publish compact SSE deltas."""
     global _TEAM_LATEST_RUN_ID
-    clean_snap: Optional[Dict[str, Any]] = None
+    delta_payload: Optional[Dict[str, Any]] = None
     with _TEAM_RUNS_LOCK:
         entry = _TEAM_RUNS.setdefault(
             run_id,
             {
                 "run_id": run_id,
+                "seq": 0,
                 "status": "RUNNING",
                 "overall_progress_pct": 0,
                 "active_role": "project_manager",
@@ -2061,18 +2087,111 @@ def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
                 "roles": {},
                 "messages": [],
                 "raw_log": "",
+                "_office_seq": 0,
+                "_last_scalar_json": {},
+                "_last_role_json": {},
+                "_seen_msg_keys": set(),
+                "_last_section_json": {},
+                "_revisions": {
+                    "tickets": 0,
+                    "budget": 0,
+                    "office_control": 0,
+                    "deliverables": 0,
+                },
             },
         )
-        entry.update(patch)
+        for pk, pv in patch.items():
+            if not str(pk).startswith("_"):
+                entry[pk] = pv
+        seq = int(entry.get("_office_seq", 0)) + 1
+        entry["_office_seq"] = seq
+        entry["seq"] = seq
         entry["run_id"] = run_id
         _TEAM_LATEST_RUN_ID = run_id
         if len(_TEAM_RUNS) > 25:
             oldest = next(iter(_TEAM_RUNS))
             if oldest != run_id:
                 _TEAM_RUNS.pop(oldest, None)
-        clean_snap = {k: v for k, v in entry.items() if not str(k).startswith("_")}
-    if clean_snap is not None:
-        _bridge_event_bus.publish("office", {"success": True, **clean_snap})
+
+        last_scalar_json: Dict[str, str] = entry.setdefault("_last_scalar_json", {})
+        last_role_json: Dict[str, str] = entry.setdefault("_last_role_json", {})
+        seen_msg_keys: set[str] = entry.setdefault("_seen_msg_keys", set())
+        last_section_json: Dict[str, str] = entry.setdefault("_last_section_json", {})
+        revisions: Dict[str, int] = entry.setdefault(
+            "_revisions",
+            {
+                "tickets": 0,
+                "budget": 0,
+                "office_control": 0,
+                "deliverables": 0,
+            },
+        )
+
+        delta_payload = {
+            "success": True,
+            "delta": True,
+            "run_id": run_id,
+            "seq": seq,
+            "status": entry.get("status", "RUNNING"),
+            "overall_progress_pct": int(entry.get("overall_progress_pct") or 0),
+            "active_role": entry.get("active_role") or "project_manager",
+        }
+
+        for sk in _OFFICE_DELTA_SCALAR_KEYS:
+            val = entry.get(sk)
+            s_json = _canonical_office_json(val)
+            if last_scalar_json.get(sk) != s_json:
+                last_scalar_json[sk] = s_json
+                if val is not None or sk == "current_handoff":
+                    delta_payload[sk] = copy.deepcopy(val)
+
+        roles = entry.get("roles")
+        if isinstance(roles, dict):
+            roles_patch: Dict[str, Any] = {}
+            for rid, r_val in roles.items():
+                r_json = _canonical_office_json(r_val)
+                if last_role_json.get(rid) != r_json:
+                    last_role_json[rid] = r_json
+                    roles_patch[rid] = copy.deepcopy(r_val)
+            if roles_patch:
+                delta_payload["roles_patch"] = roles_patch
+
+        msgs = entry.get("messages")
+        if isinstance(msgs, list) and msgs:
+            new_msgs: List[Any] = []
+            for m in msgs:
+                if isinstance(m, dict) and m.get("id") is not None:
+                    m_key = f"id:{m.get('id')}"
+                else:
+                    m_key = _canonical_office_json(m)
+                if m_key not in seen_msg_keys:
+                    seen_msg_keys.add(m_key)
+                    new_msgs.append(copy.deepcopy(m))
+            if new_msgs:
+                delta_payload["messages_append"] = new_msgs
+
+        for sec in ("tickets", "budget", "office_control"):
+            sec_val = entry.get(sec)
+            if sec_val:
+                sec_json = _canonical_office_json(sec_val)
+                if last_section_json.get(sec) != sec_json:
+                    last_section_json[sec] = sec_json
+                    revisions[sec] = int(revisions.get(sec, 0)) + 1
+                    if sec in ("tickets", "budget"):
+                        delta_payload[sec] = copy.deepcopy(sec_val)
+
+        deliv_obj = {dk: entry[dk] for dk in _OFFICE_DELIVERABLE_KEYS if entry.get(dk)}
+        if deliv_obj:
+            deliv_json = _canonical_office_json(deliv_obj)
+            if last_section_json.get("deliverables") != deliv_json:
+                last_section_json["deliverables"] = deliv_json
+                revisions["deliverables"] = int(revisions.get("deliverables", 0)) + 1
+                delta_payload["deliverables_keys"] = sorted(deliv_obj.keys())
+
+        delta_payload["revisions"] = dict(revisions)
+        entry["revisions"] = dict(revisions)
+    if delta_payload is not None:
+        _bridge_event_bus.publish("office", delta_payload)
 
 
 _MAX_STATUS_SSE_CLIENTS = 16
@@ -2138,11 +2257,14 @@ class BridgeEventBus:
     SSE clients cannot block inference or background worker threads.
     """
 
-    def __init__(self, max_events: int = 256) -> None:
+    def __init__(
+        self, max_events: int = 256, max_office_events_per_run: int = 8
+    ) -> None:
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
         self._seq: int = 0
         self._events: deque = deque(maxlen=max_events)
+        self._max_office_events_per_run: int = max(1, int(max_office_events_per_run))
         self._active_clients: int = 0
         self._closed: bool = False
 
@@ -2152,6 +2274,23 @@ class BridgeEventBus:
         with self.lock:
             self._seq += 1
             seq = self._seq
+            if ev_type == "office" and isinstance(data, dict) and data.get("run_id"):
+                target_run = data.get("run_id")
+                same_run_seqs = [
+                    e_seq
+                    for e_seq, e_type, e_data, _ in self._events
+                    if e_type == "office"
+                    and isinstance(e_data, dict)
+                    and e_data.get("run_id") == target_run
+                ]
+                keep_prior = max(0, self._max_office_events_per_run - 1)
+                overflow = len(same_run_seqs) - keep_prior
+                if overflow > 0:
+                    drop_seqs = set(same_run_seqs[:overflow])
+                    self._events = deque(
+                        (item for item in self._events if item[0] not in drop_seqs),
+                        maxlen=self._events.maxlen,
+                    )
             self._events.append((seq, str(ev_type), data, bool(background_eligible)))
             self.cond.notify_all()
             return seq
@@ -3723,6 +3862,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/models/import_gguf"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/storage"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/switch"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/eject"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/save_model"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/delete_model"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/add_key"): _WORKSPACE_FREE_POLICY,
@@ -4343,6 +4483,232 @@ def set_current_model(m: str) -> None:
         set_active_cloud_model(m)
 
 
+_VIRTUAL_MODEL_PRESETS = {"auto", "auto:fast", "auto:smart", "fusion"}
+_MODEL_PRELOAD_LOCK = threading.Lock()
+_LOADING_MODEL_NAME: Optional[str] = None
+_LOADING_MODEL_RUNTIME: Optional[str] = None
+_LOADING_MODEL_STARTED_AT: float = 0.0
+_LOADING_MODEL_TTL_SEC: float = 180.0
+_LOADING_MODEL_GENERATION: int = 0
+_PRELOAD_WORKER_ACTIVE: bool = False
+_PRELOAD_WORKER_THREAD: Optional[threading.Thread] = None
+_PENDING_PRELOAD_REQUEST: Optional[Tuple[int, str, str, Optional[Path]]] = None
+
+
+def _model_names_match(a: str, b: str) -> bool:
+    """Preload-scoped case-insensitive model name comparison normalizing ':latest'."""
+    na = (a or "").strip().lower()
+    nb = (b or "").strip().lower()
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    if ":" not in na and f"{na}:latest" == nb:
+        return True
+    if ":" not in nb and f"{nb}:latest" == na:
+        return True
+    return False
+
+
+def _validate_model_name_param(m: str) -> Tuple[bool, str]:
+    """Rejects control characters or oversized model identifiers."""
+    if len(m) > 200:
+        return False, "Model name exceeds maximum length."
+    if any(ord(c) < 32 or ord(c) == 127 for c in m):
+        return False, "Control characters rejected in model name."
+    return True, ""
+
+
+def _get_loading_model() -> Optional[str]:
+    """Returns the model name currently warming into VRAM/RAM, or None."""
+    global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
+    with _MODEL_PRELOAD_LOCK:
+        if (
+            _LOADING_MODEL_NAME
+            and (time.time() - _LOADING_MODEL_STARTED_AT) > _LOADING_MODEL_TTL_SEC
+        ):
+            _LOADING_MODEL_NAME = None
+            _LOADING_MODEL_RUNTIME = None
+            _LOADING_MODEL_STARTED_AT = 0.0
+        return _LOADING_MODEL_NAME
+
+
+def _clear_loading_model(
+    expected_model: Optional[str] = None,
+    expected_generation: Optional[int] = None,
+    expected_runtime: Optional[str] = None,
+) -> bool:
+    """Clears loading_model state unconditionally or only if generation/model/runtime matches."""
+    global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
+    global _LOADING_MODEL_GENERATION, _PENDING_PRELOAD_REQUEST
+    with _MODEL_PRELOAD_LOCK:
+        if expected_generation is not None:
+            if _LOADING_MODEL_GENERATION != expected_generation:
+                return False
+            _LOADING_MODEL_NAME = None
+            _LOADING_MODEL_RUNTIME = None
+            _LOADING_MODEL_STARTED_AT = 0.0
+            return True
+        if expected_model is None and expected_runtime is None:
+            _LOADING_MODEL_NAME = None
+            _LOADING_MODEL_RUNTIME = None
+            _LOADING_MODEL_STARTED_AT = 0.0
+            _PENDING_PRELOAD_REQUEST = None
+            _LOADING_MODEL_GENERATION += 1
+            return True
+        if expected_model is not None:
+            if _LOADING_MODEL_NAME and _model_names_match(
+                _LOADING_MODEL_NAME, expected_model
+            ):
+                _LOADING_MODEL_NAME = None
+                _LOADING_MODEL_RUNTIME = None
+                _LOADING_MODEL_STARTED_AT = 0.0
+                _LOADING_MODEL_GENERATION += 1
+                if _PENDING_PRELOAD_REQUEST and _model_names_match(
+                    _PENDING_PRELOAD_REQUEST[1], expected_model
+                ):
+                    _PENDING_PRELOAD_REQUEST = None
+                return True
+            return False
+        if _LOADING_MODEL_NAME and _LOADING_MODEL_RUNTIME == expected_runtime:
+            _LOADING_MODEL_NAME = None
+            _LOADING_MODEL_RUNTIME = None
+            _LOADING_MODEL_STARTED_AT = 0.0
+            _LOADING_MODEL_GENERATION += 1
+            if (
+                _PENDING_PRELOAD_REQUEST
+                and _PENDING_PRELOAD_REQUEST[2] == expected_runtime
+            ):
+                _PENDING_PRELOAD_REQUEST = None
+            return True
+        return False
+
+
+def _resolve_local_model_runtime(
+    model_name: str,
+    sidecar_mgr: Optional[SidecarRuntimeManager] = None,
+) -> Tuple[str, Optional[Path]]:
+    """Classifies model_name as ('ollama', None), ('llama.cpp', Path), or ('non_local', None)."""
+    clean = (model_name or "").strip()
+    if not clean or clean.lower() in _VIRTUAL_MODEL_PRESETS or is_cloud_model(clean):
+        return "non_local", None
+    mgr = sidecar_mgr or _get_active_sidecar_manager()
+    try:
+        for entry in mgr.list_installed_gguf_models():
+            if _model_names_match(str(entry.get("name") or ""), clean):
+                p = Path(str(entry.get("path") or ""))
+                return "llama.cpp", p if p.is_file() else None
+    except Exception as exc:
+        append_log(
+            f"[Preload] Failed to inspect installed GGUF models for '{clean}': {exc}"
+        )
+    if "ternary-bonsai" in clean.lower() or clean.lower().endswith(".gguf"):
+        return "llama.cpp", None
+    return "ollama", None
+
+
+def _preload_local_model_worker(
+    model_name: str, runtime: str, gguf_path: Optional[Path]
+) -> None:
+    """Background worker that warms local model weights into VRAM/RAM."""
+    try:
+        if runtime == "llama.cpp":
+            mgr = _get_active_sidecar_manager()
+            mgr.ensure_llama_server(model_path=gguf_path, timeout=90.0)
+        elif runtime == "ollama":
+            payload = json.dumps(
+                {"model": model_name, "prompt": "", "stream": False}
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                "http://127.0.0.1:11434/api/generate",
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": "HUGUR-Preload/1.0",
+                },
+                method="POST",
+            )
+            with net_guard.guarded_urlopen(req, timeout=120.0, allow_loopback=True):
+                pass
+    except Exception as exc:
+        append_log(f"[Preload] Failed to warm model '{model_name}' ({runtime}): {exc}")
+
+
+def _preload_coordinator_loop() -> None:
+    """Single-flight bounded preload loop: runs one warm at a time and coalesces switches."""
+    global _PRELOAD_WORKER_ACTIVE, _PRELOAD_WORKER_THREAD, _PENDING_PRELOAD_REQUEST
+    try:
+        while True:
+            with _MODEL_PRELOAD_LOCK:
+                req = _PENDING_PRELOAD_REQUEST
+                _PENDING_PRELOAD_REQUEST = None
+                if req is None:
+                    _PRELOAD_WORKER_ACTIVE = False
+                    _PRELOAD_WORKER_THREAD = None
+                    return
+                gen, model_name, runtime, gguf_path = req
+            try:
+                _preload_local_model_worker(model_name, runtime, gguf_path)
+            except Exception as exc:
+                append_log(
+                    f"[Preload] Coordinator error for '{model_name}' ({runtime}): {exc}"
+                )
+            finally:
+                _clear_loading_model(expected_generation=gen)
+    finally:
+        with _MODEL_PRELOAD_LOCK:
+            _PRELOAD_WORKER_ACTIVE = False
+            _PRELOAD_WORKER_THREAD = None
+
+
+def _start_async_model_preload(model_name: str) -> bool:
+    """Starts bounded single-flight async weight warming for a local Ollama or llama.cpp model."""
+    global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
+    global _LOADING_MODEL_GENERATION
+    global _PRELOAD_WORKER_ACTIVE, _PRELOAD_WORKER_THREAD, _PENDING_PRELOAD_REQUEST
+    runtime, gguf_path = _resolve_local_model_runtime(model_name)
+    if runtime == "non_local":
+        return False
+    spawn_thread: Optional[threading.Thread] = None
+    with _MODEL_PRELOAD_LOCK:
+        if (
+            _PRELOAD_WORKER_ACTIVE
+            and _LOADING_MODEL_NAME
+            and _model_names_match(_LOADING_MODEL_NAME, model_name)
+            and _PENDING_PRELOAD_REQUEST is None
+        ):
+            _LOADING_MODEL_STARTED_AT = time.time()
+            return True
+        _LOADING_MODEL_GENERATION += 1
+        gen = _LOADING_MODEL_GENERATION
+        _LOADING_MODEL_NAME = model_name
+        _LOADING_MODEL_RUNTIME = runtime
+        _LOADING_MODEL_STARTED_AT = time.time()
+        _PENDING_PRELOAD_REQUEST = (gen, model_name, runtime, gguf_path)
+        if not _PRELOAD_WORKER_ACTIVE:
+            _PRELOAD_WORKER_ACTIVE = True
+            spawn_thread = threading.Thread(
+                target=_preload_coordinator_loop,
+                name="hugur_model_preload",
+                daemon=True,
+            )
+            _PRELOAD_WORKER_THREAD = spawn_thread
+    if spawn_thread is not None:
+        try:
+            spawn_thread.start()
+        except Exception:
+            with _MODEL_PRELOAD_LOCK:
+                _PRELOAD_WORKER_ACTIVE = False
+                _PRELOAD_WORKER_THREAD = None
+                _PENDING_PRELOAD_REQUEST = None
+                if _LOADING_MODEL_GENERATION == gen:
+                    _LOADING_MODEL_NAME = None
+                    _LOADING_MODEL_RUNTIME = None
+                    _LOADING_MODEL_STARTED_AT = 0.0
+            raise
+    return True
+
+
 _CURRENT_ACTIVE_OLLAMA_PATH: Optional[str] = None
 _OLLAMA_BOOT_LOCK = threading.Lock()
 _OLLAMA_BOOT_THREAD: Optional[threading.Thread] = None
@@ -4530,32 +4896,6 @@ def load_projects_data() -> Dict[str, Any]:
 def save_projects_data(data: Dict[str, Any]) -> None:
     cfg = get_projects_config_path()
     cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-
-
-def _resolve_registered_project_dir(p_str: str) -> Optional[Path]:
-    """Resolve p_str and verify it equals or is contained within a registered project root."""
-    raw = (p_str or "").strip()
-    if not raw:
-        return None
-    try:
-        candidate = Path(os.path.expanduser(raw)).resolve()
-    except (OSError, ValueError):
-        return None
-
-    data = load_projects_data()
-    for entry in data.get("projects", []):
-        if not isinstance(entry, dict):
-            continue
-        reg_str = str(entry.get("path") or "").strip()
-        if not reg_str:
-            continue
-        try:
-            reg_root = Path(os.path.expanduser(reg_str)).resolve()
-        except (OSError, ValueError):
-            continue
-        if candidate == reg_root or candidate.is_relative_to(reg_root):
-            return candidate
-    return None
 
 
 def get_current_project_path() -> str:
@@ -11918,6 +12258,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "/keyboard_menu_helper.js",
             "/mcp_app_host.js",
             "/openui_host.js",
+            "/poller.js",
         ):
             js_file = ui_dir / path.lstrip("/")
             if js_file.is_file():
@@ -12526,6 +12867,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 sidecar_mgr=_get_active_sidecar_manager(),
                 include_top_apps=inc_apps,
             )
+            st_mem["loading_model"] = _get_loading_model()
             self._send_json({"success": True, **st_mem})
         # 11b. Model Storage Path & Telemetry
         elif path == "/api/models/storage":
@@ -13553,44 +13895,103 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                                 "created": False,
                             }
                         )
-        # 3. Model Switch
+        # 3. Model Switch (with optional async local preload)
         elif path == "/api/models/switch":
-            m = body.get("model", "").strip()
-            if m:
-                prev_m = get_current_model()
-                set_current_model(m)
-                try:
-                    if prev_m and prev_m.lower() != m.lower():
-                        active_sc = _get_active_sidecar_manager()
-                        gguf_names = {
-                            gm["name"].lower()
-                            for gm in active_sc.list_installed_gguf_models()
-                        }
-                        pref_rt = _gguf_indexer.get_model_runtime(
-                            m.lower(), default="llama.cpp"
-                        )
-                        target_engine = (
-                            "llama.cpp"
-                            if (
-                                m.lower().startswith("ternary-bonsai")
-                                or (m.lower() in gguf_names and pref_rt != "ollama")
-                            )
-                            else "ollama"
-                        )
-                        memory_optimizer.prepare_memory_for_engine(
-                            target_engine, sidecar_mgr=active_sc, target_model=m
-                        )
-                except Exception:
-                    _log.debug(
-                        "PAIBridgeHandler.do_POST /api/models/switch memory prep suppressed",
-                        exc_info=True,
-                    )
-                self._send_json({"success": True, "active_model": m})
-            else:
+            m = str(body.get("model") or "").strip()
+            preload = bool(body.get("preload", False))
+            if not m:
                 self._send_json(
                     {"success": False, "error": "Model name required"}, status=400
                 )
-        # 3b. Unified Model Hub POST endpoints (Watch Folders, Reindex, Download Queue)
+            else:
+                ok_m, err_m = _validate_model_name_param(m)
+                if not ok_m:
+                    self._send_json({"success": False, "error": err_m}, status=400)
+                else:
+                    prev_m = get_current_model()
+                    set_current_model(m)
+                    try:
+                        if prev_m and prev_m.lower() != m.lower():
+                            active_sc = _get_active_sidecar_manager()
+                            gguf_names = {
+                                gm["name"].lower()
+                                for gm in active_sc.list_installed_gguf_models()
+                            }
+                            pref_rt = _gguf_indexer.get_model_runtime(
+                                m.lower(), default="llama.cpp"
+                            )
+                            target_engine = (
+                                "llama.cpp"
+                                if (
+                                    m.lower().startswith("ternary-bonsai")
+                                    or (m.lower() in gguf_names and pref_rt != "ollama")
+                                )
+                                else "ollama"
+                            )
+                            memory_optimizer.prepare_memory_for_engine(
+                                target_engine, sidecar_mgr=active_sc, target_model=m
+                            )
+                    except Exception:
+                        _log.debug(
+                            "PAIBridgeHandler.do_POST /api/models/switch memory prep suppressed",
+                            exc_info=True,
+                        )
+                    preloading = _start_async_model_preload(m) if preload else False
+                    self._send_json(
+                        {
+                            "success": True,
+                            "active_model": m,
+                            "preloading": preloading,
+                            "loading_model": _get_loading_model(),
+                        }
+                    )
+        # 3b. Targeted Resident Model Eject / Sidecar Stop
+        elif path == "/api/models/eject":
+            eject_all = bool(body.get("eject_all", False))
+            engine = str(body.get("engine") or "ollama").strip().lower()
+            model_name = str(body.get("model") or "").strip()
+            if not eject_all and engine not in ("ollama", "llama.cpp"):
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Unsupported engine; expected 'ollama' or 'llama.cpp'.",
+                    },
+                    status=400,
+                )
+            elif not eject_all and engine == "ollama" and not model_name:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Model name required for targeted Ollama eviction.",
+                    },
+                    status=400,
+                )
+            elif model_name and (
+                len(model_name) > 256 or any(ord(c) < 32 for c in model_name)
+            ):
+                self._send_json(
+                    {"success": False, "error": "Invalid model name."}, status=400
+                )
+            else:
+                res_eject = memory_optimizer.eject_resident_model(
+                    model=model_name,
+                    engine=engine,
+                    eject_all=eject_all,
+                    sidecar_mgr=_get_active_sidecar_manager(),
+                )
+                if eject_all:
+                    _clear_loading_model()
+                elif model_name:
+                    _clear_loading_model(expected_model=model_name)
+                else:
+                    _clear_loading_model(expected_runtime=engine)
+                if isinstance(res_eject.get("status"), dict):
+                    res_eject["status"]["loading_model"] = _get_loading_model()
+                    _bridge_event_bus.publish(
+                        "memory", {"success": True, **res_eject["status"]}
+                    )
+                self._send_json({"success": True, **res_eject})
+        # 3c. Unified Model Hub POST endpoints (Watch Folders, Reindex, Download Queue)
         elif path == "/api/hub/watch_folders":
             action = str(body.get("action") or "add").strip().lower()
             if action == "add":
@@ -18702,7 +19103,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "messages": fipa_events,
                 "raw_log": "\n".join(messages_log),
             }
-            _store_team_run_snapshot(run_id, payload)
+            _store_team_run_snapshot(
+                run_id,
+                {k: v for k, v in payload.items() if k != "office_state"},
+            )
             if cowork_task_id:
                 try:
                     code_updates = res.get("code_updates")
