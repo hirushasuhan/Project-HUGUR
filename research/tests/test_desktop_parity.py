@@ -651,8 +651,9 @@ class TestAssetManifestParity(unittest.TestCase):
         from desktop import asset_manifest
 
         self.assertIsInstance(asset_manifest.UI_FILES, tuple)
-        self.assertEqual(len(asset_manifest.UI_FILES), 14)
-        self.assertEqual(len(set(asset_manifest.UI_FILES)), 14)
+        self.assertEqual(len(asset_manifest.UI_FILES), 15)
+        self.assertEqual(len(set(asset_manifest.UI_FILES)), 15)
+        self.assertIn("a11y_live.js", asset_manifest.UI_FILES)
         self.assertIn("poller.js", asset_manifest.UI_FILES)
         self.assertIn("keyboard_menu_helper.js", asset_manifest.UI_FILES)
         self.assertIn("markdown_core.js", asset_manifest.UI_FILES)
