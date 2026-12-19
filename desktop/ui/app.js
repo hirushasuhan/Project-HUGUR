@@ -4449,6 +4449,7 @@ const CHAT_DB_VERSION = 1;
 const CHAT_STORE_META = "session_meta";
 const CHAT_STORE_MESSAGES = "session_messages";
 const LEGACY_CHAT_SESSIONS_KEY = "pai_chat_sessions";
+const LEGACY_TOMBSTONES_KEY = "pai_chat_legacy_tombstones";
 const ACTIVE_CHAT_SESSION_KEY = "pai_active_chat_session_id";
 const FALLBACK_ACTIVE_SESSION_KEY = "pai_active_chat_session_fallback";
 const CHAT_SAVE_DEBOUNCE_MS = 250;
@@ -4465,6 +4466,10 @@ const chatHistoryStore = (() => {
   const dirtySessionIds = new Set();
   let debounceTimer = null;
   let pendingFlushPromise = Promise.resolve();
+  let mutationSeq = 0;
+  let lastClearSeq = 0;
+  const deletedSessionSeq = new Map();
+  let inFlightDestructiveOps = 0;
   let lastErrorToastAt = 0;
 
   function reportStorageError(action, err) {
@@ -4475,6 +4480,99 @@ const chatHistoryStore = (() => {
       lastErrorToastAt = now;
       showToast(`Chat history ${action} failed: ${detail}`, "error");
     }
+  }
+
+  function hasLegacyRecoveryKey() {
+    try {
+      return localStorage.getItem(LEGACY_CHAT_SESSIONS_KEY) !== null;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function readLegacyTombstones() {
+    try {
+      const raw = localStorage.getItem(LEGACY_TOMBSTONES_KEY);
+      if (!raw) return { clearedAll: false, deletedIds: new Set() };
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") {
+        return { clearedAll: false, deletedIds: new Set() };
+      }
+      const deletedIds = new Set(
+        Array.isArray(parsed.deletedIds)
+          ? parsed.deletedIds.filter((id) => typeof id === "string" && id.length > 0)
+          : []
+      );
+      return {
+        clearedAll: parsed.clearedAll === true,
+        deletedIds,
+      };
+    } catch (_) {
+      return { clearedAll: false, deletedIds: new Set() };
+    }
+  }
+
+  function writeLegacyTombstones(tombstones) {
+    try {
+      localStorage.setItem(
+        LEGACY_TOMBSTONES_KEY,
+        JSON.stringify({
+          clearedAll: Boolean(tombstones.clearedAll),
+          deletedIds: tombstones.clearedAll ? [] : Array.from(tombstones.deletedIds),
+        })
+      );
+    } catch (err) {
+      reportStorageError("tombstone save", err);
+    }
+  }
+
+  function recordLegacyDeletedSession(sessionId) {
+    if (!sessionId || !hasLegacyRecoveryKey()) return;
+    const tombstones = readLegacyTombstones();
+    if (tombstones.clearedAll) return;
+    tombstones.deletedIds.add(sessionId);
+    writeLegacyTombstones(tombstones);
+  }
+
+  function recordLegacyClearedAll() {
+    if (!hasLegacyRecoveryKey()) return;
+    writeLegacyTombstones({ clearedAll: true, deletedIds: new Set() });
+  }
+
+  function clearLegacyTombstones() {
+    try {
+      localStorage.removeItem(LEGACY_TOMBSTONES_KEY);
+    } catch (_) {}
+  }
+
+  function filterLegacySessionsWithTombstones(validSessions, tombstones = readLegacyTombstones()) {
+    if (tombstones.clearedAll) return [];
+    if (tombstones.deletedIds.size === 0) return validSessions;
+    return validSessions.filter((s) => !tombstones.deletedIds.has(s.id));
+  }
+
+  function hydrateFallbackActiveSession(tombstones = readLegacyTombstones()) {
+    try {
+      const rawFallback = localStorage.getItem(FALLBACK_ACTIVE_SESSION_KEY);
+      if (!rawFallback) return;
+      const parsed = JSON.parse(rawFallback);
+      if (!parsed || typeof parsed !== "object" || typeof parsed.id !== "string" || !parsed.id) {
+        return;
+      }
+      if (tombstones && tombstones.deletedIds.has(parsed.id)) {
+        return;
+      }
+      memoryMeta.set(parsed.id, toMetaRecord(parsed));
+      memoryMessages.set(parsed.id, Array.isArray(parsed.messages) ? parsed.messages : []);
+    } catch (_) {}
+  }
+
+  function isWriteStillValid(sessionId, writeSeq) {
+    if (!sessionId) return false;
+    if (lastClearSeq > writeSeq) return false;
+    const delSeq = deletedSessionSeq.get(sessionId) || 0;
+    if (delSeq > writeSeq) return false;
+    return chatSessions.some((s) => s && s.id === sessionId);
   }
 
   function toMetaRecord(session) {
@@ -4603,10 +4701,11 @@ const chatHistoryStore = (() => {
     const validSessions = parsed.filter(
       (s) => s && typeof s === "object" && typeof s.id === "string" && s.id.length > 0
     );
+    const sessionsToMigrate = filterLegacySessionsWithTombstones(validSessions);
 
     if (!db) {
       // IndexedDB unavailable: hydrate in-memory fallback without deleting legacy localStorage key
-      validSessions.forEach((s) => {
+      sessionsToMigrate.forEach((s) => {
         memoryMeta.set(s.id, toMetaRecord(s));
         memoryMessages.set(s.id, Array.isArray(s.messages) ? s.messages : []);
       });
@@ -4617,6 +4716,7 @@ const chatHistoryStore = (() => {
       try {
         localStorage.removeItem(LEGACY_CHAT_SESSIONS_KEY);
       } catch (_) {}
+      clearLegacyTombstones();
       return { migrated: true };
     }
 
@@ -4625,7 +4725,7 @@ const chatHistoryStore = (() => {
         const tx = db.transaction([CHAT_STORE_META, CHAT_STORE_MESSAGES], "readwrite");
         const metaStore = tx.objectStore(CHAT_STORE_META);
         const msgStore = tx.objectStore(CHAT_STORE_MESSAGES);
-        for (const s of validSessions) {
+        for (const s of sessionsToMigrate) {
           metaStore.put(toMetaRecord(s));
           msgStore.put({
             sessionId: s.id,
@@ -4640,12 +4740,13 @@ const chatHistoryStore = (() => {
       }
     });
 
-    // Only remove legacy key after migration transaction succeeds
+    // Only remove legacy key and tombstones after migration transaction succeeds
     try {
       localStorage.removeItem(LEGACY_CHAT_SESSIONS_KEY);
     } catch (err) {
       reportStorageError("legacy cleanup", err);
     }
+    clearLegacyTombstones();
     return { migrated: true };
   }
 
@@ -4655,37 +4756,34 @@ const chatHistoryStore = (() => {
       await migrateLegacyLocalStorage(db);
     } catch (err) {
       reportStorageError("legacy migration", err);
-      // Preserve legacy key on failure and hydrate in-memory so user does not lose history
+      // Preserve legacy key on failure and hydrate in-memory (respecting tombstones) so user does not lose history
+      const tombstones = readLegacyTombstones();
       try {
         const raw = localStorage.getItem(LEGACY_CHAT_SESSIONS_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed)) {
-            return parsed
-              .filter((s) => s && typeof s === "object" && s.id)
-              .map((s) => ({
-                ...toMetaRecord(s),
-                messages: Array.isArray(s.messages) ? s.messages : [],
-                _messagesLoaded: true,
-              }));
+            const validSessions = parsed.filter(
+              (s) => s && typeof s === "object" && typeof s.id === "string" && s.id.length > 0
+            );
+            const surviving = filterLegacySessionsWithTombstones(validSessions, tombstones);
+            surviving.forEach((s) => {
+              memoryMeta.set(s.id, toMetaRecord(s));
+              memoryMessages.set(s.id, Array.isArray(s.messages) ? s.messages : []);
+            });
           }
         }
       } catch (_) {}
+      hydrateFallbackActiveSession(tombstones);
+      return sortSessionMetas(Array.from(memoryMeta.values())).map((m) => ({
+        ...m,
+        messages: memoryMessages.get(m.id) || [],
+        _messagesLoaded: true,
+      }));
     }
 
     if (!db) {
-      if (memoryMeta.size === 0) {
-        try {
-          const rawFallback = localStorage.getItem(FALLBACK_ACTIVE_SESSION_KEY);
-          if (rawFallback) {
-            const parsed = JSON.parse(rawFallback);
-            if (parsed && parsed.id) {
-              memoryMeta.set(parsed.id, toMetaRecord(parsed));
-              memoryMessages.set(parsed.id, Array.isArray(parsed.messages) ? parsed.messages : []);
-            }
-          }
-        } catch (_) {}
-      }
+      hydrateFallbackActiveSession(readLegacyTombstones());
       return sortSessionMetas(Array.from(memoryMeta.values())).map((m) => ({
         ...m,
         messages: null,
@@ -4734,10 +4832,13 @@ const chatHistoryStore = (() => {
     });
   }
 
-  function writeSessionsWithDb(db, sessionsToWrite) {
+  function writeSessionsWithDb(db, sessionsToWrite, writeSeq) {
     if (!sessionsToWrite || sessionsToWrite.length === 0) return Promise.resolve();
+    const validToWrite = sessionsToWrite.filter((s) => s && isWriteStillValid(s.id, writeSeq));
+    if (validToWrite.length === 0) return Promise.resolve();
+
     if (!db) {
-      for (const s of sessionsToWrite) {
+      for (const s of validToWrite) {
         memoryMeta.set(s.id, toMetaRecord(s));
         if (s._messagesLoaded || Array.isArray(s.messages)) {
           memoryMessages.set(s.id, Array.isArray(s.messages) ? s.messages : []);
@@ -4754,7 +4855,7 @@ const chatHistoryStore = (() => {
         const tx = db.transaction([CHAT_STORE_META, CHAT_STORE_MESSAGES], "readwrite");
         const metaStore = tx.objectStore(CHAT_STORE_META);
         const msgStore = tx.objectStore(CHAT_STORE_MESSAGES);
-        for (const s of sessionsToWrite) {
+        for (const s of validToWrite) {
           metaStore.put(toMetaRecord(s));
           if (s._messagesLoaded || Array.isArray(s.messages)) {
             msgStore.put({
@@ -4817,9 +4918,12 @@ const chatHistoryStore = (() => {
       return pendingFlushPromise;
     }
 
-    // Start IDB transaction synchronously if DB is already open (critical for pagehide/beforeunload)
-    if (cachedDb) {
-      const txPromise = writeSessionsWithDb(cachedDb, sessionsToWrite).catch((err) => {
+    const writeSeq = ++mutationSeq;
+
+    // Start IDB transaction synchronously if DB is already open and no delete/clear is in-flight
+    // (critical for pagehide/beforeunload)
+    if (cachedDb && inFlightDestructiveOps === 0) {
+      const txPromise = writeSessionsWithDb(cachedDb, sessionsToWrite, writeSeq).catch((err) => {
         reportStorageError("save", err);
       });
       pendingFlushPromise = pendingFlushPromise.catch(() => {}).then(() => txPromise);
@@ -4829,7 +4933,7 @@ const chatHistoryStore = (() => {
     pendingFlushPromise = pendingFlushPromise
       .catch(() => {})
       .then(() => openDb())
-      .then((db) => writeSessionsWithDb(db, sessionsToWrite))
+      .then((db) => writeSessionsWithDb(db, sessionsToWrite, writeSeq))
       .catch((err) => {
         reportStorageError("save", err);
       });
@@ -4838,13 +4942,14 @@ const chatHistoryStore = (() => {
 
   async function deleteSession(sessionId) {
     if (!sessionId) return;
+    const delSeq = ++mutationSeq;
+    deletedSessionSeq.set(sessionId, delSeq);
     dirtySessionIds.delete(sessionId);
     memoryMeta.delete(sessionId);
     memoryMessages.delete(sessionId);
-    await flushDirty();
+    recordLegacyDeletedSession(sessionId);
 
-    const db = await openDb();
-    if (!db) {
+    const removeFallbackIfMatching = () => {
       try {
         const rawFallback = localStorage.getItem(FALLBACK_ACTIVE_SESSION_KEY);
         if (rawFallback) {
@@ -4854,21 +4959,39 @@ const chatHistoryStore = (() => {
           }
         }
       } catch (_) {}
-      return;
-    }
+    };
+    removeFallbackIfMatching();
 
-    try {
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction([CHAT_STORE_META, CHAT_STORE_MESSAGES], "readwrite");
-        tx.objectStore(CHAT_STORE_META).delete(sessionId);
-        tx.objectStore(CHAT_STORE_MESSAGES).delete(sessionId);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error || new Error("Failed to delete session"));
-        tx.onabort = () => reject(tx.error || new Error("Delete transaction aborted"));
+    inFlightDestructiveOps += 1;
+    const prevOp = flushDirty().catch(() => {});
+    const deleteOp = prevOp
+      .then(async () => {
+        memoryMeta.delete(sessionId);
+        memoryMessages.delete(sessionId);
+        removeFallbackIfMatching();
+
+        const db = await openDb();
+        if (!db) return;
+
+        try {
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction([CHAT_STORE_META, CHAT_STORE_MESSAGES], "readwrite");
+            tx.objectStore(CHAT_STORE_META).delete(sessionId);
+            tx.objectStore(CHAT_STORE_MESSAGES).delete(sessionId);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error || new Error("Failed to delete session"));
+            tx.onabort = () => reject(tx.error || new Error("Delete transaction aborted"));
+          });
+        } catch (err) {
+          reportStorageError("delete", err);
+        }
+      })
+      .finally(() => {
+        inFlightDestructiveOps = Math.max(0, inFlightDestructiveOps - 1);
       });
-    } catch (err) {
-      reportStorageError("delete", err);
-    }
+
+    pendingFlushPromise = deleteOp;
+    return deleteOp;
   }
 
   async function clearAll() {
@@ -4876,28 +4999,50 @@ const chatHistoryStore = (() => {
       clearTimeout(debounceTimer);
       debounceTimer = null;
     }
+    const clearSeq = ++mutationSeq;
+    lastClearSeq = clearSeq;
     dirtySessionIds.clear();
     memoryMeta.clear();
     memoryMessages.clear();
+    recordLegacyClearedAll();
     try {
       localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
     } catch (_) {}
 
-    const db = await openDb();
-    if (!db) return;
+    inFlightDestructiveOps += 1;
+    const prevOp = pendingFlushPromise.catch(() => {});
+    const clearOp = prevOp
+      .then(async () => {
+        if (mutationSeq === clearSeq) {
+          memoryMeta.clear();
+          memoryMessages.clear();
+          try {
+            localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
+          } catch (_) {}
+        }
 
-    try {
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction([CHAT_STORE_META, CHAT_STORE_MESSAGES], "readwrite");
-        tx.objectStore(CHAT_STORE_META).clear();
-        tx.objectStore(CHAT_STORE_MESSAGES).clear();
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error || new Error("Failed to clear chat history"));
-        tx.onabort = () => reject(tx.error || new Error("Clear transaction aborted"));
+        const db = await openDb();
+        if (!db) return;
+
+        try {
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction([CHAT_STORE_META, CHAT_STORE_MESSAGES], "readwrite");
+            tx.objectStore(CHAT_STORE_META).clear();
+            tx.objectStore(CHAT_STORE_MESSAGES).clear();
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error || new Error("Failed to clear chat history"));
+            tx.onabort = () => reject(tx.error || new Error("Clear transaction aborted"));
+          });
+        } catch (err) {
+          reportStorageError("clear", err);
+        }
+      })
+      .finally(() => {
+        inFlightDestructiveOps = Math.max(0, inFlightDestructiveOps - 1);
       });
-    } catch (err) {
-      reportStorageError("clear", err);
-    }
+
+    pendingFlushPromise = clearOp;
+    return clearOp;
   }
 
   return {
