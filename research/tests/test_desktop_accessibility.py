@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
+import textwrap
 import unittest
 from collections import Counter
 from html.parser import HTMLParser
@@ -174,6 +177,596 @@ class TestDesktopAccessibility(unittest.TestCase):
         )
         self.assertNotIn("messages-list", container_ids)
         self.assertIn('"messages-list"', self.app_js)
+
+    def test_skip_link_and_landmark_shell_markup(self) -> None:
+        style_css = (UI_DIR / "style.css").read_text(encoding="utf-8")
+        splash_html = (UI_DIR / "splash.html").read_text(encoding="utf-8")
+
+        # Skip link must be the first element inside <body> targeting #main-content
+        body_match = re.search(
+            r"<body[^>]*>\s*(<a\b[^>]*>.*?</a>)", self.index_html, re.S
+        )
+        self.assertIsNotNone(body_match, "Skip link must be the first child of <body>")
+        assert body_match is not None
+        self.assertIn('href="#main-content"', body_match.group(1))
+        self.assertIn('class="skip-link"', body_match.group(1))
+        self.assertIn(".skip-link:focus", style_css)
+
+        # Exactly one <main> landmark wrapping views-wrapper, not wrapping <header class="top-nav">
+        main_tags = re.findall(r"<main\b[^>]*>", self.index_html)
+        self.assertEqual(
+            len(main_tags), 1, f"Expected 1 <main> landmark, got: {main_tags}"
+        )
+        self.assertIn('id="main-content"', main_tags[0])
+        self.assertIn('tabindex="-1"', main_tags[0])
+        self.assertIn('<div class="main-content">', self.index_html)
+
+        # Labeled complementary and navigation landmarks
+        for elem_id, expected_tag, expected_label in (
+            ("app-sidebar", "aside", "Workspace sidebar"),
+            ("chat-history-sidebar", "aside", "Chat history"),
+        ):
+            self.assertIn(elem_id, self.parsed.elements_by_id)
+            tag, attrs = self.parsed.elements_by_id[elem_id]
+            self.assertEqual(tag, expected_tag)
+            self.assertEqual(attrs.get("aria-label"), expected_label)
+        self.assertIn(
+            '<nav class="nav-menu" aria-label="Primary navigation">', self.index_html
+        )
+
+        # Splash screen must expose a <main> landmark and <h1> title
+        self.assertIn('<main class="splash-shell"', splash_html)
+        self.assertIn('<h1 class="splash-title">HUGUR Studio</h1>', splash_html)
+
+    def test_all_views_have_h1_headings_and_matching_styles(self) -> None:
+        style_css = (UI_DIR / "style.css").read_text(encoding="utf-8")
+        self.assertIn(".panel-header h1,", style_css)
+        self.assertIn(".dev-header-title h1,", style_css)
+
+        expected_views = [
+            "view-chat",
+            "view-projects",
+            "view-skills",
+            "view-models",
+            "view-cloud",
+            "view-tools",
+            "view-settings",
+            "view-developer",
+            "view-cowork",
+        ]
+        for view_id in expected_views:
+            pattern = rf'<section id="{re.escape(view_id)}" class="tab-view[^"]*">(.*?)</section>'
+            match = re.search(pattern, self.index_html, re.S)
+            self.assertIsNotNone(match, f"Missing view section #{view_id}")
+            assert match is not None
+            self.assertRegex(
+                match.group(1),
+                re.compile(r"<h1\b[^>]*>.*?</h1>", re.S),
+                f"View #{view_id} must contain an <h1> heading",
+            )
+
+    def test_aria_tablists_nav_current_and_strategy_toggle_group(self) -> None:
+        # Primary nav initial aria-current="page" and syncAriaCurrent wiring
+        self.assertRegex(
+            self.index_html,
+            r'<button[^>]*class="nav-item active"[^>]*data-tab="chat"[^>]*aria-current="page"',
+        )
+        self.assertIn("AriaTabController.syncAriaCurrent(", self.app_js)
+
+        # Virtual strategy presets group and aria-pressed sync
+        self.assertIn("virtual-models-bar", self.parsed.elements_by_id)
+        _, vbar_attrs = self.parsed.elements_by_id["virtual-models-bar"]
+        self.assertEqual(vbar_attrs.get("role"), "group")
+        self.assertEqual(vbar_attrs.get("aria-label"), "AI strategy presets")
+        self.assertIn("AriaTabController.syncAriaPressed(", self.app_js)
+
+        # All four AriaTabController-managed subtab groups have static ARIA tab/tabpanel markup
+        tab_groups = [
+            (
+                "hm-tab-output",
+                "hm-pane-output",
+                [
+                    "hm-tab-heatmap",
+                    "hm-tab-patterns",
+                    "hm-tab-grammar",
+                    "hm-tab-plagiarism",
+                ],
+            ),
+            (
+                "office-ctrl-tab-tickets",
+                "office-ctrl-pane-tickets",
+                ["office-ctrl-tab-routines", "office-ctrl-tab-para"],
+            ),
+            (
+                "cowork-tab-sessions",
+                "cowork-subview-sessions",
+                ["cowork-tab-team", "cowork-tab-deliverables", "cowork-tab-memory"],
+            ),
+            (
+                "deliv-tab-plan",
+                "team-deliverable-view",
+                [
+                    "deliv-tab-explore",
+                    "deliv-tab-specialist",
+                    "deliv-tab-code",
+                    "deliv-tab-qa",
+                    "deliv-tab-debug",
+                ],
+            ),
+        ]
+        for active_tab_id, panel_id, inactive_tab_ids in tab_groups:
+            self.assertIn(active_tab_id, self.parsed.elements_by_id)
+            _, active_attrs = self.parsed.elements_by_id[active_tab_id]
+            self.assertEqual(active_attrs.get("role"), "tab")
+            self.assertEqual(active_attrs.get("aria-selected"), "true")
+            self.assertEqual(active_attrs.get("tabindex"), "0")
+            self.assertEqual(active_attrs.get("aria-controls"), panel_id)
+
+            self.assertIn(panel_id, self.parsed.elements_by_id)
+            _, panel_attrs = self.parsed.elements_by_id[panel_id]
+            self.assertEqual(panel_attrs.get("role"), "tabpanel")
+            self.assertEqual(panel_attrs.get("aria-labelledby"), active_tab_id)
+
+            for inactive_id in inactive_tab_ids:
+                self.assertIn(inactive_id, self.parsed.elements_by_id)
+                _, inactive_attrs = self.parsed.elements_by_id[inactive_id]
+                self.assertEqual(inactive_attrs.get("role"), "tab")
+                self.assertEqual(inactive_attrs.get("aria-selected"), "false")
+                self.assertEqual(inactive_attrs.get("tabindex"), "-1")
+
+        # Verify AriaTabController keyboard bindings and scoped delivTabBtns selector
+        for token in (
+            "const AriaTabController = (() => {",
+            'e.key === "ArrowRight"',
+            'e.key === "ArrowLeft"',
+            'e.key === "Home"',
+            'e.key === "End"',
+            'document.querySelectorAll(".deliverables-tab-bar .deliv-tab-btn")',
+        ):
+            self.assertIn(token, self.app_js)
+
+    def _run_aria_controller_node_test(self, scenario_js: str) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed in this environment")
+
+        harness = textwrap.dedent(
+            """\
+            const assert = require("assert");
+            const fs = require("fs");
+            const vm = require("vm");
+
+            const appJs = fs.readFileSync(process.argv[1], "utf8");
+            const match = appJs.match(/const AriaTabController = \\(\\(\\) => \\{[\\s\\S]*?\\n\\}\\)\\(\\);/);
+            assert.ok(match, "AriaTabController IIFE not found in desktop/ui/app.js");
+
+            class MockClassList {
+              constructor(initial = []) {
+                this._set = new Set(initial);
+              }
+              add(...cls) {
+                cls.forEach((c) => this._set.add(c));
+              }
+              remove(...cls) {
+                cls.forEach((c) => this._set.delete(c));
+              }
+              contains(c) {
+                return this._set.has(c);
+              }
+              toggle(c, force) {
+                if (force === undefined) {
+                  if (this._set.has(c)) {
+                    this._set.delete(c);
+                    return false;
+                  }
+                  this._set.add(c);
+                  return true;
+                }
+                if (force) {
+                  this._set.add(c);
+                  return true;
+                }
+                this._set.delete(c);
+                return false;
+              }
+            }
+
+            const docState = { activeElement: null };
+            const elementsById = new Map();
+            const containersBySelector = new Map();
+
+            class MockElement {
+              constructor(tagName, { id = "", classes = [], attrs = {} } = {}) {
+                this.tagName = tagName.toUpperCase();
+                this.id = id;
+                this.classList = new MockClassList(classes);
+                this._attrs = { ...attrs };
+                if (id) {
+                  this._attrs.id = id;
+                  elementsById.set(id, this);
+                }
+                this._listeners = new Map();
+                this._children = [];
+                this._focusCount = 0;
+              }
+              appendChild(child) {
+                this._children.push(child);
+                return child;
+              }
+              getAttribute(name) {
+                return Object.prototype.hasOwnProperty.call(this._attrs, name)
+                  ? String(this._attrs[name])
+                  : null;
+              }
+              setAttribute(name, value) {
+                this._attrs[name] = String(value);
+                if (name === "id") {
+                  this.id = String(value);
+                  elementsById.set(this.id, this);
+                }
+              }
+              hasAttribute(name) {
+                return Object.prototype.hasOwnProperty.call(this._attrs, name);
+              }
+              removeAttribute(name) {
+                delete this._attrs[name];
+              }
+              addEventListener(type, fn) {
+                if (!this._listeners.has(type)) this._listeners.set(type, []);
+                this._listeners.get(type).push(fn);
+              }
+              dispatchEvent(event) {
+                const listeners = this._listeners.get(event.type) || [];
+                listeners.forEach((fn) => fn(event));
+                return !event.defaultPrevented;
+              }
+              click() {
+                this.dispatchEvent({
+                  type: "click",
+                  defaultPrevented: false,
+                  preventDefault() {
+                    this.defaultPrevented = true;
+                  },
+                });
+              }
+              focus() {
+                docState.activeElement = this;
+                this._focusCount += 1;
+              }
+              querySelectorAll(selector) {
+                return this._children.filter((child) => {
+                  if (selector.startsWith(".")) {
+                    return child.classList.contains(selector.slice(1));
+                  }
+                  const attrMatch = selector.match(/^\\[([^=\\]]+)\\]$/);
+                  if (attrMatch) {
+                    return child.hasAttribute(attrMatch[1]);
+                  }
+                  return child.tagName === selector.toUpperCase();
+                });
+              }
+            }
+
+            const mockDocument = {
+              get activeElement() {
+                return docState.activeElement;
+              },
+              set activeElement(el) {
+                docState.activeElement = el;
+              },
+              getElementById(id) {
+                return elementsById.get(id) || null;
+              },
+              querySelector(selector) {
+                return containersBySelector.get(selector) || null;
+              },
+            };
+
+            function dispatchKey(container, key) {
+              const evt = {
+                type: "keydown",
+                key,
+                defaultPrevented: false,
+                preventDefault() {
+                  this.defaultPrevented = true;
+                },
+              };
+              container.dispatchEvent(evt);
+              return evt;
+            }
+
+            const ctx = {
+              Element: MockElement,
+              document: mockDocument,
+              console,
+            };
+            vm.runInNewContext(`${match[0]}\\nthis.AriaTabController = AriaTabController;`, ctx);
+            const { AriaTabController } = ctx;
+            """
+        )
+        script = harness + "\n" + textwrap.dedent(scenario_js)
+        proc = subprocess.run(
+            [node_bin, "-e", script, str(UI_DIR / "app.js")],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node behavioral test failed (rc={proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+
+    def test_aria_tab_controller_keyboard_navigation_and_panel_state_behavior(
+        self,
+    ) -> None:
+        self._run_aria_controller_node_test(
+            """\
+            // 1. Multi-panel tablist (modeled on #office-ctrl-tabs)
+            const officeContainer = new MockElement("div", { id: "office-ctrl-tabs" });
+            containersBySelector.set("#office-ctrl-tabs", officeContainer);
+
+            const tTickets = new MockElement("button", {
+              id: "office-ctrl-tab-tickets",
+              classes: ["deliv-tab-btn", "active"],
+              attrs: { "data-ctrl-tab": "tickets" },
+            });
+            const tRoutines = new MockElement("button", {
+              id: "office-ctrl-tab-routines",
+              classes: ["deliv-tab-btn"],
+              attrs: { "data-ctrl-tab": "routines" },
+            });
+            const tPara = new MockElement("button", {
+              id: "office-ctrl-tab-para",
+              classes: ["deliv-tab-btn"],
+              attrs: { "data-ctrl-tab": "para" },
+            });
+            [tTickets, tRoutines, tPara].forEach((t) => officeContainer.appendChild(t));
+
+            const pTickets = new MockElement("div", { id: "office-ctrl-pane-tickets" });
+            const pRoutines = new MockElement("div", { id: "office-ctrl-pane-routines", classes: ["hidden"] });
+            const pPara = new MockElement("div", { id: "office-ctrl-pane-para", classes: ["hidden"] });
+
+            const officeSelections = [];
+            const officeCtrl = AriaTabController.createTablist({
+              container: "#office-ctrl-tabs",
+              tabSelector: "[data-ctrl-tab]",
+              idPrefix: "office-ctrl-tab",
+              label: "Office control plane views",
+              getKey: (btn) => btn.getAttribute("data-ctrl-tab"),
+              getPanel: (key) => mockDocument.getElementById(`office-ctrl-pane-${key}`),
+              onSelect: (key) => officeSelections.push(key),
+            });
+
+            // Verify initial ARIA + panel state
+            assert.strictEqual(officeContainer.getAttribute("role"), "tablist");
+            assert.strictEqual(officeContainer.getAttribute("aria-label"), "Office control plane views");
+            assert.strictEqual(officeCtrl.getActiveKey(), "tickets");
+            assert.strictEqual(tTickets.getAttribute("aria-selected"), "true");
+            assert.strictEqual(tTickets.getAttribute("tabindex"), "0");
+            assert.strictEqual(tRoutines.getAttribute("aria-selected"), "false");
+            assert.strictEqual(tRoutines.getAttribute("tabindex"), "-1");
+            assert.strictEqual(pTickets.classList.contains("hidden"), false);
+            assert.strictEqual(pRoutines.classList.contains("hidden"), true);
+            assert.strictEqual(pPara.classList.contains("hidden"), true);
+            assert.strictEqual(pTickets.getAttribute("aria-labelledby"), "office-ctrl-tab-tickets");
+            assert.strictEqual(pRoutines.getAttribute("aria-labelledby"), "office-ctrl-tab-routines");
+
+            // Focus first tab and navigate with ArrowRight -> End -> ArrowRight (wrap) -> ArrowLeft (wrap) -> Home
+            tTickets.focus();
+
+            let evt = dispatchKey(officeContainer, "ArrowRight");
+            assert.strictEqual(evt.defaultPrevented, true);
+            assert.strictEqual(mockDocument.activeElement, tRoutines);
+            assert.strictEqual(officeCtrl.getActiveKey(), "routines");
+            assert.strictEqual(tRoutines.getAttribute("aria-selected"), "true");
+            assert.strictEqual(tRoutines.getAttribute("tabindex"), "0");
+            assert.strictEqual(tTickets.getAttribute("aria-selected"), "false");
+            assert.strictEqual(tTickets.getAttribute("tabindex"), "-1");
+            assert.strictEqual(pTickets.classList.contains("hidden"), true);
+            assert.strictEqual(pRoutines.classList.contains("hidden"), false);
+            assert.strictEqual(pPara.classList.contains("hidden"), true);
+
+            evt = dispatchKey(officeContainer, "End");
+            assert.strictEqual(evt.defaultPrevented, true);
+            assert.strictEqual(mockDocument.activeElement, tPara);
+            assert.strictEqual(officeCtrl.getActiveKey(), "para");
+            assert.strictEqual(pPara.classList.contains("hidden"), false);
+            assert.strictEqual(pRoutines.classList.contains("hidden"), true);
+
+            // Wrap forward from last tab to first
+            evt = dispatchKey(officeContainer, "ArrowRight");
+            assert.strictEqual(evt.defaultPrevented, true);
+            assert.strictEqual(mockDocument.activeElement, tTickets);
+            assert.strictEqual(officeCtrl.getActiveKey(), "tickets");
+            assert.strictEqual(pTickets.classList.contains("hidden"), false);
+            assert.strictEqual(pPara.classList.contains("hidden"), true);
+
+            // Wrap backward from first tab to last
+            evt = dispatchKey(officeContainer, "ArrowLeft");
+            assert.strictEqual(evt.defaultPrevented, true);
+            assert.strictEqual(mockDocument.activeElement, tPara);
+            assert.strictEqual(officeCtrl.getActiveKey(), "para");
+            assert.strictEqual(pPara.classList.contains("hidden"), false);
+            assert.strictEqual(pTickets.classList.contains("hidden"), true);
+
+            // Home jumps directly back to first tab
+            evt = dispatchKey(officeContainer, "Home");
+            assert.strictEqual(evt.defaultPrevented, true);
+            assert.strictEqual(mockDocument.activeElement, tTickets);
+            assert.strictEqual(officeCtrl.getActiveKey(), "tickets");
+            assert.strictEqual(pTickets.classList.contains("hidden"), false);
+            assert.strictEqual(pPara.classList.contains("hidden"), true);
+
+            assert.deepStrictEqual(officeSelections, ["routines", "para", "tickets", "para", "tickets"]);
+
+            // Negative control: unrelated keys inside tablist must not preventDefault or change selection
+            const tabEvt = dispatchKey(officeContainer, "Tab");
+            assert.strictEqual(tabEvt.defaultPrevented, false);
+            assert.strictEqual(officeCtrl.getActiveKey(), "tickets");
+            assert.strictEqual(mockDocument.activeElement, tTickets);
+
+            // Negative control: keydown while focus is outside the tablist must not hijack focus or switch tabs
+            const unrelatedInput = new MockElement("input", { id: "panel-text-input" });
+            unrelatedInput.focus();
+            const outsideEvt = dispatchKey(officeContainer, "ArrowRight");
+            assert.strictEqual(outsideEvt.defaultPrevented, false);
+            assert.strictEqual(mockDocument.activeElement, unrelatedInput);
+            assert.strictEqual(officeCtrl.getActiveKey(), "tickets");
+            assert.strictEqual(pTickets.classList.contains("hidden"), false);
+
+            // 2. Shared-panel tablist (modeled on .deliverables-tab-bar -> #team-deliverable-view)
+            const delivContainer = new MockElement("div", { classes: ["deliverables-tab-bar"] });
+            containersBySelector.set(".deliverables-tab-bar", delivContainer);
+            const dPlan = new MockElement("button", {
+              id: "deliv-tab-plan",
+              classes: ["deliv-tab-btn", "active"],
+              attrs: { "data-tab": "plan" },
+            });
+            const dCode = new MockElement("button", {
+              id: "deliv-tab-code",
+              classes: ["deliv-tab-btn"],
+              attrs: { "data-tab": "code" },
+            });
+            const dQa = new MockElement("button", {
+              id: "deliv-tab-qa",
+              classes: ["deliv-tab-btn"],
+              attrs: { "data-tab": "qa" },
+            });
+            [dPlan, dCode, dQa].forEach((t) => delivContainer.appendChild(t));
+            const sharedPanel = new MockElement("div", { id: "team-deliverable-view" });
+
+            const delivSelections = [];
+            const delivCtrl = AriaTabController.createTablist({
+              container: ".deliverables-tab-bar",
+              tabSelector: ".deliv-tab-btn",
+              idPrefix: "deliv-tab",
+              label: "Sprint deliverables",
+              getKey: (btn) => btn.getAttribute("data-tab"),
+              sharedPanel,
+              onSelect: (key) => delivSelections.push(key),
+            });
+
+            assert.strictEqual(sharedPanel.getAttribute("role"), "tabpanel");
+            assert.strictEqual(sharedPanel.getAttribute("aria-labelledby"), "deliv-tab-plan");
+            dPlan.focus();
+            dispatchKey(delivContainer, "End");
+            assert.strictEqual(mockDocument.activeElement, dQa);
+            assert.strictEqual(delivCtrl.getActiveKey(), "qa");
+            assert.strictEqual(sharedPanel.getAttribute("aria-labelledby"), "deliv-tab-qa");
+            assert.strictEqual(sharedPanel.classList.contains("hidden"), false);
+            // Sibling tablist (#office-ctrl-tabs) remains completely unaffected
+            assert.strictEqual(officeCtrl.getActiveKey(), "tickets");
+            assert.deepStrictEqual(delivSelections, ["qa"]);
+            """
+        )
+
+    def test_aria_tab_controller_focus_restoration_and_programmatic_sync_behavior(
+        self,
+    ) -> None:
+        self._run_aria_controller_node_test(
+            """\
+            const container = new MockElement("div", { classes: ["cowork-subnav-bar"] });
+            containersBySelector.set(".cowork-subnav-bar", container);
+
+            const tSessions = new MockElement("button", {
+              id: "cowork-tab-sessions",
+              classes: ["cowork-subnav-btn", "active"],
+              attrs: { "data-subview": "sessions" },
+            });
+            const tTeam = new MockElement("button", {
+              id: "cowork-tab-team",
+              classes: ["cowork-subnav-btn"],
+              attrs: { "data-subview": "team" },
+            });
+            const tMemory = new MockElement("button", {
+              id: "cowork-tab-memory",
+              classes: ["cowork-subnav-btn"],
+              attrs: { "data-subview": "memory" },
+            });
+            [tSessions, tTeam, tMemory].forEach((t) => container.appendChild(t));
+
+            const pSessions = new MockElement("div", { id: "cowork-subview-sessions" });
+            const pTeam = new MockElement("div", { id: "cowork-subview-team", classes: ["hidden"] });
+            const pMemory = new MockElement("div", { id: "cowork-subview-memory", classes: ["hidden"] });
+
+            const selectedEvents = [];
+            const controller = AriaTabController.createTablist({
+              container: ".cowork-subnav-bar",
+              tabSelector: ".cowork-subnav-btn",
+              idPrefix: "cowork-tab",
+              label: "Cowork workstation views",
+              getKey: (btn) => btn.getAttribute("data-subview"),
+              getPanel: (key) => mockDocument.getElementById(`cowork-subview-${key}`),
+              onSelect: (key) => selectedEvents.push(key),
+            });
+
+            // 1. Roving-tabindex focus restoration:
+            // Navigate to "team", move focus into the active panel, then verify that re-entering
+            // the tablist via its single tabbable (tabindex="0") stop restores focus to "team".
+            tSessions.focus();
+            dispatchKey(container, "ArrowRight");
+            assert.strictEqual(mockDocument.activeElement, tTeam);
+            assert.strictEqual(controller.getActiveKey(), "team");
+
+            const panelButton = new MockElement("button", { id: "team-panel-action" });
+            panelButton.focus();
+            assert.strictEqual(mockDocument.activeElement, panelButton);
+
+            const tabbableTabs = controller.tabs.filter((t) => t.getAttribute("tabindex") === "0");
+            assert.strictEqual(tabbableTabs.length, 1);
+            assert.strictEqual(tabbableTabs[0], tTeam);
+            assert.strictEqual(tSessions.getAttribute("tabindex"), "-1");
+            assert.strictEqual(tMemory.getAttribute("tabindex"), "-1");
+
+            // Re-entering tablist restores focus onto the active tab without resetting to tab 0
+            tabbableTabs[0].focus();
+            assert.strictEqual(mockDocument.activeElement, tTeam);
+            assert.strictEqual(tTeam.getAttribute("aria-selected"), "true");
+            assert.strictEqual(pTeam.classList.contains("hidden"), false);
+
+            // 2. Programmatic sync() updates tab & panel state without stealing focus or double-firing onSelect
+            const externalControl = new MockElement("button", { id: "external-control" });
+            externalControl.focus();
+            const countBeforeSync = selectedEvents.length;
+            controller.sync("memory");
+            assert.strictEqual(controller.getActiveKey(), "memory");
+            assert.strictEqual(tMemory.getAttribute("aria-selected"), "true");
+            assert.strictEqual(tMemory.getAttribute("tabindex"), "0");
+            assert.strictEqual(tTeam.getAttribute("tabindex"), "-1");
+            assert.strictEqual(pMemory.classList.contains("hidden"), false);
+            assert.strictEqual(pTeam.classList.contains("hidden"), true);
+            assert.strictEqual(mockDocument.activeElement, externalControl);
+            assert.strictEqual(selectedEvents.length, countBeforeSync);
+
+            // 3. Programmatic activate(..., { focus: true }) restores focus to the target tab and notifies
+            controller.activate("sessions", { focus: true });
+            assert.strictEqual(controller.getActiveKey(), "sessions");
+            assert.strictEqual(mockDocument.activeElement, tSessions);
+            assert.strictEqual(pSessions.classList.contains("hidden"), false);
+            assert.strictEqual(pMemory.classList.contains("hidden"), true);
+            assert.deepStrictEqual(selectedEvents, ["team", "sessions"]);
+
+            // 4. syncAriaCurrent and syncAriaPressed runtime behavior
+            const navChat = new MockElement("button", { attrs: { "data-tab": "chat" } });
+            const navSettings = new MockElement("button", { attrs: { "data-tab": "settings" } });
+            AriaTabController.syncAriaCurrent([navChat, navSettings], (b) => b === navSettings, "page");
+            assert.strictEqual(navChat.hasAttribute("aria-current"), false);
+            assert.strictEqual(navChat.classList.contains("active"), false);
+            assert.strictEqual(navSettings.getAttribute("aria-current"), "page");
+            assert.strictEqual(navSettings.classList.contains("active"), true);
+
+            const presetFast = new MockElement("button", { attrs: { "data-vmodel": "fast" } });
+            const presetDeep = new MockElement("button", { attrs: { "data-vmodel": "deep" } });
+            AriaTabController.syncAriaPressed([presetFast, presetDeep], (b) => b === presetDeep);
+            assert.strictEqual(presetFast.getAttribute("aria-pressed"), "false");
+            assert.strictEqual(presetFast.classList.contains("active"), false);
+            assert.strictEqual(presetDeep.getAttribute("aria-pressed"), "true");
+            assert.strictEqual(presetDeep.classList.contains("active"), true);
+            """
+        )
 
     def test_chat_history_sidebar_aria_visibility_and_focus_management(self) -> None:
         self.assertIn("chat-history-sidebar", self.parsed.elements_by_id)

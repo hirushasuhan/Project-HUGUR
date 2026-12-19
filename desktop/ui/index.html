@@ -18,6 +18,7 @@
   <!-- FINDING-09: Removed external Google Fonts links; using system font stack in CSS -->
 </head>
 <body class="dark-theme font-jetbrains">
+  <a href="#main-content" class="skip-link">Skip to main content</a>
   <!-- Browser-mode Startup Resource Loader Overlay (Tauri uses native splash window until ready) -->
   <div id="startup-resource-overlay" class="startup-resource-overlay">
     <img src="/assets/hugur-logo-512.png" alt="HUGUR Studio" class="startup-overlay-logo" />
@@ -49,7 +50,7 @@
   <div class="app-container">
     
     <!-- Sidebar Navigation -->
-    <aside class="sidebar" id="app-sidebar">
+    <aside class="sidebar" id="app-sidebar" aria-label="Workspace sidebar">
       <div class="brand">
         <div class="brand-logo">
           <img src="/assets/hugur-logo-512.png" alt="HUGUR Logo" class="brand-logo-img" />
@@ -66,8 +67,8 @@
         </button>
       </div>
 
-      <nav class="nav-menu">
-        <button class="nav-item active" data-tab="chat" title="Chat & Reasoning">
+      <nav class="nav-menu" aria-label="Primary navigation">
+        <button class="nav-item active" data-tab="chat" title="Chat & Reasoning" aria-current="page">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
           <span>Chat & Reasoning</span>
         </button>
@@ -167,7 +168,7 @@
     </aside>
 
     <!-- Main Content Area -->
-    <main class="main-content">
+    <div class="main-content">
       
       <!-- Top Navbar & Native Desktop Header -->
       <header class="top-nav" data-tauri-drag-region>
@@ -345,13 +346,14 @@
       <!-- Workspace Body: Primary Views + Collapsible Right-Side Security & Verification Drawer -->
       <div class="workspace-body" id="workspace-body">
       <!-- View Containers -->
-      <div class="views-wrapper">
+      <main id="main-content" class="views-wrapper" tabindex="-1">
         
         <!-- 1. CHAT VIEW -->
         <section id="view-chat" class="tab-view active">
+          <h1 class="hidden-accessible">Chat and Reasoning</h1>
           <div class="chat-layout">
             <!-- Chat History Sidebar -->
-            <aside class="chat-history-sidebar" id="chat-history-sidebar" aria-label="Chat History">
+            <aside class="chat-history-sidebar" id="chat-history-sidebar" aria-label="Chat history">
               <div class="chat-history-header">
                 <button type="button" class="btn btn-primary btn-sm btn-new-chat" id="btn-new-chat" title="Start a fresh conversation">
                   <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
@@ -391,20 +393,20 @@
                   <span>Docs (<span id="documents-active-count-badge">0</span>)</span>
                 </button>
                 <div class="chat-header-actions flex-center-gap">
-                  <div class="virtual-models-bar" id="virtual-models-bar" title="Intelligent AI Strategy Presets">
-                    <button type="button" class="btn-vmodel" data-model="auto" title="Auto: Best balanced model routing">
+                  <div class="virtual-models-bar" id="virtual-models-bar" role="group" aria-label="AI strategy presets" title="Intelligent AI Strategy Presets">
+                    <button type="button" class="btn-vmodel" data-model="auto" aria-pressed="true" title="Auto: Best balanced model routing">
                       <svg class="vmodel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
                       <span>Auto</span>
                     </button>
-                    <button type="button" class="btn-vmodel" data-model="auto:fast" title="Fast: Speed-optimized generation (1B-2B / Low Latency)">
+                    <button type="button" class="btn-vmodel" data-model="auto:fast" aria-pressed="false" title="Fast: Speed-optimized generation (1B-2B / Low Latency)">
                       <svg class="vmodel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"></path><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"></path></svg>
                       <span>Fast</span>
                     </button>
-                    <button type="button" class="btn-vmodel" data-model="auto:smart" title="Smart: Deep reasoning & complex problem solving (DeepSeek-R1 / Coder)">
+                    <button type="button" class="btn-vmodel" data-model="auto:smart" aria-pressed="false" title="Smart: Deep reasoning & complex problem solving (DeepSeek-R1 / Coder)">
                       <svg class="vmodel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"></path></svg>
                       <span>Smart</span>
                     </button>
-                    <button type="button" class="btn-vmodel" data-model="fusion" title="Fusion: Collaborative dual-model synthesis (Draft + Review)">
+                    <button type="button" class="btn-vmodel" data-model="fusion" aria-pressed="false" title="Fusion: Collaborative dual-model synthesis (Draft + Review)">
                       <svg class="vmodel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
                       <span>Fusion</span>
                     </button>
@@ -692,7 +694,7 @@
         <!-- 2. PROJECTS TAB (Workspace, File Explorer & In-App Code Editor) -->
         <section id="view-projects" class="tab-view">
           <div class="panel-header">
-            <h2>Project Workspaces & Code Studio</h2>
+            <h1>Project Workspaces & Code Studio</h1>
             <p>Connect your local coding projects. Ground your chats directly in project files, inspect project trees, and edit code in real-time.</p>
           </div>
 
@@ -794,7 +796,7 @@
         <!-- 4. PLUGINS & MCPs TAB (Model Context Protocol & Cognitive Extensions) -->
         <section id="view-skills" class="tab-view">
           <div class="panel-header">
-            <h2>Plugins & MCP Protocol Hub</h2>
+            <h1>Plugins & MCP Protocol Hub</h1>
             <p>Connect standard Model Context Protocol (MCP) tool servers, configure external integrations, and manage cognitive skills.</p>
           </div>
 
@@ -1061,7 +1063,7 @@
         <!-- 5. MODEL MANAGER VIEW (Unified Multi-Registry Model Hub) -->
         <section id="view-models" class="tab-view">
           <div class="panel-header hub-header">
-            <h2>Local AI Model Manager</h2>
+            <h1>Local AI Model Manager</h1>
             <p>Download, browse, and manage open-weight models powered by your local Ollama &amp; llama.cpp engines.</p>
           </div>
 
@@ -1441,7 +1443,7 @@
         <!-- 6. CLOUD AI & IMAGE GENERATION VIEW -->
         <section id="view-cloud" class="tab-view">
           <div class="panel-header">
-            <h2>3rd-Party Cloud AI & Free Multi-Provider Hub</h2>
+            <h1>3rd-Party Cloud AI & Free Multi-Provider Hub</h1>
             <p>Pool free inference tiers across Google Gemini, Groq, Cerebras, OpenRouter, and more. 4D Quota management and automatic failover protect against rate limits. Credentials saved locally in <code>~/.pai/cloud_ai.json</code>.</p>
           </div>
 
@@ -1603,7 +1605,7 @@
           <!-- 8A. Tools Hub Card Grid -->
           <div id="tools-hub-panel">
             <div class="panel-header">
-              <h2>Tools</h2>
+              <h1>Tools</h1>
               <p>Select a specialized workstation utility: live web grounding or meaning-preserving text humanization and AI detection.</p>
             </div>
 
@@ -1659,7 +1661,7 @@
                 <button type="button" class="btn btn-secondary btn-sm btn-tools-back" id="btn-tools-back-search">&larr; All Tools</button>
               </div>
               <div class="panel-header mb-0">
-                <h2>Web Knowledge &amp; Grounding Search</h2>
+                <h1>Web Knowledge &amp; Grounding Search</h1>
                 <p>Directly search live web encyclopedias and real-time internet intelligence to inspect sources and ground facts.</p>
               </div>
             </div>
@@ -1716,7 +1718,7 @@
                 </div>
               </div>
               <div class="panel-header mb-0">
-                <h2>Humanizer &amp; AI Detector</h2>
+                <h1>Humanizer &amp; AI Detector</h1>
                 <p>PyOD outlier detection (ECOD / COPOD / KNN) + ZipPy entropy + Ollama logprobs + meaning-locked prose humanizer.</p>
               </div>
             </div>
@@ -1857,34 +1859,34 @@
                     <button type="button" id="btn-humanizer-copy" class="btn btn-secondary btn-xs">Copy</button>
                   </div>
                 </div>
-                <div class="humanizer-subtabs mb-2">
-                  <button type="button" class="humanizer-subtab active" data-hm-tab="output">Humanized Output</button>
-                  <button type="button" class="humanizer-subtab" data-hm-tab="heatmap">AI Sentence Heatmap</button>
-                  <button type="button" class="humanizer-subtab" data-hm-tab="patterns">Tells &amp; Changes</button>
-                  <button type="button" class="humanizer-subtab" data-hm-tab="grammar">Grammar Check</button>
-                  <button type="button" class="humanizer-subtab" data-hm-tab="plagiarism">Plagiarism Check</button>
+                <div class="humanizer-subtabs mb-2" role="tablist" aria-label="Humanizer output views">
+                  <button type="button" id="hm-tab-output" class="humanizer-subtab active" role="tab" aria-selected="true" aria-controls="hm-pane-output" tabindex="0" data-hm-tab="output">Humanized Output</button>
+                  <button type="button" id="hm-tab-heatmap" class="humanizer-subtab" role="tab" aria-selected="false" aria-controls="hm-pane-heatmap" tabindex="-1" data-hm-tab="heatmap">AI Sentence Heatmap</button>
+                  <button type="button" id="hm-tab-patterns" class="humanizer-subtab" role="tab" aria-selected="false" aria-controls="hm-pane-patterns" tabindex="-1" data-hm-tab="patterns">Tells &amp; Changes</button>
+                  <button type="button" id="hm-tab-grammar" class="humanizer-subtab" role="tab" aria-selected="false" aria-controls="hm-pane-grammar" tabindex="-1" data-hm-tab="grammar">Grammar Check</button>
+                  <button type="button" id="hm-tab-plagiarism" class="humanizer-subtab" role="tab" aria-selected="false" aria-controls="hm-pane-plagiarism" tabindex="-1" data-hm-tab="plagiarism">Plagiarism Check</button>
                 </div>
 
-                <div id="hm-pane-output" class="hm-tab-pane">
+                <div id="hm-pane-output" class="hm-tab-pane" role="tabpanel" aria-labelledby="hm-tab-output">
                   <label class="hidden-accessible" for="humanizer-output-text">Humanized output text</label>
                   <textarea id="humanizer-output-text" class="humanizer-textarea" readonly placeholder="Humanized text will appear here. All numbers, citations, protected terms, and negations are guarded against drift."></textarea>
                 </div>
-                <div id="hm-pane-heatmap" class="hm-tab-pane hidden">
+                <div id="hm-pane-heatmap" class="hm-tab-pane hidden" role="tabpanel" aria-labelledby="hm-tab-heatmap">
                   <div id="humanizer-heatmap-box" class="humanizer-rich-box">
                     <div class="text-muted text-sm">Run <strong>Detect AI</strong> or <strong>Humanize Text</strong> to inspect sentence-by-sentence AI scores and flags.</div>
                   </div>
                 </div>
-                <div id="hm-pane-patterns" class="hm-tab-pane hidden">
+                <div id="hm-pane-patterns" class="hm-tab-pane hidden" role="tabpanel" aria-labelledby="hm-tab-patterns">
                   <div id="humanizer-patterns-box" class="humanizer-rich-box">
                     <div class="text-muted text-sm">Matched AI patterns (blader/humanizer, Turnitout, Humanizer-zh) and sentence edits will appear here.</div>
                   </div>
                 </div>
-                <div id="hm-pane-grammar" class="hm-tab-pane hidden">
+                <div id="hm-pane-grammar" class="hm-tab-pane hidden" role="tabpanel" aria-labelledby="hm-tab-grammar">
                   <div id="humanizer-grammar-box" class="humanizer-rich-box">
                     <div class="text-muted text-sm">Run <strong>Grammar</strong> or <strong>Humanize Text</strong> to inspect subject-verb concord, articles, mechanics, and 1-click auto-fixes.</div>
                   </div>
                 </div>
-                <div id="hm-pane-plagiarism" class="hm-tab-pane hidden">
+                <div id="hm-pane-plagiarism" class="hm-tab-pane hidden" role="tabpanel" aria-labelledby="hm-tab-plagiarism">
                   <div id="humanizer-plagiarism-box" class="humanizer-rich-box">
                     <div class="text-muted text-sm">Run <strong>Plagiarism</strong> or <strong>Humanize Text</strong> to check n-gram originality, paraphrase distance against source, and live web matches.</div>
                   </div>
@@ -1898,7 +1900,7 @@
         <!-- 9. SETTINGS & SYSTEM VIEW -->
         <section id="view-settings" class="tab-view">
           <div class="panel-header">
-            <h2>Settings &amp; System Diagnostics</h2>
+            <h1>Settings &amp; System Diagnostics</h1>
             <p>Configure typography, high-contrast monochrome color mode (Dark / Light), and inspect local hardware diagnostics.</p>
           </div>
 
@@ -2285,7 +2287,7 @@
             <!-- Header Row -->
             <div class="dev-header-row">
               <div class="dev-header-title">
-                <h2>Developer &middot; Local OpenAI Server</h2>
+                <h1>Developer &middot; Local OpenAI Server</h1>
                 <p class="dev-subtitle">Expose local HUGUR models over an isolated OpenAI-compatible loopback API.</p>
               </div>
               <div class="dev-header-controls">
@@ -2425,7 +2427,7 @@
         <section id="view-cowork" class="tab-view">
           <div class="panel-header flex-between mb-3">
             <div>
-              <h2 style="display: flex; align-items: center; gap: 10px;">
+              <h1 style="display: flex; align-items: center; gap: 10px;">
                 <span class="cowork-header-icon-badge">
                   <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
                     <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
@@ -2435,7 +2437,7 @@
                   </svg>
                 </span>
                 <span>HUGUR Cowork & AI Team Workstation</span>
-              </h2>
+              </h1>
               <p>Autonomous multi-agent sprint execution, role-based collaboration, workspace mounting, and persistent memory.</p>
             </div>
             <div class="flex-center-gap">
@@ -2451,27 +2453,27 @@
           </div>
 
           <!-- Unified Sub-Navigation Tabs inside Cowork Workstation -->
-          <div class="cowork-subnav-bar mb-4">
-            <button type="button" class="cowork-subnav-btn active" data-subview="sessions">
+          <div class="cowork-subnav-bar mb-4" role="tablist" aria-label="Cowork workstation views">
+            <button type="button" id="cowork-tab-sessions" class="cowork-subnav-btn active" role="tab" aria-selected="true" aria-controls="cowork-subview-sessions" tabindex="0" data-subview="sessions">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M9 3v18"></path><path d="M9 12h12"></path></svg>
               <span>Software Office &amp; Sprints</span>
             </button>
-            <button type="button" class="cowork-subnav-btn" data-subview="team">
+            <button type="button" id="cowork-tab-team" class="cowork-subnav-btn" role="tab" aria-selected="false" aria-controls="cowork-subview-team" tabindex="-1" data-subview="team">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
               <span>Roster Models &amp; FIPA Feed</span>
             </button>
-            <button type="button" class="cowork-subnav-btn" data-subview="deliverables">
+            <button type="button" id="cowork-tab-deliverables" class="cowork-subnav-btn" role="tab" aria-selected="false" aria-controls="cowork-subview-deliverables" tabindex="-1" data-subview="deliverables">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
               <span>Workspace &amp; Deliverables</span>
             </button>
-            <button type="button" class="cowork-subnav-btn" data-subview="memory">
+            <button type="button" id="cowork-tab-memory" class="cowork-subnav-btn" role="tab" aria-selected="false" aria-controls="cowork-subview-memory" tabindex="-1" data-subview="memory">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
               <span>Memory &amp; Tone Profile</span>
             </button>
           </div>
 
           <!-- SUBVIEW 1: Virtual Software Office & Sprints -->
-          <div id="cowork-subview-sessions" class="cowork-subview">
+          <div id="cowork-subview-sessions" class="cowork-subview" role="tabpanel" aria-labelledby="cowork-tab-sessions">
             <!-- Team Sprint Launcher Card -->
             <div class="glass-card mb-4">
               <div class="flex-between mb-2">
@@ -2656,16 +2658,16 @@
             <!-- Paperclip Ticket Queue, Routines & PARA Organizational Memory -->
             <div class="glass-card mb-4" id="office-control-card">
               <div class="flex-between mb-2">
-                <div class="office-ctrl-tabs" id="office-ctrl-tabs">
-                  <button type="button" class="deliv-tab-btn active" data-ctrl-tab="tickets">Ticket Queue (<span id="office-ticket-count">0</span>)</button>
-                  <button type="button" class="deliv-tab-btn" data-ctrl-tab="routines">Scheduled Routines</button>
-                  <button type="button" class="deliv-tab-btn" data-ctrl-tab="para">PARA Org Memory</button>
+                <div class="office-ctrl-tabs" id="office-ctrl-tabs" role="tablist" aria-label="Office control plane views">
+                  <button type="button" id="office-ctrl-tab-tickets" class="deliv-tab-btn active" role="tab" aria-selected="true" aria-controls="office-ctrl-pane-tickets" tabindex="0" data-ctrl-tab="tickets">Ticket Queue (<span id="office-ticket-count">0</span>)</button>
+                  <button type="button" id="office-ctrl-tab-routines" class="deliv-tab-btn" role="tab" aria-selected="false" aria-controls="office-ctrl-pane-routines" tabindex="-1" data-ctrl-tab="routines">Scheduled Routines</button>
+                  <button type="button" id="office-ctrl-tab-para" class="deliv-tab-btn" role="tab" aria-selected="false" aria-controls="office-ctrl-pane-para" tabindex="-1" data-ctrl-tab="para">PARA Org Memory</button>
                 </div>
                 <button type="button" class="btn btn-secondary btn-xs" id="btn-refresh-office-ctrl" title="Refresh control plane">Refresh</button>
               </div>
 
               <!-- Pane 1: Tickets -->
-              <div id="office-ctrl-pane-tickets" class="office-ctrl-pane">
+              <div id="office-ctrl-pane-tickets" class="office-ctrl-pane" role="tabpanel" aria-labelledby="office-ctrl-tab-tickets">
                 <div class="office-inline-form mb-2">
                   <div class="form-group mb-0" style="flex: 1; min-width: 160px;">
                     <label for="ticket-new-title" class="form-label">Ticket Title</label>
@@ -2691,7 +2693,7 @@
               </div>
 
               <!-- Pane 2: Routines -->
-              <div id="office-ctrl-pane-routines" class="office-ctrl-pane hidden">
+              <div id="office-ctrl-pane-routines" class="office-ctrl-pane hidden" role="tabpanel" aria-labelledby="office-ctrl-tab-routines">
                 <div class="office-inline-form mb-2">
                   <div class="form-group mb-0" style="flex: 1; min-width: 160px;">
                     <label for="routine-new-title" class="form-label">Routine Title</label>
@@ -2714,7 +2716,7 @@
               </div>
 
               <!-- Pane 3: PARA Organizational Memory -->
-              <div id="office-ctrl-pane-para" class="office-ctrl-pane hidden">
+              <div id="office-ctrl-pane-para" class="office-ctrl-pane hidden" role="tabpanel" aria-labelledby="office-ctrl-tab-para">
                 <div class="office-inline-form mb-2">
                   <div class="form-group mb-0" style="max-width: 120px;">
                     <label for="para-new-cat" class="form-label">Category</label>
@@ -2743,7 +2745,7 @@
           </div>
 
           <!-- SUBVIEW 2: AI Team Roles & Live Collab -->
-          <div id="cowork-subview-team" class="cowork-subview hidden">
+          <div id="cowork-subview-team" class="cowork-subview hidden" role="tabpanel" aria-labelledby="cowork-tab-team">
             <!-- Team Roster Grid -->
             <div class="mb-4">
               <div class="flex-between mb-2">
@@ -2804,7 +2806,7 @@
           </div>
 
           <!-- SUBVIEW 3: Workspace & Deliverables -->
-          <div id="cowork-subview-deliverables" class="cowork-subview hidden">
+          <div id="cowork-subview-deliverables" class="cowork-subview hidden" role="tabpanel" aria-labelledby="cowork-tab-deliverables">
             <!-- Connected Local Folders -->
             <div class="glass-card mb-4">
               <div class="card-header flex-between mb-3">
@@ -2834,22 +2836,22 @@
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-deliverable">Copy All</button>
                 </div>
               </div>
-              <div class="deliverables-tab-bar">
-                <button type="button" class="deliv-tab-btn active" data-tab="plan">WBS Plan</button>
-                <button type="button" class="deliv-tab-btn" data-tab="explore">Scout Citations</button>
-                <button type="button" class="deliv-tab-btn" data-tab="specialist">Specialist Assets</button>
-                <button type="button" class="deliv-tab-btn" data-tab="code">Synthesized Code</button>
-                <button type="button" class="deliv-tab-btn" data-tab="qa">QA Verdict</button>
-                <button type="button" class="deliv-tab-btn" data-tab="debug">Runtime Debug Report</button>
+              <div class="deliverables-tab-bar" role="tablist" aria-label="Sprint deliverables">
+                <button type="button" id="deliv-tab-plan" class="deliv-tab-btn active" role="tab" aria-selected="true" aria-controls="team-deliverable-view" tabindex="0" data-tab="plan">WBS Plan</button>
+                <button type="button" id="deliv-tab-explore" class="deliv-tab-btn" role="tab" aria-selected="false" aria-controls="team-deliverable-view" tabindex="-1" data-tab="explore">Scout Citations</button>
+                <button type="button" id="deliv-tab-specialist" class="deliv-tab-btn" role="tab" aria-selected="false" aria-controls="team-deliverable-view" tabindex="-1" data-tab="specialist">Specialist Assets</button>
+                <button type="button" id="deliv-tab-code" class="deliv-tab-btn" role="tab" aria-selected="false" aria-controls="team-deliverable-view" tabindex="-1" data-tab="code">Synthesized Code</button>
+                <button type="button" id="deliv-tab-qa" class="deliv-tab-btn" role="tab" aria-selected="false" aria-controls="team-deliverable-view" tabindex="-1" data-tab="qa">QA Verdict</button>
+                <button type="button" id="deliv-tab-debug" class="deliv-tab-btn" role="tab" aria-selected="false" aria-controls="team-deliverable-view" tabindex="-1" data-tab="debug">Runtime Debug Report</button>
               </div>
-              <div id="team-deliverable-view" class="deliverable-content-box font-mono-target">
+              <div id="team-deliverable-view" class="deliverable-content-box font-mono-target" role="tabpanel" aria-labelledby="deliv-tab-plan">
                 <div class="text-muted">Sprint deliverables will appear here once synthesized.</div>
               </div>
             </div>
           </div>
 
           <!-- SUBVIEW 4: Memory & Tone Profile -->
-          <div id="cowork-subview-memory" class="cowork-subview hidden">
+          <div id="cowork-subview-memory" class="cowork-subview hidden" role="tabpanel" aria-labelledby="cowork-tab-memory">
             <div class="cowork-grid mb-4">
               <!-- Persistent Auto-Memory -->
               <div class="glass-card">
@@ -2888,7 +2890,7 @@
           </div>
         </section>
 
-      </div>
+      </main>
       <!-- Persistent Collapsible Right-Side Security & Verification Drawer -->
       <aside id="security-verification-drawer" class="security-drawer collapsed" aria-label="Security &amp; Verification Drawer">
         <div class="sd-header">
@@ -2997,7 +2999,7 @@
           <div class="log-empty-state">Connecting to live bridge log stream...</div>
         </div>
       </section>
-    </main>
+    </div>
 
   </div>
 
@@ -3764,6 +3766,51 @@
           </div>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Command Palette Modal (Ctrl+K) -->
+  <div id="command-palette-modal" class="modal-backdrop command-palette-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="command-palette-title">
+    <div class="modal-card command-palette-card">
+      <h2 id="command-palette-title" class="sr-only">Command Palette</h2>
+      <div class="command-palette-search">
+        <div class="command-palette-search-input-wrap">
+          <svg class="command-palette-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <circle cx="11" cy="11" r="7.5"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input type="text" id="command-palette-input" class="command-palette-input" placeholder="Search chats, models, commands..." autocomplete="off" spellcheck="false" aria-label="Search chats, models, tabs, and commands" />
+        </div>
+        <kbd class="command-palette-kbd">Esc</kbd>
+      </div>
+      <div id="command-palette-list" class="command-palette-list" role="listbox" aria-label="Command palette results"></div>
+      <div class="command-palette-footer">
+        <div class="command-palette-footer-hints">
+          <span><strong>Up/Down</strong> Navigate</span>
+          <span><strong>Enter</strong> Select</span>
+          <span><strong>Esc</strong> Close</span>
+        </div>
+        <button type="button" id="btn-palette-open-shortcuts" class="command-palette-footer-link">
+          <strong>Ctrl+/</strong> All Shortcuts
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcuts Help Modal (Ctrl+/ or ?) -->
+  <div id="shortcuts-help-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="shortcuts-help-title">
+    <div class="modal-card shortcuts-help-card">
+      <div class="modal-header flex-between">
+        <h3 class="modal-title" id="shortcuts-help-title" style="margin: 0;">Keyboard Shortcuts</h3>
+        <button type="button" class="btn-close-modal" id="btn-close-shortcuts-modal" title="Close" aria-label="Close Keyboard Shortcuts">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="modal-body shortcuts-help-body" id="shortcuts-help-list"></div>
+      <div class="modal-footer flex-between shortcuts-help-footer">
+        <span class="text-xs text-muted">Press <kbd class="command-palette-kbd">Ctrl+K</kbd> anytime to open the Command Palette</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-done-shortcuts-modal">Close</button>
+      </div>
     </div>
   </div>
 
