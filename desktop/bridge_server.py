@@ -13770,10 +13770,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                                     sd_proc.terminate()
                                     sd_proc.wait(timeout=3.0)
                                 except Exception:
+                                    _log.debug(
+                                        "sd.cpp eviction: terminate/wait failed; falling back to kill()",
+                                        exc_info=True,
+                                    )
                                     try:
                                         sd_proc.kill()
                                     except Exception:
-                                        pass
+                                        _log.warning(
+                                            "sd.cpp eviction: kill() fallback failed",
+                                            exc_info=True,
+                                        )
                                 setattr(active_sc, "_sd_proc", None)
                                 evicted.append("sd.cpp")
                         status_snap = (
