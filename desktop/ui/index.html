@@ -484,7 +484,7 @@
                 <svg viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
                 <span>Drop images, documents, PDFs, or spreadsheets here to attach</span>
               </div>
-              <div class="messages-scroll" id="messages-list">
+              <div class="messages-scroll" id="messages-list" role="log" aria-live="polite" aria-relevant="additions" aria-busy="false" aria-label="Chat conversation log">
               <div class="message assistant welcome">
                 <div class="msg-header">
                   <span class="avatar-badge">HUGUR</span>
@@ -1081,7 +1081,7 @@
               </div>
             </div>
             <div class="models-strip-center">
-              <div class="models-strip-bar-bg">
+              <div id="models-strip-progress-track" class="models-strip-bar-bg" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Model download progress">
                 <div id="models-strip-bar" class="models-strip-bar-fill" style="width: 0%"></div>
               </div>
               <div class="models-strip-pct flex-between text-xs font-mono">
@@ -1275,7 +1275,6 @@
               </div>
               <div class="linked-gguf-roots-bar" id="linked-gguf-roots-bar" aria-label="Linked External GGUF Folders"></div>
             </div>
-
             <!-- Indexed External GGUF Models -->
             <div class="hub-local-section">
               <div class="hub-local-section-header">
@@ -1322,7 +1321,6 @@
                   <button type="button" id="tab-custom-gguf" class="custom-model-tab" role="tab" aria-selected="false" aria-controls="panel-custom-gguf">Import Local GGUF</button>
                 </div>
               </div>
-
               <!-- Tab 1: Pull Remote Tag (Ollama or hf.co GGUF) -->
               <div id="panel-custom-pull" class="custom-model-tabpanel" role="tabpanel" aria-labelledby="tab-custom-pull">
                 <p class="text-muted mb-3">Pull any open-weight model from the Ollama library or Hugging Face GGUF registry (e.g. <code>deepseek-r1:1.5b</code>, <code>mistral:7b</code>, <code>hf.co/&lt;user&gt;/&lt;repo&gt;:&lt;quant&gt;</code> such as <code>hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M</code>) into your selected storage path.</p>
@@ -1346,7 +1344,7 @@
                 </button>
 
                 <div id="pull-progress-container" class="pull-progress hidden mt-3">
-                  <div class="progress-bar-bg">
+                  <div id="pull-progress-track" class="progress-bar-bg" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Custom model download progress">
                     <div id="pull-progress-bar" class="progress-bar-fill" style="width: 0%"></div>
                   </div>
                   <div class="progress-info flex-between mb-2">
@@ -1438,7 +1436,7 @@
               </label>
             </div>
 
-            <div id="ft-status-box" class="text-xs text-muted p-2" style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px;">
+            <div id="ft-status-box" class="text-xs text-muted p-2" role="status" aria-live="polite" aria-atomic="true" style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px;">
               Checking hardware readiness...
             </div>
           </div>
@@ -1568,7 +1566,7 @@
                 </div>
                 <div class="flex-center-gap">
                   <span id="cloud-conn-status" class="conn-status-text" aria-live="polite"></span>
-                  <span id="save-model-status" class="status-notice"></span>
+                  <span id="save-model-status" class="status-notice" role="status" aria-live="polite" aria-atomic="true"></span>
                 </div>
               </div>
             </form>
@@ -1704,7 +1702,7 @@
                   <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
                   <span>Search Findings &amp; Extracted Knowledge</span>
                 </h3>
-                <span class="text-muted text-xs" id="search-status-tag">Ready</span>
+                <span class="text-muted text-xs" id="search-status-tag" role="status" aria-live="polite" aria-atomic="true">Ready</span>
               </div>
               <div id="search-result-box" class="result-box font-mono-target search-full-result">Enter a search query above or click a suggested topic to explore live internet data.</div>
             </div>
@@ -1841,7 +1839,7 @@
                 <label class="hidden-accessible" for="humanizer-input-text">Source text to analyze or humanize</label>
                 <textarea id="humanizer-input-text" class="humanizer-textarea" placeholder="Paste text or drag & drop a PDF, DOCX, TXT, or MD file here to detect AI, check grammar/plagiarism, or humanize without altering meaning..."></textarea>
                 <div class="hm-source-footer mt-3">
-                  <span class="text-muted text-xs" id="humanizer-status-tag">Ready</span>
+                  <span class="text-muted text-xs" id="humanizer-status-tag" role="status" aria-live="polite" aria-atomic="true">Ready</span>
                   <div class="hm-action-group">
                     <button type="button" id="btn-run-ai-detect" class="btn btn-secondary btn-sm">Detect AI</button>
                     <button type="button" id="btn-run-grammar-check" class="btn btn-secondary btn-sm">Grammar</button>
@@ -1895,7 +1893,7 @@
                     <div class="text-muted text-sm">Run <strong>Plagiarism</strong> or <strong>Humanize Text</strong> to check n-gram originality, paraphrase distance against source, and live web matches.</div>
                   </div>
                 </div>
-                <div class="mt-2 text-xs text-muted" id="humanizer-note-bar"></div>
+                <div class="mt-2 text-xs text-muted" id="humanizer-note-bar" role="status" aria-live="polite" aria-atomic="true"></div>
               </div>
             </div>
           </div>
@@ -2140,7 +2138,7 @@
                   </span>
                   <span class="text-xs text-muted font-mono" id="update-progress-metrics">0 MB / 0 MB (0%)</span>
                 </div>
-                <div class="progress-bar-bg mb-2">
+                <div id="update-progress-track" class="progress-bar-bg mb-2" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Software update download progress">
                   <div class="progress-bar-fill" id="update-progress-bar" style="width: 0%;"></div>
                 </div>
                 <div class="flex-between">
@@ -3153,7 +3151,7 @@
             <span class="text-sm font-semibold" id="install-modal-status-text">Starting download...</span>
             <span class="font-mono font-semibold" id="install-modal-pct-text">0%</span>
           </div>
-          <div class="progress-bar-bg mb-2">
+          <div id="install-modal-progress-track" class="progress-bar-bg mb-2" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Model installation download progress">
             <div id="install-modal-progress-bar" class="progress-bar-fill" style="width: 0%"></div>
           </div>
           <div class="install-progress-details flex-between text-xs text-muted mb-2 font-mono">
@@ -3235,7 +3233,7 @@
         </div>
         <span class="floating-download-pct font-mono font-semibold" id="floating-dl-pct">0%</span>
       </div>
-      <div class="floating-mini-bar-track">
+      <div id="floating-download-progress-track" class="floating-mini-bar-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Background model download progress">
         <div id="floating-mini-bar-fill" class="floating-mini-bar-fill" style="width: 0%"></div>
       </div>
       <div class="floating-download-bottom flex-between">
@@ -3263,7 +3261,7 @@
         </div>
         <span class="floating-download-pct font-mono font-semibold" id="floating-update-pct">0%</span>
       </div>
-      <div class="floating-mini-bar-track">
+      <div id="floating-update-progress-track" class="floating-mini-bar-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Software update download progress">
         <div id="floating-update-bar-fill" class="floating-mini-bar-fill" style="width: 0%"></div>
       </div>
       <div class="floating-download-bottom flex-between">
@@ -3627,7 +3625,7 @@
         </div>
 
         <h4 class="mb-2" style="font-size: 13px; font-weight: 600;">What's New in this Release:</h4>
-        <div class="update-notes-container mb-3" id="modal-release-notes-content">
+        <div class="update-notes-container mb-3" id="modal-release-notes-content" tabindex="0" aria-label="Release notes">
           <div class="text-muted text-sm">Loading release notes...</div>
         </div>
 
@@ -3639,7 +3637,7 @@
             </span>
             <span class="text-xs text-muted font-mono" id="modal-progress-metrics">0% (0.0 MB / 0.0 MB)</span>
           </div>
-          <div class="progress-bar-bg mb-2">
+          <div id="modal-update-progress-track" class="progress-bar-bg mb-2" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Software update download progress">
             <div class="progress-bar-fill" id="modal-progress-bar" style="width: 0%;"></div>
           </div>
           <div class="modal-download-controls flex-between mt-2">
@@ -3819,8 +3817,9 @@
   </div>
 
   <!-- In-App Notification Toast Container -->
-  <div id="toast-container" class="toast-container"></div>
+  <div id="toast-container" class="toast-container" role="region" aria-label="Notifications"></div>
 
+  <script src="a11y_live.js?v=20261212"></script>
   <script src="openui_host.js?v=20261210"></script>
   <script src="mcp_app_host.js?v=20261209b"></script>
   <script src="poller.js?v=20261212"></script>

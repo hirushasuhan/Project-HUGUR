@@ -356,7 +356,15 @@
     return React.createElement(
       ThemeProvider,
       { mode },
-      React.createElement("div", { className: "hugur-openui-root" }, contentEl)
+      React.createElement(
+        "div",
+        {
+          className: "hugur-openui-root",
+          "aria-live": "polite",
+          "aria-busy": !!isStreaming,
+        },
+        contentEl
+      )
     );
   }
 
@@ -381,6 +389,11 @@
     const pre = containerEl.querySelector("pre");
     if (pre) pre.textContent = normalizedResponse;
     containerEl._hugurFallbackResponse = normalizedResponse;
+    if (global.HugurA11y && typeof global.HugurA11y.announceAlert === "function") {
+      global.HugurA11y.announceAlert(
+        "OpenUI interactive renderer failed to load. Displaying raw OpenUI source."
+      );
+    }
   }
 
   function _loadOpenUIStylesheet() {
