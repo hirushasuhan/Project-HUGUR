@@ -318,6 +318,11 @@ function buildSandbox({ localStorage, indexedDB }) {
     resetActiveDagState: () => {},
     renderChatHistorySidebar: () => {},
     syncSendButtonForActiveSession: () => {},
+    loadChatDrafts: () => {},
+    setChatDraft: () => {},
+    restoreChatDraftForSession: () => {},
+    clearChatDraft: () => {},
+    clearAllChatDrafts: () => {},
     loadSessionMessages(session) {
       loadedSessions.push({
         id: session.id,
