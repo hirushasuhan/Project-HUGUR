@@ -3863,6 +3863,51 @@
     </div>
   </div>
 
+  <!-- Command Palette Modal (Ctrl+K) -->
+  <div id="command-palette-modal" class="modal-backdrop command-palette-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="command-palette-title">
+    <div class="modal-card command-palette-card">
+      <h2 id="command-palette-title" class="sr-only">Command Palette</h2>
+      <div class="command-palette-search">
+        <div class="command-palette-search-input-wrap">
+          <svg class="command-palette-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <circle cx="11" cy="11" r="7.5"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input type="text" id="command-palette-input" class="command-palette-input" placeholder="Search chats, models, commands..." autocomplete="off" spellcheck="false" aria-label="Search chats, models, tabs, and commands" />
+        </div>
+        <kbd class="command-palette-kbd">Esc</kbd>
+      </div>
+      <div id="command-palette-list" class="command-palette-list" role="listbox" aria-label="Command palette results"></div>
+      <div class="command-palette-footer">
+        <div class="command-palette-footer-hints">
+          <span><strong>Up/Down</strong> Navigate</span>
+          <span><strong>Enter</strong> Select</span>
+          <span><strong>Esc</strong> Close</span>
+        </div>
+        <button type="button" id="btn-palette-open-shortcuts" class="command-palette-footer-link">
+          <strong>Ctrl+/</strong> All Shortcuts
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcuts Help Modal (Ctrl+/ or ?) -->
+  <div id="shortcuts-help-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="shortcuts-help-title">
+    <div class="modal-card shortcuts-help-card">
+      <div class="modal-header flex-between">
+        <h3 class="modal-title" id="shortcuts-help-title" style="margin: 0;">Keyboard Shortcuts</h3>
+        <button type="button" class="btn-close-modal" id="btn-close-shortcuts-modal" title="Close" aria-label="Close Keyboard Shortcuts">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="modal-body shortcuts-help-body" id="shortcuts-help-list"></div>
+      <div class="modal-footer flex-between shortcuts-help-footer">
+        <span class="text-xs text-muted">Press <kbd class="command-palette-kbd">Ctrl+K</kbd> anytime to open the Command Palette</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-done-shortcuts-modal">Close</button>
+      </div>
+    </div>
+  </div>
+
   <!-- In-App Notification Toast Container -->
   <div id="toast-container" class="toast-container"></div>
 
