@@ -6966,6 +6966,7 @@
     gap: 16px;
   }
 
+  .dev-header-title h1,
   .dev-header-title h2 {
     font-size: var(--text-lg);
     font-weight: 600;

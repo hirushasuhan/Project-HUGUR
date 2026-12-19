@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T93`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T94`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -328,7 +328,18 @@ Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIA
 
 `TestDesktopModelClassifierParity` in `research/tests/test_desktop_parity.py` exercises aliases, unknown names, representative tiers, and badge/strategy agreement through Node. Residual: substring heuristics can misclassify an unfamiliar or misleading model name; the label is not a hardware admission or trust decision.
 
-### T93 — Modular CSS static routes, pre-paint `theme_init.js`, and dynamic OpenUI style loading (B1)
+### T93 — Desktop UI ARIA tab controller, focus management, and landmark shell boundaries (B1)
+
+| STRIDE category | Risk and control |
+|---|---|
+| Spoofing | Desynchronized `aria-selected`, `aria-current="page"`, `aria-pressed`, or shared-panel `aria-labelledby` attributes—or selector collisions across tablists (such as `.deliv-tab-btn` matching both `#office-ctrl-tabs` and `.deliverables-tab-bar`)—could misrepresent the active Desktop UI view, strategy preset, or deliverable panel to keyboard and assistive-technology users. `AriaTabController` in `desktop/ui/app.js` centralizes attribute/panel synchronization across all four subtab groups, scopes `.deliverables-tab-bar .deliv-tab-btn`, and synchronizes `aria-current="page"` and `aria-pressed`; verified by `research/tests/test_desktop_accessibility.py`. |
+| Tampering | Uncontrolled DOM writes or inline event handlers in UI navigation helpers could weaken WebView CSP or leave panel visibility out of sync with active tab state. `AriaTabController` mutates only explicit ARIA/focus attributes (`role`, `aria-selected`, `aria-controls`, `aria-labelledby`, `aria-current`, `aria-pressed`, `tabindex`) and CSS classes via delegated `addEventListener` without `innerHTML`, `eval`, or inline `on*` handlers under `script-src 'self'`. |
+| Repudiation | Client-side view or subtab switches do not alter backend audit records; all mutating desktop actions remain authenticated via `X-PAI-Token` and gated by backend HITL confirmation (`T57`/`T58`) regardless of active UI tab state. |
+| Information disclosure | Stale panel visibility could expose inactive subview panels (such as Cowork deliverables/memory or Humanizer output tabs) simultaneously in the accessibility tree. `AriaTabController.createTablist` deterministically toggles `.hidden` on multi-panel tablists and updates `aria-labelledby` on shared panels, verified by behavioral Node VM tests in `research/tests/test_desktop_accessibility.py`. |
+| Denial of service | Unscoped `keydown` listeners, broken roving `tabindex`, or focus-stealing programmatic sync calls could trap keyboard users or hijack `ArrowLeft`/`ArrowRight`/`Home`/`End` inside form inputs. `AriaTabController` handles keys only when `document.activeElement` is a registered tab in that tablist, maintains a single `tabindex="0"` entry point for focus restoration, preserves user focus on programmatic `sync()`, and pairs with `<a href="#main-content" class="skip-link">` targeting `<main id="main-content" tabindex="-1">`; verified by behavioral keyboard/focus tests and negative controls in `research/tests/test_desktop_accessibility.py`. |
+| Elevation of privilege | Client-side ARIA tab/landmark navigation cannot bypass loopback bridge authentication (`X-PAI-Token`), registered workspace boundaries (`T57`), or HITL confirmation (`T58`), and preserves `data-tauri-drag-region` and strict Tauri CSP. Residual: client-side ARIA enforcement relies on tablist callers registering through `AriaTabController` (separate tablists such as `#view-developer`'s Quick Connect switcher maintain independent handlers verified by `test_developer_a11y.py`) and on CSS `:focus-visible` rules remaining intact across themes. |
+
+### T94 — Modular CSS static routes, pre-paint `theme_init.js`, and dynamic OpenUI style loading (B1)
 
 | STRIDE category | Risk and control |
 |---|---|
