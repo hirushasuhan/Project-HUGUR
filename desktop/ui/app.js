@@ -705,6 +705,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupModalAccessibilityController();
   setupDeveloperLocalServer();
   setupDesktopContextMenu();
+  setupCommandPaletteAndShortcuts();
 
   await reportStartupProgress("Loading AI models, hardware profile, projects & agents...", 55);
   let deferredPreflight = null;
@@ -770,6 +771,13 @@ function isAppWindowHidden() {
   return Boolean(_tauriWindowHidden || document.hidden);
 }
 
+if (window.HugurPoller && typeof window.HugurPoller.configureVisibility === "function") {
+  window.HugurPoller.configureVisibility({
+    isHidden: isAppWindowHidden,
+    useDocumentListeners: false,
+  });
+}
+
 function hasPendingBackgroundTasks() {
   const hasSoloCowork = _trackedSoloCoworkTasks.size > 0;
   const hasChatJobs = typeof activeChatJobs !== "undefined" && activeChatJobs && activeChatJobs.size > 0;
@@ -784,112 +792,51 @@ function registerVisibilityListener(fn) {
 }
 
 function createVisibilityDomTimer(fn, intervalMs) {
-  let timerId = null;
-  let active = true;
-
-  const scheduleNext = () => {
-    if (!active || isAppWindowHidden()) return;
-    if (timerId !== null) clearTimeout(timerId);
-    timerId = setTimeout(() => {
-      timerId = null;
-      if (!active || isAppWindowHidden()) return;
-      try {
-        fn();
-      } catch (_) {}
-      scheduleNext();
-    }, intervalMs);
-  };
-
-  const unsubscribe = registerVisibilityListener((hidden) => {
-    if (!active) return;
-    if (hidden) {
-      if (timerId !== null) {
-        clearTimeout(timerId);
-        timerId = null;
-      }
-    } else {
-      try {
-        fn();
-      } catch (_) {}
-      scheduleNext();
-    }
+  return createManagedPoller({
+    name: "visibilityDomTimer",
+    intervalMs,
+    hiddenIntervalMs: null,
+    autoStart: true,
+    immediate: false,
+    refreshOnVisible: true,
+    run: () => fn(),
   });
-
-  if (!isAppWindowHidden()) {
-    scheduleNext();
-  }
-
-  return {
-    stop() {
-      active = false;
-      if (timerId !== null) {
-        clearTimeout(timerId);
-        timerId = null;
-      }
-      unsubscribe();
-    },
-  };
 }
 
 function createSingleFlightPoller(fn, intervalMs, opts = {}) {
   const allowWhileHidden = Boolean(opts.allowWhileHidden);
-  let timerId = null;
-  let running = false;
-  let inFlight = false;
-  let generation = 0;
-
-  const scheduleNext = (gen) => {
-    if (!running || gen !== generation) return;
-    if (!allowWhileHidden && isAppWindowHidden()) return;
-    if (timerId !== null) clearTimeout(timerId);
-    timerId = setTimeout(() => {
-      timerId = null;
-      runTick(gen);
-    }, intervalMs);
-  };
-
-  const runTick = async (gen) => {
-    if (!running || gen !== generation) return;
-    if (!allowWhileHidden && isAppWindowHidden()) return;
-    if (inFlight) return;
-    inFlight = true;
-    try {
-      await fn();
-    } catch (_) {
-    } finally {
-      inFlight = false;
-      if (running && gen === generation) {
-        scheduleNext(gen);
-      }
-    }
-  };
+  const hiddenIntervalMs = allowWhileHidden
+    ? (opts.hiddenIntervalMs || Math.max(intervalMs, 5000))
+    : null;
+  const managed = createManagedPoller({
+    name: opts.name || "singleFlightPoller",
+    intervalMs,
+    hiddenIntervalMs,
+    autoStart: false,
+    refreshOnVisible: false,
+    run: async (ctx) => {
+      if (!allowWhileHidden && isAppWindowHidden()) return;
+      await fn(ctx);
+    },
+  });
 
   return {
     start(immediate = false) {
-      if (running) return;
+      if (managed.isRunning()) return;
       if (!allowWhileHidden && isAppWindowHidden()) return;
-      running = true;
-      generation += 1;
-      const gen = generation;
+      managed.start();
       if (immediate) {
-        runTick(gen);
-      } else {
-        scheduleNext(gen);
+        managed.triggerNow();
       }
     },
     stop() {
-      running = false;
-      generation += 1;
-      if (timerId !== null) {
-        clearTimeout(timerId);
-        timerId = null;
-      }
+      managed.stop();
     },
     isRunning() {
-      return running;
+      return managed.isRunning();
     },
     isInFlight() {
-      return inFlight;
+      return managed.isInFlight();
     },
   };
 }
@@ -1159,6 +1106,9 @@ function onAppWindowHidden(source = "unknown") {
   if (source === "tauri") {
     _tauriWindowHidden = true;
   }
+  if (window.HugurPoller && typeof window.HugurPoller.notifyVisibilityChange === "function") {
+    window.HugurPoller.notifyVisibilityChange(true);
+  }
   for (const fn of _visibilityListeners) {
     try { fn(true, source); } catch (_) {}
   }
@@ -1177,10 +1127,16 @@ function onAppWindowShown(source = "unknown") {
   }
   if (isAppWindowHidden()) return;
 
+  if (window.HugurPoller && typeof window.HugurPoller.notifyVisibilityChange === "function") {
+    window.HugurPoller.notifyVisibilityChange(false);
+  }
   for (const fn of _visibilityListeners) {
     try { fn(false, source); } catch (_) {}
   }
   _sseBackoffMs = 1000;
+  if (_officeRenderDirty && _lastOfficeState && typeof isVirtualOfficeVisible === "function" && isVirtualOfficeVisible() && typeof flushVirtualOfficeRender === "function") {
+    flushVirtualOfficeRender({ forceWires: true });
+  }
   connectStatusStream("foreground", { forceReconnect: true });
 }
 
@@ -2305,6 +2261,9 @@ function switchTab(tab) {
   if (tab === "team" || tab === "cowork") {
     loadCoworkData();
     loadTeamRoster();
+    if (_officeRenderDirty && _lastOfficeState && isVirtualOfficeVisible()) {
+      flushVirtualOfficeRender({ forceWires: true });
+    }
   }
   if (tab === "skills") {
     loadSkills(false);
@@ -2499,6 +2458,105 @@ const SLASH_COMMANDS = [
 let activeSlashIndex = 0;
 let _scanExternalWorkspaceSkills = false;
 
+const KEYBOARD_SHORTCUTS = [
+  { keys: "Ctrl+K", desc: "Open or close Command Palette (search chats, models, tabs, commands)", category: "Navigation & Workspace" },
+  { keys: "Ctrl+N", desc: "Start a new chat conversation", category: "Navigation & Workspace" },
+  { keys: "Ctrl+/", desc: "Open or close Keyboard Shortcuts help (? outside inputs)", category: "Navigation & Workspace" },
+  { keys: "Ctrl+B", desc: "Toggle collapsible left sidebar rail", category: "Navigation & Workspace" },
+  { keys: "Ctrl+Shift+D", desc: "Toggle Dark / Light monochrome theme", category: "Navigation & Workspace" },
+  { keys: "Ctrl+Shift+L", desc: "Toggle Developer Logs drawer", category: "Navigation & Workspace" },
+  { keys: "Ctrl+1..7", desc: "Switch workspace tabs (when focus is outside text inputs)", category: "Navigation & Workspace" },
+  { keys: "Enter", desc: "Send chat message", category: "Chat & Composer" },
+  { keys: "Shift+Enter", desc: "Insert a newline in the chat composer", category: "Chat & Composer" },
+  { keys: "ArrowUp", desc: "Edit your last sent message (when chat composer is empty)", category: "Chat & Composer" },
+  { keys: "Escape", desc: "Close open modal/popup, or stop active chat generation", category: "Chat & Composer" },
+  { keys: "Ctrl+S", desc: "Save active file in Projects editor", category: "Projects Editor" },
+];
+
+const CHAT_DRAFTS_STORAGE_KEY = "pai_chat_drafts";
+let chatDrafts = {};
+
+function loadChatDrafts() {
+  try {
+    const raw = localStorage.getItem(CHAT_DRAFTS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        chatDrafts = parsed;
+        return;
+      }
+    }
+  } catch (e) {
+    console.warn("Could not read stored chat drafts:", e);
+  }
+  chatDrafts = {};
+}
+
+function saveChatDrafts() {
+  try {
+    localStorage.setItem(CHAT_DRAFTS_STORAGE_KEY, JSON.stringify(chatDrafts));
+  } catch (_) {
+    // Ignore localStorage quota or privacy mode errors gracefully
+  }
+}
+
+function getChatDraft(sessionId) {
+  if (!sessionId) return "";
+  const val = chatDrafts[sessionId];
+  return typeof val === "string" ? val : "";
+}
+
+function hasChatDraft(sessionId) {
+  const val = getChatDraft(sessionId);
+  return val.trim().length > 0;
+}
+
+function setChatDraft(sessionId, text) {
+  if (!sessionId) return;
+  const str = typeof text === "string" ? text : "";
+  if (str.trim().length > 0) {
+    if (chatDrafts[sessionId] === str) return;
+    chatDrafts[sessionId] = str;
+  } else {
+    if (!(sessionId in chatDrafts)) return;
+    delete chatDrafts[sessionId];
+  }
+  saveChatDrafts();
+}
+
+function clearChatDraft(sessionId) {
+  if (!sessionId) return;
+  if (sessionId in chatDrafts) {
+    delete chatDrafts[sessionId];
+    saveChatDrafts();
+  }
+}
+
+function clearAllChatDrafts() {
+  chatDrafts = {};
+  saveChatDrafts();
+}
+
+function resizeChatInput() {
+  if (!chatInput) return;
+  chatInput.style.height = "auto";
+  const nextH = Math.min(chatInput.scrollHeight, 150);
+  chatInput.style.height = `${Math.max(nextH, 42)}px`;
+  chatInput.style.overflowY = chatInput.scrollHeight > 150 ? "auto" : "hidden";
+}
+
+function restoreChatDraftForSession(sessionId) {
+  if (!chatInput) return;
+  chatInput.value = getChatDraft(sessionId);
+  resizeChatInput();
+  if (slashCommandsPopup && !chatInput.value.startsWith("/")) {
+    slashCommandsPopup.classList.add("hidden");
+  }
+  if (mentionAgentsPopup && !chatInput.value.includes("@")) {
+    mentionAgentsPopup.classList.add("hidden");
+  }
+}
+
 function refreshSkillSlashCommands(pluginCommands = [], mcpPrompts = []) {
   // Remove previous dynamic entries and rebuild cleanly for the current workspace
   for (let i = SLASH_COMMANDS.length - 1; i >= 0; i--) {
@@ -2635,6 +2693,16 @@ function setupPcControlBar() {
     });
   }
 }
+
+const ZERO_ARG_SLASH_COMMANDS = new Set([
+  "/clear", "/team", "/supervisor", "/antigravity",
+  "/internet on", "/internet off", "/factcheck on", "/factcheck off",
+  "/mcp", "/plugins", "/skills", "/models", "/settings",
+  "/search", "/web", "/tools", "/humanize", "/humanizer", "/detector",
+  "/projects", "/help", "/wifi", "/doctor", "/disk", "/network",
+  "/battery", "/processes", "/time", "/github status", "/ci", "/pr",
+  "/deps", "/release-radar", "/scope"
+]);
 
 class ChatAutocompleteController {
   constructor(inputEl, statusEl) {
@@ -2860,16 +2928,6 @@ function setupSlashCommands() {
     optionIdPrefix: "slash-option",
   });
 
-  const ZERO_ARG_SLASH_COMMANDS = new Set([
-    "/clear", "/team", "/supervisor", "/antigravity",
-    "/internet on", "/internet off", "/factcheck on", "/factcheck off",
-    "/mcp", "/plugins", "/skills", "/models", "/settings",
-    "/search", "/web", "/tools", "/humanize", "/humanizer", "/detector",
-    "/projects", "/help", "/wifi", "/doctor", "/disk", "/network",
-    "/battery", "/processes", "/time", "/github status", "/ci", "/pr",
-    "/deps", "/release-radar", "/scope"
-  ]);
-
   function renderSlashList(filterText = "") {
     const raw = String(filterText || "");
     const q = raw.trim().toLowerCase();
@@ -2930,14 +2988,14 @@ function setupSlashCommands() {
     const isZeroArg = ZERO_ARG_SLASH_COMMANDS.has(String(cmd || "").toLowerCase());
     chatInput.value = isZeroArg ? cmd : (cmd + (cmd.includes(" ") ? "" : " "));
     chatAutocompleteController.close("slash", { restoreFocus: true });
+    resizeChatInput();
+    setChatDraft(activeSessionId, chatInput.value);
     chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
   }
 
   chatInput.addEventListener("input", () => {
-    chatInput.style.height = "auto";
-    const nextH = Math.min(chatInput.scrollHeight, 150);
-    chatInput.style.height = `${Math.max(nextH, 42)}px`;
-    chatInput.style.overflowY = chatInput.scrollHeight > 150 ? "auto" : "hidden";
+    resizeChatInput();
+    setChatDraft(activeSessionId, chatInput.value);
 
     const val = chatInput.value;
     if (val.startsWith("/")) {
@@ -3047,6 +3105,8 @@ async function loadAgencyCatalog(forceRefresh = false) {
         } else {
           _agencyDirectoryRendered = false;
         }
+        if (typeof renderHireCatalogDivisionOptions === "function") renderHireCatalogDivisionOptions();
+        if (typeof renderHireCatalogResults === "function") renderHireCatalogResults();
       }
     } catch (err) {
       console.warn("Agency catalog load skipped/failed:", err);
@@ -4207,6 +4267,7 @@ function initDocumentsDrawer() {
 // ==========================================================================
 
 function initChatHistory() {
+  loadChatDrafts();
   try {
     const raw = localStorage.getItem("pai_chat_sessions");
     if (raw) {
@@ -4229,6 +4290,7 @@ function initChatHistory() {
       activeSessionId = chatSessions[0].id;
       loadSessionMessages(chatSessions[0]);
     }
+    restoreChatDraftForSession(activeSessionId);
   }
 
   function setChatHistoryCollapsed(collapsed, options = {}) {
@@ -5241,6 +5303,9 @@ function regenerateAssistantMessage(msgEl, promptForRetry) {
 }
 
 function createNewChatSession(render = true) {
+  if (activeSessionId && chatInput) {
+    setChatDraft(activeSessionId, chatInput.value);
+  }
   const newId = "session_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6);
   const newSession = {
     id: newId,
@@ -5252,6 +5317,7 @@ function createNewChatSession(render = true) {
   chatSessions.unshift(newSession);
   activeSessionId = newId;
   saveChatSessions();
+  restoreChatDraftForSession(newId);
 
   chatHistory = [];
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
@@ -5422,14 +5488,19 @@ function switchChatSession(id) {
   if (id === activeSessionId) return;
   const session = chatSessions.find(s => s.id === id);
   if (!session) return;
+  if (activeSessionId && chatInput) {
+    setChatDraft(activeSessionId, chatInput.value);
+  }
   activeSessionId = id;
   localStorage.setItem("pai_active_chat_session_id", id);
   loadSessionMessages(session);
+  restoreChatDraftForSession(id);
   renderChatHistorySidebar();
 }
 
 function deleteChatSession(id, e) {
   e?.stopPropagation();
+  clearChatDraft(id);
   chatSessions = chatSessions.filter(s => s.id !== id);
   saveChatSessions();
   if (id) {
@@ -5444,7 +5515,9 @@ function deleteChatSession(id, e) {
       activeSessionId = chatSessions[0].id;
       localStorage.setItem("pai_active_chat_session_id", activeSessionId);
       loadSessionMessages(chatSessions[0]);
+      restoreChatDraftForSession(activeSessionId);
     } else {
+      activeSessionId = null;
       createNewChatSession(false);
     }
   }
@@ -5453,7 +5526,9 @@ function deleteChatSession(id, e) {
 }
 
 function clearAllChatSessions() {
+  clearAllChatDrafts();
   chatSessions = [];
+  activeSessionId = null;
   saveChatSessions();
   fetch(`${API_BASE}/api/chat/attachments/delete`, {
     method: "POST",
@@ -6030,9 +6105,12 @@ function setupChat() {
     }
     if (lowerPrompt === "/help") {
       chatInput.value = "";
+      resizeChatInput();
+      clearChatDraft(activeSessionId);
       appendUserMessage("/help");
       const botId = "msg-" + Date.now();
       appendAssistantPlaceholder(botId, false);
+      const shortcutsMd = KEYBOARD_SHORTCUTS.map((s) => `- \`${s.keys}\` : ${s.desc}`).join("\n");
       const helpText = `### Available Slash Commands\n\n` +
         `- \`/mail <to/topic>\` : Draft email & open Gmail/Outlook compose with Subject and Body\n` +
         `- \`/youtube <query>\` or \`/yt\` : Search or play video/music on YouTube in browser\n` +
@@ -6048,7 +6126,9 @@ function setupChat() {
         `- \`/weather [city]\` : Fetch live real-time Open-Meteo weather forecast\n` +
         `- \`/web <query>\` : Search Wikipedia & DuckDuckGo with live web citations\n` +
         `- \`/mcp\`, \`/models\`, \`/projects\`, \`/clear\` : Navigate tools or clear chat\n\n` +
-        `*Tip:* Type \`/\` to pick a command with \`Tab\`/\`Enter\`, then type arguments and press \`Enter\` to run!`;
+        `### Keyboard Shortcuts\n\n` +
+        `${shortcutsMd}\n\n` +
+        `*Tip:* Type \`/\` to pick a command with \`Tab\`/\`Enter\`, or press \`Ctrl+K\` to open the Command Palette!`;
       updateAssistantMessage(botId, helpText, null, []);
       return;
     }
@@ -6074,6 +6154,8 @@ function setupChat() {
 
     lastSentPrompt = promptToSend;
     chatInput.value = "";
+    resizeChatInput();
+    clearChatDraft(activeSessionId);
     appendUserMessage(promptToSend, sentAttachments);
 
     const userMsgRecord = {
@@ -7329,41 +7411,21 @@ function pollChatJobUntilComplete(taskId) {
       return;
     }
 
-    let stopped = false;
-    let timerId = null;
-
-    const finish = () => {
-      stopped = true;
-      if (timerId !== null) {
-        clearTimeout(timerId);
-        timerId = null;
-      }
-      resolve();
-    };
-
-    const scheduleNext = () => {
-      if (stopped) return;
-      timerId = setTimeout(tick, 1200);
-    };
-
-    const tick = async () => {
-      if (stopped) return;
-      if (!activeChatJobs.has(taskId)) {
-        finish();
-        return;
-      }
-      try {
-        const res = await fetch(`${API_BASE}/api/chat/status?task_id=${encodeURIComponent(taskId)}`);
-        if (!res.ok) {
-          scheduleNext();
+    const poller = createManagedPoller({
+      name: `chatJob:${taskId}`,
+      intervalMs: 1200,
+      hiddenIntervalMs: 5000,
+      run: async (ctx) => {
+        if (!activeChatJobs.has(taskId)) {
+          poller.stop();
+          resolve();
           return;
         }
+        const res = await fetch(`${API_BASE}/api/chat/status?task_id=${encodeURIComponent(taskId)}`);
+        if (!res.ok) return;
 
         const data = await res.json();
-        if (!data.success || !data.task) {
-          scheduleNext();
-          return;
-        }
+        if (!data.success || !data.task) return;
 
         const task = data.task;
         const status = task.status;
@@ -7373,7 +7435,8 @@ function pollChatJobUntilComplete(taskId) {
             partial_text: task.partial_text,
             partial_thinking: task.partial_thinking,
           });
-          finish();
+          poller.stop();
+          resolve();
           return;
         }
 
@@ -7382,7 +7445,8 @@ function pollChatJobUntilComplete(taskId) {
             partial_text: task.partial_text,
             partial_thinking: task.partial_thinking,
           });
-          finish();
+          poller.stop();
+          resolve();
           return;
         }
 
@@ -7394,14 +7458,15 @@ function pollChatJobUntilComplete(taskId) {
           if (task.partial_thinking && task.partial_thinking.length > (jobInfo.streamThink || "").length) {
             jobInfo.streamThink = task.partial_thinking;
           }
-          if (!isAppWindowHidden()) {
+          if (!ctx?.hidden && !isAppWindowHidden()) {
             renderStreamingJobPreview(jobInfo);
           }
-          scheduleNext();
         } else if (status === "completed") {
+          poller.stop();
           finalizeCompletedChatJob(taskId, jobInfo, task.result || {});
-          finish();
+          resolve();
         } else if (status === "error") {
+          poller.stop();
           activeChatJobs.delete(taskId);
 
           const errText = task.error || "Execution error in background engine";
@@ -7425,17 +7490,13 @@ function pollChatJobUntilComplete(taskId) {
 
           syncSendButtonForActiveSession();
           renderChatHistorySidebar();
-          finish();
-        } else {
-          scheduleNext();
+          resolve();
         }
-      } catch (e) {
+      },
+      onError: (e) => {
         console.warn("Poll status tick error:", e);
-        scheduleNext();
-      }
-    };
-
-    scheduleNext();
+      },
+    });
   });
 }
 
@@ -10585,6 +10646,9 @@ async function fetchOfficeControlPlane() {
     const data = await res.json();
     if (data && data.success) {
       _lastOfficeControlSnapshot = data;
+      if (data.org_chart) {
+        syncOfficeRosterSelectors(data.org_chart);
+      }
       renderOfficeControlPanes(data);
       return data;
     }
@@ -10594,159 +10658,566 @@ async function fetchOfficeControlPlane() {
   return null;
 }
 
+let _lastRenderedTicketsSig = "";
+let _lastRenderedRoutinesSig = "";
+let _lastRenderedParaSig = "";
+let _officeControlPanesBound = false;
+
+function ensureOfficeControlPaneListeners() {
+  if (_officeControlPanesBound) return;
+  _officeControlPanesBound = true;
+  const boardEl = document.getElementById("office-ticket-board");
+  if (boardEl) {
+    boardEl.addEventListener("click", async (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest("[data-run-ticket]") : null;
+      if (!btn) return;
+      const tid = btn.getAttribute("data-run-ticket") || "";
+      const title = btn.getAttribute("data-ticket-title") || tid;
+      if (teamTaskInput) teamTaskInput.value = title;
+      await startAsyncTeamSprint({
+        task: title || tid,
+        project_dir: activeProjectPath || "",
+        runbook: "auto",
+        model: "",
+        cowork_task_id: "",
+      });
+    });
+  }
+  const routinesEl = document.getElementById("office-routines-list");
+  if (routinesEl) {
+    routinesEl.addEventListener("click", async (ev) => {
+      const toggleBtn = ev.target && ev.target.closest ? ev.target.closest("[data-toggle-routine]") : null;
+      if (toggleBtn) {
+        const rid = toggleBtn.getAttribute("data-toggle-routine");
+        await fetch(`${API_BASE}/api/team/routine`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "toggle", routine_id: rid }),
+        });
+        fetchOfficeControlPlane();
+        return;
+      }
+      const checkBtn = ev.target && ev.target.closest ? ev.target.closest("[data-check-routine]") : null;
+      if (checkBtn) {
+        const rid = checkBtn.getAttribute("data-check-routine");
+        const res = await fetch(`${API_BASE}/api/team/routine`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "trigger_check", routine_id: rid, project_dir: activeProjectPath || "" }),
+        });
+        const rdata = await res.json().catch(() => ({}));
+        showToast(rdata.reason || (rdata.allowed ? "Routine due — ready to execute." : "Routine skipped (idle workspace)."), "info", "Routine Gate");
+        fetchOfficeControlPlane();
+      }
+    });
+  }
+}
+
+function buildOfficeTicketRowHtml(tk) {
+  const st = String(tk.status || "todo");
+  const blockers = Array.isArray(tk.blocked_by) && tk.blocked_by.length > 0
+    ? `<span class="office-skill-chip">blocked by: ${escapeHtml(tk.blocked_by.join(", "))}</span>`
+    : "";
+  const ownerName = tk.checked_out_by || tk.checkout_owner || "";
+  const ownerTag = ownerName
+    ? `<span class="office-skill-chip">lock: ${escapeHtml(ownerName)}</span>`
+    : `<span class="text-xs text-muted">${escapeHtml(tk.assignee_role || "")}</span>`;
+  const runBtn = st !== "done"
+    ? `<button type="button" class="btn btn-secondary btn-xs" data-run-ticket="${escapeHtml(tk.ticket_id)}" data-ticket-title="${escapeHtml(tk.title || "")}">Run</button>`
+    : "";
+  return `
+    <div class="office-ticket-row" data-ticket-id="${escapeHtml(tk.ticket_id)}">
+      <div class="office-ticket-main">
+        <span class="office-ticket-id">${escapeHtml(tk.ticket_id)}</span>
+        <span class="office-ticket-status ${escapeHtml(st)}">${escapeHtml(st)}</span>
+        <span class="truncate" title="${escapeHtml(tk.title || "")}">${escapeHtml(tk.title || "")}</span>
+        ${ownerTag}
+        ${blockers}
+      </div>
+      <div class="flex-center-gap">${runBtn}</div>
+    </div>
+  `;
+}
+
 function renderOfficeControlPanes(data) {
+  ensureOfficeControlPaneListeners();
   const ctrl = data || _lastOfficeControlSnapshot || {};
   const ticketsSnap = (ctrl.tickets && Array.isArray(ctrl.tickets.tickets)) ? ctrl.tickets : ((_lastOfficeState && _lastOfficeState.tickets) || {});
   const tickets = Array.isArray(ticketsSnap.tickets) ? ticketsSnap.tickets : [];
   const countEl = document.getElementById("office-ticket-count");
-  if (countEl) countEl.textContent = String(tickets.length);
+  if (countEl && countEl.textContent !== String(tickets.length)) {
+    countEl.textContent = String(tickets.length);
+  }
 
   const boardEl = document.getElementById("office-ticket-board");
   if (boardEl) {
-    if (tickets.length === 0) {
-      boardEl.innerHTML = `<div class="text-xs text-muted">Start a sprint or add a ticket above to track HUG-* ownership and blockers.</div>`;
-    } else {
-      boardEl.innerHTML = tickets.map((tk) => {
-        const st = String(tk.status || "todo");
-        const blockers = Array.isArray(tk.blocked_by) && tk.blocked_by.length > 0
-          ? `<span class="office-skill-chip">blocked by: ${escapeHtml(tk.blocked_by.join(", "))}</span>`
-          : "";
-        const ownerName = tk.checked_out_by || tk.checkout_owner || "";
-        const ownerTag = ownerName
-          ? `<span class="office-skill-chip">lock: ${escapeHtml(ownerName)}</span>`
-          : `<span class="text-xs text-muted">${escapeHtml(tk.assignee_role || "")}</span>`;
-        const runBtn = st !== "done"
-          ? `<button type="button" class="btn btn-secondary btn-xs" data-run-ticket="${escapeHtml(tk.ticket_id)}">Run</button>`
-          : "";
-        return `
-          <div class="office-ticket-row">
-            <div class="office-ticket-main">
-              <span class="office-ticket-id">${escapeHtml(tk.ticket_id)}</span>
-              <span class="office-ticket-status ${escapeHtml(st)}">${escapeHtml(st)}</span>
-              <span class="truncate" title="${escapeHtml(tk.title || "")}">${escapeHtml(tk.title || "")}</span>
-              ${ownerTag}
-              ${blockers}
-            </div>
-            <div class="flex-center-gap">${runBtn}</div>
-          </div>
-        `;
-      }).join("");
-      boardEl.querySelectorAll("[data-run-ticket]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const tid = btn.getAttribute("data-run-ticket") || "";
-          const match = tickets.find((x) => x.ticket_id === tid);
-          if (!match) return;
-          if (teamTaskInput) teamTaskInput.value = match.title || "";
-          await startAsyncTeamSprint({
-            task: match.title || tid,
-            project_dir: activeProjectPath || "",
-            runbook: "auto",
-            model: "",
-            cowork_task_id: "",
-          });
+    const ticketsSig = tickets.map((tk) => [
+      tk.ticket_id || "",
+      tk.status || "todo",
+      tk.title || "",
+      tk.checked_out_by || tk.checkout_owner || "",
+      tk.assignee_role || "",
+      Array.isArray(tk.blocked_by) ? tk.blocked_by.join(",") : "",
+    ].join("|")).join("\n");
+    if (ticketsSig !== _lastRenderedTicketsSig || boardEl.childElementCount === 0) {
+      _lastRenderedTicketsSig = ticketsSig;
+      if (tickets.length === 0) {
+        boardEl.innerHTML = `<div class="text-xs text-muted">Start a sprint or add a ticket above to track HUG-* ownership and blockers.</div>`;
+      } else {
+        const existingById = new Map();
+        Array.from(boardEl.children).forEach((child) => {
+          const tid = child.getAttribute && child.getAttribute("data-ticket-id");
+          if (tid) existingById.set(tid, child);
+          else child.remove();
         });
-      });
+        const seenIds = new Set();
+        tickets.forEach((tk, idx) => {
+          const tid = String(tk.ticket_id || idx);
+          seenIds.add(tid);
+          const rowSig = [
+            tid,
+            tk.status || "todo",
+            tk.title || "",
+            tk.checked_out_by || tk.checkout_owner || "",
+            tk.assignee_role || "",
+            Array.isArray(tk.blocked_by) ? tk.blocked_by.join(",") : "",
+          ].join("|");
+          let rowEl = existingById.get(tid);
+          if (!rowEl) {
+            const tmp = document.createElement("div");
+            tmp.innerHTML = buildOfficeTicketRowHtml(tk).trim();
+            rowEl = tmp.firstElementChild;
+            if (rowEl) {
+              rowEl.dataset.ticketSig = rowSig;
+              boardEl.appendChild(rowEl);
+            }
+          } else if (rowEl.dataset.ticketSig !== rowSig) {
+            const tmp = document.createElement("div");
+            tmp.innerHTML = buildOfficeTicketRowHtml(tk).trim();
+            const nextEl = tmp.firstElementChild;
+            if (nextEl) {
+              nextEl.dataset.ticketSig = rowSig;
+              rowEl.replaceWith(nextEl);
+              rowEl = nextEl;
+            }
+          }
+          if (rowEl && boardEl.children[idx] !== rowEl) {
+            boardEl.insertBefore(rowEl, boardEl.children[idx] || null);
+          }
+        });
+        existingById.forEach((el, tid) => {
+          if (!seenIds.has(tid)) el.remove();
+        });
+      }
     }
   }
 
   const routinesEl = document.getElementById("office-routines-list");
   const routines = Array.isArray(ctrl.routines) ? ctrl.routines : (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.routines) || [];
   if (routinesEl && Array.isArray(routines)) {
-    if (routines.length === 0) {
-      routinesEl.innerHTML = `<div class="text-xs text-muted">No scheduled routines yet. Routines gate automatically on workspace activity.</div>`;
-    } else {
-      routinesEl.innerHTML = routines.map((rt) => {
-        const st = String(rt.status || "active");
-        const gateTag = (rt.activity_gated || rt.require_workspace_activity) ? `<span class="office-skill-chip">activity-gated</span>` : "";
-        return `
-          <div class="office-ticket-row">
-            <div class="office-ticket-main">
-              <span class="office-ticket-id">${escapeHtml(rt.id)}</span>
-              <span class="office-ticket-status ${st === "active" ? "done" : "blocked"}">${escapeHtml(st)}</span>
-              <span>${escapeHtml(rt.title || "")}</span>
-              <span class="text-xs text-muted">${escapeHtml(rt.assignee_role || "")} · ${escapeHtml(rt.cadence || "daily")}</span>
-              ${gateTag}
+    const routinesSig = routines.map((rt) => [
+      rt.id || "",
+      rt.status || "active",
+      rt.title || "",
+      rt.assignee_role || "",
+      rt.cadence || "daily",
+      (rt.activity_gated || rt.require_workspace_activity) ? "1" : "0",
+    ].join("|")).join("\n");
+    if (routinesSig !== _lastRenderedRoutinesSig || routinesEl.childElementCount === 0) {
+      _lastRenderedRoutinesSig = routinesSig;
+      if (routines.length === 0) {
+        routinesEl.innerHTML = `<div class="text-xs text-muted">No scheduled routines yet. Routines gate automatically on workspace activity.</div>`;
+      } else {
+        routinesEl.innerHTML = routines.map((rt) => {
+          const st = String(rt.status || "active");
+          const gateTag = (rt.activity_gated || rt.require_workspace_activity) ? `<span class="office-skill-chip">activity-gated</span>` : "";
+          return `
+            <div class="office-ticket-row" data-routine-id="${escapeHtml(rt.id)}">
+              <div class="office-ticket-main">
+                <span class="office-ticket-id">${escapeHtml(rt.id)}</span>
+                <span class="office-ticket-status ${st === "active" ? "done" : "blocked"}">${escapeHtml(st)}</span>
+                <span>${escapeHtml(rt.title || "")}</span>
+                <span class="text-xs text-muted">${escapeHtml(rt.assignee_role || "")} · ${escapeHtml(rt.cadence || "daily")}</span>
+                ${gateTag}
+              </div>
+              <div class="flex-center-gap">
+                <button type="button" class="btn btn-secondary btn-xs" data-check-routine="${escapeHtml(rt.id)}">Check</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-toggle-routine="${escapeHtml(rt.id)}">${st === "active" ? "Pause" : "Activate"}</button>
+              </div>
             </div>
-            <div class="flex-center-gap">
-              <button type="button" class="btn btn-secondary btn-xs" data-check-routine="${escapeHtml(rt.id)}">Check</button>
-              <button type="button" class="btn btn-secondary btn-xs" data-toggle-routine="${escapeHtml(rt.id)}">${st === "active" ? "Pause" : "Activate"}</button>
-            </div>
-          </div>
-        `;
-      }).join("");
-      routinesEl.querySelectorAll("[data-toggle-routine]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const rid = btn.getAttribute("data-toggle-routine");
-          await fetch(`${API_BASE}/api/team/routine`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "toggle", routine_id: rid }),
-          });
-          fetchOfficeControlPlane();
-        });
-      });
-      routinesEl.querySelectorAll("[data-check-routine]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const rid = btn.getAttribute("data-check-routine");
-          const res = await fetch(`${API_BASE}/api/team/routine`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "trigger_check", routine_id: rid, project_dir: activeProjectPath || "" }),
-          });
-          const rdata = await res.json().catch(() => ({}));
-          showToast(rdata.reason || (rdata.allowed ? "Routine due — ready to execute." : "Routine skipped (idle workspace)."), "info", "Routine Gate");
-          fetchOfficeControlPlane();
-        });
-      });
+          `;
+        }).join("");
+      }
     }
   }
 
   const paraEl = document.getElementById("office-para-list");
   const para = ctrl.para_memory || ctrl.para || (_lastOfficeControlSnapshot && (_lastOfficeControlSnapshot.para_memory || _lastOfficeControlSnapshot.para)) || null;
   if (paraEl && para) {
-    const rows = [];
-    if (para.layers) {
-      ["projects", "areas", "resources", "daily"].forEach((layer) => {
-        (para.layers[layer] || []).forEach((it) => {
+    let paraSig = "";
+    try { paraSig = JSON.stringify(para); } catch (_) { paraSig = String(Date.now()); }
+    if (paraSig !== _lastRenderedParaSig || paraEl.childElementCount === 0) {
+      _lastRenderedParaSig = paraSig;
+      const rows = [];
+      if (para.layers) {
+        ["projects", "areas", "resources", "daily"].forEach((layer) => {
+          (para.layers[layer] || []).forEach((it) => {
+            rows.push(`
+              <div class="office-ticket-row">
+                <div class="office-ticket-main">
+                  <span class="office-ticket-status">${escapeHtml(layer)}</span>
+                  <span class="office-ticket-id">${escapeHtml(it.name || "")}</span>
+                  <span class="truncate text-xs text-muted">${escapeHtml((it.preview || "").replace(/\s+/g, " "))}</span>
+                </div>
+              </div>
+            `);
+          });
+        });
+      } else {
+        ["projects", "areas", "resources", "archives"].forEach((layer) => {
+          (para[layer] || []).forEach((it) => {
+            rows.push(`
+              <div class="office-ticket-row">
+                <div class="office-ticket-main">
+                  <span class="office-ticket-status">${escapeHtml(layer)}</span>
+                  <span class="office-ticket-id">${escapeHtml(it.slug || "")}</span>
+                  <span class="truncate text-xs text-muted">${escapeHtml((it.summary || "").replace(/\s+/g, " "))}</span>
+                </div>
+              </div>
+            `);
+          });
+        });
+        (para.daily || []).forEach((it) => {
           rows.push(`
             <div class="office-ticket-row">
               <div class="office-ticket-main">
-                <span class="office-ticket-status">${escapeHtml(layer)}</span>
-                <span class="office-ticket-id">${escapeHtml(it.name || "")}</span>
-                <span class="truncate text-xs text-muted">${escapeHtml((it.preview || "").replace(/\s+/g, " "))}</span>
+                <span class="office-ticket-status">daily</span>
+                <span class="office-ticket-id">${escapeHtml(it.date || "")}</span>
+                <span class="truncate text-xs text-muted">${escapeHtml((it.excerpt || "").replace(/\s+/g, " "))}</span>
               </div>
             </div>
           `);
         });
-      });
-    } else {
-      ["projects", "areas", "resources", "archives"].forEach((layer) => {
-        (para[layer] || []).forEach((it) => {
-          rows.push(`
-            <div class="office-ticket-row">
-              <div class="office-ticket-main">
-                <span class="office-ticket-status">${escapeHtml(layer)}</span>
-                <span class="office-ticket-id">${escapeHtml(it.slug || "")}</span>
-                <span class="truncate text-xs text-muted">${escapeHtml((it.summary || "").replace(/\s+/g, " "))}</span>
-              </div>
-            </div>
-          `);
-        });
-      });
-      (para.daily || []).forEach((it) => {
-        rows.push(`
-          <div class="office-ticket-row">
-            <div class="office-ticket-main">
-              <span class="office-ticket-status">daily</span>
-              <span class="office-ticket-id">${escapeHtml(it.date || "")}</span>
-              <span class="truncate text-xs text-muted">${escapeHtml((it.excerpt || "").replace(/\s+/g, " "))}</span>
-            </div>
-          </div>
-        `);
-      });
+      }
+      paraEl.innerHTML = rows.length > 0 ? rows.join("") : `<div class="text-xs text-muted">PARA memory stores durable project facts across sessions (~/.pai/virtual_office).</div>`;
     }
-    paraEl.innerHTML = rows.length > 0 ? rows.join("") : `<div class="text-xs text-muted">PARA memory stores durable project facts across sessions (~/.pai/virtual_office).</div>`;
   }
+}
+
+let _liveOfficeOrgChart = {};
+let _selectedHireCatalogAgent = null;
+let _lastOfficeRosterKeySig = "";
+
+const OFFICE_VALID_SLUG_RE = /^[a-z0-9][a-z0-9_\-]{1,47}$/;
+const OFFICE_ASSIGNEE_BASE_ORDER = [
+  "senior_developer",
+  "specialist_developer",
+  "planner",
+  "explorer",
+  "qa_engineer",
+  "debugger",
+  "project_manager",
+];
+const OFFICE_REPORTS_TO_BASE_ORDER = [
+  "project_manager",
+  "planner",
+  "senior_developer",
+  "specialist_developer",
+  "explorer",
+  "qa_engineer",
+  "debugger",
+];
+
+function normalizeOfficeRoleSlug(rawSlug, fallbackTitle = "") {
+  const candidates = [rawSlug, fallbackTitle];
+  for (const cand of candidates) {
+    let s = String(cand || "")
+      .trim()
+      .toLowerCase()
+      .replace(/^@+/, "")
+      .replace(/[^a-z0-9_\-]+/g, "_")
+      .replace(/^[^a-z0-9]+/, "")
+      .replace(/[_\-]+$/, "")
+      .slice(0, 48)
+      .replace(/[_\-]+$/, "");
+    if (!s || s === "all" || s === "coordinator") {
+      if (s === "all" || s === "coordinator") {
+        s = `specialist_${s}`.slice(0, 48);
+      } else {
+        continue;
+      }
+    }
+    if (s.length < 2) {
+      s = `${s}_agent`;
+    }
+    if (OFFICE_VALID_SLUG_RE.test(s) && s !== "all" && s !== "coordinator") {
+      return s;
+    }
+  }
+  return "specialist";
+}
+
+function normalizeOfficeDesiredSkills(skillsInput) {
+  const rawList = Array.isArray(skillsInput)
+    ? skillsInput
+    : String(skillsInput || "").split(",");
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    const cleaned = String(item || "").trim().replace(/[^a-zA-Z0-9_\-/:.]/g, "");
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+function buildCatalogHirePayload(ag, reportsTo = "project_manager") {
+  const slug = normalizeOfficeRoleSlug(ag?.short_alias || ag?.id || "", ag?.name || "");
+  const title = String(ag?.name || ag?.short_alias || ag?.id || slug).trim().slice(0, 80);
+  const charter = String(ag?.description || ag?.vibe || `Specialist agent owning ${title}.`).trim().slice(0, 600);
+  const desired_skills = normalizeOfficeDesiredSkills(ag?.tags || []);
+  return {
+    action: "hire",
+    role: slug,
+    title,
+    charter,
+    reports_to: reportsTo || "project_manager",
+    desired_skills,
+  };
+}
+
+function isCatalogAgentStaffed(ag) {
+  if (!ag || !_liveOfficeOrgChart) return false;
+  const slug = normalizeOfficeRoleSlug(ag.short_alias || ag.id || "", ag.name || "");
+  if (Object.prototype.hasOwnProperty.call(_liveOfficeOrgChart, slug)) return true;
+  const altUnderscore = slug.replace(/-/g, "_");
+  if (Object.prototype.hasOwnProperty.call(_liveOfficeOrgChart, altUnderscore)) return true;
+  const rawId = String(ag.id || "").trim().toLowerCase();
+  if (rawId && Object.prototype.hasOwnProperty.call(_liveOfficeOrgChart, rawId)) return true;
+  return false;
+}
+
+function _formatOfficeRoleOptionLabel(roleId, entry) {
+  if (OFFICE_ROLE_UI[roleId] && (!entry || !entry.custom)) {
+    return OFFICE_ROLE_UI[roleId].shortTitle;
+  }
+  const title = entry && entry.title ? String(entry.title).trim() : "";
+  return title || String(roleId || "").replace(/[_\-]+/g, " ");
+}
+
+function _syncSelectOptionsPreservingSelection(selectEl, options, fallbackVal) {
+  if (!selectEl || !Array.isArray(options) || options.length === 0) return;
+  const currentOpts = Array.from(selectEl.options);
+  const sameOptions =
+    currentOpts.length === options.length &&
+    currentOpts.every((opt, idx) => opt.value === options[idx].value && opt.textContent === options[idx].label);
+  if (sameOptions) return;
+
+  const prevVal = selectEl.value;
+  const validValues = new Set(options.map((o) => o.value));
+  selectEl.innerHTML = "";
+  options.forEach((o) => {
+    const opt = document.createElement("option");
+    opt.value = o.value;
+    opt.textContent = o.label;
+    selectEl.appendChild(opt);
+  });
+  if (prevVal && validValues.has(prevVal)) {
+    selectEl.value = prevVal;
+  } else if (fallbackVal && validValues.has(fallbackVal)) {
+    selectEl.value = fallbackVal;
+  } else if (options.length > 0) {
+    selectEl.value = options[0].value;
+  }
+}
+
+function updateTeamRosterHeadingCount(count) {
+  const headingEl = document.getElementById("team-roster-heading");
+  const n = Number(count || 0);
+  if (headingEl && n > 0) {
+    headingEl.textContent = `Collaborative AI Engineering Roster (${n} ${n === 1 ? "Role" : "Roles"})`;
+  }
+}
+
+function syncOfficeRosterSelectors(rosterSource) {
+  if (!rosterSource) return;
+  const normalizedMap = {};
+  if (Array.isArray(rosterSource)) {
+    rosterSource.forEach((item) => {
+      if (!item || !item.role) return;
+      const rid = String(item.role).trim();
+      if (!rid) return;
+      normalizedMap[rid] = item;
+    });
+  } else if (typeof rosterSource === "object") {
+    Object.entries(rosterSource).forEach(([rid, entry]) => {
+      const key = String((entry && entry.role) || rid || "").trim();
+      if (!key) return;
+      normalizedMap[key] = entry && typeof entry === "object" ? { role: key, ...entry } : { role: key };
+    });
+  }
+  const roleKeys = Object.keys(normalizedMap);
+  if (roleKeys.length === 0) return;
+
+  _liveOfficeOrgChart = normalizedMap;
+
+  const buildOrderedOptions = (baseOrder, labelPrefix = "") => {
+    const ordered = [];
+    const seen = new Set();
+    baseOrder.forEach((rid) => {
+      if (Object.prototype.hasOwnProperty.call(normalizedMap, rid)) {
+        seen.add(rid);
+        ordered.push({
+          value: rid,
+          label: `${labelPrefix}${_formatOfficeRoleOptionLabel(rid, normalizedMap[rid])}`,
+        });
+      }
+    });
+    const extras = roleKeys
+      .filter((rid) => !seen.has(rid))
+      .sort((a, b) =>
+        _formatOfficeRoleOptionLabel(a, normalizedMap[a]).localeCompare(
+          _formatOfficeRoleOptionLabel(b, normalizedMap[b])
+        )
+      );
+    extras.forEach((rid) => {
+      ordered.push({
+        value: rid,
+        label: `${labelPrefix}${_formatOfficeRoleOptionLabel(rid, normalizedMap[rid])}`,
+      });
+    });
+    return ordered;
+  };
+
+  const assigneeOptions = buildOrderedOptions(OFFICE_ASSIGNEE_BASE_ORDER);
+  const reportsToOptions = buildOrderedOptions(OFFICE_REPORTS_TO_BASE_ORDER, "Reports to: ");
+
+  _syncSelectOptionsPreservingSelection(
+    document.getElementById("ticket-new-assignee"),
+    assigneeOptions,
+    "senior_developer"
+  );
+  _syncSelectOptionsPreservingSelection(
+    document.getElementById("routine-new-role"),
+    assigneeOptions,
+    "qa_engineer"
+  );
+  _syncSelectOptionsPreservingSelection(
+    document.getElementById("hire-reports-to"),
+    reportsToOptions,
+    "project_manager"
+  );
+
+  updateTeamRosterHeadingCount(roleKeys.length);
+
+  const nextKeySig = roleKeys.slice().sort().join("|");
+  if (nextKeySig !== _lastOfficeRosterKeySig) {
+    _lastOfficeRosterKeySig = nextKeySig;
+    renderHireCatalogResults();
+    if (agencyCatalogLoaded && document.getElementById("agency-catalog-grid")) {
+      if (typeof isSkillsViewActive === "function" && !isSkillsViewActive()) {
+        _agencyDirectoryRendered = false;
+      } else {
+        renderAgencyDirectory();
+        _agencyDirectoryRendered = true;
+      }
+    }
+  }
+}
+
+function renderHireCatalogDivisionOptions() {
+  const divSelect = document.getElementById("hire-catalog-division");
+  if (!divSelect) return;
+  const currentVal = divSelect.value || "all";
+  divSelect.innerHTML = `<option value="all">All Divisions (${agencyCatalog.length})</option>`;
+  agencyDivisions.forEach((d) => {
+    const opt = document.createElement("option");
+    opt.value = d.division;
+    opt.textContent = `${d.division.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())} (${d.count})`;
+    divSelect.appendChild(opt);
+  });
+  const hasPrev = Array.from(divSelect.options).some((o) => o.value === currentVal);
+  divSelect.value = hasPrev ? currentVal : "all";
+}
+
+function clearHireCatalogSelection(clearInputs = false) {
+  _selectedHireCatalogAgent = null;
+  const metaEl = document.getElementById("hire-catalog-meta");
+  const clearBtn = document.getElementById("btn-clear-hire-catalog");
+  if (metaEl) metaEl.textContent = "Pick a catalog role or enter a custom specialist below";
+  if (clearBtn) clearBtn.classList.add("hidden");
+  if (clearInputs) {
+    const titleEl = document.getElementById("hire-role-title");
+    const charterEl = document.getElementById("hire-charter");
+    const skillsEl = document.getElementById("hire-skills");
+    if (titleEl) titleEl.value = "";
+    if (charterEl) charterEl.value = "";
+    if (skillsEl) skillsEl.value = "";
+  }
+  renderHireCatalogResults();
+}
+
+function selectHireCatalogAgent(ag) {
+  if (!ag) return;
+  _selectedHireCatalogAgent = ag;
+  const payload = buildCatalogHirePayload(ag, document.getElementById("hire-reports-to")?.value || "project_manager");
+  const titleEl = document.getElementById("hire-role-title");
+  const charterEl = document.getElementById("hire-charter");
+  const skillsEl = document.getElementById("hire-skills");
+  if (titleEl) titleEl.value = payload.title;
+  if (charterEl) charterEl.value = payload.charter;
+  if (skillsEl) skillsEl.value = payload.desired_skills.join(", ");
+
+  const handle = ag.short_alias || ag.id || payload.role;
+  const metaEl = document.getElementById("hire-catalog-meta");
+  const clearBtn = document.getElementById("btn-clear-hire-catalog");
+  if (metaEl) metaEl.textContent = `Selected @${handle} (fields editable)`;
+  if (clearBtn) clearBtn.classList.remove("hidden");
+  renderHireCatalogResults();
+}
+
+function renderHireCatalogResults() {
+  const listEl = document.getElementById("hire-catalog-results");
+  if (!listEl) return;
+  if (!agencyCatalogLoaded && agencyCatalog.length === 0) {
+    listEl.innerHTML = `<div class="text-xs text-muted p-2">Loading specialist catalog...</div>`;
+    return;
+  }
+  const searchEl = document.getElementById("hire-catalog-search");
+  const divEl = document.getElementById("hire-catalog-division");
+  const q = searchEl ? searchEl.value : "";
+  const div = divEl ? divEl.value : "all";
+  const matches = getFilteredAgencyAgents(q, div, 60);
+  if (matches.length === 0) {
+    listEl.innerHTML = `<div class="text-xs text-muted p-2">No matching catalog roles. You can still enter a custom specialist below.</div>`;
+    return;
+  }
+  const selectedId = _selectedHireCatalogAgent ? String(_selectedHireCatalogAgent.id || _selectedHireCatalogAgent.short_alias || "") : "";
+  listEl.innerHTML = "";
+  matches.forEach((ag) => {
+    const handle = ag.short_alias || ag.id;
+    const isSelected = Boolean(selectedId && (ag.id === selectedId || ag.short_alias === selectedId));
+    const staffed = isCatalogAgentStaffed(ag);
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = `office-hire-catalog-item${isSelected ? " selected" : ""}`;
+    item.setAttribute("role", "option");
+    item.setAttribute("aria-selected", isSelected ? "true" : "false");
+    item.innerHTML = `
+      <div class="office-hire-catalog-item-head">
+        <span class="office-hire-catalog-item-name">${escapeHtml(ag.name || handle)}</span>
+        ${staffed ? `<span class="office-staffed-badge">Staffed</span>` : ""}
+      </div>
+      <div class="office-hire-catalog-item-meta">@${escapeHtml(handle)} &bull; ${escapeHtml(ag.division || "")}</div>
+      <div class="office-hire-catalog-item-desc">${escapeHtml(ag.description || ag.vibe || "")}</div>
+    `;
+    item.addEventListener("click", () => selectHireCatalogAgent(ag));
+    listEl.appendChild(item);
+  });
 }
 
 function bindOfficeControlPlaneEvents() {
@@ -10764,37 +11235,81 @@ function bindOfficeControlPlaneEvents() {
 
   const hireDrawer = document.getElementById("office-hire-drawer");
   document.getElementById("btn-office-hire-agent")?.addEventListener("click", () => {
+    const isOpening = hireDrawer ? hireDrawer.classList.contains("hidden") : false;
     hireDrawer?.classList.toggle("hidden");
+    if (isOpening) {
+      loadAgencyCatalog().then(() => {
+        renderHireCatalogDivisionOptions();
+        renderHireCatalogResults();
+      });
+      renderHireCatalogDivisionOptions();
+      renderHireCatalogResults();
+      document.getElementById("hire-catalog-search")?.focus();
+    }
   });
   document.getElementById("btn-cancel-hire-agent")?.addEventListener("click", () => {
     hireDrawer?.classList.add("hidden");
   });
-  document.getElementById("btn-confirm-hire-agent")?.addEventListener("click", async () => {
+  document.getElementById("hire-catalog-search")?.addEventListener("input", () => {
+    renderHireCatalogResults();
+  });
+  document.getElementById("hire-catalog-division")?.addEventListener("change", () => {
+    renderHireCatalogResults();
+  });
+  document.getElementById("btn-clear-hire-catalog")?.addEventListener("click", () => {
+    clearHireCatalogSelection(true);
+  });
+  document.getElementById("hire-role-title")?.addEventListener("input", (e) => {
+    if (_selectedHireCatalogAgent) {
+      const expected = String(_selectedHireCatalogAgent.name || _selectedHireCatalogAgent.short_alias || "").trim();
+      if (String(e.target.value || "").trim() !== expected) {
+        clearHireCatalogSelection(false);
+      }
+    }
+  });
+  document.getElementById("btn-confirm-hire-agent")?.addEventListener("click", async (e) => {
+    const confirmBtn = e.currentTarget;
+    if (confirmBtn && confirmBtn.disabled) return;
     const title = (document.getElementById("hire-role-title")?.value || "").trim();
     const reports_to = document.getElementById("hire-reports-to")?.value || "project_manager";
-    const charter = (document.getElementById("hire-charter")?.value || "").trim();
+    const charter = (document.getElementById("hire-charter")?.value || "").trim().slice(0, 600);
     const skillsRaw = (document.getElementById("hire-skills")?.value || "").trim();
     if (!title) {
       showToast("Enter a title for the new specialist role.", "warning");
       return;
     }
-    const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 32) || "specialist";
-    const desired_skills = skillsRaw ? skillsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [];
-    const res = await fetch(`${API_BASE}/api/team/hire`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "hire", role: slug, title, charter, reports_to, desired_skills }),
-    });
-    const d = await res.json().catch(() => ({}));
-    if (d.success) {
-      hireDrawer?.classList.add("hidden");
-      if (document.getElementById("hire-role-title")) document.getElementById("hire-role-title").value = "";
-      if (document.getElementById("hire-charter")) document.getElementById("hire-charter").value = "";
-      if (document.getElementById("hire-skills")) document.getElementById("hire-skills").value = "";
-      showToast(`Added ${title} to the Office Org Chart.`, "success", "Specialist Hired");
-      await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
-    } else {
-      showToast(d.error || "Failed to hire specialist.", "error");
+    const slug = _selectedHireCatalogAgent
+      ? normalizeOfficeRoleSlug(_selectedHireCatalogAgent.short_alias || _selectedHireCatalogAgent.id || "", title)
+      : normalizeOfficeRoleSlug(title, "specialist");
+    const desired_skills = normalizeOfficeDesiredSkills(skillsRaw);
+
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = "Adding...";
+    }
+    try {
+      const res = await fetch(`${API_BASE}/api/team/hire`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "hire", role: slug, title, charter, reports_to, desired_skills }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (d.success) {
+        if (d.org_chart) syncOfficeRosterSelectors(d.org_chart);
+        hireDrawer?.classList.add("hidden");
+        clearHireCatalogSelection(true);
+        showToast(`Added ${title} to the Office Org Chart.`, "success", "Specialist Hired");
+        await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
+      } else {
+        showToast(d.error || "Failed to hire specialist.", "error");
+      }
+    } catch (err) {
+      showToast(`Failed to hire specialist: ${err.message}`, "error");
+    } finally {
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = "Add to Org";
+      }
     }
   });
 
@@ -10897,6 +11412,60 @@ let _officePollTimer = null;
 let _lastOfficeState = null;
 let _selectedOfficeRole = "project_manager";
 let _officeAutoFollow = true;
+let _lastOfficeRunId = "";
+let _lastOfficeSeq = 0;
+let _lastOfficeRevisions = { tickets: 0, budget: 0, office_control: 0, deliverables: 0 };
+let _officeRenderDirty = false;
+let _officePendingMessages = false;
+let _officeRafId = null;
+let _officeResyncInFlight = false;
+let _lastOfficeWireSig = "";
+let _lastOfficeWireHandoffKey = "";
+let _lastOfficeWireLayoutKey = "";
+let _officeDeskListenersBound = false;
+let _renderedFipaRunId = "";
+let _renderedFipaMsgIds = new Set();
+
+function isVirtualOfficeVisible() {
+  if (isAppWindowHidden()) return false;
+  if (typeof currentTab !== "undefined" && currentTab !== "cowork") return false;
+  const sessionsEl = document.getElementById("cowork-subview-sessions");
+  if (!sessionsEl) return false;
+  return !sessionsEl.classList.contains("hidden");
+}
+
+function flushVirtualOfficeRender(opts = {}) {
+  if (!isVirtualOfficeVisible() || !_lastOfficeState) {
+    _officeRenderDirty = true;
+    return;
+  }
+  const hadPendingMessages = _officePendingMessages;
+  _officeRenderDirty = false;
+  _officePendingMessages = false;
+  renderVirtualOfficeStage(_lastOfficeState, { forceWires: Boolean(opts.forceWires) });
+  if (hadPendingMessages && Array.isArray(_lastOfficeState.messages) && _lastOfficeState.messages.length > 0 && teamActivityFeed) {
+    renderTeamMessages(_lastOfficeState.messages);
+  }
+}
+
+function scheduleVirtualOfficeRender(opts = {}) {
+  if (opts.messages) {
+    _officePendingMessages = true;
+  }
+  if (!isVirtualOfficeVisible()) {
+    _officeRenderDirty = true;
+    return;
+  }
+  if (_officeRafId !== null) {
+    _officeRenderDirty = true;
+    return;
+  }
+  const forceWires = Boolean(opts.forceWires);
+  _officeRafId = requestAnimationFrame(() => {
+    _officeRafId = null;
+    flushVirtualOfficeRender({ forceWires });
+  });
+}
 
 const OFFICE_DESK_ORDER = [
   "explorer",
@@ -10993,7 +11562,7 @@ function buildOfficeDeskCardHtml(roleId, roleData, isSelected, isActiveBaton) {
   `;
 }
 
-function renderOfficeWires(handoff) {
+function renderOfficeWires(handoff, opts = {}) {
   const svg = document.getElementById("office-wires-svg");
   const layer = document.getElementById("office-wires-layer");
   const pmRow = document.getElementById("office-pm-row");
@@ -11008,12 +11577,19 @@ function renderOfficeWires(handoff) {
   const deskCards = Array.from(floorGrid.querySelectorAll("[data-office-role]"));
   if (!pmCard || deskCards.length === 0) return;
 
+  const fromRole = handoff ? String(handoff.from_role || "") : "";
+  const toRole = handoff ? String(handoff.to_role || "") : "";
+  const perf = handoff ? String(handoff.performative || "HANDOFF").toUpperCase() : "";
+  const label = handoff ? String(handoff.label || "").slice(0, 64) : "";
+  const rolesKey = deskCards.map((c) => c.getAttribute("data-office-role") || "").join(",");
+  const wireSig = `${fromRole}|${toRole}|${perf}|${label}|${Math.round(layerRect.width)}x${Math.round(layerRect.height)}|${rolesKey}`;
+  if (!opts.force && wireSig === _lastOfficeWireSig) return;
+  _lastOfficeWireSig = wireSig;
+
   const pmRect = pmCard.getBoundingClientRect();
   const pmX = pmRect.left + pmRect.width / 2 - layerRect.left;
   const busY = Math.round(layerRect.height * 0.52);
 
-  const fromRole = handoff ? String(handoff.from_role || "") : "";
-  const toRole = handoff ? String(handoff.to_role || "") : "";
   const paths = [];
   const deskXMap = {};
 
@@ -11055,8 +11631,7 @@ function renderOfficeWires(handoff) {
     if (handoff && fromRole && toRole) {
       const fShort = (OFFICE_ROLE_UI[fromRole] || {}).badge || fromRole.toUpperCase();
       const tShort = toRole === "user" ? "YOU" : ((OFFICE_ROLE_UI[toRole] || {}).badge || toRole.toUpperCase());
-      const perf = String(handoff.performative || "HANDOFF").toUpperCase();
-      chipEl.textContent = `${fShort} --${perf}--> ${tShort}: ${String(handoff.label || "").slice(0, 64)}`;
+      chipEl.textContent = `${fShort} --${perf}--> ${tShort}: ${label}`;
       chipEl.classList.remove("hidden");
     } else {
       chipEl.classList.add("hidden");
@@ -11082,51 +11657,215 @@ function renderOfficeRoleInspector(state) {
   const artsEl = document.getElementById("office-insp-artifacts");
   const thoughtsEl = document.getElementById("office-insp-thoughts");
 
-  if (badgeEl) badgeEl.textContent = r.badge || meta.badge;
-  if (titleEl) titleEl.textContent = r.title || meta.fullTitle;
+  const nextBadge = r.badge || meta.badge;
+  if (badgeEl && badgeEl.textContent !== nextBadge) badgeEl.textContent = nextBadge;
+  const nextTitle = r.title || meta.fullTitle;
+  if (titleEl && titleEl.textContent !== nextTitle) titleEl.textContent = nextTitle;
   const modelText = r.actual_model_used && r.actual_model_used !== r.assigned_model
     ? `${r.actual_model_used} (fallback from ${r.assigned_model || "local"})`
     : (r.actual_model_used || r.assigned_model || "auto");
   const repLine = r.reports_to ? ` · Reports to: ${r.reports_to}` : " · Root Lead";
   const tktLine = r.active_ticket ? ` · Ticket: ${r.active_ticket}` : "";
-  if (metaEl) metaEl.textContent = `Model: ${modelText}${repLine}${tktLine}`;
+  const nextMeta = `Model: ${modelText}${repLine}${tktLine}`;
+  if (metaEl && metaEl.textContent !== nextMeta) metaEl.textContent = nextMeta;
   const isPaused = r.lifecycle_state === "paused" || String(r.status || "").toUpperCase() === "PAUSED";
-  if (pauseBtn) pauseBtn.textContent = isPaused ? "Resume Desk" : "Pause Desk";
-  if (charterEl) charterEl.textContent = r.charter ? `Charter: ${r.charter}` : "";
+  const nextPauseTxt = isPaused ? "Resume Desk" : "Pause Desk";
+  if (pauseBtn && pauseBtn.textContent !== nextPauseTxt) pauseBtn.textContent = nextPauseTxt;
+  const nextCharter = r.charter ? `Charter: ${r.charter}` : "";
+  if (charterEl && charterEl.textContent !== nextCharter) charterEl.textContent = nextCharter;
   if (skillsEl) {
     const sk = Array.isArray(r.desired_skills) ? r.desired_skills : [];
-    skillsEl.innerHTML = `<span class="office-inspector-sublabel" style="margin:0;">Skills:</span>` + (
-      sk.length > 0
-        ? sk.map((s) => `<span class="office-skill-chip">${escapeHtml(s)}</span>`).join("")
-        : `<span class="text-xs text-muted">None pinned</span>`
-    );
+    const skSig = sk.join("|");
+    if (skillsEl.dataset.officeSig !== skSig) {
+      skillsEl.dataset.officeSig = skSig;
+      skillsEl.innerHTML = `<span class="office-inspector-sublabel" style="margin:0;">Skills:</span>` + (
+        sk.length > 0
+          ? sk.map((s) => `<span class="office-skill-chip">${escapeHtml(s)}</span>`).join("")
+          : `<span class="text-xs text-muted">None pinned</span>`
+      );
+    }
   }
-  if (statusEl) statusEl.textContent = String(r.status || "WAITING").toUpperCase();
-  if (pctEl) pctEl.textContent = `${Number(r.progress_pct || 0)}%`;
-  if (actionEl) actionEl.textContent = r.current_task || "Ready at workstation.";
+  const nextStatus = String(r.status || "WAITING").toUpperCase();
+  if (statusEl && statusEl.textContent !== nextStatus) statusEl.textContent = nextStatus;
+  const nextPct = `${Number(r.progress_pct || 0)}%`;
+  if (pctEl && pctEl.textContent !== nextPct) pctEl.textContent = nextPct;
+  const nextAction = r.current_task || "Ready at workstation.";
+  if (actionEl && actionEl.textContent !== nextAction) actionEl.textContent = nextAction;
 
   if (artsEl) {
     const arts = Array.isArray(r.artifacts) ? r.artifacts : [];
-    artsEl.innerHTML = arts.length > 0
-      ? arts.map((a) => `<span class="office-artifact-chip">${escapeHtml(a)}</span>`).join("")
-      : `<span class="text-xs text-muted">No files touched yet.</span>`;
+    const artsSig = arts.join("|");
+    if (artsEl.dataset.officeSig !== artsSig) {
+      artsEl.dataset.officeSig = artsSig;
+      artsEl.innerHTML = arts.length > 0
+        ? arts.map((a) => `<span class="office-artifact-chip">${escapeHtml(a)}</span>`).join("")
+        : `<span class="text-xs text-muted">No files touched yet.</span>`;
+    }
   }
 
   if (thoughtsEl) {
     const thoughts = Array.isArray(r.thoughts) ? r.thoughts : [];
-    thoughtsEl.innerHTML = thoughts.length > 0
-      ? thoughts.map((th) => `<div class="office-thought-item">${escapeHtml(th)}</div>`).join("")
-      : `<div class="text-xs text-muted">Waiting for task steps or thoughts from ${escapeHtml(meta.shortTitle || roleId)}...</div>`;
-    thoughtsEl.scrollTop = thoughtsEl.scrollHeight;
+    const thoughtsSig = `${roleId}::${thoughts.join("\n")}`;
+    if (thoughtsEl.dataset.officeSig !== thoughtsSig) {
+      const prevRole = thoughtsEl.dataset.officeRole || "";
+      const prevCount = Number(thoughtsEl.dataset.thoughtCount || "0");
+      const prevFirst = thoughtsEl.dataset.firstThought || "";
+      const canAppend = (
+        prevRole === roleId &&
+        prevCount > 0 &&
+        thoughts.length > prevCount &&
+        thoughts[0] === prevFirst
+      );
+      if (canAppend) {
+        const frag = document.createDocumentFragment();
+        for (let i = prevCount; i < thoughts.length; i += 1) {
+          const div = document.createElement("div");
+          div.className = "office-thought-item";
+          div.textContent = String(thoughts[i] || "");
+          frag.appendChild(div);
+        }
+        thoughtsEl.appendChild(frag);
+      } else {
+        thoughtsEl.innerHTML = thoughts.length > 0
+          ? thoughts.map((th) => `<div class="office-thought-item">${escapeHtml(th)}</div>`).join("")
+          : `<div class="text-xs text-muted">Waiting for task steps or thoughts from ${escapeHtml(meta.shortTitle || roleId)}...</div>`;
+      }
+      thoughtsEl.dataset.officeSig = thoughtsSig;
+      thoughtsEl.dataset.officeRole = roleId;
+      thoughtsEl.dataset.thoughtCount = String(thoughts.length);
+      thoughtsEl.dataset.firstThought = thoughts.length > 0 ? String(thoughts[0] || "") : "";
+      thoughtsEl.scrollTop = thoughtsEl.scrollHeight;
+    }
   }
 }
 
-function renderVirtualOfficeStage(state) {
+function ensureOfficeDeskListeners(pmRow, floorGrid) {
+  if (_officeDeskListenersBound) return;
+  _officeDeskListenersBound = true;
+  const onDeskClick = (ev) => {
+    const card = ev.target && ev.target.closest ? ev.target.closest(".office-desk-card[data-office-role]") : null;
+    if (!card) return;
+    const rid = card.getAttribute("data-office-role");
+    if (!rid) return;
+    _selectedOfficeRole = rid;
+    _officeAutoFollow = false;
+    const af = document.getElementById("office-auto-follow");
+    if (af) af.checked = false;
+    if (_lastOfficeState) {
+      renderVirtualOfficeStage(_lastOfficeState);
+    }
+  };
+  if (pmRow) pmRow.addEventListener("click", onDeskClick);
+  if (floorGrid) floorGrid.addEventListener("click", onDeskClick);
+}
+
+function patchOfficeDeskCardInContainer(container, roleId, roleData, isSelected, isActiveBaton, targetIdx) {
+  const meta = OFFICE_ROLE_UI[roleId] || {
+    badge: roleId.toUpperCase(),
+    shortTitle: (roleData && roleData.title) || roleId,
+  };
+  const rawStatus = String((roleData && roleData.status) || "WAITING").toUpperCase();
+  const isPaused = (roleData && roleData.lifecycle_state === "paused") || rawStatus === "PAUSED";
+  let stateCls = "";
+  let statusText = "Waiting";
+  if (isPaused) {
+    stateCls = "paused";
+    statusText = "Paused";
+  } else if (rawStatus === "WORKING") {
+    stateCls = "working";
+    statusText = "Working";
+  } else if (rawStatus === "FALLBACK_CLOUD" || (roleData && roleData.cloud_fallback_used && rawStatus !== "ERROR")) {
+    stateCls = rawStatus === "DONE" ? "done fallback" : "fallback";
+    statusText = rawStatus === "DONE" ? "Done (Cloud)" : "Cloud Fallback";
+  } else if (rawStatus === "DONE") {
+    stateCls = "done";
+    statusText = "Done";
+  } else if (rawStatus === "ERROR") {
+    stateCls = "error";
+    statusText = "Issue";
+  } else if (rawStatus === "SKIPPED") {
+    stateCls = "skipped";
+    statusText = "Skipped";
+  }
+  const pct = Math.max(0, Math.min(100, Number((roleData && roleData.progress_pct) || 0)));
+  const taskLine = (roleData && roleData.current_task) || "Ready at desk";
+  const usedModel = (roleData && (roleData.actual_model_used || roleData.assigned_model)) || "auto";
+  const displayName = (roleData && roleData.title && roleData.custom) ? roleData.title : meta.shortTitle;
+  const activeTicket = (roleData && roleData.active_ticket) ? String(roleData.active_ticket) : "";
+  const sig = `${roleId}|${stateCls}|${statusText}|${pct}|${taskLine}|${usedModel}|${isSelected ? "1" : "0"}|${isActiveBaton ? "1" : "0"}|${activeTicket}|${displayName}`;
+
+  let card = null;
+  for (let i = 0; i < container.children.length; i += 1) {
+    const ch = container.children[i];
+    if (ch && ch.getAttribute && ch.getAttribute("data-office-role") === roleId) {
+      card = ch;
+      break;
+    }
+  }
+
+  if (!card) {
+    const tmp = document.createElement("div");
+    tmp.innerHTML = buildOfficeDeskCardHtml(roleId, roleData, isSelected, isActiveBaton).trim();
+    card = tmp.firstElementChild;
+    if (card) {
+      card.dataset.officeSig = sig;
+      container.appendChild(card);
+    }
+  } else if (card.dataset.officeSig !== sig) {
+    card.dataset.officeSig = sig;
+    card.className = `office-desk-card ${stateCls} ${isSelected ? "selected" : ""}`;
+    const nameEl = card.querySelector(".office-desk-name");
+    if (nameEl && nameEl.textContent !== displayName) nameEl.textContent = displayName;
+    const taskEl = card.querySelector(".office-desk-task");
+    if (taskEl && taskEl.textContent !== taskLine) taskEl.textContent = taskLine;
+    const fillEl = card.querySelector(".office-desk-bar-fill");
+    if (fillEl) fillEl.style.width = `${pct}%`;
+    const pctEl = card.querySelector(".office-desk-pct");
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    const modelEl = card.querySelector(".office-desk-model");
+    if (modelEl) {
+      modelEl.textContent = usedModel;
+      modelEl.title = usedModel;
+    }
+    const ledEl = card.querySelector(".office-desk-led");
+    if (ledEl) ledEl.title = statusText;
+    const topRight = ledEl && ledEl.parentElement;
+    if (topRight) {
+      let tktEl = topRight.querySelector(".office-desk-ticket");
+      if (activeTicket) {
+        if (!tktEl) {
+          tktEl = document.createElement("span");
+          tktEl.className = "office-desk-ticket";
+          tktEl.title = "Checked-out ticket";
+          topRight.insertBefore(tktEl, ledEl);
+        }
+        if (tktEl.textContent !== activeTicket) tktEl.textContent = activeTicket;
+      } else if (tktEl) {
+        tktEl.remove();
+      }
+    }
+    const footerEl = card.querySelector(".office-desk-footer");
+    if (footerEl && footerEl.lastElementChild) {
+      const workingDots = rawStatus === "WORKING" ? `<span class="office-working-dots"></span>` : "";
+      const batonMark = isActiveBaton ? " &bull; Baton" : "";
+      footerEl.lastElementChild.innerHTML = `${escapeHtml(statusText)}${workingDots}${batonMark}`;
+    }
+  }
+
+  if (card && typeof targetIdx === "number" && container.children[targetIdx] !== card) {
+    container.insertBefore(card, container.children[targetIdx] || null);
+  }
+  return card;
+}
+
+function renderVirtualOfficeStage(state, opts = {}) {
   const pmRow = document.getElementById("office-pm-row");
   const floorGrid = document.getElementById("office-floor-grid");
   if (!pmRow || !floorGrid || !state) return;
 
   _lastOfficeState = state;
+  ensureOfficeDeskListeners(pmRow, floorGrid);
+
   const statusUpper = String(state.status || "IDLE").toUpperCase();
   const isRunning = statusUpper === "RUNNING";
   const activeRole = state.active_role || "project_manager";
@@ -11137,17 +11876,15 @@ function renderVirtualOfficeStage(state) {
 
   const badgeEl = document.getElementById("office-overall-status");
   if (badgeEl) {
-    badgeEl.textContent = statusUpper;
-    badgeEl.className = "office-live-badge";
-    if (statusUpper === "RUNNING") badgeEl.classList.add("running");
-    else if (statusUpper === "COMPLETED") badgeEl.classList.add("completed");
-    else if (statusUpper === "FAILED" || statusUpper === "CANCELLED") badgeEl.classList.add("failed");
+    if (badgeEl.textContent !== statusUpper) badgeEl.textContent = statusUpper;
+    const nextCls = `office-live-badge${statusUpper === "RUNNING" ? " running" : (statusUpper === "COMPLETED" ? " completed" : ((statusUpper === "FAILED" || statusUpper === "CANCELLED") ? " failed" : ""))}`;
+    if (badgeEl.className !== nextCls) badgeEl.className = nextCls;
   }
 
   const pct = Math.max(0, Math.min(100, Number(state.overall_progress_pct || 0)));
   const pctEl = document.getElementById("office-overall-pct");
   const barEl = document.getElementById("office-overall-bar-fill");
-  if (pctEl) pctEl.textContent = `${pct}%`;
+  if (pctEl && pctEl.textContent !== `${pct}%`) pctEl.textContent = `${pct}%`;
   if (barEl) {
     barEl.style.width = `${pct}%`;
     barEl.classList.toggle("running", isRunning);
@@ -11163,44 +11900,88 @@ function renderVirtualOfficeStage(state) {
     const pol = state.execution_policy;
     const availGb = pol.avail_ram_mb > 0 ? ` · ${(pol.avail_ram_mb / 1024).toFixed(1)} GB Free` : "";
     const cloudTxt = pol.cloud_fallback_available ? " · Cloud Overflow On" : " · Local Only";
-    policyEl.textContent = `${pol.mode === "parallel_local" ? "Parallel Ready" : "Sequential RAM-Safe"}${availGb}${cloudTxt}`;
-    policyEl.title = pol.reason || "";
+    const nextPolText = `${pol.mode === "parallel_local" ? "Parallel Ready" : "Sequential RAM-Safe"}${availGb}${cloudTxt}`;
+    if (policyEl.textContent !== nextPolText) policyEl.textContent = nextPolText;
+    if (policyEl.title !== (pol.reason || "")) policyEl.title = pol.reason || "";
     policyEl.classList.toggle("cloud-ready", Boolean(pol.cloud_fallback_available));
   }
 
   const batonEl = document.getElementById("office-baton-label");
   if (batonEl) {
     const activeMeta = (OFFICE_ROLE_UI[activeRole] || {}).shortTitle || activeRole;
+    let nextBaton = "Ready — assign a project goal above or click any desk to inspect";
     if (isRunning) {
       const rTask = ((state.roles || {})[activeRole] || {}).current_task || "Working...";
-      batonEl.textContent = `Currently with ${activeMeta}: ${rTask}`;
+      nextBaton = `Currently with ${activeMeta}: ${rTask}`;
     } else if (statusUpper === "COMPLETED") {
-      batonEl.textContent = "All assigned engineering steps finished & synced.";
+      nextBaton = "All assigned engineering steps finished & synced.";
     } else if (statusUpper === "FAILED" || statusUpper === "CANCELLED") {
-      batonEl.textContent = state.error ? `Stopped: ${state.error}` : `Sprint ${statusUpper.toLowerCase()}.`;
-    } else {
-      batonEl.textContent = "Ready — assign a project goal above or click any desk to inspect";
+      nextBaton = state.error ? `Stopped: ${state.error}` : `Sprint ${statusUpper.toLowerCase()}.`;
     }
+    if (batonEl.textContent !== nextBaton) batonEl.textContent = nextBaton;
   }
 
-  const roles = state.roles || {};
-  pmRow.innerHTML = buildOfficeDeskCardHtml(
+  const orgChartSnap = (state.office_control && state.office_control.org_chart) || state.org_chart ||
+    (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.org_chart) || null;
+  const roles = { ...(state.roles || {}) };
+  if (orgChartSnap && typeof orgChartSnap === "object") {
+    Object.entries(orgChartSnap).forEach(([rid, orgMeta]) => {
+      if (!roles[rid] && orgMeta && typeof orgMeta === "object") {
+        const lifecycle = String(orgMeta.lifecycle_state || "ready");
+        roles[rid] = {
+          role: rid,
+          title: String(orgMeta.title || rid.replace(/[_\-]+/g, " ")),
+          badge: String(orgMeta.badge || rid.slice(0, 2).toUpperCase()),
+          status: lifecycle === "paused" ? "PAUSED" : "WAITING",
+          progress_pct: 0,
+          assigned_model: "auto",
+          current_task: lifecycle === "paused" ? "Paused via Org Control Plane" : "Hired on roster (standby)",
+          thoughts: [],
+          artifacts: [],
+          reports_to: orgMeta.reports_to || "project_manager",
+          charter: String(orgMeta.charter || ""),
+          desired_skills: Array.isArray(orgMeta.desired_skills) ? orgMeta.desired_skills : [],
+          lifecycle_state: lifecycle,
+          custom: Boolean(orgMeta.custom !== false),
+        };
+      }
+    });
+  }
+  syncOfficeRosterSelectors(orgChartSnap || roles);
+
+  patchOfficeDeskCardInContainer(
+    pmRow,
     "project_manager",
     roles.project_manager || {},
     _selectedOfficeRole === "project_manager",
-    activeRole === "project_manager" && isRunning
+    activeRole === "project_manager" && isRunning,
+    0
   );
+  Array.from(pmRow.children).forEach((ch) => {
+    if (ch.getAttribute && ch.getAttribute("data-office-role") !== "project_manager") {
+      ch.remove();
+    }
+  });
 
   const extraRoles = Object.keys(roles).filter((rid) => rid !== "project_manager" && !OFFICE_DESK_ORDER.includes(rid));
   const floorOrder = OFFICE_DESK_ORDER.concat(extraRoles);
-  floorGrid.innerHTML = floorOrder.map((rid) =>
-    buildOfficeDeskCardHtml(
+  const floorOrderSet = new Set(floorOrder);
+  floorOrder.forEach((rid, idx) => {
+    patchOfficeDeskCardInContainer(
+      floorGrid,
       rid,
       roles[rid] || {},
       _selectedOfficeRole === rid,
-      activeRole === rid && isRunning
-    )
-  ).join("");
+      activeRole === rid && isRunning,
+      idx
+    );
+  });
+  Array.from(floorGrid.children).forEach((ch) => {
+    const rid = ch.getAttribute && ch.getAttribute("data-office-role");
+    if (!rid || !floorOrderSet.has(rid)) {
+      ch.remove();
+    }
+  });
 
   const bud = state.budget || (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.budget) || {};
   const bTextEl = document.getElementById("office-budget-text");
@@ -11215,7 +11996,8 @@ function renderVirtualOfficeStage(state) {
     const bStat = String(bud.status || "healthy").toLowerCase();
     const isWarn = bStat.startsWith("warning");
     const isHold = Boolean(bud.paused_hold) || bStat.startsWith("paused");
-    bTextEl.textContent = `${cUsed} / ${cLim} calls · ${Math.round(tUsed / 1000)}k / ${Math.round(tBud / 1000)}k est. tok (${util}%)`;
+    const nextBudText = `${cUsed} / ${cLim} calls · ${Math.round(tUsed / 1000)}k / ${Math.round(tBud / 1000)}k est. tok (${util}%)`;
+    if (bTextEl.textContent !== nextBudText) bTextEl.textContent = nextBudText;
     if (bFillEl) {
       bFillEl.style.width = `${util}%`;
       bFillEl.className = `office-budget-fill ${isHold ? "exceeded" : (isWarn ? "warning" : "")}`;
@@ -11225,27 +12007,35 @@ function renderVirtualOfficeStage(state) {
       bPillEl.className = `office-budget-pill ${isHold ? "exceeded" : (isWarn ? "warning" : "")}`;
     }
   }
-  renderOfficeControlPanes({ tickets: state.tickets || {}, routines: (state.office_control || {}).routines, para_memory: (state.office_control || {}).para || (state.office_control || {}).para_memory });
-
-  document.querySelectorAll(".office-desk-card[data-office-role]").forEach((card) => {
-    card.addEventListener("click", () => {
-      const rid = card.getAttribute("data-office-role");
-      if (!rid) return;
-      _selectedOfficeRole = rid;
-      _officeAutoFollow = false;
-      const af = document.getElementById("office-auto-follow");
-      if (af) af.checked = false;
-      if (_lastOfficeState) {
-        renderVirtualOfficeStage(_lastOfficeState);
-      }
-    });
+  renderOfficeControlPanes({
+    tickets: state.tickets || {},
+    routines: (state.office_control || {}).routines,
+    para_memory: (state.office_control || {}).para || (state.office_control || {}).para_memory,
   });
 
   renderOfficeRoleInspector(state);
-  requestAnimationFrame(() => renderOfficeWires(state.current_handoff || null));
+
+  const handoff = state.current_handoff || null;
+  const handoffKey = handoff
+    ? `${handoff.from_role || ""}|${handoff.to_role || ""}|${handoff.performative || ""}|${String(handoff.label || "").slice(0, 64)}`
+    : "";
+  const layoutKey = floorOrder.join(",");
+  if (opts.forceWires || handoffKey !== _lastOfficeWireHandoffKey || layoutKey !== _lastOfficeWireLayoutKey) {
+    _lastOfficeWireHandoffKey = handoffKey;
+    _lastOfficeWireLayoutKey = layoutKey;
+    renderOfficeWires(handoff, { force: Boolean(opts.forceWires) });
+  }
 }
 
-async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false) {
+function triggerOfficeResync(runId = "") {
+  if (_officeResyncInFlight) return;
+  _officeResyncInFlight = true;
+  fetchOfficeStatusOnce(runId || _activeOfficeRunId, "", false).finally(() => {
+    _officeResyncInFlight = false;
+  });
+}
+
+async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false, opts = {}) {
   try {
     let url = `${API_BASE}/api/team/status`;
     if (runId) url += `?run_id=${encodeURIComponent(runId)}`;
@@ -11254,14 +12044,15 @@ async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false) 
     if (!res.ok) return null;
     const data = await res.json();
     if (data && data.success) {
-      renderVirtualOfficeStage(data);
       if (data.office_control) {
         _lastOfficeControlSnapshot = { ...(data.office_control || {}), budget: data.budget || (data.office_control || {}).budget };
-        renderOfficeControlPanes({ ...data.office_control, tickets: data.tickets });
       }
-      if (!fromPoll && data.run_id && data.status === "RUNNING") {
-        _activeOfficeRunId = data.run_id;
-        ensureOfficePolling(data.run_id, "");
+      if (!fromPoll) {
+        applyOfficeStatusSnapshot(data, { fromFullFetch: true, silentRender: Boolean(opts.silentRender) });
+        if (data.run_id && data.status === "RUNNING") {
+          _activeOfficeRunId = data.run_id;
+          ensureOfficePolling(data.run_id, "");
+        }
       }
       return data;
     }
@@ -11271,16 +12062,109 @@ async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false) 
   return null;
 }
 
-function applyOfficeStatusSnapshot(snap) {
+function mergeOfficeDeltaIntoState(delta) {
+  const runId = delta.run_id || "";
+  const incomingSeq = Number(delta.seq || 0);
+  const sameRun = Boolean(_lastOfficeState && (!runId || !_lastOfficeState.run_id || _lastOfficeState.run_id === runId));
+
+  if (sameRun && incomingSeq > 0 && _lastOfficeSeq > 0) {
+    if (incomingSeq <= _lastOfficeSeq) {
+      return { ignored: true, state: _lastOfficeState, hasNewMessages: false };
+    }
+    if (incomingSeq > _lastOfficeSeq + 1) {
+      triggerOfficeResync(runId);
+    }
+  } else if (!sameRun && runId && incomingSeq > 1) {
+    triggerOfficeResync(runId);
+  }
+
+  const base = sameRun && _lastOfficeState
+    ? _lastOfficeState
+    : {
+        run_id: runId,
+        status: delta.status || "RUNNING",
+        overall_progress_pct: Number(delta.overall_progress_pct || 0),
+        active_role: delta.active_role || "project_manager",
+        current_handoff: null,
+        execution_policy: (_lastOfficeState && _lastOfficeState.execution_policy) || {},
+        roles: {},
+        tickets: (_lastOfficeState && _lastOfficeState.tickets) || {},
+        budget: (_lastOfficeState && _lastOfficeState.budget) || {},
+        office_control: (_lastOfficeState && _lastOfficeState.office_control) || _lastOfficeControlSnapshot || {},
+        messages: [],
+      };
+
+  const merged = { ...base };
+  const scalarKeys = [
+    "run_id",
+    "seq",
+    "status",
+    "overall_progress_pct",
+    "active_role",
+    "current_handoff",
+    "execution_policy",
+    "task",
+    "cowork_task_id",
+    "error",
+    "updated_at",
+    "tickets",
+    "budget",
+    "office_control",
+    "plan",
+    "specialist_assets",
+    "code_updates",
+    "qa_verdict",
+    "explorer_findings",
+    "citations",
+    "critical_files",
+    "debug_report",
+  ];
+  scalarKeys.forEach((k) => {
+    if (Object.prototype.hasOwnProperty.call(delta, k)) {
+      merged[k] = delta[k];
+    }
+  });
+
+  const roleUpdates = (delta.roles_patch && typeof delta.roles_patch === "object")
+    ? delta.roles_patch
+    : ((delta.roles && typeof delta.roles === "object") ? delta.roles : null);
+  if (roleUpdates) {
+    merged.roles = { ...(base.roles || {}) };
+    Object.keys(roleUpdates).forEach((rid) => {
+      merged.roles[rid] = roleUpdates[rid];
+    });
+  }
+
+  let hasNewMessages = false;
+  if (Array.isArray(delta.messages_append) && delta.messages_append.length > 0) {
+    const existingMsgs = Array.isArray(base.messages) ? base.messages.slice() : [];
+    const seen = new Set(existingMsgs.map((m) => (m && m.id !== undefined ? `id:${m.id}` : JSON.stringify(m))));
+    delta.messages_append.forEach((m) => {
+      const key = m && m.id !== undefined ? `id:${m.id}` : JSON.stringify(m);
+      if (!seen.has(key)) {
+        seen.add(key);
+        existingMsgs.push(m);
+        hasNewMessages = true;
+      }
+    });
+    merged.messages = existingMsgs.length > 200 ? existingMsgs.slice(-200) : existingMsgs;
+  } else if (Array.isArray(delta.messages) && delta.messages.length > 0) {
+    merged.messages = delta.messages;
+    hasNewMessages = true;
+  }
+
+  if (delta.revisions && typeof delta.revisions === "object") {
+    _lastOfficeRevisions = { ..._lastOfficeRevisions, ...delta.revisions };
+    merged.revisions = { ..._lastOfficeRevisions };
+  }
+
+  if (runId) _lastOfficeRunId = runId;
+  if (incomingSeq > 0) _lastOfficeSeq = incomingSeq;
+  return { ignored: false, state: merged, hasNewMessages };
+}
+
+function updateCurrentDeliverablesFromSnap(snap) {
   if (!snap || typeof snap !== "object") return;
-  renderVirtualOfficeStage(snap);
-  if (snap.office_control) {
-    _lastOfficeControlSnapshot = { ...(snap.office_control || {}), budget: snap.budget || (snap.office_control || {}).budget };
-    renderOfficeControlPanes({ ...snap.office_control, tickets: snap.tickets });
-  }
-  if (Array.isArray(snap.messages) && snap.messages.length > 0 && teamActivityFeed) {
-    renderTeamMessages(snap.messages);
-  }
   if (snap.plan || snap.explorer_findings || snap.specialist_assets || snap.qa_verdict || (snap.code_updates && Object.keys(snap.code_updates).length > 0)) {
     currentDeliverables = {
       plan: snap.plan || currentDeliverables.plan || "",
@@ -11293,25 +12177,80 @@ function applyOfficeStatusSnapshot(snap) {
       debug_report: snap.debug_report || currentDeliverables.debug_report || {},
     };
   }
-  const st = String(snap.status || "").toUpperCase();
-  if (st === "RUNNING" && snap.run_id && !_activeOfficeSubscription) {
-    _activeOfficeRunId = snap.run_id;
-    ensureOfficePolling(snap.run_id, "");
+}
+
+function applyOfficeStatusSnapshot(snap, opts = {}) {
+  if (!snap || typeof snap !== "object") return;
+  let merged = snap;
+  let hasNewMessages = false;
+
+  if (snap.delta === true) {
+    const res = mergeOfficeDeltaIntoState(snap);
+    if (res.ignored) return;
+    merged = res.state;
+    hasNewMessages = res.hasNewMessages;
+  } else {
+    merged = snap;
+    if (snap.run_id) _lastOfficeRunId = snap.run_id;
+    if (typeof snap.seq === "number") _lastOfficeSeq = snap.seq;
+    if (snap.revisions && typeof snap.revisions === "object") {
+      _lastOfficeRevisions = { ..._lastOfficeRevisions, ...snap.revisions };
+    }
+    hasNewMessages = Array.isArray(snap.messages) && snap.messages.length > 0;
+  }
+
+  _lastOfficeState = merged;
+  if (merged.office_control) {
+    _lastOfficeControlSnapshot = { ...(merged.office_control || {}), budget: merged.budget || (merged.office_control || {}).budget };
+  }
+
+  updateCurrentDeliverablesFromSnap(merged);
+
+  if (!opts.silentRender) {
+    scheduleVirtualOfficeRender({ messages: hasNewMessages });
+  }
+
+  const st = String(merged.status || "").toUpperCase();
+  if (st === "RUNNING" && merged.run_id && !_activeOfficeSubscription) {
+    _activeOfficeRunId = merged.run_id;
+    ensureOfficePolling(merged.run_id, "");
   } else if (st === "COMPLETED" || st === "FAILED" || st === "CANCELLED") {
     const sub = _activeOfficeSubscription;
     const expectedRunId = sub ? (sub.runId || (sub.taskId ? `cowork_${sub.taskId}` : "")) : "";
-    if (!expectedRunId || !snap.run_id || snap.run_id === expectedRunId) {
+    if (!expectedRunId || !merged.run_id || merged.run_id === expectedRunId) {
       _activeOfficeSubscription = null;
       _officeFallbackPoller.stop();
       _activeOfficeRunId = "";
       if (btnRunTeam) btnRunTeam.disabled = false;
-      if (st === "COMPLETED") {
-        if (typeof renderDeliverableTab === "function") renderDeliverableTab("plan");
-        if (activeProjectPath && typeof loadProjectFiles === "function") loadProjectFiles(activeProjectPath);
-      }
-      if (typeof loadCoworkData === "function") loadCoworkData();
-      if (sub && typeof sub.onComplete === "function") {
-        sub.onComplete(snap);
+
+      const finishLifecycle = (finalSnap) => {
+        updateCurrentDeliverablesFromSnap(finalSnap);
+        if (st === "COMPLETED") {
+          if (typeof renderDeliverableTab === "function") renderDeliverableTab("plan");
+          if (activeProjectPath && typeof loadProjectFiles === "function") loadProjectFiles(activeProjectPath);
+        }
+        if (typeof loadCoworkData === "function") loadCoworkData();
+        if (sub && typeof sub.onComplete === "function") {
+          sub.onComplete(finalSnap);
+        }
+      };
+
+      const needsFullDeliverables = (
+        st === "COMPLETED" &&
+        snap.delta === true &&
+        !opts.fromFullFetch &&
+        merged.run_id &&
+        !merged.plan &&
+        !merged.qa_verdict &&
+        !(merged.code_updates && Object.keys(merged.code_updates).length > 0) &&
+        typeof fetch === "function"
+      );
+      if (needsFullDeliverables) {
+        fetchOfficeStatusOnce(merged.run_id, "", false, { silentRender: !isVirtualOfficeVisible() })
+          .then((fullSnap) => finishLifecycle(fullSnap || merged))
+          .catch(() => finishLifecycle(merged));
+      } else {
+        finishLifecycle(merged);
       }
     }
   }
@@ -11405,6 +12344,7 @@ async function loadTeamRoster() {
     const data = await res.json();
     if (data.success) {
       teamRosterData = data.roster;
+      syncOfficeRosterSelectors(data.org_chart || data.roster);
       renderTeamRoster(data.roster, data.available_models);
     }
   } catch (err) {
@@ -11464,6 +12404,9 @@ function buildGroupedModelOptionsHtml(selectedValue = "", includeWorkstationDefa
 
 function renderTeamRoster(roster, availableModels) {
   window.__lastTeamRosterState = { roster, availableModels };
+  if (Array.isArray(roster)) {
+    updateTeamRosterHeadingCount(roster.length);
+  }
   teamRosterCards.innerHTML = "";
   roster.forEach((member) => {
     const card = document.createElement("div");
@@ -11520,16 +12463,41 @@ function renderTeamRoster(roster, availableModels) {
 }
 
 function renderTeamMessages(messages) {
-  teamActivityFeed.innerHTML = "";
+  if (!teamActivityFeed) return;
   if (!messages || messages.length === 0) {
+    _renderedFipaRunId = (_lastOfficeState && _lastOfficeState.run_id) || "";
+    _renderedFipaMsgIds.clear();
     teamActivityFeed.innerHTML = `<div class="text-muted feed-placeholder">Sprint completed without FIPA-ACL log.</div>`;
     return;
   }
 
-  messages.forEach((msg) => {
+  const runId = (_lastOfficeState && _lastOfficeState.run_id) || "";
+  const firstMsg = messages[0];
+  const firstKey = firstMsg && firstMsg.id !== undefined ? `id:${firstMsg.id}` : `idx:0:${firstMsg && firstMsg.sender}:${firstMsg && firstMsg.timestamp}`;
+  const firstDomCard = teamActivityFeed.querySelector(".fipa-msg-card[data-msg-id]");
+  const needsReset = (
+    (runId && _renderedFipaRunId && runId !== _renderedFipaRunId) ||
+    (firstDomCard && firstDomCard.getAttribute("data-msg-id") !== firstKey)
+  );
+  if (needsReset) {
+    teamActivityFeed.innerHTML = "";
+    _renderedFipaMsgIds.clear();
+  }
+  _renderedFipaRunId = runId;
+
+  const placeholder = teamActivityFeed.querySelector(".feed-placeholder");
+  if (placeholder) placeholder.remove();
+
+  const frag = document.createDocumentFragment();
+  let appendedCount = 0;
+  messages.forEach((msg, idx) => {
+    const key = msg && msg.id !== undefined ? `id:${msg.id}` : `idx:${idx}:${msg && msg.sender}:${msg && msg.timestamp}`;
+    if (_renderedFipaMsgIds.has(key)) return;
+    _renderedFipaMsgIds.add(key);
     const card = document.createElement("div");
     const perf = (msg.performative || "inform").toLowerCase();
     card.className = `fipa-msg-card ${perf}`;
+    card.setAttribute("data-msg-id", key);
     card.innerHTML = `
       <div class="fipa-header">
         <span class="fipa-badge">[${escapeHtml(msg.performative || "INFORM")}]</span>
@@ -11537,9 +12505,14 @@ function renderTeamMessages(messages) {
       </div>
       <div class="fipa-body">${escapeHtml(msg.content)}</div>
     `;
-    teamActivityFeed.appendChild(card);
+    frag.appendChild(card);
+    appendedCount += 1;
   });
-  teamActivityFeed.scrollTop = teamActivityFeed.scrollHeight;
+
+  if (appendedCount > 0) {
+    teamActivityFeed.appendChild(frag);
+    teamActivityFeed.scrollTop = teamActivityFeed.scrollHeight;
+  }
 }
 
 function renderDeliverableTab(tab) {
@@ -12087,6 +13060,7 @@ function renderAgencyDirectory() {
   const frag = document.createDocumentFragment();
   matches.forEach((ag) => {
     const handle = ag.short_alias || ag.id;
+    const staffed = isCatalogAgentStaffed(ag);
     const card = document.createElement("div");
     card.className = "skill-card agency-role-card";
     card.innerHTML = `
@@ -12097,12 +13071,16 @@ function renderAgencyDirectory() {
             <span class="skill-cat font-mono-target">@${escapeHtml(handle)} &bull; ${escapeHtml(ag.division || "")}</span>
           </div>
         </div>
-        <span class="skill-usage-badge agency">${escapeHtml(ag.nexus_role || "specialist")}</span>
+        <div class="flex-center-gap">
+          ${staffed ? `<span class="office-staffed-badge">Staffed</span>` : ""}
+          <span class="skill-usage-badge agency">${escapeHtml(ag.nexus_role || "specialist")}</span>
+        </div>
       </div>
       <div class="skill-desc">${escapeHtml(ag.description || "")}</div>
       <div class="agency-role-actions">
         <button type="button" class="btn btn-primary btn-sm btn-use-agency-chat">@ Use in Chat</button>
         <button type="button" class="btn btn-secondary btn-sm btn-activate-agency-skill">Activate as Skill</button>
+        <button type="button" class="btn btn-secondary btn-sm btn-hire-agency-office" ${staffed ? "disabled" : ""}>${staffed ? "Staffed in Office" : "Hire to Office"}</button>
       </div>
     `;
     card.querySelector(".btn-use-agency-chat").addEventListener("click", () => {
@@ -12136,6 +13114,37 @@ function renderAgencyDirectory() {
       } catch (err) {
         showToast(`Failed to activate: ${err.message}`, "error");
         btn.disabled = false;
+      }
+    });
+    card.querySelector(".btn-hire-agency-office").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = "Hiring...";
+      const payload = buildCatalogHirePayload(ag, "project_manager");
+      try {
+        const res = await fetch(`${API_BASE}/api/team/hire`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (d.success) {
+          if (d.org_chart) syncOfficeRosterSelectors(d.org_chart);
+          showToast(`Added ${payload.title} to the Virtual Software Office.`, "success", "Specialist Hired");
+          btn.textContent = "Staffed in Office";
+          btn.disabled = true;
+          renderAgencyDirectory();
+          await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
+        } else {
+          showToast(d.error || "Failed to hire specialist into office.", "error");
+          btn.disabled = false;
+          btn.textContent = "Hire to Office";
+        }
+      } catch (err) {
+        showToast(`Failed to hire specialist: ${err.message}`, "error");
+        btn.disabled = false;
+        btn.textContent = "Hire to Office";
       }
     });
     frag.appendChild(card);
@@ -19017,7 +20026,6 @@ function initLiveEnvironmentTelemetry() {
 
 let preflightPollTimer = null;
 let preflightDismissed = false;
-let preflightPollInFlight = false;
 let preflightRequestInFlight = null;
 
 function fetchSystemPreflight() {
@@ -19032,8 +20040,8 @@ function fetchSystemPreflight() {
 }
 
 function stopPreflightPolling() {
-  if (preflightPollTimer !== null) {
-    clearTimeout(preflightPollTimer);
+  if (preflightPollTimer) {
+    preflightPollTimer.stop();
     preflightPollTimer = null;
   }
 }
@@ -19047,39 +20055,31 @@ function dismissPreflightModal() {
 }
 
 function startPreflightPolling() {
-  if (preflightPollTimer !== null || preflightDismissed || isAppWindowHidden()) return;
-
-  const tickPreflight = async () => {
-    preflightPollTimer = null;
-    if (preflightDismissed || isAppWindowHidden() || !preflightModal || preflightModal.classList.contains("hidden")) {
-      stopPreflightPolling();
-      return;
-    }
-    if (preflightPollInFlight) return;
-    preflightPollInFlight = true;
-    let shouldContinue = true;
-    try {
-      const data = await fetchSystemPreflight();
-      if (preflightDismissed || !preflightModal || preflightModal.classList.contains("hidden")) {
-        shouldContinue = false;
+  if (preflightPollTimer || preflightDismissed || isAppWindowHidden()) return;
+  preflightPollTimer = createManagedPoller({
+    name: "preflightStatus",
+    intervalMs: 1500,
+    hiddenIntervalMs: null,
+    run: async () => {
+      if (preflightDismissed || isAppWindowHidden() || !preflightModal || preflightModal.classList.contains("hidden")) {
+        stopPreflightPolling();
         return;
       }
-      if (data && data.success) {
-        showPreflightModal(data);
-        if (data.ollama && data.ollama.running) {
-          shouldContinue = false;
+      try {
+        const data = await fetchSystemPreflight();
+        if (preflightDismissed || !preflightModal || preflightModal.classList.contains("hidden")) {
+          stopPreflightPolling();
+          return;
         }
-      }
-    } catch (_) {
-    } finally {
-      preflightPollInFlight = false;
-      if (shouldContinue && !preflightDismissed && !isAppWindowHidden() && preflightModal && !preflightModal.classList.contains("hidden")) {
-        preflightPollTimer = setTimeout(tickPreflight, 1500);
-      }
-    }
-  };
-
-  preflightPollTimer = setTimeout(tickPreflight, 1500);
+        if (data && data.success) {
+          showPreflightModal(data);
+          if (data.ollama && data.ollama.running) {
+            stopPreflightPolling();
+          }
+        }
+      } catch (_) {}
+    },
+  });
 }
 
 registerVisibilityListener((hidden) => {
@@ -20785,29 +21785,51 @@ async function startSoftwareUpdateDownload(options = {}) {
   }
 }
 
+let _updateProgressDomCache = null;
+
+function getUpdateProgressDom() {
+  if (_updateProgressDomCache) return _updateProgressDomCache;
+  _updateProgressDomCache = {
+    progressBar: document.getElementById("update-progress-bar"),
+    modalProgressBar: document.getElementById("modal-progress-bar"),
+    metricsLabel: document.getElementById("update-progress-metrics"),
+    modalMetrics: document.getElementById("modal-progress-metrics"),
+    progressLabel: document.getElementById("update-progress-label"),
+    modalProgressLabel: document.getElementById("modal-progress-label"),
+    floatingWidget: document.getElementById("floating-update-widget"),
+    floatingBar: document.getElementById("floating-update-bar-fill"),
+    floatingPct: document.getElementById("floating-update-pct"),
+    floatingBytes: document.getElementById("floating-update-bytes"),
+    floatingTitle: document.getElementById("floating-update-title"),
+    floatingRestartBtn: document.getElementById("btn-floating-update-restart"),
+    floatingPulse: document.getElementById("floating-update-pulse"),
+    headerPill: document.getElementById("header-update-pill"),
+    headerText: document.getElementById("header-update-text"),
+  };
+  return _updateProgressDomCache;
+}
+
 function applySoftwareUpdateState(state, currentVersion) {
   if (!state || typeof state !== "object") return;
 
-  // Elements
-  const progressBar = document.getElementById("update-progress-bar");
-  const modalProgressBar = document.getElementById("modal-progress-bar");
-  const metricsLabel = document.getElementById("update-progress-metrics");
-  const modalMetrics = document.getElementById("modal-progress-metrics");
-  const progressLabel = document.getElementById("update-progress-label");
-  const modalProgressLabel = document.getElementById("modal-progress-label");
-
-  // Floating widget elements
-  const floatingWidget = document.getElementById("floating-update-widget");
-  const floatingBar = document.getElementById("floating-update-bar-fill");
-  const floatingPct = document.getElementById("floating-update-pct");
-  const floatingBytes = document.getElementById("floating-update-bytes");
-  const floatingTitle = document.getElementById("floating-update-title");
-  const floatingRestartBtn = document.getElementById("btn-floating-update-restart");
-  const floatingPulse = document.getElementById("floating-update-pulse");
-
-  // Header pill
-  const headerPill = document.getElementById("header-update-pill");
-  const headerText = document.getElementById("header-update-text");
+  const isHidden = isAppWindowHidden();
+  const {
+    progressBar,
+    modalProgressBar,
+    metricsLabel,
+    modalMetrics,
+    progressLabel,
+    modalProgressLabel,
+    floatingWidget,
+    floatingBar,
+    floatingPct,
+    floatingBytes,
+    floatingTitle,
+    floatingRestartBtn,
+    floatingPulse,
+    headerPill,
+    headerText,
+  } = getUpdateProgressDom();
 
   const pct = state.percentage || 0;
   const mbDownloaded = (state.bytes_downloaded / (1024 * 1024)).toFixed(1);
@@ -20816,48 +21838,56 @@ function applySoftwareUpdateState(state, currentVersion) {
   const speed = state.speed_mbps ? `${state.speed_mbps} MB/s` : "Normal";
   const targetVer = state.target_version || (currentCachedUpdate?.latest_version) || "1.4.0-beta.1";
 
-  if (progressBar) progressBar.style.width = `${pct}%`;
-  if (modalProgressBar) modalProgressBar.style.width = `${pct}%`;
-  if (floatingBar) floatingBar.style.width = `${Math.max(pct, 2)}%`;
+  if (!isHidden) {
+    if (progressBar) progressBar.style.width = `${pct}%`;
+    if (modalProgressBar) modalProgressBar.style.width = `${pct}%`;
+    if (floatingBar) floatingBar.style.width = `${Math.max(pct, 2)}%`;
 
-  const metricsText = `${mbDownloaded} MB / ${dispTotal} MB (${pct}%) • ${speed}`;
-  if (metricsLabel) metricsLabel.textContent = metricsText;
-  if (modalMetrics) modalMetrics.textContent = `${pct}% (${mbDownloaded} MB / ${dispTotal} MB)`;
-  if (floatingPct) floatingPct.textContent = `${pct}%`;
-  if (floatingBytes) floatingBytes.textContent = `${mbDownloaded} / ${dispTotal} MB • ${speed}`;
+    const metricsText = `${mbDownloaded} MB / ${dispTotal} MB (${pct}%) • ${speed}`;
+    if (metricsLabel) metricsLabel.textContent = metricsText;
+    if (modalMetrics) modalMetrics.textContent = `${pct}% (${mbDownloaded} MB / ${dispTotal} MB)`;
+    if (floatingPct) floatingPct.textContent = `${pct}%`;
+    if (floatingBytes) floatingBytes.textContent = `${mbDownloaded} / ${dispTotal} MB • ${speed}`;
+  }
 
   if (state.status === "paused") {
     _isSoftwareUpdateActive = true;
     isSoftwareUpdatePaused = true;
-    updatePauseUI(true);
-    if (floatingTitle) floatingTitle.textContent = `⏸ Paused: HUGUR v${targetVer}`;
-    if (headerText) headerText.textContent = `⏸ HUGUR Update: ${pct}%`;
+    if (!isHidden) {
+      updatePauseUI(true);
+      if (floatingTitle) floatingTitle.textContent = `⏸ Paused: HUGUR v${targetVer}`;
+      if (headerText) headerText.textContent = `⏸ HUGUR Update: ${pct}%`;
+    }
     return;
   } else if (state.status === "downloading") {
     _isSoftwareUpdateActive = true;
     isSoftwareUpdatePaused = false;
-    updatePauseUI(false);
-    if (floatingTitle) floatingTitle.textContent = `Downloading HUGUR v${targetVer}...`;
-    if (floatingPct) {
-      floatingPct.classList.remove("text-accent", "text-success", "text-warning", "text-muted");
-      floatingPct.style.color = "";
+    if (!isHidden) {
+      updatePauseUI(false);
+      if (floatingTitle) floatingTitle.textContent = `Downloading HUGUR v${targetVer}...`;
+      if (floatingPct) {
+        floatingPct.classList.remove("text-accent", "text-success", "text-warning", "text-muted");
+        floatingPct.style.color = "";
+      }
+      if (floatingBar) floatingBar.style.background = "";
+      if (floatingPulse) {
+        floatingPulse.style.background = "";
+        floatingPulse.style.animation = "";
+      }
+      if (headerText) headerText.textContent = `HUGUR Update: ${pct}%`;
+      if (headerPill) headerPill.classList.remove("hidden");
+      if (floatingWidget && !floatingWidget.dataset.dismissed) floatingWidget.classList.remove("hidden");
     }
-    if (floatingBar) floatingBar.style.background = "";
-    if (floatingPulse) {
-      floatingPulse.style.background = "";
-      floatingPulse.style.animation = "";
-    }
-    if (headerText) headerText.textContent = `HUGUR Update: ${pct}%`;
-    if (headerPill) headerPill.classList.remove("hidden");
-    if (floatingWidget && !floatingWidget.dataset.dismissed) floatingWidget.classList.remove("hidden");
   }
 
   if (state.status === "verifying") {
     _isSoftwareUpdateActive = true;
-    if (progressLabel) progressLabel.textContent = "Verifying package signatures and SHA-256 digest...";
-    if (modalProgressLabel) modalProgressLabel.textContent = "Verifying signatures and digest...";
-    if (floatingTitle) floatingTitle.textContent = `Verifying HUGUR v${targetVer}...`;
-    if (headerText) headerText.textContent = "Verifying...";
+    if (!isHidden) {
+      if (progressLabel) progressLabel.textContent = "Verifying package signatures and SHA-256 digest...";
+      if (modalProgressLabel) modalProgressLabel.textContent = "Verifying signatures and digest...";
+      if (floatingTitle) floatingTitle.textContent = `Verifying HUGUR v${targetVer}...`;
+      if (headerText) headerText.textContent = "Verifying...";
+    }
   }
 
   if (state.verification) {
@@ -21836,10 +22866,35 @@ function setupDesktopContextMenu() {
     }
   });
 
+  // Capture-phase Escape tracker: ensures open modals/popups take precedence over generation abort
+  window.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const paletteModal = document.getElementById("command-palette-modal");
+    if (paletteModal && !paletteModal.classList.contains("hidden")) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCommandPalette();
+      return;
+    }
+    const shortcutsModal = document.getElementById("shortcuts-help-modal");
+    if (shortcutsModal && !shortcutsModal.classList.contains("hidden")) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeShortcutsHelpModal();
+      return;
+    }
+    if (hasOpenOverlayForEscape()) {
+      e.__hugurEscapeHandledOverlay = true;
+    }
+  }, true);
+
   // Desktop Global Shortcuts & Browser Interceptions
   window.addEventListener("keydown", (e) => {
+    const modKey = e.ctrlKey || e.metaKey;
+    const isEditableTarget = isEditableKeyboardTarget(e.target);
+
     // 1. Toggle Light / Dark Mode: Ctrl + Shift + D (Ctrl + Shift + L is dedicated to Developer Logs)
-    if (e.ctrlKey && e.shiftKey && (e.key === "D" || e.key === "d")) {
+    if (modKey && e.shiftKey && !e.altKey && (e.key === "D" || e.key === "d")) {
       e.preventDefault();
       const next = (currentColorMode === "light") ? "dark" : "light";
       setColorMode(next);
@@ -21848,17 +22903,51 @@ function setupDesktopContextMenu() {
     }
 
     // 1b. Toggle Sidebar Rail: Ctrl + B
-    if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === "b" || e.key === "B")) {
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "b" || e.key === "B")) {
       e.preventDefault();
       toggleSidebarCollapse();
       return;
     }
 
-    // 2. Focus Chat: Ctrl + K
-    if (e.ctrlKey && (e.key === "k" || e.key === "K")) {
+    // 2. Toggle Command Palette: Ctrl + K / Cmd + K
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "k" || e.key === "K")) {
       e.preventDefault();
+      toggleCommandPalette();
+      return;
+    }
+
+    // 2b. New Chat Session: Ctrl + N / Cmd + N
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "n" || e.key === "N")) {
+      e.preventDefault();
+      closeCommandPalette();
+      closeShortcutsHelpModal();
       switchTab("chat");
-      chatInput?.focus();
+      createNewChatSession();
+      return;
+    }
+
+    // 2c. Keyboard Shortcuts Help: Ctrl + / (or Cmd + /) or ? outside inputs
+    if (
+      (modKey && !e.shiftKey && !e.altKey && (e.key === "/" || e.code === "Slash")) ||
+      (!modKey && !e.altKey && e.key === "?" && !isEditableTarget)
+    ) {
+      e.preventDefault();
+      toggleShortcutsHelpModal();
+      return;
+    }
+
+    // 2d. Escape: Close remaining open modal/popup first, else stop active chat generation
+    if (e.key === "Escape") {
+      if (e.__hugurEscapeHandledOverlay) {
+        if (!e.defaultPrevented) {
+          closeTopmostGenericModal();
+        }
+        return;
+      }
+      if (!e.defaultPrevented && isSessionGenerating(activeSessionId)) {
+        e.preventDefault();
+        stopCurrentChatGeneration();
+      }
       return;
     }
 
@@ -21917,9 +23006,12 @@ function setupDesktopContextMenu() {
     if (subview === "team") {
       loadTeamRoster();
     } else if (subview === "sessions") {
-      fetchOfficeStatusOnce(_activeOfficeRunId, "");
-      if (_lastOfficeState) {
-        requestAnimationFrame(() => renderOfficeWires(_lastOfficeState.current_handoff || null));
+      if (_officeRenderDirty && _lastOfficeState && isVirtualOfficeVisible()) {
+        flushVirtualOfficeRender({ forceWires: true });
+      } else if (_lastOfficeState) {
+        requestAnimationFrame(() => renderOfficeWires(_lastOfficeState.current_handoff || null, { force: true }));
+      } else {
+        fetchOfficeStatusOnce(_activeOfficeRunId, "");
       }
     }
   };
@@ -24534,6 +25626,418 @@ function setupModalAccessibilityController() {
       }
     }
   }, true);
+}
+
+// ==========================================================================
+// Command Palette (Ctrl+K) & Keyboard Shortcuts Help Modal (Ctrl+/ or ?)
+// ==========================================================================
+
+let _paletteFlatItems = [];
+let _paletteActiveIndex = 0;
+
+function isEditableKeyboardTarget(target) {
+  if (!target || !(target instanceof Element)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  return Boolean(target.closest('[contenteditable="true"]'));
+}
+
+function isElementVisibleOverlay(el) {
+  if (!el) return false;
+  if (el.classList.contains("hidden") || el.hasAttribute("hidden")) return false;
+  if (el.style && el.style.display === "none") return false;
+  return true;
+}
+
+function hasOpenOverlayForEscape() {
+  const openModals = Array.from(document.querySelectorAll(".modal-backdrop")).some(isElementVisibleOverlay);
+  if (openModals) return true;
+  if (isElementVisibleOverlay(slashCommandsPopup)) return true;
+  if (isElementVisibleOverlay(mentionAgentsPopup)) return true;
+  if (isElementVisibleOverlay(document.getElementById("custom-model-menu"))) return true;
+  if (isElementVisibleOverlay(document.getElementById("engine-health-popover"))) return true;
+  if (isElementVisibleOverlay(document.getElementById("desktop-context-menu"))) return true;
+  if (isElementVisibleOverlay(document.getElementById("clarification-dock"))) return true;
+  if (window.innerWidth <= 900 && chatHistorySidebar && !chatHistorySidebar.classList.contains("collapsed")) return true;
+  if (document.querySelector(".edit-msg-textarea")) return true;
+  return false;
+}
+
+function closeTopmostGenericModal() {
+  const openModals = Array.from(document.querySelectorAll(".modal-backdrop")).filter(isElementVisibleOverlay);
+  if (!openModals.length) return;
+  const topModal = openModals[openModals.length - 1];
+  const closeBtn = topModal.querySelector(".btn-close-modal, .btn-modal-close");
+  if (closeBtn) {
+    closeBtn.click();
+  } else {
+    topModal.classList.add("hidden");
+    topModal.style.display = "none";
+  }
+}
+
+function buildCommandPaletteGroups(rawQuery) {
+  const q = String(rawQuery || "").trim().toLowerCase();
+  const matches = (...fields) => {
+    if (!q) return true;
+    return fields.some((f) => String(f || "").toLowerCase().includes(q));
+  };
+
+  const groups = [];
+
+  // 1. ACTIONS
+  const actionItems = [
+    {
+      id: "action:new-chat",
+      label: "New Chat",
+      shortcut: "Ctrl+N",
+      keywords: "new conversation session start chat",
+      run: () => {
+        switchTab("chat");
+        createNewChatSession();
+      },
+    },
+    {
+      id: "action:shortcuts",
+      label: "Keyboard Shortcuts",
+      shortcut: "Ctrl+/",
+      keywords: "help hotkeys keys bindings shortcuts",
+      run: () => openShortcutsHelpModal(),
+    },
+    {
+      id: "action:toggle-theme",
+      label: "Toggle Dark / Light Theme",
+      shortcut: "Ctrl+Shift+D",
+      keywords: "theme dark light mode appearance color",
+      run: () => {
+        const next = (currentColorMode === "light") ? "dark" : "light";
+        setColorMode(next);
+        showToast(`Switched to ${next.toUpperCase()} mode theme!`, "info", "Theme Changed");
+      },
+    },
+    {
+      id: "action:toggle-sidebar",
+      label: "Toggle Sidebar Rail",
+      shortcut: "Ctrl+B",
+      keywords: "sidebar rail collapse expand navigation",
+      run: () => toggleSidebarCollapse(),
+    },
+  ];
+  if (isSessionGenerating(activeSessionId)) {
+    actionItems.unshift({
+      id: "action:stop-generation",
+      label: "Stop Active Generation",
+      shortcut: "Esc",
+      keywords: "stop abort cancel generation streaming",
+      run: () => stopCurrentChatGeneration(),
+    });
+  }
+  const filteredActions = actionItems.filter((a) => matches(a.label, a.shortcut, a.keywords));
+  if (filteredActions.length) {
+    groups.push({ title: "Actions", items: filteredActions });
+  }
+
+  // 2. SAVED CHATS
+  const sessionItems = (chatSessions || [])
+    .filter((s) => matches(s.title || "New Conversation", getChatDraft(s.id)))
+    .slice(0, q ? 12 : 5)
+    .map((s) => {
+      const isCurrent = s.id === activeSessionId;
+      const meta = isCurrent ? "Active" : (hasChatDraft(s.id) ? "Draft saved" : "");
+      return {
+        id: `chat:${s.id}`,
+        label: s.title || "New Conversation",
+        meta,
+        run: () => {
+          switchTab("chat");
+          switchChatSession(s.id);
+          chatInput?.focus();
+        },
+      };
+    });
+  if (sessionItems.length) {
+    groups.push({ title: "Saved Chats", items: sessionItems });
+  }
+
+  // 3. SWITCH MODEL
+  const modelItems = [];
+  if (headerModelSelect && headerModelSelect.options) {
+    const currentVal = headerModelSelect.value || activeModel || "auto";
+    Array.from(headerModelSelect.options).forEach((opt) => {
+      const val = opt.value || "";
+      const label = (opt.textContent || val).trim();
+      const parentLabel = opt.parentElement && opt.parentElement.tagName === "OPTGROUP" ? (opt.parentElement.label || "") : "";
+      if (!matches(label, val, parentLabel)) return;
+      const isCurrent = val === currentVal;
+      let meta = isCurrent ? "Current" : "";
+      if (!meta) {
+        meta = parentLabel.toLowerCase().includes("strategy") ? "Strategy" : (parentLabel || "Model");
+      }
+      modelItems.push({
+        id: `model:${val}`,
+        label,
+        meta,
+        run: () => {
+          if (headerModelSelect) {
+            headerModelSelect.value = val;
+            headerModelSelect.dispatchEvent(new Event("change"));
+          }
+        },
+      });
+    });
+  }
+  const visibleModels = modelItems.slice(0, q ? 12 : 4);
+  if (visibleModels.length) {
+    groups.push({ title: "Switch Model", items: visibleModels });
+  }
+
+  // 4. WORKSPACE TABS
+  const tabDefs = [
+    { tab: "chat", label: "Chat & Reasoning", meta: "Ctrl+1" },
+    { tab: "cowork", label: "AI Team Cowork", meta: "Ctrl+6" },
+    { tab: "projects", label: "Projects", meta: "Ctrl+2" },
+    { tab: "tools", label: "Tools", meta: "Ctrl+5" },
+    { tab: "skills", label: "Plugins & MCPs", meta: "Tab" },
+    { tab: "models", label: "Model Manager", meta: "Ctrl+3" },
+    { tab: "cloud", label: "Cloud & Images", meta: "Ctrl+4" },
+    { tab: "developer", label: "Developer", meta: "Tab" },
+    { tab: "settings", label: "Settings & System", meta: "Ctrl+7" },
+  ];
+  const filteredTabs = tabDefs
+    .filter((t) => matches(t.label, t.tab, "tab navigate view"))
+    .map((t) => ({
+      id: `tab:${t.tab}`,
+      label: t.label,
+      meta: currentTab === t.tab ? "Active" : t.meta,
+      run: () => switchTab(t.tab),
+    }));
+  if (filteredTabs.length) {
+    groups.push({ title: "Navigation", items: filteredTabs });
+  }
+
+  // 5. SLASH COMMANDS
+  const cmdItems = (SLASH_COMMANDS || [])
+    .filter((c) => matches(c.cmd, c.desc, c.cat))
+    .slice(0, q ? 16 : 6)
+    .map((c) => ({
+      id: `cmd:${c.cmd}`,
+      label: c.cmd,
+      sub: c.desc,
+      meta: c.cat || "Command",
+      run: () => {
+        switchTab("chat");
+        if (chatInput) {
+          const isZeroArg = ZERO_ARG_SLASH_COMMANDS.has(String(c.cmd || "").toLowerCase());
+          chatInput.value = isZeroArg ? c.cmd : (c.cmd + (c.cmd.includes(" ") ? "" : " "));
+          resizeChatInput();
+          setChatDraft(activeSessionId, chatInput.value);
+          chatInput.focus();
+          chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+        }
+      },
+    }));
+  if (cmdItems.length) {
+    groups.push({ title: "Commands", items: cmdItems });
+  }
+
+  return groups;
+}
+
+function updateCommandPaletteSelection(nextIndex) {
+  const listEl = document.getElementById("command-palette-list");
+  if (!listEl || !_paletteFlatItems.length) return;
+  _paletteActiveIndex = ((nextIndex % _paletteFlatItems.length) + _paletteFlatItems.length) % _paletteFlatItems.length;
+  const buttons = listEl.querySelectorAll(".command-palette-item");
+  buttons.forEach((btn, idx) => {
+    const isAct = idx === _paletteActiveIndex;
+    btn.classList.toggle("active", isAct);
+    btn.setAttribute("aria-selected", isAct ? "true" : "false");
+    if (isAct) {
+      btn.scrollIntoView({ block: "nearest" });
+    }
+  });
+}
+
+function executeCommandPaletteItem(item) {
+  if (!item || typeof item.run !== "function") return;
+  closeCommandPalette();
+  item.run();
+}
+
+function renderCommandPalette(rawQuery = "") {
+  const listEl = document.getElementById("command-palette-list");
+  if (!listEl) return;
+
+  const groups = buildCommandPaletteGroups(rawQuery);
+  _paletteFlatItems = [];
+  _paletteActiveIndex = 0;
+
+  if (!groups.length) {
+    listEl.innerHTML = `<div class="command-palette-empty">No matching actions, chats, models, or commands.</div>`;
+    return;
+  }
+
+  let html = "";
+  let flatIdx = 0;
+  groups.forEach((group) => {
+    html += `<div class="command-palette-group">`;
+    html += `<div class="command-palette-group-title">${escapeHtml(group.title)}</div>`;
+    html += `<div class="command-palette-items">`;
+    group.items.forEach((item) => {
+      const idx = flatIdx++;
+      _paletteFlatItems.push(item);
+      const isAct = idx === 0;
+      const rightHtml = item.shortcut
+        ? `<kbd class="command-palette-kbd">${escapeHtml(item.shortcut)}</kbd>`
+        : (item.meta ? `<span class="command-palette-item-meta">${escapeHtml(item.meta)}</span>` : "");
+      const subHtml = item.sub ? `<span class="command-palette-item-sub">${escapeHtml(item.sub)}</span>` : "";
+      html += `
+        <button type="button" class="command-palette-item ${isAct ? "active" : ""}" role="option" aria-selected="${isAct ? "true" : "false"}" data-palette-idx="${idx}">
+          <span class="command-palette-item-main">
+            <span class="command-palette-item-label">${escapeHtml(item.label)}</span>
+            ${subHtml}
+          </span>
+          ${rightHtml}
+        </button>
+      `;
+    });
+    html += `</div></div>`;
+  });
+
+  listEl.innerHTML = html;
+  listEl.querySelectorAll(".command-palette-item").forEach((btn) => {
+    const idx = parseInt(btn.getAttribute("data-palette-idx"), 10);
+    btn.addEventListener("mouseenter", () => updateCommandPaletteSelection(idx));
+    btn.addEventListener("click", () => executeCommandPaletteItem(_paletteFlatItems[idx]));
+  });
+}
+
+function openCommandPalette() {
+  const modal = document.getElementById("command-palette-modal");
+  const input = document.getElementById("command-palette-input");
+  if (!modal) return;
+  closeShortcutsHelpModal();
+  if (activeSessionId && chatInput) {
+    setChatDraft(activeSessionId, chatInput.value);
+  }
+  modal.classList.remove("hidden");
+  if (input) {
+    input.value = "";
+    renderCommandPalette("");
+    input.focus();
+  }
+}
+
+function closeCommandPalette() {
+  const modal = document.getElementById("command-palette-modal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+}
+
+function toggleCommandPalette() {
+  const modal = document.getElementById("command-palette-modal");
+  if (!modal) return;
+  if (modal.classList.contains("hidden")) {
+    openCommandPalette();
+  } else {
+    closeCommandPalette();
+  }
+}
+
+function renderShortcutsHelpModal() {
+  const container = document.getElementById("shortcuts-help-list");
+  if (!container) return;
+  const byCategory = new Map();
+  KEYBOARD_SHORTCUTS.forEach((item) => {
+    const cat = item.category || "General";
+    if (!byCategory.has(cat)) byCategory.set(cat, []);
+    byCategory.get(cat).push(item);
+  });
+
+  let html = "";
+  byCategory.forEach((items, category) => {
+    html += `<div class="shortcuts-help-group">`;
+    html += `<div class="shortcuts-help-group-title">${escapeHtml(category)}</div>`;
+    html += `<div class="shortcuts-help-rows">`;
+    items.forEach((item) => {
+      html += `
+        <div class="shortcuts-help-row">
+          <span class="shortcuts-help-desc">${escapeHtml(item.desc)}</span>
+          <span class="shortcuts-help-keys"><kbd class="command-palette-kbd">${escapeHtml(item.keys)}</kbd></span>
+        </div>
+      `;
+    });
+    html += `</div></div>`;
+  });
+  container.innerHTML = html;
+}
+
+function openShortcutsHelpModal() {
+  const modal = document.getElementById("shortcuts-help-modal");
+  if (!modal) return;
+  closeCommandPalette();
+  renderShortcutsHelpModal();
+  modal.classList.remove("hidden");
+}
+
+function closeShortcutsHelpModal() {
+  const modal = document.getElementById("shortcuts-help-modal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+}
+
+function toggleShortcutsHelpModal() {
+  const modal = document.getElementById("shortcuts-help-modal");
+  if (!modal) return;
+  if (modal.classList.contains("hidden")) {
+    openShortcutsHelpModal();
+  } else {
+    closeShortcutsHelpModal();
+  }
+}
+
+function setupCommandPaletteAndShortcuts() {
+  const paletteModal = document.getElementById("command-palette-modal");
+  const paletteInput = document.getElementById("command-palette-input");
+  const btnPaletteShortcuts = document.getElementById("btn-palette-open-shortcuts");
+
+  const shortcutsModal = document.getElementById("shortcuts-help-modal");
+  const btnCloseShortcuts = document.getElementById("btn-close-shortcuts-modal");
+  const btnDoneShortcuts = document.getElementById("btn-done-shortcuts-modal");
+
+  paletteModal?.addEventListener("click", (e) => {
+    if (e.target === paletteModal) closeCommandPalette();
+  });
+
+  paletteInput?.addEventListener("input", () => {
+    renderCommandPalette(paletteInput.value);
+  });
+
+  paletteInput?.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      updateCommandPaletteSelection(_paletteActiveIndex + 1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      updateCommandPaletteSelection(_paletteActiveIndex - 1);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (_paletteFlatItems[_paletteActiveIndex]) {
+        executeCommandPaletteItem(_paletteFlatItems[_paletteActiveIndex]);
+      }
+    }
+  });
+
+  btnPaletteShortcuts?.addEventListener("click", () => {
+    openShortcutsHelpModal();
+  });
+
+  shortcutsModal?.addEventListener("click", (e) => {
+    if (e.target === shortcutsModal) closeShortcutsHelpModal();
+  });
+  btnCloseShortcuts?.addEventListener("click", closeShortcutsHelpModal);
+  btnDoneShortcuts?.addEventListener("click", closeShortcutsHelpModal);
 }
 
 // ============================================================================
