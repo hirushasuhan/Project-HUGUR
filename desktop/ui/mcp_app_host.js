@@ -746,7 +746,24 @@
       const statusMsg = _el("div", "hw-advisory-banner", "Hardware headroom nominal. KV cache auto-tuning active.");
       statusMsg.setAttribute("role", "status");
       statusMsg.setAttribute("aria-live", "polite");
+      statusMsg.setAttribute("aria-atomic", "true");
       ctrlCard.appendChild(statusMsg);
+
+      const setStatusState = (message, isError = false, shouldAnnounce = false) => {
+        statusMsg.classList.toggle("warn", Boolean(isError));
+        if (global.HugurA11y && typeof global.HugurA11y.setStatusBanner === "function") {
+          global.HugurA11y.setStatusBanner(statusMsg, {
+            isError: Boolean(isError),
+            announce: Boolean(shouldAnnounce),
+            message,
+          });
+        } else {
+          statusMsg.setAttribute("role", isError ? "alert" : "status");
+          statusMsg.setAttribute("aria-live", isError ? "assertive" : "polite");
+          statusMsg.setAttribute("aria-atomic", "true");
+        }
+        statusMsg.textContent = message;
+      };
 
       let isProbing = false;
       let isReclaiming = false;
@@ -754,6 +771,7 @@
       const reloadAll = async (selectedProf, opts) => {
         if (isProbing) return;
         isProbing = true;
+        ctrlCard.setAttribute("aria-busy", "true");
         btnRefresh.setAttribute("aria-disabled", "true");
         btnRefresh.setAttribute("aria-busy", "true");
         btnRefresh.textContent = "Probing...";
@@ -780,11 +798,15 @@
           if (typeof global.applyDoctorHardwareTelemetry === "function") {
             global.applyDoctorHardwareTelemetry(deepJson);
           }
+          if (global.HugurA11y && typeof global.HugurA11y.announceStatus === "function") {
+            global.HugurA11y.announceStatus("Hardware probes refreshed.");
+          }
         } catch (err) {
-          statusMsg.classList.add("warn");
-          statusMsg.textContent = "Probe error: " + (err && err.message ? err.message : String(err));
+          const errMsg = "Probe error: " + (err && err.message ? err.message : String(err));
+          setStatusState(errMsg, true, true);
         } finally {
           isProbing = false;
+          ctrlCard.setAttribute("aria-busy", "false");
           btnRefresh.removeAttribute("aria-disabled");
           btnRefresh.removeAttribute("aria-busy");
           btnRefresh.textContent = "Refresh Live Probes";
@@ -806,8 +828,8 @@
             global.showToast(`Hardware tuning profile set to ${nextProf}`, "success");
           }
         } catch (err) {
-          statusMsg.classList.add("warn");
-          statusMsg.textContent = "Profile update failed: " + (err && err.message ? err.message : String(err));
+          const errMsg = "Profile update failed: " + (err && err.message ? err.message : String(err));
+          setStatusState(errMsg, true, true);
         }
       });
 
@@ -816,6 +838,7 @@
       btnReclaim.addEventListener("click", async () => {
         if (isReclaiming) return;
         isReclaiming = true;
+        ctrlCard.setAttribute("aria-busy", "true");
         btnReclaim.setAttribute("aria-disabled", "true");
         btnReclaim.setAttribute("aria-busy", "true");
         btnReclaim.textContent = "Reclaiming...";
@@ -823,13 +846,14 @@
           const res = await this._callTool("reclaim_idle_memory", {}, true);
           const sc = (res && res.structuredContent) || res || {};
           const freed = sc.evicted_models ? `Evicted ${sc.evicted_models.length} idle model(s). ` : "";
-          statusMsg.textContent = `${freed}Memory reclaim completed cleanly.`;
+          setStatusState(`${freed}Memory reclaim completed cleanly.`, false, true);
           await reloadAll(profSel.value, { fresh: true });
         } catch (err) {
-          statusMsg.classList.add("warn");
-          statusMsg.textContent = "Reclaim error: " + (err && err.message ? err.message : String(err));
+          const errMsg = "Reclaim error: " + (err && err.message ? err.message : String(err));
+          setStatusState(errMsg, true, true);
         } finally {
           isReclaiming = false;
+          ctrlCard.setAttribute("aria-busy", "false");
           btnReclaim.removeAttribute("aria-disabled");
           btnReclaim.removeAttribute("aria-busy");
           btnReclaim.textContent = "Reclaim Idle VRAM / RAM";
