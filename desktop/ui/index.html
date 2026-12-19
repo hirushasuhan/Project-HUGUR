@@ -2559,6 +2559,19 @@
 
               <!-- Inline Hire Specialist Drawer (Collapsed by default) -->
               <div class="office-hire-drawer hidden" id="office-hire-drawer">
+                <div class="office-hire-catalog" id="office-hire-catalog">
+                  <div class="office-hire-catalog-toolbar">
+                    <input type="text" id="hire-catalog-search" class="input-text" aria-label="Search specialist catalog roles" placeholder="Search 165 catalog roles (e.g. security, frontend, @ai-generated-code-auditor)..." autocomplete="off" />
+                    <select id="hire-catalog-division" class="select-field" aria-label="Filter catalog roles by division">
+                      <option value="all">All Divisions</option>
+                    </select>
+                    <span class="office-hire-catalog-meta text-xs text-muted" id="hire-catalog-meta">Pick a catalog role or enter a custom specialist below</span>
+                    <button type="button" class="btn btn-secondary btn-xs hidden" id="btn-clear-hire-catalog" title="Clear selected catalog role">Clear</button>
+                  </div>
+                  <div class="office-hire-catalog-list" id="hire-catalog-results" role="listbox" aria-label="Catalog specialist roles">
+                    <div class="text-xs text-muted p-2">Loading specialist catalog...</div>
+                  </div>
+                </div>
                 <div class="office-hire-grid">
                   <div class="form-group mb-0">
                     <label for="hire-role-title" class="form-label">Specialist Title</label>
@@ -2735,7 +2748,7 @@
               <div class="flex-between mb-2">
                 <h3 class="card-title flex-center-gap" style="font-size: 14px; font-weight: 700;">
                   <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle></svg>
-                  <span>Collaborative 7-Role AI Engineering Roster</span>
+                  <span id="team-roster-heading">Collaborative AI Engineering Roster (7 Roles)</span>
                 </h3>
                 <span class="text-xs text-muted">IEEE / FIPA-ACL Standard Architecture</span>
               </div>
