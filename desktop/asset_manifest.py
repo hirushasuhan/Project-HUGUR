@@ -13,6 +13,7 @@ UI_FILES: tuple[str, ...] = (
     "splash.html",
     "splash.js",
     "style.css",
+    "poller.js",
     "app.js",
     "keyboard_menu_helper.js",
     "manifest.json",
