@@ -71,6 +71,8 @@ FULL_SUITE_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
         "Linux root drive check",
         "POSIX live process teardown test",
         "POSIX parent-PID watchdog test",
+        "playwright is not installed in this environment",
+        "Chromium unavailable for Playwright",
         "Playwright browser tests run in Desktop CI (set HUGUR_REQUIRE_BROWSER_TESTS=1 to fail closed)",
     ),
     "linux": (
@@ -82,6 +84,8 @@ FULL_SUITE_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
         "Win32 telemetry parity is Windows-specific",
         "Windows %LOCALAPPDATA% official path check requires Windows",
         "Process tree kill test requires Windows taskkill",
+        "playwright is not installed in this environment",
+        "Chromium unavailable for Playwright",
         "Playwright browser tests run in Desktop CI (set HUGUR_REQUIRE_BROWSER_TESTS=1 to fail closed)",
     ),
 }
