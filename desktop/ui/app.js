@@ -347,8 +347,172 @@ const btnRunTeam = document.getElementById("btn-run-team");
 const teamTargetProjNote = document.getElementById("team-target-proj-note");
 const teamActivityFeed = document.getElementById("team-activity-feed");
 const teamDeliverableView = document.getElementById("team-deliverable-view");
-const delivTabBtns = document.querySelectorAll(".deliv-tab-btn");
+const delivTabBtns = document.querySelectorAll(".deliverables-tab-bar .deliv-tab-btn");
+let deliverablesTabController = null;
 const btnCopyDeliverable = document.getElementById("btn-copy-deliverable");
+
+/**
+ * Shared ARIA tablist, navigation current-page, and toggle-group controller
+ * (WCAG 2.2 1.3.1, 4.1.2, G108, H97).
+ */
+const AriaTabController = (() => {
+  function syncAriaCurrent(buttons, isMatch, currentValue = "page") {
+    Array.from(buttons || []).forEach((btn) => {
+      const active = Boolean(isMatch(btn));
+      btn.classList.toggle("active", active);
+      if (active) {
+        btn.setAttribute("aria-current", currentValue);
+      } else {
+        btn.removeAttribute("aria-current");
+      }
+    });
+  }
+
+  function syncAriaPressed(buttons, isMatch) {
+    Array.from(buttons || []).forEach((btn) => {
+      const pressed = Boolean(isMatch(btn));
+      btn.classList.toggle("active", pressed);
+      btn.setAttribute("aria-pressed", pressed ? "true" : "false");
+    });
+  }
+
+  function createTablist(options) {
+    const container = typeof options.container === "string"
+      ? document.querySelector(options.container)
+      : options.container;
+    if (!container) return null;
+
+    const tabSelector = options.tabSelector || "button";
+    const tabs = Array.from(container.querySelectorAll(tabSelector));
+    if (tabs.length === 0) return null;
+
+    const getKey = options.getKey || ((tab, idx) => tab.getAttribute("data-tab") || String(idx));
+    const getPanel = typeof options.getPanel === "function" ? options.getPanel : null;
+    const sharedPanel = typeof options.sharedPanel === "string"
+      ? document.getElementById(options.sharedPanel)
+      : (options.sharedPanel || null);
+    const idPrefix = options.idPrefix || "aria-tab";
+    const onSelect = typeof options.onSelect === "function" ? options.onSelect : null;
+
+    if (!container.hasAttribute("role")) {
+      container.setAttribute("role", "tablist");
+    }
+    if (options.label && !container.hasAttribute("aria-label")) {
+      container.setAttribute("aria-label", options.label);
+    }
+
+    if (sharedPanel) {
+      sharedPanel.setAttribute("role", "tabpanel");
+    }
+
+    tabs.forEach((tab, idx) => {
+      const key = getKey(tab, idx);
+      if (!tab.id) {
+        tab.id = `${idPrefix}-${key}`;
+      }
+      tab.setAttribute("role", "tab");
+
+      const panel = sharedPanel || (getPanel ? getPanel(key, tab) : null);
+      if (panel) {
+        if (!panel.id) {
+          panel.id = `${idPrefix}-panel-${key}`;
+        }
+        panel.setAttribute("role", "tabpanel");
+        tab.setAttribute("aria-controls", panel.id);
+        if (!sharedPanel) {
+          panel.setAttribute("aria-labelledby", tab.id);
+        }
+      }
+    });
+
+    function applyState(targetKeyOrTab, { focus = false, notify = false } = {}) {
+      let activeTab = null;
+      if (targetKeyOrTab instanceof Element) {
+        activeTab = tabs.includes(targetKeyOrTab) ? targetKeyOrTab : null;
+      } else {
+        activeTab = tabs.find((tab, idx) => getKey(tab, idx) === targetKeyOrTab) || null;
+      }
+      if (!activeTab) return null;
+
+      const activeKey = getKey(activeTab, tabs.indexOf(activeTab));
+
+      tabs.forEach((tab, idx) => {
+        const isSelected = tab === activeTab;
+        tab.classList.toggle("active", isSelected);
+        tab.setAttribute("aria-selected", isSelected ? "true" : "false");
+        tab.setAttribute("tabindex", isSelected ? "0" : "-1");
+
+        if (!sharedPanel && getPanel) {
+          const panel = getPanel(getKey(tab, idx), tab);
+          if (panel) {
+            panel.classList.toggle("hidden", !isSelected);
+          }
+        }
+      });
+
+      if (sharedPanel) {
+        sharedPanel.setAttribute("aria-labelledby", activeTab.id);
+      }
+
+      if (focus) {
+        activeTab.focus();
+      }
+      if (notify && onSelect) {
+        onSelect(activeKey, activeTab);
+      }
+      return activeKey;
+    }
+
+    if (!container._ariaTablistBound) {
+      container._ariaTablistBound = true;
+      tabs.forEach((tab) => {
+        tab.addEventListener("click", () => {
+          applyState(tab, { focus: false, notify: true });
+        });
+      });
+
+      container.addEventListener("keydown", (e) => {
+        const currentIndex = tabs.indexOf(document.activeElement);
+        if (currentIndex === -1) return;
+
+        let nextIndex = null;
+        if (e.key === "ArrowRight") {
+          nextIndex = (currentIndex + 1) % tabs.length;
+        } else if (e.key === "ArrowLeft") {
+          nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+        } else if (e.key === "Home") {
+          nextIndex = 0;
+        } else if (e.key === "End") {
+          nextIndex = tabs.length - 1;
+        }
+
+        if (nextIndex !== null) {
+          e.preventDefault();
+          applyState(tabs[nextIndex], { focus: true, notify: true });
+        }
+      });
+    }
+
+    const initialTab = tabs.find((t) => t.classList.contains("active")) || tabs[0];
+    applyState(initialTab, { focus: false, notify: false });
+
+    return {
+      activate: (keyOrTab, opts = {}) => applyState(keyOrTab, { focus: false, notify: true, ...opts }),
+      sync: (keyOrTab) => applyState(keyOrTab, { focus: false, notify: false }),
+      getActiveKey: () => {
+        const active = tabs.find((t) => t.getAttribute("aria-selected") === "true") || tabs[0];
+        return active ? getKey(active, tabs.indexOf(active)) : null;
+      },
+      tabs,
+    };
+  }
+
+  return {
+    createTablist,
+    syncAriaCurrent,
+    syncAriaPressed,
+  };
+})();
 
 // Skills DOM
 const skillsCatalogGrid = document.getElementById("skills-catalog-grid");
@@ -1505,6 +1669,24 @@ function evictToastEntry(entry) {
 }
 
 function showToast(message, type = "info", title = "", duration = null) {
+  const isAlert = type === "error" || type === "warning";
+  const defaultTitle = type === "success" ? "Success" :
+                       type === "error" ? "Error" :
+                       type === "warning" ? "Notice" : "Information";
+  const resolvedTitle = title || defaultTitle;
+  const resolvedMessage = String(message ?? "");
+  const announceText = resolvedTitle && resolvedMessage && !resolvedMessage.toLowerCase().startsWith(String(resolvedTitle).toLowerCase())
+    ? `${resolvedTitle}: ${resolvedMessage}`
+    : (resolvedMessage || resolvedTitle);
+
+  if (typeof window !== "undefined" && window.HugurA11y) {
+    if (isAlert && typeof window.HugurA11y.announceAlert === "function") {
+      window.HugurA11y.announceAlert(announceText);
+    } else if (!isAlert && typeof window.HugurA11y.announceStatus === "function") {
+      window.HugurA11y.announceStatus(announceText);
+    }
+  }
+
   if (!toastContainer) return;
 
   const DEFAULT_TOAST_DURATION_MS = 4000;
@@ -1534,12 +1716,6 @@ function showToast(message, type = "info", title = "", duration = null) {
                   type === "error" ? SVG_ICONS.alert :
                   type === "warning" ? SVG_ICONS.alert : SVG_ICONS.info;
 
-  const defaultTitle = type === "success" ? "Success" :
-                       type === "error" ? "Error" :
-                       type === "warning" ? "Notice" : "Information";
-
-  const resolvedTitle = title || defaultTitle;
-  const resolvedMessage = String(message ?? "");
   const key = `${type}|${resolvedTitle}|${resolvedMessage}`;
 
   const existing = activeToasts.get(key);
@@ -1572,9 +1748,13 @@ function showToast(message, type = "info", title = "", duration = null) {
 
   const toast = document.createElement("div");
   toast.className = `toast toast-${type}`;
+  if (typeof toast.setAttribute === "function") {
+    toast.setAttribute("role", isAlert ? "alert" : "status");
+    toast.setAttribute("aria-atomic", "true");
+  }
 
   toast.innerHTML = `
-    <div class="toast-icon">${iconSvg}</div>
+    <div class="toast-icon" aria-hidden="true">${iconSvg}</div>
     <div class="toast-body">
       <div class="toast-title">${escapeHtml(resolvedTitle)}</div>
       <div class="toast-msg">${escapeHtml(resolvedMessage)}</div>
@@ -2217,13 +2397,11 @@ function switchTab(tab) {
     viewBreadcrumb.textContent = tabNames[tab] || tab;
   }
 
-  navItems.forEach((btn) => {
-    if (btn.getAttribute("data-tab") === tab || (tab === "cowork" && btn.getAttribute("data-tab") === "team")) {
-      btn.classList.add("active");
-    } else {
-      btn.classList.remove("active");
-    }
-  });
+  AriaTabController.syncAriaCurrent(
+    navItems,
+    (btn) => btn.getAttribute("data-tab") === tab || (tab === "cowork" && btn.getAttribute("data-tab") === "team"),
+    "page"
+  );
 
   tabViews.forEach((view) => {
     if (view.id === `view-${tab}`) {
@@ -5328,9 +5506,9 @@ function createNewChatSession(render = true) {
 
   if (render) {
     renderChatHistorySidebar();
+    chatInput?.focus();
   }
   syncSendButtonForActiveSession();
-  chatInput?.focus();
 }
 
 function loadSessionMessages(session) {
@@ -6172,6 +6350,9 @@ function setupChat() {
 // -----------------------------------------------------------------------------
 
 function setSendButtonState(state) {
+  if (messagesList && typeof messagesList.setAttribute === "function") {
+    messagesList.setAttribute("aria-busy", state === "generating" ? "true" : "false");
+  }
   if (!btnSend) return;
   if (state === "generating") {
     btnSend.classList.add("btn-stop-mode");
@@ -6291,8 +6472,14 @@ function continueFromPartialResponse(partialText, originalPrompt = "") {
 }
 
 function renderGenerationStopped(id, userPrompt = "", opts = {}) {
+  if (messagesList && typeof messagesList.setAttribute === "function") {
+    messagesList.setAttribute("aria-busy", "false");
+  }
   const msg = opts.msgEl || document.getElementById(id);
   if (!msg) return;
+  if (typeof msg.setAttribute === "function") {
+    msg.setAttribute("aria-busy", "false");
+  }
   if (opts.turnMeta && typeof applyTurnMetaAttributes === "function") {
     applyTurnMetaAttributes(msg, opts.turnMeta);
   }
@@ -6581,6 +6768,18 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       }
       chatHistory.push({ role: "user", content: promptToSend });
       chatHistory.push({ role: "assistant", content: data.response || `[Action Completed]` });
+      if (messagesList && typeof messagesList.setAttribute === "function") {
+        messagesList.setAttribute("aria-busy", "false");
+      }
+      if (window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+        window.HugurA11y.announceStatus(
+          data.is_image
+            ? "Assistant generated an image."
+            : data.is_team
+              ? "AI Team response complete."
+              : "Assistant reply complete."
+        );
+      }
       const willSyncDag = Array.isArray(data.dag_active_path) && data.dag_active_path.length > 0 && activeSessionId === targetSessionId && !isSessionGenerating(targetSessionId);
       saveTurnToSessionById(targetSessionId, userMsgRecord, assistantMsgRecord, { skipSave: willSyncDag });
       if (Array.isArray(data.dag_active_path) && data.dag_active_path.length > 0) {
@@ -6973,6 +7172,13 @@ function renderStreamingJobPreview(jobInfo) {
     !!(jobInfo.streamText && messagesList) &&
     (messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight) < 220;
 
+  if (messagesList && typeof messagesList.setAttribute === "function") {
+    messagesList.setAttribute("aria-busy", "true");
+  }
+  if (typeof botMsgEl.setAttribute === "function") {
+    botMsgEl.setAttribute("aria-busy", "true");
+  }
+
   let statusLine = body.querySelector(".loading-status-line");
   if (statusLine && jobInfo.lastPhase) {
     const noteEl = statusLine.querySelector(".status-note-text");
@@ -7071,6 +7277,7 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
       res.user_turn_id || null
     );
     const botMsgEl = document.getElementById(jobInfo.botMsgId);
+    if (botMsgEl) botMsgEl.setAttribute("aria-busy", "false");
     if (!botMsgEl) {
       const curSes = chatSessions.find((s) => s.id === activeSessionId);
       if (curSes) loadSessionMessages(curSes);
@@ -7125,6 +7332,15 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
       }
     }
     syncSendButtonForActiveSession();
+    if (window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+      window.HugurA11y.announceStatus(
+        res.is_image
+          ? "Assistant generated an image."
+          : res.is_team
+            ? "AI Team response complete."
+            : "Assistant reply complete."
+      );
+    }
     if (Array.isArray(res.dag_active_path) && res.dag_active_path.length > 0) {
       applyDagTreeToUi(jobInfo.targetSessionId, {
         active_topic_id: res.topic_routing?.topic_id || activeDagState.activeTopicId,
@@ -7774,11 +7990,6 @@ function initChatInteractiveDock() {
   dock._wired = true;
 
   dismissBtn?.addEventListener("click", hideChatInteractiveDock);
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !dock.classList.contains("hidden")) {
-      hideChatInteractiveDock();
-    }
-  });
   form?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const val = (input?.value || "").trim();
@@ -9067,12 +9278,19 @@ function formatFriendlyChatError(rawErr) {
 }
 
 function updateAssistantError(id, errText, promptForRetry = "") {
+  if (messagesList && typeof messagesList.setAttribute === "function") {
+    messagesList.setAttribute("aria-busy", "false");
+  }
   const msg = document.getElementById(id);
   if (!msg) return;
+  msg.setAttribute("aria-busy", "false");
   const body = msg.querySelector(".msg-body");
   body.classList.remove("loading-indicator");
   const p = promptForRetry || lastSentPrompt;
   const friendly = formatFriendlyChatError(errText);
+  if (window.HugurA11y && typeof window.HugurA11y.announceAlert === "function") {
+    window.HugurA11y.announceAlert(`Assistant error: ${friendly}`);
+  }
   body.innerHTML = `
     <div class="friendly-error-card">
       <p class="error-text">${escapeHtml(friendly)}</p>
@@ -10411,17 +10629,18 @@ async function openProjectFile(basePath, filename, itemElem) {
 
 // 4. AI Team System (FIPA-ACL Multi-Agent SDLC)
 function setupTeam() {
-  delivTabBtns.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      delivTabBtns.forEach(b => b.classList.remove("active"));
-      btn.classList.add("active");
-      const tab = btn.getAttribute("data-tab");
-      renderDeliverableTab(tab);
-    });
+  deliverablesTabController = AriaTabController.createTablist({
+    container: ".deliverables-tab-bar",
+    tabSelector: ".deliv-tab-btn",
+    idPrefix: "deliv-tab",
+    label: "Sprint deliverables",
+    getKey: (btn) => btn.getAttribute("data-tab"),
+    sharedPanel: teamDeliverableView,
+    onSelect: (tab) => renderDeliverableTab(tab),
   });
 
   btnCopyDeliverable.addEventListener("click", () => {
-    const activeTab = document.querySelector(".deliv-tab-btn.active")?.getAttribute("data-tab") || "code";
+    const activeTab = document.querySelector(".deliverables-tab-bar .deliv-tab-btn.active")?.getAttribute("data-tab") || "code";
     let text = "";
     if (activeTab === "plan") text = currentDeliverables.plan;
     else if (activeTab === "specialist") text = currentDeliverables.specialist;
@@ -11171,15 +11390,16 @@ function renderHireCatalogResults() {
 }
 
 function bindOfficeControlPlaneEvents() {
-  document.querySelectorAll("#office-ctrl-tabs [data-ctrl-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const target = btn.getAttribute("data-ctrl-tab");
-      document.querySelectorAll("#office-ctrl-tabs [data-ctrl-tab]").forEach((b) => b.classList.toggle("active", b === btn));
-      ["tickets", "routines", "para"].forEach((p) => {
-        document.getElementById(`office-ctrl-pane-${p}`)?.classList.toggle("hidden", p !== target);
-      });
+  AriaTabController.createTablist({
+    container: "#office-ctrl-tabs",
+    tabSelector: "[data-ctrl-tab]",
+    idPrefix: "office-ctrl-tab",
+    label: "Office control plane views",
+    getKey: (btn) => btn.getAttribute("data-ctrl-tab"),
+    getPanel: (key) => document.getElementById(`office-ctrl-pane-${key}`),
+    onSelect: (target) => {
       if (target === "routines" || target === "para") fetchOfficeControlPlane();
-    });
+    },
   });
   document.getElementById("btn-refresh-office-ctrl")?.addEventListener("click", () => fetchOfficeControlPlane());
 
@@ -12257,7 +12477,11 @@ async function startAsyncOfficeAction(endpoint, payload, opts = {}) {
       if (finalSnap.status === "COMPLETED") {
         if (opts.deliverableTab && typeof renderDeliverableTab === "function") {
           renderDeliverableTab(opts.deliverableTab);
-          delivTabBtns.forEach(b => b.classList.toggle("active", b.dataset.tab === opts.deliverableTab));
+          if (deliverablesTabController) {
+            deliverablesTabController.sync(opts.deliverableTab);
+          } else {
+            delivTabBtns.forEach(b => b.classList.toggle("active", b.dataset.tab === opts.deliverableTab));
+          }
         }
         showToast(opts.doneTitle || "Workflow completed!", "success", opts.doneTitle || "Done");
         showSystemNotification("HUGUR Software Office", `${opts.doneTitle || "Task finished"} cleanly.`);
@@ -16395,17 +16619,42 @@ function syncDownloadUI(pct, statusText, bytesText, isPaused = false) {
   if (bytesText) activeDownloadBytes = bytesText;
 
   const tag = activeDownloadingModelTag || "Model";
+  const pctNum = Math.max(0, Math.min(100, Math.round(Number(activeDownloadPct) || 0)));
+  const progressValueText = isPaused
+    ? `Paused at ${pctNum}%${activeDownloadBytes ? ` (${activeDownloadBytes})` : ""}`
+    : `${pctNum}%${activeDownloadBytes ? ` (${activeDownloadBytes})` : ""}`;
+  const applyProgressA11y = (trackEl, label) => {
+    if (!trackEl) return;
+    if (window.HugurA11y && typeof window.HugurA11y.setProgressBar === "function") {
+      window.HugurA11y.setProgressBar(trackEl, {
+        value: pctNum,
+        min: 0,
+        max: 100,
+        valueText: progressValueText,
+        label,
+      });
+    } else {
+      trackEl.setAttribute("role", "progressbar");
+      trackEl.setAttribute("aria-valuemin", "0");
+      trackEl.setAttribute("aria-valuemax", "100");
+      trackEl.setAttribute("aria-valuenow", String(pctNum));
+      trackEl.setAttribute("aria-valuetext", progressValueText);
+      trackEl.setAttribute("aria-label", label);
+    }
+  };
 
   // 1. Modal Elements
   const statusEl = document.getElementById("install-modal-status-text");
   const pctEl = document.getElementById("install-modal-pct-text");
   const barEl = document.getElementById("install-modal-progress-bar");
+  const modalTrackEl = document.getElementById("install-modal-progress-track") || barEl?.parentElement;
   const bytesEl = document.getElementById("install-modal-bytes-text");
   const pauseBtn = document.getElementById("btn-pause-install-download");
 
   if (statusEl && activeDownloadStatus) statusEl.textContent = activeDownloadStatus;
   if (pctEl) pctEl.textContent = `${activeDownloadPct}%`;
   if (barEl) barEl.style.width = `${activeDownloadPct}%`;
+  applyProgressA11y(modalTrackEl, `Downloading ${tag}`);
   if (bytesEl && activeDownloadBytes) bytesEl.textContent = activeDownloadBytes;
 
   const playSvg = `<svg class="btn-icon-xs" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>`;
@@ -16436,6 +16685,10 @@ function syncDownloadUI(pct, statusText, bytesText, isPaused = false) {
     if (floatingName) floatingName.textContent = isPaused ? `⏸ Paused: ${tag}` : `Downloading ${tag}`;
     if (floatingPct) floatingPct.textContent = `${activeDownloadPct}%`;
     if (floatingBar) floatingBar.style.width = `${activeDownloadPct}%`;
+    applyProgressA11y(
+      document.getElementById("floating-download-progress-track") || floatingBar?.parentElement,
+      `Background download progress for ${tag}`
+    );
     if (floatingBytes) floatingBytes.textContent = activeDownloadBytes;
     if (floatingPauseBtn) {
       floatingPauseBtn.classList.toggle("paused", !!isPaused);
@@ -16469,6 +16722,10 @@ function syncDownloadUI(pct, statusText, bytesText, isPaused = false) {
     if (stripTitle) stripTitle.textContent = isPaused ? `⏸ Paused: ${tag}` : `Downloading ${tag}`;
     if (stripStatus) stripStatus.textContent = activeDownloadStatus || "In progress...";
     if (stripBar) stripBar.style.width = `${activeDownloadPct}%`;
+    applyProgressA11y(
+      document.getElementById("models-strip-progress-track") || stripBar?.parentElement,
+      `Model download progress for ${tag}`
+    );
     if (stripPct) stripPct.textContent = `${activeDownloadPct}%`;
     if (stripBytes) stripBytes.textContent = activeDownloadBytes;
     if (stripPauseBtn) {
@@ -16497,8 +16754,21 @@ function syncDownloadUI(pct, statusText, bytesText, isPaused = false) {
   // 6. Pull input progress on main page
   if (pullProgressContainer) pullProgressContainer.classList.remove("hidden");
   if (pullProgressBar) pullProgressBar.style.width = `${activeDownloadPct}%`;
+  applyProgressA11y(
+    document.getElementById("pull-progress-track") || pullProgressBar?.parentElement,
+    `Custom model download progress for ${tag}`
+  );
   if (pullPercentText) pullPercentText.textContent = `${activeDownloadPct}%`;
   if (pullStatusText && activeDownloadStatus) pullStatusText.textContent = activeDownloadStatus;
+
+  // Announce only major milestones (paused, 25%, 50%, 75%) so rapid 1% ticks do not flood speech.
+  if (window.HugurA11y && typeof window.HugurA11y.announceProgressMilestone === "function" && isModelDownloading) {
+    window.HugurA11y.announceProgressMilestone(`model-download:${tag}`, {
+      label: `Downloading ${tag}`,
+      status: isPaused ? "paused" : "progress",
+      pct: pctNum,
+    });
+  }
 }
 
 function hideDownloadWidgets() {
@@ -17686,6 +17956,15 @@ function handleDownloadSuccess(modelName) {
   activeDownloadAbortController = null;
   activeDownloadPct = 100;
 
+  if (window.HugurA11y && typeof window.HugurA11y.announceProgressMilestone === "function") {
+    window.HugurA11y.announceProgressMilestone(`model-download:${modelName || "Model"}`, {
+      label: `Downloading ${modelName || "Model"}`,
+      status: "completed",
+      pct: 100,
+      silent: true,
+    });
+  }
+
   syncDownloadUI(100, `Successfully installed ${modelName}!`, activeDownloadBytes, false);
 
   const confirmLabel = document.getElementById("btn-confirm-install-label");
@@ -17751,10 +18030,20 @@ function formatDownloadError(rawError) {
 }
 
 function handleDownloadFailure(errorMsg) {
+  const failedTag = activeDownloadingModelTag || "Model";
   isModelDownloading = false;
   isDownloadPaused = false;
   activeDownloadingModelTag = null;
   activeDownloadAbortController = null;
+
+  if (window.HugurA11y && typeof window.HugurA11y.announceProgressMilestone === "function") {
+    window.HugurA11y.announceProgressMilestone(`model-download:${failedTag}`, {
+      label: `Downloading ${failedTag}`,
+      status: "failed",
+      pct: activeDownloadPct,
+      silent: true,
+    });
+  }
 
   const friendlyError = formatDownloadError(errorMsg);
 
@@ -17787,6 +18076,19 @@ function startModelDownload(modelInfo, targetPath = "") {
   activeDownloadAbortController = new AbortController();
   activeDownloadPct = 0;
   activeDownloadBytes = "0 MB / 0 MB";
+
+  if (window.HugurA11y) {
+    if (typeof window.HugurA11y.resetProgressMilestones === "function") {
+      window.HugurA11y.resetProgressMilestones(`model-download:${modelName}`);
+    }
+    if (typeof window.HugurA11y.announceProgressMilestone === "function") {
+      window.HugurA11y.announceProgressMilestone(`model-download:${modelName}`, {
+        label: `Downloading ${modelName}`,
+        status: "started",
+        pct: 0,
+      });
+    }
+  }
 
   const progressSec = document.getElementById("install-modal-progress-section");
   const targetEl = document.getElementById("install-modal-save-target");
@@ -18382,15 +18684,11 @@ function updateVirtualModelsBarActive(modelName) {
   const current = modelName || activeModel || "auto";
   const strategyTier = classifyModelStrategy(current);
 
-  // Synchronize active highlight on the strategy presets
-  document.querySelectorAll(".btn-vmodel").forEach((btn) => {
-    const targetModel = btn.getAttribute("data-model");
-    if (targetModel === strategyTier) {
-      btn.classList.add("active");
-    } else {
-      btn.classList.remove("active");
-    }
-  });
+  // Synchronize active highlight and aria-pressed state on the strategy presets
+  AriaTabController.syncAriaPressed(
+    document.querySelectorAll("#virtual-models-bar .btn-vmodel"),
+    (btn) => btn.getAttribute("data-model") === strategyTier
+  );
 
   // Synchronize header dropdown to match active model if present
   if (headerModelSelect && headerModelSelect.value !== current) {
@@ -18901,13 +19199,19 @@ function setupWebSearch() {
     if (!q) return;
     toolSearchQuery.value = q;
     const statusTag = document.getElementById("search-status-tag");
-    if (statusTag) statusTag.textContent = "Searching...";
+    if (statusTag) {
+      window.HugurA11y?.setStatusBanner?.(statusTag, { isError: false });
+      statusTag.textContent = "Searching...";
+    }
     searchResultBox.innerHTML = `<div class="text-muted">Searching live internet & Wikipedia for "${escapeHtml(q)}"...</div>`;
 
     try {
       const res = await fetch(`${API_BASE}/api/search?q=${encodeURIComponent(q)}`);
       const data = await res.json();
-      if (statusTag) statusTag.textContent = "Complete";
+      if (statusTag) {
+        window.HugurA11y?.setStatusBanner?.(statusTag, { isError: false });
+        statusTag.textContent = "Complete";
+      }
 
       if (data.results && Array.isArray(data.results) && data.results.length > 0) {
         searchResultBox.innerHTML = data.results.map((r, i) => `
@@ -18923,7 +19227,14 @@ function setupWebSearch() {
         searchResultBox.textContent = "No verified web results found for this query.";
       }
     } catch (err) {
-      if (statusTag) statusTag.textContent = "Error";
+      if (statusTag) {
+        window.HugurA11y?.setStatusBanner?.(statusTag, {
+          isError: true,
+          announce: true,
+          message: `Search error: ${err.message}`,
+        });
+        statusTag.textContent = "Error";
+      }
       searchResultBox.textContent = `Search error: ${err.message}`;
     }
   }
@@ -19034,17 +19345,13 @@ function setupHumanizerTool() {
   };
   inputEl.addEventListener("input", updateInputCounts);
 
-  document.querySelectorAll(".humanizer-subtab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const target = btn.getAttribute("data-hm-tab");
-      document.querySelectorAll(".humanizer-subtab").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      document.getElementById("hm-pane-output")?.classList.toggle("hidden", target !== "output");
-      document.getElementById("hm-pane-heatmap")?.classList.toggle("hidden", target !== "heatmap");
-      document.getElementById("hm-pane-patterns")?.classList.toggle("hidden", target !== "patterns");
-      document.getElementById("hm-pane-grammar")?.classList.toggle("hidden", target !== "grammar");
-      document.getElementById("hm-pane-plagiarism")?.classList.toggle("hidden", target !== "plagiarism");
-    });
+  AriaTabController.createTablist({
+    container: ".humanizer-subtabs",
+    tabSelector: ".humanizer-subtab",
+    idPrefix: "hm-tab",
+    label: "Humanizer output views",
+    getKey: (btn) => btn.getAttribute("data-hm-tab"),
+    getPanel: (key) => document.getElementById(`hm-pane-${key}`),
   });
 
   const getRiskClass = (prob) => {
@@ -19416,7 +19723,10 @@ function setupHumanizerTool() {
       return;
     }
     setHumanizerBusy(true, "detect");
-    if (statusEl) statusEl.textContent = `Extracting ${file.name}...`;
+    if (statusEl) {
+      window.HugurA11y?.setStatusBanner?.(statusEl, { isError: false });
+      statusEl.textContent = `Extracting ${file.name}...`;
+    }
     try {
       const base64 = await new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -19445,7 +19755,10 @@ function setupHumanizerTool() {
       if (noteBar) noteBar.textContent = `Extracted ${Number(data.char_count || 0)} characters from ${file.name}. Click Detect AI, Grammar, Plagiarism, or Humanize Text.`;
       showToast(`Extracted text from ${file.name}`, "success", "Document Loaded");
     } catch (err) {
-      if (statusEl) statusEl.textContent = "Error";
+      if (statusEl) {
+        window.HugurA11y?.setStatusBanner?.(statusEl, { isError: true });
+        statusEl.textContent = "Error";
+      }
       showToast(`Could not extract file: ${err.message}`, "error", "File Upload");
     } finally {
       if (fileInputEl) fileInputEl.value = "";
@@ -19490,7 +19803,10 @@ function setupHumanizerTool() {
     }
     const tone = document.getElementById("humanizer-tone-select")?.value || "standard";
     setHumanizerBusy(true, "grammar");
-    if (statusEl) statusEl.textContent = "Checking grammar...";
+    if (statusEl) {
+      window.HugurA11y?.setStatusBanner?.(statusEl, { isError: false });
+      statusEl.textContent = "Checking grammar...";
+    }
     try {
       const res = await fetch(`${API_BASE}/api/tools/grammar`, {
         method: "POST",
@@ -19504,7 +19820,10 @@ function setupHumanizerTool() {
       if (statusEl) statusEl.textContent = `Grammar ${data.grammar_score}% (${data.issue_count} issue(s))`;
       if (noteBar) noteBar.textContent = `Checked ${targetKind} grammar: ${data.verdict} (${data.grammar_score}%).`;
     } catch (err) {
-      if (statusEl) statusEl.textContent = "Error";
+      if (statusEl) {
+        window.HugurA11y?.setStatusBanner?.(statusEl, { isError: true });
+        statusEl.textContent = "Error";
+      }
       showToast(`Grammar check failed: ${err.message}`, "error");
     } finally {
       setHumanizerBusy(false);
@@ -19522,7 +19841,10 @@ function setupHumanizerTool() {
       return;
     }
     setHumanizerBusy(true, "plagiarism");
-    if (statusEl) statusEl.textContent = "Scanning originality & web matches...";
+    if (statusEl) {
+      window.HugurA11y?.setStatusBanner?.(statusEl, { isError: false });
+      statusEl.textContent = "Scanning originality & web matches...";
+    }
     try {
       const res = await fetch(`${API_BASE}/api/tools/plagiarism`, {
         method: "POST",
@@ -19540,7 +19862,10 @@ function setupHumanizerTool() {
       if (statusEl) statusEl.textContent = `Originality ${data.originality_score}% (${data.similarity_percent}% overlap)`;
       if (noteBar) noteBar.textContent = data.status_note || `Originality: ${data.originality_score}%`;
     } catch (err) {
-      if (statusEl) statusEl.textContent = "Error";
+      if (statusEl) {
+        window.HugurA11y?.setStatusBanner?.(statusEl, { isError: true });
+        statusEl.textContent = "Error";
+      }
       showToast(`Plagiarism check failed: ${err.message}`, "error");
     } finally {
       setHumanizerBusy(false);
@@ -19558,8 +19883,14 @@ function setupHumanizerTool() {
       return;
     }
     setHumanizerBusy(true, "detect");
-    if (statusEl) statusEl.textContent = "Analyzing...";
-    if (noteBar) noteBar.textContent = "Running PyOD stylometry, ZipPy entropy & Ollama log-probability detector...";
+    if (statusEl) {
+      window.HugurA11y?.setStatusBanner?.(statusEl, { isError: false });
+      statusEl.textContent = "Analyzing...";
+    }
+    if (noteBar) {
+      window.HugurA11y?.setStatusBanner?.(noteBar, { isError: false });
+      noteBar.textContent = "Running PyOD stylometry, ZipPy entropy & Ollama log-probability detector...";
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 90000);
     try {
@@ -19583,8 +19914,14 @@ function setupHumanizerTool() {
       document.querySelector('.humanizer-subtab[data-hm-tab="heatmap"]')?.click();
     } catch (err) {
       const msg = err?.name === "AbortError" ? "Detection timed out after 90s." : (err?.message || "Unknown error");
-      if (statusEl) statusEl.textContent = "Error";
-      if (noteBar) noteBar.textContent = `Error: ${msg}`;
+      if (statusEl) {
+        window.HugurA11y?.setStatusBanner?.(statusEl, { isError: true });
+        statusEl.textContent = "Error";
+      }
+      if (noteBar) {
+        window.HugurA11y?.setStatusBanner?.(noteBar, { isError: true });
+        noteBar.textContent = `Error: ${msg}`;
+      }
       showToast(`AI Detection failed: ${msg}`, "error");
     } finally {
       clearTimeout(timer);
@@ -19690,14 +20027,26 @@ function setupHumanizerTool() {
       if (data.paraphrase_originality) notes.push(`Originality vs Source: ${data.paraphrase_originality.originality_score}%`);
       if (wm > 0) notes.push(`Scrubbed ${wm} hidden watermark(s)`);
       if (data.fallback_note) notes.push(data.fallback_note);
-      if (noteBar) noteBar.textContent = notes.join(" · ");
-      if (statusEl) statusEl.textContent = `Complete (${beforeProb}% → ${data.after?.ai_probability}% AI)`;
+      if (noteBar) {
+        window.HugurA11y?.setStatusBanner?.(noteBar, { isError: false });
+        noteBar.textContent = notes.join(" · ");
+      }
+      if (statusEl) {
+        window.HugurA11y?.setStatusBanner?.(statusEl, { isError: false });
+        statusEl.textContent = `Complete (${beforeProb}% → ${data.after?.ai_probability}% AI)`;
+      }
     } catch (err) {
       const msg = err?.name === "AbortError"
         ? "Request timed out after 180s. Try shorter paragraphs or Deterministic mode."
         : (err?.message || "Unknown error");
-      if (statusEl) statusEl.textContent = "Error";
-      if (noteBar) noteBar.textContent = `Error: ${msg}`;
+      if (statusEl) {
+        window.HugurA11y?.setStatusBanner?.(statusEl, { isError: true });
+        statusEl.textContent = "Error";
+      }
+      if (noteBar) {
+        window.HugurA11y?.setStatusBanner?.(noteBar, { isError: true });
+        noteBar.textContent = `Error: ${msg}`;
+      }
       showToast(`Humanization failed: ${msg}`, "error");
     } finally {
       tickTimer.stop();
@@ -21679,7 +22028,8 @@ function openSoftwareUpdateModal() {
     let htmlNotes = escapeHtml(relNotes)
       .replace(/### (.*)/g, '<h4 style="font-size: 13px; font-weight: 600; margin: 6px 0; color: var(--text-normal);">$1</h4>')
       .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-      .replace(/^- (.*)/gm, '<li style="margin-left: 18px; margin-bottom: 4px; color: var(--text-dim);">$1</li>');
+      .replace(/^- (.*)/gm, '<li style="margin-left: 18px; margin-bottom: 4px; color: var(--text-dim);">$1</li>')
+      .replace(/(?:<li[^>]*>[\s\S]*?<\/li>\s*)+/g, (match) => `<ul style="margin: 4px 0 8px 0; padding: 0;">${match}</ul>`);
     notesEl.innerHTML = htmlNotes;
   }
 
@@ -21967,6 +22317,24 @@ async function startSoftwareUpdateDownload(options = {}) {
   if (metricsLabel) metricsLabel.textContent = "Connecting to update server... (3%)";
   if (modalMetrics) modalMetrics.textContent = "Connecting to update server...";
 
+  const updateLabel = `HUGUR Studio update v${targetVer} download progress`;
+  const initUpdateProgressA11y = (trackEl) => {
+    if (!trackEl) return;
+    if (window.HugurA11y && typeof window.HugurA11y.setProgressBar === "function") {
+      window.HugurA11y.setProgressBar(trackEl, {
+        value: 3,
+        min: 0,
+        max: 100,
+        valueText: "3% — Connecting to update server",
+        label: updateLabel,
+      });
+    }
+  };
+  initUpdateProgressA11y(document.getElementById("floating-update-progress-track") || floatingBar?.parentElement);
+  initUpdateProgressA11y(document.getElementById("update-progress-track") || progressBar?.parentElement);
+  initUpdateProgressA11y(document.getElementById("modal-update-progress-track") || modalProgressBar?.parentElement);
+  window.HugurA11y?.resetProgressMilestones?.(`software-update:${targetVer}`);
+
   // Reset pause state
   isSoftwareUpdatePaused = false;
   updatePauseUI(false);
@@ -22062,10 +22430,37 @@ function applySoftwareUpdateState(state, currentVersion) {
   const speed = state.speed_mbps ? `${state.speed_mbps} MB/s` : "Normal";
   const targetVer = state.target_version || (currentCachedUpdate?.latest_version) || "1.4.0-beta.1";
 
+  const pctRounded = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+
   if (!isHidden) {
     if (progressBar) progressBar.style.width = `${pct}%`;
     if (modalProgressBar) modalProgressBar.style.width = `${pct}%`;
     if (floatingBar) floatingBar.style.width = `${Math.max(pct, 2)}%`;
+
+    const updateLabel = `HUGUR Studio update v${targetVer} download progress`;
+    const updateValText = state.status === "paused"
+      ? `Paused at ${pctRounded}% (${mbDownloaded} MB / ${dispTotal} MB)`
+      : state.status === "verifying"
+        ? `Verifying cryptographic signatures (${pctRounded}%)`
+        : state.status === "ready"
+          ? "100% — Ready to install"
+          : `${pctRounded}% (${mbDownloaded} MB / ${dispTotal} MB)`;
+    const syncUpdateTrackA11y = (trackEl, val) => {
+      if (!trackEl) return;
+      if (window.HugurA11y && typeof window.HugurA11y.setProgressBar === "function") {
+        window.HugurA11y.setProgressBar(trackEl, {
+          value: val,
+          min: 0,
+          max: 100,
+          valueText: updateValText,
+          label: updateLabel,
+        });
+      }
+    };
+    const effectivePct = state.status === "ready" ? 100 : pctRounded;
+    syncUpdateTrackA11y(document.getElementById("floating-update-progress-track") || floatingBar?.parentElement, effectivePct);
+    syncUpdateTrackA11y(document.getElementById("update-progress-track") || progressBar?.parentElement, effectivePct);
+    syncUpdateTrackA11y(document.getElementById("modal-update-progress-track") || modalProgressBar?.parentElement, effectivePct);
 
     const metricsText = `${mbDownloaded} MB / ${dispTotal} MB (${pct}%) • ${speed}`;
     if (metricsLabel) metricsLabel.textContent = metricsText;
@@ -22082,6 +22477,11 @@ function applySoftwareUpdateState(state, currentVersion) {
       if (floatingTitle) floatingTitle.textContent = `⏸ Paused: HUGUR v${targetVer}`;
       if (headerText) headerText.textContent = `⏸ HUGUR Update: ${pct}%`;
     }
+    window.HugurA11y?.announceProgressMilestone?.(`software-update:${targetVer}`, {
+      label: `HUGUR update v${targetVer}`,
+      status: "paused",
+      pct: pctRounded,
+    });
     return;
   } else if (state.status === "downloading") {
     _isSoftwareUpdateActive = true;
@@ -22102,6 +22502,11 @@ function applySoftwareUpdateState(state, currentVersion) {
       if (headerPill) headerPill.classList.remove("hidden");
       if (floatingWidget && !floatingWidget.dataset.dismissed) floatingWidget.classList.remove("hidden");
     }
+    window.HugurA11y?.announceProgressMilestone?.(`software-update:${targetVer}`, {
+      label: `HUGUR update v${targetVer}`,
+      status: "progress",
+      pct: pctRounded,
+    });
   }
 
   if (state.status === "verifying") {
@@ -22112,6 +22517,11 @@ function applySoftwareUpdateState(state, currentVersion) {
       if (floatingTitle) floatingTitle.textContent = `Verifying HUGUR v${targetVer}...`;
       if (headerText) headerText.textContent = "Verifying...";
     }
+    window.HugurA11y?.announceProgressMilestone?.(`software-update:${targetVer}`, {
+      label: `HUGUR update v${targetVer}`,
+      status: "verifying",
+      pct: pctRounded,
+    });
   }
 
   if (state.verification) {
@@ -22182,11 +22592,23 @@ function applySoftwareUpdateState(state, currentVersion) {
     }
     if (headerText) headerText.textContent = `HUGUR v${targetVer} Ready (Restart)`;
 
+    window.HugurA11y?.announceProgressMilestone?.(`software-update:${targetVer}`, {
+      label: `HUGUR update v${targetVer}`,
+      status: "completed",
+      pct: 100,
+      silent: true,
+    });
     showToast(`HUGUR Studio update v${targetVer} ready (${verifMeta.label}). Restart to apply.`, "success", "Update Ready", 8000);
   } else if (state.status === "error") {
     _isSoftwareUpdateActive = false;
     _updateFallbackPoller.stop();
     isSoftwareUpdatePaused = false;
+    window.HugurA11y?.announceProgressMilestone?.(`software-update:${targetVer}`, {
+      label: `HUGUR update v${targetVer}`,
+      status: "failed",
+      pct: pctRounded,
+      silent: true,
+    });
     showToast(`Update download failed: ${state.error_message}`, "error", "Download Failed");
     const btnDownloadUpdate = document.getElementById("btn-download-update");
     const btnModalDownload = document.getElementById("btn-modal-download");
@@ -23206,27 +23628,8 @@ function setupDesktopContextMenu() {
   });
 
   // Cowork Subnav Switcher
-  window.switchCoworkSubnav = function(subview) {
-    document.querySelectorAll(".cowork-subnav-btn").forEach(btn => {
-      if (btn.getAttribute("data-subview") === subview) {
-        btn.classList.add("active");
-      } else {
-        btn.classList.remove("active");
-      }
-    });
-
-    const subviews = ["sessions", "team", "deliverables", "memory"];
-    subviews.forEach(s => {
-      const el = document.getElementById(`cowork-subview-${s}`);
-      if (el) {
-        if (s === subview) {
-          el.classList.remove("hidden");
-        } else {
-          el.classList.add("hidden");
-        }
-      }
-    });
-
+  let coworkSubnavController = null;
+  function handleCoworkSubnavSideEffects(subview) {
     if (subview === "team") {
       loadTeamRoster();
     } else if (subview === "sessions") {
@@ -23238,14 +23641,24 @@ function setupDesktopContextMenu() {
         fetchOfficeStatusOnce(_activeOfficeRunId, "");
       }
     }
+  }
+
+  window.switchCoworkSubnav = function(subview) {
+    if (coworkSubnavController) {
+      coworkSubnavController.sync(subview);
+    }
+    handleCoworkSubnavSideEffects(subview);
   };
 
   function initCoworkSubnav() {
-    document.querySelectorAll(".cowork-subnav-btn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const target = btn.getAttribute("data-subview");
-        if (target) switchCoworkSubnav(target);
-      });
+    coworkSubnavController = AriaTabController.createTablist({
+      container: ".cowork-subnav-bar",
+      tabSelector: ".cowork-subnav-btn",
+      idPrefix: "cowork-tab",
+      label: "Cowork workstation views",
+      getKey: (btn) => btn.getAttribute("data-subview"),
+      getPanel: (key) => document.getElementById(`cowork-subview-${key}`),
+      onSelect: (target) => handleCoworkSubnavSideEffects(target),
     });
   }
   initCoworkSubnav();
@@ -25489,6 +25902,7 @@ function setupModalAccessibilityController() {
     '[tabindex]:not([tabindex="-1"])',
   ].join(", ");
 
+  const MANAGED_DIALOG_SELECTOR = ".modal-backdrop, #chat-interactive-dock";
   const DESTRUCTIVE_SELECTOR = ".btn-danger, .btn-danger-solid";
   const DESTRUCTIVE_MODAL_IDS = new Set([
     "model-delete-confirm-modal",
@@ -25600,16 +26014,32 @@ function setupModalAccessibilityController() {
   function getFocusableElements(container) {
     if (!container) return [];
     const nodes = Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR));
-    return nodes.filter((el) => {
+    const visible = nodes.filter((el) => {
       if (!el || !el.isConnected) return false;
       if (el.hasAttribute("hidden") || el.classList.contains("hidden")) return false;
-      if (el.closest(".hidden")) return false;
+      if (el.closest(".hidden") || el.closest("[hidden]")) return false;
       if (el.closest("[inert]")) return false;
       if (el.getAttribute("aria-hidden") === "true") return false;
       if (el.style && (el.style.display === "none" || el.style.visibility === "hidden")) return false;
       if (typeof window.getComputedStyle === "function") {
         const cs = window.getComputedStyle(el);
         if (cs && (cs.display === "none" || cs.visibility === "hidden")) return false;
+        if (el.offsetParent === null && (!cs || cs.position !== "fixed")) return false;
+      }
+      return true;
+    });
+
+    const checkedRadios = new Map();
+    for (const el of visible) {
+      if (el.tagName === "INPUT" && el.type === "radio" && el.name && el.checked) {
+        checkedRadios.set(el.name, el);
+      }
+    }
+
+    return visible.filter((el) => {
+      if (el.tagName === "INPUT" && el.type === "radio" && el.name) {
+        const checked = checkedRadios.get(el.name);
+        if (checked && checked !== el) return false;
       }
       return true;
     });
@@ -25717,7 +26147,7 @@ function setupModalAccessibilityController() {
   }
 
   function syncOpenModals() {
-    const allModals = Array.from(document.querySelectorAll(".modal-backdrop"));
+    const allModals = Array.from(document.querySelectorAll(MANAGED_DIALOG_SELECTOR));
     // Remove closed modals first
     let lastClosed = null;
     for (let i = openStack.length - 1; i >= 0; i--) {
@@ -25834,6 +26264,12 @@ function setupModalAccessibilityController() {
           return;
         }
         break;
+      case "chat-interactive-dock":
+        if (typeof hideChatInteractiveDock === "function") {
+          hideChatInteractiveDock();
+          return;
+        }
+        break;
       case "skill-distill-modal": {
         const btn = document.getElementById("btn-close-skill-modal");
         if (btn) {
@@ -25860,7 +26296,7 @@ function setupModalAccessibilityController() {
     }
   }
 
-  const modals = Array.from(document.querySelectorAll(".modal-backdrop"));
+  const modals = Array.from(document.querySelectorAll(MANAGED_DIALOG_SELECTOR));
   const observer = new MutationObserver((mutations) => {
     const seen = new Set();
     for (const m of mutations) {
