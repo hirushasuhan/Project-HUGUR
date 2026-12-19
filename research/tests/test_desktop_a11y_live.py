@@ -4,11 +4,14 @@ progressbar helper module (WCAG 2.2 SC 4.1.2 & SC 4.1.3).
 """
 
 import re
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
+NODE_TEST_SCRIPT = REPO_ROOT / "tools" / "test_a11y_live_js.js"
 
 
 class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
@@ -161,6 +164,57 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
             else "global.HugurA11y",
             self.openui_js,
         )
+
+
+class TestDesktopA11yLiveBehavioral(unittest.TestCase):
+    """Behavioral Node.js tests and failing negative controls for a11y_live.js."""
+
+    def _run_node_case(self, case_name: str) -> None:
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(
+            node_bin, "Node.js is required to execute behavioral a11y_live.js tests"
+        )
+        self.assertTrue(
+            NODE_TEST_SCRIPT.is_file(),
+            f"Missing Node behavioral test script: {NODE_TEST_SCRIPT}",
+        )
+        proc = subprocess.run(
+            [node_bin, str(NODE_TEST_SCRIPT), "--case", case_name],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=30,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node behavioral case '{case_name}' failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        self.assertIn(f"PASS {case_name}", proc.stdout)
+
+    def test_eager_regions_and_no_focus_theft(self):
+        self._run_node_case("eager_regions_and_no_focus_theft")
+
+    def test_polite_throttle_and_dedupe(self):
+        self._run_node_case("polite_throttle_and_dedupe")
+
+    def test_assertive_alert_delivery(self):
+        self._run_node_case("assertive_alert_delivery")
+
+    def test_progress_clamping_and_milestone_frequency(self):
+        self._run_node_case("progress_clamping_and_milestone_frequency")
+
+    def test_textcontent_only_hostile_text(self):
+        self._run_node_case("textcontent_only_hostile_text")
+
+    def test_negative_control_throttling_failure(self):
+        self._run_node_case("negative_control_throttling_failure")
+
+    def test_negative_control_injection_failure(self):
+        self._run_node_case("negative_control_injection_failure")
 
 
 if __name__ == "__main__":
