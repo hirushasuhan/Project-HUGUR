@@ -1406,6 +1406,126 @@ function setupDesktopTitlebar() {
   }
 }
 
+// Shared Accessible DOM Builder Helpers
+let _hugurA11yIdSeq = 0;
+
+function _markSvgDecorativeHtml(svgHtml) {
+  return String(svgHtml || "").replace(/<svg\b(?![^>]*\baria-hidden=)/gi, '<svg aria-hidden="true"');
+}
+
+function _assertSafeA11yAttrName(name) {
+  if (!/^(?:aria-[a-z][a-z0-9-]*|data-[a-z][a-z0-9-]*|id|role|name|value|tabindex|disabled|required|placeholder|autocomplete)$/i.test(name)) {
+    throw new Error("Unsupported accessible DOM attribute");
+  }
+}
+
+function renderAccessibleIconButtonHtml(opts) {
+  const cfg = opts || {};
+  const label = String(cfg.label || "").trim();
+  if (!label) {
+    throw new Error("renderAccessibleIconButtonHtml requires a non-empty accessible label");
+  }
+  const type = escapeHtml(cfg.type || "button");
+  const classAttr = cfg.className ? ` class="${escapeHtml(cfg.className)}"` : "";
+  const titleAttr = ` title="${escapeHtml(cfg.title || label)}"`;
+  const ariaAttr = ` aria-label="${escapeHtml(label)}"`;
+  let extraAttrs = "";
+  if (cfg.attrs && typeof cfg.attrs === "object") {
+    for (const [k, v] of Object.entries(cfg.attrs)) {
+      if (v !== undefined && v !== null) {
+        _assertSafeA11yAttrName(k);
+        extraAttrs += ` ${k}="${escapeHtml(String(v))}"`;
+      }
+    }
+  }
+  let inner = "";
+  if (cfg.iconHtml) {
+    inner = _markSvgDecorativeHtml(cfg.iconHtml);
+  } else if (cfg.iconText) {
+    inner = `<span aria-hidden="true">${cfg.iconText}</span>`;
+  }
+  return `<button type="${type}"${classAttr}${extraAttrs}${titleAttr}${ariaAttr}>${inner}</button>`;
+}
+
+function createAccessibleIconButton(opts) {
+  const cfg = opts || {};
+  const label = String(cfg.label || "").trim();
+  if (!label) {
+    throw new Error("createAccessibleIconButton requires a non-empty accessible label");
+  }
+  const btn = document.createElement("button");
+  btn.type = cfg.type || "button";
+  if (cfg.className) btn.className = cfg.className;
+  btn.title = cfg.title || label;
+  btn.setAttribute("aria-label", label);
+  if (cfg.attrs && typeof cfg.attrs === "object") {
+    for (const [k, v] of Object.entries(cfg.attrs)) {
+      if (v !== undefined && v !== null) {
+        _assertSafeA11yAttrName(k);
+        btn.setAttribute(k, String(v));
+      }
+    }
+  }
+  if (cfg.iconHtml) {
+    btn.innerHTML = _markSvgDecorativeHtml(cfg.iconHtml);
+  } else if (cfg.iconText) {
+    const sym = document.createElement("span");
+    sym.setAttribute("aria-hidden", "true");
+    sym.innerHTML = cfg.iconText;
+    btn.appendChild(sym);
+  }
+  if (typeof cfg.onClick === "function") {
+    btn.addEventListener("click", cfg.onClick);
+  }
+  return btn;
+}
+
+function createLabeledField(opts) {
+  const cfg = opts || {};
+  const labelText = String(cfg.label || "").trim();
+  if (!labelText) {
+    throw new Error("createLabeledField requires a non-empty accessible label");
+  }
+  _hugurA11yIdSeq += 1;
+  const id = String(cfg.id || "").trim() || `${cfg.idPrefix || "hugur-field"}-${_hugurA11yIdSeq}`;
+  const labelEl = document.createElement("label");
+  labelEl.htmlFor = id;
+  labelEl.className = cfg.labelClass || "form-label";
+  labelEl.textContent = labelText;
+
+  const tag = (cfg.controlTag || "input").toLowerCase();
+  if (!["input", "select", "textarea"].includes(tag)) {
+    throw new Error("Unsupported accessible form control");
+  }
+  const controlEl = document.createElement(tag);
+  controlEl.id = id;
+  if (cfg.controlClass) controlEl.className = cfg.controlClass;
+  if (cfg.attrs && typeof cfg.attrs === "object") {
+    for (const [k, v] of Object.entries(cfg.attrs)) {
+      if (v !== undefined && v !== null) {
+        _assertSafeA11yAttrName(k);
+        controlEl.setAttribute(k, String(v));
+      }
+    }
+  }
+  if (tag === "select" && Array.isArray(cfg.options)) {
+    cfg.options.forEach(([val, lbl]) => {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = lbl;
+      if (val === cfg.selectedValue) opt.selected = true;
+      controlEl.appendChild(opt);
+    });
+  }
+  return { labelEl, controlEl };
+}
+
+window.HugurDomHelpers = {
+  createAccessibleIconButton,
+  renderAccessibleIconButtonHtml,
+  createLabeledField,
+};
+
 // Toast Notification System
 const MAX_VISIBLE_TOASTS = 3;
 const activeToasts = new Map();
@@ -1427,8 +1547,31 @@ function evictToastEntry(entry) {
   entry.toast.remove();
 }
 
-function showToast(message, type = "info", title = "", duration = 4000) {
+function showToast(message, type = "info", title = "", duration = null) {
   if (!toastContainer) return;
+
+  const DEFAULT_TOAST_DURATION_MS = 4000;
+  const MIN_RESUME_MS = 1000;
+
+  let autoDismissDisabled = false;
+  try {
+    autoDismissDisabled =
+      typeof localStorage !== "undefined" &&
+      localStorage !== null &&
+      localStorage.getItem("pai_toast_auto_dismiss") === "false";
+  } catch (_) {
+    autoDismissDisabled = false;
+  }
+
+  let effectiveDuration = null;
+  if (!autoDismissDisabled) {
+    if (duration !== null && duration !== undefined) {
+      const numericDuration = Number(duration);
+      effectiveDuration = Number.isFinite(numericDuration) && numericDuration > 0 ? numericDuration : null;
+    } else if (type !== "error") {
+      effectiveDuration = DEFAULT_TOAST_DURATION_MS;
+    }
+  }
 
   const iconSvg = type === "success" ? SVG_ICONS.check :
                   type === "error" ? SVG_ICONS.alert :
@@ -1440,15 +1583,19 @@ function showToast(message, type = "info", title = "", duration = 4000) {
 
   const resolvedTitle = title || defaultTitle;
   const resolvedMessage = String(message ?? "");
-  const timeoutMs = Number(duration) > 0 ? Number(duration) : 4000;
   const key = `${type}|${resolvedTitle}|${resolvedMessage}`;
 
   const existing = activeToasts.get(key);
   if (existing && !existing.dismissed && existing.toast.isConnected) {
-    if (existing.dismissTimer) {
+    existing.effectiveDuration = effectiveDuration;
+    existing.remainingMs = effectiveDuration;
+    if (existing.dismissTimer !== null) {
       clearTimeout(existing.dismissTimer);
+      existing.dismissTimer = null;
     }
-    existing.dismissTimer = setTimeout(existing.dismiss, timeoutMs);
+    if (effectiveDuration !== null && !existing.isHovered && !existing.isFocused) {
+      existing.startTimer(effectiveDuration);
+    }
     return;
   }
 
@@ -1475,7 +1622,12 @@ function showToast(message, type = "info", title = "", duration = 4000) {
       <div class="toast-title">${escapeHtml(resolvedTitle)}</div>
       <div class="toast-msg">${escapeHtml(resolvedMessage)}</div>
     </div>
-    <button type="button" class="toast-close" title="Dismiss">&times;</button>
+    ${renderAccessibleIconButtonHtml({
+      label: "Dismiss notification",
+      title: "Dismiss",
+      className: "toast-close",
+      iconText: "&times;",
+    })}
   `;
 
   const entry = {
@@ -1485,13 +1637,19 @@ function showToast(message, type = "info", title = "", duration = 4000) {
     dismissTimer: null,
     removeTimer: null,
     dismissed: false,
+    startedAt: 0,
+    effectiveDuration,
+    remainingMs: effectiveDuration,
+    isHovered: false,
+    isFocused: false,
     dismiss: null,
+    startTimer: null,
   };
 
   entry.dismiss = () => {
     if (entry.dismissed) return;
     entry.dismissed = true;
-    if (entry.dismissTimer) {
+    if (entry.dismissTimer !== null) {
       clearTimeout(entry.dismissTimer);
       entry.dismissTimer = null;
     }
@@ -1505,12 +1663,80 @@ function showToast(message, type = "info", title = "", duration = 4000) {
     }, 250);
   };
 
+  entry.startTimer = (delay) => {
+    if (entry.dismissed || delay === null) return;
+    entry.startedAt = Date.now();
+    entry.dismissTimer = setTimeout(entry.dismiss, delay);
+  };
+
+  const pauseTimer = () => {
+    if (entry.dismissTimer !== null) {
+      clearTimeout(entry.dismissTimer);
+      entry.dismissTimer = null;
+      const elapsed = Math.max(0, Date.now() - entry.startedAt);
+      entry.remainingMs = Math.max(0, entry.remainingMs - elapsed);
+    }
+  };
+
+  const resumeTimer = () => {
+    if (
+      entry.dismissed ||
+      entry.isHovered ||
+      entry.isFocused ||
+      entry.remainingMs === null ||
+      entry.dismissTimer !== null
+    ) {
+      return;
+    }
+    const minResume = Math.min(MIN_RESUME_MS, entry.effectiveDuration);
+    const delay = Math.max(entry.remainingMs, minResume);
+    entry.remainingMs = delay;
+    entry.startTimer(delay);
+  };
+
   const closeBtn = toast.querySelector(".toast-close");
-  closeBtn.addEventListener("click", entry.dismiss);
+  if (closeBtn) {
+    closeBtn.addEventListener("click", entry.dismiss);
+  }
+
+  if (typeof toast.addEventListener === "function") {
+    toast.addEventListener("mouseenter", () => {
+      entry.isHovered = true;
+      pauseTimer();
+    });
+
+    toast.addEventListener("mouseleave", () => {
+      entry.isHovered = false;
+      resumeTimer();
+    });
+
+    toast.addEventListener("focusin", () => {
+      entry.isFocused = true;
+      pauseTimer();
+    });
+
+    toast.addEventListener("focusout", (event) => {
+      if (event && event.relatedTarget && toast.contains(event.relatedTarget)) {
+        return;
+      }
+      entry.isFocused = false;
+      resumeTimer();
+    });
+
+    toast.addEventListener("keydown", (event) => {
+      if (event && event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        entry.dismiss();
+      }
+    });
+  }
 
   activeToasts.set(key, entry);
   toastContainer.appendChild(toast);
-  entry.dismissTimer = setTimeout(entry.dismiss, timeoutMs);
+  if (effectiveDuration !== null) {
+    entry.startTimer(effectiveDuration);
+  }
 }
 
 // 1. Navigation & Global Controls
@@ -1548,11 +1774,18 @@ function setupNavigation() {
 
   headerModelSelect.addEventListener("change", async (e) => {
     const selected = e.target.value;
+    const shouldPreload = isLocalModelName(selected);
     try {
+      if (shouldPreload) {
+        _pendingPreloadModel = selected;
+        updateModelTriggerStatusBadge();
+      } else {
+        _pendingPreloadModel = null;
+      }
       const res = await fetch(`${API_BASE}/api/models/switch`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: selected }),
+        body: JSON.stringify({ model: selected, preload: shouldPreload }),
       });
       const data = await res.json();
       if (data.success) {
@@ -1561,15 +1794,27 @@ function setupNavigation() {
         updateChatPlaceholderForActiveModel();
         updateVirtualModelsBarActive(selected);
         document.querySelectorAll(".phub-model-pill").forEach((pill) => {
-          if (pill.getAttribute("data-model") === selected) {
-            pill.classList.add("active");
-          } else {
-            pill.classList.remove("active");
-          }
+          const isMatch = pill.getAttribute("data-model") === selected;
+          pill.classList.toggle("active", isMatch);
+          pill.setAttribute("aria-pressed", isMatch ? "true" : "false");
         });
-        showToast(`Switched active model to ${selected}`, "success", "Model Changed");
+        if (data.preloading) {
+          _pendingPreloadModel = data.loading_model || selected;
+          updateModelTriggerStatusBadge();
+          triggerActiveMemoryPolling(true);
+          showToast(`Loading ${selected} into GPU memory...`, "info", "Preloading Model");
+        } else {
+          _pendingPreloadModel = null;
+          updateModelTriggerStatusBadge();
+          showToast(`Switched active model to ${selected}`, "success", "Model Changed");
+        }
+      } else {
+        _pendingPreloadModel = null;
+        updateModelTriggerStatusBadge();
       }
     } catch (err) {
+      _pendingPreloadModel = null;
+      updateModelTriggerStatusBadge();
       console.error("Failed to switch model:", err);
       showToast(`Failed to switch model: ${err.message}`, "error");
     }
@@ -2053,6 +2298,9 @@ function switchTab(tab) {
   if (tab === "team" || tab === "cowork") {
     loadCoworkData();
     loadTeamRoster();
+    if (_officeRenderDirty && _lastOfficeState && isVirtualOfficeVisible()) {
+      flushVirtualOfficeRender({ forceWires: true });
+    }
   }
   if (tab === "skills") {
     loadSkills(false);
@@ -2613,11 +2861,6 @@ function setupSlashCommands() {
     "/deps", "/release-radar", "/scope"
   ]);
 
-  function updateActiveSlashItem() {
-    chatAutocompleteController.syncActiveItem("slash");
-    activeSlashIndex = chatAutocompleteController.getActiveIndex("slash");
-  }
-
   function renderSlashList(filterText = "") {
     const raw = String(filterText || "");
     const q = raw.trim().toLowerCase();
@@ -2795,6 +3038,8 @@ async function loadAgencyCatalog(forceRefresh = false) {
         } else {
           _agencyDirectoryRendered = false;
         }
+        if (typeof renderHireCatalogDivisionOptions === "function") renderHireCatalogDivisionOptions();
+        if (typeof renderHireCatalogResults === "function") renderHireCatalogResults();
       }
     } catch (err) {
       console.warn("Agency catalog load skipped/failed:", err);
@@ -2873,11 +3118,6 @@ function setupMentionAutocomplete() {
     if (!m) return null;
     const atPos = pos - m[1].length - 1;
     return { start: atPos, end: pos, query: m[1] || "" };
-  }
-
-  function updateActiveMentionItem() {
-    chatAutocompleteController.syncActiveItem("mention");
-    activeMentionIndex = chatAutocompleteController.getActiveIndex("mention");
   }
 
   function renderDivisionChips({ preserveFocusDivision = null } = {}) {
@@ -3291,12 +3531,17 @@ function renderChatAttachmentsTray() {
     return;
   }
   chatAttachmentsTray.classList.remove("hidden");
-
   const colHtml = activeCols.map((col) => `
     <div class="chat-attachment-chip is-collection-chip" title="Active Local RAG Collection: ${escapeHtml(col.name)} (${col.file_count} files)">
       <span class="rag-status-dot" aria-hidden="true"></span>
       <span class="att-name">Collection: ${escapeHtml(col.name)} · Active</span>
-      <button type="button" class="att-remove" data-action="deactivate-rag-collection" data-col-id="${escapeHtml(col.id)}" title="Deactivate collection" aria-label="Deactivate collection ${escapeHtml(col.name)}">&times;</button>
+      ${renderAccessibleIconButtonHtml({
+        label: `Deactivate collection ${col.name || ""}`.trim(),
+        title: "Deactivate collection",
+        className: "att-remove",
+        attrs: { "data-action": "deactivate-rag-collection", "data-col-id": String(col.id) },
+        iconText: "&times;",
+      })}
     </div>
   `).join("");
 
@@ -3348,7 +3593,7 @@ function renderChatAttachmentsTray() {
 
       const thumbHtml = isImg
         ? `<div class="aid-thumb-box"><img alt="${escapeHtml(att.name)}" data-att-thumb-id="${escapeHtml(att.attachment_id || "")}" src="" /></div>`
-        : `<div class="aid-thumb-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg></div>`;
+        : `<div class="aid-thumb-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg></div>`;
 
       const modeToggleHtml = showModeToggle ? `
         <div class="aid-mode-toggle" role="group" aria-label="Context fit mode for ${escapeHtml(att.name)}">
@@ -3371,9 +3616,13 @@ function renderChatAttachmentsTray() {
           </div>
           <div class="aid-row-actions">
             ${modeToggleHtml}
-            <button type="button" class="aid-remove-btn" data-action="remove-chat-attachment" data-att-idx="${idx}" aria-label="Remove ${escapeHtml(att.name)}" title="Remove attachment">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"></path></svg>
-            </button>
+            ${renderAccessibleIconButtonHtml({
+              label: `Remove ${att.name || "attachment"}`.trim(),
+              title: "Remove attachment",
+              className: "aid-remove-btn",
+              attrs: { "data-action": "remove-chat-attachment", "data-att-idx": String(idx) },
+              iconHtml: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"></path></svg>`,
+            })}
           </div>
         </div>
       `;
@@ -3397,9 +3646,13 @@ function renderChatAttachmentsTray() {
               <span>Context ${formatTokensCompact(effectiveContextTokens)} / ${formatTokensCompact(ctxWin)}</span>
               <div class="aid-ctx-bar"><div class="aid-ctx-fill ${overCtx ? "over" : ""}" style="width: ${pct}%;"></div></div>
             </div>
-            <button type="button" class="aid-collapse-btn" data-action="toggle-attachment-inspector-dock" aria-label="Toggle Attachment Inspector" title="Collapse or expand attachment inspector">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 15l-6-6-6 6"></path></svg>
-            </button>
+            ${renderAccessibleIconButtonHtml({
+              label: "Toggle Attachment Inspector",
+              title: "Collapse or expand attachment inspector",
+              className: "aid-collapse-btn",
+              attrs: { "data-action": "toggle-attachment-inspector-dock" },
+              iconHtml: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 15l-6-6-6 6"></path></svg>`,
+            })}
           </div>
         </div>
         <div class="aid-rows" id="aid-rows">${rowsHtml}</div>
@@ -5303,10 +5556,6 @@ function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options =
   renderChatHistorySidebar();
 }
 
-function saveTurnToActiveSession(userRecord, assistantRecord) {
-  saveTurnToSessionById(activeSessionId, userRecord, assistantRecord);
-}
-
 function getActiveJobForSession(sessionId) {
   if (!sessionId) return undefined;
   return Array.from(activeChatJobs.values()).find(j => j.targetSessionId === sessionId);
@@ -5477,29 +5726,31 @@ function renderChatHistorySidebar() {
 
   chatSessions.forEach(session => {
     const isRunning = isSessionGenerating(session.id);
+    const isActive = session.id === activeSessionId;
+    const sessionTitle = session.title || "New Conversation";
     const item = document.createElement("div");
-    item.className = `chat-history-item ${session.id === activeSessionId ? "active" : ""}`;
-    item.title = session.title || "Conversation";
+    item.className = `chat-history-item ${isActive ? "active" : ""}`;
 
     item.innerHTML = `
-      <div class="chat-history-item-content">
-        <svg class="chat-history-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <button type="button" class="chat-history-item-content chat-history-select-btn" title="${escapeHtml(sessionTitle)}" ${isActive ? 'aria-current="page"' : ""}>
+        <svg class="chat-history-item-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
         </svg>
-        <span class="chat-history-item-title">${escapeHtml(session.title || "New Conversation")}</span>
-      </div>
+        <span class="chat-history-item-title">${escapeHtml(sessionTitle)}</span>
+      </button>
       <div class="chat-history-item-actions">
-        ${isRunning ? `<span class="chat-generating-spinner" title="AI thinking & generating in background..."></span>` : ""}
-        <button type="button" class="btn-delete-session" title="Delete conversation">
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="3 6 5 6 21 6"></polyline>
-            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-          </svg>
-        </button>
+        ${isRunning ? `<span class="chat-generating-spinner" title="AI thinking & generating in background..." aria-label="Generating response"></span>` : ""}
+        ${renderAccessibleIconButtonHtml({
+          label: `Delete conversation: ${sessionTitle}`,
+          title: "Delete conversation",
+          className: "btn-delete-session",
+          iconHtml: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`,
+        })}
       </div>
     `;
 
-    item.addEventListener("click", () => switchChatSession(session.id));
+    const btnSelect = item.querySelector(".chat-history-select-btn");
+    btnSelect?.addEventListener("click", () => switchChatSession(session.id));
     const btnDel = item.querySelector(".btn-delete-session");
     btnDel?.addEventListener("click", (e) => deleteChatSession(session.id, e));
 
@@ -6329,6 +6580,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
     if (activeSessionId === targetSessionId) {
       chatInput?.focus();
     }
+    refreshMemoryOptimizerPill(false);
   }
 }
 
@@ -6836,6 +7088,7 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
   if (isAppWindowHidden() && !hasPendingBackgroundTasks()) {
     connectStatusStream("disconnected");
   }
+  refreshMemoryOptimizerPill(false);
 }
 
 async function streamChatJobUntilComplete(taskId) {
@@ -8540,7 +8793,7 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
   if (data.saved_files && data.saved_files.length > 0) {
     filesHtml = `
       <div class="chat-team-files-list">
-        ${data.saved_files.map(f => `<span class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath)}" data-file-path="${escapeHtml(f)}">${SVG_ICONS.file} ${escapeHtml(f)}</span>`).join("")}
+        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
       </div>
     `;
   }
@@ -8577,6 +8830,17 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
       </div>
     </div>
   `;
+
+  body.querySelectorAll(".team-file-pill").forEach((pillBtn) => {
+    pillBtn.addEventListener("click", () => {
+      const projPath = pillBtn.getAttribute("data-project-path") || activeProjectPath;
+      const filePath = pillBtn.getAttribute("data-file-path");
+      switchTab("projects");
+      if (filePath) {
+        openProjectFile(projPath, filePath);
+      }
+    });
+  });
 
   const btnCopy = body.querySelector(".btn-copy-msg");
   if (btnCopy) {
@@ -8666,7 +8930,9 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename, optio
   body.innerHTML = `
     <div class="chat-image-card">
       <div class="image-preview-wrap">
-        <img class="generated-chat-image" />
+        <button type="button" class="generated-chat-image-btn" aria-label="Open full-size image: ${escapeHtml(prompt || "Generated image")}" title="Open full-size image">
+          <img class="generated-chat-image" />
+        </button>
       </div>
       <div class="image-actions">
         <div class="image-info">
@@ -8693,12 +8959,18 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename, optio
     imgEl.alt = String(prompt || "");
     if (safeDataUrl) {
       imgEl.src = safeDataUrl;
-      imgEl.addEventListener("click", () => {
-        window.open(safeDataUrl, "_blank");
-      });
     }
   }
-
+  const btnOpenImg = body.querySelector(".generated-chat-image-btn");
+  if (btnOpenImg) {
+    if (safeDataUrl) {
+      btnOpenImg.addEventListener("click", () => {
+        window.open(safeDataUrl, "_blank");
+      });
+    } else {
+      btnOpenImg.disabled = true;
+    }
+  }
   const btnSaveImg = body.querySelector(".btn-download-image");
   if (btnSaveImg) {
     if (safeDataUrl) {
@@ -9062,7 +9334,13 @@ function renderProjectsList(projects, activePath) {
       <div class="project-card-path" title="${escapeHtml(p.path)}">${escapeHtml(p.path)}</div>
       <div class="project-card-actions">
         ${!isActive ? `<button type="button" class="btn btn-secondary btn-sm btn-activate-proj" data-path="${escapeHtml(p.path)}">Set Active</button>` : ""}
-        <button type="button" class="btn btn-secondary btn-sm btn-del-proj" data-path="${escapeHtml(p.path)}" title="Delete project">&times;</button>
+        ${renderAccessibleIconButtonHtml({
+          label: `Delete project ${p.name || p.path || ""}`.trim(),
+          title: "Delete project",
+          className: "btn btn-secondary btn-sm btn-del-proj",
+          attrs: { "data-path": p.path },
+          iconText: "&times;",
+        })}
       </div>
     `;
 
@@ -10024,9 +10302,14 @@ function renderFileTree(files, basePath) {
   files.forEach((f) => {
     const relPath = typeof f === "string" ? f : (f.relative_path || f.name);
     const displayName = typeof f === "string" ? f : (f.relative_path || f.name);
-    const item = document.createElement("div");
-    item.className = `file-item ${relPath === currentOpenFile ? "active" : ""}`;
+    const isActiveFile = relPath === currentOpenFile;
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = `file-item ${isActiveFile ? "active" : ""}`;
     item.title = relPath;
+    if (isActiveFile) {
+      item.setAttribute("aria-current", "true");
+    }
     item.innerHTML = `${SVG_ICONS.file} <span class="font-mono-target">${escapeHtml(displayName)}</span>`;
     item.addEventListener("click", () => openProjectFile(basePath, relPath, item));
     fragment.appendChild(item);
@@ -10039,8 +10322,18 @@ async function openProjectFile(basePath, filename, itemElem) {
   if (!basePath || !filename) return;
   const relFile = typeof filename === "string" ? filename : (filename.relative_path || filename.name);
 
-  document.querySelectorAll(".file-item").forEach(el => el.classList.remove("active"));
-  if (itemElem) itemElem.classList.add("active");
+  let activeEl = itemElem || null;
+  document.querySelectorAll(".file-item").forEach(el => {
+    el.classList.remove("active");
+    el.removeAttribute("aria-current");
+    if (!activeEl && el.title === relFile) {
+      activeEl = el;
+    }
+  });
+  if (activeEl) {
+    activeEl.classList.add("active");
+    activeEl.setAttribute("aria-current", "true");
+  }
 
   currentOpenFile = relFile;
   currentOpenFilename.textContent = relFile;
@@ -10252,6 +10545,9 @@ async function fetchOfficeControlPlane() {
     const data = await res.json();
     if (data && data.success) {
       _lastOfficeControlSnapshot = data;
+      if (data.org_chart) {
+        syncOfficeRosterSelectors(data.org_chart);
+      }
       renderOfficeControlPanes(data);
       return data;
     }
@@ -10261,159 +10557,566 @@ async function fetchOfficeControlPlane() {
   return null;
 }
 
+let _lastRenderedTicketsSig = "";
+let _lastRenderedRoutinesSig = "";
+let _lastRenderedParaSig = "";
+let _officeControlPanesBound = false;
+
+function ensureOfficeControlPaneListeners() {
+  if (_officeControlPanesBound) return;
+  _officeControlPanesBound = true;
+  const boardEl = document.getElementById("office-ticket-board");
+  if (boardEl) {
+    boardEl.addEventListener("click", async (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest("[data-run-ticket]") : null;
+      if (!btn) return;
+      const tid = btn.getAttribute("data-run-ticket") || "";
+      const title = btn.getAttribute("data-ticket-title") || tid;
+      if (teamTaskInput) teamTaskInput.value = title;
+      await startAsyncTeamSprint({
+        task: title || tid,
+        project_dir: activeProjectPath || "",
+        runbook: "auto",
+        model: "",
+        cowork_task_id: "",
+      });
+    });
+  }
+  const routinesEl = document.getElementById("office-routines-list");
+  if (routinesEl) {
+    routinesEl.addEventListener("click", async (ev) => {
+      const toggleBtn = ev.target && ev.target.closest ? ev.target.closest("[data-toggle-routine]") : null;
+      if (toggleBtn) {
+        const rid = toggleBtn.getAttribute("data-toggle-routine");
+        await fetch(`${API_BASE}/api/team/routine`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "toggle", routine_id: rid }),
+        });
+        fetchOfficeControlPlane();
+        return;
+      }
+      const checkBtn = ev.target && ev.target.closest ? ev.target.closest("[data-check-routine]") : null;
+      if (checkBtn) {
+        const rid = checkBtn.getAttribute("data-check-routine");
+        const res = await fetch(`${API_BASE}/api/team/routine`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "trigger_check", routine_id: rid, project_dir: activeProjectPath || "" }),
+        });
+        const rdata = await res.json().catch(() => ({}));
+        showToast(rdata.reason || (rdata.allowed ? "Routine due — ready to execute." : "Routine skipped (idle workspace)."), "info", "Routine Gate");
+        fetchOfficeControlPlane();
+      }
+    });
+  }
+}
+
+function buildOfficeTicketRowHtml(tk) {
+  const st = String(tk.status || "todo");
+  const blockers = Array.isArray(tk.blocked_by) && tk.blocked_by.length > 0
+    ? `<span class="office-skill-chip">blocked by: ${escapeHtml(tk.blocked_by.join(", "))}</span>`
+    : "";
+  const ownerName = tk.checked_out_by || tk.checkout_owner || "";
+  const ownerTag = ownerName
+    ? `<span class="office-skill-chip">lock: ${escapeHtml(ownerName)}</span>`
+    : `<span class="text-xs text-muted">${escapeHtml(tk.assignee_role || "")}</span>`;
+  const runBtn = st !== "done"
+    ? `<button type="button" class="btn btn-secondary btn-xs" data-run-ticket="${escapeHtml(tk.ticket_id)}" data-ticket-title="${escapeHtml(tk.title || "")}">Run</button>`
+    : "";
+  return `
+    <div class="office-ticket-row" data-ticket-id="${escapeHtml(tk.ticket_id)}">
+      <div class="office-ticket-main">
+        <span class="office-ticket-id">${escapeHtml(tk.ticket_id)}</span>
+        <span class="office-ticket-status ${escapeHtml(st)}">${escapeHtml(st)}</span>
+        <span class="truncate" title="${escapeHtml(tk.title || "")}">${escapeHtml(tk.title || "")}</span>
+        ${ownerTag}
+        ${blockers}
+      </div>
+      <div class="flex-center-gap">${runBtn}</div>
+    </div>
+  `;
+}
+
 function renderOfficeControlPanes(data) {
+  ensureOfficeControlPaneListeners();
   const ctrl = data || _lastOfficeControlSnapshot || {};
   const ticketsSnap = (ctrl.tickets && Array.isArray(ctrl.tickets.tickets)) ? ctrl.tickets : ((_lastOfficeState && _lastOfficeState.tickets) || {});
   const tickets = Array.isArray(ticketsSnap.tickets) ? ticketsSnap.tickets : [];
   const countEl = document.getElementById("office-ticket-count");
-  if (countEl) countEl.textContent = String(tickets.length);
+  if (countEl && countEl.textContent !== String(tickets.length)) {
+    countEl.textContent = String(tickets.length);
+  }
 
   const boardEl = document.getElementById("office-ticket-board");
   if (boardEl) {
-    if (tickets.length === 0) {
-      boardEl.innerHTML = `<div class="text-xs text-muted">Start a sprint or add a ticket above to track HUG-* ownership and blockers.</div>`;
-    } else {
-      boardEl.innerHTML = tickets.map((tk) => {
-        const st = String(tk.status || "todo");
-        const blockers = Array.isArray(tk.blocked_by) && tk.blocked_by.length > 0
-          ? `<span class="office-skill-chip">blocked by: ${escapeHtml(tk.blocked_by.join(", "))}</span>`
-          : "";
-        const ownerName = tk.checked_out_by || tk.checkout_owner || "";
-        const ownerTag = ownerName
-          ? `<span class="office-skill-chip">lock: ${escapeHtml(ownerName)}</span>`
-          : `<span class="text-xs text-muted">${escapeHtml(tk.assignee_role || "")}</span>`;
-        const runBtn = st !== "done"
-          ? `<button type="button" class="btn btn-secondary btn-xs" data-run-ticket="${escapeHtml(tk.ticket_id)}">Run</button>`
-          : "";
-        return `
-          <div class="office-ticket-row">
-            <div class="office-ticket-main">
-              <span class="office-ticket-id">${escapeHtml(tk.ticket_id)}</span>
-              <span class="office-ticket-status ${escapeHtml(st)}">${escapeHtml(st)}</span>
-              <span class="truncate" title="${escapeHtml(tk.title || "")}">${escapeHtml(tk.title || "")}</span>
-              ${ownerTag}
-              ${blockers}
-            </div>
-            <div class="flex-center-gap">${runBtn}</div>
-          </div>
-        `;
-      }).join("");
-      boardEl.querySelectorAll("[data-run-ticket]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const tid = btn.getAttribute("data-run-ticket") || "";
-          const match = tickets.find((x) => x.ticket_id === tid);
-          if (!match) return;
-          if (teamTaskInput) teamTaskInput.value = match.title || "";
-          await startAsyncTeamSprint({
-            task: match.title || tid,
-            project_dir: activeProjectPath || "",
-            runbook: "auto",
-            model: "",
-            cowork_task_id: "",
-          });
+    const ticketsSig = tickets.map((tk) => [
+      tk.ticket_id || "",
+      tk.status || "todo",
+      tk.title || "",
+      tk.checked_out_by || tk.checkout_owner || "",
+      tk.assignee_role || "",
+      Array.isArray(tk.blocked_by) ? tk.blocked_by.join(",") : "",
+    ].join("|")).join("\n");
+    if (ticketsSig !== _lastRenderedTicketsSig || boardEl.childElementCount === 0) {
+      _lastRenderedTicketsSig = ticketsSig;
+      if (tickets.length === 0) {
+        boardEl.innerHTML = `<div class="text-xs text-muted">Start a sprint or add a ticket above to track HUG-* ownership and blockers.</div>`;
+      } else {
+        const existingById = new Map();
+        Array.from(boardEl.children).forEach((child) => {
+          const tid = child.getAttribute && child.getAttribute("data-ticket-id");
+          if (tid) existingById.set(tid, child);
+          else child.remove();
         });
-      });
+        const seenIds = new Set();
+        tickets.forEach((tk, idx) => {
+          const tid = String(tk.ticket_id || idx);
+          seenIds.add(tid);
+          const rowSig = [
+            tid,
+            tk.status || "todo",
+            tk.title || "",
+            tk.checked_out_by || tk.checkout_owner || "",
+            tk.assignee_role || "",
+            Array.isArray(tk.blocked_by) ? tk.blocked_by.join(",") : "",
+          ].join("|");
+          let rowEl = existingById.get(tid);
+          if (!rowEl) {
+            const tmp = document.createElement("div");
+            tmp.innerHTML = buildOfficeTicketRowHtml(tk).trim();
+            rowEl = tmp.firstElementChild;
+            if (rowEl) {
+              rowEl.dataset.ticketSig = rowSig;
+              boardEl.appendChild(rowEl);
+            }
+          } else if (rowEl.dataset.ticketSig !== rowSig) {
+            const tmp = document.createElement("div");
+            tmp.innerHTML = buildOfficeTicketRowHtml(tk).trim();
+            const nextEl = tmp.firstElementChild;
+            if (nextEl) {
+              nextEl.dataset.ticketSig = rowSig;
+              rowEl.replaceWith(nextEl);
+              rowEl = nextEl;
+            }
+          }
+          if (rowEl && boardEl.children[idx] !== rowEl) {
+            boardEl.insertBefore(rowEl, boardEl.children[idx] || null);
+          }
+        });
+        existingById.forEach((el, tid) => {
+          if (!seenIds.has(tid)) el.remove();
+        });
+      }
     }
   }
 
   const routinesEl = document.getElementById("office-routines-list");
   const routines = Array.isArray(ctrl.routines) ? ctrl.routines : (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.routines) || [];
   if (routinesEl && Array.isArray(routines)) {
-    if (routines.length === 0) {
-      routinesEl.innerHTML = `<div class="text-xs text-muted">No scheduled routines yet. Routines gate automatically on workspace activity.</div>`;
-    } else {
-      routinesEl.innerHTML = routines.map((rt) => {
-        const st = String(rt.status || "active");
-        const gateTag = (rt.activity_gated || rt.require_workspace_activity) ? `<span class="office-skill-chip">activity-gated</span>` : "";
-        return `
-          <div class="office-ticket-row">
-            <div class="office-ticket-main">
-              <span class="office-ticket-id">${escapeHtml(rt.id)}</span>
-              <span class="office-ticket-status ${st === "active" ? "done" : "blocked"}">${escapeHtml(st)}</span>
-              <span>${escapeHtml(rt.title || "")}</span>
-              <span class="text-xs text-muted">${escapeHtml(rt.assignee_role || "")} · ${escapeHtml(rt.cadence || "daily")}</span>
-              ${gateTag}
+    const routinesSig = routines.map((rt) => [
+      rt.id || "",
+      rt.status || "active",
+      rt.title || "",
+      rt.assignee_role || "",
+      rt.cadence || "daily",
+      (rt.activity_gated || rt.require_workspace_activity) ? "1" : "0",
+    ].join("|")).join("\n");
+    if (routinesSig !== _lastRenderedRoutinesSig || routinesEl.childElementCount === 0) {
+      _lastRenderedRoutinesSig = routinesSig;
+      if (routines.length === 0) {
+        routinesEl.innerHTML = `<div class="text-xs text-muted">No scheduled routines yet. Routines gate automatically on workspace activity.</div>`;
+      } else {
+        routinesEl.innerHTML = routines.map((rt) => {
+          const st = String(rt.status || "active");
+          const gateTag = (rt.activity_gated || rt.require_workspace_activity) ? `<span class="office-skill-chip">activity-gated</span>` : "";
+          return `
+            <div class="office-ticket-row" data-routine-id="${escapeHtml(rt.id)}">
+              <div class="office-ticket-main">
+                <span class="office-ticket-id">${escapeHtml(rt.id)}</span>
+                <span class="office-ticket-status ${st === "active" ? "done" : "blocked"}">${escapeHtml(st)}</span>
+                <span>${escapeHtml(rt.title || "")}</span>
+                <span class="text-xs text-muted">${escapeHtml(rt.assignee_role || "")} · ${escapeHtml(rt.cadence || "daily")}</span>
+                ${gateTag}
+              </div>
+              <div class="flex-center-gap">
+                <button type="button" class="btn btn-secondary btn-xs" data-check-routine="${escapeHtml(rt.id)}">Check</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-toggle-routine="${escapeHtml(rt.id)}">${st === "active" ? "Pause" : "Activate"}</button>
+              </div>
             </div>
-            <div class="flex-center-gap">
-              <button type="button" class="btn btn-secondary btn-xs" data-check-routine="${escapeHtml(rt.id)}">Check</button>
-              <button type="button" class="btn btn-secondary btn-xs" data-toggle-routine="${escapeHtml(rt.id)}">${st === "active" ? "Pause" : "Activate"}</button>
-            </div>
-          </div>
-        `;
-      }).join("");
-      routinesEl.querySelectorAll("[data-toggle-routine]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const rid = btn.getAttribute("data-toggle-routine");
-          await fetch(`${API_BASE}/api/team/routine`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "toggle", routine_id: rid }),
-          });
-          fetchOfficeControlPlane();
-        });
-      });
-      routinesEl.querySelectorAll("[data-check-routine]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          const rid = btn.getAttribute("data-check-routine");
-          const res = await fetch(`${API_BASE}/api/team/routine`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "trigger_check", routine_id: rid, project_dir: activeProjectPath || "" }),
-          });
-          const rdata = await res.json().catch(() => ({}));
-          showToast(rdata.reason || (rdata.allowed ? "Routine due — ready to execute." : "Routine skipped (idle workspace)."), "info", "Routine Gate");
-          fetchOfficeControlPlane();
-        });
-      });
+          `;
+        }).join("");
+      }
     }
   }
 
   const paraEl = document.getElementById("office-para-list");
   const para = ctrl.para_memory || ctrl.para || (_lastOfficeControlSnapshot && (_lastOfficeControlSnapshot.para_memory || _lastOfficeControlSnapshot.para)) || null;
   if (paraEl && para) {
-    const rows = [];
-    if (para.layers) {
-      ["projects", "areas", "resources", "daily"].forEach((layer) => {
-        (para.layers[layer] || []).forEach((it) => {
+    let paraSig = "";
+    try { paraSig = JSON.stringify(para); } catch (_) { paraSig = String(Date.now()); }
+    if (paraSig !== _lastRenderedParaSig || paraEl.childElementCount === 0) {
+      _lastRenderedParaSig = paraSig;
+      const rows = [];
+      if (para.layers) {
+        ["projects", "areas", "resources", "daily"].forEach((layer) => {
+          (para.layers[layer] || []).forEach((it) => {
+            rows.push(`
+              <div class="office-ticket-row">
+                <div class="office-ticket-main">
+                  <span class="office-ticket-status">${escapeHtml(layer)}</span>
+                  <span class="office-ticket-id">${escapeHtml(it.name || "")}</span>
+                  <span class="truncate text-xs text-muted">${escapeHtml((it.preview || "").replace(/\s+/g, " "))}</span>
+                </div>
+              </div>
+            `);
+          });
+        });
+      } else {
+        ["projects", "areas", "resources", "archives"].forEach((layer) => {
+          (para[layer] || []).forEach((it) => {
+            rows.push(`
+              <div class="office-ticket-row">
+                <div class="office-ticket-main">
+                  <span class="office-ticket-status">${escapeHtml(layer)}</span>
+                  <span class="office-ticket-id">${escapeHtml(it.slug || "")}</span>
+                  <span class="truncate text-xs text-muted">${escapeHtml((it.summary || "").replace(/\s+/g, " "))}</span>
+                </div>
+              </div>
+            `);
+          });
+        });
+        (para.daily || []).forEach((it) => {
           rows.push(`
             <div class="office-ticket-row">
               <div class="office-ticket-main">
-                <span class="office-ticket-status">${escapeHtml(layer)}</span>
-                <span class="office-ticket-id">${escapeHtml(it.name || "")}</span>
-                <span class="truncate text-xs text-muted">${escapeHtml((it.preview || "").replace(/\s+/g, " "))}</span>
+                <span class="office-ticket-status">daily</span>
+                <span class="office-ticket-id">${escapeHtml(it.date || "")}</span>
+                <span class="truncate text-xs text-muted">${escapeHtml((it.excerpt || "").replace(/\s+/g, " "))}</span>
               </div>
             </div>
           `);
         });
-      });
-    } else {
-      ["projects", "areas", "resources", "archives"].forEach((layer) => {
-        (para[layer] || []).forEach((it) => {
-          rows.push(`
-            <div class="office-ticket-row">
-              <div class="office-ticket-main">
-                <span class="office-ticket-status">${escapeHtml(layer)}</span>
-                <span class="office-ticket-id">${escapeHtml(it.slug || "")}</span>
-                <span class="truncate text-xs text-muted">${escapeHtml((it.summary || "").replace(/\s+/g, " "))}</span>
-              </div>
-            </div>
-          `);
-        });
-      });
-      (para.daily || []).forEach((it) => {
-        rows.push(`
-          <div class="office-ticket-row">
-            <div class="office-ticket-main">
-              <span class="office-ticket-status">daily</span>
-              <span class="office-ticket-id">${escapeHtml(it.date || "")}</span>
-              <span class="truncate text-xs text-muted">${escapeHtml((it.excerpt || "").replace(/\s+/g, " "))}</span>
-            </div>
-          </div>
-        `);
-      });
+      }
+      paraEl.innerHTML = rows.length > 0 ? rows.join("") : `<div class="text-xs text-muted">Team Memory stores durable project facts across sessions in local app data.</div>`;
     }
-    paraEl.innerHTML = rows.length > 0 ? rows.join("") : `<div class="text-xs text-muted">Team Memory stores durable project facts across sessions in local app data.</div>`;
   }
+}
+
+let _liveOfficeOrgChart = {};
+let _selectedHireCatalogAgent = null;
+let _lastOfficeRosterKeySig = "";
+
+const OFFICE_VALID_SLUG_RE = /^[a-z0-9][a-z0-9_\-]{1,47}$/;
+const OFFICE_ASSIGNEE_BASE_ORDER = [
+  "senior_developer",
+  "specialist_developer",
+  "planner",
+  "explorer",
+  "qa_engineer",
+  "debugger",
+  "project_manager",
+];
+const OFFICE_REPORTS_TO_BASE_ORDER = [
+  "project_manager",
+  "planner",
+  "senior_developer",
+  "specialist_developer",
+  "explorer",
+  "qa_engineer",
+  "debugger",
+];
+
+function normalizeOfficeRoleSlug(rawSlug, fallbackTitle = "") {
+  const candidates = [rawSlug, fallbackTitle];
+  for (const cand of candidates) {
+    let s = String(cand || "")
+      .trim()
+      .toLowerCase()
+      .replace(/^@+/, "")
+      .replace(/[^a-z0-9_\-]+/g, "_")
+      .replace(/^[^a-z0-9]+/, "")
+      .replace(/[_\-]+$/, "")
+      .slice(0, 48)
+      .replace(/[_\-]+$/, "");
+    if (!s || s === "all" || s === "coordinator") {
+      if (s === "all" || s === "coordinator") {
+        s = `specialist_${s}`.slice(0, 48);
+      } else {
+        continue;
+      }
+    }
+    if (s.length < 2) {
+      s = `${s}_agent`;
+    }
+    if (OFFICE_VALID_SLUG_RE.test(s) && s !== "all" && s !== "coordinator") {
+      return s;
+    }
+  }
+  return "specialist";
+}
+
+function normalizeOfficeDesiredSkills(skillsInput) {
+  const rawList = Array.isArray(skillsInput)
+    ? skillsInput
+    : String(skillsInput || "").split(",");
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    const cleaned = String(item || "").trim().replace(/[^a-zA-Z0-9_\-/:.]/g, "");
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+function buildCatalogHirePayload(ag, reportsTo = "project_manager") {
+  const slug = normalizeOfficeRoleSlug(ag?.short_alias || ag?.id || "", ag?.name || "");
+  const title = String(ag?.name || ag?.short_alias || ag?.id || slug).trim().slice(0, 80);
+  const charter = String(ag?.description || ag?.vibe || `Specialist agent owning ${title}.`).trim().slice(0, 600);
+  const desired_skills = normalizeOfficeDesiredSkills(ag?.tags || []);
+  return {
+    action: "hire",
+    role: slug,
+    title,
+    charter,
+    reports_to: reportsTo || "project_manager",
+    desired_skills,
+  };
+}
+
+function isCatalogAgentStaffed(ag) {
+  if (!ag || !_liveOfficeOrgChart) return false;
+  const slug = normalizeOfficeRoleSlug(ag.short_alias || ag.id || "", ag.name || "");
+  if (Object.prototype.hasOwnProperty.call(_liveOfficeOrgChart, slug)) return true;
+  const altUnderscore = slug.replace(/-/g, "_");
+  if (Object.prototype.hasOwnProperty.call(_liveOfficeOrgChart, altUnderscore)) return true;
+  const rawId = String(ag.id || "").trim().toLowerCase();
+  if (rawId && Object.prototype.hasOwnProperty.call(_liveOfficeOrgChart, rawId)) return true;
+  return false;
+}
+
+function _formatOfficeRoleOptionLabel(roleId, entry) {
+  if (OFFICE_ROLE_UI[roleId] && (!entry || !entry.custom)) {
+    return OFFICE_ROLE_UI[roleId].shortTitle;
+  }
+  const title = entry && entry.title ? String(entry.title).trim() : "";
+  return title || String(roleId || "").replace(/[_\-]+/g, " ");
+}
+
+function _syncSelectOptionsPreservingSelection(selectEl, options, fallbackVal) {
+  if (!selectEl || !Array.isArray(options) || options.length === 0) return;
+  const currentOpts = Array.from(selectEl.options);
+  const sameOptions =
+    currentOpts.length === options.length &&
+    currentOpts.every((opt, idx) => opt.value === options[idx].value && opt.textContent === options[idx].label);
+  if (sameOptions) return;
+
+  const prevVal = selectEl.value;
+  const validValues = new Set(options.map((o) => o.value));
+  selectEl.innerHTML = "";
+  options.forEach((o) => {
+    const opt = document.createElement("option");
+    opt.value = o.value;
+    opt.textContent = o.label;
+    selectEl.appendChild(opt);
+  });
+  if (prevVal && validValues.has(prevVal)) {
+    selectEl.value = prevVal;
+  } else if (fallbackVal && validValues.has(fallbackVal)) {
+    selectEl.value = fallbackVal;
+  } else if (options.length > 0) {
+    selectEl.value = options[0].value;
+  }
+}
+
+function updateTeamRosterHeadingCount(count) {
+  const headingEl = document.getElementById("team-roster-heading");
+  const n = Number(count || 0);
+  if (headingEl && n > 0) {
+    headingEl.textContent = `Collaborative AI Engineering Roster (${n} ${n === 1 ? "Role" : "Roles"})`;
+  }
+}
+
+function syncOfficeRosterSelectors(rosterSource) {
+  if (!rosterSource) return;
+  const normalizedMap = {};
+  if (Array.isArray(rosterSource)) {
+    rosterSource.forEach((item) => {
+      if (!item || !item.role) return;
+      const rid = String(item.role).trim();
+      if (!rid) return;
+      normalizedMap[rid] = item;
+    });
+  } else if (typeof rosterSource === "object") {
+    Object.entries(rosterSource).forEach(([rid, entry]) => {
+      const key = String((entry && entry.role) || rid || "").trim();
+      if (!key) return;
+      normalizedMap[key] = entry && typeof entry === "object" ? { role: key, ...entry } : { role: key };
+    });
+  }
+  const roleKeys = Object.keys(normalizedMap);
+  if (roleKeys.length === 0) return;
+
+  _liveOfficeOrgChart = normalizedMap;
+
+  const buildOrderedOptions = (baseOrder, labelPrefix = "") => {
+    const ordered = [];
+    const seen = new Set();
+    baseOrder.forEach((rid) => {
+      if (Object.prototype.hasOwnProperty.call(normalizedMap, rid)) {
+        seen.add(rid);
+        ordered.push({
+          value: rid,
+          label: `${labelPrefix}${_formatOfficeRoleOptionLabel(rid, normalizedMap[rid])}`,
+        });
+      }
+    });
+    const extras = roleKeys
+      .filter((rid) => !seen.has(rid))
+      .sort((a, b) =>
+        _formatOfficeRoleOptionLabel(a, normalizedMap[a]).localeCompare(
+          _formatOfficeRoleOptionLabel(b, normalizedMap[b])
+        )
+      );
+    extras.forEach((rid) => {
+      ordered.push({
+        value: rid,
+        label: `${labelPrefix}${_formatOfficeRoleOptionLabel(rid, normalizedMap[rid])}`,
+      });
+    });
+    return ordered;
+  };
+
+  const assigneeOptions = buildOrderedOptions(OFFICE_ASSIGNEE_BASE_ORDER);
+  const reportsToOptions = buildOrderedOptions(OFFICE_REPORTS_TO_BASE_ORDER, "Reports to: ");
+
+  _syncSelectOptionsPreservingSelection(
+    document.getElementById("ticket-new-assignee"),
+    assigneeOptions,
+    "senior_developer"
+  );
+  _syncSelectOptionsPreservingSelection(
+    document.getElementById("routine-new-role"),
+    assigneeOptions,
+    "qa_engineer"
+  );
+  _syncSelectOptionsPreservingSelection(
+    document.getElementById("hire-reports-to"),
+    reportsToOptions,
+    "project_manager"
+  );
+
+  updateTeamRosterHeadingCount(roleKeys.length);
+
+  const nextKeySig = roleKeys.slice().sort().join("|");
+  if (nextKeySig !== _lastOfficeRosterKeySig) {
+    _lastOfficeRosterKeySig = nextKeySig;
+    renderHireCatalogResults();
+    if (agencyCatalogLoaded && document.getElementById("agency-catalog-grid")) {
+      if (typeof isSkillsViewActive === "function" && !isSkillsViewActive()) {
+        _agencyDirectoryRendered = false;
+      } else {
+        renderAgencyDirectory();
+        _agencyDirectoryRendered = true;
+      }
+    }
+  }
+}
+
+function renderHireCatalogDivisionOptions() {
+  const divSelect = document.getElementById("hire-catalog-division");
+  if (!divSelect) return;
+  const currentVal = divSelect.value || "all";
+  divSelect.innerHTML = `<option value="all">All Divisions (${agencyCatalog.length})</option>`;
+  agencyDivisions.forEach((d) => {
+    const opt = document.createElement("option");
+    opt.value = d.division;
+    opt.textContent = `${d.division.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())} (${d.count})`;
+    divSelect.appendChild(opt);
+  });
+  const hasPrev = Array.from(divSelect.options).some((o) => o.value === currentVal);
+  divSelect.value = hasPrev ? currentVal : "all";
+}
+
+function clearHireCatalogSelection(clearInputs = false) {
+  _selectedHireCatalogAgent = null;
+  const metaEl = document.getElementById("hire-catalog-meta");
+  const clearBtn = document.getElementById("btn-clear-hire-catalog");
+  if (metaEl) metaEl.textContent = "Pick a catalog role or enter a custom specialist below";
+  if (clearBtn) clearBtn.classList.add("hidden");
+  if (clearInputs) {
+    const titleEl = document.getElementById("hire-role-title");
+    const charterEl = document.getElementById("hire-charter");
+    const skillsEl = document.getElementById("hire-skills");
+    if (titleEl) titleEl.value = "";
+    if (charterEl) charterEl.value = "";
+    if (skillsEl) skillsEl.value = "";
+  }
+  renderHireCatalogResults();
+}
+
+function selectHireCatalogAgent(ag) {
+  if (!ag) return;
+  _selectedHireCatalogAgent = ag;
+  const payload = buildCatalogHirePayload(ag, document.getElementById("hire-reports-to")?.value || "project_manager");
+  const titleEl = document.getElementById("hire-role-title");
+  const charterEl = document.getElementById("hire-charter");
+  const skillsEl = document.getElementById("hire-skills");
+  if (titleEl) titleEl.value = payload.title;
+  if (charterEl) charterEl.value = payload.charter;
+  if (skillsEl) skillsEl.value = payload.desired_skills.join(", ");
+
+  const handle = ag.short_alias || ag.id || payload.role;
+  const metaEl = document.getElementById("hire-catalog-meta");
+  const clearBtn = document.getElementById("btn-clear-hire-catalog");
+  if (metaEl) metaEl.textContent = `Selected @${handle} (fields editable)`;
+  if (clearBtn) clearBtn.classList.remove("hidden");
+  renderHireCatalogResults();
+}
+
+function renderHireCatalogResults() {
+  const listEl = document.getElementById("hire-catalog-results");
+  if (!listEl) return;
+  if (!agencyCatalogLoaded && agencyCatalog.length === 0) {
+    listEl.innerHTML = `<div class="text-xs text-muted p-2">Loading specialist catalog...</div>`;
+    return;
+  }
+  const searchEl = document.getElementById("hire-catalog-search");
+  const divEl = document.getElementById("hire-catalog-division");
+  const q = searchEl ? searchEl.value : "";
+  const div = divEl ? divEl.value : "all";
+  const matches = getFilteredAgencyAgents(q, div, 60);
+  if (matches.length === 0) {
+    listEl.innerHTML = `<div class="text-xs text-muted p-2">No matching catalog roles. You can still enter a custom specialist below.</div>`;
+    return;
+  }
+  const selectedId = _selectedHireCatalogAgent ? String(_selectedHireCatalogAgent.id || _selectedHireCatalogAgent.short_alias || "") : "";
+  listEl.innerHTML = "";
+  matches.forEach((ag) => {
+    const handle = ag.short_alias || ag.id;
+    const isSelected = Boolean(selectedId && (ag.id === selectedId || ag.short_alias === selectedId));
+    const staffed = isCatalogAgentStaffed(ag);
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = `office-hire-catalog-item${isSelected ? " selected" : ""}`;
+    item.setAttribute("role", "option");
+    item.setAttribute("aria-selected", isSelected ? "true" : "false");
+    item.innerHTML = `
+      <div class="office-hire-catalog-item-head">
+        <span class="office-hire-catalog-item-name">${escapeHtml(ag.name || handle)}</span>
+        ${staffed ? `<span class="office-staffed-badge">Staffed</span>` : ""}
+      </div>
+      <div class="office-hire-catalog-item-meta">@${escapeHtml(handle)} &bull; ${escapeHtml(ag.division || "")}</div>
+      <div class="office-hire-catalog-item-desc">${escapeHtml(ag.description || ag.vibe || "")}</div>
+    `;
+    item.addEventListener("click", () => selectHireCatalogAgent(ag));
+    listEl.appendChild(item);
+  });
 }
 
 function bindOfficeControlPlaneEvents() {
@@ -10431,37 +11134,81 @@ function bindOfficeControlPlaneEvents() {
 
   const hireDrawer = document.getElementById("office-hire-drawer");
   document.getElementById("btn-office-hire-agent")?.addEventListener("click", () => {
+    const isOpening = hireDrawer ? hireDrawer.classList.contains("hidden") : false;
     hireDrawer?.classList.toggle("hidden");
+    if (isOpening) {
+      loadAgencyCatalog().then(() => {
+        renderHireCatalogDivisionOptions();
+        renderHireCatalogResults();
+      });
+      renderHireCatalogDivisionOptions();
+      renderHireCatalogResults();
+      document.getElementById("hire-catalog-search")?.focus();
+    }
   });
   document.getElementById("btn-cancel-hire-agent")?.addEventListener("click", () => {
     hireDrawer?.classList.add("hidden");
   });
-  document.getElementById("btn-confirm-hire-agent")?.addEventListener("click", async () => {
+  document.getElementById("hire-catalog-search")?.addEventListener("input", () => {
+    renderHireCatalogResults();
+  });
+  document.getElementById("hire-catalog-division")?.addEventListener("change", () => {
+    renderHireCatalogResults();
+  });
+  document.getElementById("btn-clear-hire-catalog")?.addEventListener("click", () => {
+    clearHireCatalogSelection(true);
+  });
+  document.getElementById("hire-role-title")?.addEventListener("input", (e) => {
+    if (_selectedHireCatalogAgent) {
+      const expected = String(_selectedHireCatalogAgent.name || _selectedHireCatalogAgent.short_alias || "").trim();
+      if (String(e.target.value || "").trim() !== expected) {
+        clearHireCatalogSelection(false);
+      }
+    }
+  });
+  document.getElementById("btn-confirm-hire-agent")?.addEventListener("click", async (e) => {
+    const confirmBtn = e.currentTarget;
+    if (confirmBtn && confirmBtn.disabled) return;
     const title = (document.getElementById("hire-role-title")?.value || "").trim();
     const reports_to = document.getElementById("hire-reports-to")?.value || "project_manager";
-    const charter = (document.getElementById("hire-charter")?.value || "").trim();
+    const charter = (document.getElementById("hire-charter")?.value || "").trim().slice(0, 600);
     const skillsRaw = (document.getElementById("hire-skills")?.value || "").trim();
     if (!title) {
       showToast("Enter a title for the new specialist role.", "warning");
       return;
     }
-    const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 32) || "specialist";
-    const desired_skills = skillsRaw ? skillsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [];
-    const res = await fetch(`${API_BASE}/api/team/hire`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "hire", role: slug, title, charter, reports_to, desired_skills }),
-    });
-    const d = await res.json().catch(() => ({}));
-    if (d.success) {
-      hireDrawer?.classList.add("hidden");
-      if (document.getElementById("hire-role-title")) document.getElementById("hire-role-title").value = "";
-      if (document.getElementById("hire-charter")) document.getElementById("hire-charter").value = "";
-      if (document.getElementById("hire-skills")) document.getElementById("hire-skills").value = "";
-      showToast(`Added ${title} to the Office Org Chart.`, "success", "Specialist Hired");
-      await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
-    } else {
-      showToast(d.error || "Failed to hire specialist.", "error");
+    const slug = _selectedHireCatalogAgent
+      ? normalizeOfficeRoleSlug(_selectedHireCatalogAgent.short_alias || _selectedHireCatalogAgent.id || "", title)
+      : normalizeOfficeRoleSlug(title, "specialist");
+    const desired_skills = normalizeOfficeDesiredSkills(skillsRaw);
+
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = "Adding...";
+    }
+    try {
+      const res = await fetch(`${API_BASE}/api/team/hire`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "hire", role: slug, title, charter, reports_to, desired_skills }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (d.success) {
+        if (d.org_chart) syncOfficeRosterSelectors(d.org_chart);
+        hireDrawer?.classList.add("hidden");
+        clearHireCatalogSelection(true);
+        showToast(`Added ${title} to the Office Org Chart.`, "success", "Specialist Hired");
+        await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
+      } else {
+        showToast(d.error || "Failed to hire specialist.", "error");
+      }
+    } catch (err) {
+      showToast(`Failed to hire specialist: ${err.message}`, "error");
+    } finally {
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = "Add to Org";
+      }
     }
   });
 
@@ -10564,6 +11311,59 @@ let _officePollTimer = null;
 let _lastOfficeState = null;
 let _selectedOfficeRole = "project_manager";
 let _officeAutoFollow = true;
+let _lastOfficeRunId = "";
+let _lastOfficeSeq = 0;
+let _lastOfficeRevisions = { tickets: 0, budget: 0, office_control: 0, deliverables: 0 };
+let _officeRenderDirty = false;
+let _officePendingMessages = false;
+let _officeRafId = null;
+let _officeResyncInFlight = false;
+let _lastOfficeWireSig = "";
+let _lastOfficeWireHandoffKey = "";
+let _lastOfficeWireLayoutKey = "";
+let _officeDeskListenersBound = false;
+let _renderedFipaRunId = "";
+let _renderedFipaMsgIds = new Set();
+
+function isVirtualOfficeVisible() {
+  if (typeof currentTab !== "undefined" && currentTab !== "cowork") return false;
+  const sessionsEl = document.getElementById("cowork-subview-sessions");
+  if (!sessionsEl) return false;
+  return !sessionsEl.classList.contains("hidden");
+}
+
+function flushVirtualOfficeRender(opts = {}) {
+  if (!isVirtualOfficeVisible() || !_lastOfficeState) {
+    _officeRenderDirty = true;
+    return;
+  }
+  const hadPendingMessages = _officePendingMessages;
+  _officeRenderDirty = false;
+  _officePendingMessages = false;
+  renderVirtualOfficeStage(_lastOfficeState, { forceWires: Boolean(opts.forceWires) });
+  if (hadPendingMessages && Array.isArray(_lastOfficeState.messages) && _lastOfficeState.messages.length > 0 && teamActivityFeed) {
+    renderTeamMessages(_lastOfficeState.messages);
+  }
+}
+
+function scheduleVirtualOfficeRender(opts = {}) {
+  if (opts.messages) {
+    _officePendingMessages = true;
+  }
+  if (!isVirtualOfficeVisible()) {
+    _officeRenderDirty = true;
+    return;
+  }
+  if (_officeRafId !== null) {
+    _officeRenderDirty = true;
+    return;
+  }
+  const forceWires = Boolean(opts.forceWires);
+  _officeRafId = requestAnimationFrame(() => {
+    _officeRafId = null;
+    flushVirtualOfficeRender({ forceWires });
+  });
+}
 
 const OFFICE_DESK_ORDER = [
   "explorer",
@@ -10660,7 +11460,7 @@ function buildOfficeDeskCardHtml(roleId, roleData, isSelected, isActiveBaton) {
   `;
 }
 
-function renderOfficeWires(handoff) {
+function renderOfficeWires(handoff, opts = {}) {
   const svg = document.getElementById("office-wires-svg");
   const layer = document.getElementById("office-wires-layer");
   const pmRow = document.getElementById("office-pm-row");
@@ -10675,12 +11475,19 @@ function renderOfficeWires(handoff) {
   const deskCards = Array.from(floorGrid.querySelectorAll("[data-office-role]"));
   if (!pmCard || deskCards.length === 0) return;
 
+  const fromRole = handoff ? String(handoff.from_role || "") : "";
+  const toRole = handoff ? String(handoff.to_role || "") : "";
+  const perf = handoff ? String(handoff.performative || "HANDOFF").toUpperCase() : "";
+  const label = handoff ? String(handoff.label || "").slice(0, 64) : "";
+  const rolesKey = deskCards.map((c) => c.getAttribute("data-office-role") || "").join(",");
+  const wireSig = `${fromRole}|${toRole}|${perf}|${label}|${Math.round(layerRect.width)}x${Math.round(layerRect.height)}|${rolesKey}`;
+  if (!opts.force && wireSig === _lastOfficeWireSig) return;
+  _lastOfficeWireSig = wireSig;
+
   const pmRect = pmCard.getBoundingClientRect();
   const pmX = pmRect.left + pmRect.width / 2 - layerRect.left;
   const busY = Math.round(layerRect.height * 0.52);
 
-  const fromRole = handoff ? String(handoff.from_role || "") : "";
-  const toRole = handoff ? String(handoff.to_role || "") : "";
   const paths = [];
   const deskXMap = {};
 
@@ -10722,8 +11529,7 @@ function renderOfficeWires(handoff) {
     if (handoff && fromRole && toRole) {
       const fShort = (OFFICE_ROLE_UI[fromRole] || {}).badge || fromRole.toUpperCase();
       const tShort = toRole === "user" ? "YOU" : ((OFFICE_ROLE_UI[toRole] || {}).badge || toRole.toUpperCase());
-      const perf = String(handoff.performative || "HANDOFF").toUpperCase();
-      chipEl.textContent = `${fShort} --${perf}--> ${tShort}: ${String(handoff.label || "").slice(0, 64)}`;
+      chipEl.textContent = `${fShort} --${perf}--> ${tShort}: ${label}`;
       chipEl.classList.remove("hidden");
     } else {
       chipEl.classList.add("hidden");
@@ -10749,51 +11555,215 @@ function renderOfficeRoleInspector(state) {
   const artsEl = document.getElementById("office-insp-artifacts");
   const thoughtsEl = document.getElementById("office-insp-thoughts");
 
-  if (badgeEl) badgeEl.textContent = r.badge || meta.badge;
-  if (titleEl) titleEl.textContent = r.title || meta.fullTitle;
+  const nextBadge = r.badge || meta.badge;
+  if (badgeEl && badgeEl.textContent !== nextBadge) badgeEl.textContent = nextBadge;
+  const nextTitle = r.title || meta.fullTitle;
+  if (titleEl && titleEl.textContent !== nextTitle) titleEl.textContent = nextTitle;
   const modelText = r.actual_model_used && r.actual_model_used !== r.assigned_model
     ? `${r.actual_model_used} (fallback from ${r.assigned_model || "local"})`
     : (r.actual_model_used || r.assigned_model || "auto");
   const repLine = r.reports_to ? ` · Reports to: ${r.reports_to}` : " · Root Lead";
   const tktLine = r.active_ticket ? ` · Ticket: ${r.active_ticket}` : "";
-  if (metaEl) metaEl.textContent = `Model: ${modelText}${repLine}${tktLine}`;
+  const nextMeta = `Model: ${modelText}${repLine}${tktLine}`;
+  if (metaEl && metaEl.textContent !== nextMeta) metaEl.textContent = nextMeta;
   const isPaused = r.lifecycle_state === "paused" || String(r.status || "").toUpperCase() === "PAUSED";
-  if (pauseBtn) pauseBtn.textContent = isPaused ? "Resume Desk" : "Pause Desk";
-  if (charterEl) charterEl.textContent = r.charter ? `Charter: ${r.charter}` : "";
+  const nextPauseTxt = isPaused ? "Resume Desk" : "Pause Desk";
+  if (pauseBtn && pauseBtn.textContent !== nextPauseTxt) pauseBtn.textContent = nextPauseTxt;
+  const nextCharter = r.charter ? `Charter: ${r.charter}` : "";
+  if (charterEl && charterEl.textContent !== nextCharter) charterEl.textContent = nextCharter;
   if (skillsEl) {
     const sk = Array.isArray(r.desired_skills) ? r.desired_skills : [];
-    skillsEl.innerHTML = `<span class="office-inspector-sublabel" style="margin:0;">Skills:</span>` + (
-      sk.length > 0
-        ? sk.map((s) => `<span class="office-skill-chip">${escapeHtml(s)}</span>`).join("")
-        : `<span class="text-xs text-muted">None pinned</span>`
-    );
+    const skSig = sk.join("|");
+    if (skillsEl.dataset.officeSig !== skSig) {
+      skillsEl.dataset.officeSig = skSig;
+      skillsEl.innerHTML = `<span class="office-inspector-sublabel" style="margin:0;">Skills:</span>` + (
+        sk.length > 0
+          ? sk.map((s) => `<span class="office-skill-chip">${escapeHtml(s)}</span>`).join("")
+          : `<span class="text-xs text-muted">None pinned</span>`
+      );
+    }
   }
-  if (statusEl) statusEl.textContent = String(r.status || "WAITING").toUpperCase();
-  if (pctEl) pctEl.textContent = `${Number(r.progress_pct || 0)}%`;
-  if (actionEl) actionEl.textContent = r.current_task || "Ready at workstation.";
+  const nextStatus = String(r.status || "WAITING").toUpperCase();
+  if (statusEl && statusEl.textContent !== nextStatus) statusEl.textContent = nextStatus;
+  const nextPct = `${Number(r.progress_pct || 0)}%`;
+  if (pctEl && pctEl.textContent !== nextPct) pctEl.textContent = nextPct;
+  const nextAction = r.current_task || "Ready at workstation.";
+  if (actionEl && actionEl.textContent !== nextAction) actionEl.textContent = nextAction;
 
   if (artsEl) {
     const arts = Array.isArray(r.artifacts) ? r.artifacts : [];
-    artsEl.innerHTML = arts.length > 0
-      ? arts.map((a) => `<span class="office-artifact-chip">${escapeHtml(a)}</span>`).join("")
-      : `<span class="text-xs text-muted">No files touched yet.</span>`;
+    const artsSig = arts.join("|");
+    if (artsEl.dataset.officeSig !== artsSig) {
+      artsEl.dataset.officeSig = artsSig;
+      artsEl.innerHTML = arts.length > 0
+        ? arts.map((a) => `<span class="office-artifact-chip">${escapeHtml(a)}</span>`).join("")
+        : `<span class="text-xs text-muted">No files touched yet.</span>`;
+    }
   }
 
   if (thoughtsEl) {
     const thoughts = Array.isArray(r.thoughts) ? r.thoughts : [];
-    thoughtsEl.innerHTML = thoughts.length > 0
-      ? thoughts.map((th) => `<div class="office-thought-item">${escapeHtml(th)}</div>`).join("")
-      : `<div class="text-xs text-muted">Waiting for task steps or thoughts from ${escapeHtml(meta.shortTitle || roleId)}...</div>`;
-    thoughtsEl.scrollTop = thoughtsEl.scrollHeight;
+    const thoughtsSig = `${roleId}::${thoughts.join("\n")}`;
+    if (thoughtsEl.dataset.officeSig !== thoughtsSig) {
+      const prevRole = thoughtsEl.dataset.officeRole || "";
+      const prevCount = Number(thoughtsEl.dataset.thoughtCount || "0");
+      const prevFirst = thoughtsEl.dataset.firstThought || "";
+      const canAppend = (
+        prevRole === roleId &&
+        prevCount > 0 &&
+        thoughts.length > prevCount &&
+        thoughts[0] === prevFirst
+      );
+      if (canAppend) {
+        const frag = document.createDocumentFragment();
+        for (let i = prevCount; i < thoughts.length; i += 1) {
+          const div = document.createElement("div");
+          div.className = "office-thought-item";
+          div.textContent = String(thoughts[i] || "");
+          frag.appendChild(div);
+        }
+        thoughtsEl.appendChild(frag);
+      } else {
+        thoughtsEl.innerHTML = thoughts.length > 0
+          ? thoughts.map((th) => `<div class="office-thought-item">${escapeHtml(th)}</div>`).join("")
+          : `<div class="text-xs text-muted">Waiting for task steps or thoughts from ${escapeHtml(meta.shortTitle || roleId)}...</div>`;
+      }
+      thoughtsEl.dataset.officeSig = thoughtsSig;
+      thoughtsEl.dataset.officeRole = roleId;
+      thoughtsEl.dataset.thoughtCount = String(thoughts.length);
+      thoughtsEl.dataset.firstThought = thoughts.length > 0 ? String(thoughts[0] || "") : "";
+      thoughtsEl.scrollTop = thoughtsEl.scrollHeight;
+    }
   }
 }
 
-function renderVirtualOfficeStage(state) {
+function ensureOfficeDeskListeners(pmRow, floorGrid) {
+  if (_officeDeskListenersBound) return;
+  _officeDeskListenersBound = true;
+  const onDeskClick = (ev) => {
+    const card = ev.target && ev.target.closest ? ev.target.closest(".office-desk-card[data-office-role]") : null;
+    if (!card) return;
+    const rid = card.getAttribute("data-office-role");
+    if (!rid) return;
+    _selectedOfficeRole = rid;
+    _officeAutoFollow = false;
+    const af = document.getElementById("office-auto-follow");
+    if (af) af.checked = false;
+    if (_lastOfficeState) {
+      renderVirtualOfficeStage(_lastOfficeState);
+    }
+  };
+  if (pmRow) pmRow.addEventListener("click", onDeskClick);
+  if (floorGrid) floorGrid.addEventListener("click", onDeskClick);
+}
+
+function patchOfficeDeskCardInContainer(container, roleId, roleData, isSelected, isActiveBaton, targetIdx) {
+  const meta = OFFICE_ROLE_UI[roleId] || {
+    badge: roleId.toUpperCase(),
+    shortTitle: (roleData && roleData.title) || roleId,
+  };
+  const rawStatus = String((roleData && roleData.status) || "WAITING").toUpperCase();
+  const isPaused = (roleData && roleData.lifecycle_state === "paused") || rawStatus === "PAUSED";
+  let stateCls = "";
+  let statusText = "Waiting";
+  if (isPaused) {
+    stateCls = "paused";
+    statusText = "Paused";
+  } else if (rawStatus === "WORKING") {
+    stateCls = "working";
+    statusText = "Working";
+  } else if (rawStatus === "FALLBACK_CLOUD" || (roleData && roleData.cloud_fallback_used && rawStatus !== "ERROR")) {
+    stateCls = rawStatus === "DONE" ? "done fallback" : "fallback";
+    statusText = rawStatus === "DONE" ? "Done (Cloud)" : "Cloud Fallback";
+  } else if (rawStatus === "DONE") {
+    stateCls = "done";
+    statusText = "Done";
+  } else if (rawStatus === "ERROR") {
+    stateCls = "error";
+    statusText = "Issue";
+  } else if (rawStatus === "SKIPPED") {
+    stateCls = "skipped";
+    statusText = "Skipped";
+  }
+  const pct = Math.max(0, Math.min(100, Number((roleData && roleData.progress_pct) || 0)));
+  const taskLine = (roleData && roleData.current_task) || "Ready at desk";
+  const usedModel = (roleData && (roleData.actual_model_used || roleData.assigned_model)) || "auto";
+  const displayName = (roleData && roleData.title && roleData.custom) ? roleData.title : meta.shortTitle;
+  const activeTicket = (roleData && roleData.active_ticket) ? String(roleData.active_ticket) : "";
+  const sig = `${roleId}|${stateCls}|${statusText}|${pct}|${taskLine}|${usedModel}|${isSelected ? "1" : "0"}|${isActiveBaton ? "1" : "0"}|${activeTicket}|${displayName}`;
+
+  let card = null;
+  for (let i = 0; i < container.children.length; i += 1) {
+    const ch = container.children[i];
+    if (ch && ch.getAttribute && ch.getAttribute("data-office-role") === roleId) {
+      card = ch;
+      break;
+    }
+  }
+
+  if (!card) {
+    const tmp = document.createElement("div");
+    tmp.innerHTML = buildOfficeDeskCardHtml(roleId, roleData, isSelected, isActiveBaton).trim();
+    card = tmp.firstElementChild;
+    if (card) {
+      card.dataset.officeSig = sig;
+      container.appendChild(card);
+    }
+  } else if (card.dataset.officeSig !== sig) {
+    card.dataset.officeSig = sig;
+    card.className = `office-desk-card ${stateCls} ${isSelected ? "selected" : ""}`;
+    const nameEl = card.querySelector(".office-desk-name");
+    if (nameEl && nameEl.textContent !== displayName) nameEl.textContent = displayName;
+    const taskEl = card.querySelector(".office-desk-task");
+    if (taskEl && taskEl.textContent !== taskLine) taskEl.textContent = taskLine;
+    const fillEl = card.querySelector(".office-desk-bar-fill");
+    if (fillEl) fillEl.style.width = `${pct}%`;
+    const pctEl = card.querySelector(".office-desk-pct");
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    const modelEl = card.querySelector(".office-desk-model");
+    if (modelEl) {
+      modelEl.textContent = usedModel;
+      modelEl.title = usedModel;
+    }
+    const ledEl = card.querySelector(".office-desk-led");
+    if (ledEl) ledEl.title = statusText;
+    const topRight = ledEl && ledEl.parentElement;
+    if (topRight) {
+      let tktEl = topRight.querySelector(".office-desk-ticket");
+      if (activeTicket) {
+        if (!tktEl) {
+          tktEl = document.createElement("span");
+          tktEl.className = "office-desk-ticket";
+          tktEl.title = "Checked-out ticket";
+          topRight.insertBefore(tktEl, ledEl);
+        }
+        if (tktEl.textContent !== activeTicket) tktEl.textContent = activeTicket;
+      } else if (tktEl) {
+        tktEl.remove();
+      }
+    }
+    const footerEl = card.querySelector(".office-desk-footer");
+    if (footerEl && footerEl.lastElementChild) {
+      const workingDots = rawStatus === "WORKING" ? `<span class="office-working-dots"></span>` : "";
+      const batonMark = isActiveBaton ? " &bull; Baton" : "";
+      footerEl.lastElementChild.innerHTML = `${escapeHtml(statusText)}${workingDots}${batonMark}`;
+    }
+  }
+
+  if (card && typeof targetIdx === "number" && container.children[targetIdx] !== card) {
+    container.insertBefore(card, container.children[targetIdx] || null);
+  }
+  return card;
+}
+
+function renderVirtualOfficeStage(state, opts = {}) {
   const pmRow = document.getElementById("office-pm-row");
   const floorGrid = document.getElementById("office-floor-grid");
   if (!pmRow || !floorGrid || !state) return;
 
   _lastOfficeState = state;
+  ensureOfficeDeskListeners(pmRow, floorGrid);
+
   const statusUpper = String(state.status || "IDLE").toUpperCase();
   const isRunning = statusUpper === "RUNNING";
   const activeRole = state.active_role || "project_manager";
@@ -10804,17 +11774,15 @@ function renderVirtualOfficeStage(state) {
 
   const badgeEl = document.getElementById("office-overall-status");
   if (badgeEl) {
-    badgeEl.textContent = statusUpper;
-    badgeEl.className = "office-live-badge";
-    if (statusUpper === "RUNNING") badgeEl.classList.add("running");
-    else if (statusUpper === "COMPLETED") badgeEl.classList.add("completed");
-    else if (statusUpper === "FAILED" || statusUpper === "CANCELLED") badgeEl.classList.add("failed");
+    if (badgeEl.textContent !== statusUpper) badgeEl.textContent = statusUpper;
+    const nextCls = `office-live-badge${statusUpper === "RUNNING" ? " running" : (statusUpper === "COMPLETED" ? " completed" : ((statusUpper === "FAILED" || statusUpper === "CANCELLED") ? " failed" : ""))}`;
+    if (badgeEl.className !== nextCls) badgeEl.className = nextCls;
   }
 
   const pct = Math.max(0, Math.min(100, Number(state.overall_progress_pct || 0)));
   const pctEl = document.getElementById("office-overall-pct");
   const barEl = document.getElementById("office-overall-bar-fill");
-  if (pctEl) pctEl.textContent = `${pct}%`;
+  if (pctEl && pctEl.textContent !== `${pct}%`) pctEl.textContent = `${pct}%`;
   if (barEl) {
     barEl.style.width = `${pct}%`;
     barEl.classList.toggle("running", isRunning);
@@ -10830,44 +11798,88 @@ function renderVirtualOfficeStage(state) {
     const pol = state.execution_policy;
     const availGb = pol.avail_ram_mb > 0 ? ` · ${(pol.avail_ram_mb / 1024).toFixed(1)} GB Free` : "";
     const cloudTxt = pol.cloud_fallback_available ? " · Cloud Overflow On" : " · Local Only";
-    policyEl.textContent = `${pol.mode === "parallel_local" ? "Parallel Ready" : "Sequential RAM-Safe"}${availGb}${cloudTxt}`;
-    policyEl.title = pol.reason || "";
+    const nextPolText = `${pol.mode === "parallel_local" ? "Parallel Ready" : "Sequential RAM-Safe"}${availGb}${cloudTxt}`;
+    if (policyEl.textContent !== nextPolText) policyEl.textContent = nextPolText;
+    if (policyEl.title !== (pol.reason || "")) policyEl.title = pol.reason || "";
     policyEl.classList.toggle("cloud-ready", Boolean(pol.cloud_fallback_available));
   }
 
   const batonEl = document.getElementById("office-baton-label");
   if (batonEl) {
     const activeMeta = (OFFICE_ROLE_UI[activeRole] || {}).shortTitle || activeRole;
+    let nextBaton = "Ready — assign a project goal above or click any desk to inspect";
     if (isRunning) {
       const rTask = ((state.roles || {})[activeRole] || {}).current_task || "Working...";
-      batonEl.textContent = `Currently with ${activeMeta}: ${rTask}`;
+      nextBaton = `Currently with ${activeMeta}: ${rTask}`;
     } else if (statusUpper === "COMPLETED") {
-      batonEl.textContent = "All assigned engineering steps finished & synced.";
+      nextBaton = "All assigned engineering steps finished & synced.";
     } else if (statusUpper === "FAILED" || statusUpper === "CANCELLED") {
-      batonEl.textContent = state.error ? `Stopped: ${state.error}` : `Sprint ${statusUpper.toLowerCase()}.`;
-    } else {
-      batonEl.textContent = "Ready — assign a project goal above or click any desk to inspect";
+      nextBaton = state.error ? `Stopped: ${state.error}` : `Sprint ${statusUpper.toLowerCase()}.`;
     }
+    if (batonEl.textContent !== nextBaton) batonEl.textContent = nextBaton;
   }
 
-  const roles = state.roles || {};
-  pmRow.innerHTML = buildOfficeDeskCardHtml(
+  const orgChartSnap = (state.office_control && state.office_control.org_chart) || state.org_chart ||
+    (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.org_chart) || null;
+  const roles = { ...(state.roles || {}) };
+  if (orgChartSnap && typeof orgChartSnap === "object") {
+    Object.entries(orgChartSnap).forEach(([rid, orgMeta]) => {
+      if (!roles[rid] && orgMeta && typeof orgMeta === "object") {
+        const lifecycle = String(orgMeta.lifecycle_state || "ready");
+        roles[rid] = {
+          role: rid,
+          title: String(orgMeta.title || rid.replace(/[_\-]+/g, " ")),
+          badge: String(orgMeta.badge || rid.slice(0, 2).toUpperCase()),
+          status: lifecycle === "paused" ? "PAUSED" : "WAITING",
+          progress_pct: 0,
+          assigned_model: "auto",
+          current_task: lifecycle === "paused" ? "Paused via Org Control Plane" : "Hired on roster (standby)",
+          thoughts: [],
+          artifacts: [],
+          reports_to: orgMeta.reports_to || "project_manager",
+          charter: String(orgMeta.charter || ""),
+          desired_skills: Array.isArray(orgMeta.desired_skills) ? orgMeta.desired_skills : [],
+          lifecycle_state: lifecycle,
+          custom: Boolean(orgMeta.custom !== false),
+        };
+      }
+    });
+  }
+  syncOfficeRosterSelectors(orgChartSnap || roles);
+
+  patchOfficeDeskCardInContainer(
+    pmRow,
     "project_manager",
     roles.project_manager || {},
     _selectedOfficeRole === "project_manager",
-    activeRole === "project_manager" && isRunning
+    activeRole === "project_manager" && isRunning,
+    0
   );
+  Array.from(pmRow.children).forEach((ch) => {
+    if (ch.getAttribute && ch.getAttribute("data-office-role") !== "project_manager") {
+      ch.remove();
+    }
+  });
 
   const extraRoles = Object.keys(roles).filter((rid) => rid !== "project_manager" && !OFFICE_DESK_ORDER.includes(rid));
   const floorOrder = OFFICE_DESK_ORDER.concat(extraRoles);
-  floorGrid.innerHTML = floorOrder.map((rid) =>
-    buildOfficeDeskCardHtml(
+  const floorOrderSet = new Set(floorOrder);
+  floorOrder.forEach((rid, idx) => {
+    patchOfficeDeskCardInContainer(
+      floorGrid,
       rid,
       roles[rid] || {},
       _selectedOfficeRole === rid,
-      activeRole === rid && isRunning
-    )
-  ).join("");
+      activeRole === rid && isRunning,
+      idx
+    );
+  });
+  Array.from(floorGrid.children).forEach((ch) => {
+    const rid = ch.getAttribute && ch.getAttribute("data-office-role");
+    if (!rid || !floorOrderSet.has(rid)) {
+      ch.remove();
+    }
+  });
 
   const bud = state.budget || (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.budget) || {};
   const bTextEl = document.getElementById("office-budget-text");
@@ -10882,7 +11894,8 @@ function renderVirtualOfficeStage(state) {
     const bStat = String(bud.status || "healthy").toLowerCase();
     const isWarn = bStat.startsWith("warning");
     const isHold = Boolean(bud.paused_hold) || bStat.startsWith("paused");
-    bTextEl.textContent = `${cUsed} / ${cLim} calls · ${Math.round(tUsed / 1000)}k / ${Math.round(tBud / 1000)}k est. tok (${util}%)`;
+    const nextBudText = `${cUsed} / ${cLim} calls · ${Math.round(tUsed / 1000)}k / ${Math.round(tBud / 1000)}k est. tok (${util}%)`;
+    if (bTextEl.textContent !== nextBudText) bTextEl.textContent = nextBudText;
     if (bFillEl) {
       bFillEl.style.width = `${util}%`;
       bFillEl.className = `office-budget-fill ${isHold ? "exceeded" : (isWarn ? "warning" : "")}`;
@@ -10892,27 +11905,35 @@ function renderVirtualOfficeStage(state) {
       bPillEl.className = `office-budget-pill ${isHold ? "exceeded" : (isWarn ? "warning" : "")}`;
     }
   }
-  renderOfficeControlPanes({ tickets: state.tickets || {}, routines: (state.office_control || {}).routines, para_memory: (state.office_control || {}).para || (state.office_control || {}).para_memory });
-
-  document.querySelectorAll(".office-desk-card[data-office-role]").forEach((card) => {
-    card.addEventListener("click", () => {
-      const rid = card.getAttribute("data-office-role");
-      if (!rid) return;
-      _selectedOfficeRole = rid;
-      _officeAutoFollow = false;
-      const af = document.getElementById("office-auto-follow");
-      if (af) af.checked = false;
-      if (_lastOfficeState) {
-        renderVirtualOfficeStage(_lastOfficeState);
-      }
-    });
+  renderOfficeControlPanes({
+    tickets: state.tickets || {},
+    routines: (state.office_control || {}).routines,
+    para_memory: (state.office_control || {}).para || (state.office_control || {}).para_memory,
   });
 
   renderOfficeRoleInspector(state);
-  requestAnimationFrame(() => renderOfficeWires(state.current_handoff || null));
+
+  const handoff = state.current_handoff || null;
+  const handoffKey = handoff
+    ? `${handoff.from_role || ""}|${handoff.to_role || ""}|${handoff.performative || ""}|${String(handoff.label || "").slice(0, 64)}`
+    : "";
+  const layoutKey = floorOrder.join(",");
+  if (opts.forceWires || handoffKey !== _lastOfficeWireHandoffKey || layoutKey !== _lastOfficeWireLayoutKey) {
+    _lastOfficeWireHandoffKey = handoffKey;
+    _lastOfficeWireLayoutKey = layoutKey;
+    renderOfficeWires(handoff, { force: Boolean(opts.forceWires) });
+  }
 }
 
-async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false) {
+function triggerOfficeResync(runId = "") {
+  if (_officeResyncInFlight) return;
+  _officeResyncInFlight = true;
+  fetchOfficeStatusOnce(runId || _activeOfficeRunId, "", false).finally(() => {
+    _officeResyncInFlight = false;
+  });
+}
+
+async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false, opts = {}) {
   try {
     let url = `${API_BASE}/api/team/status`;
     if (runId) url += `?run_id=${encodeURIComponent(runId)}`;
@@ -10921,14 +11942,15 @@ async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false) 
     if (!res.ok) return null;
     const data = await res.json();
     if (data && data.success) {
-      renderVirtualOfficeStage(data);
       if (data.office_control) {
         _lastOfficeControlSnapshot = { ...(data.office_control || {}), budget: data.budget || (data.office_control || {}).budget };
-        renderOfficeControlPanes({ ...data.office_control, tickets: data.tickets });
       }
-      if (!fromPoll && data.run_id && data.status === "RUNNING") {
-        _activeOfficeRunId = data.run_id;
-        ensureOfficePolling(data.run_id, "");
+      if (!fromPoll) {
+        applyOfficeStatusSnapshot(data, { fromFullFetch: true, silentRender: Boolean(opts.silentRender) });
+        if (data.run_id && data.status === "RUNNING") {
+          _activeOfficeRunId = data.run_id;
+          ensureOfficePolling(data.run_id, "");
+        }
       }
       return data;
     }
@@ -10938,16 +11960,109 @@ async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false) 
   return null;
 }
 
-function applyOfficeStatusSnapshot(snap) {
+function mergeOfficeDeltaIntoState(delta) {
+  const runId = delta.run_id || "";
+  const incomingSeq = Number(delta.seq || 0);
+  const sameRun = Boolean(_lastOfficeState && (!runId || !_lastOfficeState.run_id || _lastOfficeState.run_id === runId));
+
+  if (sameRun && incomingSeq > 0 && _lastOfficeSeq > 0) {
+    if (incomingSeq <= _lastOfficeSeq) {
+      return { ignored: true, state: _lastOfficeState, hasNewMessages: false };
+    }
+    if (incomingSeq > _lastOfficeSeq + 1) {
+      triggerOfficeResync(runId);
+    }
+  } else if (!sameRun && runId && incomingSeq > 1) {
+    triggerOfficeResync(runId);
+  }
+
+  const base = sameRun && _lastOfficeState
+    ? _lastOfficeState
+    : {
+        run_id: runId,
+        status: delta.status || "RUNNING",
+        overall_progress_pct: Number(delta.overall_progress_pct || 0),
+        active_role: delta.active_role || "project_manager",
+        current_handoff: null,
+        execution_policy: (_lastOfficeState && _lastOfficeState.execution_policy) || {},
+        roles: {},
+        tickets: (_lastOfficeState && _lastOfficeState.tickets) || {},
+        budget: (_lastOfficeState && _lastOfficeState.budget) || {},
+        office_control: (_lastOfficeState && _lastOfficeState.office_control) || _lastOfficeControlSnapshot || {},
+        messages: [],
+      };
+
+  const merged = { ...base };
+  const scalarKeys = [
+    "run_id",
+    "seq",
+    "status",
+    "overall_progress_pct",
+    "active_role",
+    "current_handoff",
+    "execution_policy",
+    "task",
+    "cowork_task_id",
+    "error",
+    "updated_at",
+    "tickets",
+    "budget",
+    "office_control",
+    "plan",
+    "specialist_assets",
+    "code_updates",
+    "qa_verdict",
+    "explorer_findings",
+    "citations",
+    "critical_files",
+    "debug_report",
+  ];
+  scalarKeys.forEach((k) => {
+    if (Object.prototype.hasOwnProperty.call(delta, k)) {
+      merged[k] = delta[k];
+    }
+  });
+
+  const roleUpdates = (delta.roles_patch && typeof delta.roles_patch === "object")
+    ? delta.roles_patch
+    : ((delta.roles && typeof delta.roles === "object") ? delta.roles : null);
+  if (roleUpdates) {
+    merged.roles = { ...(base.roles || {}) };
+    Object.keys(roleUpdates).forEach((rid) => {
+      merged.roles[rid] = roleUpdates[rid];
+    });
+  }
+
+  let hasNewMessages = false;
+  if (Array.isArray(delta.messages_append) && delta.messages_append.length > 0) {
+    const existingMsgs = Array.isArray(base.messages) ? base.messages.slice() : [];
+    const seen = new Set(existingMsgs.map((m) => (m && m.id !== undefined ? `id:${m.id}` : JSON.stringify(m))));
+    delta.messages_append.forEach((m) => {
+      const key = m && m.id !== undefined ? `id:${m.id}` : JSON.stringify(m);
+      if (!seen.has(key)) {
+        seen.add(key);
+        existingMsgs.push(m);
+        hasNewMessages = true;
+      }
+    });
+    merged.messages = existingMsgs.length > 200 ? existingMsgs.slice(-200) : existingMsgs;
+  } else if (Array.isArray(delta.messages) && delta.messages.length > 0) {
+    merged.messages = delta.messages;
+    hasNewMessages = true;
+  }
+
+  if (delta.revisions && typeof delta.revisions === "object") {
+    _lastOfficeRevisions = { ..._lastOfficeRevisions, ...delta.revisions };
+    merged.revisions = { ..._lastOfficeRevisions };
+  }
+
+  if (runId) _lastOfficeRunId = runId;
+  if (incomingSeq > 0) _lastOfficeSeq = incomingSeq;
+  return { ignored: false, state: merged, hasNewMessages };
+}
+
+function updateCurrentDeliverablesFromSnap(snap) {
   if (!snap || typeof snap !== "object") return;
-  renderVirtualOfficeStage(snap);
-  if (snap.office_control) {
-    _lastOfficeControlSnapshot = { ...(snap.office_control || {}), budget: snap.budget || (snap.office_control || {}).budget };
-    renderOfficeControlPanes({ ...snap.office_control, tickets: snap.tickets });
-  }
-  if (Array.isArray(snap.messages) && snap.messages.length > 0 && teamActivityFeed) {
-    renderTeamMessages(snap.messages);
-  }
   if (snap.plan || snap.explorer_findings || snap.specialist_assets || snap.qa_verdict || (snap.code_updates && Object.keys(snap.code_updates).length > 0)) {
     currentDeliverables = {
       plan: snap.plan || currentDeliverables.plan || "",
@@ -10960,25 +12075,80 @@ function applyOfficeStatusSnapshot(snap) {
       debug_report: snap.debug_report || currentDeliverables.debug_report || {},
     };
   }
-  const st = String(snap.status || "").toUpperCase();
-  if (st === "RUNNING" && snap.run_id && !_activeOfficeSubscription) {
-    _activeOfficeRunId = snap.run_id;
-    ensureOfficePolling(snap.run_id, "");
+}
+
+function applyOfficeStatusSnapshot(snap, opts = {}) {
+  if (!snap || typeof snap !== "object") return;
+  let merged = snap;
+  let hasNewMessages = false;
+
+  if (snap.delta === true) {
+    const res = mergeOfficeDeltaIntoState(snap);
+    if (res.ignored) return;
+    merged = res.state;
+    hasNewMessages = res.hasNewMessages;
+  } else {
+    merged = snap;
+    if (snap.run_id) _lastOfficeRunId = snap.run_id;
+    if (typeof snap.seq === "number") _lastOfficeSeq = snap.seq;
+    if (snap.revisions && typeof snap.revisions === "object") {
+      _lastOfficeRevisions = { ..._lastOfficeRevisions, ...snap.revisions };
+    }
+    hasNewMessages = Array.isArray(snap.messages) && snap.messages.length > 0;
+  }
+
+  _lastOfficeState = merged;
+  if (merged.office_control) {
+    _lastOfficeControlSnapshot = { ...(merged.office_control || {}), budget: merged.budget || (merged.office_control || {}).budget };
+  }
+
+  updateCurrentDeliverablesFromSnap(merged);
+
+  if (!opts.silentRender) {
+    scheduleVirtualOfficeRender({ messages: hasNewMessages });
+  }
+
+  const st = String(merged.status || "").toUpperCase();
+  if (st === "RUNNING" && merged.run_id && !_activeOfficeSubscription) {
+    _activeOfficeRunId = merged.run_id;
+    ensureOfficePolling(merged.run_id, "");
   } else if (st === "COMPLETED" || st === "FAILED" || st === "CANCELLED") {
     const sub = _activeOfficeSubscription;
     const expectedRunId = sub ? (sub.runId || (sub.taskId ? `cowork_${sub.taskId}` : "")) : "";
-    if (!expectedRunId || !snap.run_id || snap.run_id === expectedRunId) {
+    if (!expectedRunId || !merged.run_id || merged.run_id === expectedRunId) {
       _activeOfficeSubscription = null;
       _officeFallbackPoller.stop();
       _activeOfficeRunId = "";
       if (btnRunTeam) btnRunTeam.disabled = false;
-      if (st === "COMPLETED") {
-        if (typeof renderDeliverableTab === "function") renderDeliverableTab("plan");
-        if (activeProjectPath && typeof loadProjectFiles === "function") loadProjectFiles(activeProjectPath);
-      }
-      if (typeof loadCoworkData === "function") loadCoworkData();
-      if (sub && typeof sub.onComplete === "function") {
-        sub.onComplete(snap);
+
+      const finishLifecycle = (finalSnap) => {
+        updateCurrentDeliverablesFromSnap(finalSnap);
+        if (st === "COMPLETED") {
+          if (typeof renderDeliverableTab === "function") renderDeliverableTab("plan");
+          if (activeProjectPath && typeof loadProjectFiles === "function") loadProjectFiles(activeProjectPath);
+        }
+        if (typeof loadCoworkData === "function") loadCoworkData();
+        if (sub && typeof sub.onComplete === "function") {
+          sub.onComplete(finalSnap);
+        }
+      };
+
+      const needsFullDeliverables = (
+        st === "COMPLETED" &&
+        snap.delta === true &&
+        !opts.fromFullFetch &&
+        merged.run_id &&
+        !merged.plan &&
+        !merged.qa_verdict &&
+        !(merged.code_updates && Object.keys(merged.code_updates).length > 0) &&
+        typeof fetch === "function"
+      );
+      if (needsFullDeliverables) {
+        fetchOfficeStatusOnce(merged.run_id, "", false, { silentRender: !isVirtualOfficeVisible() })
+          .then((fullSnap) => finishLifecycle(fullSnap || merged))
+          .catch(() => finishLifecycle(merged));
+      } else {
+        finishLifecycle(merged);
       }
     }
   }
@@ -11072,6 +12242,7 @@ async function loadTeamRoster() {
     const data = await res.json();
     if (data.success) {
       teamRosterData = data.roster;
+      syncOfficeRosterSelectors(data.org_chart || data.roster);
       renderTeamRoster(data.roster, data.available_models);
     }
   } catch (err) {
@@ -11131,6 +12302,9 @@ function buildGroupedModelOptionsHtml(selectedValue = "", includeWorkstationDefa
 
 function renderTeamRoster(roster, availableModels) {
   window.__lastTeamRosterState = { roster, availableModels };
+  if (Array.isArray(roster)) {
+    updateTeamRosterHeadingCount(roster.length);
+  }
   teamRosterCards.innerHTML = "";
   roster.forEach((member) => {
     const card = document.createElement("div");
@@ -11187,16 +12361,41 @@ function renderTeamRoster(roster, availableModels) {
 }
 
 function renderTeamMessages(messages) {
-  teamActivityFeed.innerHTML = "";
+  if (!teamActivityFeed) return;
   if (!messages || messages.length === 0) {
+    _renderedFipaRunId = (_lastOfficeState && _lastOfficeState.run_id) || "";
+    _renderedFipaMsgIds.clear();
     teamActivityFeed.innerHTML = `<div class="text-muted feed-placeholder">Sprint completed without agent activity log.</div>`;
     return;
   }
 
-  messages.forEach((msg) => {
+  const runId = (_lastOfficeState && _lastOfficeState.run_id) || "";
+  const firstMsg = messages[0];
+  const firstKey = firstMsg && firstMsg.id !== undefined ? `id:${firstMsg.id}` : `idx:0:${firstMsg && firstMsg.sender}:${firstMsg && firstMsg.timestamp}`;
+  const firstDomCard = teamActivityFeed.querySelector(".fipa-msg-card[data-msg-id]");
+  const needsReset = (
+    (runId && _renderedFipaRunId && runId !== _renderedFipaRunId) ||
+    (firstDomCard && firstDomCard.getAttribute("data-msg-id") !== firstKey)
+  );
+  if (needsReset) {
+    teamActivityFeed.innerHTML = "";
+    _renderedFipaMsgIds.clear();
+  }
+  _renderedFipaRunId = runId;
+
+  const placeholder = teamActivityFeed.querySelector(".feed-placeholder");
+  if (placeholder) placeholder.remove();
+
+  const frag = document.createDocumentFragment();
+  let appendedCount = 0;
+  messages.forEach((msg, idx) => {
+    const key = msg && msg.id !== undefined ? `id:${msg.id}` : `idx:${idx}:${msg && msg.sender}:${msg && msg.timestamp}`;
+    if (_renderedFipaMsgIds.has(key)) return;
+    _renderedFipaMsgIds.add(key);
     const card = document.createElement("div");
     const perf = (msg.performative || "inform").toLowerCase();
     card.className = `fipa-msg-card ${perf}`;
+    card.setAttribute("data-msg-id", key);
     card.innerHTML = `
       <div class="fipa-header">
         <span class="fipa-badge">[${escapeHtml(msg.performative || "INFORM")}]</span>
@@ -11204,9 +12403,14 @@ function renderTeamMessages(messages) {
       </div>
       <div class="fipa-body">${escapeHtml(msg.content)}</div>
     `;
-    teamActivityFeed.appendChild(card);
+    frag.appendChild(card);
+    appendedCount += 1;
   });
-  teamActivityFeed.scrollTop = teamActivityFeed.scrollHeight;
+
+  if (appendedCount > 0) {
+    teamActivityFeed.appendChild(frag);
+    teamActivityFeed.scrollTop = teamActivityFeed.scrollHeight;
+  }
 }
 
 function renderDeliverableTab(tab) {
@@ -11754,6 +12958,7 @@ function renderAgencyDirectory() {
   const frag = document.createDocumentFragment();
   matches.forEach((ag) => {
     const handle = ag.short_alias || ag.id;
+    const staffed = isCatalogAgentStaffed(ag);
     const card = document.createElement("div");
     card.className = "skill-card agency-role-card";
     card.innerHTML = `
@@ -11764,12 +12969,16 @@ function renderAgencyDirectory() {
             <span class="skill-cat font-mono-target">@${escapeHtml(handle)} &bull; ${escapeHtml(ag.division || "")}</span>
           </div>
         </div>
-        <span class="skill-usage-badge agency">${escapeHtml(ag.nexus_role || "specialist")}</span>
+        <div class="flex-center-gap">
+          ${staffed ? `<span class="office-staffed-badge">Staffed</span>` : ""}
+          <span class="skill-usage-badge agency">${escapeHtml(ag.nexus_role || "specialist")}</span>
+        </div>
       </div>
       <div class="skill-desc">${escapeHtml(ag.description || "")}</div>
       <div class="agency-role-actions">
         <button type="button" class="btn btn-primary btn-sm btn-use-agency-chat">@ Use in Chat</button>
         <button type="button" class="btn btn-secondary btn-sm btn-activate-agency-skill">Activate as Skill</button>
+        <button type="button" class="btn btn-secondary btn-sm btn-hire-agency-office" ${staffed ? "disabled" : ""}>${staffed ? "Staffed in Office" : "Hire to Office"}</button>
       </div>
     `;
     card.querySelector(".btn-use-agency-chat").addEventListener("click", () => {
@@ -11803,6 +13012,37 @@ function renderAgencyDirectory() {
       } catch (err) {
         showToast(`Failed to activate: ${err.message}`, "error");
         btn.disabled = false;
+      }
+    });
+    card.querySelector(".btn-hire-agency-office").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = "Hiring...";
+      const payload = buildCatalogHirePayload(ag, "project_manager");
+      try {
+        const res = await fetch(`${API_BASE}/api/team/hire`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (d.success) {
+          if (d.org_chart) syncOfficeRosterSelectors(d.org_chart);
+          showToast(`Added ${payload.title} to the Virtual Software Office.`, "success", "Specialist Hired");
+          btn.textContent = "Staffed in Office";
+          btn.disabled = true;
+          renderAgencyDirectory();
+          await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
+        } else {
+          showToast(d.error || "Failed to hire specialist into office.", "error");
+          btn.disabled = false;
+          btn.textContent = "Hire to Office";
+        }
+      } catch (err) {
+        showToast(`Failed to hire specialist: ${err.message}`, "error");
+        btn.disabled = false;
+        btn.textContent = "Hire to Office";
       }
     });
     frag.appendChild(card);
@@ -13137,11 +14377,13 @@ function renderSkillsList(skills) {
       : (SVG_ICONS.zap || SVG_ICONS.shield);
     const isCore = ["internet", "factcheck", "ai_team", "project_workspace", "image_gen", "antigravity", "router"].includes(skill.id);
     const isCustom = !isCore;
-    const deleteBtnHtml = isCustom ? `
-      <button type="button" class="btn btn-secondary btn-icon-only btn-sm btn-delete-plugin" data-id="${escapeHtml(skill.id)}" title="Delete plugin">
-        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-      </button>
-    ` : '';
+    const deleteBtnHtml = isCustom ? renderAccessibleIconButtonHtml({
+      label: `Delete plugin ${skill.name || skill.id || ""}`.trim(),
+      title: "Delete plugin",
+      className: "btn btn-secondary btn-icon-only btn-sm btn-delete-plugin",
+      attrs: { "data-id": skill.id },
+      iconHtml: `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`,
+    }) : '';
 
     const trustScore = Number.isFinite(skill.trust_score) ? skill.trust_score : 100;
     const trustBadge = skill.trust_badge || "CORE";
@@ -14037,12 +15279,6 @@ function setupModels() {
     });
   }
 
-  if (floatingDownloadWidget) {
-    floatingDownloadWidget.addEventListener("click", () => {
-      reopenDownloadingModal();
-    });
-  }
-
   if (btnModelsStripExpand) {
     btnModelsStripExpand.addEventListener("click", reopenDownloadingModal);
   }
@@ -14551,6 +15787,12 @@ function renderInstalledModels(models) {
   }
 
   managedModels.forEach((m) => {
+    const residentInfo = getResidentModelEntry(m.name, _latestMemoryStatus);
+    const isResident = Boolean(residentInfo);
+    const vramLabel = (residentInfo && Number(residentInfo.vram_mb || 0) > 0)
+      ? `${(Number(residentInfo.vram_mb) / 1024).toFixed(1)} GB VRAM`
+      : "";
+
     const card = document.createElement("div");
     card.className = `model-card ${m.is_active ? "active" : ""}`;
     const isExternal = !!m.is_external;
@@ -14562,6 +15804,8 @@ function renderInstalledModels(models) {
     if (m.arch) metaParts.push(m.arch);
     if (isExternal) metaParts.push("Imported");
     if (m.native_ctx) metaParts.push(`Context ${m.native_ctx}`);
+
+    if (vramLabel) metaParts.push(vramLabel);
 
     const statusBadge = m.is_active
       ? `<span class="active-badge">Active</span>`
@@ -14577,13 +15821,20 @@ function renderInstalledModels(models) {
     card.innerHTML = `
       <div class="model-card-header">
         <span class="model-name font-mono-target">${escapeHtml(m.name)}</span>
-        ${statusBadge}
+        <div class="model-card-badges">
+          ${isResident ? `<span class="resident-badge" title="${escapeHtml(vramLabel || "Loaded in GPU/RAM memory")}">Resident</span>` : ""}
+          ${statusBadge}
+        </div>
       </div>
       <div class="model-meta font-mono-target">
         <span>${escapeHtml(metaParts.join(" · "))}</span>
       </div>
       <div class="model-actions">
         ${!m.is_active ? `<button class="btn btn-primary btn-sm btn-activate-model" data-name="${escapeHtml(m.name)}">Activate</button>` : ""}
+        ${isResident ? `<button class="btn btn-secondary btn-sm btn-unload-model" data-name="${escapeHtml(m.name)}" title="Unload this model from VRAM without uninstalling from disk">
+          <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 5 5 14 19 14 12 5"></polygon><line x1="5" x2="19" y1="19" y2="19"></line></svg>
+          <span>Unload</span>
+        </button>` : ""}
         ${removeBtnHtml}
       </div>
     `;
@@ -14592,6 +15843,18 @@ function renderInstalledModels(models) {
     if (actBtn) {
       actBtn.addEventListener("click", async () => {
         await switchModel(m.name);
+      });
+    }
+
+    const unloadBtn = card.querySelector(".btn-unload-model");
+    if (unloadBtn) {
+      unloadBtn.addEventListener("click", async () => {
+        await ejectResidentModel({
+          model: m.name,
+          engine: (residentInfo && residentInfo.engine) || "ollama",
+          ejectAll: false,
+          triggerBtn: unloadBtn,
+        });
       });
     }
 
@@ -15015,6 +16278,16 @@ function focusInitialCustomModelItem(preferLast = false) {
   focusCustomModelItem(activeOpt || items[0]);
 }
 
+let customModelMenuController = null;
+
+function setProviderSubmenuExpanded(provItem, expanded) {
+  if (!provItem) return;
+  const row = provItem.querySelector(".cmd-provider-row");
+  if (row) {
+    row.setAttribute("aria-expanded", expanded ? "true" : "false");
+  }
+}
+
 function activateCustomModelOption(optEl) {
   if (!optEl) return;
   if (optEl.classList.contains("is-offline-disabled") || optEl.getAttribute("aria-disabled") === "true") {
@@ -15023,7 +16296,7 @@ function activateCustomModelOption(optEl) {
   }
   const val = optEl.getAttribute("data-value");
   if (val) {
-    selectCustomModel(val);
+    selectCustomModel(val, { restoreFocus: true });
   }
 }
 
@@ -15034,100 +16307,156 @@ function setupCustomModelDropdown() {
   if (trigger._boundCustomModelDropdown) return;
   trigger._boundCustomModelDropdown = true;
 
+  const modelsCol = document.getElementById("cmd-models-col") || menu;
   const isMenuClosed = () =>
     menu.classList.contains("hidden") ||
     menu.hasAttribute("hidden") ||
     (typeof getComputedStyle === "function" && getComputedStyle(menu).display === "none");
 
+  if (window.HugurKeyboardMenu && typeof window.HugurKeyboardMenu.createCompositeMenuController === "function") {
+    customModelMenuController = window.HugurKeyboardMenu.createCompositeMenuController({
+      trigger,
+      menu: modelsCol,
+      itemSelector: '.cmd-option, .cmd-provider-row',
+      submenuTriggerSelector: '.cmd-provider-row[aria-haspopup="menu"]',
+      submenuContainerSelector: '.cmd-provider-item',
+      submenuSelector: '.cmd-submenu[role="menu"]',
+      isOpen: () => !isMenuClosed(),
+      closeOnTab: modelsCol === menu,
+      onOpenMenu: ({ focusMode } = {}) => {
+        openCustomModelMenu({ focusMode: focusMode || "initial" });
+      },
+      onCloseMenu: ({ restoreFocus = false } = {}) => {
+        closeCustomModelMenu({ restoreFocus });
+      },
+      onOpenSubmenu: (pRow) => {
+        const provItem = pRow?.closest(".cmd-provider-item");
+        if (!provItem) return;
+        modelsCol.querySelectorAll(".cmd-provider-item.is-open, .cmd-provider-item.is-hovered").forEach((other) => {
+          if (other !== provItem) {
+            other.classList.remove("is-open", "is-hovered");
+            setProviderSubmenuExpanded(other, false);
+          }
+        });
+        provItem.classList.add("is-open");
+        setProviderSubmenuExpanded(provItem, true);
+        positionProviderSubmenu(provItem);
+      },
+      onCloseSubmenu: (pRow) => {
+        const provItem = pRow?.closest(".cmd-provider-item");
+        if (!provItem) return;
+        provItem.classList.remove("is-open", "is-hovered");
+        setProviderSubmenuExpanded(provItem, false);
+      },
+      onActivateItem: (optEl) => {
+        activateCustomModelOption(optEl);
+      },
+    });
+  }
+
   trigger.addEventListener("click", (e) => {
     e.stopPropagation();
     if (isMenuClosed()) {
-      openCustomModelMenu();
+      openCustomModelMenu({ focusMode: "initial" });
     } else {
-      closeCustomModelMenu();
-    }
-  });
-
-  trigger.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      e.stopPropagation();
-      if (isMenuClosed()) {
-        openCustomModelMenu();
-      }
-      focusInitialCustomModelItem(e.key === "ArrowUp");
-    } else if (e.key === "Enter" || e.key === " ") {
-      if (isMenuClosed()) {
-        e.preventDefault();
-        e.stopPropagation();
-        openCustomModelMenu();
-        focusInitialCustomModelItem(false);
-      }
-    } else if (e.key === "Escape" && !isMenuClosed()) {
-      e.preventDefault();
-      e.stopPropagation();
       closeCustomModelMenu({ restoreFocus: true });
     }
   });
 
-  menu.addEventListener("keydown", (e) => {
-    if (isMenuClosed()) return;
-    const tag = e.target && e.target.tagName ? String(e.target.tagName).toUpperCase() : "";
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      closeCustomModelMenu({ restoreFocus: true });
-      return;
-    }
-    // Let native select/button in the memory column handle its own keys
-    if (tag === "SELECT" || tag === "BUTTON" || tag === "INPUT") {
-      return;
-    }
-    const items = getNavigableCustomModelItems();
-    if (items.length === 0) return;
-    const currentIdx = items.indexOf(document.activeElement);
+  if (!customModelMenuController) {
+    trigger.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isMenuClosed()) {
+          openCustomModelMenu();
+        }
+        focusInitialCustomModelItem(e.key === "ArrowUp");
+      } else if (e.key === "Enter" || e.key === " ") {
+        if (isMenuClosed()) {
+          e.preventDefault();
+          e.stopPropagation();
+          openCustomModelMenu();
+          focusInitialCustomModelItem(false);
+        }
+      } else if (e.key === "Escape" && !isMenuClosed()) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeCustomModelMenu({ restoreFocus: true });
+      }
+    });
 
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      const nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
-      focusCustomModelItem(items[nextIdx]);
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      const prevIdx = currentIdx <= 0 ? items.length - 1 : currentIdx - 1;
-      focusCustomModelItem(items[prevIdx]);
-    } else if (e.key === "Home") {
-      e.preventDefault();
-      focusCustomModelItem(items[0]);
-    } else if (e.key === "End") {
-      e.preventDefault();
-      focusCustomModelItem(items[items.length - 1]);
-    } else if (e.key === "Enter" || e.key === " ") {
-      const focused = document.activeElement;
-      if (focused && focused.classList && focused.classList.contains("cmd-option")) {
+    menu.addEventListener("keydown", (e) => {
+      if (isMenuClosed()) return;
+      const tag = e.target && e.target.tagName ? String(e.target.tagName).toUpperCase() : "";
+      if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        activateCustomModelOption(focused);
-      } else if (focused && focused.classList && focused.classList.contains("cmd-provider-row")) {
+        closeCustomModelMenu({ restoreFocus: true });
+        return;
+      }
+      // Let native select/button in the memory column handle its own keys
+      if (tag === "SELECT" || tag === "BUTTON" || tag === "INPUT") {
+        return;
+      }
+      const items = getNavigableCustomModelItems();
+      if (items.length === 0) return;
+      const currentIdx = items.indexOf(document.activeElement);
+
+      if (e.key === "ArrowDown") {
         e.preventDefault();
-        e.stopPropagation();
-        focused.click();
-        const provItem = focused.closest(".cmd-provider-item");
-        if (provItem && provItem.classList.contains("is-open")) {
-          const firstSubOpt = provItem.querySelector(".cmd-submenu .cmd-option");
-          if (firstSubOpt) focusCustomModelItem(firstSubOpt);
+        const nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
+        focusCustomModelItem(items[nextIdx]);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        const prevIdx = currentIdx <= 0 ? items.length - 1 : currentIdx - 1;
+        focusCustomModelItem(items[prevIdx]);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        focusCustomModelItem(items[0]);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        focusCustomModelItem(items[items.length - 1]);
+      } else if (e.key === "Enter" || e.key === " ") {
+        const focused = document.activeElement;
+        if (focused && focused.classList && focused.classList.contains("cmd-option")) {
+          e.preventDefault();
+          e.stopPropagation();
+          activateCustomModelOption(focused);
+        } else if (focused && focused.classList && focused.classList.contains("cmd-provider-row")) {
+          e.preventDefault();
+          e.stopPropagation();
+          focused.click();
+          const provItem = focused.closest(".cmd-provider-item");
+          if (provItem && provItem.classList.contains("is-open")) {
+            const firstSubOpt = provItem.querySelector(".cmd-submenu .cmd-option");
+            if (firstSubOpt) focusCustomModelItem(firstSubOpt);
+          }
         }
       }
+    });
+  }
+
+  menu.addEventListener("focusout", (e) => {
+    if (isMenuClosed()) return;
+    const nextFocus = e.relatedTarget;
+    if (nextFocus && (menu.contains(nextFocus) || trigger.contains(nextFocus))) {
+      return;
+    }
+    if (nextFocus) {
+      closeCustomModelMenu({ restoreFocus: false });
     }
   });
 
   document.addEventListener("click", (e) => {
-    if (!menu.contains(e.target) && !trigger.contains(e.target)) {
-      closeCustomModelMenu();
+    if (!isMenuClosed() && !menu.contains(e.target) && !trigger.contains(e.target)) {
+      closeCustomModelMenu({ restoreFocus: false });
     }
   });
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !isMenuClosed()) {
+      e.preventDefault();
       closeCustomModelMenu({ restoreFocus: true });
     }
   });
@@ -15172,7 +16501,7 @@ function positionUnifiedPopover() {
   menu.style.maxHeight = `${availH}px`;
 }
 
-function openCustomModelMenu() {
+function openCustomModelMenu(options = {}) {
   const trigger = document.getElementById("custom-model-trigger");
   const menu = document.getElementById("custom-model-menu");
   if (!menu || !trigger) return;
@@ -15181,6 +16510,17 @@ function openCustomModelMenu() {
   menu.removeAttribute("hidden");
   trigger.classList.add("is-open");
   trigger.setAttribute("aria-expanded", "true");
+  if (customModelMenuController) {
+    customModelMenuController.syncRovingTabindex();
+    const focusMode = options.focusMode || "initial";
+    if (focusMode === "first") {
+      customModelMenuController.focusFirstItem();
+    } else if (focusMode === "last") {
+      customModelMenuController.focusLastItem();
+    } else if (focusMode !== "none") {
+      customModelMenuController.focusInitialItem();
+    }
+  }
 
   // Refresh live memory status (with top external apps) and model fit matrix on open
   refreshMemoryOptimizerPill(true);
@@ -15199,11 +16539,7 @@ function closeCustomModelMenu(options = {}) {
   menu.querySelectorAll(".cmd-provider-item.is-open, .cmd-provider-item.is-hovered").forEach((item) => {
     item.classList.remove("is-open");
     item.classList.remove("is-hovered");
-    const row = item.querySelector(".cmd-provider-row");
-    if (row) row.setAttribute("aria-expanded", "false");
-  });
-  menu.querySelectorAll(".cmd-option.is-kb-focused, .cmd-provider-row.is-kb-focused").forEach((el) => {
-    el.classList.remove("is-kb-focused");
+    setProviderSubmenuExpanded(item, false);
   });
   if (options && options.restoreFocus && wasOpen && typeof trigger.focus === "function") {
     trigger.focus();
@@ -15329,7 +16665,7 @@ function updateTriggerLabel(labelText) {
   updateUnifiedHeaderTrigger();
 }
 
-function selectCustomModel(modelValue) {
+function selectCustomModel(modelValue, options = {}) {
   if (!headerModelSelect) return;
   const isOffline = (toggleInternet && !toggleInternet.checked);
   if (isOffline) {
@@ -15345,7 +16681,7 @@ function selectCustomModel(modelValue) {
   headerModelSelect.value = modelValue;
   activeModel = modelValue;
   headerModelSelect.dispatchEvent(new Event("change"));
-  closeCustomModelMenu();
+  closeCustomModelMenu({ restoreFocus: options.restoreFocus !== false });
   populateModelSelectors(availableModels);
 }
 
@@ -15394,7 +16730,7 @@ function populateModelSelectors(models) {
     { value: "fusion", label: "Fusion (Multi-Model Synthesis)" },
   ];
 
-  let stratHtml = `<div class="cmd-group"><div class="cmd-group-title">Strategy Presets</div>`;
+  let stratHtml = `<div class="cmd-group" role="group" aria-label="Strategy Presets"><div class="cmd-group-title" aria-hidden="true">Strategy Presets</div>`;
   virtualModels.forEach((vm) => {
     const opt = document.createElement("option");
     opt.value = vm.value;
@@ -15409,11 +16745,11 @@ function populateModelSelectors(models) {
     grpStrategies.appendChild(opt);
 
     stratHtml += `
-      <div class="cmd-option ${isAct ? 'is-active' : ''}" role="option" tabindex="-1" aria-selected="${isAct ? 'true' : 'false'}" data-value="${escapeHtml(vm.value)}">
+      <div class="cmd-option ${isAct ? 'is-active' : ''}" role="menuitemradio" aria-checked="${isAct ? 'true' : 'false'}" tabindex="-1" data-value="${escapeHtml(vm.value)}">
         <div class="cmd-opt-main">
           <span class="cmd-opt-name">${escapeHtml(vm.label)}</span>
         </div>
-        ${isAct ? '<svg class="cmd-check-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
+        ${isAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
       </div>
     `;
   });
@@ -15431,6 +16767,7 @@ function populateModelSelectors(models) {
     if (hasKeys && modelsList.length > 0) {
       const grpProv = document.createElement("optgroup");
       const provTitle = prov.name || prov.id.toUpperCase();
+      const submenuId = `cmd-submenu-${String(prov.id || "provider").replace(/[^a-zA-Z0-9_-]/g, "_")}`;
       grpProv.label = `${provTitle} (${isZeroKey && !prov.key_count ? 'Zero-Key Cloud' : 'Cloud'}${isOffline ? ' - Offline' : ''})`;
 
       let subItemsHtml = "";
@@ -15453,13 +16790,14 @@ function populateModelSelectors(models) {
         }
         grpProv.appendChild(opt);
 
+        const optTitle = isOffline ? "Offline Mode: Cloud model disabled" : mName;
         subItemsHtml += `
-          <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" role="option" tabindex="-1" aria-selected="${isAct ? 'true' : 'false'}" ${isOffline ? 'aria-disabled="true"' : ''} data-value="${escapeHtml(mName)}" title="${escapeHtml(isOffline ? 'Offline Mode: Cloud model disabled' : mName)}" ${isOffline ? 'style="opacity: 0.4; pointer-events: none;"' : ''}>
+          <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" role="menuitemradio" aria-checked="${isAct ? 'true' : 'false'}" ${isOffline ? 'aria-disabled="true"' : ''} tabindex="-1" data-value="${escapeHtml(mName)}" title="${escapeHtml(optTitle)}">
             <div class="cmd-opt-main">
               <span class="cmd-opt-name">${escapeHtml(mName)}</span>
               <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}${isOffline ? ' (Offline)' : ''}</span>
             </div>
-            ${isAct ? '<svg class="cmd-check-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
+            ${isAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
           </div>
         `;
       });
@@ -15473,17 +16811,17 @@ function populateModelSelectors(models) {
           : "● Connected";
       cloudHtml += `
         <div class="cmd-provider-item ${provHasActiveModel ? 'has-active-child' : ''}" data-provider-id="${escapeHtml(prov.id)}" ${isOffline ? 'style="opacity: 0.55;"' : ''}>
-          <div class="cmd-provider-row" role="button" tabindex="0" aria-expanded="false">
+          <div class="cmd-provider-row" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="${escapeHtml(submenuId)}" tabindex="-1">
             <div class="cmd-provider-left">
-              <span class="cmd-provider-bullet"></span>
+              <span class="cmd-provider-bullet" aria-hidden="true"></span>
               <span class="cmd-provider-title">${escapeHtml(provTitle)}</span>
               <span class="cmd-count-badge">${modelsList.length}</span>
             </div>
-            <svg class="cmd-flyout-arrow" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"></polyline></svg>
+            <svg class="cmd-flyout-arrow" aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"></polyline></svg>
           </div>
-          <!-- Flyout Submenu on Hover or Click! -->
-          <div class="cmd-submenu">
-            <div class="cmd-submenu-header">
+          <!-- Flyout Submenu on Hover, Click, or ArrowRight -->
+          <div class="cmd-submenu" id="${escapeHtml(submenuId)}" role="menu" aria-label="${escapeHtml(provTitle)} Models">
+            <div class="cmd-submenu-header" aria-hidden="true">
               <span>${escapeHtml(provTitle)} Models</span>
               <span class="cmd-active-key-dot" title="${isOffline ? 'Offline - Disconnected' : statusDotText}">${statusDotText}</span>
             </div>
@@ -15521,13 +16859,14 @@ function populateModelSelectors(models) {
       }
       grpCloud.appendChild(opt);
 
+      const customOptTitle = isOffline ? "Offline Mode: Custom endpoint disabled" : cm.model_name;
       customSubHtml += `
-        <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" role="option" tabindex="-1" aria-selected="${isAct ? 'true' : 'false'}" ${isOffline ? 'aria-disabled="true"' : ''} data-value="${escapeHtml(cm.model_name)}" ${isOffline ? 'style="opacity: 0.4; pointer-events: none;" title="Offline Mode: Custom endpoint disabled"' : ''}>
+        <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" role="menuitemradio" aria-checked="${isAct ? 'true' : 'false'}" ${isOffline ? 'aria-disabled="true"' : ''} tabindex="-1" data-value="${escapeHtml(cm.model_name)}" title="${escapeHtml(customOptTitle)}">
           <div class="cmd-opt-main">
             <span class="cmd-opt-name">${escapeHtml(cm.model_name)}</span>
             <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}${isOffline ? ' (Offline)' : ''}</span>
           </div>
-          ${isAct ? '<svg class="cmd-check-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
+          ${isAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
         </div>
       `;
     });
@@ -15535,16 +16874,16 @@ function populateModelSelectors(models) {
 
     cloudHtml += `
       <div class="cmd-provider-item" data-provider-id="custom" ${isOffline ? 'style="opacity: 0.55;"' : ''}>
-        <div class="cmd-provider-row" role="button" tabindex="0" aria-expanded="false">
+        <div class="cmd-provider-row" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="cmd-submenu-custom" tabindex="-1">
           <div class="cmd-provider-left">
-            <span class="cmd-provider-bullet custom"></span>
+            <span class="cmd-provider-bullet custom" aria-hidden="true"></span>
             <span class="cmd-provider-title">Custom Endpoints</span>
             <span class="cmd-count-badge">${cloudList.length}</span>
           </div>
-          <svg class="cmd-flyout-arrow" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"></polyline></svg>
+          <svg class="cmd-flyout-arrow" aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"></polyline></svg>
         </div>
-        <div class="cmd-submenu">
-          <div class="cmd-submenu-header">
+        <div class="cmd-submenu" id="cmd-submenu-custom" role="menu" aria-label="Custom Cloud Endpoints">
+          <div class="cmd-submenu-header" aria-hidden="true">
             <span>Custom Cloud Endpoints</span>
             <span class="cmd-active-key-dot" title="${isOffline ? 'Offline - Disconnected' : 'Connected'}">${isOffline ? '● Offline (Disabled)' : '● Connected'}</span>
           </div>
@@ -15561,7 +16900,7 @@ function populateModelSelectors(models) {
   if (models && models.length > 0) {
     const grpLocal = document.createElement("optgroup");
     grpLocal.label = "Local Installed Models (Ollama)";
-    localHtml += `<div class="cmd-group"><div class="cmd-group-title">Local Installed Models (Ollama)</div>`;
+    localHtml += `<div class="cmd-group" role="group" aria-label="Local Installed Models (Ollama)"><div class="cmd-group-title" aria-hidden="true">Local Installed Models (Ollama)</div>`;
 
     models.forEach((m) => {
       const opt = document.createElement("option");
@@ -15587,10 +16926,10 @@ function populateModelSelectors(models) {
         : `<span class="cmd-fit-badge">${escapeHtml(badge.label)}</span>`;
 
       localHtml += `
-        <div class="cmd-option is-local-model ${isAct ? 'is-active' : ''}" role="option" tabindex="-1" aria-selected="${isAct ? 'true' : 'false'}" data-value="${escapeHtml(m.name)}">
+        <div class="cmd-option is-local-model ${isAct ? 'is-active' : ''}" role="menuitemradio" aria-checked="${isAct ? 'true' : 'false'}" tabindex="-1" data-value="${escapeHtml(m.name)}">
           <div class="cmd-local-left">
             <span class="cmd-local-check-slot">
-              ${isAct ? '<svg class="cmd-check-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
+              ${isAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
             </span>
             <div class="cmd-local-meta">
               <span class="cmd-opt-name">${escapeHtml(m.name)}</span>
@@ -15611,11 +16950,11 @@ function populateModelSelectors(models) {
   if (modelsColEl) {
     let fullMenuHtml = "";
     if (localHtml) {
-      fullMenuHtml += `${localHtml}<div class="cmd-divider"></div>`;
+      fullMenuHtml += `${localHtml}<div class="cmd-divider" role="separator"></div>`;
     }
     fullMenuHtml += stratHtml;
     if (cloudHtml) {
-      fullMenuHtml += `<div class="cmd-divider"></div><div class="cmd-group"><div class="cmd-group-title">Cloud AI Providers (Hover / Click)</div>${cloudHtml}</div>`;
+      fullMenuHtml += `<div class="cmd-divider" role="separator"></div><div class="cmd-group" role="group" aria-label="Cloud AI Providers"><div class="cmd-group-title" aria-hidden="true">Cloud AI Providers (Hover / Click)</div>${cloudHtml}</div>`;
     }
     modelsColEl.innerHTML = fullMenuHtml;
 
@@ -15628,11 +16967,15 @@ function populateModelSelectors(models) {
           leaveTimer = null;
         }
         provItem.classList.add("is-hovered");
+        setProviderSubmenuExpanded(provItem, true);
         positionProviderSubmenu(provItem);
       });
       provItem.addEventListener("mouseleave", () => {
         leaveTimer = setTimeout(() => {
           provItem.classList.remove("is-hovered");
+          if (!provItem.classList.contains("is-open")) {
+            setProviderSubmenuExpanded(provItem, false);
+          }
         }, 220); // 220ms grace buffer so diagonal mouse movement never loses flyout
       });
     });
@@ -15660,14 +17003,17 @@ function populateModelSelectors(models) {
         if (!item) return;
         const isOpen = item.classList.contains("is-open");
         modelsColEl.querySelectorAll(".cmd-provider-item.is-open").forEach((other) => {
-          if (other !== item) other.classList.remove("is-open");
+          if (other !== item) {
+            other.classList.remove("is-open");
+            setProviderSubmenuExpanded(other, false);
+          }
         });
         if (isOpen) {
           item.classList.remove("is-open");
-          pRow.setAttribute("aria-expanded", "false");
+          setProviderSubmenuExpanded(item, false);
         } else {
           item.classList.add("is-open");
-          pRow.setAttribute("aria-expanded", "true");
+          setProviderSubmenuExpanded(item, true);
           positionProviderSubmenu(item);
         }
       });
@@ -15680,6 +17026,10 @@ function populateModelSelectors(models) {
         activateCustomModelOption(optEl);
       });
     });
+
+    if (customModelMenuController) {
+      customModelMenuController.syncRovingTabindex();
+    }
 
     if (menuWasOpen && (focusedOptionValue || focusedProviderId)) {
       let restoreEl = null;
@@ -15696,8 +17046,8 @@ function populateModelSelectors(models) {
           }
         });
       }
-      if (restoreEl) {
-        focusCustomModelItem(restoreEl);
+      if (restoreEl && typeof restoreEl.focus === "function") {
+        restoreEl.focus();
       }
     }
   }
@@ -15721,11 +17071,18 @@ async function switchModel(modelName) {
     });
     return;
   }
+  const shouldPreload = isLocalModelName(modelName);
   try {
+    if (shouldPreload) {
+      _pendingPreloadModel = modelName;
+      updateModelTriggerStatusBadge();
+    } else {
+      _pendingPreloadModel = null;
+    }
     const res = await fetch(`${API_BASE}/api/models/switch`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: modelName }),
+      body: JSON.stringify({ model: modelName, preload: shouldPreload }),
     });
     const data = await res.json();
     if (data.success) {
@@ -15735,16 +17092,28 @@ async function switchModel(modelName) {
       updateChatPlaceholderForActiveModel();
       updateVirtualModelsBarActive(modelName);
       document.querySelectorAll(".phub-model-pill").forEach((pill) => {
-        if (pill.getAttribute("data-model") === modelName) {
-          pill.classList.add("active");
-        } else {
-          pill.classList.remove("active");
-        }
+        const isMatch = pill.getAttribute("data-model") === modelName;
+        pill.classList.toggle("active", isMatch);
+        pill.setAttribute("aria-pressed", isMatch ? "true" : "false");
       });
-      showToast(`Model switched to ${modelName}`, "success");
+      if (data.preloading) {
+        _pendingPreloadModel = data.loading_model || modelName;
+        updateModelTriggerStatusBadge();
+        triggerActiveMemoryPolling(true);
+        showToast(`Loading ${modelName} into GPU memory...`, "info", "Preloading Model");
+      } else {
+        _pendingPreloadModel = null;
+        updateModelTriggerStatusBadge();
+        showToast(`Model switched to ${modelName}`, "success");
+      }
       loadInstalledModels();
+    } else {
+      _pendingPreloadModel = null;
+      updateModelTriggerStatusBadge();
     }
   } catch (err) {
+    _pendingPreloadModel = null;
+    updateModelTriggerStatusBadge();
     showToast(`Failed to switch model: ${err.message}`, "error");
   }
 }
@@ -16309,12 +17678,12 @@ function setupCloudKeys() {
     }
   });
 
-  btnToggleKeyVis.addEventListener("click", () => {
-    if (cfgApiKey.type === "password") {
-      cfgApiKey.type = "text";
-    } else {
-      cfgApiKey.type = "password";
-    }
+  btnToggleKeyVis?.addEventListener("click", () => {
+    if (!cfgApiKey) return;
+    const willShow = cfgApiKey.type === "password";
+    cfgApiKey.type = willShow ? "text" : "password";
+    btnToggleKeyVis.setAttribute("aria-pressed", String(willShow));
+    btnToggleKeyVis.setAttribute("aria-label", willShow ? "Hide API key" : "Show API key");
   });
 
   cloudForm.addEventListener("submit", async (e) => {
@@ -16403,6 +17772,11 @@ function openApiKeyModal(pId, pData) {
 
   keyInp.value = "";
   keyInp.type = "password";
+  const btnModalToggleVis = document.getElementById("btn-toggle-modal-key-visibility");
+  if (btnModalToggleVis) {
+    btnModalToggleVis.setAttribute("aria-pressed", "false");
+    btnModalToggleVis.setAttribute("aria-label", "Show API key");
+  }
   const iconEye = document.getElementById("icon-eye-key");
   if (iconEye) {
     iconEye.innerHTML = '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle>';
@@ -16471,6 +17845,8 @@ function initApiKeyModals() {
     if (!keyInp) return;
     const isPass = keyInp.type === "password";
     keyInp.type = isPass ? "text" : "password";
+    btnToggleVis.setAttribute("aria-pressed", String(isPass));
+    btnToggleVis.setAttribute("aria-label", isPass ? "Hide API key" : "Show API key");
     const iconEye = document.getElementById("icon-eye-key");
     if (iconEye) {
       iconEye.innerHTML = isPass
@@ -16702,7 +18078,7 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
       const pillTitle = online
         ? `Click to activate ${escapeHtml(m)}`
         : `Offline Air-Gap active — click to review Online consent and activate ${escapeHtml(m)}`;
-      return `<span class="phub-model-pill ${isMActive ? 'active' : ''}" data-model="${escapeHtml(m)}" title="${pillTitle}">${escapeHtml(m)}</span>`;
+      return `<button type="button" class="phub-model-pill ${isMActive ? 'active' : ''}" data-model="${escapeHtml(m)}" aria-pressed="${isMActive ? 'true' : 'false'}" title="${pillTitle}">${escapeHtml(m)}</button>`;
     }).join("");
 
     const maskedKeys = pData.masked_keys || [];
@@ -16721,7 +18097,13 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
                 </svg>
                 <span class="phub-key-text">${escapeHtml(k.masked)}</span>
                 <span class="phub-key-badge-active">ACTIVE</span>
-                <button type="button" class="btn-del-key-chip" data-provider="${pId}" data-key-index="${k.index}" title="Remove this key">&times;</button>
+                ${renderAccessibleIconButtonHtml({
+                  label: `Remove API key ${k.masked || ""}`.trim(),
+                  title: "Remove this key",
+                  className: "btn-del-key-chip",
+                  attrs: { "data-provider": pId, "data-key-index": k.index },
+                  iconText: "&times;",
+                })}
               </div>
             `).join("")}
           </div>
@@ -16766,7 +18148,13 @@ function renderCloudProvidersHub(providers, activeModel, healthData) {
       <div class="phub-actions">
         <div class="flex-center-gap">
           <button type="button" class="btn-phub-action btn-add-key" data-provider="${pId}">+ Add Key</button>
-          ${pData.key_count > 0 ? `<button type="button" class="btn-phub-action btn-remove-key" data-provider="${pId}" title="Remove Last Key"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg></button>` : ''}
+          ${pData.key_count > 0 ? renderAccessibleIconButtonHtml({
+            label: `Remove last API key for ${pData.name || pId}`,
+            title: "Remove Last Key",
+            className: "btn-phub-action btn-remove-key",
+            attrs: { "data-provider": pId },
+            iconHtml: `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`,
+          }) : ''}
         </div>
         <div class="flex-center-gap">
           <span class="latency-display" id="latency-${pId}" style="display:none; font-size:11px; font-weight:600; color:var(--text-main);"></span>
@@ -16963,7 +18351,13 @@ function renderConfiguredCloudModels(customModels, activeModel, cloudProviders) 
           ? `<button class="btn btn-secondary btn-sm btn-activate-cloud-model" data-name="${escapeHtml(m.model_name)}">Activate</button>` 
           : `<span class="active-badge">Active</span>`}
         ${!m.is_provider 
-          ? `<button class="btn btn-secondary btn-sm btn-delete-cloud-model" data-name="${escapeHtml(m.model_name)}" title="Delete Model">&times;</button>`
+          ? renderAccessibleIconButtonHtml({
+              label: `Delete cloud model ${m.model_name || ""}`.trim(),
+              title: "Delete Model",
+              className: "btn btn-secondary btn-sm btn-delete-cloud-model",
+              attrs: { "data-name": m.model_name },
+              iconText: "&times;",
+            })
           : m.is_zero_key
             ? `<span class="provider-key-status" title="Public zero-key access via ${escapeHtml(m.provider_name)}">● Zero-Key Free</span>`
             : `<span class="provider-key-status" title="Managed by ${escapeHtml(m.provider_name)}">● Connected (${m.key_count} Key${m.key_count === 1 ? '' : 's'})</span>`}
@@ -19648,10 +21042,6 @@ function setupUpdateSystem() {
   btnFloatingUpdateDetails?.addEventListener("click", () => {
     openSoftwareUpdateModal();
   });
-  floatingWidget?.addEventListener("click", (e) => {
-    if (e.target.closest("button")) return;
-    openSoftwareUpdateModal();
-  });
   btnFloatingUpdateRestart?.addEventListener("click", () => {
     applySoftwareUpdateAndRestart();
   });
@@ -21100,8 +22490,29 @@ function setupDesktopContextMenu() {
   let activeTarget = null;
   let activeSelectedText = "";
 
-  function hideContextMenu() {
-    if (ctxMenu) ctxMenu.classList.add("hidden");
+  function getMenuItems() {
+    return ctxMenu ? Array.from(ctxMenu.querySelectorAll(".ctx-item")) : [];
+  }
+
+  function getFocusableItems() {
+    return getMenuItems().filter((btn) => btn.style.display !== "none" && !btn.disabled);
+  }
+
+  function setRovingFocus(targetBtn) {
+    getMenuItems().forEach((btn) => {
+      btn.setAttribute("tabindex", btn === targetBtn ? "0" : "-1");
+    });
+    if (targetBtn) targetBtn.focus();
+  }
+
+  function hideContextMenu(options = {}) {
+    if (!ctxMenu || ctxMenu.classList.contains("hidden")) return;
+    const { restoreFocus = false } = options || {};
+    ctxMenu.classList.add("hidden");
+    getMenuItems().forEach((btn) => btn.setAttribute("tabindex", "-1"));
+    if (restoreFocus && activeTarget && activeTarget.isConnected && typeof activeTarget.focus === "function") {
+      activeTarget.focus();
+    }
   }
 
   // Intercept Right-Click Globally to Eliminate Browser Devtools/Save-As Menu
@@ -21119,7 +22530,7 @@ function setupDesktopContextMenu() {
 
     // If neither editable nor has selected text, keep clean desktop window feel (no popup)
     if (!isEditable && !activeSelectedText) {
-      hideContextMenu();
+      hideContextMenu({ restoreFocus: false });
       return;
     }
 
@@ -21150,21 +22561,73 @@ function setupDesktopContextMenu() {
     let posX = e.clientX;
     let posY = e.clientY;
 
+    // Keyboard-triggered contextmenu (Shift+F10 / ContextMenu key) reports (0, 0)
+    if (posX === 0 && posY === 0 && activeTarget && typeof activeTarget.getBoundingClientRect === "function") {
+      const rect = activeTarget.getBoundingClientRect();
+      posX = rect.left + Math.min(24, rect.width / 2);
+      posY = rect.bottom + 4;
+    }
+
     if (posX + menuWidth > window.innerWidth) posX = window.innerWidth - menuWidth - 8;
     if (posY + menuHeight > window.innerHeight) posY = window.innerHeight - menuHeight - 8;
 
     ctxMenu.style.left = `${Math.max(8, posX)}px`;
     ctxMenu.style.top = `${Math.max(8, posY)}px`;
+
+    // Move roving focus to the first visible enabled item
+    const focusable = getFocusableItems();
+    if (focusable.length > 0) {
+      setRovingFocus(focusable[0]);
+    }
   });
 
-  // Hide context menu on click or blur
-  window.addEventListener("click", hideContextMenu);
-  window.addEventListener("blur", hideContextMenu);
-  window.addEventListener("resize", hideContextMenu);
+  // Keyboard navigation within context menu (WAI-ARIA APG Menu pattern)
+  ctxMenu?.addEventListener("keydown", (e) => {
+    if (ctxMenu.classList.contains("hidden")) return;
+
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      hideContextMenu({ restoreFocus: true });
+      return;
+    }
+
+    if (e.key === "Tab") {
+      e.preventDefault();
+      hideContextMenu({ restoreFocus: true });
+      return;
+    }
+
+    const focusable = getFocusableItems();
+    if (focusable.length === 0) return;
+
+    const currentIndex = focusable.indexOf(document.activeElement);
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      const nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % focusable.length;
+      setRovingFocus(focusable[nextIndex]);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      const prevIndex = currentIndex === -1 ? focusable.length - 1 : (currentIndex - 1 + focusable.length) % focusable.length;
+      setRovingFocus(focusable[prevIndex]);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setRovingFocus(focusable[0]);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setRovingFocus(focusable[focusable.length - 1]);
+    }
+  });
+
+  // Hide context menu on click, blur, or resize
+  window.addEventListener("click", () => hideContextMenu({ restoreFocus: false }));
+  window.addEventListener("blur", () => hideContextMenu({ restoreFocus: false }));
+  window.addEventListener("resize", () => hideContextMenu({ restoreFocus: false }));
 
   // Context Actions
   ctxCopy?.addEventListener("click", () => {
-    hideContextMenu();
+    hideContextMenu({ restoreFocus: true });
     if (activeSelectedText) {
       copyToClipboard(activeSelectedText);
     } else if (activeTarget && typeof activeTarget.value === "string") {
@@ -21173,7 +22636,7 @@ function setupDesktopContextMenu() {
   });
 
   ctxCut?.addEventListener("click", () => {
-    hideContextMenu();
+    hideContextMenu({ restoreFocus: true });
     if (activeTarget && typeof activeTarget.value === "string") {
       const start = activeTarget.selectionStart || 0;
       const end = activeTarget.selectionEnd || activeTarget.value.length;
@@ -21187,7 +22650,7 @@ function setupDesktopContextMenu() {
   });
 
   ctxPaste?.addEventListener("click", async () => {
-    hideContextMenu();
+    hideContextMenu({ restoreFocus: true });
     if (activeTarget && typeof activeTarget.value === "string") {
       try {
         const text = await navigator.clipboard?.readText();
@@ -21204,7 +22667,7 @@ function setupDesktopContextMenu() {
   });
 
   ctxWebSearch?.addEventListener("click", () => {
-    hideContextMenu();
+    hideContextMenu({ restoreFocus: false });
     if (activeSelectedText) {
       switchTab("search");
       if (typeof executeWebSearch === "function") {
@@ -21214,7 +22677,7 @@ function setupDesktopContextMenu() {
   });
 
   ctxSelectAll?.addEventListener("click", () => {
-    hideContextMenu();
+    hideContextMenu({ restoreFocus: true });
     if (activeTarget && typeof activeTarget.select === "function") {
       activeTarget.focus();
       activeTarget.select();
@@ -21304,9 +22767,12 @@ function setupDesktopContextMenu() {
     if (subview === "team") {
       loadTeamRoster();
     } else if (subview === "sessions") {
-      fetchOfficeStatusOnce(_activeOfficeRunId, "");
-      if (_lastOfficeState) {
-        requestAnimationFrame(() => renderOfficeWires(_lastOfficeState.current_handoff || null));
+      if (_officeRenderDirty && _lastOfficeState && isVirtualOfficeVisible()) {
+        flushVirtualOfficeRender({ forceWires: true });
+      } else if (_lastOfficeState) {
+        requestAnimationFrame(() => renderOfficeWires(_lastOfficeState.current_handoff || null, { force: true }));
+      } else {
+        fetchOfficeStatusOnce(_activeOfficeRunId, "");
       }
     }
   };
@@ -21712,7 +23178,13 @@ async function loadCoworkData() {
               <strong style="margin-left:4px; font-size:12px;">${escapeHtml(e.key)}:</strong>
               <div class="text-xs" style="margin-top:2px;">${escapeHtml(e.content)}</div>
             </div>
-            <button type="button" class="btn-clear-proj btn-del-mem" data-cat="${escapeHtml(e.cat)}" data-key="${escapeHtml(e.key)}" title="Delete memory">&times;</button>
+            ${renderAccessibleIconButtonHtml({
+              label: `Delete memory ${e.key || ""}`.trim(),
+              title: "Delete memory",
+              className: "btn-clear-proj btn-del-mem",
+              attrs: { "data-cat": e.cat, "data-key": e.key },
+              iconText: "&times;",
+            })}
           </div>
         `).join("");
 
@@ -21963,7 +23435,7 @@ async function loadCoworkData() {
 }
 
 // =========================================================================
-// Unified Header Model, VRAM Fit & Memory Optimizer Controller
+// Unified Header Model, Live VRAM Meter, Preload Status, 1-Click Eject & Memory Popover
 // =========================================================================
 let _latestMemoryStatus = null;
 let _latestFitMatrixList = [];
@@ -21971,6 +23443,127 @@ let _latestFitMatrixByModel = {};
 let _activeHwProfile = "auto_balanced";
 let _hwProfileInitialized = false;
 let _activeTriggerLabel = "Auto (Balanced Routing)";
+let _memEjectInFlight = false;
+
+function _formatMemGb(mb, decimals = 1) {
+  return (Number(mb || 0) / 1024).toFixed(decimals);
+}
+
+const MEM_POLL_ACTIVE_MS = 5000;
+let _memOptTimer = null;
+let _pendingPreloadModel = null;
+let _memFastPollsRemaining = 0;
+
+function modelNamesMatch(a, b) {
+  const na = String(a || "").trim().toLowerCase();
+  const nb = String(b || "").trim().toLowerCase();
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (!na.includes(":") && `${na}:latest` === nb) return true;
+  if (!nb.includes(":") && `${nb}:latest` === na) return true;
+  return false;
+}
+
+function isLocalModelName(modelName) {
+  const clean = String(modelName || "").trim();
+  if (!clean) return false;
+  const low = clean.toLowerCase();
+  if (low === "auto" || low === "auto:fast" || low === "auto:smart" || low === "fusion") {
+    return false;
+  }
+  const cloudProviders = window.__cloudProviders || [];
+  for (const prov of cloudProviders) {
+    if (Array.isArray(prov.models) && prov.models.some((m) => modelNamesMatch(m, clean))) {
+      return false;
+    }
+  }
+  const configuredCloud = window.__configuredCloudModels || [];
+  if (configuredCloud.some((cm) => modelNamesMatch(cm.model_name, clean))) {
+    return false;
+  }
+  return true;
+}
+
+function getNormalizedLoadedModels(memStatus) {
+  if (!memStatus) return [];
+  const src = Array.isArray(memStatus.ollama_models_detail) && memStatus.ollama_models_detail.length > 0
+    ? memStatus.ollama_models_detail
+    : (Array.isArray(memStatus.ollama_loaded_models) ? memStatus.ollama_loaded_models : []);
+  return src
+    .map((entry) => {
+      if (typeof entry === "string") {
+        return { name: entry, engine: "ollama", vram_mb: 0, size_mb: 0 };
+      }
+      if (entry && typeof entry === "object" && entry.name) {
+        return {
+          ...entry,
+          engine: entry.engine || "ollama",
+          vram_mb: Number(entry.vram_mb || 0),
+        };
+      }
+      return null;
+    })
+    .filter(Boolean);
+}
+
+function getResidentModelEntry(modelName, memStatus) {
+  if (!modelName || !memStatus) return null;
+  const loaded = getNormalizedLoadedModels(memStatus);
+  const hit = loaded.find((m) => modelNamesMatch(m.name, modelName));
+  if (hit) return hit;
+  if (memStatus.llama_running) {
+    const low = String(modelName).toLowerCase();
+    if (low.includes("ternary-bonsai") || low.endsWith(".gguf")) {
+      return { name: modelName, engine: "llama.cpp", vram_mb: Number(memStatus.vram_used_mb || 0), size_mb: 0 };
+    }
+  }
+  return null;
+}
+
+function hasAnyResidentLocalModel(memStatus) {
+  if (!memStatus) return false;
+  return getNormalizedLoadedModels(memStatus).length > 0 || Boolean(memStatus.llama_running);
+}
+
+function getResidencySignature(memStatus) {
+  if (!memStatus) return "";
+  const names = getNormalizedLoadedModels(memStatus)
+    .map((m) => `${m.name}:${Number(m.vram_mb || 0).toFixed(0)}`)
+    .sort()
+    .join(",");
+  return `${names}|llama:${memStatus.llama_running ? 1 : 0}|load:${memStatus.loading_model || ""}`;
+}
+
+function updateModelTriggerStatusBadge() {
+  const badge = document.getElementById("cmd-model-status-badge");
+  if (!badge) return;
+
+  const current = activeModel || (headerModelSelect ? headerModelSelect.value : "");
+  if (!isLocalModelName(current)) {
+    badge.classList.add("hidden");
+    badge.classList.remove("is-loaded", "is-loading", "is-standby");
+    return;
+  }
+
+  const loadingName = (_latestMemoryStatus && _latestMemoryStatus.loading_model) || _pendingPreloadModel;
+  const isLoading = Boolean(loadingName && modelNamesMatch(loadingName, current));
+  const isLoaded = Boolean(getResidentModelEntry(current, _latestMemoryStatus));
+
+  badge.classList.remove("hidden", "is-loaded", "is-loading", "is-standby");
+  if (isLoading) {
+    badge.textContent = "Loading";
+    badge.classList.add("is-loading");
+    badge.title = `Warming ${current} weights into memory...`;
+  } else if (isLoaded) {
+    badge.textContent = "Loaded";
+    badge.classList.add("is-loaded");
+    badge.title = `${current} is resident in GPU/RAM memory`;
+  } else {
+    badge.textContent = "Standby";
+    badge.classList.add("is-standby");
+    badge.title = `${current} is installed on disk (not loaded in VRAM)`;
+  }
+}
 
 function formatFitModeInfo(fitMode) {
   const mode = String(fitMode || "").toUpperCase();
@@ -22019,6 +23612,7 @@ function updateUnifiedHeaderTrigger() {
   const fitSep = document.getElementById("cmd-trigger-fit-sep");
   const fitEl = document.getElementById("cmd-trigger-fit");
   const memEl = document.getElementById("cmd-trigger-mem");
+  const barFill = document.getElementById("header-vram-bar-fill");
 
   const displayName = _activeTriggerLabel || activeModel || "Auto (Balanced Routing)";
   if (lblEl) {
@@ -22043,15 +23637,47 @@ function updateUnifiedHeaderTrigger() {
 
   if (memEl && _latestMemoryStatus) {
     const availMb = Number(_latestMemoryStatus.avail_ram_mb || 0);
-    const availGb = (availMb / 1024).toFixed(1);
-    const vramStr = _latestMemoryStatus.vram_mb
-      ? `${(Number(_latestMemoryStatus.vram_mb) / 1024).toFixed(1)}G VRAM`
-      : "CPU";
+    const totalRamMb = Number(_latestMemoryStatus.total_ram_mb || 0);
+    const availGb = _formatMemGb(availMb, 1);
+    const vramTotalMb = _latestMemoryStatus.vram_total_mb != null
+      ? Number(_latestMemoryStatus.vram_total_mb)
+      : (_latestMemoryStatus.vram_mb != null ? Number(_latestMemoryStatus.vram_mb) : 0);
+    const hasVram = Number.isFinite(vramTotalMb) && vramTotalMb > 0;
+    const vramUsedMb = _latestMemoryStatus.vram_used_mb != null && Number.isFinite(Number(_latestMemoryStatus.vram_used_mb))
+      ? Number(_latestMemoryStatus.vram_used_mb)
+      : null;
+    const vramFreeMb = _latestMemoryStatus.vram_free_mb != null && Number.isFinite(Number(_latestMemoryStatus.vram_free_mb))
+      ? Number(_latestMemoryStatus.vram_free_mb)
+      : (hasVram && vramUsedMb != null ? Math.max(0, vramTotalMb - vramUsedMb) : null);
+
+    let vramStr = "CPU";
+    let pct = 0;
+    if (hasVram && vramUsedMb != null) {
+      vramStr = `${_formatMemGb(vramUsedMb, 1)}/${_formatMemGb(vramTotalMb, 1)}G VRAM`;
+      pct = Math.max(0, Math.min(100, (vramUsedMb / vramTotalMb) * 100));
+    } else if (hasVram) {
+      vramStr = `${_formatMemGb(vramTotalMb, 1)}G VRAM`;
+      pct = 0;
+    } else if (vramUsedMb != null && vramUsedMb > 0) {
+      vramStr = `${_formatMemGb(vramUsedMb, 1)}G VRAM`;
+      pct = totalRamMb > 0 ? Math.max(8, Math.min(100, (vramUsedMb / totalRamMb) * 100)) : 40;
+    } else if (totalRamMb > 0) {
+      const usedRamMb = Math.max(0, totalRamMb - availMb);
+      pct = Math.max(0, Math.min(100, (usedRamMb / totalRamMb) * 100));
+    }
     memEl.textContent = `${availGb}G RAM · ${vramStr}`;
     if (trigger) {
-      trigger.classList.toggle("mem-low", availMb < 1500);
+      const vramTight = hasVram && vramFreeMb != null && (vramFreeMb < 1024 || (vramFreeMb / vramTotalMb) < 0.15);
+      trigger.classList.toggle("mem-low", Boolean(availMb < 1500 || vramTight));
+    }
+    if (barFill) {
+      barFill.style.width = `${pct.toFixed(0)}%`;
+      barFill.classList.toggle("vram-crit", pct >= 95);
+      barFill.classList.toggle("vram-warn", pct >= 80 && pct < 95);
     }
   }
+
+  updateModelTriggerStatusBadge();
 }
 
 function renderUnifiedMemoryPane(data) {
@@ -22076,21 +23702,29 @@ function renderUnifiedMemoryPane(data) {
     ramBadgeEl.className = `cmd-mem-badge ${ramState.cls}`;
   }
 
-  const totalVramMb = Number(data.vram_mb || 0);
+  const totalVramMb = data.vram_total_mb != null ? Number(data.vram_total_mb) : Number(data.vram_mb || 0);
+  const hasVram = Number.isFinite(totalVramMb) && totalVramMb > 0;
+  const vramUsedMb = data.vram_used_mb != null && Number.isFinite(Number(data.vram_used_mb)) ? Number(data.vram_used_mb) : null;
   const sampleFit = _latestFitMatrixList.length > 0 ? _latestFitMatrixList[0] : null;
-  const freeVramMb = sampleFit && sampleFit.vram_free_mb != null ? Number(sampleFit.vram_free_mb) : null;
+  const freeVramMb = data.vram_free_mb != null && Number.isFinite(Number(data.vram_free_mb))
+    ? Number(data.vram_free_mb)
+    : (hasVram && vramUsedMb != null
+      ? Math.max(0, totalVramMb - vramUsedMb)
+      : (sampleFit && sampleFit.vram_free_mb != null ? Number(sampleFit.vram_free_mb) : null));
   if (vramValEl) {
-    if (totalVramMb > 0 && freeVramMb != null && freeVramMb >= 0) {
+    if (hasVram && vramUsedMb != null) {
+      vramValEl.textContent = `${_formatMemGb(vramUsedMb, 1)} / ${_formatMemGb(totalVramMb, 1)} GB used (${_formatMemGb(freeVramMb, 1)} GB free)`;
+    } else if (hasVram && freeVramMb != null && freeVramMb >= 0) {
       vramValEl.textContent = `${(freeVramMb / 1024).toFixed(1)} GB free / ${(totalVramMb / 1024).toFixed(1)} GB`;
-    } else if (totalVramMb > 0) {
+    } else if (hasVram) {
       vramValEl.textContent = `${(totalVramMb / 1024).toFixed(1)} GB dedicated`;
     } else {
       vramValEl.textContent = "Shared / CPU (Vulkan)";
     }
   }
   if (vramBadgeEl) {
-    const vramTight = totalVramMb > 0 && freeVramMb != null && freeVramMb < 1024;
-    vramBadgeEl.textContent = totalVramMb > 0 ? (vramTight ? "Tight" : "Ready") : "CPU";
+    const vramTight = hasVram && freeVramMb != null && (freeVramMb < 1024 || (freeVramMb / totalVramMb) < 0.15);
+    vramBadgeEl.textContent = hasVram ? (vramTight ? "Tight" : "Ready") : "CPU";
     vramBadgeEl.className = `cmd-mem-badge ${vramTight ? "warning" : "healthy"}`;
   }
 
@@ -22098,6 +23732,8 @@ function renderUnifiedMemoryPane(data) {
     const engines = Array.isArray(data.active_engines) ? data.active_engines : [];
     enginesValEl.textContent = engines.length > 0 ? engines.join(", ") : "Idle (none resident)";
   }
+
+  renderResidentModelsList(data);
 
   const topApps = Array.isArray(data.top_external_apps) ? data.top_external_apps : [];
   if (appsWrapEl && appsListEl) {
@@ -22134,16 +23770,50 @@ function renderUnifiedMemoryPane(data) {
 
 function applyMemoryStatusPayload(data) {
   if (!data || !data.success) return null;
+  const prevSig = getResidencySignature(_latestMemoryStatus);
   _latestMemoryStatus = data;
+
+  if (data.loading_model) {
+    _pendingPreloadModel = data.loading_model;
+  } else if (_pendingPreloadModel) {
+    _pendingPreloadModel = null;
+  }
+
   updateUnifiedHeaderTrigger();
   renderUnifiedMemoryPane(data);
+
+  const ejectBtn = document.getElementById("btn-header-eject-model");
+  const anyResident = hasAnyResidentLocalModel(data);
+  if (ejectBtn) {
+    ejectBtn.classList.toggle("hidden", !anyResident);
+    if (anyResident) {
+      const loadedNames = getNormalizedLoadedModels(data).map((m) => m.name);
+      if (data.llama_running) loadedNames.push("llama.cpp");
+      ejectBtn.title = `Unload resident model(s): ${loadedNames.join(", ")}`;
+    }
+  }
+
+  const nextSig = getResidencySignature(data);
+  if (
+    prevSig !== nextSig &&
+    typeof renderInstalledModels === "function" &&
+    Array.isArray(availableModels) &&
+    availableModels.length > 0
+  ) {
+    renderInstalledModels(availableModels);
+  }
+
   // Coexistence hook: if a legacy or workbench #header-memory-pill is mounted, keep it in sync
   const legacyPill = document.getElementById("header-memory-pill");
   const legacyPillText = document.getElementById("header-memory-text");
   if (legacyPill || legacyPillText) {
     const availMb = Number(data.avail_ram_mb || 0);
-    const availGb = (availMb / 1024).toFixed(1);
-    const vramGb = data.vram_mb ? `${(Number(data.vram_mb) / 1024).toFixed(1)}G` : "CPU";
+    const availGb = _formatMemGb(availMb, 1);
+    const vramTotalMb = data.vram_total_mb != null ? Number(data.vram_total_mb) : Number(data.vram_mb || 0);
+    const vramUsedMb = data.vram_used_mb != null && Number.isFinite(Number(data.vram_used_mb)) ? Number(data.vram_used_mb) : null;
+    const vramGb = vramTotalMb > 0
+      ? (vramUsedMb != null ? `${_formatMemGb(vramUsedMb, 1)}/${_formatMemGb(vramTotalMb, 1)}G` : `${_formatMemGb(vramTotalMb, 1)}G`)
+      : "CPU";
     if (legacyPillText) legacyPillText.textContent = `RAM ${availGb}G · ${vramGb}`;
     if (legacyPill) legacyPill.classList.toggle("mem-low", availMb < 1500);
   }
@@ -22153,6 +23823,38 @@ function applyMemoryStatusPayload(data) {
     } catch (_) {}
   }
   return data;
+}
+
+function scheduleNextMemoryPoll() {
+  if (_memOptTimer) {
+    clearTimeout(_memOptTimer);
+    _memOptTimer = null;
+  }
+  const isActiveTransition = Boolean(
+    _memEjectInFlight ||
+    _pendingPreloadModel ||
+    (_latestMemoryStatus && _latestMemoryStatus.loading_model) ||
+    _memFastPollsRemaining > 0
+  );
+  if (!isActiveTransition) return;
+  _memOptTimer = setTimeout(async () => {
+    if (_memFastPollsRemaining > 0) _memFastPollsRemaining -= 1;
+    if (typeof isAppWindowHidden === "function" && isAppWindowHidden()) {
+      scheduleNextMemoryPoll();
+      return;
+    }
+    await refreshMemoryOptimizerPill(false);
+    scheduleNextMemoryPoll();
+  }, MEM_POLL_ACTIVE_MS);
+}
+
+function triggerActiveMemoryPolling(immediate = false) {
+  _memFastPollsRemaining = Math.max(_memFastPollsRemaining, 2);
+  if (immediate) {
+    refreshMemoryOptimizerPill(false).finally(() => scheduleNextMemoryPoll());
+  } else {
+    scheduleNextMemoryPoll();
+  }
 }
 
 function renderUnifiedMemoryUnavailable() {
@@ -22227,6 +23929,150 @@ async function refreshMemoryOptimizerPill(includeApps = false) {
       renderUnifiedMemoryUnavailable();
     }
     return null;
+  }
+}
+
+function renderResidentModelsList(data) {
+  const listEl = document.getElementById("mem-pop-engines-list");
+  const ejectAllBtn = document.getElementById("btn-eject-all-models");
+  if (!data) return;
+
+  let resident = Array.isArray(data.resident_models) ? data.resident_models : null;
+  if (!resident) {
+    resident = [];
+    const olList = Array.isArray(data.ollama_loaded_models) ? data.ollama_loaded_models : [];
+    for (const mName of olList) {
+      resident.push({ name: String(mName), engine: "ollama", vram_mb: null, size_mb: null, status: "resident" });
+    }
+    if (data.llama_running) {
+      resident.push({ name: "llama.cpp (Bonsai 2.5)", engine: "llama.cpp", vram_mb: null, size_mb: null, status: "running" });
+    }
+  }
+
+  if (listEl) {
+    listEl.textContent = "";
+    for (const item of resident) {
+      const eng = String(item.engine || "ollama").toLowerCase();
+      const rawName = String(item.name || "").trim();
+      if (!rawName) continue;
+
+      const row = document.createElement("div");
+      row.className = "mem-pop-engine-row";
+
+      const info = document.createElement("div");
+      info.className = "mem-pop-engine-info";
+
+      const nameEl = document.createElement("div");
+      nameEl.className = "mem-pop-engine-name";
+      nameEl.textContent = eng === "ollama" ? `${rawName} (Ollama)` : rawName;
+      nameEl.title = nameEl.textContent;
+
+      const metaEl = document.createElement("div");
+      metaEl.className = "mem-pop-engine-meta";
+      if (eng === "ollama") {
+        const mVram = Number(item.vram_mb || 0);
+        const mSize = Number(item.size_mb || 0);
+        if (mVram >= 1024) {
+          metaEl.textContent = `${_formatMemGb(mVram, 1)} GB VRAM`;
+        } else if (mVram > 0) {
+          metaEl.textContent = `${Math.round(mVram)} MB VRAM`;
+        } else if (mSize >= 1024) {
+          metaEl.textContent = `${_formatMemGb(mSize, 1)} GB RAM`;
+        } else if (mSize > 0) {
+          metaEl.textContent = `${Math.round(mSize)} MB RAM`;
+        } else {
+          metaEl.textContent = "Resident";
+        }
+      } else {
+        metaEl.textContent = item.status === "running" ? "Active sidecar" : "Idle";
+      }
+
+      info.appendChild(nameEl);
+      info.appendChild(metaEl);
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "mem-pop-eject-btn";
+      btn.textContent = eng === "llama.cpp" ? "Stop" : "Eject";
+      btn.disabled = _memEjectInFlight;
+      btn.setAttribute("data-eject-engine", eng);
+      btn.setAttribute("data-eject-model", rawName);
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        ejectResidentModel({ model: rawName, engine: eng, ejectAll: false, triggerBtn: btn });
+      });
+
+      row.appendChild(info);
+      row.appendChild(btn);
+      listEl.appendChild(row);
+    }
+  }
+
+  if (ejectAllBtn) {
+    ejectAllBtn.disabled = _memEjectInFlight || resident.length === 0;
+  }
+}
+
+async function ejectResidentModel({ model = "", engine = "ollama", ejectAll = false, triggerBtn = null } = {}) {
+  if (_memEjectInFlight) return;
+  _memEjectInFlight = true;
+  const ejectAllBtn = document.getElementById("btn-eject-all-models");
+  const triggerLabelEl = triggerBtn ? (triggerBtn.querySelector("span") || triggerBtn) : null;
+  const prevLabel = triggerLabelEl ? triggerLabelEl.textContent : "";
+
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    if (triggerLabelEl) {
+      triggerLabelEl.textContent = engine === "llama.cpp" ? "Stopping..." : "Ejecting...";
+    }
+  }
+  if (ejectAllBtn) {
+    ejectAllBtn.disabled = true;
+    if (ejectAll) ejectAllBtn.textContent = "Ejecting...";
+  }
+
+  try {
+    const res = await fetch(`${API_BASE}/api/models/eject`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: ejectAll ? "" : model,
+        engine: ejectAll ? "ollama" : engine,
+        eject_all: Boolean(ejectAll),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data || !data.success) {
+      throw new Error((data && data.error) || `HTTP ${res.status}`);
+    }
+    if (data.status && typeof data.status === "object") {
+      applyMemoryStatusPayload({ success: true, ...data.status });
+    } else {
+      await refreshMemoryOptimizerPill(false);
+    }
+    if (ejectAll) {
+      showToast("Ejected all resident local models.", "success", "VRAM Cleared");
+    } else if (engine === "llama.cpp") {
+      showToast("Stopped llama.cpp sidecar.", "success", "Engine Stopped");
+    } else {
+      showToast(`Ejected ${model} from memory.`, "success", "Model Ejected");
+    }
+  } catch (err) {
+    showToast(`Failed to eject model: ${err.message}`, "error");
+    await refreshMemoryOptimizerPill(false);
+  } finally {
+    _memEjectInFlight = false;
+    if (triggerBtn && document.body.contains(triggerBtn)) {
+      triggerBtn.disabled = false;
+      if (triggerLabelEl) triggerLabelEl.textContent = prevLabel;
+    }
+    if (ejectAllBtn) {
+      ejectAllBtn.textContent = "Eject All";
+    }
+    if (_latestMemoryStatus) {
+      renderResidentModelsList(_latestMemoryStatus);
+    }
+    triggerActiveMemoryPolling(false);
   }
 }
 
@@ -22316,14 +24162,31 @@ async function runSharedMemoryOptimization({
 }
 
 function setupMemoryOptimizer() {
+  const ejectBtn = document.getElementById("btn-header-eject-model");
   const popProfileSel = document.getElementById("popover-hw-profile");
   const popOptBtn = document.getElementById("btn-popover-optimize-mem");
+  const btnEjectAll = document.getElementById("btn-eject-all-models");
+
+  if (ejectBtn && !ejectBtn._boundEject) {
+    ejectBtn._boundEject = true;
+    ejectBtn.addEventListener("click", async () => {
+      await ejectResidentModel({ ejectAll: true, triggerBtn: ejectBtn });
+    });
+  }
 
   if (popProfileSel && !popProfileSel._boundHwProf) {
     popProfileSel._boundHwProf = true;
     popProfileSel.addEventListener("change", async (e) => {
       e.stopPropagation();
       await applyHardwareResourceProfile(popProfileSel.value, "popover");
+    });
+  }
+
+  if (btnEjectAll && !btnEjectAll._boundEjectAll) {
+    btnEjectAll._boundEjectAll = true;
+    btnEjectAll.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      ejectResidentModel({ ejectAll: true });
     });
   }
 
