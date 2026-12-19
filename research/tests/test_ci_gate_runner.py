@@ -125,6 +125,31 @@ class TestCIGateRunnerValidation(unittest.TestCase):
         self.assertFalse(ok_linux)
         self.assertIn("unauthorized skip", msg_linux)
 
+    def test_allowed_playwright_browser_e2e_skips_pass_on_linux_and_win32(self):
+        for plat in ("linux", "win32"):
+            res = _make_result(
+                tests_run=950,
+                skipped=[
+                    (
+                        "test_desktop_command_palette",
+                        "playwright is not installed in this environment",
+                    ),
+                    (
+                        "test_desktop_command_palette",
+                        "Chromium unavailable for Playwright: missing binary",
+                    ),
+                ],
+            )
+            ok, msg = ci_gate_runner.validate_test_result(
+                res,
+                gate_label=f"Full test suite ({plat})",
+                min_tests=900,
+                allowed_skips=ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS[plat],
+                allow_any_skips=True,
+            )
+            self.assertTrue(ok, msg)
+            self.assertIn("SUCCESS", msg)
+
     def test_win32_allows_linux_integration_platform_skips(self):
         res = _make_result(
             tests_run=1096,
