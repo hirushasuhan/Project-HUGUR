@@ -216,7 +216,8 @@ class TestFocusTokensAndTargetSizes(unittest.TestCase):
         square_min_selectors = [
             r"^\s*\.btn-delete-session",
             r"^\s*\.btn-clear-history-compact",
-            r"^\s*\.btn-vmodel",
+            r"^\s*\.btn-chat-options",
+            r"^\s*\.chat-mode-chip-remove",
             r"^\s*\.btn-msg-action",
             r"^\s*\.btn-copy-code",
             r"^\s*\.chat-attachment-chip \.att-remove",

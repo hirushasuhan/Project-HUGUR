@@ -457,13 +457,14 @@
 
   .top-nav {
     min-height: 50px;
-    padding: 6px 12px;
+    padding: 6px 14px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 12px;
     max-width: 100%;
     min-width: 0;
+    flex-wrap: nowrap;
     border-bottom: 1px solid var(--border-subtle);
     background: var(--bg-nav);
     z-index: 50;
@@ -472,16 +473,15 @@
   .top-nav-left {
     display: flex;
     align-items: center;
-    flex: 0 0 auto;
+    flex: 0 1 auto;
     min-width: 0;
-    margin-right: 4px;
     overflow: hidden;
   }
   .top-nav-center {
     display: flex;
     align-items: center;
     justify-content: center;
-    flex: 1 1 200px;
+    flex: 1 1 auto;
     min-width: 0;
     max-width: 680px;
     overflow: visible;
@@ -490,11 +490,10 @@
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 6px;
-    flex: 0 1 auto;
-    flex-wrap: wrap;
+    gap: 8px;
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
     min-width: 0;
-    max-width: 100%;
   }
 
   /* Breadcrumb */
@@ -504,6 +503,7 @@
     gap: 7px;
     font-size: var(--text-xs);
     font-weight: 500;
+    min-width: 0;
     user-select: none;
     cursor: default;
   }
@@ -516,15 +516,17 @@
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-xs);
     font-size: var(--text-2xs);
+    flex-shrink: 0;
   }
   .crumb-separator {
     color: var(--text-dim);
     font-size: var(--text-xs);
+    flex-shrink: 0;
   }
   .view-crumb {
     color: var(--text-main);
     font-weight: 600;
-    max-width: 145px;
+    max-width: 220px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -549,12 +551,14 @@
   .nav-control-item {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
     padding: 2px 3px;
     min-width: 0;
+    flex: 0 1 auto;
     max-width: 100%;
   }
   .nav-control-label {
+    display: none;
     font-size: var(--text-xs);
     font-family: var(--font-mono);
     color: var(--text-dim);
@@ -570,8 +574,8 @@
     cursor: pointer;
     padding: 3px 6px;
     border-radius: var(--radius-xs);
-    max-width: 155px;
-    min-width: 72px;
+    max-width: 220px;
+    min-width: 96px;
     min-height: 24px;
     white-space: nowrap;
     overflow: hidden;
