@@ -26,6 +26,7 @@ class _MockStudioHandler(http.server.SimpleHTTPRequestHandler):
     """Serves desktop/ui static assets and lightweight mocked /api/* responses."""
 
     stop_requests: list[str] = []
+    get_requests: list[str] = []
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         return
@@ -41,6 +42,7 @@ class _MockStudioHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
+        self.__class__.get_requests.append(path)
         if path == "/api/status":
             self._send_json(
                 {"ok": True, "ready": True, "version": "1.5.4-beta.1", "offline": False}
@@ -141,6 +143,13 @@ class TestDesktopCommandPaletteStatic(unittest.TestCase):
         ):
             self.assertIn(symbol, js)
 
+    def test_startup_omits_live_environment_telemetry_and_preserves_weather_command(
+        self,
+    ) -> None:
+        js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+        self.assertNotIn("initLiveEnvironmentTelemetry", js)
+        self.assertIn('cmd: "/weather"', js)
+
 
 @unittest.skipUnless(
     PLAYWRIGHT_AVAILABLE, "playwright is not installed in this environment"
@@ -149,6 +158,7 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         _MockStudioHandler.stop_requests = []
+        _MockStudioHandler.get_requests = []
         handler = functools.partial(_MockStudioHandler, directory=str(UI_DIR))
         cls.httpd = _ReusableTCPServer(("127.0.0.1", 0), handler)
         cls.port = cls.httpd.server_address[1]
@@ -178,6 +188,7 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
 
     def setUp(self) -> None:
         _MockStudioHandler.stop_requests.clear()
+        _MockStudioHandler.get_requests.clear()
         self.context = self.browser.new_context(viewport={"width": 1366, "height": 860})
         self.page = self.context.new_page()
         self.page_errors: list[str] = []
@@ -238,9 +249,9 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
 
     def test_ctrl_n_creates_new_session_and_switches_to_chat(self) -> None:
         page = self.page
-        # Switch away from Chat tab first (Ctrl+7 -> Settings)
+        # Switch away from Chat tab first (Ctrl+8 -> Settings)
         page.locator("body").click(position={"x": 10, "y": 10})
-        page.keyboard.press("Control+7")
+        page.keyboard.press("Control+8")
         self.assertIn(
             "active", page.locator("#view-settings").get_attribute("class") or ""
         )
@@ -277,7 +288,7 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
             "Ctrl+B",
             "Ctrl+Shift+D",
             "Ctrl+Shift+L",
-            "Ctrl+1..7",
+            "Ctrl+1..8",
             "Enter",
             "Shift+Enter",
             "ArrowUp",
@@ -461,6 +472,30 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
             page.locator("body").get_attribute("class") or ""
         )
         self.assertNotEqual(is_light_before, is_light_after)
+        self.assertEqual(self.page_errors, [])
+
+    def test_startup_negative_control_no_page_errors_and_zero_weather_requests(
+        self,
+    ) -> None:
+        page = self.page
+        # Allow deferred startup hydration (setTimeout(..., 0) -> hydrateDeferredStartupCatalogs)
+        # to complete before checking page errors and recorded API traffic.
+        page.wait_for_timeout(300)
+        self.assertEqual(self.page_errors, [])
+        weather_requests = [
+            path
+            for path in _MockStudioHandler.get_requests
+            if path.startswith("/api/weather")
+        ]
+        self.assertEqual(weather_requests, [])
+
+        # On-demand /weather [city] slash command must remain available in Chat.
+        page.locator("#chat-input").click()
+        page.fill("#chat-input", "/weather")
+        popup = page.locator("#slash-commands-popup")
+        self.assertFalse("hidden" in (popup.get_attribute("class") or ""))
+        self.assertIn("/weather", popup.inner_text())
+        page.keyboard.press("Escape")
         self.assertEqual(self.page_errors, [])
 
 
