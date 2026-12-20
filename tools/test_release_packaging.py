@@ -70,7 +70,7 @@ def _create_fake_repo(root: Path) -> None:
         "desktop_launcher.py",
         "launch_desktop.bat",
     ):
-        _write_bytes(root / "desktop" / fname, f"# {fname}\n".encode("utf-8"))
+        _write_bytes(root / "desktop" / fname, f"# {fname}\n".encode())
 
     # Canonical version metadata files
     _write_bytes(root / "VERSION", b"1.5.2\n")

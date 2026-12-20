@@ -162,7 +162,7 @@ def parse_csv_series(
     if not os.path.exists(csv_path):
         raise MalformedDataError(f"Target CSV file not found: {csv_path}")
 
-    with open(csv_path, "r", encoding="utf-8", errors="replace") as f:
+    with open(csv_path, encoding="utf-8", errors="replace") as f:
         reader = csv.reader(f)
         rows = [r for r in reader if r and any(c.strip() for c in r)]
 

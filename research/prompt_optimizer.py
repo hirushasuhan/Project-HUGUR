@@ -165,7 +165,7 @@ class CCRCache:
     def put(self, original_text: str, label: str = "obs") -> str:
         raw = str(original_text or "")
         digest = hashlib.sha256(
-            f"{label}:{time.monotonic_ns()}:{len(raw)}".encode("utf-8")
+            f"{label}:{time.monotonic_ns()}:{len(raw)}".encode()
         ).hexdigest()[:10]
         ref_id = f"{re.sub(r'[^a-zA-Z0-9_-]', '', label)[:12] or 'obs'}_{digest}"
         raw_bytes = len(raw.encode("utf-8", errors="ignore"))

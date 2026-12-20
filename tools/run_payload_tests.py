@@ -81,9 +81,7 @@ def generate_machine_header(
         "PAI PAYLOAD TEST RUN - VERIFIED SYSTEM AND REPOSITORY HEADER (Finding CI)",
         "=" * 80,
     ]
-    lines.append(
-        f"Timestamp (UTC): {datetime.datetime.now(datetime.timezone.utc).isoformat()}"
-    )
+    lines.append(f"Timestamp (UTC): {datetime.datetime.now(datetime.UTC).isoformat()}")
 
     def run_cmd(args: list[str]) -> str:
         try:

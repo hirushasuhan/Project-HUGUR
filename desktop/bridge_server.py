@@ -13092,8 +13092,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if sys.stderr is not None:
             try:
                 sys.stderr.write(
-                    "%s - - [%s] %s\n"
-                    % (
+                    "{} - - [{}] {}\n".format(
                         self.address_string(),
                         self.log_date_time_string(),
                         format % args,
@@ -18725,9 +18724,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     memory_payload.get("vram_mb"),
                     tuple(memory_payload.get("active_engines") or ()),
                 )
-                frame = f"id: {cursor}\nevent: snapshot\ndata: {json.dumps(snapshot_payload, ensure_ascii=False)}\n\n".encode(
-                    "utf-8"
-                )
+                frame = f"id: {cursor}\nevent: snapshot\ndata: {json.dumps(snapshot_payload, ensure_ascii=False)}\n\n".encode()
                 self.wfile.write(frame)
                 self.wfile.flush()
             else:
@@ -18755,9 +18752,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 wrote_any = False
                 for seq, ev_type, ev_payload in batch:
                     ev_data = json.dumps(ev_payload, ensure_ascii=False)
-                    frame = f"id: {seq}\nevent: {ev_type}\ndata: {ev_data}\n\n".encode(
-                        "utf-8"
-                    )
+                    frame = f"id: {seq}\nevent: {ev_type}\ndata: {ev_data}\n\n".encode()
                     self.wfile.write(frame)
                     self.wfile.flush()
                     wrote_any = True
@@ -18777,9 +18772,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     if h_json != last_health_json:
                         last_health_json = h_json
                         frame = (
-                            f"id: {cursor}\nevent: health\ndata: {h_json}\n\n".encode(
-                                "utf-8"
-                            )
+                            f"id: {cursor}\nevent: health\ndata: {h_json}\n\n".encode()
                         )
                         self.wfile.write(frame)
                         self.wfile.flush()
@@ -18797,9 +18790,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         last_memory_key = m_key
                         m_json = json.dumps(memory_payload, ensure_ascii=False)
                         frame = (
-                            f"id: {cursor}\nevent: memory\ndata: {m_json}\n\n".encode(
-                                "utf-8"
-                            )
+                            f"id: {cursor}\nevent: memory\ndata: {m_json}\n\n".encode()
                         )
                         self.wfile.write(frame)
                         self.wfile.flush()
@@ -19155,11 +19146,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     safe_item = self._redact_log_entry(
                         item, extra_secrets=extra_secrets
                     )
-                    payload = (
-                        f"data: {json.dumps(safe_item, ensure_ascii=False)}\n\n".encode(
-                            "utf-8"
-                        )
-                    )
+                    payload = f"data: {json.dumps(safe_item, ensure_ascii=False)}\n\n".encode()
                     self.wfile.write(payload)
                     last_sent_id = max(last_sent_id, int(item.get("id", 0)))
                 self.wfile.flush()
@@ -19200,9 +19187,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     continue
                 safe_entry = self._redact_log_entry(entry, extra_secrets=extra_secrets)
                 payload = (
-                    f"data: {json.dumps(safe_entry, ensure_ascii=False)}\n\n".encode(
-                        "utf-8"
-                    )
+                    f"data: {json.dumps(safe_entry, ensure_ascii=False)}\n\n".encode()
                 )
                 self.wfile.write(payload)
                 self.wfile.flush()
@@ -20902,13 +20887,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "jobs": _hub_download_mgr.list_jobs(),
                 "ts": time.time(),
             }
-            self.wfile.write(f"data: {json.dumps(init_payload)}\n\n".encode("utf-8"))
+            self.wfile.write(f"data: {json.dumps(init_payload)}\n\n".encode())
             self.wfile.flush()
             deadline = time.time() + 120.0
             while time.time() < deadline:
                 try:
                     ev = sub_q.get(timeout=5.0)
-                    self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode("utf-8"))
+                    self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode())
                     self.wfile.flush()
                 except _queue.Empty:
                     # Heartbeat comment to keep stream alive and detect client disconnect
@@ -20949,7 +20934,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         def _emit_sse(obj: Dict[str, Any]) -> None:
             try:
-                self.wfile.write(f"data: {json.dumps(obj)}\n\n".encode("utf-8"))
+                self.wfile.write(f"data: {json.dumps(obj)}\n\n".encode())
                 self.wfile.flush()
             except Exception:
                 dl_abort.set()
@@ -21303,9 +21288,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                                 if chunk_json.get("status") == "success":
                                     has_succeeded = True
                                 elif chunk_json.get("error"):
-                                    self.wfile.write(
-                                        f"data: {chunk}\n\n".encode("utf-8")
-                                    )
+                                    self.wfile.write(f"data: {chunk}\n\n".encode())
                                     self.wfile.flush()
                                     return
                             except Exception:
@@ -21314,7 +21297,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                                     or '"status": "success"' in chunk
                                 ):
                                     has_succeeded = True
-                            self.wfile.write(f"data: {chunk}\n\n".encode("utf-8"))
+                            self.wfile.write(f"data: {chunk}\n\n".encode())
                             self.wfile.flush()
             if has_succeeded:
                 create_physical_model_folder(
@@ -21328,14 +21311,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         "error": "Download stream ended before Ollama confirmed completion.",
                     }
                 )
-                self.wfile.write(f"data: {err_data}\n\n".encode("utf-8"))
+                self.wfile.write(f"data: {err_data}\n\n".encode())
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         except Exception as exc:
             try:
                 err_data = json.dumps({"status": "error", "error": str(exc)})
-                self.wfile.write(f"data: {err_data}\n\n".encode("utf-8"))
+                self.wfile.write(f"data: {err_data}\n\n".encode())
                 self.wfile.flush()
             except Exception:
                 _log.debug(
@@ -24471,9 +24454,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 round(float(snap.get("avail_ram_mb") or 0.0) / 64.0),
                 tuple(snap.get("active_engines") or ()),
             )
-            frame = f"event: telemetry\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n".encode(
-                "utf-8"
-            )
+            frame = f"event: telemetry\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n".encode()
             self.wfile.write(frame)
             self.wfile.flush()
 
@@ -24537,9 +24518,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if new_ver != last_ver or active_transition or cur_sig != last_sig:
                     last_ver = max(new_ver, int(snap.get("version") or 0))
                     last_sig = cur_sig
-                    frame = f"event: telemetry\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n".encode(
-                        "utf-8"
-                    )
+                    frame = f"event: telemetry\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n".encode()
                     self.wfile.write(frame)
                     self.wfile.flush()
                 else:
@@ -24639,9 +24618,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 for idx, ev in batch:
                     ev_type = str(ev.get("type") or "message")
                     ev_data = json.dumps(ev.get("data") or {}, ensure_ascii=False)
-                    frame = f"id: {idx}\nevent: {ev_type}\ndata: {ev_data}\n\n".encode(
-                        "utf-8"
-                    )
+                    frame = f"id: {idx}\nevent: {ev_type}\ndata: {ev_data}\n\n".encode()
                     self.wfile.write(frame)
                     self.wfile.flush()
                     if ev_type in ("done", "error", "aborted"):
@@ -24649,9 +24626,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
                 if terminal and terminal_ev is not None:
                     t_type, t_payload = terminal_ev
-                    frame = f"id: {cursor}\nevent: {t_type}\ndata: {json.dumps(t_payload, ensure_ascii=False)}\n\n".encode(
-                        "utf-8"
-                    )
+                    frame = f"id: {cursor}\nevent: {t_type}\ndata: {json.dumps(t_payload, ensure_ascii=False)}\n\n".encode()
                     self.wfile.write(frame)
                     self.wfile.flush()
                     return
@@ -26090,9 +26065,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             if disconnected[0]:
                 return
             try:
-                line = f"data: {json.dumps(chunk_obj, ensure_ascii=False)}\n\n".encode(
-                    "utf-8"
-                )
+                line = f"data: {json.dumps(chunk_obj, ensure_ascii=False)}\n\n".encode()
                 self.wfile.write(line)
                 self.wfile.flush()
             except (

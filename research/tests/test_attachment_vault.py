@@ -134,7 +134,7 @@ def _make_large_pdf_bytes(num_pages: int = 35) -> bytes:
                 "Telemetry and local inference subsystem details for workstation stability. "
                 * 22
             )
-        stream_body = f"BT /F1 12 Tf ({page_text}) Tj ET".encode("utf-8")
+        stream_body = f"BT /F1 12 Tf ({page_text}) Tj ET".encode()
         compressed = zlib.compress(stream_body)
         chunks.append(
             f"{p} 0 obj\n<< /Type /Page /Length {len(compressed)} /Filter /FlateDecode >>\nstream\n".encode(

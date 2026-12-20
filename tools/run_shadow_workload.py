@@ -319,7 +319,7 @@ def check_or_update_evaluation_manifest(
     manifest_path = log_dir / "evaluation_manifest.json"
     if manifest_path.exists():
         try:
-            with open(manifest_path, "r", encoding="utf-8") as mf:
+            with open(manifest_path, encoding="utf-8") as mf:
                 data = json.load(mf)
         except Exception as e:
             raise RuntimeError(

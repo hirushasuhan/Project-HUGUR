@@ -14,7 +14,7 @@ import re
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -146,7 +146,7 @@ class QuotaLedger:
         """Check if provider+key is currently eligible to receive requests."""
         bucket = self._get_bucket(provider, key)
         now = time.time()
-        today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        today_utc = datetime.now(UTC).strftime("%Y-%m-%d")
 
         with self._lock:
             # 1. Cooldown Check
@@ -250,7 +250,7 @@ class QuotaLedger:
     ) -> None:
         """Release an in-flight lease and record actual usage or trigger cooldown."""
         now = time.time()
-        today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        today_utc = datetime.now(UTC).strftime("%Y-%m-%d")
 
         with self._lock:
             lease = self._leases.pop(lease_id, None)
@@ -327,7 +327,7 @@ class QuotaLedger:
     def get_provider_status(self, provider: str, keys: List[str]) -> Dict[str, Any]:
         """Return combined quota and health status for a provider across its keys."""
         now = time.time()
-        today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        today_utc = datetime.now(UTC).strftime("%Y-%m-%d")
         total_daily_reqs = 0
         total_daily_toks = 0
         healthy_keys = 0

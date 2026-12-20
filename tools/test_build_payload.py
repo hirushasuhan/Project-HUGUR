@@ -84,9 +84,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519  # noqa: E402
 
 
 def create_sample_catalog(version: int = 2) -> dict:
-    now_str = (
-        datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
-    )
+    now_str = datetime.datetime.now(datetime.UTC).isoformat().replace("+00:00", "Z")
     return {
         "kind": "catalog",
         "catalog_version": version,
@@ -756,9 +754,7 @@ class TestBuildPayloadP1(unittest.TestCase):
 
         # Create test catalog older than 90 days (120 days ago) to verify bundled freshness exemption
         cat_data = create_sample_catalog(version=2)
-        old_dt = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
-            days=120
-        )
+        old_dt = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=120)
         cat_data["issued_utc"] = old_dt.isoformat().replace("+00:00", "Z")
         canonical_bytes = pai_setup.canonical_json_bytes(cat_data)
         sig = priv_key.sign(canonical_bytes)

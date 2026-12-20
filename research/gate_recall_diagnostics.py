@@ -24,7 +24,7 @@ from verify_loop import FrozenTestSuite, VerifyLoop  # noqa: E402
 
 def load_jsonl(path: str) -> List[Dict[str, Any]]:
     records = []
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if line:

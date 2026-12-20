@@ -60,7 +60,7 @@ def get_machine_header(suite_title: str, is_dirty: bool | None = None) -> str:
         "=" * 80,
         f"{suite_title.upper()} - VERIFIED MACHINE & REPOSITORY HEADER (Findings DA, EN)",
         "=" * 80,
-        f"Timestamp (UTC): {datetime.datetime.now(datetime.timezone.utc).isoformat()}",
+        f"Timestamp (UTC): {datetime.datetime.now(datetime.UTC).isoformat()}",
         f"Platform:        {platform.platform()}",
         f"Python Runtime:  {sys.executable}",
         f"Python Version:  {sys.version.splitlines()[0]}",

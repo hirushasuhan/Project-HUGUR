@@ -1849,7 +1849,7 @@ class SkillDistiller:
         a_clean = ingest.defang_envelope_markers(a_clean)
         proj_id = compute_project_scope_id(project_path)
         iid = hashlib.sha256(
-            f"{domain.lower()}|{a_clean.lower()}".encode("utf-8")
+            f"{domain.lower()}|{a_clean.lower()}".encode()
         ).hexdigest()[:12]
 
         items = self._load_instincts()

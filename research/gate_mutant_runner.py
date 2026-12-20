@@ -25,7 +25,7 @@ from verify_loop import FrozenTestSuite, VerifyLoop  # noqa: E402
 
 def load_diag_jsonl(path: str) -> Dict[str, Dict[str, Any]]:
     records = {}
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if line:
@@ -210,7 +210,7 @@ def _load_task_prompts(is_singlish: bool = False) -> Dict[str, str]:
     for fname in files:
         fpath = os.path.join(eval_dir, fname)
         if os.path.exists(fpath):
-            with open(fpath, "r", encoding="utf-8") as f:
+            with open(fpath, encoding="utf-8") as f:
                 for item in json.load(f):
                     prompts[item["id"]] = item["prompt"]
     return prompts

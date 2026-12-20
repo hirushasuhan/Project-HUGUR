@@ -266,9 +266,7 @@ def build_inno_installer(
         files_list_p = resolved_payload / "manifest.files"
         if not files_list_p.is_file():
             try:
-                with open(
-                    resolved_payload / "manifest.json", "r", encoding="utf-8"
-                ) as f:
+                with open(resolved_payload / "manifest.json", encoding="utf-8") as f:
                     m = json.load(f)
                 lines = sorted(m.get("files", {}).keys())
                 files_list_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -323,7 +321,7 @@ def build_inno_installer(
     if not manifest_file.is_file():
         raise InstallerBuildError(f"Payload manifest missing at: {manifest_file}")
     try:
-        with open(manifest_file, "r", encoding="utf-8") as f:
+        with open(manifest_file, encoding="utf-8") as f:
             manifest_data = json.load(f)
     except Exception as e:
         raise InstallerBuildError(

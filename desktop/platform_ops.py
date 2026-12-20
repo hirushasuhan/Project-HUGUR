@@ -164,7 +164,7 @@ def _run_tkinter_folder_dialog(
         selected_path = ""
         if os.path.exists(tmp_path):
             try:
-                with open(tmp_path, "r", encoding="utf-8") as f:
+                with open(tmp_path, encoding="utf-8") as f:
                     selected_path = f.read().strip()
             finally:
                 try:
@@ -220,7 +220,7 @@ def _open_windows_folder_dialog(
             )
             if proc.returncode == 0:
                 if os.path.isfile(out_txt):
-                    with open(out_txt, "r", encoding="utf-8") as f:
+                    with open(out_txt, encoding="utf-8") as f:
                         selected_path = f.read().strip()
                     try:
                         os.remove(out_txt)
@@ -300,7 +300,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
             pass
 
         if ps_proc.returncode == 0 and os.path.isfile(out_txt):
-            with open(out_txt, "r", encoding="utf-8") as f:
+            with open(out_txt, encoding="utf-8") as f:
                 selected_path = f.read().strip()
             try:
                 os.remove(out_txt)

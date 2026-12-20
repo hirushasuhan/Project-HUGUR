@@ -3575,8 +3575,8 @@ def ensure_starter_skills() -> None:
                 "description": item["description"],
                 "tags": item["tags"],
                 "guidance": item["guidance"],
-                "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "created_at": datetime.datetime.now(datetime.UTC).isoformat(),
+                "updated_at": datetime.datetime.now(datetime.UTC).isoformat(),
             }
             try:
                 skill_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -3655,7 +3655,7 @@ def save_skill(
 
     skills_dir = get_skills_dir()
     skill_file = skills_dir / f"{slug}.json"
-    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    now_iso = datetime.datetime.now(datetime.UTC).isoformat()
 
     existing_created = now_iso
     if skill_file.exists():

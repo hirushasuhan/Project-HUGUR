@@ -230,7 +230,7 @@ class TestIngestDifferential(unittest.TestCase):
                 + b"@host:5432/db\n",
                 {},
             ),
-            ("sinhala_text.txt", "සිංහල යුනිකෝඩ් පරීක්ෂණය\n".encode("utf-8"), {}),
+            ("sinhala_text.txt", "සිංහල යුනිකෝඩ් පරීක්ෂණය\n".encode(), {}),
         ]
 
         for fname, raw_bytes, extra_kwargs in cases:

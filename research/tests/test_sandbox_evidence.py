@@ -40,7 +40,7 @@ class TestSandboxEvidenceSchema(unittest.TestCase):
             os.path.exists(self.evidence_path),
             f"Evidence JSON not found at: {self.evidence_path}",
         )
-        with open(self.evidence_path, "r", encoding="utf-8") as f:
+        with open(self.evidence_path, encoding="utf-8") as f:
             data = json.load(f)
         self.assertIsInstance(data, dict)
         self.assertEqual(data.get("milestone"), "M2a")
@@ -76,7 +76,7 @@ class TestSandboxEvidenceSchema(unittest.TestCase):
 
     def test_evidence_json_schema_and_platform_fields(self):
         """Verifies that all recorded platforms in the evidence JSON follow the runner schema."""
-        with open(self.evidence_path, "r", encoding="utf-8") as f:
+        with open(self.evidence_path, encoding="utf-8") as f:
             data = json.load(f)
 
         self.assertIn("platforms", data)
@@ -181,7 +181,7 @@ class TestSandboxEvidenceSchema(unittest.TestCase):
             os.path.exists(self.raw_log_path),
             f"Raw log not found at: {self.raw_log_path}",
         )
-        with open(self.raw_log_path, "r", encoding="utf-8") as f:
+        with open(self.raw_log_path, encoding="utf-8") as f:
             content = f.read()
 
         self.assertIn("PAI MILESTONE M2a ADVERSARIAL MATRIX HARNESS", content)

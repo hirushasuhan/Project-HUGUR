@@ -1380,7 +1380,7 @@ class TestInstallerP5(unittest.TestCase):
             "Installed assets/pai.ico missing",
         )
         self.assertTrue((install_target / "manifest.json").is_file())
-        with open(install_target / "manifest.json", "r", encoding="utf-8") as f:
+        with open(install_target / "manifest.json", encoding="utf-8") as f:
             manifest_data = json.load(f)
         self.assertIn("assets/pai.ico", manifest_data.get("files", {}))
 

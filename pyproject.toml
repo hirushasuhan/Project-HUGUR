@@ -3,7 +3,23 @@ target-version = "py312"
 line-length = 88
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP006", "UP007", "UP035", "UP045"]
+select = [
+    "E",
+    "F",
+    "W",
+    "I",
+    "UP006",
+    "UP007",
+    "UP012",
+    "UP015",
+    "UP017",
+    "UP022",
+    "UP024",
+    "UP031",
+    "UP035",
+    "UP041",
+    "UP045",
+]
 ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]

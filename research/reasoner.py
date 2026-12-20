@@ -233,7 +233,7 @@ class LocalLLMReasoner:
             os.path.dirname(os.path.abspath(__file__)), "model_profiles.json"
         )
         try:
-            with open(profiles_path, "r", encoding="utf-8") as f:
+            with open(profiles_path, encoding="utf-8") as f:
                 cls._profiles_cache = json.load(f)
                 return cls._profiles_cache
         except Exception:

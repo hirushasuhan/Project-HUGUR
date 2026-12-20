@@ -128,7 +128,7 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
         test_file = os.path.join(self.tmp_dir, "test_solution.py")
         self.assertTrue(os.path.exists(sol_file))
         self.assertTrue(os.path.exists(test_file))
-        with open(sol_file, "r", encoding="utf-8") as f:
+        with open(sol_file, encoding="utf-8") as f:
             self.assertIn("return a + b", f.read())
 
     def test_pass_after_one_repair(self):
@@ -183,7 +183,7 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
 
         sol_file = os.path.join(self.tmp_dir, "solution.py")
         self.assertTrue(os.path.exists(sol_file))
-        with open(sol_file, "r", encoding="utf-8") as f:
+        with open(sol_file, encoding="utf-8") as f:
             self.assertIn("return a + b", f.read())
 
     def test_exhausted_repairs_exit_2(self):
@@ -280,7 +280,7 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
         ]
         ret_ov = pai.main(argv_overwrite)
         self.assertEqual(ret_ov, 0, "Overwrite must succeed with exit 0")
-        with open(existing_sol, "r", encoding="utf-8") as f:
+        with open(existing_sol, encoding="utf-8") as f:
             self.assertIn("return a + b", f.read())
 
     def test_probe_refusal_exit_5(self):

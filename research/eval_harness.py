@@ -240,7 +240,7 @@ def verify_eval_set_hashes(
             f"Frozen eval set hash registry not found: {hash_file_path}"
         )
 
-    with open(hash_file_path, "r", encoding="utf-8") as f:
+    with open(hash_file_path, encoding="utf-8") as f:
         registry = json.load(f)
 
     file_hashes = registry.get("file_hashes_sha256", {})
@@ -336,7 +336,7 @@ def run_hidden_tests(
         )
 
     try:
-        with open(solution_path, "r", encoding="utf-8") as f:
+        with open(solution_path, encoding="utf-8") as f:
             solution_code = f.read()
     except Exception as e:
         return HiddenTestResult(
@@ -354,7 +354,7 @@ def run_hidden_tests(
             error=f"{test_filename} not found",
         )
 
-    with open(hidden_test_file, "r", encoding="utf-8") as f:
+    with open(hidden_test_file, encoding="utf-8") as f:
         hidden_test_code = f.read()
 
     expected_test_hash = hashlib.sha256(
@@ -1368,7 +1368,7 @@ def compute_eval_metrics(records: List[EvalRecord]) -> Dict[str, Any]:
 def compute_eval_metrics_from_jsonl(jsonl_path: str) -> Dict[str, Any]:
     """Reads raw JSONL run records and computes aggregated metrics grouped by (arm, model)."""
     records = []
-    with open(jsonl_path, "r", encoding="utf-8") as f:
+    with open(jsonl_path, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -1477,7 +1477,7 @@ def run_eval_suite(
     verify_eval_set_hashes()
 
     # 2. Load tasks
-    with open(tasks_file, "r", encoding="utf-8") as f:
+    with open(tasks_file, encoding="utf-8") as f:
         tasks = json.load(f)
 
     if repeats < 1:

@@ -217,7 +217,7 @@ def load_user_config(config_path: Optional[str] = None) -> Dict[str, Any]:
         }
 
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except Exception as e:
         raise ValueError(f"Failed to read user configuration file '{path}': {e}")
@@ -394,7 +394,7 @@ def load_machine_profile(
         return None
 
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except Exception:
         return None
