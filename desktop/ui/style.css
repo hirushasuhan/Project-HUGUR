@@ -14474,21 +14474,225 @@ body.theme-light .sd-safety-warning strong {
 }
 
 /* ==========================================================================
+   Inline Onboarding Progress, Fit Badges & Starter Prompt Grid (Chat Canvas)
+   ========================================================================== */
+.inline-setup-hw {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.inline-setup-rec-model {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-main);
+  font-weight: 600;
+}
+.inline-setup-fit-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-main);
+}
+.inline-setup-fit-badge.fit-full {
+  border-color: var(--accent-green);
+  color: var(--accent-green);
+}
+.inline-setup-fit-badge.fit-partial {
+  border-color: var(--accent-amber);
+  color: var(--accent-amber);
+}
+.inline-setup-fit-badge.fit-cpu {
+  border-color: var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.inline-setup-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+}
+.inline-setup-progress.hidden {
+  display: none !important;
+}
+.inline-setup-progress-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+.inline-setup-dl-status {
+  color: var(--text-main);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inline-setup-dl-pct {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--text-main);
+  flex-shrink: 0;
+}
+.inline-setup-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+.inline-setup-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--text-main);
+  transition: width 0.2s ease;
+}
+.inline-setup-progress-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.inline-setup-dl-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.inline-setup-cancel-btn {
+  padding: 4px 10px;
+  min-height: 24px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color var(--trans-fast), color var(--trans-fast), background var(--trans-fast);
+}
+.inline-setup-cancel-btn:hover {
+  border-color: var(--accent-red);
+  color: var(--accent-red);
+  background: var(--bg-elevated);
+}
+
+.inline-setup-error {
+  font-size: 12px;
+  color: var(--accent-red);
+  background: var(--bg-base);
+  border: 1px solid var(--accent-red);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+}
+.inline-setup-error.hidden {
+  display: none !important;
+}
+
+/* 2x2 Starter Prompt Cards Grid */
+.starter-prompts-grid {
+  width: 100%;
+  max-width: 720px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 680px) {
+  .starter-prompts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.starter-prompt-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 15px 16px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--trans-fast), background var(--trans-fast);
+  color: var(--text-main);
+  min-width: 0;
+}
+.starter-prompt-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-card-hover);
+}
+.starter-prompt-card:focus-visible,
+.inline-setup-cancel-btn:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
+}
+.starter-prompt-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+  line-height: 1.3;
+}
+.starter-prompt-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.4;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
    Inline Zero-Key Cloud Fallback & Local AI Setup Banner
    ========================================================================== */
 .zero-key-setup-banner {
   margin: 14px 28px 0 28px;
-  padding: 10px 16px;
+  padding: 11px 16px;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
   flex-shrink: 0;
   position: relative;
   z-index: 15;
+}
+
+.zero-key-banner-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.zero-key-banner-hw-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+}
+.zero-key-banner-hw-row.hidden {
+  display: none !important;
+}
+.zero-key-banner-sep {
+  color: var(--text-dim);
+  font-size: 11px;
 }
 
 .zero-key-setup-banner.hidden {
@@ -14661,6 +14865,8 @@ body.theme-light .sd-safety-warning strong {
 @media (max-width: 900px) {
   .zero-key-setup-banner {
     margin: 10px 14px 0 14px;
+  }
+  .zero-key-banner-main {
     flex-direction: column;
     align-items: flex-start;
   }
