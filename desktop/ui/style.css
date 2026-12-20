@@ -13262,6 +13262,274 @@ input.hub-search-input,
 }
 
 /* ==========================================================================
+   Clickable Sidebar Status Indicator & Runtime Diagnostics Console
+   ========================================================================== */
+button.status-indicator {
+  width: 100%;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  justify-content: space-between;
+  padding: 6px 8px;
+  cursor: pointer;
+  transition: background var(--trans-fast), border-color var(--trans-fast), color var(--trans-fast);
+}
+
+button.status-indicator:hover {
+  background: var(--bg-card-hover);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+button.status-indicator:hover .status-label,
+button.status-indicator:hover .status-chevron {
+  color: var(--text-primary);
+}
+
+.status-indicator-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.status-chevron {
+  color: var(--text-dim);
+  flex-shrink: 0;
+  transition: color var(--trans-fast), transform var(--trans-fast);
+}
+
+button.status-indicator:hover .status-chevron {
+  transform: translateX(1px);
+}
+
+.sidebar.collapsed .status-chevron {
+  display: none;
+}
+
+.settings-health-header {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.settings-health-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.runtime-diag-card {
+  margin-top: 16px;
+}
+
+.runtime-diag-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.runtime-diag-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.runtime-diag-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+}
+
+.runtime-diag-tabs {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.runtime-diag-tab {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 4px 0 10px;
+  margin-bottom: -11px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color var(--trans-fast), border-color var(--trans-fast);
+}
+
+.runtime-diag-tab:hover {
+  color: var(--text-primary);
+}
+
+.runtime-diag-tab.active {
+  color: var(--text-primary);
+  border-bottom-color: var(--text-primary);
+  font-weight: 600;
+}
+
+.runtime-diag-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.runtime-diag-select {
+  width: auto;
+  min-width: 104px;
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  font-size: 12px;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.runtime-diag-search {
+  width: 180px;
+  min-width: 140px;
+  flex: 0 1 180px;
+  padding: 5px 9px;
+  font-size: 12px;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.runtime-diag-autorefresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  user-select: none;
+}
+
+.runtime-diag-autorefresh input[type="checkbox"] {
+  accent-color: var(--text-primary);
+  cursor: pointer;
+}
+
+.runtime-diag-panel {
+  display: none;
+}
+
+.runtime-diag-panel.active {
+  display: block;
+}
+
+.runtime-diag-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.runtime-diag-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: left;
+}
+
+.runtime-diag-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-card);
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 8px 12px 8px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.runtime-diag-table tbody td {
+  padding: 8px 12px 8px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  vertical-align: top;
+}
+
+.runtime-diag-table tbody tr:hover td {
+  background: var(--bg-card-hover);
+}
+
+.runtime-diag-table .col-time {
+  width: 112px;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+
+.runtime-diag-table .col-level {
+  width: 78px;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.runtime-diag-table .col-source {
+  width: 116px;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
+.runtime-diag-table .col-msg {
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.runtime-diag-table tbody td.diag-level-info {
+  color: var(--text-primary);
+}
+
+.runtime-diag-table tbody td.diag-level-warn {
+  color: var(--accent-amber);
+}
+
+.runtime-diag-table tbody td.diag-level-error {
+  color: var(--accent-red);
+}
+
+.runtime-diag-table tbody td.diag-level-debug {
+  color: var(--text-dim);
+}
+
+.runtime-diag-table tbody td.diag-status-ok {
+  color: var(--accent-green);
+}
+
+.runtime-diag-table tbody td.diag-status-warn {
+  color: var(--accent-amber);
+}
+
+.runtime-diag-table tbody td.diag-status-err {
+  color: var(--accent-red);
+}
+
+.runtime-diag-empty {
+  text-align: center;
+  color: var(--text-dim);
+  padding: 20px 8px !important;
+}
+
+/* ==========================================================================
    Centralized Security & Verification Drawer + Inline Status Strip
    ========================================================================== */
 .workspace-body {
