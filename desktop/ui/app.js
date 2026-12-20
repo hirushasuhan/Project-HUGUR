@@ -305,14 +305,18 @@ const btnOpenSettings = document.getElementById("btn-open-settings");
 const messagesList = document.getElementById("messages-list");
 let isMessagesListSticky = true;
 let _ignoreProgrammaticMessagesScroll = false;
+let _programmaticMessagesScrollToken = 0;
 function _scrollMessagesListToBottom() {
   if (!messagesList) return;
   isMessagesListSticky = true;
   _ignoreProgrammaticMessagesScroll = true;
+  const token = ++_programmaticMessagesScrollToken;
   messagesList.scrollTop = 1e9;
   if (typeof requestAnimationFrame === "function") {
     requestAnimationFrame(() => {
-      _ignoreProgrammaticMessagesScroll = false;
+      if (_programmaticMessagesScrollToken === token) {
+        _ignoreProgrammaticMessagesScroll = false;
+      }
     });
   } else {
     _ignoreProgrammaticMessagesScroll = false;
@@ -5884,6 +5888,17 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
 
   // Match shared prefix in place to preserve DOM nodes and mounted OpenUI hosts.
   // Never reuse existing DOM nodes if messagesList was rendered for a different session.
+  const activeEditContainers = !isCrossSessionDom
+    ? messagesList.querySelectorAll(".user-msg-edit-container, .assistant-msg-edit-container")
+    : [];
+  let activeEditMessageEls = null;
+  if (activeEditContainers.length > 0) {
+    activeEditMessageEls = new Set();
+    for (let i = 0; i < activeEditContainers.length; i++) {
+      const msgHost = activeEditContainers[i].closest(".message");
+      if (msgHost) activeEditMessageEls.add(msgHost);
+    }
+  }
   let prefixLen = 0;
   while (!isCrossSessionDom && prefixLen < existingNodes.length && prefixLen < activePath.length) {
     const el = existingNodes[prefixLen];
@@ -5891,7 +5906,7 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
     const elRole = el.classList.contains("user") ? "user" : (el.classList.contains("assistant") ? "assistant" : "");
     if (elRole !== node.role) break;
     if (el.getAttribute("data-needs-rebind") === "true") break;
-    if (el.querySelector(".user-msg-edit-container, .assistant-msg-edit-container")) break;
+    if (activeEditMessageEls && activeEditMessageEls.has(el)) break;
 
     const elTurnId = el.getAttribute("data-turn-id") || "";
     if (elTurnId && node.turn_id && elTurnId !== node.turn_id) break;
@@ -6406,6 +6421,7 @@ function loadSessionMessages(session) {
     window.HugurOpenUIHost.unmountContainer(messagesList);
   }
   messagesList.setAttribute("data-session-id", session.id || "");
+  _ignoreProgrammaticMessagesScroll = true;
   messagesList.innerHTML = "";
   chatHistory = [];
 
@@ -9979,7 +9995,11 @@ function appendUserMessage(text, attachments = [], turnMeta = null, options = {}
   const targetContainer = (options && options.container) || messagesList;
   targetContainer.appendChild(msg);
   if (!(options && options.skipScroll) && messagesList) {
-    messagesList.scrollTop = messagesList.scrollHeight;
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
   }
   return msg;
 }
@@ -10177,7 +10197,11 @@ function appendAssistantPlaceholder(id, isTeam = false, options = {}) {
   const targetContainer = (options && options.container) || messagesList;
   targetContainer.appendChild(msg);
   if (!(options && options.skipScroll) && messagesList) {
-    messagesList.scrollTop = messagesList.scrollHeight;
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
   }
   return msg;
 }
@@ -11245,7 +11269,11 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
   }
 
   if (!(extra && extra.skipScroll) && messagesList) {
-    messagesList.scrollTop = messagesList.scrollHeight;
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
   }
 }
 
@@ -11337,7 +11365,11 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
   }
 
   if (!(options && options.skipScroll) && messagesList) {
-    messagesList.scrollTop = messagesList.scrollHeight;
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
   }
 }
 
@@ -11458,7 +11490,11 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename, optio
   }
 
   if (!(options && options.skipScroll) && messagesList) {
-    messagesList.scrollTop = messagesList.scrollHeight;
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
   }
 }
 
@@ -11516,7 +11552,13 @@ function updateAssistantError(id, errText, promptForRetry = "") {
   if (btnRegen) {
     btnRegen.addEventListener("click", () => regeneratePrompt(p));
   }
-  messagesList.scrollTop = messagesList.scrollHeight;
+  if (messagesList) {
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
+  }
 }
 
 // 3. Project Workspace System with Native Windows Folder Picker
