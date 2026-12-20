@@ -1487,10 +1487,12 @@ class TestUIAndCSPSecurity(unittest.TestCase):
         csp = conf.get("app", {}).get("security", {}).get("csp")
         self.assertIsNotNone(csp)
         self.assertIn("default-src 'self'", csp)
+        self.assertIn("worker-src 'self'", csp)
         self.assertIn("connect-src 'self'", csp)
         # Verify remote origin wildcard is blocked
         self.assertNotIn("connect-src *", csp)
         self.assertNotIn("default-src *", csp)
+        self.assertNotIn("worker-src *", csp)
 
         # Parse directives and enforce strict script-src 'self' without unsafe-inline or unsafe-eval
         directives = {}
