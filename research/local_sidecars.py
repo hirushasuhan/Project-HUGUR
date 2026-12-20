@@ -1789,6 +1789,7 @@ class SidecarRuntimeManager:
         metrics_out: Optional[Dict[str, Any]] = None,
         model_path: Optional[Path] = None,
         mmproj_path: Optional[Path] = None,
+        top_p: Optional[float] = None,
     ) -> Tuple[bool, str]:
         """Queries loopback llama.cpp via SSE streaming with per-token stall tolerance & 503/500 resilience."""
         endpoint = _validate_loopback_url(self.llama_endpoint) + "/v1/chat/completions"
@@ -1802,10 +1803,56 @@ class SidecarRuntimeManager:
             return False, msg_up
 
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        safe_max_tokens = max(256, min(int(max_tokens), 4096))
+        safe_max_tokens = 2400
+        if (
+            max_tokens is not None
+            and not isinstance(max_tokens, bool)
+            and not (isinstance(max_tokens, float) and not math.isfinite(max_tokens))
+        ):
+            try:
+                m_val = int(max_tokens)
+                if m_val > 0:
+                    safe_max_tokens = max(1, min(m_val, 32768))
+            except (TypeError, ValueError, OverflowError):
+                safe_max_tokens = 2400
+
+        safe_temp = 0.3
+        if temperature is not None and not isinstance(temperature, bool):
+            try:
+                t_val = float(temperature)
+                if math.isfinite(t_val):
+                    safe_temp = round(max(0.0, min(2.0, t_val)), 4)
+            except (TypeError, ValueError, OverflowError):
+                safe_temp = 0.3
+
+        safe_top_p: Optional[float] = None
+        if top_p is not None and not isinstance(top_p, bool):
+            try:
+                p_val = float(top_p)
+                if math.isfinite(p_val) and p_val > 0.0:
+                    safe_top_p = round(min(1.0, p_val), 4)
+            except (TypeError, ValueError, OverflowError):
+                safe_top_p = None
+
+        safe_min_p: Optional[float] = None
+        if min_p is not None and not isinstance(min_p, bool):
+            try:
+                mp_val = float(min_p)
+                if math.isfinite(mp_val) and mp_val > 0.0:
+                    safe_min_p = round(min(1.0, mp_val), 4)
+            except (TypeError, ValueError, OverflowError):
+                safe_min_p = None
+
         cur_prompt = self._clamp_prompt_for_ctx(prompt, max_chars=9200)
         trimmed_on_err = False
-        per_token_timeout = max(20.0, min(float(timeout), 60.0))
+        per_token_timeout = 45.0
+        if timeout is not None and not isinstance(timeout, bool):
+            try:
+                to_val = float(timeout)
+                if math.isfinite(to_val):
+                    per_token_timeout = max(20.0, min(to_val, 60.0))
+            except (TypeError, ValueError, OverflowError):
+                per_token_timeout = 45.0
 
         with self._active_llama_request():
             for attempt in range(4):
@@ -1814,13 +1861,15 @@ class SidecarRuntimeManager:
                 payload: Dict[str, Any] = {
                     "model": model_name,
                     "messages": [{"role": "user", "content": cur_prompt}],
-                    "temperature": float(temperature),
+                    "temperature": safe_temp,
                     "max_tokens": safe_max_tokens,
                     "stream": True,
                     "stream_options": {"include_usage": True},
                 }
-                if min_p and float(min_p) > 0.0:
-                    payload["min_p"] = float(min_p)
+                if safe_top_p is not None:
+                    payload["top_p"] = safe_top_p
+                if safe_min_p is not None:
+                    payload["min_p"] = safe_min_p
                 req = urllib.request.Request(
                     endpoint,
                     data=json.dumps(payload).encode("utf-8"),
