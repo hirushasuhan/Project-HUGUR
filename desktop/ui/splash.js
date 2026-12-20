@@ -12,6 +12,7 @@
   }
 
   const labelEl = document.getElementById("splash-stage-label");
+  const trackEl = document.getElementById("splash-progress-track");
   const fillEl = document.getElementById("splash-progress-fill");
   const pctEl = document.getElementById("splash-pct");
   let pct = 18;
@@ -21,6 +22,11 @@
       pct = Math.max(pct, Math.min(100, Math.round(nextPct)));
       if (fillEl) fillEl.style.width = pct + "%";
       if (pctEl) pctEl.textContent = pct + "%";
+      if (trackEl) {
+        trackEl.setAttribute("aria-valuenow", String(pct));
+        const curStage = (stage || (labelEl && labelEl.textContent) || "").trim();
+        trackEl.setAttribute("aria-valuetext", curStage ? `${pct}% — ${curStage}` : `${pct}%`);
+      }
     }
   };
 

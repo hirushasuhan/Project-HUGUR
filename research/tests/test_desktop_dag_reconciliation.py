@@ -336,6 +336,13 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
                     if (k === 'pai_chat_sessions') stats.sessionWrites++;
                     return origSetItem.call(this, k, v);
                 };
+                const origSaveChatSessions = window.saveChatSessions;
+                if (typeof origSaveChatSessions === 'function') {
+                    window.saveChatSessions = function(...args) {
+                        stats.sessionWrites++;
+                        return origSaveChatSessions.apply(this, args);
+                    };
+                }
 
                 const resetStats = () => {
                     stats.innerHtmlWipes = 0;

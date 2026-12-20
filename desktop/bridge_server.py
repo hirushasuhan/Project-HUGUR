@@ -11990,6 +11990,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.wfile.write(content)
                 return
         elif path in (
+            "/a11y_live.js",
             "/app.js",
             "/keyboard_menu_helper.js",
             "/mcp_app_host.js",
