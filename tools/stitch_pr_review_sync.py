@@ -17,7 +17,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -137,7 +137,7 @@ def review_snapshot(token: str) -> dict[str, Any]:
     overlaps.sort(key=lambda item: item["shared_file_count"], reverse=True)
     overlap_truncated = len(overlaps) > MAX_OVERLAPS
     return {
-        "snapshot_at": datetime.now(timezone.utc).isoformat(),
+        "snapshot_at": datetime.now(UTC).isoformat(),
         "repository": REPO,
         "open_pr_count_sampled": len(records),
         "pr_list_truncated": truncated,
@@ -184,7 +184,7 @@ def context_payload(snapshot: dict[str, Any], batch_index: int = 0) -> dict[str,
             "file_overlaps: object[]}"
         ),
         "annotations": {"project": "hugur-ai", "stream": "pr-review"},
-        "expireTime": (datetime.now(timezone.utc) + timedelta(hours=48)).strftime(
+        "expireTime": (datetime.now(UTC) + timedelta(hours=48)).strftime(
             "%Y-%m-%dT%H:%M:%SZ"
         ),
         "data": snapshot,

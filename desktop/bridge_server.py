@@ -24454,9 +24454,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 round(float(snap.get("avail_ram_mb") or 0.0) / 64.0),
                 tuple(snap.get("active_engines") or ()),
             )
-            frame = f"event: telemetry\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n".encode(
-                "utf-8"
-            )
+            frame = f"event: telemetry\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n".encode()
             self.wfile.write(frame)
             self.wfile.flush()
 
@@ -24520,9 +24518,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if new_ver != last_ver or active_transition or cur_sig != last_sig:
                     last_ver = max(new_ver, int(snap.get("version") or 0))
                     last_sig = cur_sig
-                    frame = f"event: telemetry\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n".encode(
-                        "utf-8"
-                    )
+                    frame = f"event: telemetry\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n".encode()
                     self.wfile.write(frame)
                     self.wfile.flush()
                 else:

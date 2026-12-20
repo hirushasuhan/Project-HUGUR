@@ -35,7 +35,7 @@ def _build_minimal_pdf(pages_text: list[str]) -> bytes:
     chunks = [b"%PDF-1.4\n"]
     for idx, page_txt in enumerate(pages_text, start=1):
         escaped = page_txt.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-        stream_data = zlib.compress(f"BT ({escaped}) Tj ET".encode("utf-8"))
+        stream_data = zlib.compress(f"BT ({escaped}) Tj ET".encode())
         chunks.append(
             f"{idx} 0 obj\n<< /Length {len(stream_data)} /Filter /FlateDecode >>\nstream\n".encode(
                 "ascii"
