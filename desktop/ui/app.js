@@ -2518,6 +2518,9 @@ function setupNavigation() {
         if (typeof updateTriggerLabel === "function") updateTriggerLabel(selected);
         updateChatPlaceholderForActiveModel();
         updateVirtualModelsBarActive(selected);
+        if (data.lifecycle && typeof applyRuntimeLifecyclePatch === "function") {
+          applyRuntimeLifecyclePatch(data.lifecycle);
+        }
         if (data.preloading) {
           _pendingPreloadModel = data.loading_model || selected;
           if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
@@ -4596,6 +4599,234 @@ async function parseAndAddAttachment(file, source = "picker") {
 }
 
 // ==========================================================================
+// Per-Chat Inference Parameters Inspector (System Prompt, Temp, Top-P, Tokens, Ctx)
+// ==========================================================================
+
+const DEFAULT_CHAT_INFERENCE_PARAMS = Object.freeze({
+  temperature: 0.3,
+  top_p: 0.9,
+  max_tokens: null,
+  num_ctx: null,
+  custom_system_prompt: "",
+});
+
+function normalizeChatInferenceParams(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  let temperature = DEFAULT_CHAT_INFERENCE_PARAMS.temperature;
+  if (src.temperature !== undefined && src.temperature !== null && src.temperature !== "") {
+    const t = Number(src.temperature);
+    if (Number.isFinite(t)) {
+      temperature = Math.round(Math.max(0, Math.min(2, t)) * 100) / 100;
+    }
+  }
+
+  let top_p = DEFAULT_CHAT_INFERENCE_PARAMS.top_p;
+  if (src.top_p !== undefined && src.top_p !== null && src.top_p !== "") {
+    const p = Number(src.top_p);
+    if (Number.isFinite(p) && p > 0) {
+      top_p = Math.round(Math.min(1, p) * 100) / 100;
+    }
+  }
+
+  let max_tokens = null;
+  if (src.max_tokens !== undefined && src.max_tokens !== null && src.max_tokens !== "") {
+    const m = parseInt(src.max_tokens, 10);
+    if (Number.isFinite(m) && m > 0) {
+      max_tokens = Math.min(m, 131072);
+    }
+  }
+
+  let num_ctx = null;
+  if (src.num_ctx !== undefined && src.num_ctx !== null && src.num_ctx !== "") {
+    const c = parseInt(src.num_ctx, 10);
+    if (Number.isFinite(c) && c > 0) {
+      num_ctx = Math.min(c, 262144);
+    }
+  }
+
+  const custom_system_prompt = typeof src.custom_system_prompt === "string"
+    ? src.custom_system_prompt.slice(0, 8000)
+    : "";
+
+  return { temperature, top_p, max_tokens, num_ctx, custom_system_prompt };
+}
+
+function hasActiveInferenceOverrides(params) {
+  const p = normalizeChatInferenceParams(params);
+  return (
+    Math.abs(p.temperature - DEFAULT_CHAT_INFERENCE_PARAMS.temperature) > 1e-6 ||
+    Math.abs(p.top_p - DEFAULT_CHAT_INFERENCE_PARAMS.top_p) > 1e-6 ||
+    p.max_tokens !== null ||
+    p.num_ctx !== null ||
+    p.custom_system_prompt.trim().length > 0
+  );
+}
+
+function getActiveSessionObj() {
+  return chatSessions.find(s => s.id === activeSessionId) || null;
+}
+
+function getActiveSessionInferenceParams() {
+  const session = getActiveSessionObj();
+  return normalizeChatInferenceParams(session ? session.inferenceParams : null);
+}
+
+function updateParamsToggleIndicator(params) {
+  const btn = document.getElementById("btn-toggle-params-inspector");
+  const dot = document.getElementById("params-active-dot");
+  const hasOverrides = hasActiveInferenceOverrides(params);
+  if (btn) {
+    btn.classList.toggle("has-overrides", hasOverrides);
+  }
+  if (dot) {
+    dot.classList.toggle("hidden", !hasOverrides);
+  }
+}
+
+function syncParamsInspectorFromSession(session) {
+  const p = normalizeChatInferenceParams(session ? session.inferenceParams : null);
+  const sysInput = document.getElementById("chat-param-system-prompt");
+  const tempSlider = document.getElementById("chat-param-temperature");
+  const tempVal = document.getElementById("chat-param-temperature-val");
+  const topPSlider = document.getElementById("chat-param-top-p");
+  const topPVal = document.getElementById("chat-param-top-p-val");
+  const maxTokInput = document.getElementById("chat-param-max-tokens");
+  const maxTokAutoBtn = document.getElementById("btn-chat-param-max-tokens-auto");
+  const ctxSelect = document.getElementById("chat-param-num-ctx");
+
+  if (sysInput) sysInput.value = p.custom_system_prompt;
+  if (tempSlider) tempSlider.value = p.temperature.toFixed(2);
+  if (tempVal) tempVal.textContent = p.temperature.toFixed(2);
+  if (topPSlider) topPSlider.value = p.top_p.toFixed(2);
+  if (topPVal) topPVal.textContent = p.top_p.toFixed(2);
+  if (maxTokInput) maxTokInput.value = p.max_tokens !== null ? String(p.max_tokens) : "";
+  if (maxTokAutoBtn) maxTokAutoBtn.classList.toggle("active", p.max_tokens === null);
+  if (ctxSelect) {
+    const valStr = p.num_ctx !== null ? String(p.num_ctx) : "";
+    if (valStr && !Array.from(ctxSelect.options).some(o => o.value === valStr)) {
+      const opt = document.createElement("option");
+      opt.value = valStr;
+      opt.textContent = `${Number(valStr).toLocaleString()} tokens`;
+      ctxSelect.appendChild(opt);
+    }
+    ctxSelect.value = valStr;
+  }
+  updateParamsToggleIndicator(p);
+}
+
+function persistActiveSessionInferenceParams(partialUpdate) {
+  const session = getActiveSessionObj();
+  const current = normalizeChatInferenceParams(session ? session.inferenceParams : null);
+  const merged = normalizeChatInferenceParams({ ...current, ...partialUpdate });
+  if (session) {
+    session.inferenceParams = merged;
+    saveChatSessions(session.id);
+  }
+  updateParamsToggleIndicator(merged);
+  return merged;
+}
+
+function setParamsInspectorOpen(isOpen) {
+  const inspector = document.getElementById("chat-params-inspector");
+  const toggleBtn = document.getElementById("btn-toggle-params-inspector");
+  if (!inspector) return;
+  inspector.classList.toggle("collapsed", !isOpen);
+  inspector.setAttribute("aria-hidden", String(!isOpen));
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-pressed", String(isOpen));
+    toggleBtn.classList.toggle("active", isOpen);
+  }
+}
+
+function initChatParamsInspector() {
+  const toggleBtn = document.getElementById("btn-toggle-params-inspector");
+  const closeBtn = document.getElementById("btn-close-params-inspector");
+  const resetBtn = document.getElementById("btn-reset-chat-params");
+  const inspector = document.getElementById("chat-params-inspector");
+  const sysInput = document.getElementById("chat-param-system-prompt");
+  const tempSlider = document.getElementById("chat-param-temperature");
+  const tempVal = document.getElementById("chat-param-temperature-val");
+  const topPSlider = document.getElementById("chat-param-top-p");
+  const topPVal = document.getElementById("chat-param-top-p-val");
+  const maxTokInput = document.getElementById("chat-param-max-tokens");
+  const maxTokAutoBtn = document.getElementById("btn-chat-param-max-tokens-auto");
+  const ctxSelect = document.getElementById("chat-param-num-ctx");
+
+  // Always start collapsed by default for a clean chat workspace
+  setParamsInspectorOpen(false);
+  syncParamsInspectorFromSession(getActiveSessionObj());
+
+  toggleBtn?.addEventListener("click", () => {
+    const isCollapsed = inspector?.classList.contains("collapsed");
+    setParamsInspectorOpen(Boolean(isCollapsed));
+  });
+
+  closeBtn?.addEventListener("click", () => {
+    setParamsInspectorOpen(false);
+  });
+
+  sysInput?.addEventListener("input", () => {
+    persistActiveSessionInferenceParams({ custom_system_prompt: sysInput.value });
+  });
+
+  tempSlider?.addEventListener("input", () => {
+    const next = persistActiveSessionInferenceParams({ temperature: tempSlider.value });
+    if (tempVal) tempVal.textContent = next.temperature.toFixed(2);
+  });
+
+  topPSlider?.addEventListener("input", () => {
+    const next = persistActiveSessionInferenceParams({ top_p: topPSlider.value });
+    if (topPVal) topPVal.textContent = next.top_p.toFixed(2);
+  });
+
+  const handleMaxTokensUpdate = (strictClean = false) => {
+    const raw = (maxTokInput?.value || "").trim();
+    if (!raw) {
+      persistActiveSessionInferenceParams({ max_tokens: null });
+      maxTokAutoBtn?.classList.add("active");
+      return;
+    }
+    const parsed = parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      const clamped = Math.min(parsed, 131072);
+      persistActiveSessionInferenceParams({ max_tokens: clamped });
+      if (strictClean && maxTokInput && String(clamped) !== raw) {
+        maxTokInput.value = String(clamped);
+      }
+      maxTokAutoBtn?.classList.remove("active");
+    } else if (strictClean) {
+      if (maxTokInput) maxTokInput.value = "";
+      persistActiveSessionInferenceParams({ max_tokens: null });
+      maxTokAutoBtn?.classList.add("active");
+    }
+  };
+
+  maxTokInput?.addEventListener("input", () => handleMaxTokensUpdate(false));
+  maxTokInput?.addEventListener("change", () => handleMaxTokensUpdate(true));
+
+  maxTokAutoBtn?.addEventListener("click", () => {
+    if (maxTokInput) maxTokInput.value = "";
+    persistActiveSessionInferenceParams({ max_tokens: null });
+    maxTokAutoBtn.classList.add("active");
+  });
+
+  ctxSelect?.addEventListener("change", () => {
+    const raw = (ctxSelect.value || "").trim();
+    persistActiveSessionInferenceParams({ num_ctx: raw ? parseInt(raw, 10) : null });
+  });
+
+  resetBtn?.addEventListener("click", () => {
+    const session = getActiveSessionObj();
+    const defaults = normalizeChatInferenceParams(DEFAULT_CHAT_INFERENCE_PARAMS);
+    if (session) {
+      session.inferenceParams = defaults;
+      saveChatSessions(session.id);
+    }
+    syncParamsInspectorFromSession(session);
+  });
+}
+
+// ==========================================================================
 // Local SQLite RAG: Documents & Collections Drawer Controller
 // ==========================================================================
 function setDocumentsDrawerOpen(isOpen, options = {}) {
@@ -5141,7 +5372,7 @@ const chatHistoryStore = (() => {
   }
 
   function toMetaRecord(session) {
-    return {
+    const meta = {
       id: session.id,
       title: session.title || "New Conversation",
       createdAt: session.createdAt || new Date().toISOString(),
@@ -5149,6 +5380,13 @@ const chatHistoryStore = (() => {
       pinned: Boolean(session.pinned),
       titleEdited: Boolean(session.titleEdited),
     };
+    if (session && session.inferenceParams && typeof session.inferenceParams === "object") {
+      meta.inferenceParams =
+        typeof normalizeChatInferenceParams === "function"
+          ? normalizeChatInferenceParams(session.inferenceParams)
+          : { ...session.inferenceParams };
+    }
+    return meta;
   }
 
   function sortSessionMetas(metas) {
@@ -6867,10 +7105,23 @@ function createNewChatSession(render = true) {
     titleEdited: false,
     messages: [],
     _messagesLoaded: true,
+    inferenceParams:
+      typeof normalizeChatInferenceParams === "function"
+        ? normalizeChatInferenceParams(DEFAULT_CHAT_INFERENCE_PARAMS)
+        : {
+            custom_system_prompt: "",
+            temperature: 0.3,
+            top_p: 0.9,
+            max_tokens: null,
+            num_ctx: null,
+          },
   };
   chatSessions.unshift(newSession);
   activeSessionId = newId;
   saveChatSessions(newId);
+  if (typeof syncParamsInspectorFromSession === "function") {
+    syncParamsInspectorFromSession(newSession);
+  }
   if (typeof restoreChatDraftForSession === "function") {
     restoreChatDraftForSession(newId);
   }
@@ -6908,6 +7159,9 @@ function createNewChatSession(render = true) {
 
 function loadSessionMessages(session) {
   if (!session) return;
+  if (typeof syncParamsInspectorFromSession === "function") {
+    syncParamsInspectorFromSession(session);
+  }
   if (typeof _invalidateStreamingMarkdownAll === "function") {
     _invalidateStreamingMarkdownAll();
   }
@@ -7065,6 +7319,9 @@ async function switchChatSession(id) {
   try {
     localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, id);
   } catch (_) {}
+  if (typeof syncParamsInspectorFromSession === "function") {
+    syncParamsInspectorFromSession(session);
+  }
   if (typeof restoreChatDraftForSession === "function") {
     restoreChatDraftForSession(id);
   }
@@ -7984,6 +8241,7 @@ function renderChatHistorySidebar() {
 
 function setupChat() {
   initChatHistory();
+  initChatParamsInspector();
   setupSlashCommands();
   setupMentionAutocomplete();
   setupPcControlBar();
@@ -8602,6 +8860,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
   try {
     const uiModeSelect = document.getElementById("select-openui-mode");
     const uiModeVal = (uiModeSelect && uiModeSelect.value) || localStorage.getItem("hugur_openui_mode") || "auto";
+    const activeInfParams = getActiveSessionInferenceParams();
     const payload = {
       prompt: promptToSend,
       model: activeModel,
@@ -8615,6 +8874,11 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       ui_mode: uiModeVal,
       client_surface: "desktop_studio",
       attachments: sentAttachments,
+      temperature: activeInfParams.temperature,
+      top_p: activeInfParams.top_p,
+      max_tokens: activeInfParams.max_tokens,
+      num_ctx: activeInfParams.num_ctx,
+      custom_system_prompt: activeInfParams.custom_system_prompt,
       collection_ids: [...activeRagCollectionIds],
     };
     if (dagOptions.hasExplicitParent) {
@@ -19412,11 +19676,19 @@ function renderInstalledModels(models) {
     const isInvalidGguf = fitModeUpper === "INVALID_GGUF";
     const isCpuOnly = fitModeUpper === "CPU_RAM_ONLY";
 
-    const residentInfo = getResidentModelEntry(m.name, _latestMemoryStatus);
+    const residentInfo =
+      (typeof _getResidentEngineForModel === "function"
+        ? _getResidentEngineForModel(
+            m.name,
+            typeof _lastRuntimeSnapshot !== "undefined" ? _lastRuntimeSnapshot : null
+          )
+        : null) ||
+      (typeof getResidentModelEntry === "function"
+        ? getResidentModelEntry(m.name, _latestMemoryStatus)
+        : null);
     const isResident = Boolean(residentInfo);
-    const vramLabel = (residentInfo && Number(residentInfo.vram_mb || 0) > 0)
-      ? `${(Number(residentInfo.vram_mb) / 1024).toFixed(1)} GB VRAM`
-      : "";
+    const vramMb = residentInfo ? Number(residentInfo.vram_mb || 0) : 0;
+    const vramLabel = vramMb > 0 ? `${(vramMb / 1024).toFixed(1)} GB VRAM` : "";
 
     const card = document.createElement("div");
     card.className = `model-card ${m.is_active ? "active" : ""}`;
@@ -19429,7 +19701,6 @@ function renderInstalledModels(models) {
     if (m.arch) metaParts.push(m.arch);
     if (isExternal) metaParts.push("Imported");
     if (m.native_ctx) metaParts.push(`Context ${m.native_ctx}`);
-
     if (vramLabel) metaParts.push(vramLabel);
 
     let metaText = metaParts.join(" · ");
@@ -19514,12 +19785,9 @@ function renderInstalledModels(models) {
     const unloadBtn = card.querySelector(".btn-unload-model");
     if (unloadBtn) {
       unloadBtn.addEventListener("click", async () => {
-        await ejectResidentModel({
-          model: m.name,
-          engine: (residentInfo && residentInfo.engine) || "ollama",
-          ejectAll: false,
-          triggerBtn: unloadBtn,
-        });
+        const eng = (residentInfo && residentInfo.engine) ? String(residentInfo.engine) : "ollama";
+        const targetModel = eng === "ollama" ? String(m.name || "") : "";
+        await ejectLocalEngine(eng, targetModel, unloadBtn);
       });
     }
 
@@ -20385,6 +20653,9 @@ function getModelCategoryBadge(modelName) {
 function updateTriggerLabel(labelText) {
   _activeTriggerLabel = labelText || "Auto (Balanced Routing)";
   updateUnifiedHeaderTrigger();
+  if (typeof updateModelTriggerStatusBadge === "function") {
+    updateModelTriggerStatusBadge();
+  }
 }
 
 function selectCustomModel(modelValue, options = {}) {
@@ -20892,6 +21163,9 @@ async function switchModel(modelName) {
       if (typeof updateTriggerLabel === "function") updateTriggerLabel(modelName);
       updateChatPlaceholderForActiveModel();
       updateVirtualModelsBarActive(modelName);
+      if (data.lifecycle && typeof applyRuntimeLifecyclePatch === "function") {
+        applyRuntimeLifecyclePatch(data.lifecycle);
+      }
       if (data.preloading) {
         _pendingPreloadModel = data.loading_model || modelName;
         updateModelTriggerStatusBadge();
@@ -27214,6 +27488,533 @@ async function loadCoworkData() {
 }
 
 // =========================================================================
+// SSE Runtime Telemetry Bar & Collapsible VRAM Inspector Drawer Controller
+// =========================================================================
+let _memOptTimer = null;
+let _runtimeSseController = null;
+let _runtimeSseConnected = false;
+let _runtimeSseReconnectAttempt = 0;
+let _runtimeSseReconnectTimer = null;
+let _lastRuntimeSnapshot = null;
+let _lastResidencySig = "";
+
+function _formatGbFromMb(mb) {
+  const num = Number(mb);
+  if (!Number.isFinite(num) || num < 0) return "0.0";
+  return (num / 1024).toFixed(1);
+}
+
+function updateRuntimeStreamBadge(mode) {
+  const badge = document.getElementById("vram-stream-badge");
+  const textEl = document.getElementById("vram-stream-badge-text");
+  if (!badge || !textEl) return;
+  badge.classList.remove("stream-live", "stream-polling", "stream-connecting");
+  if (mode === "live") {
+    badge.classList.add("stream-live");
+    textEl.textContent = "Live Stream";
+  } else if (mode === "polling") {
+    badge.classList.add("stream-polling");
+    textEl.textContent = "Polling";
+  } else {
+    badge.classList.add("stream-connecting");
+    textEl.textContent = "Connecting";
+  }
+}
+
+function setVramInspectorDrawerOpen(isOpen) {
+  const drawer = document.getElementById("vram-inspector-drawer");
+  const toggleBtn = document.getElementById("btn-vram-inspector-toggle");
+  if (!drawer) return;
+  drawer.classList.toggle("hidden", !isOpen);
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-expanded", String(Boolean(isOpen)));
+  }
+  try {
+    localStorage.setItem("hugur_vram_drawer_open", isOpen ? "1" : "0");
+  } catch (_) {}
+}
+
+function applyRuntimeLifecyclePatch(lifecycle) {
+  if (!lifecycle || typeof lifecycle !== "object") return;
+  const merged = Object.assign({}, _lastRuntimeSnapshot || {}, lifecycle);
+  renderRuntimeTelemetry(merged);
+}
+
+function _rtModelNamesMatch(a, b) {
+  const na = String(a || "").trim().toLowerCase();
+  const nb = String(b || "").trim().toLowerCase();
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (!na.includes(":") && `${na}:latest` === nb) return true;
+  if (!nb.includes(":") && `${nb}:latest` === na) return true;
+  return false;
+}
+
+function _isLocalRuntimeModelName(modelName) {
+  const clean = String(modelName || "").trim();
+  if (!clean) return false;
+  const low = clean.toLowerCase();
+  if (low === "auto" || low === "auto:fast" || low === "auto:smart" || low === "fusion") {
+    return false;
+  }
+  const cloudProviders = window.__cloudProviders || [];
+  for (const prov of cloudProviders) {
+    if (Array.isArray(prov.models) && prov.models.some((m) => _rtModelNamesMatch(m, clean))) {
+      return false;
+    }
+  }
+  const configuredCloud = window.__configuredCloudModels || [];
+  if (configuredCloud.some((cm) => _rtModelNamesMatch(cm.model_name, clean))) {
+    return false;
+  }
+  return true;
+}
+
+function _getResidentEngineForModel(modelName, snap) {
+  if (!modelName || !snap || typeof snap !== "object") return null;
+  const engines = Array.isArray(snap.engines) ? snap.engines : [];
+  for (const eng of engines) {
+    if (!eng || eng.status !== "resident") continue;
+    if (eng.engine === "ollama" && _rtModelNamesMatch(eng.name, modelName)) {
+      return eng;
+    }
+    if (eng.engine === "llama.cpp") {
+      const low = String(modelName).toLowerCase();
+      if (low.includes("ternary-bonsai") || low.endsWith(".gguf") || _rtModelNamesMatch(eng.name, modelName)) {
+        return eng;
+      }
+    }
+  }
+  const loadedNames = Array.isArray(snap.ollama_loaded_models) ? snap.ollama_loaded_models : [];
+  for (const entry of loadedNames) {
+    const eName = typeof entry === "string" ? entry : (entry && entry.name ? entry.name : "");
+    if (_rtModelNamesMatch(eName, modelName)) {
+      return {
+        name: eName,
+        engine: "ollama",
+        status: "resident",
+        vram_mb: typeof entry === "object" ? Number(entry.size_vram_mb || 0) : 0,
+      };
+    }
+  }
+  return null;
+}
+
+function _getRuntimeResidencySignature(snap) {
+  if (!snap || typeof snap !== "object") return "";
+  const engines = Array.isArray(snap.engines) ? snap.engines : [];
+  const resParts = engines
+    .filter((e) => e && e.status === "resident")
+    .map((e) => `${e.engine || ""}:${e.name || ""}:${Math.round(Number(e.vram_mb || 0))}`)
+    .sort()
+    .join(",");
+  return `${String(snap.state || "IDLE").toUpperCase()}|${snap.active_model || ""}|${resParts}`;
+}
+
+function updateModelTriggerStatusBadge() {
+  const badge = document.getElementById("cmd-model-status-badge");
+  if (!badge) return;
+  const current = (typeof activeModel !== "undefined" && activeModel)
+    ? activeModel
+    : (typeof headerModelSelect !== "undefined" && headerModelSelect ? headerModelSelect.value : "");
+  if (!_isLocalRuntimeModelName(current)) {
+    badge.classList.add("hidden");
+    badge.classList.remove("is-loaded", "is-loading", "is-standby");
+    return;
+  }
+  const snap = _lastRuntimeSnapshot || {};
+  const state = String(snap.state || "IDLE").toUpperCase();
+  const isLoading = state === "LOADING" && _rtModelNamesMatch(snap.active_model || "", current);
+  const isLoaded = Boolean(_getResidentEngineForModel(current, snap));
+
+  badge.classList.remove("hidden", "is-loaded", "is-loading", "is-standby");
+  if (isLoading) {
+    badge.textContent = "Loading";
+    badge.classList.add("is-loading");
+    badge.title = `Warming ${current} weights into memory...`;
+  } else if (isLoaded) {
+    badge.textContent = "Loaded";
+    badge.classList.add("is-loaded");
+    badge.title = `${current} is resident in GPU/RAM memory`;
+  } else {
+    badge.textContent = "Standby";
+    badge.classList.add("is-standby");
+    badge.title = `${current} is installed on disk (not loaded in VRAM)`;
+  }
+}
+
+function renderRuntimeTelemetry(data) {
+  if (!data || typeof data !== "object") return;
+  _lastRuntimeSnapshot = data;
+
+  const availRamMb = Number(data.avail_ram_mb || 0);
+  const totalRamMb = Number(data.total_ram_mb || 0);
+  const availGb = _formatGbFromMb(availRamMb);
+  const totalRamGb = _formatGbFromMb(totalRamMb);
+
+  const vramTotalMb = data.vram_total_mb != null ? Number(data.vram_total_mb) : (data.vram_mb != null ? Number(data.vram_mb) : null);
+  const vramUsedMb = data.vram_used_mb != null ? Number(data.vram_used_mb) : null;
+  const vramFreeMb = data.vram_free_mb != null ? Number(data.vram_free_mb) : (
+    vramTotalMb != null && vramUsedMb != null ? Math.max(0, vramTotalMb - vramUsedMb) : null
+  );
+  const vramPct = (vramTotalMb && vramTotalMb > 0 && vramUsedMb != null)
+    ? Math.min(100, Math.max(0, Math.round((vramUsedMb / vramTotalMb) * 100)))
+    : Math.min(100, Math.max(0, Math.round(Number(data.vram_used_pct || 0))));
+
+  // 1. Sub-header Runtime Telemetry Bar
+  const bar = document.getElementById("runtime-telemetry-bar");
+  const badge = document.getElementById("rt-status-badge");
+  const statusText = document.getElementById("rt-status-text");
+  const activeModelEl = document.getElementById("rt-active-model");
+  const progressWrap = document.getElementById("rt-load-progress-wrap");
+  const progressFill = document.getElementById("rt-load-progress-fill");
+  const progressText = document.getElementById("rt-load-progress-text");
+  const vramFill = document.getElementById("rt-vram-fill");
+  const vramText = document.getElementById("rt-vram-text");
+  const ramText = document.getElementById("rt-ram-text");
+  const ejectBtn = document.getElementById("btn-rt-eject");
+
+  const state = String(data.state || "IDLE").toUpperCase();
+  const modelName = String(data.active_model || "").trim();
+  const progressPct = Math.min(100, Math.max(0, Math.round(Number(data.progress_pct || 0))));
+  const engines = Array.isArray(data.engines) ? data.engines : [];
+  const hasResidentEngine = engines.some((e) => e && e.status === "resident")
+    || (Array.isArray(data.active_engines) && data.active_engines.length > 0);
+
+  if (bar) {
+    bar.classList.remove("state-idle", "state-loading", "state-resident", "state-evicting", "state-error");
+    bar.classList.add(`state-${state.toLowerCase()}`);
+  }
+  if (badge && statusText) {
+    badge.classList.remove("rt-badge-idle", "rt-badge-loading", "rt-badge-resident", "rt-badge-evicting", "rt-badge-error");
+    if (state === "RESIDENT") {
+      badge.classList.add("rt-badge-resident");
+      statusText.textContent = "RESIDENT";
+    } else if (state === "LOADING") {
+      badge.classList.add("rt-badge-loading");
+      statusText.textContent = "LOADING";
+    } else if (state === "EVICTING") {
+      badge.classList.add("rt-badge-evicting");
+      statusText.textContent = "EVICTING";
+    } else if (state === "ERROR") {
+      badge.classList.add("rt-badge-error");
+      statusText.textContent = "ERROR";
+    } else {
+      badge.classList.add("rt-badge-idle");
+      statusText.textContent = "STANDBY";
+    }
+  }
+
+  if (activeModelEl) {
+    if (state === "ERROR") {
+      activeModelEl.textContent = String(data.error || data.status_message || "Runtime error");
+      activeModelEl.title = activeModelEl.textContent;
+    } else if (modelName) {
+      activeModelEl.textContent = modelName;
+      activeModelEl.title = modelName;
+    } else if (state === "IDLE") {
+      activeModelEl.textContent = "No local engine loaded";
+      activeModelEl.title = "Standby — no local inference engine resident";
+    } else {
+      activeModelEl.textContent = String(data.status_message || "Local engine");
+      activeModelEl.title = activeModelEl.textContent;
+    }
+  }
+
+  if (progressWrap && progressFill && progressText) {
+    const showProgress = state === "LOADING" || state === "EVICTING";
+    progressWrap.classList.toggle("hidden", !showProgress);
+    if (showProgress) {
+      progressFill.style.width = `${progressPct}%`;
+      progressText.textContent = `${progressPct}%`;
+    }
+  }
+
+  if (vramFill && vramText) {
+    vramFill.classList.remove("vram-warn", "vram-crit");
+    if (vramTotalMb && vramTotalMb > 0) {
+      const usedGbStr = vramUsedMb != null ? _formatGbFromMb(vramUsedMb) : "0.0";
+      const totalGbStr = _formatGbFromMb(vramTotalMb);
+      vramFill.style.width = `${vramPct}%`;
+      if (vramPct >= 90) vramFill.classList.add("vram-crit");
+      else if (vramPct >= 75) vramFill.classList.add("vram-warn");
+      vramText.textContent = `VRAM ${usedGbStr} / ${totalGbStr} GB (${vramPct}%)`;
+    } else {
+      vramFill.style.width = "0%";
+      vramText.textContent = "VRAM N/A (CPU)";
+    }
+  }
+
+  if (ramText) {
+    ramText.textContent = totalRamMb > 0 ? `RAM ${availGb}G Free` : "RAM -- Free";
+  }
+
+  if (ejectBtn) {
+    const showEject = state === "RESIDENT" || state === "LOADING" || hasResidentEngine;
+    ejectBtn.classList.toggle("hidden", !showEject);
+    ejectBtn.disabled = state === "EVICTING";
+  }
+
+  // 2. Collapsible Right-Side VRAM & Engine Inspector Drawer
+  const drawerBarFill = document.getElementById("vram-drawer-bar-fill");
+  const drawerBreakdown = document.getElementById("vram-drawer-breakdown");
+  const drawerRam = document.getElementById("vram-drawer-ram");
+  const enginesListEl = document.getElementById("vram-drawer-engines-list");
+  const evictAllBtn = document.getElementById("btn-vram-evict-all");
+
+  if (drawerBarFill && drawerBreakdown) {
+    drawerBarFill.classList.remove("vram-warn", "vram-crit");
+    if (vramTotalMb && vramTotalMb > 0) {
+      drawerBarFill.style.width = `${vramPct}%`;
+      if (vramPct >= 90) drawerBarFill.classList.add("vram-crit");
+      else if (vramPct >= 75) drawerBarFill.classList.add("vram-warn");
+      const usedGbStr = vramUsedMb != null ? _formatGbFromMb(vramUsedMb) : "0.0";
+      const freeGbStr = vramFreeMb != null ? _formatGbFromMb(vramFreeMb) : _formatGbFromMb(vramTotalMb);
+      const totalGbStr = _formatGbFromMb(vramTotalMb);
+      drawerBreakdown.textContent = `${usedGbStr} GB Used · ${freeGbStr} GB Free · ${totalGbStr} GB Total`;
+    } else {
+      drawerBarFill.style.width = "0%";
+      drawerBreakdown.textContent = "No dedicated NVIDIA GPU detected (CPU / Shared RAM)";
+    }
+  }
+
+  if (drawerRam) {
+    drawerRam.textContent = totalRamMb > 0
+      ? `Host RAM: ${availGb} GB Free / ${totalRamGb} GB Total`
+      : "Host RAM: --";
+  }
+
+  if (enginesListEl) {
+    enginesListEl.textContent = "";
+    const listToRender = engines.length > 0 ? engines : [
+      { id: "ollama", name: "Ollama Runtime", engine: "ollama", status: "standby", vram_mb: 0, can_unload: false },
+      { id: "llama.cpp", name: "llama.cpp sidecar", engine: "llama.cpp", status: "standby", vram_mb: 0, can_unload: false },
+      { id: "sd.cpp", name: "sd.cpp sidecar", engine: "sd.cpp", status: "standby", vram_mb: 0, can_unload: false },
+    ];
+
+    listToRender.forEach((eng) => {
+      const isResident = eng.status === "resident";
+      const card = document.createElement("div");
+      card.className = `vram-engine-card${isResident ? "" : " standby"}`;
+
+      const info = document.createElement("div");
+      info.className = "vram-engine-info";
+
+      const nameEl = document.createElement("div");
+      nameEl.className = "vram-engine-name";
+      nameEl.textContent = String(eng.name || eng.engine || "Engine");
+      nameEl.title = nameEl.textContent;
+
+      const metaEl = document.createElement("div");
+      metaEl.className = "vram-engine-meta";
+      if (isResident) {
+        const engLabel = eng.engine === "ollama" ? "Ollama" : String(eng.engine || "Local");
+        const vramGbStr = _formatGbFromMb(eng.vram_mb || 0);
+        const parts = [engLabel, `${vramGbStr} GB VRAM`];
+        if (eng.gpu_offload_pct) {
+          parts.push(`${eng.gpu_offload_pct}% GPU`);
+        }
+        if (eng.quantization) {
+          parts.push(String(eng.quantization));
+        }
+        metaEl.textContent = parts.join(" · ");
+      } else {
+        metaEl.textContent = "Standby · 0.0 GB";
+      }
+
+      info.appendChild(nameEl);
+      info.appendChild(metaEl);
+      card.appendChild(info);
+
+      if (isResident && eng.can_unload !== false) {
+        const unloadBtn = document.createElement("button");
+        unloadBtn.type = "button";
+        unloadBtn.className = "vram-engine-unload-btn";
+        unloadBtn.textContent = "Unload";
+        unloadBtn.disabled = state === "EVICTING";
+        unloadBtn.addEventListener("click", () => {
+          const targetEngine = String(eng.engine || "all");
+          const targetModel = targetEngine === "ollama" ? String(eng.name || "") : "";
+          ejectLocalEngine(targetEngine, targetModel, unloadBtn);
+        });
+        card.appendChild(unloadBtn);
+      }
+
+      enginesListEl.appendChild(card);
+    });
+  }
+
+  if (evictAllBtn) {
+    evictAllBtn.disabled = state === "EVICTING" || (!hasResidentEngine && state === "IDLE");
+  }
+
+  updateModelTriggerStatusBadge();
+
+  const nextSig = _getRuntimeResidencySignature(data);
+  if (nextSig !== _lastResidencySig) {
+    _lastResidencySig = nextSig;
+    if (typeof availableModels !== "undefined" && Array.isArray(availableModels) && availableModels.length > 0) {
+      renderInstalledModels(availableModels);
+    }
+  }
+}
+
+async function ejectLocalEngine(engine = "all", model = "", triggerBtn = null) {
+  const prevLabel = triggerBtn ? triggerBtn.textContent : "";
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = "Unloading...";
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/models/eject`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ engine: engine || "all", model: model || "" }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      throw new Error((data && data.error) || `HTTP ${res.status}`);
+    }
+    if (data.snapshot) {
+      if (typeof applyMemoryStatusPayload === "function") {
+        applyMemoryStatusPayload(Object.assign({ success: true }, data.snapshot));
+      } else {
+        renderRuntimeTelemetry(data.snapshot);
+      }
+    }
+    const label = model || (engine === "all" ? "all local engines" : engine);
+    showToast(
+      data.freed_mb > 0
+        ? `Unloaded ${label} (reclaimed ${data.freed_mb} MB RAM).`
+        : `Unloaded ${label}.`,
+      "success",
+      "Engine Evicted"
+    );
+  } catch (err) {
+    showToast(`Failed to eject engine: ${err.message}`, "error");
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = prevLabel;
+    }
+  }
+}
+
+function stopRuntimePollingFallback() {
+  if (_memOptTimer) {
+    clearTimeout(_memOptTimer);
+    _memOptTimer = null;
+  }
+}
+
+function startRuntimePollingFallback() {
+  if (_runtimeSseConnected) return;
+  updateRuntimeStreamBadge("polling");
+  if (_memOptTimer) return;
+  const scheduleNext = () => {
+    _memOptTimer = setTimeout(async () => {
+      _memOptTimer = null;
+      if (_runtimeSseConnected) {
+        stopRuntimePollingFallback();
+        return;
+      }
+      if (typeof document !== "undefined" && document.hidden) {
+        scheduleNext();
+        return;
+      }
+      await refreshMemoryOptimizerPill(false);
+      if (!_runtimeSseConnected) {
+        scheduleNext();
+      }
+    }, 5000);
+  };
+  refreshMemoryOptimizerPill(false).finally(() => {
+    if (!_runtimeSseConnected && !_memOptTimer) {
+      scheduleNext();
+    }
+  });
+}
+
+function scheduleRuntimeSseReconnect() {
+  if (_runtimeSseReconnectTimer) return;
+  const delayMs = Math.min(30000, 1000 * Math.pow(2, Math.min(_runtimeSseReconnectAttempt, 5)));
+  _runtimeSseReconnectAttempt += 1;
+  startRuntimePollingFallback();
+  _runtimeSseReconnectTimer = setTimeout(() => {
+    _runtimeSseReconnectTimer = null;
+    connectRuntimeTelemetryStream();
+  }, delayMs);
+}
+
+async function connectRuntimeTelemetryStream() {
+  if (_runtimeSseController) {
+    try { _runtimeSseController.abort(); } catch (_) {}
+    _runtimeSseController = null;
+  }
+  const controller = new AbortController();
+  _runtimeSseController = controller;
+  updateRuntimeStreamBadge("connecting");
+
+  try {
+    const res = await fetch(`${API_BASE}/api/system/runtime_stream`, {
+      method: "GET",
+      headers: { Accept: "text/event-stream" },
+      signal: controller.signal,
+    });
+    if (!res.ok || !res.body) {
+      throw new Error(`SSE status ${res.status}`);
+    }
+
+    _runtimeSseConnected = true;
+    _runtimeSseReconnectAttempt = 0;
+    stopRuntimePollingFallback();
+    updateRuntimeStreamBadge("live");
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let sepIdx;
+      while ((sepIdx = buffer.indexOf("\n\n")) !== -1) {
+        const rawBlock = buffer.slice(0, sepIdx);
+        buffer = buffer.slice(sepIdx + 2);
+        let eventName = "message";
+        const dataLines = [];
+        for (const line of rawBlock.split(/\r?\n/)) {
+          if (!line || line.startsWith(":")) continue;
+          if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+        if (dataLines.length > 0 && (eventName === "telemetry" || eventName === "message")) {
+          try {
+            const payload = JSON.parse(dataLines.join("\n"));
+            if (typeof applyMemoryStatusPayload === "function") {
+              applyMemoryStatusPayload(Object.assign({ success: true }, payload));
+            } else {
+              renderRuntimeTelemetry(payload);
+            }
+          } catch (_) {}
+        }
+      }
+    }
+  } catch (err) {
+    if (controller.signal.aborted) return;
+  }
+
+  _runtimeSseConnected = false;
+  if (!controller.signal.aborted) {
+    scheduleRuntimeSseReconnect();
+  }
+}
+
+// =========================================================================
 // Unified Header Model, Live VRAM Meter, Preload Status, 1-Click Eject & Memory Popover
 // =========================================================================
 let _latestMemoryStatus = null;
@@ -27229,7 +28030,6 @@ function _formatMemGb(mb, decimals = 1) {
 }
 
 const MEM_POLL_ACTIVE_MS = 5000;
-let _memOptTimer = null;
 let _pendingPreloadModel = null;
 let _memFastPollsRemaining = 0;
 
@@ -27563,6 +28363,9 @@ function applyMemoryStatusPayload(data) {
   }
   updateUnifiedHeaderTrigger();
   renderUnifiedMemoryPane(data);
+  if (typeof renderRuntimeTelemetry === "function") {
+    renderRuntimeTelemetry(data);
+  }
 
   const ejectBtn = document.getElementById("btn-header-eject-model");
   const anyResident = hasAnyResidentLocalModel(data);
@@ -27584,7 +28387,6 @@ function applyMemoryStatusPayload(data) {
   ) {
     renderInstalledModels(availableModels);
   }
-
   // Coexistence hook: if a legacy or workbench #header-memory-pill is mounted, keep it in sync
   const legacyPill = document.getElementById("header-memory-pill");
   const legacyPillText = document.getElementById("header-memory-text");
@@ -27702,6 +28504,15 @@ async function refreshModelFitMatrix(profileOverride = null) {
 }
 
 async function refreshMemoryOptimizerPill(includeApps = false) {
+  if (
+    !includeApps
+    && typeof _runtimeSseConnected !== "undefined"
+    && _runtimeSseConnected
+    && typeof _lastRuntimeSnapshot !== "undefined"
+    && _lastRuntimeSnapshot
+  ) {
+    return _lastRuntimeSnapshot;
+  }
   try {
     const res = await fetch(`${API_BASE}/api/system/memory_status${includeApps ? "?apps=1" : ""}`);
     const data = await res.json();
@@ -27914,6 +28725,9 @@ async function runSharedMemoryOptimization({
     }
     updateUnifiedHeaderTrigger();
     renderUnifiedMemoryPane(data);
+    if (data.snapshot && typeof renderRuntimeTelemetry === "function") {
+      renderRuntimeTelemetry(data.snapshot);
+    }
     await Promise.allSettled([
       refreshMemoryOptimizerPill(true),
       refreshModelFitMatrix(_activeHwProfile),
@@ -28049,6 +28863,72 @@ function setupMemoryOptimizer() {
     });
   }
 
+  const btnVramToggle = document.getElementById("btn-vram-inspector-toggle");
+  const btnVramGauge = document.getElementById("rt-vram-gauge-btn");
+  const btnVramClose = document.getElementById("btn-vram-inspector-close");
+  const btnRtEject = document.getElementById("btn-rt-eject");
+  const btnEvictAll = document.getElementById("btn-vram-evict-all");
+  const drawer = document.getElementById("vram-inspector-drawer");
+
+  const toggleDrawer = () => {
+    if (!drawer || typeof setVramInspectorDrawerOpen !== "function") return;
+    setVramInspectorDrawerOpen(drawer.classList.contains("hidden"));
+  };
+
+  if (btnVramToggle) btnVramToggle.addEventListener("click", toggleDrawer);
+  if (btnVramGauge) btnVramGauge.addEventListener("click", toggleDrawer);
+  if (btnVramClose) {
+    btnVramClose.addEventListener("click", () => {
+      if (typeof setVramInspectorDrawerOpen === "function") {
+        setVramInspectorDrawerOpen(false);
+      }
+    });
+  }
+
+  if (btnRtEject) {
+    btnRtEject.addEventListener("click", () => {
+      const snap = (typeof _lastRuntimeSnapshot !== "undefined" && _lastRuntimeSnapshot) ? _lastRuntimeSnapshot : {};
+      const eng = snap.active_engine || "all";
+      const model = eng === "ollama" ? (snap.active_model || "") : "";
+      if (typeof ejectLocalEngine === "function") {
+        ejectLocalEngine(eng, model, btnRtEject);
+      }
+    });
+  }
+
+  if (btnEvictAll) {
+    btnEvictAll.addEventListener("click", () => {
+      if (typeof ejectLocalEngine === "function") {
+        ejectLocalEngine("all", "", btnEvictAll);
+      }
+    });
+  }
+
+  try {
+    if (
+      typeof localStorage !== "undefined"
+      && localStorage.getItem("hugur_vram_drawer_open") === "1"
+      && typeof setVramInspectorDrawerOpen === "function"
+    ) {
+      setVramInspectorDrawerOpen(true);
+    }
+  } catch (_) {}
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("beforeunload", () => {
+      if (typeof _runtimeSseController !== "undefined" && _runtimeSseController) {
+        try { _runtimeSseController.abort(); } catch (_) {}
+      }
+      if (typeof stopRuntimePollingFallback === "function") {
+        stopRuntimePollingFallback();
+      }
+    });
+  }
+
+  if (typeof connectRuntimeTelemetryStream === "function") {
+    connectRuntimeTelemetryStream();
+  }
+
   if (btnEjectAll && !btnEjectAll._boundEjectAll) {
     btnEjectAll._boundEjectAll = true;
     btnEjectAll.addEventListener("click", (ev) => {
@@ -28056,7 +28936,6 @@ function setupMemoryOptimizer() {
       ejectResidentModel({ ejectAll: true });
     });
   }
-
   if (popOptBtn && !popOptBtn._boundOpt) {
     popOptBtn._boundOpt = true;
     popOptBtn.addEventListener("click", async (e) => {
