@@ -14,6 +14,10 @@ ignore = ["E501"]
 # conflicts with active feature PRs and to keep research/ release-tree hashes untouched.
 "research/**" = ["UP006", "UP007", "UP035", "UP045"]
 "desktop/**" = ["UP006", "UP007", "UP035", "UP045"]
+# Trust-root-protected merge-gate scripts (PROTECTED_TRUST_ROOT_FILES in tools/check_trust_root.py)
+# require explicit @hirushasuhan 'trust-root-approved' authorization to modify.
+"tools/check_threat_model_sync.py" = ["UP006", "UP007", "UP035", "UP045"]
+"tools/check_codeowners_parity.py" = ["UP006", "UP007", "UP035", "UP045"]
 
 [tool.ruff.format]
 quote-style = "double"

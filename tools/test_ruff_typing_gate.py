@@ -41,6 +41,8 @@ class TestRuffTypingGate(unittest.TestCase):
             self.assertIn(rule, selected, f"Missing Ruff lint rule {rule}")
 
     def test_wave1_per_file_ignores_defer_research_and_desktop(self) -> None:
+        from tools.check_trust_root import PROTECTED_TRUST_ROOT_FILES
+
         pyproject_path = REPO_ROOT / "pyproject.toml"
         config = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
         per_file = config["tool"]["ruff"]["lint"]["per-file-ignores"]
@@ -50,8 +52,18 @@ class TestRuffTypingGate(unittest.TestCase):
             for rule in TYPING_RULES:
                 self.assertIn(rule, per_file[pattern])
 
+        protected_tools = {
+            p for p in PROTECTED_TRUST_ROOT_FILES if p.startswith("tools/")
+        }
+        for pattern in protected_tools:
+            self.assertIn(pattern, per_file)
+            for rule in TYPING_RULES:
+                self.assertIn(rule, per_file[pattern])
+
         for enforced_prefix in ("tools/", "packaging/", "tests/"):
             for pattern in per_file:
+                if pattern in protected_tools:
+                    continue
                 self.assertFalse(
                     pattern.startswith(enforced_prefix),
                     f"Wave 1 enforced path {enforced_prefix} should not be ignored ({pattern})",
