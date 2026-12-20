@@ -271,7 +271,7 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
         }
 
         def _req(method: str, path: str, body: dict | None = None):
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
             data = json.dumps(body).encode("utf-8") if body is not None else None
             conn.request(method, path, body=data, headers=headers)
             resp = conn.getresponse()
@@ -281,6 +281,7 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
 
         real_thread_cls = threading.Thread
         preload_threads_spawned: list[threading.Thread] = []
+        burst_threads: list[threading.Thread] = []
 
         def _tracking_thread(*args, **kwargs):
             t = real_thread_cls(*args, **kwargs)
@@ -292,12 +293,9 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
         active_workers = 0
         max_concurrent_workers = 0
         executed_models: list[str] = []
-        gates: dict[int, threading.Event] = {
-            1: threading.Event(),
-            2: threading.Event(),
-            3: threading.Event(),
-            4: threading.Event(),
-        }
+        gate_cond = threading.Condition()
+        released_gates: set[int] = set()
+        teardown_requested = False
         started: dict[int, threading.Event] = {
             1: threading.Event(),
             2: threading.Event(),
@@ -305,6 +303,17 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
             4: threading.Event(),
         }
         call_index = 0
+
+        def _release_gate(idx: int) -> None:
+            with gate_cond:
+                released_gates.add(idx)
+                gate_cond.notify_all()
+
+        def _release_all_gates() -> None:
+            nonlocal teardown_requested
+            with gate_cond:
+                teardown_requested = True
+                gate_cond.notify_all()
 
         def _gated_worker(model_name: str, runtime: str, gguf_path):
             nonlocal active_workers, max_concurrent_workers, call_index
@@ -314,9 +323,15 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
                 active_workers += 1
                 max_concurrent_workers = max(max_concurrent_workers, active_workers)
                 executed_models.append(model_name)
-            started[idx].set()
+                started_ev = started.setdefault(idx, threading.Event())
+            started_ev.set()
             try:
-                gates[idx].wait(timeout=3.0)
+                with gate_cond:
+                    # Block deterministically until the test explicitly releases
+                    # this worker (or finally-block teardown wakes all workers).
+                    gate_cond.wait_for(
+                        lambda: teardown_requested or idx in released_gates
+                    )
             finally:
                 with state_lock:
                     active_workers -= 1
@@ -350,7 +365,7 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
                 )
                 self.assertEqual(st, 200)
                 self.assertTrue(body["preloading"])
-                self.assertTrue(started[1].wait(timeout=2.0))
+                self.assertTrue(started[1].wait(timeout=5.0))
                 self.assertEqual(len(preload_threads_spawned), 1)
 
                 # 2. Repeated duplicate preload for same model is deduplicated (no extra thread)
@@ -380,12 +395,19 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
                     except Exception as exc:
                         burst_errors.append(exc)
 
-                t_b = real_thread_cls(target=_fire_switch, args=("model-b:7b",))
-                t_c = real_thread_cls(target=_fire_switch, args=("model-c:7b",))
+                t_b = real_thread_cls(
+                    target=_fire_switch, args=("model-b:7b",), daemon=True
+                )
+                t_c = real_thread_cls(
+                    target=_fire_switch, args=("model-c:7b",), daemon=True
+                )
+                burst_threads.extend([t_b, t_c])
                 t_b.start()
                 t_c.start()
-                t_b.join(timeout=3.0)
-                t_c.join(timeout=3.0)
+                t_b.join(timeout=10.0)
+                t_c.join(timeout=10.0)
+                self.assertFalse(t_b.is_alive())
+                self.assertFalse(t_c.is_alive())
                 self.assertEqual(burst_errors, [])
 
                 st_d, body_d = _req(
@@ -395,13 +417,16 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
                 )
                 self.assertEqual(st_d, 200)
                 self.assertEqual(body_d["loading_model"], "model-d:7b")
-                # Bounded: still only 1 preload coordinator thread spawned
+                # Bounded: worker #1 is still blocked and only 1 coordinator thread exists
                 self.assertEqual(len(preload_threads_spawned), 1)
                 self.assertEqual(max_concurrent_workers, 1)
+                with state_lock:
+                    self.assertEqual(active_workers, 1)
+                    self.assertEqual(list(executed_models), ["model-a:7b"])
 
                 # 4. Release older worker (model-a). It MUST NOT clear model-d's loading_model!
-                gates[1].set()
-                self.assertTrue(started[2].wait(timeout=2.0))
+                _release_gate(1)
+                self.assertTrue(started[2].wait(timeout=5.0))
                 self.assertEqual(bridge_server._get_loading_model(), "model-d:7b")
                 self.assertEqual(max_concurrent_workers, 1)
                 self.assertEqual(executed_models, ["model-a:7b", "model-d:7b"])
@@ -414,8 +439,9 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
                 self.assertEqual(bridge_server._get_loading_model(), "model-d:7b")
 
                 # 6. Release model-d and verify loading_model clears cleanly
-                gates[2].set()
-                preload_threads_spawned[0].join(timeout=2.0)
+                _release_gate(2)
+                preload_threads_spawned[0].join(timeout=5.0)
+                self.assertFalse(preload_threads_spawned[0].is_alive())
                 self.assertIsNone(bridge_server._get_loading_model())
 
                 # 7. ABA negative control: model-a (gen N) -> model-b -> model-a (gen N+2)
@@ -426,7 +452,7 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
                     {"model": "model-a:7b", "preload": True},
                 )
                 self.assertEqual(st_aba1, 200)
-                self.assertTrue(started[3].wait(timeout=2.0))
+                self.assertTrue(started[3].wait(timeout=5.0))
 
                 _req(
                     "POST",
@@ -438,19 +464,24 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
                     "/api/models/switch",
                     {"model": "model-a:7b", "preload": True},
                 )
-                gates[3].set()
-                self.assertTrue(started[4].wait(timeout=2.0))
+                _release_gate(3)
+                self.assertTrue(started[4].wait(timeout=5.0))
                 self.assertEqual(bridge_server._get_loading_model(), "model-a:7b")
-                gates[4].set()
-                preload_threads_spawned[-1].join(timeout=2.0)
+                _release_gate(4)
+                preload_threads_spawned[-1].join(timeout=5.0)
+                self.assertFalse(preload_threads_spawned[-1].is_alive())
                 self.assertIsNone(bridge_server._get_loading_model())
                 self.assertEqual(max_concurrent_workers, 1)
         finally:
-            for ev in gates.values():
-                ev.set()
+            _release_all_gates()
+            for client_t in list(burst_threads):
+                client_t.join(timeout=5.0)
+            for worker_t in list(preload_threads_spawned):
+                worker_t.join(timeout=5.0)
             bridge_server._clear_loading_model()
             server.shutdown()
             server.server_close()
+            srv_thread.join(timeout=5.0)
 
     def test_eject_endpoint_preserves_pr112_targeted_ollama_llamacpp_eject_all_and_negative_controls(
         self,

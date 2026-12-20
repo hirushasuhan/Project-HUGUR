@@ -684,6 +684,95 @@ def find_sd_cpp_binary() -> Optional[Path]:
     return _find_pinned_binary(names, "stable-diffusion.cpp")
 
 
+def detect_nvidia_vram_metrics() -> Dict[str, Any]:
+    """Queries nvidia-smi cleanly with short timeout for total, used, and free VRAM (MB)."""
+    empty: Dict[str, Any] = {
+        "vram_total_mb": None,
+        "vram_used_mb": None,
+        "vram_free_mb": None,
+        "vram_used_pct": 0.0,
+    }
+    smi: Optional[Path] = None
+    if sys.platform == "win32":
+        smi_candidates = [
+            Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            / "System32"
+            / "nvidia-smi.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+            / "NVIDIA Corporation"
+            / "NVSMI"
+            / "nvidia-smi.exe",
+        ]
+        smi = next((p for p in smi_candidates if p.is_file()), None)
+    elif sys.platform.startswith("linux"):
+        for cand in hardware_deep_probe._LINUX_NVIDIA_SMI_CANDIDATES:
+            resolved = hardware_deep_probe._resolve_trusted_linux_path(cand)
+            if resolved is not None:
+                smi = resolved
+                break
+    else:
+        return empty
+
+    if smi is None:
+        return empty
+    try:
+        proc = subprocess.run(
+            [
+                str(smi),
+                "--query-gpu=memory.total,memory.used,memory.free",
+                "--format=csv,noheader,nounits",
+            ],
+            shell=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            **no_window_kwargs(),
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            best: Optional[Tuple[int, Optional[int], Optional[int]]] = None
+            for line in proc.stdout.strip().splitlines():
+                parts = [p.strip() for p in line.split(",")]
+                if not parts or not parts[0]:
+                    continue
+                try:
+                    tot_f = float(parts[0])
+                except ValueError:
+                    continue
+                if not (math.isfinite(tot_f) and tot_f > 0):
+                    continue
+                tot = int(tot_f)
+                used: Optional[int] = None
+                free: Optional[int] = None
+                if len(parts) >= 3:
+                    try:
+                        used_f = float(parts[1])
+                        free_f = float(parts[2])
+                        if math.isfinite(used_f) and math.isfinite(free_f):
+                            used = max(0, int(round(used_f)))
+                            free = max(0, int(round(free_f)))
+                    except ValueError:
+                        pass
+                if best is None or tot > best[0]:
+                    best = (tot, used, free)
+            if best is not None:
+                tot, used, free = best
+                pct = (
+                    round(min(100.0, max(0.0, (used / float(tot)) * 100.0)), 1)
+                    if used is not None
+                    else 0.0
+                )
+                return {
+                    "vram_total_mb": tot,
+                    "vram_used_mb": used,
+                    "vram_free_mb": free,
+                    "vram_used_pct": pct,
+                }
+    except Exception:
+        pass
+    return empty
+
+
 def _extract_max_nvidia_vram_stats(
     probe_res: Optional[Dict[str, Any]],
 ) -> Optional[Dict[str, Optional[int]]]:
