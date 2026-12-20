@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.4-beta.4] — 2026-12-21 — Release Pin Gate Candidate
+
+- Carry forward the beta.3 code at a new tag. The beta.3 draft remains unpublished because its release ZIP contained a `pai-core.exe` hash that did not match the freeze pin.
+- Build the release core with the same Cargo command as Windows CI and fail the release workflow if the actual binary differs from the pinned hash.
+- Require offline `rel-1` signing and signed-archive verification before publication.
+
 ## [1.5.4-beta.3] — 2026-12-20 — Post-beta.2 Integration Candidate
 
 - Carry forward the reviewed security, streaming, desktop, and UI integration waves merged after the immutable `v1.5.4-beta.2` tag.
