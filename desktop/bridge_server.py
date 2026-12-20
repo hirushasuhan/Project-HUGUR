@@ -59,6 +59,7 @@ if _log.level == logging.NOTSET:
     _log.setLevel(logging.INFO)
 
 _LOG_RING_BUFFER_MAX = 2000
+_LOG_RING_MAX_ENTRIES = _LOG_RING_BUFFER_MAX
 _LOG_FILE_MAX_BYTES = 5 * 1024 * 1024  # 5 MB per rotating log file
 _LOG_FILE_BACKUP_COUNT = 3
 _MAX_LOG_STREAM_CLIENTS = 8
@@ -333,6 +334,22 @@ class _BridgeLogStore:
     def log_file(self) -> Path:
         return self._log_file
 
+    @property
+    def _log_path(self) -> Path:
+        return self._log_file
+
+    @property
+    def latest_seq(self) -> int:
+        with self._lock:
+            return self._next_id
+
+    def configure_file(self, path: Path) -> None:
+        self.configure_log_file(path)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
     def _is_safe_log_path(self, path: Path) -> bool:
         try:
             # Check is_symlink() without gating on exists() so dangling symlinks are also rejected.
@@ -391,7 +408,9 @@ class _BridgeLogStore:
             self._next_id += 1
             entry: Dict[str, Any] = {
                 "id": self._next_id,
+                "seq": self._next_id,
                 "ts": ts_display,
+                "time": ts_display,
                 "ts_iso": ts_iso,
                 "epoch": round(now, 3),
                 "level": norm_level,
@@ -443,6 +462,7 @@ class _BridgeLogStore:
         q: str = "",
         limit: int = 200,
         after_id: int = 0,
+        since_seq: int = 0,
     ) -> Tuple[List[Dict[str, Any]], int]:
         norm_lvl = (
             _normalize_log_level(level)
@@ -452,6 +472,7 @@ class _BridgeLogStore:
         src_q = (source or "").strip().lower()
         text_q = (q or "").strip().lower()
         capped_limit = max(1, min(int(limit or 200), _LOG_RING_BUFFER_MAX))
+        min_id = max(int(after_id or 0), int(since_seq or 0))
 
         with self._lock:
             snapshot = list(self._entries)
@@ -459,7 +480,7 @@ class _BridgeLogStore:
 
         matched: List[Dict[str, Any]] = []
         for entry in snapshot:
-            if after_id and entry["id"] <= after_id:
+            if min_id and entry["id"] <= min_id:
                 continue
             if norm_lvl and entry["level"] != norm_lvl:
                 continue
@@ -544,6 +565,7 @@ class _BridgeLoggingHandler(logging.Handler):
 
 
 _bridge_log_store = _BridgeLogStore()
+_BRIDGE_LOG_STORE = _bridge_log_store
 _bridge_log_handler = _BridgeLoggingHandler(_bridge_log_store)
 _log.addHandler(_bridge_log_handler)
 
@@ -1594,9 +1616,127 @@ PAI_BRIDGE_TOKEN: str = (
 )
 HUGUR_BRIDGE_TOKEN: str = PAI_BRIDGE_TOKEN
 _MAX_REQUEST_BODY = 16 * 1024 * 1024  # 16 MiB (FINDING-12)
+_MAX_PARSE_FILE_BODY = (
+    72 * 1024 * 1024
+)  # 72 MiB JSON body for /api/chat/parse_file (50 MiB raw file base64-encoded)
 _MAX_DECOMPRESSED_ARCHIVE_BYTES = (
     10 * 1024 * 1024
 )  # 10 MiB limit for zip/docx/xlsx (FINDING-12)
+
+_DIAG_BEARER_RE = re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}")
+_DIAG_AUTH_HEADER_RE = re.compile(
+    r"(?i)\b(X-PAI-Token|X-HUGUR-Token|Authorization)\s*[:=]\s*[^\s,;\"']+"
+)
+_DIAG_SECRET_PREFIX_RE = re.compile(
+    r"\b(?:sk-proj-[A-Za-z0-9_-]{10,}|sk-ant-[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{12,}|"
+    r"gsk_[A-Za-z0-9_-]{12,}|xai-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|"
+    r"ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"hf_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16})\b"
+)
+_DIAG_KV_SECRET_RE = re.compile(
+    r"(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|bridge[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|private[_-]?key)\s*([:=])\s*['\"]?[^\s,;'\"}{\]]{4,}['\"]?"
+)
+_DIAG_GENERIC_HOME_RE = re.compile(
+    r"(?i)(?:[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s\"']+|/Users/[^/\s\"']+|/home/[^/\s\"']+)"
+)
+_DIAG_SENSITIVE_KEYS = frozenset(
+    {
+        "api_key",
+        "api_keys",
+        "apikey",
+        "secret",
+        "secrets",
+        "token",
+        "auth_token",
+        "access_token",
+        "refresh_token",
+        "bridge_token",
+        "pai_bridge_token",
+        "hugur_bridge_token",
+        "password",
+        "passwd",
+        "authorization",
+        "private_key",
+        "chat_history",
+        "messages",
+        "conversations",
+        "input_redacted",
+        "output_redacted",
+    }
+)
+
+
+def _redact_bridge_tokens(text: str) -> str:
+    out = str(text or "")
+    candidates = {
+        PAI_BRIDGE_TOKEN,
+        HUGUR_BRIDGE_TOKEN,
+        os.environ.get("PAI_BRIDGE_TOKEN", ""),
+        os.environ.get("HUGUR_BRIDGE_TOKEN", ""),
+    }
+    for tok in candidates:
+        if tok and len(tok) >= 6 and tok in out:
+            out = out.replace(tok, "[REDACTED_TOKEN]")
+    return out
+
+
+def _redact_home_paths(text: str) -> str:
+    out = str(text or "")
+    try:
+        home_str = str(Path.home())
+        if home_str and len(home_str) > 1:
+            variants = {
+                home_str,
+                home_str.replace("\\", "/"),
+                home_str.replace("/", "\\"),
+            }
+            for v in sorted(variants, key=len, reverse=True):
+                if v and v in out:
+                    out = out.replace(v, "~")
+    except Exception:
+        _log.debug("_redact_home_paths: Path.home() resolution failed", exc_info=True)
+    out = _DIAG_GENERIC_HOME_RE.sub("~", out)
+    return out
+
+
+def _redact_diagnostics_text(text: str) -> str:
+    out = _redact_bridge_tokens(str(text or ""))
+    out = _DIAG_BEARER_RE.sub(r"\1[REDACTED_TOKEN]", out)
+    out = _DIAG_AUTH_HEADER_RE.sub(r"\1: [REDACTED_TOKEN]", out)
+    out = _DIAG_SECRET_PREFIX_RE.sub("[REDACTED_SECRET]", out)
+    out = _DIAG_KV_SECRET_RE.sub(r"\1\2[REDACTED_SECRET]", out)
+    out = _redact_home_paths(out)
+    try:
+        if ingest.scan_secret_content(out) is not None:
+            return "[REDACTED_SECRET]"
+    except Exception:
+        _log.debug("_redact_diagnostics_text: secret scan failed", exc_info=True)
+    return out
+
+
+def _redact_diagnostics_obj(obj: Any, depth: int = 0) -> Any:
+    if depth > 12:
+        return "[MAX_DEPTH]"
+    if obj is None or isinstance(obj, (bool, int, float)):
+        return obj
+    if isinstance(obj, str):
+        return _redact_diagnostics_text(obj)
+    if isinstance(obj, list):
+        return [_redact_diagnostics_obj(item, depth + 1) for item in obj]
+    if isinstance(obj, tuple):
+        return [_redact_diagnostics_obj(item, depth + 1) for item in obj]
+    if isinstance(obj, dict):
+        out: Dict[str, Any] = {}
+        for k, v in obj.items():
+            key_str = str(k)
+            if key_str.strip().lower() in _DIAG_SENSITIVE_KEYS:
+                continue
+            out[_redact_diagnostics_text(key_str)] = _redact_diagnostics_obj(
+                v, depth + 1
+            )
+        return out
+    return _redact_diagnostics_text(str(obj))
+
 
 _ALLOWED_ORIGINS = frozenset(
     {
@@ -1608,12 +1748,15 @@ _ALLOWED_ORIGINS = frozenset(
 
 
 def _is_valid_origin(origin: str, bound_port: int) -> bool:
-    """Return True if origin is Tauri or same loopback host:port."""
+    """Return True if origin is Tauri or same loopback host:port (127.0.0.1 or localhost)."""
     if not origin:
         return True  # Same-origin requests omit Origin
     if origin in _ALLOWED_ORIGINS:
         return True
-    return origin == f"http://127.0.0.1:{bound_port}"
+    return origin in (
+        f"http://127.0.0.1:{bound_port}",
+        f"http://localhost:{bound_port}",
+    )
 
 
 def _is_valid_host(host_header: str, bound_port: int) -> bool:
@@ -3423,6 +3566,128 @@ _agent_executor = _LazySingletonProxy(
 )
 _GRAPH_BRIDGE_CACHE: Dict[str, WorkspaceGraphBridge] = {}
 _GRAPH_BRIDGE_LOCK = threading.RLock()
+_runtime_lifecycle_mgr = _LazySingletonProxy(
+    lambda: memory_optimizer.get_runtime_lifecycle_manager()
+)
+_RUNTIME_SSE_LOCK = threading.Lock()
+_ACTIVE_RUNTIME_SSE_CLIENTS = 0
+_MAX_RUNTIME_SSE_CLIENTS = 8
+_MODEL_SWITCH_SEQ_LOCK = threading.Lock()
+_MODEL_SWITCH_SEQ = 0
+
+
+def _is_cloud_or_auto_model_name(model_name: str) -> bool:
+    low = (model_name or "").strip().lower()
+    if not low or low == "auto" or low.startswith("cloud:"):
+        return True
+    try:
+        for cm in list_available_cloud_models():
+            cm_name = str(cm.get("model") or cm.get("model_name") or "").strip().lower()
+            if cm_name == low:
+                return True
+    except Exception:
+        _log.debug(
+            "_is_cloud_or_auto_model_name: failed to query configured cloud models",
+            exc_info=True,
+        )
+    return False
+
+
+def _validate_model_name_param(model_name: str) -> Tuple[bool, str]:
+    """Rejects control characters or oversized model identifiers."""
+    if len(model_name) > 200:
+        return False, "Model name exceeds maximum length."
+    if any(ord(c) < 32 or ord(c) == 127 for c in model_name):
+        return False, "Control characters rejected in model name."
+    return True, ""
+
+
+def _trigger_local_model_load_lifecycle(model_name: str, preload: bool = True) -> None:
+    """Emits RuntimeLifecycleManager transitions when switching to a local model."""
+    global _MODEL_SWITCH_SEQ
+    with _MODEL_SWITCH_SEQ_LOCK:
+        _MODEL_SWITCH_SEQ += 1
+        my_seq = _MODEL_SWITCH_SEQ
+
+    if _is_cloud_or_auto_model_name(model_name):
+        # Do not attempt Ollama preload for Auto or cloud models; reconcile existing local state
+        _runtime_lifecycle_mgr.get_snapshot(sidecar_mgr=_get_active_sidecar_manager())
+        return
+
+    low = model_name.lower()
+    engine = "llama.cpp" if ("gguf" in low or "bonsai" in low) else "ollama"
+    _runtime_lifecycle_mgr.begin_load(
+        model_name,
+        engine=engine,
+        progress_pct=15,
+        message=f"Loading {model_name}...",
+    )
+
+    if not preload:
+        _runtime_lifecycle_mgr.mark_resident(model_name, engine=engine)
+        return
+
+    def _warmup_worker() -> None:
+        def _is_current() -> bool:
+            with _MODEL_SWITCH_SEQ_LOCK:
+                return _MODEL_SWITCH_SEQ == my_seq
+
+        try:
+            if not _is_current():
+                return
+            _runtime_lifecycle_mgr.update_load_progress(
+                40, f"Checking {engine} residency for {model_name}..."
+            )
+            if engine == "ollama":
+                loaded = memory_optimizer.list_loaded_ollama_models(timeout=0.8)
+                if any(m.lower() == low for m in loaded):
+                    if _is_current():
+                        _runtime_lifecycle_mgr.update_load_progress(
+                            90, f"{model_name} already resident in VRAM"
+                        )
+                        _runtime_lifecycle_mgr.mark_resident(
+                            model_name, engine="ollama"
+                        )
+                    return
+                if not _is_current():
+                    return
+                _runtime_lifecycle_mgr.update_load_progress(
+                    65, f"Allocating weights for {model_name}..."
+                )
+                payload = json.dumps(
+                    {"model": model_name, "prompt": "", "stream": False}
+                ).encode("utf-8")
+                req = urllib.request.Request(
+                    "http://127.0.0.1:11434/api/generate",
+                    data=payload,
+                    headers={
+                        "Content-Type": "application/json",
+                        "User-Agent": "HUGUR-Runtime/1.0",
+                    },
+                    method="POST",
+                )
+                with net_guard.guarded_urlopen(
+                    req,
+                    timeout=25.0,
+                    allow_loopback=True,
+                    allow_redirects=False,
+                ) as resp:
+                    resp.read(4096)
+                if _is_current():
+                    _runtime_lifecycle_mgr.mark_resident(model_name, engine="ollama")
+            else:
+                if _is_current():
+                    _runtime_lifecycle_mgr.mark_resident(model_name, engine=engine)
+        except Exception as exc:
+            if _is_current():
+                _runtime_lifecycle_mgr.mark_error(
+                    f"Load failed for {model_name}: {exc}", model_name=model_name
+                )
+
+    t = threading.Thread(
+        target=_warmup_worker, name=f"hugur-model-load-{my_seq}", daemon=True
+    )
+    t.start()
 
 
 class _DeepHardwareSnapshotCoordinator:
@@ -3747,7 +4012,9 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/logs"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/logs/stream"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/diagnostics/bundle"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/diagnostics/export"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/system/memory_status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/system/runtime_stream"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/models/storage"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/models/preflight_fit"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/system/preflight"): _WORKSPACE_FREE_POLICY,
@@ -4510,15 +4777,6 @@ def _model_names_match(a: str, b: str) -> bool:
     return False
 
 
-def _validate_model_name_param(m: str) -> Tuple[bool, str]:
-    """Rejects control characters or oversized model identifiers."""
-    if len(m) > 200:
-        return False, "Model name exceeds maximum length."
-    if any(ord(c) < 32 or ord(c) == 127 for c in m):
-        return False, "Control characters rejected in model name."
-    return True, ""
-
-
 def _get_loading_model() -> Optional[str]:
     """Returns the model name currently warming into VRAM/RAM, or None."""
     global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
@@ -4647,14 +4905,24 @@ def _preload_coordinator_loop() -> None:
                     _PRELOAD_WORKER_THREAD = None
                     return
                 gen, model_name, runtime, gguf_path = req
+            preload_failed = False
+            preload_err = ""
             try:
                 _preload_local_model_worker(model_name, runtime, gguf_path)
             except Exception as exc:
+                preload_failed = True
+                preload_err = str(exc)
                 append_log(
                     f"[Preload] Coordinator error for '{model_name}' ({runtime}): {exc}"
                 )
             finally:
-                _clear_loading_model(expected_generation=gen)
+                if _clear_loading_model(expected_generation=gen):
+                    if preload_failed:
+                        _runtime_lifecycle_mgr.mark_error(
+                            f"Preload failed: {preload_err}", model_name=model_name
+                        )
+                    else:
+                        _runtime_lifecycle_mgr.mark_resident(model_name, engine=runtime)
     finally:
         with _MODEL_PRELOAD_LOCK:
             _PRELOAD_WORKER_ACTIVE = False
@@ -4753,6 +5021,123 @@ def _trigger_ollama_background_boot(timeout: float = 8.0) -> bool:
         _OLLAMA_BOOT_THREAD = thread
         thread.start()
         return True
+
+
+_OLLAMA_PROBE_CACHE_LOCK = threading.Lock()
+_OLLAMA_PROBE_CACHE_VALUE: Optional[bool] = None
+_OLLAMA_PROBE_CACHE_TS: float = 0.0
+_OLLAMA_PROBE_INFLIGHT: bool = False
+_OLLAMA_PROBE_GENERATION: int = 0
+_OLLAMA_PROBE_TTL_SEC: float = 5.0
+_OLLAMA_PROBE_STALE_MAX_SEC: float = 15.0
+
+
+def _reset_ollama_probe_cache() -> None:
+    """Clear the cached Ollama liveness probe state (used by tests)."""
+    global _OLLAMA_PROBE_CACHE_VALUE, _OLLAMA_PROBE_CACHE_TS
+    global _OLLAMA_PROBE_INFLIGHT, _OLLAMA_PROBE_GENERATION
+    with _OLLAMA_PROBE_CACHE_LOCK:
+        _OLLAMA_PROBE_CACHE_VALUE = None
+        _OLLAMA_PROBE_CACHE_TS = 0.0
+        _OLLAMA_PROBE_INFLIGHT = False
+        _OLLAMA_PROBE_GENERATION += 1
+
+
+def _check_ollama_online(timeout: float = 0.5) -> bool:
+    """Fast loopback probe checking whether the local Ollama daemon is responding."""
+    try:
+        try:
+            from research.service_manager import OllamaServiceManager
+        except ImportError:
+            from service_manager import OllamaServiceManager
+        return bool(OllamaServiceManager.get_instance().is_running(timeout=timeout))
+    except Exception:
+        _log.debug("_check_ollama_online probe failed", exc_info=True)
+        return False
+
+
+def _schedule_ollama_probe_refresh(timeout: float = 0.5) -> bool:
+    """Trigger at most one background Ollama liveness probe (single-flight bounded)."""
+    global _OLLAMA_PROBE_INFLIGHT
+    with _OLLAMA_PROBE_CACHE_LOCK:
+        if _OLLAMA_PROBE_INFLIGHT:
+            return False
+        _OLLAMA_PROBE_INFLIGHT = True
+        gen = _OLLAMA_PROBE_GENERATION
+
+    def _probe_worker() -> None:
+        global _OLLAMA_PROBE_CACHE_VALUE, _OLLAMA_PROBE_CACHE_TS
+        global _OLLAMA_PROBE_INFLIGHT
+        online = False
+        try:
+            online = bool(_check_ollama_online(timeout=timeout))
+        except Exception:
+            _log.debug("Background Ollama health probe failed", exc_info=True)
+            online = False
+        finally:
+            with _OLLAMA_PROBE_CACHE_LOCK:
+                if _OLLAMA_PROBE_GENERATION == gen:
+                    _OLLAMA_PROBE_CACHE_VALUE = online
+                    _OLLAMA_PROBE_CACHE_TS = time.monotonic()
+                    _OLLAMA_PROBE_INFLIGHT = False
+
+    thread = threading.Thread(
+        target=_probe_worker,
+        name="hugur-ollama-probe",
+        daemon=True,
+    )
+    try:
+        thread.start()
+    except Exception:
+        with _OLLAMA_PROBE_CACHE_LOCK:
+            if _OLLAMA_PROBE_GENERATION == gen:
+                _OLLAMA_PROBE_INFLIGHT = False
+        _log.debug("Failed to start background Ollama probe thread", exc_info=True)
+        return False
+    return True
+
+
+def _get_ollama_health_state(
+    *, allow_blocking: bool = True, timeout: float = 0.5
+) -> Tuple[bool, str]:
+    """Return ``(ollama_online, probe_state)`` with bounded freshness semantics.
+
+    When ``allow_blocking=True`` (used by direct ``GET /api/status``), runs a live
+    probe and updates the shared cache.
+
+    When ``allow_blocking=False`` (used by SSE snapshots and periodic refreshes),
+    never blocks the SSE handler thread:
+    - ``"pending"``: cold cache, single-flight background probe scheduled, fail-closed ``False``.
+    - ``"fresh"``: cached probe within ``_OLLAMA_PROBE_TTL_SEC``.
+    - ``"stale"``: cached probe within ``_OLLAMA_PROBE_STALE_MAX_SEC``; background refresh scheduled.
+    - ``"expired"``: cached probe older than ``_OLLAMA_PROBE_STALE_MAX_SEC``; fail-closed ``False``,
+      background refresh scheduled.
+    """
+    global _OLLAMA_PROBE_CACHE_VALUE, _OLLAMA_PROBE_CACHE_TS
+    if allow_blocking:
+        online = bool(_check_ollama_online(timeout=timeout))
+        with _OLLAMA_PROBE_CACHE_LOCK:
+            _OLLAMA_PROBE_CACHE_VALUE = online
+            _OLLAMA_PROBE_CACHE_TS = time.monotonic()
+        return online, "fresh"
+
+    now = time.monotonic()
+    with _OLLAMA_PROBE_CACHE_LOCK:
+        cached_val = _OLLAMA_PROBE_CACHE_VALUE
+        cached_ts = _OLLAMA_PROBE_CACHE_TS
+
+    if cached_val is None:
+        _schedule_ollama_probe_refresh(timeout=timeout)
+        return False, "pending"
+
+    age = max(0.0, now - cached_ts)
+    if age < _OLLAMA_PROBE_TTL_SEC:
+        return bool(cached_val), "fresh"
+
+    _schedule_ollama_probe_refresh(timeout=timeout)
+    if age < _OLLAMA_PROBE_STALE_MAX_SEC:
+        return bool(cached_val), "stale"
+    return False, "expired"
 
 
 def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
@@ -5052,6 +5437,19 @@ def set_installed_image_model(model_tag: str, is_installed: bool = True) -> None
         )
 
 
+_IMAGE_GEN_MODEL_TOKENS = (
+    "imagen",
+    "dall-e",
+    "flux",
+    "z-image",
+    "sdxl",
+    "sd-turbo",
+    "stable-diffusion",
+    "pollinations",
+    "sd3",
+    "midjourney",
+)
+
 _LOCAL_VISION_MODEL_PATTERNS = (
     "llava",
     "moondream",
@@ -5069,9 +5467,11 @@ _LOCAL_VISION_MODEL_PATTERNS = (
     "pixtral",
     "mistral-small3.1",
     "mistral-small-3.1",
+    "mistral-small3.2",
     "internvl",
     "phi-3.5-vision",
     "phi3.5-vision",
+    "phi-4-multimodal",
     "granite3.2-vision",
     "llama3.2-vision",
     "llama-3.2-vision",
@@ -5082,14 +5482,16 @@ _LOCAL_VISION_MODEL_PATTERNS = (
     "yi-vl",
     "cogvlm",
     "deepseek-vl",
+    "janus",
     "molmo",
     "kimi-vl",
 )
 
 _CLOUD_VISION_MODEL_PATTERNS = (
-    "gemini-",
+    "gemini",
     "gpt-4o",
     "gpt-4-turbo",
+    "gpt-4-vision",
     "gpt-4.1",
     "gpt-4.5",
     "gpt-5",
@@ -5110,11 +5512,35 @@ _CLOUD_VISION_MODEL_PATTERNS = (
     "pixtral",
     "grok-2-vision",
     "grok-vision",
+    "nova-pro",
+    "nova-lite",
     "vision",
 )
 
+_KNOWN_VISION_MODEL_TOKENS = _LOCAL_VISION_MODEL_PATTERNS + _CLOUD_VISION_MODEL_PATTERNS
+
 _OLLAMA_VISION_CAP_CACHE: Dict[str, Tuple[bool, float]] = {}
+_OLLAMA_VISION_CACHE = _OLLAMA_VISION_CAP_CACHE
 _OLLAMA_VISION_CACHE_TTL = 300.0
+_OLLAMA_VISION_CACHE_TTL_SEC = _OLLAMA_VISION_CACHE_TTL
+
+
+def _is_image_gen_model_name(model_name: str) -> bool:
+    name = (model_name or "").strip().lower()
+    if not name:
+        return False
+    return any(tok in name for tok in _IMAGE_GEN_MODEL_TOKENS)
+
+
+def _is_known_vision_model_name(model_name: str) -> bool:
+    """Return True if model_name matches a known local or cloud vision-capable model."""
+    name = (model_name or "").strip().lower()
+    if not name or _is_image_gen_model_name(name):
+        return False
+    # Google's gemma3:1b is text-only unless Ollama /api/show explicitly reports vision
+    if name.startswith("gemma3:1b") or name.startswith("gemma-3:1b"):
+        return False
+    return any(tok in name for tok in _KNOWN_VISION_MODEL_TOKENS)
 
 
 def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optional[bool]:
@@ -5141,16 +5567,28 @@ def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optiona
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             info = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(info, dict):
+            return None
+
+        # 1. Modern Ollama exposes explicit capabilities list, e.g. ["completion", "vision"]
         caps = info.get("capabilities")
         if isinstance(caps, list):
-            has_vis = any(str(c).lower() == "vision" for c in caps)
-            _OLLAMA_VISION_CAP_CACHE[cache_key] = (has_vis, now)
-            return has_vis
+            has_vis = any(str(c).strip().lower() == "vision" for c in caps)
+            if has_vis:
+                _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
+                return True
+
+        # 2. Check projector_info or model_info keys for vision tower / clip metadata
+        if info.get("projector_info"):
+            _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
+            return True
         model_info = info.get("model_info")
         if isinstance(model_info, dict):
             has_vis = any(
                 (
-                    "vision" in str(k).lower()
+                    ".vision." in str(k).lower()
+                    or str(k).lower().startswith("vision.")
+                    or "vision" in str(k).lower()
                     or "projector" in str(k).lower()
                     or "mmproj" in str(k).lower()
                 )
@@ -5159,18 +5597,34 @@ def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optiona
             if has_vis:
                 _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
                 return True
+
+        # 3. Check details.families for clip / mllama / vision markers
         details = info.get("details")
         if isinstance(details, dict):
             fams = details.get("families") or []
-            if isinstance(fams, list) and any(
-                str(f).lower() in ("clip", "mllama", "qwen2vl", "gemma3") for f in fams
-            ):
-                _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
-                return True
+            if isinstance(fams, list):
+                for fam in fams:
+                    fl = str(fam).strip().lower()
+                    if (
+                        fl in ("clip", "mllama", "qwen2vl", "gemma3", "vision")
+                        or "vision" in fl
+                        or fl.endswith("vl")
+                    ):
+                        _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
+                        return True
+
         _OLLAMA_VISION_CAP_CACHE[cache_key] = (False, now)
         return False
     except Exception:
+        _log.debug("_probe_ollama_model_vision failed for %s", clean, exc_info=True)
         return None
+
+
+def _query_ollama_model_vision_capability(
+    model_name: str, timeout: float = 0.8
+) -> Optional[bool]:
+    """Compatibility alias for _probe_ollama_model_vision()."""
+    return _probe_ollama_model_vision(model_name, timeout=timeout)
 
 
 def is_model_vision_capable(
@@ -5179,36 +5633,60 @@ def is_model_vision_capable(
     """Return True if ``model_name`` supports multimodal vision via dynamic Ollama inspection or expanded registry."""
     clean = str(model_name or "").strip()
     low = clean.lower()
-    if not low:
+    if not low or _is_image_gen_model_name(low):
         return False
-    # Exclude text-only small gemma3:1b (Google's 1B text-only variant) unless Ollama reports vision
     if allow_ollama_probe and not is_cloud_model(clean):
         probed = _probe_ollama_model_vision(clean)
         if probed is not None:
             return probed
     if is_cloud_model(clean):
         return any(tok in low for tok in _CLOUD_VISION_MODEL_PATTERNS)
+    # Exclude text-only small gemma3:1b (Google's 1B text-only variant) unless Ollama reports vision
     if low.startswith("gemma3:1b") or low.startswith("gemma-3:1b"):
         return False
-    return any(tok in low for tok in _LOCAL_VISION_MODEL_PATTERNS)
+    return any(tok in low for tok in _LOCAL_VISION_MODEL_PATTERNS) or any(
+        tok in low for tok in _CLOUD_VISION_MODEL_PATTERNS
+    )
+
+
+def model_supports_vision(model_name: str, probe_ollama: bool = True) -> bool:
+    """Return True if a local or cloud model supports multimodal image inputs."""
+    return is_model_vision_capable(model_name, allow_ollama_probe=probe_ollama)
 
 
 def is_vision_model_installed() -> bool:
     """Returns True if any local or configured cloud multimodal vision model is available."""
     models, ollama_online = get_all_installed_local_models()
     for m in models:
+        if m.get("supports_vision") is True:
+            return True
         name = m.get("name", "")
         if is_model_vision_capable(name, allow_ollama_probe=ollama_online):
             return True
-    if is_internet_enabled() and has_usable_cloud_keys():
+
+    # Also allow image uploads when internet is enabled and a cloud vision model is configured
+    if is_internet_enabled():
         try:
             for cm in list_available_cloud_models():
-                if cm.get("has_key") and is_model_vision_capable(
-                    cm.get("id") or cm.get("name") or "", allow_ollama_probe=False
-                ):
+                if not cm.get("has_key"):
+                    continue
+                cm_name = cm.get("id") or cm.get("model") or cm.get("name") or ""
+                if is_model_vision_capable(cm_name, allow_ollama_probe=False):
                     return True
         except Exception as exc:
             append_log(f"[Vision] Cloud model vision capability probe skipped: {exc}")
+        try:
+            cfg = load_cloud_config()
+            for cm in cfg.get("configured_models", []):
+                cm_name = cm.get("model_name") or cm.get("name") or ""
+                if is_model_vision_capable(cm_name, allow_ollama_probe=False):
+                    return True
+        except Exception:
+            _log.debug(
+                "is_vision_model_installed configured_models check suppressed exception",
+                exc_info=True,
+            )
+
     return False
 
 
@@ -5358,6 +5836,7 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "size_gb": size_gb,
                 "modified_at": m.get("modified_at", ""),
                 "is_active": False,
+                "supports_vision": model_supports_vision(name, probe_ollama=True),
             }
         ollama_online = True
     except Exception:
@@ -5433,6 +5912,9 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                                 "size_gb": size_gb,
                                 "modified_at": m_time,
                                 "is_active": False,
+                                "supports_vision": model_supports_vision(
+                                    full_name, probe_ollama=ollama_online
+                                ),
                             }
                     except Exception:
                         _log.debug(
@@ -8375,19 +8857,381 @@ def _read_zip_member_bounded(
     return b"".join(chunks)
 
 
+def _image_mime_type(ext: str) -> str:
+    clean = (ext or "").lower().lstrip(".")
+    mapping = {
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "webp": "image/webp",
+        "gif": "image/gif",
+        "bmp": "image/bmp",
+    }
+    return mapping.get(clean, "application/octet-stream")
+
+
+def _extract_image_dimensions(raw_bytes: bytes, ext: str) -> Optional[Tuple[int, int]]:
+    """Best-effort pure-Python header parser for PNG/JPEG/GIF/BMP/WebP dimensions."""
+    import struct
+
+    try:
+        if len(raw_bytes) >= 24 and raw_bytes[:8] == b"\x89PNG\r\n\x1a\n":
+            w, h = struct.unpack(">II", raw_bytes[16:24])
+            if w > 0 and h > 0:
+                return int(w), int(h)
+        if len(raw_bytes) >= 10 and raw_bytes[:6] in (b"GIF87a", b"GIF89a"):
+            w, h = struct.unpack("<HH", raw_bytes[6:10])
+            if w > 0 and h > 0:
+                return int(w), int(h)
+        if len(raw_bytes) >= 26 and raw_bytes[:2] == b"BM":
+            w, h = struct.unpack("<ii", raw_bytes[18:26])
+            if w > 0 and abs(h) > 0:
+                return int(w), abs(int(h))
+        if (
+            len(raw_bytes) >= 30
+            and raw_bytes[:4] == b"RIFF"
+            and raw_bytes[8:12] == b"WEBP"
+        ):
+            chunk = raw_bytes[12:16]
+            if chunk == b"VP8X" and len(raw_bytes) >= 30:
+                w = 1 + int.from_bytes(raw_bytes[24:27], "little")
+                h = 1 + int.from_bytes(raw_bytes[27:30], "little")
+                return w, h
+            if chunk == b"VP8 " and len(raw_bytes) >= 30:
+                w, h = struct.unpack("<HH", raw_bytes[26:30])
+                return w & 0x3FFF, h & 0x3FFF
+        if len(raw_bytes) >= 4 and raw_bytes[:2] == b"\xff\xd8":
+            idx = 2
+            n = len(raw_bytes)
+            while idx + 4 <= n:
+                if raw_bytes[idx] != 0xFF:
+                    idx += 1
+                    continue
+                marker = raw_bytes[idx + 1]
+                idx += 2
+                if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+                    continue
+                if idx + 2 > n:
+                    break
+                seg_len = struct.unpack(">H", raw_bytes[idx : idx + 2])[0]
+                if marker in (
+                    0xC0,
+                    0xC1,
+                    0xC2,
+                    0xC3,
+                    0xC5,
+                    0xC6,
+                    0xC7,
+                    0xC9,
+                    0xCA,
+                    0xCB,
+                    0xCD,
+                    0xCE,
+                    0xCF,
+                ):
+                    if idx + 7 <= n:
+                        h, w = struct.unpack(">HH", raw_bytes[idx + 3 : idx + 7])
+                        if w > 0 and h > 0:
+                            return int(w), int(h)
+                    break
+                if seg_len < 2:
+                    break
+                idx += seg_len
+    except Exception:
+        _log.debug(
+            "_extract_image_dimensions: failed to parse %s header", ext, exc_info=True
+        )
+    return None
+
+
+def _estimate_image_tokens(raw_bytes: bytes, ext: str) -> int:
+    """Estimate vision token budget based on image dimensions (tile-based approximation)."""
+    dims = _extract_image_dimensions(raw_bytes, ext)
+    if not dims:
+        # Fallback scaled modestly by file size (256..1024 tokens)
+        kb = max(1, len(raw_bytes) // 1024)
+        return max(256, min(1024, 256 + kb // 2))
+    w, h = dims
+    tiles_w = max(1, (w + 511) // 512)
+    tiles_h = max(1, (h + 511) // 512)
+    tiles = min(16, tiles_w * tiles_h)
+    return 85 + tiles * 170
+
+
+def _estimate_text_tokens(text: str) -> int:
+    if not text:
+        return 0
+    return max(1, (len(text) + 3) // 4)
+
+
+def _extract_pdf_text_structured(raw_bytes: bytes) -> Optional[str]:
+    """Try structured PDF parsers (pypdf, PyPDF2, fitz/PyMuPDF, pdfplumber) before regex fallback."""
+    import io
+
+    # 1. pypdf / PyPDF2
+    for mod_name in ("pypdf", "PyPDF2"):
+        try:
+            mod = __import__(mod_name)
+            reader_cls = getattr(mod, "PdfReader", None)
+            if reader_cls is not None:
+                reader = reader_cls(io.BytesIO(raw_bytes))
+                pages = []
+                for page in getattr(reader, "pages", []):
+                    extracted = (page.extract_text() or "").strip()
+                    if extracted:
+                        pages.append(extracted)
+                if pages:
+                    return "\n\n".join(pages)
+        except Exception:
+            _log.debug(
+                "_extract_pdf_text_structured: %s unavailable or failed",
+                mod_name,
+                exc_info=True,
+            )
+    # 2. PyMuPDF (fitz)
+    try:
+        fitz = __import__("fitz")
+        doc = fitz.open(stream=raw_bytes, filetype="pdf")
+        try:
+            pages = [(page.get_text("text") or "").strip() for page in doc]
+            pages = [p for p in pages if p]
+            if pages:
+                return "\n\n".join(pages)
+        finally:
+            doc.close()
+    except Exception:
+        _log.debug(
+            "_extract_pdf_text_structured: fitz unavailable or failed", exc_info=True
+        )
+    # 3. pdfplumber
+    try:
+        pdfplumber = __import__("pdfplumber")
+        with pdfplumber.open(io.BytesIO(raw_bytes)) as pdf:
+            pages = [(page.extract_text() or "").strip() for page in pdf.pages]
+            pages = [p for p in pages if p]
+            if pages:
+                return "\n\n".join(pages)
+    except Exception:
+        _log.debug(
+            "_extract_pdf_text_structured: pdfplumber unavailable or failed",
+            exc_info=True,
+        )
+    return None
+
+
 def parse_uploaded_file_content(
     filename: str,
     raw_bytes: bytes,
     max_chars: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Extract full structured text from txt, md, pdf, docx, xlsx, csv, and code files without 3-sheet or 40k cutoffs."""
+    """Extract readable text from txt, md, pdf, docx, xlsx, csv, images, and code files."""
     import base64
+    import io
     import os
+    import xml.etree.ElementTree as ET
 
     ext = os.path.splitext(filename)[1].lower().lstrip(".")
+    text = ""
+    truncated = False
+    truncation_reasons: List[str] = []
+    total_sheets: Optional[int] = None
+    parsed_sheets: Optional[int] = None
+    page_count = 0
+
     try:
-        # Image files (.png, .jpg, .jpeg, .webp, .gif, .bmp) for local & cloud multimodal vision
-        if ext in _VAULT_IMAGE_EXTENSIONS:
+        # 1. Plain text, markdown, CSV, JSON, code files
+        if ext in (
+            "txt",
+            "md",
+            "csv",
+            "json",
+            "py",
+            "js",
+            "ts",
+            "html",
+            "css",
+            "xml",
+            "yaml",
+            "yml",
+            "sh",
+            "bat",
+            "log",
+        ):
+            try:
+                text = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                text = raw_bytes.decode("latin-1", errors="replace")
+
+        # 2. Word documents (.docx, .doc)
+        elif ext in ("docx", "doc"):
+            try:
+                _MAX_DECOMP = 10 * 1024 * 1024
+                with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
+                    if "word/document.xml" in z.namelist():
+                        xml_bytes = _read_zip_member_bounded(
+                            z, "word/document.xml", _MAX_DECOMP
+                        )
+                        tree = ET.fromstring(xml_bytes)
+                        paras = []
+                        for p in tree.iter():
+                            if p.tag.endswith("p"):
+                                p_text = "".join(
+                                    node.text
+                                    for node in p.iter()
+                                    if node.text and node.tag.endswith("t")
+                                )
+                                if p_text.strip():
+                                    paras.append(p_text.strip())
+                        text = "\n\n".join(paras)
+            except Exception:
+                runs = re.findall(rb"[\x20-\x7E\r\n]{4,}", raw_bytes)
+                text = "\n".join(
+                    r.decode("latin-1", errors="ignore")
+                    for r in runs
+                    if not r.startswith(rb"PK")
+                )
+
+        # 3. Excel Spreadsheets (.xlsx, .xls)
+        elif ext in ("xlsx", "xls"):
+            try:
+                _MAX_DECOMP = 10 * 1024 * 1024
+                _MAX_SHEETS = 3
+                remaining_budget = _MAX_DECOMP
+                with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
+                    shared_strings = []
+                    if "xl/sharedStrings.xml" in z.namelist():
+                        ss_bytes = _read_zip_member_bounded(
+                            z, "xl/sharedStrings.xml", remaining_budget
+                        )
+                        remaining_budget -= len(ss_bytes)
+                        stree = ET.fromstring(ss_bytes)
+                        for si in stree.iter():
+                            if si.tag.endswith("si"):
+                                item_text = "".join(
+                                    t.text
+                                    for t in si.iter()
+                                    if t.tag.endswith("t") and t.text
+                                )
+                                shared_strings.append(item_text.strip())
+
+                    sheets = sorted(
+                        n
+                        for n in z.namelist()
+                        if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")
+                    )
+                    total_sheets = len(sheets)
+                    parsed_count = 0
+                    skipped_large = 0
+                    sheet_rows = []
+                    for sheet_name in sheets[:_MAX_SHEETS]:  # read up to 3 sheets
+                        sheet_bytes = _read_zip_member_bounded(
+                            z, sheet_name, remaining_budget
+                        )
+                        remaining_budget -= len(sheet_bytes)
+                        parsed_count += 1
+                        stree = ET.fromstring(sheet_bytes)
+                        for row in stree.iter():
+                            if row.tag.endswith("row"):
+                                cols = []
+                                for c in row.iter():
+                                    if c.tag.endswith("c"):
+                                        t_attr = c.attrib.get("t")
+                                        val = "".join(
+                                            node.text
+                                            for node in c.iter()
+                                            if node.tag.endswith("v") and node.text
+                                        ).strip()
+                                        if (
+                                            t_attr == "s"
+                                            and val.isdigit()
+                                            and int(val) < len(shared_strings)
+                                        ):
+                                            cols.append(shared_strings[int(val)])
+                                        elif val:
+                                            cols.append(val)
+                                if cols:
+                                    sheet_rows.append(" | ".join(cols))
+                    parsed_sheets = parsed_count
+                    if total_sheets > _MAX_SHEETS:
+                        truncated = True
+                        truncation_reasons.append(
+                            f"Parsed {parsed_sheets} of {total_sheets} sheets (limit: {_MAX_SHEETS})"
+                        )
+                    if skipped_large > 0:
+                        truncated = True
+                        truncation_reasons.append(
+                            f"Skipped {skipped_large} oversized worksheet(s) exceeding 10 MiB"
+                        )
+                    text = "\n".join(sheet_rows)
+            except Exception:
+                runs = re.findall(rb"[\x20-\x7E\r\n]{4,}", raw_bytes)
+                text = "\n".join(
+                    r.decode("latin-1", errors="ignore")
+                    for r in runs
+                    if not r.startswith(rb"PK")
+                )
+
+        # 4. PDF Documents (.pdf) — structured parser first, stdlib stream regex fallback
+        elif ext == "pdf":
+            page_count = max(1, len(re.findall(rb"/Type\s*/Page\b", raw_bytes)))
+            structured_text = _extract_pdf_text_structured(raw_bytes)
+            if structured_text is not None:
+                text = structured_text
+            else:
+
+                def _decode_pdf_str(raw_s: bytes) -> str:
+                    raw_s = (
+                        raw_s.replace(rb"\(", b"(")
+                        .replace(rb"\)", b")")
+                        .replace(rb"\\", b"\\")
+                        .replace(rb"\n", b" ")
+                        .replace(rb"\r", b" ")
+                        .replace(rb"\t", b" ")
+                    )
+                    if raw_s.startswith(b"\xfe\xff"):
+                        return raw_s[2:].decode("utf-16-be", errors="replace")
+                    return raw_s.decode("utf-8", errors="replace")
+
+                text_pieces = []
+                streams = re.findall(
+                    rb"stream[\r\n]+([\s\S]*?)[\r\n]+endstream", raw_bytes
+                )
+                remaining_pdf_decomp = 10 * 1024 * 1024
+                for s in streams:
+                    if remaining_pdf_decomp <= 0:
+                        break
+                    try:
+                        import zlib
+
+                        decomp = zlib.decompressobj().decompress(
+                            s, remaining_pdf_decomp
+                        )
+                    except Exception:
+                        decomp = s[:remaining_pdf_decomp]
+                    remaining_pdf_decomp -= len(decomp)
+                    # Match both (text) Tj and [(text) -15 (more)] TJ arrays
+                    for tok in re.finditer(
+                        rb"(\[(?:[^\[\]]|\((?:\\.|[^\)])*\))+\]\s*TJ|\((?:\\.|[^\)\\])*\)\s*T[jJ])",
+                        decomp,
+                    ):
+                        seg = tok.group(0)
+                        parts = re.findall(rb"\(([^\)\\]*(?:\\.[^\)\\]*)*)\)", seg)
+                        joined = "".join(_decode_pdf_str(p) for p in parts).strip()
+                        if joined:
+                            text_pieces.append(joined)
+                if text_pieces:
+                    text = " ".join(text_pieces)
+                    text = re.sub(r"-\s+", "", text)
+                else:
+                    runs = re.findall(rb"[\x20-\x7E\r\n]{5,}", raw_bytes)
+                    text = "\n".join(
+                        r.decode("latin-1", errors="ignore")
+                        for r in runs
+                        if not r.startswith(rb"%PDF") and not r.startswith(rb"/")
+                    )
+
+        # 5. Image Files (.png, .jpg, .jpeg, .webp, .gif, .bmp) for Multimodal Vision
+        elif ext in _VAULT_IMAGE_EXTENSIONS:
             if not is_vision_model_installed():
                 return {
                     "success": False,
@@ -8409,6 +9253,7 @@ def parse_uploaded_file_content(
                     "code": "INVALID_MIME",
                 }
             b64_img = base64.b64encode(raw_bytes).decode("ascii")
+            est_tokens = _estimate_image_tokens(raw_bytes, ext)
             return {
                 "success": True,
                 "filename": filename,
@@ -8416,56 +9261,175 @@ def parse_uploaded_file_content(
                 "mime_type": verified_mime,
                 "size": len(raw_bytes),
                 "char_count": len(b64_img),
-                "token_estimate": _vault_estimate_tokens(
-                    "", is_image=True, byte_size=len(raw_bytes)
-                ),
+                "estimated_tokens": est_tokens,
+                "token_estimate": est_tokens,
+                "truncated": False,
+                "truncation_reason": "",
+                "total_sheets": None,
+                "parsed_sheets": None,
+                "sheet_count": 0,
+                "page_count": 0,
+                "fit_mode": "inline",
+                "recommended_fit_mode": "inline",
+                "exceeds_window": False,
+                "vault_saved": False,
                 "content": f"[ATTACHED IMAGE: {filename} (Multimodal visual data)]",
                 "image_base64": b64_img,
                 "preview": f"[Attached Image: {filename} - {round(len(raw_bytes) / 1024, 1)} KB]",
             }
-
-        # Documents: parse all sheets and full PDF/document text into structured sections
-        parsed = _vault_parse_document_full(
-            filename,
-            raw_bytes,
-            max_decomp_bytes=_MAX_DECOMPRESSED_ARCHIVE_BYTES,
-        )
-        clean_text = parsed["text"]
-        if max_chars is not None and int(max_chars) > 0:
-            clean_text = clean_text[: max(1000, int(max_chars))]
-        return {
-            "success": True,
-            "filename": parsed["filename"],
-            "type": parsed["ext"],
-            "size": len(raw_bytes),
-            "char_count": len(clean_text),
-            "token_estimate": parsed["token_estimate"],
-            "page_count": parsed["page_count"],
-            "sheet_count": parsed["sheet_count"],
-            "sections": parsed["sections"],
-            "content": clean_text,
-            "preview": clean_text[:240] + ("..." if len(clean_text) > 240 else ""),
-        }
+        else:
+            parsed = _vault_parse_document_full(
+                filename,
+                raw_bytes,
+                max_decomp_bytes=_MAX_DECOMPRESSED_ARCHIVE_BYTES,
+            )
+            text = parsed["text"]
+            page_count = int(parsed.get("page_count") or 0)
     except Exception as e:
         return {"success": False, "error": f"Failed to parse {filename}: {e}"}
 
+    raw_clean = text.strip()
+    if max_chars is not None and int(max_chars) > 0:
+        char_limit = max(1000, int(max_chars))
+        if len(raw_clean) > char_limit:
+            truncated = True
+            truncation_reasons.append(
+                f"Text truncated to {char_limit:,} of {len(raw_clean):,} characters"
+            )
+        clean_text = raw_clean[:char_limit]
+    else:
+        clean_text = raw_clean
+    est_tokens = _estimate_text_tokens(clean_text)
+    return {
+        "success": True,
+        "filename": filename,
+        "type": ext,
+        "mime_type": "text/plain",
+        "size": len(raw_bytes),
+        "char_count": len(clean_text),
+        "estimated_tokens": est_tokens,
+        "token_estimate": est_tokens,
+        "truncated": truncated,
+        "truncation_reason": "; ".join(truncation_reasons),
+        "total_sheets": total_sheets,
+        "parsed_sheets": parsed_sheets,
+        "sheet_count": int(total_sheets or 0),
+        "page_count": int(page_count or 0),
+        "fit_mode": "inline",
+        "recommended_fit_mode": "inline",
+        "exceeds_window": False,
+        "vault_saved": False,
+        "content": clean_text,
+        "preview": clean_text[:200] + ("..." if len(clean_text) > 200 else ""),
+    }
+
+
+_ZERO_KEY_PREFLIGHT_ORDER = ("kilo", "llm7", "ovh", "aihorde", "pollinations")
+
+
+def _get_ollama_install_info(system_name: Optional[str] = None) -> Dict[str, str]:
+    """Return OS-accurate Ollama download URL and CLI install guidance."""
+    raw_sys = (system_name if system_name is not None else platform.system()) or ""
+    sys_low = raw_sys.strip().lower()
+    if sys_low.startswith("win"):
+        return {
+            "platform": "windows",
+            "platform_label": "Windows",
+            "download_url": "https://ollama.com/download/windows",
+            "install_command": "winget install Ollama.Ollama",
+            "install_hint": "Download the Ollama Windows installer or run winget install Ollama.Ollama.",
+        }
+    if sys_low == "linux":
+        return {
+            "platform": "linux",
+            "platform_label": "Linux",
+            "download_url": "https://ollama.com/download/linux",
+            "install_command": "curl -fsSL https://ollama.com/install.sh | sh",
+            "install_hint": "Run the official Linux install script in your terminal or visit ollama.com/download/linux.",
+        }
+    if sys_low in ("darwin", "macos", "mac"):
+        return {
+            "platform": "macos",
+            "platform_label": "macOS",
+            "download_url": "https://ollama.com/download/mac",
+            "install_command": "brew install ollama",
+            "install_hint": "Download Ollama for macOS or run brew install ollama.",
+        }
+    return {
+        "platform": sys_low or "unknown",
+        "platform_label": raw_sys.strip() or "Desktop",
+        "download_url": "https://ollama.com/download",
+        "install_command": "curl -fsSL https://ollama.com/install.sh | sh",
+        "install_hint": "Visit ollama.com/download to install Ollama for your operating system.",
+    }
+
+
+def _strip_chat_completions_suffix(endpoint: str) -> str:
+    ep = (endpoint or "").strip().rstrip("/")
+    if ep.endswith("/chat/completions"):
+        return ep[: -len("/chat/completions")]
+    return ep
+
+
+def _collect_zero_key_chat_providers() -> List[Dict[str, Any]]:
+    """Collect built-in zero-key cloud chat providers in canonical priority order."""
+    ordered_ids = list(_ZERO_KEY_PREFLIGHT_ORDER) + [
+        pid for pid in CLOUD_PROVIDERS.keys() if pid not in _ZERO_KEY_PREFLIGHT_ORDER
+    ]
+    providers: List[Dict[str, Any]] = []
+    for pid in ordered_ids:
+        meta = CLOUD_PROVIDERS.get(pid)
+        if not isinstance(meta, dict):
+            continue
+        if not meta.get("zero_key", False):
+            continue
+        if (meta.get("type") or "chat").lower() != "chat":
+            continue
+        providers.append(
+            {
+                "id": pid,
+                "name": meta.get("display_name", pid.upper()),
+                "default_model": meta.get("default_model", ""),
+                "provider_url": _strip_chat_completions_suffix(
+                    meta.get("endpoint", "")
+                ),
+                "type": "chat",
+                "zero_key": True,
+            }
+        )
+    return providers
+
 
 def get_system_preflight() -> Dict[str, Any]:
-    """Inspect local prerequisites without blocking on Ollama boot, and scan models."""
+    """Inspect local prerequisites without blocking on Ollama boot, and report local & cloud readiness."""
     py_ver = platform.python_version()
     py_exe = sys.executable
+    os_info = _get_ollama_install_info()
 
     # 1. Fast read-only Ollama probe; trigger background boot if installed and offline
     ollama_path = shutil.which("ollama")
     if not ollama_path:
-        cand_paths = [
-            Path(os.environ.get("LOCALAPPDATA", ""))
-            / "Programs"
-            / "Ollama"
-            / "ollama.exe",
-            Path("C:/Program Files/Ollama/ollama.exe"),
-            Path.home() / "AppData" / "Local" / "Programs" / "Ollama" / "ollama.exe",
-        ]
+        if os_info["platform"] == "windows":
+            cand_paths = [
+                Path(os.environ.get("LOCALAPPDATA", ""))
+                / "Programs"
+                / "Ollama"
+                / "ollama.exe",
+                Path("C:/Program Files/Ollama/ollama.exe"),
+                Path.home()
+                / "AppData"
+                / "Local"
+                / "Programs"
+                / "Ollama"
+                / "ollama.exe",
+            ]
+        else:
+            cand_paths = [
+                Path("/usr/local/bin/ollama"),
+                Path("/usr/bin/ollama"),
+                Path("/opt/homebrew/bin/ollama"),
+                Path.home() / ".local" / "bin" / "ollama",
+            ]
         for c in cand_paths:
             if c.is_file():
                 ollama_path = str(c)
@@ -8495,15 +9459,47 @@ def get_system_preflight() -> Dict[str, Any]:
             has_project=False,
         ).num_ctx
     except Exception:
+        _log.debug(
+            "get_system_preflight: fallback context window for %s",
+            active_m,
+            exc_info=True,
+        )
         active_ctx = 16384
 
-    # 4. Hardware telemetry
+    # 4. Configured cloud models & built-in zero-key chat providers
+    internet_ok = is_internet_enabled()
+    try:
+        raw_configured = get_configured_models() or []
+    except Exception:
+        raw_configured = []
+    sanitized_configured = [
+        {k: v for k, v in cm.items() if k != "api_key"}
+        for cm in raw_configured
+        if isinstance(cm, dict)
+    ]
+    zero_key_providers = _collect_zero_key_chat_providers()
+    default_zero_key = zero_key_providers[0] if zero_key_providers else None
+    has_configured_cloud_chat = any(
+        (cm.get("model_type") or "chat").lower() == "chat"
+        for cm in sanitized_configured
+    )
+    has_cloud_chat = bool(
+        internet_ok and (has_configured_cloud_chat or len(zero_key_providers) > 0)
+    )
+
+    # 5. Hardware telemetry & overall readiness
     hw = detect_system_hardware()
-    ready = bool(ollama_online and model_count > 0)
+    local_ready = bool(ollama_online and model_count > 0)
+    ready = bool(local_ready or has_cloud_chat)
 
     return {
         "success": True,
         "ready": ready,
+        "local_ready": local_ready,
+        "os": {
+            "system": os_info["platform"],
+            "label": os_info["platform_label"],
+        },
         "python": {
             "version": py_ver,
             "executable": py_exe,
@@ -8513,11 +9509,23 @@ def get_system_preflight() -> Dict[str, Any]:
             "installed": ollama_installed,
             "running": ollama_online,
             "path": str(ollama_path) if ollama_path else "",
-            "download_url": "https://ollama.com/download/windows",
+            "platform": os_info["platform"],
+            "platform_label": os_info["platform_label"],
+            "download_url": os_info["download_url"],
+            "install_command": os_info["install_command"],
+            "install_hint": os_info["install_hint"],
             "status": "healthy"
             if ollama_online
             else ("not_running" if ollama_installed else "missing"),
             "models_path": get_model_storage_path(),
+        },
+        "cloud": {
+            "internet_enabled": internet_ok,
+            "configured_count": len(sanitized_configured),
+            "configured_models": sanitized_configured,
+            "zero_key_providers": zero_key_providers,
+            "default_zero_key": default_zero_key,
+            "has_cloud_chat": has_cloud_chat,
         },
         "models": {
             "count": model_count,
@@ -8533,20 +9541,113 @@ def get_system_preflight() -> Dict[str, Any]:
     }
 
 
+def _sanitize_bounded_int(
+    raw: Any, *, cap: int, default: Optional[int] = None
+) -> Optional[int]:
+    """Return a positive finite int <= cap, or default (Auto) for None/auto/invalid/non-finite."""
+    if raw is None or isinstance(raw, bool):
+        return default
+    if isinstance(raw, str):
+        cleaned = raw.strip().lower()
+        if not cleaned or cleaned == "auto":
+            return default
+        raw = cleaned
+    if isinstance(raw, float) and not math.isfinite(raw):
+        return default
+    try:
+        val = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if val <= 0:
+        return default
+    return min(val, cap)
+
+
+def _sanitize_temperature(raw: Any, *, default: float = 0.3) -> float:
+    """Return a finite temperature clamped to [0.0, 2.0], or default on invalid/non-finite."""
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return default
+    try:
+        t_val = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(t_val):
+        return default
+    return round(max(0.0, min(2.0, t_val)), 4)
+
+
+def _sanitize_top_p(raw: Any, *, default: Optional[float] = 0.9) -> Optional[float]:
+    """Return a finite top_p in (0.0, 1.0], or default on invalid/non-finite/non-positive."""
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return default
+    try:
+        p_val = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(p_val) or p_val <= 0.0:
+        return default
+    return round(min(1.0, p_val), 4)
+
+
+def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Validate and normalize per-chat inference overrides from API request payload.
+
+    Bounds:
+      - 0.0 <= temperature <= 2.0 (default 0.3)
+      - 0.0 < top_p <= 1.0 (default 0.9)
+      - max_tokens: positive integer <= 131072 or None (Auto)
+      - num_ctx: positive integer <= 262144 or None (Auto)
+      - custom_system_prompt: trimmed string up to 8000 chars
+    """
+    src = body if isinstance(body, dict) else {}
+
+    temperature = _sanitize_temperature(src.get("temperature"), default=0.3)
+    top_p = _sanitize_top_p(src.get("top_p"), default=0.9)
+    max_tokens = _sanitize_bounded_int(src.get("max_tokens"), cap=131072, default=None)
+    num_ctx = _sanitize_bounded_int(src.get("num_ctx"), cap=262144, default=None)
+
+    raw_sys = src.get("custom_system_prompt")
+    custom_system_prompt = raw_sys.strip()[:8000] if isinstance(raw_sys, str) else ""
+
+    return {
+        "temperature": temperature,
+        "top_p": top_p,
+        "max_tokens": max_tokens,
+        "num_ctx": num_ctx,
+        "custom_system_prompt": custom_system_prompt,
+    }
+
+
 def _execute_local_ollama_query(
     model_name: str,
     prompt: str,
     temperature: float = 0.3,
     images: Optional[List[str]] = None,
-    num_ctx: int = 4096,
+    num_ctx: Optional[int] = 4096,
     timeout: float = 150.0,
     on_token: Optional[Any] = None,
     abort_fn: Optional[Any] = None,
     metrics_out: Optional[Dict[str, Any]] = None,
+    top_p: Optional[float] = None,
+    max_tokens: Optional[int] = None,
 ) -> Tuple[bool, str]:
     """Execute inference against local Ollama server on 127.0.0.1:11434 or llama.cpp sidecar for GGUF models."""
     low_m = (model_name or "").strip().lower()
     active_sc = _get_active_sidecar_manager()
+    # Gate 3: Pre-load RAM/VRAM resource admission check & safe ctx clamp for local models (Ollama & llama.cpp)
+    adm = check_runtime_admission(model_name, size_gb=0.0)
+    if not adm["allowed"]:
+        return False, adm["reason"]
+    recommended_ctx = max(1, int(adm["recommended_ctx_size"]))
+    safe_temp = _sanitize_temperature(temperature, default=0.3)
+    safe_top_p = _sanitize_top_p(top_p, default=None)
+    safe_max_tokens = _sanitize_bounded_int(max_tokens, cap=131072, default=None)
+    requested_ctx = _sanitize_bounded_int(num_ctx, cap=262144, default=None)
+    safe_num_ctx = (
+        min(requested_ctx, recommended_ctx)
+        if requested_ctx is not None
+        else recommended_ctx
+    )
     gguf_models = active_sc.list_installed_gguf_models()
     matched_gguf = next((m for m in gguf_models if m["name"].lower() == low_m), None)
     preferred_rt = _gguf_indexer.get_model_runtime(low_m, default="llama.cpp")
@@ -8564,11 +9665,16 @@ def _execute_local_ollama_query(
             if matched_gguf and matched_gguf.get("mmproj_path")
             else None
         )
+        llama_max_tokens = (
+            min(safe_max_tokens, 32768)
+            if safe_max_tokens is not None
+            else min(1200, max(512, safe_num_ctx // 2))
+        )
         return active_sc.query_llama_cpp(
             prompt=prompt,
             model_name=model_name,
-            temperature=temperature,
-            max_tokens=min(1200, max(512, num_ctx // 2)),
+            temperature=safe_temp,
+            max_tokens=llama_max_tokens,
             min_p=0.0,
             timeout=timeout,
             on_token=on_token,
@@ -8576,6 +9682,7 @@ def _execute_local_ollama_query(
             metrics_out=metrics_out,
             model_path=m_path,
             mmproj_path=mm_path,
+            top_p=safe_top_p,
         )
     # Pre-inference swapper: evict resident llama.cpp / unrelated Ollama models before booting new Ollama model
     ollama_online = False
@@ -8594,11 +9701,6 @@ def _execute_local_ollama_query(
             "_execute_local_ollama_query (line 3039) suppressed exception",
             exc_info=True,
         )
-    # Gate 3: Pre-load RAM/VRAM resource admission check & safe ctx clamp for heavy local Ollama models
-    adm = check_runtime_admission(model_name, size_gb=0.0)
-    if not adm["allowed"]:
-        return False, adm["reason"]
-    num_ctx = min(num_ctx, int(adm["recommended_ctx_size"]))
     if not ollama_online:
         server_ok = ensure_ollama_server(timeout=8.0)
         if server_ok is False:
@@ -8609,14 +9711,19 @@ def _execute_local_ollama_query(
             )
     ollama_url = "http://127.0.0.1:11434/api/generate"
     use_stream = callable(on_token)
+    options: Dict[str, Any] = {
+        "temperature": safe_temp,
+        "num_ctx": safe_num_ctx,
+    }
+    if safe_top_p is not None:
+        options["top_p"] = safe_top_p
+    if safe_max_tokens is not None:
+        options["num_predict"] = safe_max_tokens
     payload: Dict[str, Any] = {
         "model": model_name,
         "prompt": prompt,
         "stream": use_stream,
-        "options": {
-            "temperature": temperature,
-            "num_ctx": num_ctx,
-        },
+        "options": options,
     }
     if images:
         payload["images"] = images
@@ -9591,6 +10698,8 @@ def _execute_local_with_failover(
     prompt: str,
     *,
     temperature: float = 0.3,
+    top_p: Optional[float] = None,
+    max_tokens: Optional[int] = None,
     images: Optional[List[str]] = None,
     num_ctx: int = 4096,
     timeout: float = 150.0,
@@ -9607,6 +10716,8 @@ def _execute_local_with_failover(
         primary_model,
         prompt,
         temperature=temperature,
+        top_p=top_p,
+        max_tokens=max_tokens,
         images=images,
         num_ctx=num_ctx,
         timeout=timeout,
@@ -9661,6 +10772,8 @@ def _execute_local_with_failover(
                 cand,
                 prompt,
                 temperature=temperature,
+                top_p=top_p,
+                max_tokens=max_tokens,
                 images=images,
                 num_ctx=num_ctx,
                 timeout=timeout,
@@ -9833,6 +10946,8 @@ def run_local_model_fusion(
     prompt: str,
     temperature: float = 0.3,
     num_ctx: int = 4096,
+    top_p: Optional[float] = None,
+    max_tokens: Optional[int] = None,
 ) -> Tuple[bool, str]:
     """
     Execute multi-model fusion using locally installed models:
@@ -9840,11 +10955,23 @@ def run_local_model_fusion(
     2. smart_model (e.g. deepseek-r1:7b) critically analyzes, verifies, and synthesizes the definitive answer.
     """
     ok_fast, fast_text = _execute_local_ollama_query(
-        fast_model, prompt, temperature=temperature, num_ctx=num_ctx, timeout=90.0
+        fast_model,
+        prompt,
+        temperature=temperature,
+        num_ctx=num_ctx,
+        timeout=90.0,
+        top_p=top_p,
+        max_tokens=max_tokens,
     )
     if not ok_fast or not fast_text:
         return _execute_local_ollama_query(
-            smart_model, prompt, temperature=temperature, num_ctx=num_ctx, timeout=180.0
+            smart_model,
+            prompt,
+            temperature=temperature,
+            num_ctx=num_ctx,
+            timeout=180.0,
+            top_p=top_p,
+            max_tokens=max_tokens,
         )
 
     synthesis_prompt = (
@@ -9856,7 +10983,13 @@ def run_local_model_fusion(
         f"and output a comprehensive, highly accurate, well-structured final response directly to the user."
     )
     ok_smart, smart_text = _execute_local_ollama_query(
-        smart_model, synthesis_prompt, temperature=0.2, num_ctx=num_ctx, timeout=180.0
+        smart_model,
+        synthesis_prompt,
+        temperature=0.2,
+        num_ctx=num_ctx,
+        timeout=180.0,
+        top_p=top_p,
+        max_tokens=max_tokens,
     )
     if ok_smart and smart_text:
         return True, smart_text
@@ -11556,6 +12689,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
     BROWSER_UI_CSP = (
         "default-src 'self' http://127.0.0.1:*; "
         "script-src 'self'; "
+        "worker-src 'self'; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: http://127.0.0.1:*; "
         "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; "
@@ -11870,6 +13004,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "/keyboard_menu_helper.js",
             "/mcp_app_host.js",
             "/openui_host.js",
+            "/markdown_core.js",
+            "/markdown_worker.js",
             "/poller.js",
         ):
             js_file = ui_dir / path.lstrip("/")
@@ -12473,6 +13609,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_logs_stream(query_params)
         elif path == "/api/diagnostics/bundle":
             self._handle_diagnostics_bundle(query_params)
+        elif path == "/api/diagnostics/export":
+            self._handle_diagnostics_export()
         elif path == "/api/system/memory_status":
             inc_apps = query_params.get("apps", ["0"])[0] == "1"
             st_mem = memory_optimizer.get_memory_optimizer_status(
@@ -12481,6 +13619,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             st_mem["loading_model"] = _get_loading_model()
             self._send_json({"success": True, **st_mem})
+        elif path == "/api/system/runtime_stream":
+            self._handle_runtime_stream()
         # 11b. Model Storage Path & Telemetry
         elif path == "/api/models/storage":
             target_p = (
@@ -13107,7 +14247,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # Allow up to 72 MiB JSON body for /api/chat/parse_file (50 MiB raw file base64-encoded),
         # while keeping _MAX_REQUEST_BODY (16 MiB) for all other endpoints (FINDING-12).
         body_limit = (
-            72 * 1024 * 1024 if path == "/api/chat/parse_file" else _MAX_REQUEST_BODY
+            _MAX_PARSE_FILE_BODY
+            if path == "/api/chat/parse_file"
+            else _MAX_REQUEST_BODY
         )
         body = self._read_json_body(max_bytes=body_limit)
         if body is None:
@@ -13184,6 +14326,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     has_project=False,
                 ).num_ctx
             except Exception:
+                _log.debug(
+                    "/api/chat/parse_file: fallback context window for %s",
+                    req_model,
+                    exc_info=True,
+                )
                 active_ctx = 16384
 
             try:
@@ -13206,6 +14353,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "size": meta["size"],
                     "char_count": meta["char_count"],
                     "token_estimate": meta["token_estimate"],
+                    "estimated_tokens": meta["token_estimate"],
+                    "truncated": False,
+                    "truncation_reason": "",
+                    "total_sheets": meta["sheet_count"] or None,
+                    "parsed_sheets": meta["sheet_count"] or None,
                     "page_count": meta["page_count"],
                     "sheet_count": meta["sheet_count"],
                     "chunk_count": meta["chunk_count"],
@@ -13548,29 +14700,53 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             "PAIBridgeHandler.do_POST /api/models/switch memory prep suppressed",
                             exc_info=True,
                         )
-                    preloading = _start_async_model_preload(m) if preload else False
+                    if preload:
+                        preloading = _start_async_model_preload(m)
+                        if preloading:
+                            low_m = m.lower()
+                            lc_engine = (
+                                "llama.cpp"
+                                if ("gguf" in low_m or "bonsai" in low_m)
+                                else "ollama"
+                            )
+                            _runtime_lifecycle_mgr.begin_load(
+                                m,
+                                engine=lc_engine,
+                                progress_pct=15,
+                                message=f"Loading {m}...",
+                            )
+                        else:
+                            _runtime_lifecycle_mgr.get_snapshot(
+                                sidecar_mgr=_get_active_sidecar_manager()
+                            )
+                    else:
+                        preloading = False
+                        _trigger_local_model_load_lifecycle(m, preload=False)
                     self._send_json(
                         {
                             "success": True,
                             "active_model": m,
                             "preloading": preloading,
                             "loading_model": _get_loading_model(),
+                            "lifecycle": _runtime_lifecycle_mgr.get_lifecycle_dict(),
                         }
                     )
-        # 3b. Targeted Resident Model Eject / Sidecar Stop
+        # 3b. Model / Engine Eject (VRAM & RAM Eviction + Targeted Sidecar Stop)
         elif path == "/api/models/eject":
             eject_all = bool(body.get("eject_all", False))
-            engine = str(body.get("engine") or "ollama").strip().lower()
-            model_name = str(body.get("model") or "").strip()
-            if not eject_all and engine not in ("ollama", "llama.cpp"):
+            target_engine = (
+                "all" if eject_all else str(body.get("engine") or "all").strip().lower()
+            )
+            target_model = "" if eject_all else str(body.get("model") or "").strip()
+            if target_engine not in memory_optimizer.VALID_EJECT_ENGINES:
                 self._send_json(
                     {
                         "success": False,
-                        "error": "Unsupported engine; expected 'ollama' or 'llama.cpp'.",
+                        "error": f"Unsupported engine target: {target_engine}",
                     },
                     status=400,
                 )
-            elif not eject_all and engine == "ollama" and not model_name:
+            elif not eject_all and target_engine == "ollama" and not target_model:
                 self._send_json(
                     {
                         "success": False,
@@ -13578,31 +14754,120 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     },
                     status=400,
                 )
-            elif model_name and (
-                len(model_name) > 256 or any(ord(c) < 32 for c in model_name)
-            ):
-                self._send_json(
-                    {"success": False, "error": "Invalid model name."}, status=400
-                )
+            elif target_model and not _validate_model_name_param(target_model)[0]:
+                _, err_m = _validate_model_name_param(target_model)
+                self._send_json({"success": False, "error": err_m}, status=400)
             else:
-                res_eject = memory_optimizer.eject_resident_model(
-                    model=model_name,
-                    engine=engine,
-                    eject_all=eject_all,
-                    sidecar_mgr=_get_active_sidecar_manager(),
-                )
-                if eject_all:
-                    _clear_loading_model()
-                elif model_name:
-                    _clear_loading_model(expected_model=model_name)
-                else:
-                    _clear_loading_model(expected_runtime=engine)
-                if isinstance(res_eject.get("status"), dict):
-                    res_eject["status"]["loading_model"] = _get_loading_model()
-                    _bridge_event_bus.publish(
-                        "memory", {"success": True, **res_eject["status"]}
-                    )
-                self._send_json({"success": True, **res_eject})
+                try:
+                    active_sc = _get_active_sidecar_manager()
+                    if eject_all or target_engine in ("ollama", "llama.cpp"):
+                        _runtime_lifecycle_mgr.begin_evict(
+                            target_engine=target_engine or "all",
+                            model_name=target_model,
+                        )
+                        res_eject = memory_optimizer.eject_resident_model(
+                            model=target_model,
+                            engine=target_engine or "all",
+                            eject_all=eject_all,
+                            sidecar_mgr=active_sc,
+                        )
+                        if eject_all or target_engine == "all":
+                            _clear_loading_model()
+                        elif target_model:
+                            _clear_loading_model(expected_model=target_model)
+                        else:
+                            _clear_loading_model(expected_runtime=target_engine)
+                        evicted_models = list(
+                            res_eject.get("evicted_models")
+                            or res_eject.get("evicted")
+                            or []
+                        )
+                        stopped_llama = bool(res_eject.get("stopped_llama", False))
+                        evicted = list(evicted_models)
+                        if stopped_llama and "llama.cpp" not in evicted:
+                            evicted.append("llama.cpp")
+                        if eject_all:
+                            sd_proc = getattr(active_sc, "_sd_proc", None)
+                            if (
+                                sd_proc is not None
+                                and getattr(sd_proc, "poll", lambda: 0)() is None
+                            ):
+                                try:
+                                    sd_proc.terminate()
+                                    sd_proc.wait(timeout=3.0)
+                                except Exception:
+                                    _log.debug(
+                                        "sd.cpp eviction: terminate/wait failed; falling back to kill()",
+                                        exc_info=True,
+                                    )
+                                    try:
+                                        sd_proc.kill()
+                                    except Exception:
+                                        _log.warning(
+                                            "sd.cpp eviction: kill() fallback failed",
+                                            exc_info=True,
+                                        )
+                                setattr(active_sc, "_sd_proc", None)
+                                evicted.append("sd.cpp")
+                        status_snap = (
+                            res_eject.get("status")
+                            if isinstance(res_eject.get("status"), dict)
+                            else {}
+                        )
+                        if isinstance(status_snap, dict) and status_snap:
+                            status_snap["loading_model"] = _get_loading_model()
+                        if status_snap.get("ollama_loaded_models"):
+                            _runtime_lifecycle_mgr.mark_resident(
+                                status_snap["ollama_loaded_models"][0],
+                                engine="ollama",
+                            )
+                        elif status_snap.get("llama_running"):
+                            _runtime_lifecycle_mgr.mark_resident(
+                                "llama.cpp sidecar", engine="llama.cpp"
+                            )
+                        elif status_snap.get("sd_running"):
+                            _runtime_lifecycle_mgr.mark_resident(
+                                "sd.cpp sidecar", engine="sd.cpp"
+                            )
+                        else:
+                            _runtime_lifecycle_mgr.mark_idle("Standby")
+                        if isinstance(status_snap, dict) and status_snap:
+                            _bridge_event_bus.publish(
+                                "memory", {"success": True, **status_snap}
+                            )
+                        self._send_json(
+                            {
+                                "success": True,
+                                "target_engine": target_engine or "all",
+                                "model": target_model,
+                                "evicted": evicted,
+                                "snapshot": status_snap,
+                                **res_eject,
+                            }
+                        )
+                    else:
+                        res_ej = memory_optimizer.evict_engine(
+                            target_engine=target_engine or "all",
+                            model_name=target_model,
+                            sidecar_mgr=active_sc,
+                            lifecycle_mgr=_runtime_lifecycle_mgr,
+                        )
+                        if target_engine == "all":
+                            _clear_loading_model()
+                        elif target_model:
+                            _clear_loading_model(expected_model=target_model)
+                        else:
+                            _clear_loading_model(expected_runtime=target_engine)
+                        snap = res_ej.get("snapshot")
+                        if isinstance(snap, dict):
+                            snap["loading_model"] = _get_loading_model()
+                            _bridge_event_bus.publish(
+                                "memory", {"success": True, **snap}
+                            )
+                        self._send_json(res_ej)
+                except Exception as exc:
+                    _runtime_lifecycle_mgr.mark_error(f"Eviction failed: {exc}")
+                    self._send_json({"success": False, "error": str(exc)}, status=500)
         # 3c. Unified Model Hub POST endpoints (Watch Folders, Reindex, Download Queue)
         elif path == "/api/hub/watch_folders":
             action = str(body.get("action") or "add").strip().lower()
@@ -16101,6 +17366,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
         elif path == "/api/system/optimize_memory":
             stop_all = bool(body.get("stop_all_engines", True))
+            _runtime_lifecycle_mgr.begin_evict(
+                target_engine="all", message="Optimizing RAM & VRAM..."
+            )
             try:
                 res_opt = memory_optimizer.prepare_memory_for_engine(
                     target_engine="manual",
@@ -16109,8 +17377,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
             finally:
                 _invalidate_deep_hardware_snapshot_cache()
+            _runtime_lifecycle_mgr.mark_idle("Standby")
             res_opt["top_external_apps"] = (
                 memory_optimizer.get_top_external_memory_consumers(limit=5)
+            )
+            res_opt["snapshot"] = _runtime_lifecycle_mgr.get_snapshot(
+                sidecar_mgr=_get_active_sidecar_manager()
             )
             _bridge_event_bus.publish("memory", {"success": True, **res_opt})
             self._send_json({"success": True, **res_opt})
@@ -16895,8 +18167,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         res["word_count"] = len(words)
         self._send_json(res)
 
-    def _build_status_payload(self) -> Dict[str, Any]:
+    def _build_status_payload(
+        self, *, allow_blocking_ollama_probe: bool = True
+    ) -> Dict[str, Any]:
         p_data = load_projects_data()
+        ollama_online, ollama_probe_state = _get_ollama_health_state(
+            allow_blocking=allow_blocking_ollama_probe
+        )
+        if ollama_probe_state == "pending":
+            engine_status = "checking"
+        else:
+            engine_status = "ready" if ollama_online else "degraded"
         active_m = get_current_model()
         try:
             active_ctx = _get_adaptive_budget(
@@ -16905,6 +18186,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 has_project=bool(p_data.get("active_project", "")),
             ).num_ctx
         except Exception:
+            _log.debug(
+                "_build_status_payload: fallback context window for %s",
+                active_m,
+                exc_info=True,
+            )
             active_ctx = 16384
         return {
             "version": get_pai_version(),
@@ -16912,6 +18198,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "active_project": p_data.get("active_project", ""),
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
+            "bridge_ok": True,
+            "ollama_online": ollama_online,
+            "ollama_probe_state": ollama_probe_state,
+            "engine_status": engine_status,
             "vision_ready": is_vision_model_installed(),
             "active_model_vision": is_model_vision_capable(
                 active_m, allow_ollama_probe=False
@@ -16991,7 +18281,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             last_periodic_refresh = time.monotonic()
 
             if not is_background:
-                health_payload = self._build_status_payload()
+                health_payload = self._build_status_payload(
+                    allow_blocking_ollama_probe=False
+                )
                 memory_payload = self._build_memory_status_payload(include_apps=False)
                 office_payload = self._build_team_status_payload()
                 update_payload = _update_manager.get_status()
@@ -17057,7 +18349,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     and (now - last_periodic_refresh) >= _SSE_PERIODIC_REFRESH_SEC
                 ):
                     last_periodic_refresh = now
-                    health_payload = self._build_status_payload()
+                    health_payload = self._build_status_payload(
+                        allow_blocking_ollama_probe=False
+                    )
                     h_json = json.dumps(
                         health_payload, sort_keys=True, ensure_ascii=False
                     )
@@ -17114,7 +18408,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         cloud_models = [cm for cm in list_available_cloud_models() if cm.get("has_key")]
         for cm in cloud_models:
             cm["supports_vision"] = is_model_vision_capable(
-                cm.get("id") or cm.get("name") or "", allow_ollama_probe=False
+                cm.get("id") or cm.get("model") or cm.get("name") or "",
+                allow_ollama_probe=False,
             )
         active_m = get_current_model()
         vision_ready = any(m.get("supports_vision") for m in local_models) or (
@@ -17128,6 +18423,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 has_project=False,
             ).num_ctx
         except Exception:
+            _log.debug(
+                "_handle_get_models: fallback context window for %s",
+                active_m,
+                exc_info=True,
+            )
             active_ctx = 16384
         self._send_json(
             {
@@ -17292,6 +18592,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             after_id = int(query_params.get("after_id", ["0"])[0] or 0)
         except (ValueError, TypeError):
             after_id = 0
+        try:
+            since_seq = int(query_params.get("since_seq", ["0"])[0] or 0)
+        except (ValueError, TypeError):
+            since_seq = 0
 
         entries, total = _bridge_log_store.query(
             level=level,
@@ -17299,6 +18603,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             q=q_text,
             limit=limit,
             after_id=after_id,
+            since_seq=since_seq,
         )
         extra_secrets = _collect_known_runtime_secrets()
         safe_entries = [
@@ -17309,10 +18614,66 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             {
                 "success": True,
                 "entries": safe_entries,
+                "logs": safe_entries,
+                "latest_seq": _bridge_log_store.latest_seq,
                 "total_buffered": total,
                 "log_file": "~/.pai/logs/bridge.log",
             }
         )
+
+    def _handle_diagnostics_export(self) -> None:
+        doctor_data = self._collect_doctor_payload()
+        try:
+            sidecars_data = _get_active_sidecar_manager().sidecar_status_summary()
+        except Exception as exc:
+            sidecars_data = {"error": str(exc)}
+        try:
+            raw_spans = _trace_collector.query_recent_spans(limit=60)
+        except Exception:
+            raw_spans = []
+        # Strip any user prompt/output/chat content from exported traces
+        sanitized_traces: List[Dict[str, Any]] = []
+        for sp in raw_spans:
+            if not isinstance(sp, dict):
+                continue
+            sanitized_traces.append(
+                {
+                    "trace_id": sp.get("trace_id", ""),
+                    "span_id": sp.get("span_id", ""),
+                    "parent_span_id": sp.get("parent_span_id"),
+                    "name": sp.get("name", ""),
+                    "span_type": sp.get("span_type", ""),
+                    "capability_id": sp.get("capability_id", ""),
+                    "status": sp.get("status", ""),
+                    "started_at": sp.get("started_at", 0.0),
+                    "duration_s": sp.get("duration_s", 0.0),
+                    "model_id": sp.get("model_id"),
+                    "provider": sp.get("provider"),
+                    "input_tokens": sp.get("input_tokens"),
+                    "output_tokens": sp.get("output_tokens"),
+                    "finish_reason": sp.get("finish_reason"),
+                    "tool_name": sp.get("tool_name"),
+                }
+            )
+
+        recent_logs, total_buffered = _bridge_log_store.query(limit=500)
+        export_payload = {
+            "schema_version": "1.0",
+            "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "app_version": PAI_CURRENT_VERSION,
+            "doctor": doctor_data,
+            "sidecars": sidecars_data,
+            "traces": sanitized_traces,
+            "logs": recent_logs,
+            "log_meta": {
+                "exported_count": len(recent_logs),
+                "latest_seq": _bridge_log_store.latest_seq,
+                "total_buffered": total_buffered,
+                "log_file": str(_bridge_log_store.log_file),
+            },
+        }
+        redacted = _redact_diagnostics_obj(export_payload)
+        self._send_json(redacted)
 
     def _handle_logs_stream(self, query_params: Dict[str, List[str]]) -> None:
         sub_q = _bridge_log_store.subscribe()
@@ -21278,6 +22639,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         else:
             station_active_model_label = f"{model} (HUGUR Multi-Model Router)"
 
+        inf_params = _parse_inference_params(body)
+        temp_val = inf_params["temperature"]
+        top_p_val = inf_params["top_p"]
+        max_tokens_override = inf_params["max_tokens"]
+        num_ctx_override = inf_params["num_ctx"]
+        custom_sys_prompt = inf_params["custom_system_prompt"]
+
         # Build full cognitive system prompt with invariant KV prefix + dynamic mode tail
         cognitive_system_prompt = format_cognitive_system_prompt(
             clock_context=clock_str,
@@ -21289,6 +22657,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             oververbosity=3,
             active_model=station_active_model_label,
             context_mode_directive=context_mode_eval.directive,
+            custom_system_prompt=custom_sys_prompt,
         )
 
         puzzle_eval = detect_puzzle_or_constraints(raw_prompt)
@@ -21320,9 +22689,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             deep_mode=is_deep_think,
             has_project=bool(project_path),
         )
-        ctx_size = ctx_budget.num_ctx
+        ctx_size = (
+            num_ctx_override if num_ctx_override is not None else ctx_budget.num_ctx
+        )
+        cloud_max_tokens = (
+            max_tokens_override
+            if max_tokens_override is not None
+            else ctx_budget.max_tokens
+        )
 
-        # Resolve document attachments against ctx_budget.num_ctx (Inline vs Local Auto-Chunk Retrieval)
+        # Resolve document attachments against ctx_size (Inline vs Local Auto-Chunk Retrieval)
         resolved_att_blocks: List[str] = list(image_att_notes)
         if pending_doc_attachments:
             total_doc_tokens = 0
@@ -21407,8 +22783,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             raw_prompt = f"{att_prefix}{raw_prompt}"
             if not effective_history:
                 contextual_prompt = f"{att_prefix}{contextual_prompt}"
-
-        temp_val = float(body.get("temperature", 0.3))
         deep_graph_mermaid = ""
 
         ui_mode_req = str(body.get("ui_mode") or "auto").strip().lower()
@@ -21565,6 +22939,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     installed_names,
                     combined_p,
                     temperature=temp_val,
+                    top_p=top_p_val,
+                    max_tokens=max_tokens_override,
                     images=images_for_ollama,
                     num_ctx=ctx_size,
                     on_token=cb,
@@ -21579,7 +22955,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     prompt=combined_p,
                     model=model,
                     temperature=temp_val,
-                    max_tokens=ctx_budget.max_tokens,
+                    top_p=top_p_val,
+                    max_tokens=cloud_max_tokens,
                     images=images_for_ollama or None,
                     on_token=cb,
                     on_reset=rcb,
@@ -21598,6 +22975,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     installed_names,
                     combined_p,
                     temperature=temp_val,
+                    top_p=top_p_val,
+                    max_tokens=max_tokens_override,
                     images=images_for_ollama,
                     num_ctx=ctx_size,
                     on_token=cb,
@@ -21786,6 +23165,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 installed_names,
                 prompt,
                 temperature=temp_val,
+                top_p=top_p_val,
+                max_tokens=max_tokens_override,
                 images=images_for_ollama,
                 num_ctx=ctx_size,
                 on_token=stream_cb,
@@ -21808,6 +23189,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     prompt=prompt,
                     model=model,
                     temperature=temp_val,
+                    top_p=top_p_val,
+                    max_tokens=cloud_max_tokens,
                     images=images_for_ollama or None,
                     on_token=stream_cb,
                     on_reset=reset_cb,
@@ -21850,6 +23233,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             prompt,
                             temperature=temp_val,
                             num_ctx=ctx_size,
+                            top_p=top_p_val,
+                            max_tokens=max_tokens_override,
                         )
                         if ok_f:
                             reply_text = res_f
@@ -21879,6 +23264,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             installed_names,
                             prompt,
                             temperature=temp_val,
+                            top_p=top_p_val,
+                            max_tokens=max_tokens_override,
                             images=images_for_ollama,
                             num_ctx=ctx_size,
                             on_token=stream_cb,
@@ -21903,6 +23290,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             prompt=prompt,
                             model=model,
                             temperature=temp_val,
+                            top_p=top_p_val,
+                            max_tokens=cloud_max_tokens,
                             images=images_for_ollama or None,
                             on_token=stream_cb,
                             on_reset=reset_cb,
@@ -21939,6 +23328,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         installed_names,
                         prompt,
                         temperature=temp_val,
+                        top_p=top_p_val,
+                        max_tokens=max_tokens_override,
                         images=images_for_ollama,
                         num_ctx=ctx_size,
                         on_token=stream_cb,
@@ -21962,6 +23353,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     prompt=prompt,
                     model=model,
                     temperature=temp_val,
+                    top_p=top_p_val,
+                    max_tokens=cloud_max_tokens,
                     images=images_for_ollama or None,
                     on_token=stream_cb,
                     on_reset=reset_cb,
@@ -21997,6 +23390,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             installed_names,
                             prompt,
                             temperature=temp_val,
+                            top_p=top_p_val,
+                            max_tokens=max_tokens_override,
                             images=images_for_ollama,
                             num_ctx=ctx_size,
                             on_token=stream_cb,
@@ -22024,6 +23419,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 installed_names,
                 prompt,
                 temperature=temp_val,
+                top_p=top_p_val,
+                max_tokens=max_tokens_override,
                 images=images_for_ollama,
                 num_ctx=ctx_size,
                 on_token=stream_cb,
@@ -22617,6 +24014,123 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             _persist_chat_turn_and_enrich(session_id, body, res, user_rec)
         status = 200 if res.get("success", True) else 400
         self._send_json(res, status=status)
+
+    def _handle_runtime_stream(self) -> None:
+        """Streams live GPU VRAM, host RAM, resident engines, and lifecycle state over SSE."""
+        global _ACTIVE_RUNTIME_SSE_CLIENTS
+        with _RUNTIME_SSE_LOCK:
+            if _ACTIVE_RUNTIME_SSE_CLIENTS >= _MAX_RUNTIME_SSE_CLIENTS:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Too many active runtime telemetry streams",
+                    },
+                    status=429,
+                )
+                return
+            _ACTIVE_RUNTIME_SSE_CLIENTS += 1
+
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.send_header("X-Accel-Buffering", "no")
+            self._send_cors_headers()
+            self.end_headers()
+            self.close_connection = True
+
+            sc_mgr = _get_active_sidecar_manager()
+            snap = _runtime_lifecycle_mgr.get_snapshot(sidecar_mgr=sc_mgr)
+            last_ver = int(snap.get("version") or 0)
+            last_sig = (
+                snap.get("state"),
+                snap.get("active_model"),
+                snap.get("progress_pct"),
+                snap.get("vram_used_mb"),
+                snap.get("vram_total_mb"),
+                round(float(snap.get("avail_ram_mb") or 0.0) / 64.0),
+                tuple(snap.get("active_engines") or ()),
+            )
+            frame = f"event: telemetry\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n".encode(
+                "utf-8"
+            )
+            self.wfile.write(frame)
+            self.wfile.flush()
+
+            def _client_disconnected() -> bool:
+                try:
+                    sock = getattr(self, "connection", None)
+                    if sock is None or sock.fileno() < 0:
+                        return True
+                    rlist, _, xlist = select.select([sock], [], [sock], 0)
+                    if xlist:
+                        return True
+                    if rlist:
+                        peek = sock.recv(1, socket.MSG_PEEK)
+                        if not peek:
+                            return True
+                except OSError:
+                    return True
+                except Exception:
+                    return False
+                return False
+
+            while not getattr(self.server, "_BaseServer__shutdown_request", False):
+                if _client_disconnected():
+                    break
+                active_transition = _runtime_lifecycle_mgr.state in (
+                    "LOADING",
+                    "EVICTING",
+                )
+                wait_s = 1.0 if active_transition else 4.0
+                deadline = time.monotonic() + wait_s
+                new_ver = last_ver
+                disconnected = False
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    new_ver = _runtime_lifecycle_mgr.wait_for_change(
+                        last_ver, timeout=min(0.25, remaining)
+                    )
+                    if (
+                        getattr(self.server, "_BaseServer__shutdown_request", False)
+                        or _client_disconnected()
+                    ):
+                        disconnected = True
+                        break
+                    if new_ver != last_ver:
+                        break
+                if disconnected:
+                    break
+
+                snap = _runtime_lifecycle_mgr.get_snapshot(sidecar_mgr=sc_mgr)
+                cur_sig = (
+                    snap.get("state"),
+                    snap.get("active_model"),
+                    snap.get("progress_pct"),
+                    snap.get("vram_used_mb"),
+                    snap.get("vram_total_mb"),
+                    round(float(snap.get("avail_ram_mb") or 0.0) / 64.0),
+                    tuple(snap.get("active_engines") or ()),
+                )
+                if new_ver != last_ver or active_transition or cur_sig != last_sig:
+                    last_ver = max(new_ver, int(snap.get("version") or 0))
+                    last_sig = cur_sig
+                    frame = f"event: telemetry\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n".encode(
+                        "utf-8"
+                    )
+                    self.wfile.write(frame)
+                    self.wfile.flush()
+                else:
+                    self.wfile.write(b": heartbeat\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            return
+        finally:
+            with _RUNTIME_SSE_LOCK:
+                _ACTIVE_RUNTIME_SSE_CLIENTS = max(0, _ACTIVE_RUNTIME_SSE_CLIENTS - 1)
 
     def _handle_chat_stream(self, task_id: str, offset: int = 0) -> None:
         """Stream chat job events (phase, think, token, done, error, aborted) over SSE."""

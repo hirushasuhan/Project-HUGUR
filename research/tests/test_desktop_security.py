@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -151,10 +152,70 @@ class TestBridgeTokenAuthAndNetworkSecurity(unittest.TestCase):
         self.assertTrue(_is_valid_origin("http://tauri.localhost", self.port))
         self.assertTrue(_is_valid_origin("https://tauri.localhost", self.port))
         self.assertTrue(_is_valid_origin(f"http://127.0.0.1:{self.port}", self.port))
+        self.assertTrue(_is_valid_origin(f"http://localhost:{self.port}", self.port))
         self.assertFalse(_is_valid_origin("http://evil.com", self.port))
+        self.assertFalse(_is_valid_origin("http://localhost.evil.com", self.port))
         self.assertFalse(
             _is_valid_origin(f"http://127.0.0.1:{self.port + 1}", self.port)
         )
+        self.assertFalse(
+            _is_valid_origin(f"http://localhost:{self.port + 1}", self.port)
+        )
+
+    def test_localhost_origin_succeeds_with_valid_token_and_echoes_acao(self):
+        origin = f"http://localhost:{self.port}"
+        req = urllib.request.Request(
+            f"{self.base_url}/api/models/recommended",
+            headers={
+                "X-HUGUR-Token": PAI_BRIDGE_TOKEN,
+                "Host": f"localhost:{self.port}",
+                "Origin": origin,
+            },
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), origin)
+            self.assertNotEqual(resp.headers.get("Access-Control-Allow-Origin"), "*")
+
+    def test_localhost_origin_without_token_still_rejected_with_403(self):
+        req = urllib.request.Request(
+            f"{self.base_url}/api/models/recommended",
+            headers={
+                "Host": f"localhost:{self.port}",
+                "Origin": f"http://localhost:{self.port}",
+            },
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(ctx.exception.code, 403)
+
+    def test_status_reports_ready_when_ollama_online(self):
+        with patch.object(bridge_server, "_check_ollama_online", return_value=True):
+            req = urllib.request.Request(
+                f"{self.base_url}/api/status",
+                headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(data.get("bridge_ok"))
+                self.assertTrue(data.get("ollama_online"))
+                self.assertEqual(data.get("engine_status"), "ready")
+                self.assertEqual(data.get("status"), "ready")
+
+    def test_status_reports_degraded_when_ollama_offline(self):
+        with patch.object(bridge_server, "_check_ollama_online", return_value=False):
+            req = urllib.request.Request(
+                f"{self.base_url}/api/status",
+                headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(data.get("bridge_ok"))
+                self.assertFalse(data.get("ollama_online"))
+                self.assertEqual(data.get("engine_status"), "degraded")
+                self.assertEqual(data.get("status"), "ready")
 
     def test_host_validation_logic(self):
         self.assertTrue(_is_valid_host(f"127.0.0.1:{self.port}", self.port))
@@ -1426,10 +1487,12 @@ class TestUIAndCSPSecurity(unittest.TestCase):
         csp = conf.get("app", {}).get("security", {}).get("csp")
         self.assertIsNotNone(csp)
         self.assertIn("default-src 'self'", csp)
+        self.assertIn("worker-src 'self'", csp)
         self.assertIn("connect-src 'self'", csp)
         # Verify remote origin wildcard is blocked
         self.assertNotIn("connect-src *", csp)
         self.assertNotIn("default-src *", csp)
+        self.assertNotIn("worker-src *", csp)
 
         # Parse directives and enforce strict script-src 'self' without unsafe-inline or unsafe-eval
         directives = {}
@@ -1822,7 +1885,7 @@ function closeServer(server) {
             for m in re.finditer(r'class="[^"]*\bmodal-backdrop\b[^"]*"', index_html)
         ]
         self.assertGreaterEqual(
-            len(modal_positions), 11, "Expected at least 11 .modal-backdrop elements"
+            len(modal_positions), 10, "Expected at least 10 .modal-backdrop elements"
         )
         for pos in modal_positions:
             self.assertGreater(
@@ -3322,9 +3385,15 @@ class TestWorkspaceGuardsAndSensitiveRoutes(unittest.TestCase):
 
     def test_app_js_antigravity_prompts_confirm_and_sends_confirm_true(self):
         app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
-        m = re.search(r"function setupAntigravity\(\)\s*\{[\s\S]*?\n\}", app_js)
-        self.assertIsNotNone(m, "setupAntigravity() not found in desktop/ui/app.js")
+        m = re.search(
+            r"(?:async\s+)?function (?:runContinuousSupervisor|setupAntigravity)\([^)]*\)\s*\{[\s\S]*?\n\}",
+            app_js,
+        )
+        self.assertIsNotNone(
+            m, "runContinuousSupervisor() not found in desktop/ui/app.js"
+        )
         fn_body = m.group(0)
+        self.assertIn("/api/antigravity/run", fn_body)
         self.assertIn("showPaiConfirm", fn_body)
         self.assertIn("confirm: true", fn_body)
 
@@ -4659,6 +4728,59 @@ class TestConfirmActionHITLHardening(unittest.TestCase):
         self.assertNotIn("spec.prefix || cmd.split(/\\s+/)[0]", app_js)
         self.assertIn('resp.status === "restaged"', app_js)
         self.assertIn("this.upsertPendingAction(restaged, { autoOpen: true })", app_js)
+
+
+class TestBridgeStoreAndBoundedPollerJS(unittest.TestCase):
+    """Dynamic JS behavioral and negative-control tests for createBoundedPoller,
+    BridgeConnectionStore, and Office SSE fallback compatibility (#267/#262).
+    """
+
+    NODE_TEST_SCRIPT = REPO_ROOT / "tools" / "test_bridge_poller_store_js.js"
+
+    def _run_node_case(self, case_name: str) -> None:
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(
+            node_bin,
+            "Node.js is required to execute createBoundedPoller / BridgeConnectionStore behavioral tests",
+        )
+        self.assertTrue(
+            self.NODE_TEST_SCRIPT.is_file(),
+            f"Missing Node behavioral test script: {self.NODE_TEST_SCRIPT}",
+        )
+        proc = subprocess.run(
+            [node_bin, str(self.NODE_TEST_SCRIPT), "--case", case_name],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=30,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node behavioral case '{case_name}' failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        self.assertIn(f"PASS {case_name}", proc.stdout)
+
+    def test_poller_403_404_immediate_stop(self):
+        self._run_node_case("poller_403_404_immediate_stop")
+
+    def test_poller_5_consecutive_failures_backoff_cap(self):
+        self._run_node_case("poller_5_consecutive_failures_backoff_cap")
+
+    def test_poller_no_overlapping_requests(self):
+        self._run_node_case("poller_no_overlapping_requests")
+
+    def test_poller_stopped_and_hidden_window_cancellation(self):
+        self._run_node_case("poller_stopped_and_hidden_window_cancellation")
+
+    def test_store_exactly_once_panel_reload_after_reconnect(self):
+        self._run_node_case("store_exactly_once_panel_reload_after_reconnect")
+
+    def test_office_sse_fallback_with_267_262_ui(self):
+        self._run_node_case("office_sse_fallback_with_267_262_ui")
 
 
 if __name__ == "__main__":

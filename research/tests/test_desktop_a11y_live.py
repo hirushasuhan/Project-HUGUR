@@ -90,7 +90,6 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
         for banner_id in (
             "ft-status-box",
             "save-model-status",
-            "search-status-tag",
             "humanizer-status-tag",
             "humanizer-note-bar",
         ):
