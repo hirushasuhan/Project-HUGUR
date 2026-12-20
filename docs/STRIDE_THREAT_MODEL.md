@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T101`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T102`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
