@@ -1616,6 +1616,9 @@ PAI_BRIDGE_TOKEN: str = (
 )
 HUGUR_BRIDGE_TOKEN: str = PAI_BRIDGE_TOKEN
 _MAX_REQUEST_BODY = 16 * 1024 * 1024  # 16 MiB (FINDING-12)
+_MAX_PARSE_FILE_BODY = (
+    72 * 1024 * 1024
+)  # 72 MiB JSON body for /api/chat/parse_file (50 MiB raw file base64-encoded)
 _MAX_DECOMPRESSED_ARCHIVE_BYTES = (
     10 * 1024 * 1024
 )  # 10 MiB limit for zip/docx/xlsx (FINDING-12)
@@ -5434,6 +5437,19 @@ def set_installed_image_model(model_tag: str, is_installed: bool = True) -> None
         )
 
 
+_IMAGE_GEN_MODEL_TOKENS = (
+    "imagen",
+    "dall-e",
+    "flux",
+    "z-image",
+    "sdxl",
+    "sd-turbo",
+    "stable-diffusion",
+    "pollinations",
+    "sd3",
+    "midjourney",
+)
+
 _LOCAL_VISION_MODEL_PATTERNS = (
     "llava",
     "moondream",
@@ -5451,9 +5467,11 @@ _LOCAL_VISION_MODEL_PATTERNS = (
     "pixtral",
     "mistral-small3.1",
     "mistral-small-3.1",
+    "mistral-small3.2",
     "internvl",
     "phi-3.5-vision",
     "phi3.5-vision",
+    "phi-4-multimodal",
     "granite3.2-vision",
     "llama3.2-vision",
     "llama-3.2-vision",
@@ -5464,14 +5482,16 @@ _LOCAL_VISION_MODEL_PATTERNS = (
     "yi-vl",
     "cogvlm",
     "deepseek-vl",
+    "janus",
     "molmo",
     "kimi-vl",
 )
 
 _CLOUD_VISION_MODEL_PATTERNS = (
-    "gemini-",
+    "gemini",
     "gpt-4o",
     "gpt-4-turbo",
+    "gpt-4-vision",
     "gpt-4.1",
     "gpt-4.5",
     "gpt-5",
@@ -5492,11 +5512,35 @@ _CLOUD_VISION_MODEL_PATTERNS = (
     "pixtral",
     "grok-2-vision",
     "grok-vision",
+    "nova-pro",
+    "nova-lite",
     "vision",
 )
 
+_KNOWN_VISION_MODEL_TOKENS = _LOCAL_VISION_MODEL_PATTERNS + _CLOUD_VISION_MODEL_PATTERNS
+
 _OLLAMA_VISION_CAP_CACHE: Dict[str, Tuple[bool, float]] = {}
+_OLLAMA_VISION_CACHE = _OLLAMA_VISION_CAP_CACHE
 _OLLAMA_VISION_CACHE_TTL = 300.0
+_OLLAMA_VISION_CACHE_TTL_SEC = _OLLAMA_VISION_CACHE_TTL
+
+
+def _is_image_gen_model_name(model_name: str) -> bool:
+    name = (model_name or "").strip().lower()
+    if not name:
+        return False
+    return any(tok in name for tok in _IMAGE_GEN_MODEL_TOKENS)
+
+
+def _is_known_vision_model_name(model_name: str) -> bool:
+    """Return True if model_name matches a known local or cloud vision-capable model."""
+    name = (model_name or "").strip().lower()
+    if not name or _is_image_gen_model_name(name):
+        return False
+    # Google's gemma3:1b is text-only unless Ollama /api/show explicitly reports vision
+    if name.startswith("gemma3:1b") or name.startswith("gemma-3:1b"):
+        return False
+    return any(tok in name for tok in _KNOWN_VISION_MODEL_TOKENS)
 
 
 def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optional[bool]:
@@ -5523,16 +5567,28 @@ def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optiona
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             info = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(info, dict):
+            return None
+
+        # 1. Modern Ollama exposes explicit capabilities list, e.g. ["completion", "vision"]
         caps = info.get("capabilities")
         if isinstance(caps, list):
-            has_vis = any(str(c).lower() == "vision" for c in caps)
-            _OLLAMA_VISION_CAP_CACHE[cache_key] = (has_vis, now)
-            return has_vis
+            has_vis = any(str(c).strip().lower() == "vision" for c in caps)
+            if has_vis:
+                _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
+                return True
+
+        # 2. Check projector_info or model_info keys for vision tower / clip metadata
+        if info.get("projector_info"):
+            _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
+            return True
         model_info = info.get("model_info")
         if isinstance(model_info, dict):
             has_vis = any(
                 (
-                    "vision" in str(k).lower()
+                    ".vision." in str(k).lower()
+                    or str(k).lower().startswith("vision.")
+                    or "vision" in str(k).lower()
                     or "projector" in str(k).lower()
                     or "mmproj" in str(k).lower()
                 )
@@ -5541,18 +5597,34 @@ def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optiona
             if has_vis:
                 _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
                 return True
+
+        # 3. Check details.families for clip / mllama / vision markers
         details = info.get("details")
         if isinstance(details, dict):
             fams = details.get("families") or []
-            if isinstance(fams, list) and any(
-                str(f).lower() in ("clip", "mllama", "qwen2vl", "gemma3") for f in fams
-            ):
-                _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
-                return True
+            if isinstance(fams, list):
+                for fam in fams:
+                    fl = str(fam).strip().lower()
+                    if (
+                        fl in ("clip", "mllama", "qwen2vl", "gemma3", "vision")
+                        or "vision" in fl
+                        or fl.endswith("vl")
+                    ):
+                        _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
+                        return True
+
         _OLLAMA_VISION_CAP_CACHE[cache_key] = (False, now)
         return False
     except Exception:
+        _log.debug("_probe_ollama_model_vision failed for %s", clean, exc_info=True)
         return None
+
+
+def _query_ollama_model_vision_capability(
+    model_name: str, timeout: float = 0.8
+) -> Optional[bool]:
+    """Compatibility alias for _probe_ollama_model_vision()."""
+    return _probe_ollama_model_vision(model_name, timeout=timeout)
 
 
 def is_model_vision_capable(
@@ -5561,36 +5633,60 @@ def is_model_vision_capable(
     """Return True if ``model_name`` supports multimodal vision via dynamic Ollama inspection or expanded registry."""
     clean = str(model_name or "").strip()
     low = clean.lower()
-    if not low:
+    if not low or _is_image_gen_model_name(low):
         return False
-    # Exclude text-only small gemma3:1b (Google's 1B text-only variant) unless Ollama reports vision
     if allow_ollama_probe and not is_cloud_model(clean):
         probed = _probe_ollama_model_vision(clean)
         if probed is not None:
             return probed
     if is_cloud_model(clean):
         return any(tok in low for tok in _CLOUD_VISION_MODEL_PATTERNS)
+    # Exclude text-only small gemma3:1b (Google's 1B text-only variant) unless Ollama reports vision
     if low.startswith("gemma3:1b") or low.startswith("gemma-3:1b"):
         return False
-    return any(tok in low for tok in _LOCAL_VISION_MODEL_PATTERNS)
+    return any(tok in low for tok in _LOCAL_VISION_MODEL_PATTERNS) or any(
+        tok in low for tok in _CLOUD_VISION_MODEL_PATTERNS
+    )
+
+
+def model_supports_vision(model_name: str, probe_ollama: bool = True) -> bool:
+    """Return True if a local or cloud model supports multimodal image inputs."""
+    return is_model_vision_capable(model_name, allow_ollama_probe=probe_ollama)
 
 
 def is_vision_model_installed() -> bool:
     """Returns True if any local or configured cloud multimodal vision model is available."""
     models, ollama_online = get_all_installed_local_models()
     for m in models:
+        if m.get("supports_vision") is True:
+            return True
         name = m.get("name", "")
         if is_model_vision_capable(name, allow_ollama_probe=ollama_online):
             return True
-    if is_internet_enabled() and has_usable_cloud_keys():
+
+    # Also allow image uploads when internet is enabled and a cloud vision model is configured
+    if is_internet_enabled():
         try:
             for cm in list_available_cloud_models():
-                if cm.get("has_key") and is_model_vision_capable(
-                    cm.get("id") or cm.get("name") or "", allow_ollama_probe=False
-                ):
+                if not cm.get("has_key"):
+                    continue
+                cm_name = cm.get("id") or cm.get("model") or cm.get("name") or ""
+                if is_model_vision_capable(cm_name, allow_ollama_probe=False):
                     return True
         except Exception as exc:
             append_log(f"[Vision] Cloud model vision capability probe skipped: {exc}")
+        try:
+            cfg = load_cloud_config()
+            for cm in cfg.get("configured_models", []):
+                cm_name = cm.get("model_name") or cm.get("name") or ""
+                if is_model_vision_capable(cm_name, allow_ollama_probe=False):
+                    return True
+        except Exception:
+            _log.debug(
+                "is_vision_model_installed configured_models check suppressed exception",
+                exc_info=True,
+            )
+
     return False
 
 
@@ -5740,6 +5836,7 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "size_gb": size_gb,
                 "modified_at": m.get("modified_at", ""),
                 "is_active": False,
+                "supports_vision": model_supports_vision(name, probe_ollama=True),
             }
         ollama_online = True
     except Exception:
@@ -5815,6 +5912,9 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                                 "size_gb": size_gb,
                                 "modified_at": m_time,
                                 "is_active": False,
+                                "supports_vision": model_supports_vision(
+                                    full_name, probe_ollama=ollama_online
+                                ),
                             }
                     except Exception:
                         _log.debug(
@@ -8757,19 +8857,381 @@ def _read_zip_member_bounded(
     return b"".join(chunks)
 
 
+def _image_mime_type(ext: str) -> str:
+    clean = (ext or "").lower().lstrip(".")
+    mapping = {
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "webp": "image/webp",
+        "gif": "image/gif",
+        "bmp": "image/bmp",
+    }
+    return mapping.get(clean, "application/octet-stream")
+
+
+def _extract_image_dimensions(raw_bytes: bytes, ext: str) -> Optional[Tuple[int, int]]:
+    """Best-effort pure-Python header parser for PNG/JPEG/GIF/BMP/WebP dimensions."""
+    import struct
+
+    try:
+        if len(raw_bytes) >= 24 and raw_bytes[:8] == b"\x89PNG\r\n\x1a\n":
+            w, h = struct.unpack(">II", raw_bytes[16:24])
+            if w > 0 and h > 0:
+                return int(w), int(h)
+        if len(raw_bytes) >= 10 and raw_bytes[:6] in (b"GIF87a", b"GIF89a"):
+            w, h = struct.unpack("<HH", raw_bytes[6:10])
+            if w > 0 and h > 0:
+                return int(w), int(h)
+        if len(raw_bytes) >= 26 and raw_bytes[:2] == b"BM":
+            w, h = struct.unpack("<ii", raw_bytes[18:26])
+            if w > 0 and abs(h) > 0:
+                return int(w), abs(int(h))
+        if (
+            len(raw_bytes) >= 30
+            and raw_bytes[:4] == b"RIFF"
+            and raw_bytes[8:12] == b"WEBP"
+        ):
+            chunk = raw_bytes[12:16]
+            if chunk == b"VP8X" and len(raw_bytes) >= 30:
+                w = 1 + int.from_bytes(raw_bytes[24:27], "little")
+                h = 1 + int.from_bytes(raw_bytes[27:30], "little")
+                return w, h
+            if chunk == b"VP8 " and len(raw_bytes) >= 30:
+                w, h = struct.unpack("<HH", raw_bytes[26:30])
+                return w & 0x3FFF, h & 0x3FFF
+        if len(raw_bytes) >= 4 and raw_bytes[:2] == b"\xff\xd8":
+            idx = 2
+            n = len(raw_bytes)
+            while idx + 4 <= n:
+                if raw_bytes[idx] != 0xFF:
+                    idx += 1
+                    continue
+                marker = raw_bytes[idx + 1]
+                idx += 2
+                if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+                    continue
+                if idx + 2 > n:
+                    break
+                seg_len = struct.unpack(">H", raw_bytes[idx : idx + 2])[0]
+                if marker in (
+                    0xC0,
+                    0xC1,
+                    0xC2,
+                    0xC3,
+                    0xC5,
+                    0xC6,
+                    0xC7,
+                    0xC9,
+                    0xCA,
+                    0xCB,
+                    0xCD,
+                    0xCE,
+                    0xCF,
+                ):
+                    if idx + 7 <= n:
+                        h, w = struct.unpack(">HH", raw_bytes[idx + 3 : idx + 7])
+                        if w > 0 and h > 0:
+                            return int(w), int(h)
+                    break
+                if seg_len < 2:
+                    break
+                idx += seg_len
+    except Exception:
+        _log.debug(
+            "_extract_image_dimensions: failed to parse %s header", ext, exc_info=True
+        )
+    return None
+
+
+def _estimate_image_tokens(raw_bytes: bytes, ext: str) -> int:
+    """Estimate vision token budget based on image dimensions (tile-based approximation)."""
+    dims = _extract_image_dimensions(raw_bytes, ext)
+    if not dims:
+        # Fallback scaled modestly by file size (256..1024 tokens)
+        kb = max(1, len(raw_bytes) // 1024)
+        return max(256, min(1024, 256 + kb // 2))
+    w, h = dims
+    tiles_w = max(1, (w + 511) // 512)
+    tiles_h = max(1, (h + 511) // 512)
+    tiles = min(16, tiles_w * tiles_h)
+    return 85 + tiles * 170
+
+
+def _estimate_text_tokens(text: str) -> int:
+    if not text:
+        return 0
+    return max(1, (len(text) + 3) // 4)
+
+
+def _extract_pdf_text_structured(raw_bytes: bytes) -> Optional[str]:
+    """Try structured PDF parsers (pypdf, PyPDF2, fitz/PyMuPDF, pdfplumber) before regex fallback."""
+    import io
+
+    # 1. pypdf / PyPDF2
+    for mod_name in ("pypdf", "PyPDF2"):
+        try:
+            mod = __import__(mod_name)
+            reader_cls = getattr(mod, "PdfReader", None)
+            if reader_cls is not None:
+                reader = reader_cls(io.BytesIO(raw_bytes))
+                pages = []
+                for page in getattr(reader, "pages", []):
+                    extracted = (page.extract_text() or "").strip()
+                    if extracted:
+                        pages.append(extracted)
+                if pages:
+                    return "\n\n".join(pages)
+        except Exception:
+            _log.debug(
+                "_extract_pdf_text_structured: %s unavailable or failed",
+                mod_name,
+                exc_info=True,
+            )
+    # 2. PyMuPDF (fitz)
+    try:
+        fitz = __import__("fitz")
+        doc = fitz.open(stream=raw_bytes, filetype="pdf")
+        try:
+            pages = [(page.get_text("text") or "").strip() for page in doc]
+            pages = [p for p in pages if p]
+            if pages:
+                return "\n\n".join(pages)
+        finally:
+            doc.close()
+    except Exception:
+        _log.debug(
+            "_extract_pdf_text_structured: fitz unavailable or failed", exc_info=True
+        )
+    # 3. pdfplumber
+    try:
+        pdfplumber = __import__("pdfplumber")
+        with pdfplumber.open(io.BytesIO(raw_bytes)) as pdf:
+            pages = [(page.extract_text() or "").strip() for page in pdf.pages]
+            pages = [p for p in pages if p]
+            if pages:
+                return "\n\n".join(pages)
+    except Exception:
+        _log.debug(
+            "_extract_pdf_text_structured: pdfplumber unavailable or failed",
+            exc_info=True,
+        )
+    return None
+
+
 def parse_uploaded_file_content(
     filename: str,
     raw_bytes: bytes,
     max_chars: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Extract full structured text from txt, md, pdf, docx, xlsx, csv, and code files without 3-sheet or 40k cutoffs."""
+    """Extract readable text from txt, md, pdf, docx, xlsx, csv, images, and code files."""
     import base64
+    import io
     import os
+    import xml.etree.ElementTree as ET
 
     ext = os.path.splitext(filename)[1].lower().lstrip(".")
+    text = ""
+    truncated = False
+    truncation_reasons: List[str] = []
+    total_sheets: Optional[int] = None
+    parsed_sheets: Optional[int] = None
+    page_count = 0
+
     try:
-        # Image files (.png, .jpg, .jpeg, .webp, .gif, .bmp) for local & cloud multimodal vision
-        if ext in _VAULT_IMAGE_EXTENSIONS:
+        # 1. Plain text, markdown, CSV, JSON, code files
+        if ext in (
+            "txt",
+            "md",
+            "csv",
+            "json",
+            "py",
+            "js",
+            "ts",
+            "html",
+            "css",
+            "xml",
+            "yaml",
+            "yml",
+            "sh",
+            "bat",
+            "log",
+        ):
+            try:
+                text = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                text = raw_bytes.decode("latin-1", errors="replace")
+
+        # 2. Word documents (.docx, .doc)
+        elif ext in ("docx", "doc"):
+            try:
+                _MAX_DECOMP = 10 * 1024 * 1024
+                with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
+                    if "word/document.xml" in z.namelist():
+                        xml_bytes = _read_zip_member_bounded(
+                            z, "word/document.xml", _MAX_DECOMP
+                        )
+                        tree = ET.fromstring(xml_bytes)
+                        paras = []
+                        for p in tree.iter():
+                            if p.tag.endswith("p"):
+                                p_text = "".join(
+                                    node.text
+                                    for node in p.iter()
+                                    if node.text and node.tag.endswith("t")
+                                )
+                                if p_text.strip():
+                                    paras.append(p_text.strip())
+                        text = "\n\n".join(paras)
+            except Exception:
+                runs = re.findall(rb"[\x20-\x7E\r\n]{4,}", raw_bytes)
+                text = "\n".join(
+                    r.decode("latin-1", errors="ignore")
+                    for r in runs
+                    if not r.startswith(rb"PK")
+                )
+
+        # 3. Excel Spreadsheets (.xlsx, .xls)
+        elif ext in ("xlsx", "xls"):
+            try:
+                _MAX_DECOMP = 10 * 1024 * 1024
+                _MAX_SHEETS = 3
+                remaining_budget = _MAX_DECOMP
+                with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
+                    shared_strings = []
+                    if "xl/sharedStrings.xml" in z.namelist():
+                        ss_bytes = _read_zip_member_bounded(
+                            z, "xl/sharedStrings.xml", remaining_budget
+                        )
+                        remaining_budget -= len(ss_bytes)
+                        stree = ET.fromstring(ss_bytes)
+                        for si in stree.iter():
+                            if si.tag.endswith("si"):
+                                item_text = "".join(
+                                    t.text
+                                    for t in si.iter()
+                                    if t.tag.endswith("t") and t.text
+                                )
+                                shared_strings.append(item_text.strip())
+
+                    sheets = sorted(
+                        n
+                        for n in z.namelist()
+                        if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")
+                    )
+                    total_sheets = len(sheets)
+                    parsed_count = 0
+                    skipped_large = 0
+                    sheet_rows = []
+                    for sheet_name in sheets[:_MAX_SHEETS]:  # read up to 3 sheets
+                        sheet_bytes = _read_zip_member_bounded(
+                            z, sheet_name, remaining_budget
+                        )
+                        remaining_budget -= len(sheet_bytes)
+                        parsed_count += 1
+                        stree = ET.fromstring(sheet_bytes)
+                        for row in stree.iter():
+                            if row.tag.endswith("row"):
+                                cols = []
+                                for c in row.iter():
+                                    if c.tag.endswith("c"):
+                                        t_attr = c.attrib.get("t")
+                                        val = "".join(
+                                            node.text
+                                            for node in c.iter()
+                                            if node.tag.endswith("v") and node.text
+                                        ).strip()
+                                        if (
+                                            t_attr == "s"
+                                            and val.isdigit()
+                                            and int(val) < len(shared_strings)
+                                        ):
+                                            cols.append(shared_strings[int(val)])
+                                        elif val:
+                                            cols.append(val)
+                                if cols:
+                                    sheet_rows.append(" | ".join(cols))
+                    parsed_sheets = parsed_count
+                    if total_sheets > _MAX_SHEETS:
+                        truncated = True
+                        truncation_reasons.append(
+                            f"Parsed {parsed_sheets} of {total_sheets} sheets (limit: {_MAX_SHEETS})"
+                        )
+                    if skipped_large > 0:
+                        truncated = True
+                        truncation_reasons.append(
+                            f"Skipped {skipped_large} oversized worksheet(s) exceeding 10 MiB"
+                        )
+                    text = "\n".join(sheet_rows)
+            except Exception:
+                runs = re.findall(rb"[\x20-\x7E\r\n]{4,}", raw_bytes)
+                text = "\n".join(
+                    r.decode("latin-1", errors="ignore")
+                    for r in runs
+                    if not r.startswith(rb"PK")
+                )
+
+        # 4. PDF Documents (.pdf) — structured parser first, stdlib stream regex fallback
+        elif ext == "pdf":
+            page_count = max(1, len(re.findall(rb"/Type\s*/Page\b", raw_bytes)))
+            structured_text = _extract_pdf_text_structured(raw_bytes)
+            if structured_text is not None:
+                text = structured_text
+            else:
+
+                def _decode_pdf_str(raw_s: bytes) -> str:
+                    raw_s = (
+                        raw_s.replace(rb"\(", b"(")
+                        .replace(rb"\)", b")")
+                        .replace(rb"\\", b"\\")
+                        .replace(rb"\n", b" ")
+                        .replace(rb"\r", b" ")
+                        .replace(rb"\t", b" ")
+                    )
+                    if raw_s.startswith(b"\xfe\xff"):
+                        return raw_s[2:].decode("utf-16-be", errors="replace")
+                    return raw_s.decode("utf-8", errors="replace")
+
+                text_pieces = []
+                streams = re.findall(
+                    rb"stream[\r\n]+([\s\S]*?)[\r\n]+endstream", raw_bytes
+                )
+                remaining_pdf_decomp = 10 * 1024 * 1024
+                for s in streams:
+                    if remaining_pdf_decomp <= 0:
+                        break
+                    try:
+                        import zlib
+
+                        decomp = zlib.decompressobj().decompress(
+                            s, remaining_pdf_decomp
+                        )
+                    except Exception:
+                        decomp = s[:remaining_pdf_decomp]
+                    remaining_pdf_decomp -= len(decomp)
+                    # Match both (text) Tj and [(text) -15 (more)] TJ arrays
+                    for tok in re.finditer(
+                        rb"(\[(?:[^\[\]]|\((?:\\.|[^\)])*\))+\]\s*TJ|\((?:\\.|[^\)\\])*\)\s*T[jJ])",
+                        decomp,
+                    ):
+                        seg = tok.group(0)
+                        parts = re.findall(rb"\(([^\)\\]*(?:\\.[^\)\\]*)*)\)", seg)
+                        joined = "".join(_decode_pdf_str(p) for p in parts).strip()
+                        if joined:
+                            text_pieces.append(joined)
+                if text_pieces:
+                    text = " ".join(text_pieces)
+                    text = re.sub(r"-\s+", "", text)
+                else:
+                    runs = re.findall(rb"[\x20-\x7E\r\n]{5,}", raw_bytes)
+                    text = "\n".join(
+                        r.decode("latin-1", errors="ignore")
+                        for r in runs
+                        if not r.startswith(rb"%PDF") and not r.startswith(rb"/")
+                    )
+
+        # 5. Image Files (.png, .jpg, .jpeg, .webp, .gif, .bmp) for Multimodal Vision
+        elif ext in _VAULT_IMAGE_EXTENSIONS:
             if not is_vision_model_installed():
                 return {
                     "success": False,
@@ -8791,6 +9253,7 @@ def parse_uploaded_file_content(
                     "code": "INVALID_MIME",
                 }
             b64_img = base64.b64encode(raw_bytes).decode("ascii")
+            est_tokens = _estimate_image_tokens(raw_bytes, ext)
             return {
                 "success": True,
                 "filename": filename,
@@ -8798,38 +9261,67 @@ def parse_uploaded_file_content(
                 "mime_type": verified_mime,
                 "size": len(raw_bytes),
                 "char_count": len(b64_img),
-                "token_estimate": _vault_estimate_tokens(
-                    "", is_image=True, byte_size=len(raw_bytes)
-                ),
+                "estimated_tokens": est_tokens,
+                "token_estimate": est_tokens,
+                "truncated": False,
+                "truncation_reason": "",
+                "total_sheets": None,
+                "parsed_sheets": None,
+                "sheet_count": 0,
+                "page_count": 0,
+                "fit_mode": "inline",
+                "recommended_fit_mode": "inline",
+                "exceeds_window": False,
+                "vault_saved": False,
                 "content": f"[ATTACHED IMAGE: {filename} (Multimodal visual data)]",
                 "image_base64": b64_img,
                 "preview": f"[Attached Image: {filename} - {round(len(raw_bytes) / 1024, 1)} KB]",
             }
-
-        # Documents: parse all sheets and full PDF/document text into structured sections
-        parsed = _vault_parse_document_full(
-            filename,
-            raw_bytes,
-            max_decomp_bytes=_MAX_DECOMPRESSED_ARCHIVE_BYTES,
-        )
-        clean_text = parsed["text"]
-        if max_chars is not None and int(max_chars) > 0:
-            clean_text = clean_text[: max(1000, int(max_chars))]
-        return {
-            "success": True,
-            "filename": parsed["filename"],
-            "type": parsed["ext"],
-            "size": len(raw_bytes),
-            "char_count": len(clean_text),
-            "token_estimate": parsed["token_estimate"],
-            "page_count": parsed["page_count"],
-            "sheet_count": parsed["sheet_count"],
-            "sections": parsed["sections"],
-            "content": clean_text,
-            "preview": clean_text[:240] + ("..." if len(clean_text) > 240 else ""),
-        }
+        else:
+            parsed = _vault_parse_document_full(
+                filename,
+                raw_bytes,
+                max_decomp_bytes=_MAX_DECOMPRESSED_ARCHIVE_BYTES,
+            )
+            text = parsed["text"]
+            page_count = int(parsed.get("page_count") or 0)
     except Exception as e:
         return {"success": False, "error": f"Failed to parse {filename}: {e}"}
+
+    raw_clean = text.strip()
+    if max_chars is not None and int(max_chars) > 0:
+        char_limit = max(1000, int(max_chars))
+        if len(raw_clean) > char_limit:
+            truncated = True
+            truncation_reasons.append(
+                f"Text truncated to {char_limit:,} of {len(raw_clean):,} characters"
+            )
+        clean_text = raw_clean[:char_limit]
+    else:
+        clean_text = raw_clean
+    est_tokens = _estimate_text_tokens(clean_text)
+    return {
+        "success": True,
+        "filename": filename,
+        "type": ext,
+        "mime_type": "text/plain",
+        "size": len(raw_bytes),
+        "char_count": len(clean_text),
+        "estimated_tokens": est_tokens,
+        "token_estimate": est_tokens,
+        "truncated": truncated,
+        "truncation_reason": "; ".join(truncation_reasons),
+        "total_sheets": total_sheets,
+        "parsed_sheets": parsed_sheets,
+        "sheet_count": int(total_sheets or 0),
+        "page_count": int(page_count or 0),
+        "fit_mode": "inline",
+        "recommended_fit_mode": "inline",
+        "exceeds_window": False,
+        "vault_saved": False,
+        "content": clean_text,
+        "preview": clean_text[:200] + ("..." if len(clean_text) > 200 else ""),
+    }
 
 
 def get_system_preflight() -> Dict[str, Any]:
@@ -8877,6 +9369,11 @@ def get_system_preflight() -> Dict[str, Any]:
             has_project=False,
         ).num_ctx
     except Exception:
+        _log.debug(
+            "get_system_preflight: fallback context window for %s",
+            active_m,
+            exc_info=True,
+        )
         active_ctx = 16384
 
     # 4. Hardware telemetry
@@ -13621,7 +14118,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # Allow up to 72 MiB JSON body for /api/chat/parse_file (50 MiB raw file base64-encoded),
         # while keeping _MAX_REQUEST_BODY (16 MiB) for all other endpoints (FINDING-12).
         body_limit = (
-            72 * 1024 * 1024 if path == "/api/chat/parse_file" else _MAX_REQUEST_BODY
+            _MAX_PARSE_FILE_BODY
+            if path == "/api/chat/parse_file"
+            else _MAX_REQUEST_BODY
         )
         body = self._read_json_body(max_bytes=body_limit)
         if body is None:
@@ -13698,6 +14197,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     has_project=False,
                 ).num_ctx
             except Exception:
+                _log.debug(
+                    "/api/chat/parse_file: fallback context window for %s",
+                    req_model,
+                    exc_info=True,
+                )
                 active_ctx = 16384
 
             try:
@@ -13720,6 +14224,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "size": meta["size"],
                     "char_count": meta["char_count"],
                     "token_estimate": meta["token_estimate"],
+                    "estimated_tokens": meta["token_estimate"],
+                    "truncated": False,
+                    "truncation_reason": "",
+                    "total_sheets": meta["sheet_count"] or None,
+                    "parsed_sheets": meta["sheet_count"] or None,
                     "page_count": meta["page_count"],
                     "sheet_count": meta["sheet_count"],
                     "chunk_count": meta["chunk_count"],
@@ -17548,6 +18057,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 has_project=bool(p_data.get("active_project", "")),
             ).num_ctx
         except Exception:
+            _log.debug(
+                "_build_status_payload: fallback context window for %s",
+                active_m,
+                exc_info=True,
+            )
             active_ctx = 16384
         return {
             "version": get_pai_version(),
@@ -17765,7 +18279,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         cloud_models = [cm for cm in list_available_cloud_models() if cm.get("has_key")]
         for cm in cloud_models:
             cm["supports_vision"] = is_model_vision_capable(
-                cm.get("id") or cm.get("name") or "", allow_ollama_probe=False
+                cm.get("id") or cm.get("model") or cm.get("name") or "",
+                allow_ollama_probe=False,
             )
         active_m = get_current_model()
         vision_ready = any(m.get("supports_vision") for m in local_models) or (
@@ -17779,6 +18294,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 has_project=False,
             ).num_ctx
         except Exception:
+            _log.debug(
+                "_handle_get_models: fallback context window for %s",
+                active_m,
+                exc_info=True,
+            )
             active_ctx = 16384
         self._send_json(
             {
