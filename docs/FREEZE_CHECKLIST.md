@@ -6,11 +6,11 @@ Draft status: regenerate these values from a deterministic CI build after the MS
 
 These are the candidate pins for the new beta.3 release. They supersede the older v1.1.0-rc4 values for the current `tools/check_pins.py` and `tools/check_n_plus_1.py` audits. The v1.1.0-rc4 procedure below remains a historical record and must not be used to tag beta.3.
 
-- `core/` tree ID: `af03faac38080017a2193401d86b428971d24bbe`
+- `core/` tree ID: `73992e8cf06b4cb42bf55184c05a29ae4a5b751a`
 - `research/` tree ID: `50097faaa3acfa78614759c8c9a2ae33eadb5ed4`
-- `pai-core.exe` SHA-256: `a3492583bdded01cd8f72033131ad846436b1449d3b59b1483d3c2a168d257a7`
+- `pai-core.exe` SHA-256: `6b355fc90e8a0fd1106b512d933303637ae80be494e7183a6ca32793ff3f59e8`
 
-The binary hash comes from the Windows CI release binary artifact for PR #298 ([run 50673704640](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/50673704640)). Recheck the hash against the final beta.3 release build before publishing. Keep the `rel-1` private key offline.
+The binary hash comes from the Windows CI release binary artifact for PR #298 after the deterministic MSVC linker setting ([run 50674849755](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/50674849755)). Recheck the hash against a second independent CI build and the final beta.3 release build before publishing. Keep the `rel-1` private key offline.
 
 **Document ID:** `docs/FREEZE_CHECKLIST.md`  
 **Purpose:** Defines the exact sequence, verification commands, and operational procedures required to freeze Release Candidate `v1.1.0-rc4` and execute the 14-day N+1 Evaluation Window.  
