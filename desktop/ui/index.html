@@ -348,7 +348,53 @@
         </div>
       </header>
 
-      <!-- Workspace Body: Primary Views + Collapsible Right-Side Security & Verification Drawer -->
+      <!-- Sub-header Real-Time Runtime Telemetry Bar (compact <= 36px) -->
+      <div id="runtime-telemetry-bar" class="runtime-telemetry-bar state-idle" role="region" aria-label="Local Inference Runtime Telemetry">
+        <div class="rt-bar-left">
+          <span id="rt-status-badge" class="rt-status-badge rt-badge-idle" title="Local inference runtime state">
+            <span class="rt-status-dot" aria-hidden="true"></span>
+            <span id="rt-status-text">STANDBY</span>
+          </span>
+
+          <span id="rt-active-model" class="rt-active-model" title="Active local model">No local engine loaded</span>
+
+          <div id="rt-load-progress-wrap" class="rt-load-progress-wrap hidden" aria-live="polite">
+            <div class="rt-progress-track">
+              <div id="rt-load-progress-fill" class="rt-progress-fill" style="width: 0%;"></div>
+            </div>
+            <span id="rt-load-progress-text" class="rt-progress-text">0%</span>
+          </div>
+
+          <button type="button" id="rt-vram-gauge-btn" class="rt-vram-gauge-btn" title="Click to toggle VRAM &amp; Engine Inspector drawer">
+            <span class="rt-vram-track" aria-hidden="true">
+              <span id="rt-vram-fill" class="rt-vram-fill" style="width: 0%;"></span>
+            </span>
+            <span id="rt-vram-text" class="rt-vram-text">VRAM --</span>
+          </button>
+
+          <span id="rt-ram-text" class="rt-ram-text" title="Available host system RAM">RAM -- Free</span>
+
+          <button type="button" id="btn-rt-eject" class="rt-action-btn rt-eject-btn hidden" title="Unload active local model from GPU VRAM &amp; RAM">
+            <svg class="rt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 5l7 7H5l7-7z"></path>
+              <line x1="5" y1="17" x2="19" y2="17"></line>
+            </svg>
+            <span>Eject Model</span>
+          </button>
+        </div>
+
+        <div class="rt-bar-right">
+          <button type="button" id="btn-vram-inspector-toggle" class="rt-action-btn rt-inspector-toggle" aria-expanded="false" aria-controls="vram-inspector-drawer" title="Toggle VRAM &amp; Engine Inspector">
+            <svg class="rt-icon rt-inspector-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+              <line x1="15" y1="4" x2="15" y2="20"></line>
+            </svg>
+            <span>Inspector</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Workspace Body: Primary Views + Collapsible Right-Side Security & VRAM Drawers -->
       <div class="workspace-body" id="workspace-body">
       <!-- View Containers -->
       <main id="main-content" class="views-wrapper" tabindex="-1">
@@ -3097,6 +3143,54 @@
               </table>
             </div>
           </section>
+        </div>
+      </aside>
+
+      <!-- Collapsible Right-Side VRAM & Engine Inspector Drawer -->
+      <aside id="vram-inspector-drawer" class="vram-inspector-drawer hidden" aria-label="VRAM and Engine Inspector">
+        <div class="vram-drawer-scroll">
+          <div class="vram-drawer-header">
+            <h2 class="vram-drawer-title">VRAM &amp; Engine Inspector</h2>
+            <button type="button" id="btn-vram-inspector-close" class="vram-drawer-close" title="Collapse Inspector" aria-label="Collapse Inspector">
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
+              </svg>
+            </button>
+          </div>
+
+          <!-- Live GPU Memory Section -->
+          <section class="vram-drawer-section">
+            <div class="vram-section-header">
+              <span class="vram-section-label">LIVE GPU MEMORY</span>
+              <span id="vram-stream-badge" class="vram-stream-badge stream-connecting">
+                <span class="vram-stream-dot" aria-hidden="true"></span>
+                <span id="vram-stream-badge-text">Connecting</span>
+              </span>
+            </div>
+            <div class="vram-drawer-bar-track">
+              <div id="vram-drawer-bar-fill" class="vram-drawer-bar-fill" style="width: 0%;"></div>
+            </div>
+            <div id="vram-drawer-breakdown" class="vram-drawer-breakdown">Detecting GPU VRAM...</div>
+            <div id="vram-drawer-ram" class="vram-drawer-ram">Host RAM: --</div>
+          </section>
+
+          <!-- Loaded Engines Section -->
+          <section class="vram-drawer-section">
+            <div class="vram-section-header">
+              <span class="vram-section-label">LOADED ENGINES</span>
+            </div>
+            <div id="vram-drawer-engines-list" class="vram-engines-list">
+              <div class="vram-engine-card standby">
+                <div class="vram-engine-name">Standby</div>
+                <div class="vram-engine-meta">No local engines loaded</div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div class="vram-drawer-footer">
+          <button type="button" id="btn-vram-evict-all" class="vram-evict-all-btn">Evict All Local Engines</button>
         </div>
       </aside>
       </div>
