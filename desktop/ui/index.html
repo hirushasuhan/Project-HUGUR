@@ -136,13 +136,14 @@
 
         <button type="button" class="status-indicator status-indicator-btn" id="engine-ready-btn" aria-expanded="false" aria-controls="engine-health-popover" title="Engine Health &amp; Live Logs">
           <span class="status-indicator-left">
-            <span class="status-dot online" id="server-status-dot"></span>
-            <span class="status-label" id="server-status-text">Engine Ready</span>
+            <span class="status-dot connecting" id="server-status-dot"></span>
+            <span class="status-label" id="server-status-text">Connecting...</span>
           </span>
           <svg class="status-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <path d="M18 15l-6-6-6 6"></path>
           </svg>
         </button>
+        <button type="button" class="status-reconnect-btn hidden" id="btn-bridge-reconnect">Reconnect</button>
       </div>
     </aside>
 
@@ -3673,6 +3674,7 @@
   <div id="toast-container" class="toast-container" role="region" aria-label="Notifications"></div>
 
   <script src="a11y_live.js?v=20261212"></script>
+  <script src="markdown_core.js?v=20261212"></script>
   <script src="openui_host.js?v=20261210"></script>
   <script src="mcp_app_host.js?v=20261209b"></script>
   <script src="poller.js?v=20261212"></script>
