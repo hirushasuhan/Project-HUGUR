@@ -11681,6 +11681,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
     BROWSER_UI_CSP = (
         "default-src 'self' http://127.0.0.1:*; "
         "script-src 'self'; "
+        "worker-src 'self'; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: http://127.0.0.1:*; "
         "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; "
@@ -11995,6 +11996,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "/keyboard_menu_helper.js",
             "/mcp_app_host.js",
             "/openui_host.js",
+            "/markdown_core.js",
+            "/markdown_worker.js",
             "/poller.js",
         ):
             js_file = ui_dir / path.lstrip("/")

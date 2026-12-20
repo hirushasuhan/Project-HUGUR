@@ -1,4 +1,4 @@
-"""Unit, integration, and negative-control tests for the per-chat Inference Parameters inspector (Threat T94).
+"""Unit, integration, and negative-control tests for the per-chat Inference Parameters inspector (Threat T98).
 
 Covers:
   1. KV-cache prefix preservation & XML tag defanging in `thinking_engine.format_cognitive_system_prompt`.
