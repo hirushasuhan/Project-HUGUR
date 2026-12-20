@@ -5,12 +5,36 @@
 
 let API_BASE = "http://127.0.0.1:8765";
 
+function resolveLoopbackApiBase(port = 8765) {
+  const parsedPort = String(port || "8765").trim();
+  let host = "127.0.0.1";
+  try {
+    const locHost = window.location && window.location.hostname ? window.location.hostname.toLowerCase() : "";
+    if (locHost === "localhost") {
+      host = "localhost";
+    }
+  } catch (_) {}
+  return `http://${host}:${parsedPort}`;
+}
+
+try {
+  const loc = window.location;
+  if (loc && (loc.hostname === "localhost" || loc.hostname === "127.0.0.1") && loc.port) {
+    API_BASE = `http://${loc.hostname}:${loc.port}`;
+  } else {
+    API_BASE = resolveLoopbackApiBase(8765);
+  }
+} catch (_) {}
+
 // Keep loopback bridge token in private IIFE closure scope (never exposed on window)
 // and wrap window.fetch to inject X-PAI-Token only for API_BASE origin and rewrite default bridge port if bound port changes.
 const _bridgeAuth = (() => {
   let _token = "";
   const _originalFetch = window.fetch;
-  const DEFAULT_BRIDGE_ORIGIN = "http://127.0.0.1:8765";
+  const DEFAULT_BRIDGE_ORIGINS = new Set([
+    "http://127.0.0.1:8765",
+    "http://localhost:8765",
+  ]);
 
   function _getBridgeOrigin() {
     try {
@@ -48,12 +72,12 @@ const _bridgeAuth = (() => {
 
   function _rewriteDefaultBridgeUrl(rawUrl) {
     const bridgeOrigin = _getBridgeOrigin();
-    if (!bridgeOrigin || bridgeOrigin === DEFAULT_BRIDGE_ORIGIN) {
+    if (!bridgeOrigin) {
       return rawUrl;
     }
     try {
       const parsed = new URL(rawUrl);
-      if (parsed.origin === DEFAULT_BRIDGE_ORIGIN) {
+      if (DEFAULT_BRIDGE_ORIGINS.has(parsed.origin) && parsed.origin !== bridgeOrigin) {
         return `${bridgeOrigin}${parsed.pathname}${parsed.search}${parsed.hash}`;
       }
     } catch (_) {
@@ -238,7 +262,7 @@ async function initBridgeConfig() {
       const hashToken = params.get("token");
       const hashPort = params.get("port");
       if (hashToken) _bridgeAuth.setToken(hashToken);
-      if (hashPort) API_BASE = `http://127.0.0.1:${hashPort}`;
+      if (hashPort) API_BASE = resolveLoopbackApiBase(hashPort);
     }
   } catch (_) {}
 
@@ -246,13 +270,476 @@ async function initBridgeConfig() {
   try {
     const cfg = await invokeTauri("get_bridge_config");
     if (cfg && typeof cfg === "object") {
-      if (cfg.port) API_BASE = `http://127.0.0.1:${cfg.port}`;
+      if (cfg.port) API_BASE = resolveLoopbackApiBase(cfg.port);
       if (cfg.token) _bridgeAuth.setToken(cfg.token);
     }
   } catch (_) {}
 
   window.__HUGUR_API_BASE__ = API_BASE;
 }
+
+// ==========================================================================
+// Shared Bridge Connection Store, Fetch Helper, Error Renderer & Bounded Poller
+// ==========================================================================
+const BridgeConnectionStore = {
+  state: "connecting", // "connecting" | "ready" | "degraded" | "offline"
+  bridgeOk: false,
+  ollamaOnline: false,
+  lastError: null,
+  failedPanels: new Map(),
+  reloadingOnReconnect: false,
+
+  registerFailedPanel(panelKey, reloadFn) {
+    if (!panelKey || typeof reloadFn !== "function") return;
+    this.failedPanels.set(String(panelKey), reloadFn);
+  },
+
+  clearFailedPanel(panelKey) {
+    if (!panelKey) return;
+    this.failedPanels.delete(String(panelKey));
+  },
+
+  updateFooter() {
+    const dot = document.getElementById("server-status-dot");
+    const label = document.getElementById("server-status-text");
+    const reconnectBtn = document.getElementById("btn-bridge-reconnect");
+    if (dot && label) {
+      if (this.state === "ready") {
+        dot.className = "status-dot online";
+        label.textContent = "Engine Ready";
+        label.title = "Local HUGUR bridge and Ollama engine are ready";
+      } else if (this.state === "degraded") {
+        dot.className = "status-dot degraded";
+        label.textContent = "Degraded";
+        label.title = "Bridge online; local Ollama engine is offline";
+      } else if (this.state === "offline") {
+        dot.className = "status-dot offline";
+        label.textContent = "Bridge Offline";
+        label.title = this.lastError || "Local HUGUR bridge is unreachable";
+      } else {
+        dot.className = "status-dot connecting";
+        label.textContent = "Connecting...";
+        label.title = "Connecting to local HUGUR bridge";
+      }
+    }
+    if (reconnectBtn) {
+      const showBtn = this.state === "offline" || this.state === "degraded";
+      reconnectBtn.classList.toggle("hidden", !showBtn);
+      if (this.state === "offline") {
+        reconnectBtn.textContent = "Reconnect";
+      } else if (this.state === "degraded") {
+        reconnectBtn.textContent = "Retry";
+      }
+    }
+    if (typeof updateEngineHealthPopoverState === "function") {
+      const popoverState =
+        this.state === "ready"
+          ? "online"
+          : this.state === "degraded"
+            ? "degraded"
+            : "offline";
+      updateEngineHealthPopoverState(popoverState);
+    }
+  },
+
+  async reloadFailedPanelsOnce() {
+    if (this.reloadingOnReconnect || this.failedPanels.size === 0) return;
+    this.reloadingOnReconnect = true;
+    const entries = Array.from(this.failedPanels.entries());
+    this.failedPanels.clear();
+    try {
+      await Promise.allSettled(
+        entries.map(([, fn]) => Promise.resolve().then(() => fn()))
+      );
+    } finally {
+      this.reloadingOnReconnect = false;
+    }
+  },
+
+  setStatus({ bridgeOk, ollamaOnline, status, error = null }) {
+    const wasOffline = this.state === "offline";
+    this.bridgeOk = Boolean(bridgeOk);
+    this.ollamaOnline = Boolean(ollamaOnline);
+    this.lastError = error || null;
+
+    if (!this.bridgeOk) {
+      this.state = "offline";
+    } else if (status === "checking" || status === "connecting") {
+      this.state = "connecting";
+    } else if (typeof ollamaOnline === "boolean") {
+      this.state = ollamaOnline ? "ready" : "degraded";
+    } else if (status === "ready" || status === "ok") {
+      this.state = "ready";
+    } else {
+      this.state = "degraded";
+    }
+    this.updateFooter();
+
+    if (wasOffline && this.bridgeOk) {
+      this.reloadFailedPanelsOnce();
+    }
+  },
+
+  markOffline(reason = "The local HUGUR bridge is unreachable.") {
+    this.bridgeOk = false;
+    this.ollamaOnline = false;
+    this.lastError = reason;
+    this.state = "offline";
+    this.updateFooter();
+  },
+
+  async reconnect() {
+    const reconnectBtn = document.getElementById("btn-bridge-reconnect");
+    if (reconnectBtn) {
+      reconnectBtn.disabled = true;
+      reconnectBtn.textContent = "Checking...";
+    }
+    try {
+      const ok = await checkServerHealth({ manual: true });
+      if (ok) {
+        await this.reloadFailedPanelsOnce();
+      }
+    } finally {
+      if (reconnectBtn) {
+        reconnectBtn.disabled = false;
+      }
+      this.updateFooter();
+    }
+  },
+};
+window.BridgeConnectionStore = BridgeConnectionStore;
+
+async function fetchBridgeJson(pathOrUrl, options = {}) {
+  const {
+    timeoutMs = 8000,
+    skipHealthSync = false,
+    signal: callerSignal,
+    ...fetchOpts
+  } = options || {};
+
+  const url = typeof pathOrUrl === "string" && pathOrUrl.startsWith("/")
+    ? `${API_BASE}${pathOrUrl}`
+    : pathOrUrl;
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const timerId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, Math.max(500, Number(timeoutMs) || 8000));
+
+  const onCallerAbort = () => controller.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      clearTimeout(timerId);
+      return { ok: false, kind: "aborted", status: 0, message: "Request was cancelled." };
+    }
+    callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+  }
+
+  try {
+    const res = await fetch(url, { ...fetchOpts, signal: controller.signal });
+    clearTimeout(timerId);
+    if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
+
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (_) {
+      data = null;
+    }
+
+    if (!res.ok) {
+      if (res.status === 403) {
+        return {
+          ok: false,
+          kind: "forbidden",
+          status: 403,
+          data,
+          message: "Bridge access was rejected (HTTP 403). Check your local session token or origin.",
+        };
+      }
+      if (res.status === 404) {
+        return {
+          ok: false,
+          kind: "not_found",
+          status: 404,
+          data,
+          message: "The requested bridge endpoint or task was not found (HTTP 404).",
+        };
+      }
+      if (res.status >= 500) {
+        return {
+          ok: false,
+          kind: "server",
+          status: res.status,
+          data,
+          message: "The local HUGUR bridge encountered a server error. Try again shortly.",
+        };
+      }
+      const safeServerMsg = (data && typeof data.error === "string" && data.error.trim().length > 0 && data.error.trim().length < 180)
+        ? data.error.trim()
+        : `Request failed (HTTP ${res.status}).`;
+      return {
+        ok: false,
+        kind: "http",
+        status: res.status,
+        data,
+        message: safeServerMsg,
+      };
+    }
+
+    if (data === null) {
+      return {
+        ok: false,
+        kind: "parse",
+        status: res.status,
+        data: null,
+        message: "Received an unreadable response from the local HUGUR bridge.",
+      };
+    }
+
+    if (!skipHealthSync && BridgeConnectionStore.state === "offline") {
+      setTimeout(() => { checkServerHealth(); }, 0);
+    }
+
+    return { ok: true, status: res.status, data };
+  } catch (_) {
+    clearTimeout(timerId);
+    if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
+    if (callerSignal && callerSignal.aborted && !timedOut) {
+      return { ok: false, kind: "aborted", status: 0, message: "Request was cancelled." };
+    }
+    const msg = timedOut
+      ? "The local HUGUR bridge timed out. Check that it is running and try again."
+      : "The local HUGUR bridge is unreachable.";
+    if (!skipHealthSync) {
+      BridgeConnectionStore.markOffline(msg);
+    }
+    return {
+      ok: false,
+      kind: timedOut ? "timeout" : "network",
+      status: 0,
+      data: null,
+      message: msg,
+    };
+  }
+}
+window.fetchBridgeJson = fetchBridgeJson;
+
+function formatPanelErrorMessage(subject, resultOrMsg) {
+  const detail = (resultOrMsg && typeof resultOrMsg === "object" && resultOrMsg.message)
+    ? resultOrMsg.message
+    : (typeof resultOrMsg === "string" && resultOrMsg.trim() ? resultOrMsg.trim() : "The local HUGUR bridge is unreachable.");
+  return subject ? `Could not load ${subject}. ${detail}` : detail;
+}
+
+function renderPanelErrorState(container, { message, onRetry, panelKey = "", variant = "error" } = {}) {
+  if (!container) return;
+  if (panelKey && typeof onRetry === "function") {
+    BridgeConnectionStore.registerFailedPanel(panelKey, onRetry);
+  }
+
+  container.innerHTML = "";
+
+  const row = document.createElement("div");
+  row.className = variant === "warning" ? "bridge-inline-error is-warning" : "bridge-inline-error";
+  row.setAttribute("role", "alert");
+
+  const body = document.createElement("div");
+  body.className = "bridge-inline-error-body";
+
+  const iconWrap = document.createElement("span");
+  iconWrap.className = "bridge-inline-error-icon";
+  iconWrap.setAttribute("aria-hidden", "true");
+  iconWrap.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>`;
+
+  const textSpan = document.createElement("span");
+  textSpan.className = "bridge-inline-error-msg";
+  textSpan.textContent = message || "The local HUGUR bridge is unreachable.";
+
+  body.appendChild(iconWrap);
+  body.appendChild(textSpan);
+  row.appendChild(body);
+
+  if (typeof onRetry === "function") {
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "bridge-inline-retry-btn";
+    retryBtn.textContent = "Retry";
+    retryBtn.addEventListener("click", async () => {
+      retryBtn.disabled = true;
+      retryBtn.textContent = "Retrying...";
+      try {
+        await onRetry();
+      } finally {
+        if (retryBtn.isConnected) {
+          retryBtn.disabled = false;
+          retryBtn.textContent = "Retry";
+        }
+      }
+    });
+    row.appendChild(retryBtn);
+  }
+
+  container.appendChild(row);
+}
+window.renderPanelErrorState = renderPanelErrorState;
+
+function createBoundedPoller({
+  url,
+  intervalMs = 1000,
+  maxConsecutiveFailures = 5,
+  backoffMultiplier = 1.5,
+  maxIntervalMs = 8000,
+  timeoutMs = 8000,
+  stopWhenHidden = false,
+  shouldRun = null,
+  onTick,
+  onError,
+} = {}) {
+  let stopped = false;
+  let timerId = null;
+  let consecutiveFailures = 0;
+  let inFlight = false;
+  let activeAbortController = null;
+
+  const isBlockedByVisibilityOrGuard = () => {
+    if (stopWhenHidden && typeof isAppWindowHidden === "function" && isAppWindowHidden()) {
+      return true;
+    }
+    if (typeof shouldRun === "function" && !shouldRun()) {
+      return true;
+    }
+    return false;
+  };
+
+  const stop = () => {
+    stopped = true;
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    if (activeAbortController) {
+      const ctrl = activeAbortController;
+      activeAbortController = null;
+      try {
+        ctrl.abort();
+      } catch (_) {}
+    }
+  };
+
+  const scheduleNext = (delay) => {
+    if (stopped) return;
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    timerId = setTimeout(runTick, delay);
+  };
+
+  const runTick = async () => {
+    if (stopped || inFlight) return;
+    timerId = null;
+
+    if (isBlockedByVisibilityOrGuard()) {
+      stop();
+      return;
+    }
+
+    inFlight = true;
+    const reqController = typeof AbortController === "function" ? new AbortController() : null;
+    activeAbortController = reqController;
+
+    let res;
+    try {
+      const targetUrl = typeof url === "function" ? url() : url;
+      res = await fetchBridgeJson(targetUrl, {
+        timeoutMs,
+        signal: reqController ? reqController.signal : undefined,
+      });
+    } finally {
+      if (activeAbortController === reqController) {
+        activeAbortController = null;
+      }
+      inFlight = false;
+    }
+
+    if (stopped || isBlockedByVisibilityOrGuard()) {
+      stop();
+      return;
+    }
+
+    if (!res.ok) {
+      if (res.kind === "aborted" && stopped) {
+        return;
+      }
+      if (res.status === 403 || res.status === 404) {
+        stop();
+        if (typeof onError === "function") {
+          onError({
+            fatal: true,
+            status: res.status,
+            kind: res.kind,
+            consecutiveFailures: consecutiveFailures + 1,
+            message: res.message,
+          });
+        }
+        return;
+      }
+
+      consecutiveFailures += 1;
+      if (consecutiveFailures >= maxConsecutiveFailures) {
+        stop();
+        if (typeof onError === "function") {
+          onError({
+            fatal: true,
+            status: res.status,
+            kind: res.kind,
+            consecutiveFailures,
+            message: res.message || "Polling stopped after repeated connection failures.",
+          });
+        }
+        return;
+      }
+
+      const nextDelay = Math.min(
+        maxIntervalMs,
+        Math.round(intervalMs * Math.pow(backoffMultiplier, consecutiveFailures))
+      );
+      scheduleNext(nextDelay);
+      return;
+    }
+
+    consecutiveFailures = 0;
+    let shouldStop = false;
+    try {
+      if (typeof onTick === "function") {
+        shouldStop = (await onTick(res.data, stop)) === true;
+      }
+    } catch (tickErr) {
+      console.warn("Bounded poller tick callback error:", tickErr);
+    }
+    if (shouldStop || stopped || isBlockedByVisibilityOrGuard()) {
+      stop();
+      return;
+    }
+    scheduleNext(intervalMs);
+  };
+
+  if (isBlockedByVisibilityOrGuard()) {
+    stopped = true;
+  } else {
+    scheduleNext(intervalMs);
+  }
+
+  return {
+    stop,
+    isRunning: () => !stopped,
+    isInFlight: () => inFlight,
+  };
+}
+window.createBoundedPoller = createBoundedPoller;
 
 // State
 let currentTab = "chat";
@@ -892,7 +1379,19 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   await reportStartupProgress("Connecting local HUGUR bridge server...", 24);
   await initBridgeConfig();
-  await waitForBridgeReady(12, 220);
+
+  const btnBridgeReconnect = document.getElementById("btn-bridge-reconnect");
+  if (btnBridgeReconnect && !btnBridgeReconnect._wired) {
+    btnBridgeReconnect._wired = true;
+    btnBridgeReconnect.addEventListener("click", () => {
+      BridgeConnectionStore.reconnect();
+    });
+  }
+
+  const bridgeReady = await waitForBridgeReady(12, 220);
+  if (!bridgeReady) {
+    BridgeConnectionStore.markOffline("The local HUGUR bridge is unreachable.");
+  }
 
   setupDesktopTitlebar();
   applyStoredSettings();
@@ -920,7 +1419,12 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupDesktopContextMenu();
   setupCommandPaletteAndShortcuts();
 
-  await reportStartupProgress("Loading AI models, hardware profile, projects & agents...", 55);
+  await checkServerHealth();
+
+  await reportStartupProgress(
+    bridgeReady ? "Loading AI models, hardware profile, projects & agents..." : "Bridge offline — rendering recovery actions...",
+    55
+  );
   let deferredPreflight = null;
   let startupWindowRevealed = false;
   const maybeShowPreflightModal = (pf) => {
@@ -943,13 +1447,14 @@ document.addEventListener("DOMContentLoaded", async () => {
     refreshMemoryOptimizerPill(false),
     loadProjects(),
     loadMcpServers().then(() => syncDynamicMcpPromptsToSlashCommands()),
+    loadTeamRoster(),
     TrustStateStore.syncFromServer(),
   ]);
   await Promise.race([startupTasks, new Promise((r) => setTimeout(r, 3000))]);
 
   initSecurityDrawer();
   initLiveEnvironmentTelemetry();
-  await reportStartupProgress("Workstation ready.", 100);
+  await reportStartupProgress(bridgeReady ? "Workstation ready." : "Workstation opened (bridge offline).", 100);
 
   // Allow browser/WebView one paint frame so lists/models render cleanly before window reveal
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -1057,17 +1562,49 @@ function createSingleFlightPoller(fn, intervalMs, opts = {}) {
 
 const _healthFallbackPoller = createSingleFlightPoller(() => checkServerHealth(), 5000);
 const _memoryFallbackPoller = createSingleFlightPoller(() => pollHeaderMemoryStatus(), 20000);
-const _officeFallbackPoller = createSingleFlightPoller(async () => {
-  if (!_activeOfficeSubscription) {
-    _officeFallbackPoller.stop();
-    return;
-  }
-  const { runId, taskId } = _activeOfficeSubscription;
-  const snap = await fetchOfficeStatusOnce(runId, taskId, true);
-  if (snap) {
-    applyOfficeStatusSnapshot(snap);
-  }
-}, 850);
+const _officeFallbackPoller = (() => {
+  let _poller = null;
+  return {
+    start() {
+      if (_poller && _poller.isRunning()) return;
+      if (!_activeOfficeSubscription || isAppWindowHidden()) return;
+      const { runId = "", taskId = "" } = _activeOfficeSubscription;
+      let statusPath = "/api/team/status";
+      if (runId) statusPath += `?run_id=${encodeURIComponent(runId)}`;
+      else if (taskId) statusPath += `?task_id=${encodeURIComponent(taskId)}`;
+      _poller = createBoundedPoller({
+        url: statusPath,
+        intervalMs: 850,
+        maxConsecutiveFailures: 5,
+        timeoutMs: 8000,
+        stopWhenHidden: true,
+        shouldRun: () => Boolean(_activeOfficeSubscription && !isAppWindowHidden()),
+        onTick: (data) => {
+          if (!_activeOfficeSubscription || isAppWindowHidden()) {
+            return true;
+          }
+          if (data && data.success) {
+            applyOfficeStatusSnapshot(data, { fromFullFetch: true });
+          }
+          return !_activeOfficeSubscription;
+        },
+        onError: (errInfo) => {
+          _poller = null;
+          handleOfficePollingError(errInfo, runId, taskId);
+        },
+      });
+    },
+    stop() {
+      if (_poller) {
+        _poller.stop();
+        _poller = null;
+      }
+    },
+    isRunning() {
+      return Boolean(_poller && _poller.isRunning());
+    },
+  };
+})();
 const _updateFallbackPoller = createSingleFlightPoller(async () => {
   if (!_isSoftwareUpdateActive) {
     _updateFallbackPoller.stop();
@@ -3331,25 +3868,51 @@ async function loadAgencyCatalog(forceRefresh = false) {
   if (agencyCatalogLoaded && !forceRefresh && agencyCatalog.length > 0) return agencyCatalog;
   if (agencyCatalogInFlight && !forceRefresh) return agencyCatalogInFlight;
   const requestPromise = (async () => {
-    try {
-      const res = await fetch(`${API_BASE}/api/agents/catalog?limit=600`);
-      const data = await res.json();
-      if (data && data.success && Array.isArray(data.agents)) {
-        agencyCatalog = data.agents;
-        agencyDivisions = Array.isArray(data.divisions) ? data.divisions : [];
-        agencyCatalogLoaded = true;
-        if (typeof isSkillsViewActive === "function" ? isSkillsViewActive() : true) {
-          renderAgencyDivisionOptions();
-          renderAgencyDirectory();
-          _agencyDirectoryRendered = true;
-        } else {
-          _agencyDirectoryRendered = false;
-        }
-        if (typeof renderHireCatalogDivisionOptions === "function") renderHireCatalogDivisionOptions();
-        if (typeof renderHireCatalogResults === "function") renderHireCatalogResults();
+    const grid = document.getElementById("agency-catalog-grid");
+    let res;
+    if (typeof fetchBridgeJson === "function") {
+      res = await fetchBridgeJson("/api/agents/catalog?limit=600");
+    } else {
+      try {
+        const raw = await fetch(`${API_BASE}/api/agents/catalog?limit=600`);
+        const data = await raw.json();
+        res = { ok: true, data };
+      } catch (err) {
+        res = { ok: false, message: err && err.message ? err.message : String(err) };
       }
-    } catch (err) {
-      console.warn("Agency catalog load skipped/failed:", err);
+    }
+    if (res.ok && res.data && res.data.success && Array.isArray(res.data.agents)) {
+      agencyCatalog = res.data.agents;
+      agencyDivisions = Array.isArray(res.data.divisions) ? res.data.divisions : [];
+      agencyCatalogLoaded = true;
+      if (
+        typeof BridgeConnectionStore !== "undefined" &&
+        BridgeConnectionStore &&
+        typeof BridgeConnectionStore.clearFailedPanel === "function"
+      ) {
+        BridgeConnectionStore.clearFailedPanel("agency-catalog");
+      }
+      if (typeof isSkillsViewActive === "function" ? isSkillsViewActive() : true) {
+        renderAgencyDivisionOptions();
+        renderAgencyDirectory();
+        _agencyDirectoryRendered = true;
+      } else {
+        _agencyDirectoryRendered = false;
+      }
+      if (typeof renderHireCatalogDivisionOptions === "function") renderHireCatalogDivisionOptions();
+      if (typeof renderHireCatalogResults === "function") renderHireCatalogResults();
+      return agencyCatalog;
+    }
+    console.warn("Agency catalog load skipped/failed:", res.message || res.status);
+    if (grid && typeof renderPanelErrorState === "function") {
+      renderPanelErrorState(grid, {
+        message:
+          typeof formatPanelErrorMessage === "function"
+            ? formatPanelErrorMessage("the specialist agents directory", res)
+            : "Unable to load the specialist agents directory.",
+        onRetry: () => loadAgencyCatalog(true),
+        panelKey: "agency-catalog",
+      });
     }
     return agencyCatalog;
   })();
@@ -4107,6 +4670,234 @@ async function parseAndAddAttachment(file, source = "picker") {
 }
 
 // ==========================================================================
+// Per-Chat Inference Parameters Inspector (System Prompt, Temp, Top-P, Tokens, Ctx)
+// ==========================================================================
+
+const DEFAULT_CHAT_INFERENCE_PARAMS = Object.freeze({
+  temperature: 0.3,
+  top_p: 0.9,
+  max_tokens: null,
+  num_ctx: null,
+  custom_system_prompt: "",
+});
+
+function normalizeChatInferenceParams(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  let temperature = DEFAULT_CHAT_INFERENCE_PARAMS.temperature;
+  if (src.temperature !== undefined && src.temperature !== null && src.temperature !== "") {
+    const t = Number(src.temperature);
+    if (Number.isFinite(t)) {
+      temperature = Math.round(Math.max(0, Math.min(2, t)) * 100) / 100;
+    }
+  }
+
+  let top_p = DEFAULT_CHAT_INFERENCE_PARAMS.top_p;
+  if (src.top_p !== undefined && src.top_p !== null && src.top_p !== "") {
+    const p = Number(src.top_p);
+    if (Number.isFinite(p) && p > 0) {
+      top_p = Math.round(Math.min(1, p) * 100) / 100;
+    }
+  }
+
+  let max_tokens = null;
+  if (src.max_tokens !== undefined && src.max_tokens !== null && src.max_tokens !== "") {
+    const m = parseInt(src.max_tokens, 10);
+    if (Number.isFinite(m) && m > 0) {
+      max_tokens = Math.min(m, 131072);
+    }
+  }
+
+  let num_ctx = null;
+  if (src.num_ctx !== undefined && src.num_ctx !== null && src.num_ctx !== "") {
+    const c = parseInt(src.num_ctx, 10);
+    if (Number.isFinite(c) && c > 0) {
+      num_ctx = Math.min(c, 262144);
+    }
+  }
+
+  const custom_system_prompt = typeof src.custom_system_prompt === "string"
+    ? src.custom_system_prompt.slice(0, 8000)
+    : "";
+
+  return { temperature, top_p, max_tokens, num_ctx, custom_system_prompt };
+}
+
+function hasActiveInferenceOverrides(params) {
+  const p = normalizeChatInferenceParams(params);
+  return (
+    Math.abs(p.temperature - DEFAULT_CHAT_INFERENCE_PARAMS.temperature) > 1e-6 ||
+    Math.abs(p.top_p - DEFAULT_CHAT_INFERENCE_PARAMS.top_p) > 1e-6 ||
+    p.max_tokens !== null ||
+    p.num_ctx !== null ||
+    p.custom_system_prompt.trim().length > 0
+  );
+}
+
+function getActiveSessionObj() {
+  return chatSessions.find(s => s.id === activeSessionId) || null;
+}
+
+function getActiveSessionInferenceParams() {
+  const session = getActiveSessionObj();
+  return normalizeChatInferenceParams(session ? session.inferenceParams : null);
+}
+
+function updateParamsToggleIndicator(params) {
+  const btn = document.getElementById("btn-toggle-params-inspector");
+  const dot = document.getElementById("params-active-dot");
+  const hasOverrides = hasActiveInferenceOverrides(params);
+  if (btn) {
+    btn.classList.toggle("has-overrides", hasOverrides);
+  }
+  if (dot) {
+    dot.classList.toggle("hidden", !hasOverrides);
+  }
+}
+
+function syncParamsInspectorFromSession(session) {
+  const p = normalizeChatInferenceParams(session ? session.inferenceParams : null);
+  const sysInput = document.getElementById("chat-param-system-prompt");
+  const tempSlider = document.getElementById("chat-param-temperature");
+  const tempVal = document.getElementById("chat-param-temperature-val");
+  const topPSlider = document.getElementById("chat-param-top-p");
+  const topPVal = document.getElementById("chat-param-top-p-val");
+  const maxTokInput = document.getElementById("chat-param-max-tokens");
+  const maxTokAutoBtn = document.getElementById("btn-chat-param-max-tokens-auto");
+  const ctxSelect = document.getElementById("chat-param-num-ctx");
+
+  if (sysInput) sysInput.value = p.custom_system_prompt;
+  if (tempSlider) tempSlider.value = p.temperature.toFixed(2);
+  if (tempVal) tempVal.textContent = p.temperature.toFixed(2);
+  if (topPSlider) topPSlider.value = p.top_p.toFixed(2);
+  if (topPVal) topPVal.textContent = p.top_p.toFixed(2);
+  if (maxTokInput) maxTokInput.value = p.max_tokens !== null ? String(p.max_tokens) : "";
+  if (maxTokAutoBtn) maxTokAutoBtn.classList.toggle("active", p.max_tokens === null);
+  if (ctxSelect) {
+    const valStr = p.num_ctx !== null ? String(p.num_ctx) : "";
+    if (valStr && !Array.from(ctxSelect.options).some(o => o.value === valStr)) {
+      const opt = document.createElement("option");
+      opt.value = valStr;
+      opt.textContent = `${Number(valStr).toLocaleString()} tokens`;
+      ctxSelect.appendChild(opt);
+    }
+    ctxSelect.value = valStr;
+  }
+  updateParamsToggleIndicator(p);
+}
+
+function persistActiveSessionInferenceParams(partialUpdate) {
+  const session = getActiveSessionObj();
+  const current = normalizeChatInferenceParams(session ? session.inferenceParams : null);
+  const merged = normalizeChatInferenceParams({ ...current, ...partialUpdate });
+  if (session) {
+    session.inferenceParams = merged;
+    saveChatSessions(session.id);
+  }
+  updateParamsToggleIndicator(merged);
+  return merged;
+}
+
+function setParamsInspectorOpen(isOpen) {
+  const inspector = document.getElementById("chat-params-inspector");
+  const toggleBtn = document.getElementById("btn-toggle-params-inspector");
+  if (!inspector) return;
+  inspector.classList.toggle("collapsed", !isOpen);
+  inspector.setAttribute("aria-hidden", String(!isOpen));
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-pressed", String(isOpen));
+    toggleBtn.classList.toggle("active", isOpen);
+  }
+}
+
+function initChatParamsInspector() {
+  const toggleBtn = document.getElementById("btn-toggle-params-inspector");
+  const closeBtn = document.getElementById("btn-close-params-inspector");
+  const resetBtn = document.getElementById("btn-reset-chat-params");
+  const inspector = document.getElementById("chat-params-inspector");
+  const sysInput = document.getElementById("chat-param-system-prompt");
+  const tempSlider = document.getElementById("chat-param-temperature");
+  const tempVal = document.getElementById("chat-param-temperature-val");
+  const topPSlider = document.getElementById("chat-param-top-p");
+  const topPVal = document.getElementById("chat-param-top-p-val");
+  const maxTokInput = document.getElementById("chat-param-max-tokens");
+  const maxTokAutoBtn = document.getElementById("btn-chat-param-max-tokens-auto");
+  const ctxSelect = document.getElementById("chat-param-num-ctx");
+
+  // Always start collapsed by default for a clean chat workspace
+  setParamsInspectorOpen(false);
+  syncParamsInspectorFromSession(getActiveSessionObj());
+
+  toggleBtn?.addEventListener("click", () => {
+    const isCollapsed = inspector?.classList.contains("collapsed");
+    setParamsInspectorOpen(Boolean(isCollapsed));
+  });
+
+  closeBtn?.addEventListener("click", () => {
+    setParamsInspectorOpen(false);
+  });
+
+  sysInput?.addEventListener("input", () => {
+    persistActiveSessionInferenceParams({ custom_system_prompt: sysInput.value });
+  });
+
+  tempSlider?.addEventListener("input", () => {
+    const next = persistActiveSessionInferenceParams({ temperature: tempSlider.value });
+    if (tempVal) tempVal.textContent = next.temperature.toFixed(2);
+  });
+
+  topPSlider?.addEventListener("input", () => {
+    const next = persistActiveSessionInferenceParams({ top_p: topPSlider.value });
+    if (topPVal) topPVal.textContent = next.top_p.toFixed(2);
+  });
+
+  const handleMaxTokensUpdate = (strictClean = false) => {
+    const raw = (maxTokInput?.value || "").trim();
+    if (!raw) {
+      persistActiveSessionInferenceParams({ max_tokens: null });
+      maxTokAutoBtn?.classList.add("active");
+      return;
+    }
+    const parsed = parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      const clamped = Math.min(parsed, 131072);
+      persistActiveSessionInferenceParams({ max_tokens: clamped });
+      if (strictClean && maxTokInput && String(clamped) !== raw) {
+        maxTokInput.value = String(clamped);
+      }
+      maxTokAutoBtn?.classList.remove("active");
+    } else if (strictClean) {
+      if (maxTokInput) maxTokInput.value = "";
+      persistActiveSessionInferenceParams({ max_tokens: null });
+      maxTokAutoBtn?.classList.add("active");
+    }
+  };
+
+  maxTokInput?.addEventListener("input", () => handleMaxTokensUpdate(false));
+  maxTokInput?.addEventListener("change", () => handleMaxTokensUpdate(true));
+
+  maxTokAutoBtn?.addEventListener("click", () => {
+    if (maxTokInput) maxTokInput.value = "";
+    persistActiveSessionInferenceParams({ max_tokens: null });
+    maxTokAutoBtn.classList.add("active");
+  });
+
+  ctxSelect?.addEventListener("change", () => {
+    const raw = (ctxSelect.value || "").trim();
+    persistActiveSessionInferenceParams({ num_ctx: raw ? parseInt(raw, 10) : null });
+  });
+
+  resetBtn?.addEventListener("click", () => {
+    const session = getActiveSessionObj();
+    const defaults = normalizeChatInferenceParams(DEFAULT_CHAT_INFERENCE_PARAMS);
+    if (session) {
+      session.inferenceParams = defaults;
+      saveChatSessions(session.id);
+    }
+    syncParamsInspectorFromSession(session);
+  });
+}
+
+// ==========================================================================
 // Local SQLite RAG: Documents & Collections Drawer Controller
 // ==========================================================================
 function setDocumentsDrawerOpen(isOpen, options = {}) {
@@ -4652,7 +5443,7 @@ const chatHistoryStore = (() => {
   }
 
   function toMetaRecord(session) {
-    return {
+    const meta = {
       id: session.id,
       title: session.title || "New Conversation",
       createdAt: session.createdAt || new Date().toISOString(),
@@ -4660,6 +5451,13 @@ const chatHistoryStore = (() => {
       pinned: Boolean(session.pinned),
       titleEdited: Boolean(session.titleEdited),
     };
+    if (session && session.inferenceParams && typeof session.inferenceParams === "object") {
+      meta.inferenceParams =
+        typeof normalizeChatInferenceParams === "function"
+          ? normalizeChatInferenceParams(session.inferenceParams)
+          : { ...session.inferenceParams };
+    }
+    return meta;
   }
 
   function sortSessionMetas(metas) {
@@ -6382,10 +7180,23 @@ function createNewChatSession(render = true) {
     titleEdited: false,
     messages: [],
     _messagesLoaded: true,
+    inferenceParams:
+      typeof normalizeChatInferenceParams === "function"
+        ? normalizeChatInferenceParams(DEFAULT_CHAT_INFERENCE_PARAMS)
+        : {
+            custom_system_prompt: "",
+            temperature: 0.3,
+            top_p: 0.9,
+            max_tokens: null,
+            num_ctx: null,
+          },
   };
   chatSessions.unshift(newSession);
   activeSessionId = newId;
   saveChatSessions(newId);
+  if (typeof syncParamsInspectorFromSession === "function") {
+    syncParamsInspectorFromSession(newSession);
+  }
   if (typeof restoreChatDraftForSession === "function") {
     restoreChatDraftForSession(newId);
   }
@@ -6679,6 +7490,9 @@ function renderAssistantSessionRecord(botId, item, opts = {}) {
 
 function loadSessionMessages(session) {
   if (!session) return;
+  if (typeof syncParamsInspectorFromSession === "function") {
+    syncParamsInspectorFromSession(session);
+  }
   if (typeof _invalidateStreamingMarkdownAll === "function") {
     _invalidateStreamingMarkdownAll();
   }
@@ -6813,6 +7627,9 @@ async function switchChatSession(id) {
   try {
     localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, id);
   } catch (_) {}
+  if (typeof syncParamsInspectorFromSession === "function") {
+    syncParamsInspectorFromSession(session);
+  }
   if (typeof restoreChatDraftForSession === "function") {
     restoreChatDraftForSession(id);
   }
@@ -7799,6 +8616,7 @@ function renderChatHistorySidebar() {
 
 function setupChat() {
   initChatHistory();
+  initChatParamsInspector();
   setupSlashCommands();
   setupMentionAutocomplete();
   setupPcControlBar();
@@ -8443,6 +9261,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
   try {
     const uiModeSelect = document.getElementById("select-openui-mode");
     const uiModeVal = (uiModeSelect && uiModeSelect.value) || localStorage.getItem("hugur_openui_mode") || "auto";
+    const activeInfParams = getActiveSessionInferenceParams();
     const payload = {
       prompt: promptToSend,
       model: activeModel,
@@ -8456,6 +9275,11 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       ui_mode: uiModeVal,
       client_surface: "desktop_studio",
       attachments: sentAttachments,
+      temperature: activeInfParams.temperature,
+      top_p: activeInfParams.top_p,
+      max_tokens: activeInfParams.max_tokens,
+      num_ctx: activeInfParams.num_ctx,
+      custom_system_prompt: activeInfParams.custom_system_prompt,
       collection_ids: [...activeRagCollectionIds],
     };
     if (dagOptions.hasExplicitParent) {
@@ -10184,7 +11008,10 @@ function pollChatJobUntilComplete(taskId) {
       if (settled) return;
       settled = true;
       if (abortSig) abortSig.removeEventListener("abort", onAbort);
-      if (poller) poller.stop();
+      if (poller) {
+        poller.stop();
+        if (jobInfo.poller === poller) jobInfo.poller = null;
+      }
       resolve();
     };
 
@@ -10225,6 +11052,16 @@ function pollChatJobUntilComplete(taskId) {
             return;
           }
 
+          if (res.status === 403) {
+            finalizeFailedChatJob(
+              taskId,
+              jobInfo,
+              "Bridge rejected chat status polling (HTTP 403). Check your local session token or origin."
+            );
+            finish();
+            return;
+          }
+
           if (!res.ok) {
             failedThisTick = true;
           } else {
@@ -10246,6 +11083,7 @@ function pollChatJobUntilComplete(taskId) {
               }
 
               if (status === "completed") {
+                if (chatInput) chatInput.disabled = false;
                 finalizeCompletedChatJob(taskId, jobInfo, task.result || {});
                 finish();
                 return;
@@ -10345,6 +11183,7 @@ function pollChatJobUntilComplete(taskId) {
           console.warn("Poll status tick error:", e);
         },
       });
+      jobInfo.poller = poller;
     } else {
       (async () => {
         while (!settled && activeChatJobs.has(taskId)) {
@@ -12390,25 +13229,31 @@ async function browseAndActivateProjectFolder() {
 }
 
 async function loadProjects() {
-  try {
-    const res = await fetch(`${API_BASE}/api/projects`);
-    const data = await res.json();
-    if (data && (data.success || Array.isArray(data.projects))) {
-      projectsData = data;
-      activeProjectPath = data.active_project || "";
-      const activeObj = (data.projects || []).find(p => pathsMatch(p.path, activeProjectPath));
-      activeProjectName = activeObj ? activeObj.name : (activeProjectPath ? activeProjectPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace" : "");
+  const res = await fetchBridgeJson("/api/projects");
+  if (res.ok && res.data && (res.data.success || Array.isArray(res.data.projects))) {
+    const data = res.data;
+    projectsData = data;
+    activeProjectPath = data.active_project || "";
+    const activeObj = (data.projects || []).find(p => pathsMatch(p.path, activeProjectPath));
+    activeProjectName = activeObj ? activeObj.name : (activeProjectPath ? activeProjectPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace" : "");
 
-      renderProjectsList(data.projects || [], activeProjectPath);
-      populateHeaderProjectDropdown(data.projects || [], activeProjectPath);
-      updateActiveProjectUI();
+    BridgeConnectionStore.clearFailedPanel("projects");
+    renderProjectsList(data.projects || [], activeProjectPath);
+    populateHeaderProjectDropdown(data.projects || [], activeProjectPath);
+    updateActiveProjectUI();
 
-      if (activeProjectPath) {
-        loadProjectFiles(activeProjectPath);
-      }
+    if (activeProjectPath) {
+      loadProjectFiles(activeProjectPath);
     }
-  } catch (err) {
-    console.error("Failed to load projects:", err);
+    return;
+  }
+  console.error("Failed to load projects:", res.message || res.status);
+  if (projectsListContainer) {
+    renderPanelErrorState(projectsListContainer, {
+      message: formatPanelErrorMessage("saved projects", res),
+      onRetry: loadProjects,
+      panelKey: "projects",
+    });
   }
 }
 
@@ -13638,8 +14483,7 @@ function setupTeam() {
           body: JSON.stringify({ run_id: targetRunId }),
         });
         const data = await res.json().catch(() => ({}));
-        _activeOfficeSubscription = null;
-        _officeFallbackPoller.stop();
+        stopOfficePolling();
         _activeOfficeRunId = "";
         if (btnRunTeam) btnRunTeam.disabled = false;
         if (data && data.roles) {
@@ -15072,6 +15916,15 @@ function renderVirtualOfficeStage(state, opts = {}) {
   }
 }
 
+function stopOfficePolling() {
+  _activeOfficeSubscription = null;
+  _officeFallbackPoller.stop();
+  if (_officePollTimer && typeof _officePollTimer.stop === "function") {
+    _officePollTimer.stop();
+  }
+  _officePollTimer = null;
+}
+
 function triggerOfficeResync(runId = "") {
   if (_officeResyncInFlight) return;
   _officeResyncInFlight = true;
@@ -15080,31 +15933,52 @@ function triggerOfficeResync(runId = "") {
   });
 }
 
-async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false, opts = {}) {
-  try {
-    let url = `${API_BASE}/api/team/status`;
-    if (runId) url += `?run_id=${encodeURIComponent(runId)}`;
-    else if (taskId) url += `?task_id=${encodeURIComponent(taskId)}`;
-    const res = await fetch(url);
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (data && data.success) {
-      if (data.office_control) {
-        _lastOfficeControlSnapshot = { ...(data.office_control || {}), budget: data.budget || (data.office_control || {}).budget };
-      }
-      if (!fromPoll) {
-        applyOfficeStatusSnapshot(data, { fromFullFetch: true, silentRender: Boolean(opts.silentRender) });
-        if (data.run_id && data.status === "RUNNING") {
-          _activeOfficeRunId = data.run_id;
-          ensureOfficePolling(data.run_id, "");
-        }
-      }
-      return data;
-    }
-  } catch (err) {
-    console.error("Office status poll error:", err);
+function handleOfficePollingError(errInfo, runId = "", taskId = "") {
+  const sub = _activeOfficeSubscription;
+  _activeOfficeSubscription = null;
+  _activeOfficeRunId = "";
+  if (btnRunTeam) btnRunTeam.disabled = false;
+
+  const errMsg = errInfo && errInfo.status === 404
+    ? "Virtual Office sprint status was not found (the local bridge may have restarted)."
+    : errInfo && errInfo.status === 403
+      ? "Bridge rejected Virtual Office status polling (HTTP 403). Check your local session token or origin."
+      : ((errInfo && errInfo.message) || "Lost connection to the local HUGUR bridge during the sprint.");
+
+  if (teamActivityFeed) {
+    renderPanelErrorState(teamActivityFeed, {
+      message: errMsg,
+      onRetry: () => fetchOfficeStatusOnce(runId, taskId, false),
+      panelKey: "team-status",
+    });
   }
-  return null;
+  if (sub && typeof sub.onComplete === "function") {
+    sub.onComplete({ status: "FAILED", error: errMsg });
+  } else if (typeof showToast === "function") {
+    showToast(errMsg, "error");
+  }
+}
+
+async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false, opts = {}) {
+  let url = "/api/team/status";
+  if (runId) url += `?run_id=${encodeURIComponent(runId)}`;
+  else if (taskId) url += `?task_id=${encodeURIComponent(taskId)}`;
+  const res = await fetchBridgeJson(url, { timeoutMs: 6000 });
+  if (!res.ok || !res.data || !res.data.success) {
+    return null;
+  }
+  const data = res.data;
+  if (data.office_control) {
+    _lastOfficeControlSnapshot = { ...(data.office_control || {}), budget: data.budget || (data.office_control || {}).budget };
+  }
+  if (!fromPoll) {
+    applyOfficeStatusSnapshot(data, { fromFullFetch: true, silentRender: Boolean(opts.silentRender) });
+    if (data.run_id && data.status === "RUNNING") {
+      _activeOfficeRunId = data.run_id;
+      ensureOfficePolling(data.run_id, "");
+    }
+  }
+  return data;
 }
 
 function mergeOfficeDeltaIntoState(delta) {
@@ -15302,11 +16176,10 @@ function applyOfficeStatusSnapshot(snap, opts = {}) {
 }
 
 function ensureOfficePolling(runId = "", taskId = "", onComplete = null) {
+  _officeFallbackPoller.stop();
   _activeOfficeSubscription = { runId, taskId, onComplete };
   if (!_sseConnected && !isAppWindowHidden()) {
-    _officeFallbackPoller.start(false);
-  } else {
-    _officeFallbackPoller.stop();
+    _officeFallbackPoller.start();
   }
 }
 
@@ -15388,16 +16261,23 @@ async function startAsyncTeamSprint({ task, project_dir = "", runbook = "auto", 
 }
 
 async function loadTeamRoster() {
-  try {
-    const res = await fetch(`${API_BASE}/api/team/roster`);
-    const data = await res.json();
-    if (data.success) {
-      teamRosterData = data.roster;
-      syncOfficeRosterSelectors(data.org_chart || data.roster);
-      renderTeamRoster(data.roster, data.available_models);
+  const res = await fetchBridgeJson("/api/team/roster");
+  if (res.ok && res.data && res.data.success) {
+    teamRosterData = res.data.roster;
+    BridgeConnectionStore.clearFailedPanel("team-roster");
+    if (typeof syncOfficeRosterSelectors === "function") {
+      syncOfficeRosterSelectors(res.data.org_chart || res.data.roster);
     }
-  } catch (err) {
-    console.error("Failed to load team roster:", err);
+    renderTeamRoster(res.data.roster, res.data.available_models);
+    return;
+  }
+  console.error("Failed to load team roster:", res.message || res.status);
+  if (teamRosterCards) {
+    renderPanelErrorState(teamRosterCards, {
+      message: formatPanelErrorMessage("the team roster", res),
+      onRetry: loadTeamRoster,
+      panelKey: "team-roster",
+    });
   }
 }
 
@@ -16029,27 +16909,71 @@ async function loadSkills(forceRefresh = false) {
 
   const reqVersion = _skillsCacheVersion;
   const requestPromise = (async () => {
-    try {
-      const pq = encodeURIComponent(activeProjectPath || "");
-      const extQ = _scanExternalWorkspaceSkills ? "1" : "0";
-      const res = await fetch(`${API_BASE}/api/skills?project_path=${pq}&scan_external=${extQ}`);
-      const data = await res.json();
-      if (data && data.success) {
-        if (reqVersion === _skillsCacheVersion && cacheKey === _getSkillsCacheKey()) {
-          _skillsCacheData = data;
-          _skillsCacheKey = cacheKey;
-          _skillsCacheDirty = false;
-          if (isSkillsViewActive()) {
-            _renderSkillsPayload(data, cacheKey);
-          } else {
-            _skillsRenderedKey = null;
-          }
-        }
-        syncDynamicMcpPromptsToSlashCommands();
-        return data;
+    const pq = encodeURIComponent(activeProjectPath || "");
+    const extQ = _scanExternalWorkspaceSkills ? "1" : "0";
+    const endpoint = `/api/skills?project_path=${pq}&scan_external=${extQ}`;
+    let res;
+    if (typeof fetchBridgeJson === "function") {
+      res = await fetchBridgeJson(endpoint);
+    } else {
+      try {
+        const raw = await fetch(`${API_BASE}${endpoint}`);
+        const data = await raw.json();
+        res = { ok: true, data };
+      } catch (err) {
+        res = { ok: false, message: err && err.message ? err.message : String(err) };
       }
-    } catch (err) {
-      console.error("Failed to load skills:", err);
+    }
+    if (res.ok && res.data && res.data.success) {
+      const data = res.data;
+      if (
+        typeof BridgeConnectionStore !== "undefined" &&
+        BridgeConnectionStore &&
+        typeof BridgeConnectionStore.clearFailedPanel === "function"
+      ) {
+        BridgeConnectionStore.clearFailedPanel("skills");
+      }
+      if (reqVersion === _skillsCacheVersion && cacheKey === _getSkillsCacheKey()) {
+        _skillsCacheData = data;
+        _skillsCacheKey = cacheKey;
+        _skillsCacheDirty = false;
+        if (isSkillsViewActive()) {
+          _renderSkillsPayload(data, cacheKey);
+        } else {
+          _skillsRenderedKey = null;
+        }
+      }
+      syncDynamicMcpPromptsToSlashCommands();
+      return data;
+    }
+    console.error("Failed to load skills:", res.message || res.status);
+    if (typeof renderPanelErrorState === "function") {
+      const skillsGridEl =
+        typeof skillsCatalogGrid !== "undefined" && skillsCatalogGrid
+          ? skillsCatalogGrid
+          : document.getElementById("skills-catalog-grid");
+      const retrySkills = () => loadSkills(true);
+      if (skillsGridEl) {
+        renderPanelErrorState(skillsGridEl, {
+          message:
+            typeof formatPanelErrorMessage === "function"
+              ? formatPanelErrorMessage("installed skills", res)
+              : "Unable to load installed skills.",
+          onRetry: retrySkills,
+          panelKey: "skills",
+        });
+      }
+      const eccGrid = document.getElementById("ecc-skills-grid");
+      if (eccGrid) {
+        renderPanelErrorState(eccGrid, {
+          message:
+            typeof formatPanelErrorMessage === "function"
+              ? formatPanelErrorMessage("the ECC skills library", res)
+              : "Unable to load the ECC skills library.",
+          onRetry: retrySkills,
+          panelKey: "skills",
+        });
+      }
     }
     return _skillsCacheData;
   })();
@@ -16313,6 +17237,7 @@ function renderMcpVerifiedRegistry() {
 async function loadMcpVerifiedRegistry(refreshLive = false) {
   const searchEl = document.getElementById("mcp-registry-search");
   const syncBtn = document.getElementById("btn-sync-github-mcp");
+  const registryGrid = document.getElementById("mcp-verified-registry-grid");
   if (searchEl && !searchEl._wired) {
     searchEl._wired = true;
     searchEl.addEventListener("input", () => renderMcpVerifiedRegistry());
@@ -16327,17 +17252,24 @@ async function loadMcpVerifiedRegistry(refreshLive = false) {
   }
   try {
     const q = encodeURIComponent((searchEl?.value || "").trim());
-    const res = await fetch(`${API_BASE}/api/mcp/registry?q=${q}&refresh=${refreshLive ? "1" : "0"}`);
-    const data = await res.json();
-    if (data.success && Array.isArray(data.catalog)) {
-      mcpVerifiedCatalog = data.catalog;
+    const res = await fetchBridgeJson(`/api/mcp/registry?q=${q}&refresh=${refreshLive ? "1" : "0"}`);
+    if (res.ok && res.data && res.data.success && Array.isArray(res.data.catalog)) {
+      mcpVerifiedCatalog = res.data.catalog;
+      BridgeConnectionStore.clearFailedPanel("mcp-registry");
       renderMcpVerifiedRegistry();
-      if (refreshLive && data.message) {
-        showToast(data.message, data.synced_live ? "success" : "warning");
+      if (refreshLive && res.data.message) {
+        showToast(res.data.message, res.data.synced_live ? "success" : "warning");
+      }
+    } else {
+      console.error("Failed to load MCP registry:", res.message || res.status);
+      if (registryGrid) {
+        renderPanelErrorState(registryGrid, {
+          message: formatPanelErrorMessage("the verified MCP registry", res),
+          onRetry: () => loadMcpVerifiedRegistry(refreshLive),
+          panelKey: "mcp-registry",
+        });
       }
     }
-  } catch (err) {
-    console.error("Failed to load MCP registry:", err);
   } finally {
     if (refreshLive && syncBtn) {
       syncBtn.disabled = false;
@@ -16805,33 +17737,48 @@ function renderMcpInspector() {
 
 async function loadMcpServers(preserveEditorText = false) {
   if (!mcpStudioSplit && !mcpJsonEditor) return;
-  try {
-    const [cfgRes, toolsRes] = await Promise.all([
-      fetch(`${API_BASE}/api/mcp/config_json`),
-      fetch(`${API_BASE}/api/mcp/tools?limit=100`),
-    ]);
-    const cfgData = await cfgRes.json();
-    const toolsData = await toolsRes.json();
-    if (cfgData && cfgData.success) {
-      const srvList = cfgData.servers || [];
-      _mcpStudioServers = srvList;
-      if (typeof TrustStateStore !== "undefined") {
-        TrustStateStore.mcpServers = Array.isArray(srvList) ? srvList : [];
-        TrustStateStore.renderMcpPolicyMatrix();
-      }
-      mcpInstalledNamesSet = new Set(srvList.map((s) => String(s.name || "").toLowerCase()));
-      if (mcpJsonEditor && (!preserveEditorText || !mcpJsonEditor.value.trim())) {
-        mcpJsonEditor.value = JSON.stringify(cfgData.config || { mcpServers: {} }, null, 2);
-        lintMcpJsonEditor();
-      }
+  const [cfgRes, toolsRes] = await Promise.all([
+    fetchBridgeJson("/api/mcp/config_json"),
+    fetchBridgeJson("/api/mcp/tools?limit=100"),
+  ]);
+  if (cfgRes.ok && cfgRes.data && cfgRes.data.success) {
+    const cfgData = cfgRes.data;
+    const srvList = cfgData.servers || [];
+    _mcpStudioServers = srvList;
+    if (typeof TrustStateStore !== "undefined") {
+      TrustStateStore.mcpServers = Array.isArray(srvList) ? srvList : [];
+      TrustStateStore.renderMcpPolicyMatrix();
     }
-    if (toolsData && toolsData.success && Array.isArray(toolsData.tools)) {
-      _mcpStudioLiveTools = toolsData.tools;
+    mcpInstalledNamesSet = new Set(srvList.map((s) => String(s.name || "").toLowerCase()));
+    if (mcpJsonEditor && (!preserveEditorText || !mcpJsonEditor.value.trim())) {
+      mcpJsonEditor.value = JSON.stringify(cfgData.config || { mcpServers: {} }, null, 2);
+      lintMcpJsonEditor();
     }
+    if (toolsRes.ok && toolsRes.data && toolsRes.data.success && Array.isArray(toolsRes.data.tools)) {
+      _mcpStudioLiveTools = toolsRes.data.tools;
+    }
+    BridgeConnectionStore.clearFailedPanel("mcp-servers");
     renderMcpInspector();
     loadMcpVerifiedRegistry(false);
-  } catch (err) {
-    console.error("Failed to load MCP studio config:", err);
+    return;
+  }
+  console.error("Failed to load MCP studio config:", cfgRes.message || cfgRes.status);
+  if (mcpInspectorToolsList) {
+    renderPanelErrorState(mcpInspectorToolsList, {
+      message: formatPanelErrorMessage("MCP servers", cfgRes),
+      onRetry: () => loadMcpServers(preserveEditorText),
+      panelKey: "mcp-servers",
+    });
+  } else {
+    BridgeConnectionStore.registerFailedPanel("mcp-servers", () => loadMcpServers(preserveEditorText));
+  }
+  const registryGrid = document.getElementById("mcp-verified-registry-grid");
+  if (registryGrid && (registryGrid.querySelector(".loading-spinner") || registryGrid.children.length === 0)) {
+    renderPanelErrorState(registryGrid, {
+      message: formatPanelErrorMessage("the verified MCP registry", cfgRes),
+      onRetry: () => loadMcpVerifiedRegistry(false),
+      panelKey: "mcp-registry",
+    });
   }
 }
 
@@ -18637,23 +19584,35 @@ function setupModels() {
 }
 
 async function loadModelStoragePath() {
-  try {
-    const res = await fetch(`${API_BASE}/api/models/storage`);
-    const data = await res.json();
-    if (data.success) {
-      const display = document.getElementById("model-storage-path-display");
-      if (display) display.textContent = data.path;
-      const freeDisplay = document.getElementById("storage-free-display");
-      if (freeDisplay && data.storage) {
-        freeDisplay.textContent = `${data.storage.free_gb} GB Free (${data.storage.drive})`;
-      }
-      const targetInput = document.getElementById("pull-model-target-path");
-      if (targetInput && !targetInput.value) {
-        targetInput.placeholder = data.path;
-      }
+  const display = document.getElementById("model-storage-path-display");
+  const freeDisplay = document.getElementById("storage-free-display");
+  const res = await fetchBridgeJson("/api/models/storage");
+  if (res.ok && res.data && res.data.success) {
+    const data = res.data;
+    BridgeConnectionStore.clearFailedPanel("model-storage");
+    if (display) {
+      display.classList.remove("is-error");
+      display.textContent = data.path;
     }
-  } catch (e) {
-    console.error("Error loading model storage path:", e);
+    if (freeDisplay && data.storage) {
+      freeDisplay.textContent = `${data.storage.free_gb} GB Free (${data.storage.drive})`;
+    }
+    const targetInput = document.getElementById("pull-model-target-path");
+    if (targetInput && !targetInput.value) {
+      targetInput.placeholder = data.path;
+    }
+    return;
+  }
+  console.error("Error loading model storage path:", res.message || res.status);
+  BridgeConnectionStore.registerFailedPanel("model-storage", loadModelStoragePath);
+  if (display) {
+    display.classList.add("is-error");
+    display.textContent = res.status === 403
+      ? "Unable to read storage path (bridge access rejected)"
+      : "Unable to read storage path (bridge offline)";
+  }
+  if (freeDisplay) {
+    freeDisplay.textContent = "-- GB Free";
   }
 }
 
@@ -18917,28 +19876,56 @@ function setupHardwareReadinessControls() {
 }
 
 async function loadInstalledModels() {
-  try {
-    const data = await fetchSystemPreflight();
-    if (data.models) {
-      availableModels = data.models.installed || [];
-      serverVisionReady = Boolean(data.models.vision_ready);
-      if (data.models.active_context_window) {
-        serverContextWindow = Number(data.models.active_context_window) || serverContextWindow;
-      }
+  const res = await fetchBridgeJson("/api/system/preflight");
+  if (res.ok && res.data && res.data.models) {
+    const data = res.data;
+    availableModels = data.models.installed || [];
+    serverVisionReady = Boolean(data.models.vision_ready);
+    if (data.models.active_context_window) {
+      serverContextWindow = Number(data.models.active_context_window) || serverContextWindow;
+    }
+    const ollamaOffline = Boolean(data.ollama && data.ollama.running === false);
+
+    if (ollamaOffline && availableModels.length === 0 && installedModelsList) {
+      renderPanelErrorState(installedModelsList, {
+        message: "Local Ollama engine is offline. Start Ollama and retry to view installed models.",
+        onRetry: loadInstalledModels,
+        panelKey: "installed-models",
+        variant: "warning",
+      });
+    } else {
+      BridgeConnectionStore.clearFailedPanel("installed-models");
       renderInstalledModels(availableModels);
-      populateModelSelectors(availableModels);
-      renderRecommendedModels(data.models.recommended || []);
-      updateAttachmentCapabilities();
-      if (data.models.storage) {
-        const freeDisplay = document.getElementById("storage-free-display");
-        if (freeDisplay) {
-          freeDisplay.textContent = `${data.models.storage.free_gb} GB Free (${data.models.storage.drive})`;
-        }
+    }
+
+    populateModelSelectors(availableModels);
+    BridgeConnectionStore.clearFailedPanel("recommended-models");
+    renderRecommendedModels(data.models.recommended || []);
+    updateAttachmentCapabilities();
+    if (data.models.storage) {
+      const freeDisplay = document.getElementById("storage-free-display");
+      if (freeDisplay) {
+        freeDisplay.textContent = `${data.models.storage.free_gb} GB Free (${data.models.storage.drive})`;
       }
       refreshHardwareFitCache({ force: true });
     }
-  } catch (err) {
-    console.error("Models fetch error:", err);
+    return;
+  }
+
+  console.error("Models fetch error:", res.message || res.status);
+  if (installedModelsList) {
+    renderPanelErrorState(installedModelsList, {
+      message: formatPanelErrorMessage("installed models", res),
+      onRetry: loadInstalledModels,
+      panelKey: "installed-models",
+    });
+  }
+  if (recommendedModelsGrid && (recommendedModelsGrid.querySelector(".loading-spinner") || recommendedModelsGrid.children.length === 0)) {
+    renderPanelErrorState(recommendedModelsGrid, {
+      message: formatPanelErrorMessage("recommended models", res),
+      onRetry: loadRecommendedModels,
+      panelKey: "recommended-models",
+    });
   }
 }
 
@@ -19653,14 +20640,19 @@ function hideDownloadWidgets() {
 }
 
 async function loadRecommendedModels() {
-  try {
-    const res = await fetch(`${API_BASE}/api/models/recommended`);
-    const data = await res.json();
-    if (data.success && data.recommended) {
-      renderRecommendedModels(data.recommended);
-    }
-  } catch (e) {
-    console.warn("Failed to load recommended models:", e);
+  const res = await fetchBridgeJson("/api/models/recommended");
+  if (res.ok && res.data && res.data.success && res.data.recommended) {
+    BridgeConnectionStore.clearFailedPanel("recommended-models");
+    renderRecommendedModels(res.data.recommended);
+    return;
+  }
+  console.warn("Failed to load recommended models:", res.message || res.status);
+  if (recommendedModelsGrid) {
+    renderPanelErrorState(recommendedModelsGrid, {
+      message: formatPanelErrorMessage("recommended models", res),
+      onRetry: loadRecommendedModels,
+      panelKey: "recommended-models",
+    });
   }
 }
 
@@ -21611,9 +22603,10 @@ function updateVirtualModelsBarActive(modelName) {
 }
 
 async function loadCloudModels() {
-  try {
-    const res = await fetch(`${API_BASE}/api/cloud/config`);
-    const data = await res.json();
+  const res = await fetchBridgeJson("/api/cloud/config");
+  if (res.ok && res.data) {
+    const data = res.data;
+    BridgeConnectionStore.clearFailedPanel("cloud-models");
     let providersArr = [];
     if (data.providers) {
       providersArr = Array.isArray(data.providers)
@@ -21632,8 +22625,24 @@ async function loadCloudModels() {
       renderTeamRoster(window.__lastTeamRosterState.roster, window.__lastTeamRosterState.availableModels);
     }
     updateVirtualModelsBarActive(data.active_model || activeModel);
-  } catch (err) {
-    console.error("Cloud config error:", err);
+    return;
+  }
+  console.error("Cloud config error:", res.message || res.status);
+  const providersHub = document.getElementById("cloud-providers-hub");
+  if (providersHub) {
+    renderPanelErrorState(providersHub, {
+      message: formatPanelErrorMessage("cloud providers", res),
+      onRetry: loadCloudModels,
+      panelKey: "cloud-models",
+    });
+  }
+  const configuredList = document.getElementById("configured-models-list");
+  if (configuredList) {
+    renderPanelErrorState(configuredList, {
+      message: formatPanelErrorMessage("configured cloud models", res),
+      onRetry: loadCloudModels,
+      panelKey: "cloud-models",
+    });
   }
 }
 
@@ -23923,16 +24932,19 @@ function applyStoredSettings() {
 
 // Server Health Heartbeat
 function applyHealthStatusPayload(data) {
-  if (!data || typeof data !== "object") return;
-  if (data.status === "ready" || data.status === "ok") {
-    if (serverStatusDot) serverStatusDot.className = "status-dot online";
-    if (serverStatusText) serverStatusText.textContent = "Engine Ready";
-    updateEngineHealthPopoverState("online");
-  } else {
-    if (serverStatusDot) serverStatusDot.className = "status-dot degraded";
-    if (serverStatusText) serverStatusText.textContent = "Degraded";
-    updateEngineHealthPopoverState("degraded");
-  }
+  if (!data || typeof data !== "object") return false;
+  const bridgeOk = data.bridge_ok !== false;
+  const ollamaOnline = data.ollama_online !== undefined
+    ? Boolean(data.ollama_online)
+    : undefined;
+  const effectiveStatus = data.engine_status || data.status || (ollamaOnline ? "ready" : "degraded");
+
+  BridgeConnectionStore.setStatus({
+    bridgeOk,
+    ollamaOnline,
+    status: effectiveStatus,
+  });
+
   if (data.version) {
     updateActiveVersionDisplay(data.version);
   }
@@ -23953,18 +24965,21 @@ function applyHealthStatusPayload(data) {
       updateComposerPrivacyBar(isOnline, isFactcheck);
     }
   }
+  return bridgeOk;
 }
 
-async function checkServerHealth() {
-  try {
-    const res = await fetch(`${API_BASE}/api/status`);
-    const data = await res.json();
-    applyHealthStatusPayload(data);
-  } catch (err) {
-    if (serverStatusDot) serverStatusDot.className = "status-dot offline";
-    if (serverStatusText) serverStatusText.textContent = "Offline";
-    updateEngineHealthPopoverState("offline");
+async function checkServerHealth({ manual = false } = {}) {
+  const res = await fetchBridgeJson("/api/status", {
+    timeoutMs: manual ? 3000 : 2500,
+    skipHealthSync: true,
+  });
+
+  if (!res.ok || !res.data) {
+    BridgeConnectionStore.markOffline(res.message || "The local HUGUR bridge is unreachable.");
+    return false;
   }
+
+  return applyHealthStatusPayload(res.data);
 }
 
 // ==========================================================================
