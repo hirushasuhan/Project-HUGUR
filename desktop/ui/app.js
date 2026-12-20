@@ -1368,7 +1368,7 @@ function initAccessibilityEnhancer() {
 
 window.enhanceControlAccessibility = enhanceControlAccessibility;
 
-// Initial Setup: Gate main window visibility until core resources finish loading
+// Initial Setup: Reveal main window immediately after bridge readiness & minimal model checks
 document.addEventListener("DOMContentLoaded", async () => {
   initAccessibilityEnhancer();
   const isTauri = Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
@@ -1401,6 +1401,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupCustomModelDropdown();
   setupChat();
   setupChatOptionsPopover();
+  setupZeroKeySetupBanner();
   setupProjects();
   setupTeam();
   setupSkills();
@@ -1422,52 +1423,51 @@ document.addEventListener("DOMContentLoaded", async () => {
   await checkServerHealth();
 
   await reportStartupProgress(
-    bridgeReady ? "Loading AI models, hardware profile, projects & agents..." : "Bridge offline — rendering recovery actions...",
-    55
+    bridgeReady ? "Checking AI engine & cloud readiness..." : "Bridge offline — rendering recovery actions...",
+    62
   );
-  let deferredPreflight = null;
-  let startupWindowRevealed = false;
-  const maybeShowPreflightModal = (pf) => {
-    if (pf && pf.success && pf.models) {
-      if (!preflightDismissed && (!pf.ready || (pf.ollama && !pf.ollama.running))) {
-        showPreflightModal(pf);
-      }
-    }
-  };
-  const startupTasks = Promise.allSettled([
+  let startupPreflight = null;
+  const minimalModelTasks = Promise.allSettled([
     ensureChatHistoryReady(),
-    checkStartupPreflight(true).then((pf) => {
-      deferredPreflight = pf;
-      if (startupWindowRevealed) {
-        maybeShowPreflightModal(pf);
-      }
-    }),
+    checkStartupPreflight(true).then((pf) => { startupPreflight = pf; }),
     loadCloudModels(),
-    loadModelStoragePath(),
-    refreshMemoryOptimizerPill(false),
-    loadProjects(),
-    loadMcpServers().then(() => syncDynamicMcpPromptsToSlashCommands()),
-    loadTeamRoster(),
-    TrustStateStore.syncFromServer(),
-  ]);
-  await Promise.race([startupTasks, new Promise((r) => setTimeout(r, 3000))]);
+  ]).then(async () => {
+    await ensureZeroKeyFallbackOnStartup(startupPreflight);
+    updateZeroKeySetupBanner();
+  });
+
+  // Never block window reveal beyond 3000ms after bridge readiness (non-blocking preflight finishes in <200ms)
+  await Promise.race([minimalModelTasks, new Promise((r) => setTimeout(r, 3000))]);
 
   initSecurityDrawer();
-  initLiveEnvironmentTelemetry();
   await reportStartupProgress(bridgeReady ? "Workstation ready." : "Workstation opened (bridge offline).", 100);
 
-  // Allow browser/WebView one paint frame so lists/models render cleanly before window reveal
+  // Allow browser/WebView one paint frame so chat & banner render cleanly before window reveal
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   if (browserOverlay) {
     browserOverlay.style.display = "none";
   }
   await invokeTauri("app_window_ready");
 
-  startupWindowRevealed = true;
-  maybeShowPreflightModal(deferredPreflight);
+  // Defer heavy background hydration (projects, storage, team roster, MCP servers, trust state & prompt sync) until after reveal
+  setTimeout(() => {
+    hydrateDeferredStartupCatalogs();
+    loadMcpServers().then(() => syncDynamicMcpPromptsToSlashCommands());
+  }, 0);
 
   setupWindowLifecycleCoordinator();
 });
+
+function hydrateDeferredStartupCatalogs() {
+  Promise.allSettled([
+    loadModelStoragePath(),
+    refreshMemoryOptimizerPill(false),
+    loadProjects(),
+    loadTeamRoster(),
+    TrustStateStore.syncFromServer(),
+  ]);
+  initLiveEnvironmentTelemetry();
+}
 
 // ============================================================================
 // Tauri Window Lifecycle Coordinator & Multiplexed SSE Status Stream
@@ -1979,32 +1979,38 @@ async function applyChatJobLifecycleEvent(payload) {
       jobInfo._finalizing = false;
     }
   } else if (status === "error") {
-    activeChatJobs.delete(taskId);
     const errText = payload.error || "Execution error in background engine";
-    const errorRecord = {
-      role: "assistant",
-      text: `Error: ${errText}`,
-      userPrompt: jobInfo.promptToSend,
-      timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-    };
-    if (typeof saveTurnToSessionById === "function") {
-      saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
-    }
-    if (typeof activeSessionId !== "undefined" && activeSessionId === jobInfo.targetSessionId) {
-      const botMsgEl = document.getElementById(jobInfo.botMsgId);
-      if (!botMsgEl) {
-        const curSes = typeof chatSessions !== "undefined" ? chatSessions.find((s) => s.id === activeSessionId) : null;
-        if (curSes && typeof loadSessionMessages === "function") loadSessionMessages(curSes);
-      } else if (typeof updateAssistantError === "function") {
-        updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend);
+    if (typeof finalizeFailedChatJob === "function") {
+      finalizeFailedChatJob(taskId, jobInfo, errText);
+    } else {
+      activeChatJobs.delete(taskId);
+      const errorRecord = {
+        role: "assistant",
+        status: "error",
+        errorText: errText,
+        text: "",
+        userPrompt: jobInfo.promptToSend,
+        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      };
+      if (typeof saveTurnToSessionById === "function") {
+        saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
+      }
+      if (typeof activeSessionId !== "undefined" && activeSessionId === jobInfo.targetSessionId) {
+        const botMsgEl = document.getElementById(jobInfo.botMsgId);
+        if (!botMsgEl) {
+          const curSes = typeof chatSessions !== "undefined" ? chatSessions.find((s) => s.id === activeSessionId) : null;
+          if (curSes && typeof loadSessionMessages === "function") loadSessionMessages(curSes);
+        } else if (typeof updateAssistantError === "function") {
+          updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend);
+        }
       }
       if (typeof syncSendButtonForActiveSession === "function") {
         syncSendButtonForActiveSession();
       } else if (typeof setSendButtonState === "function") {
         setSendButtonState("idle");
       }
+      if (typeof renderChatHistorySidebar === "function") renderChatHistorySidebar();
     }
-    if (typeof renderChatHistorySidebar === "function") renderChatHistorySidebar();
   } else if (status === "aborted") {
     if (typeof finalizeAbortedChatJob === "function") {
       finalizeAbortedChatJob(jobInfo, payload);
@@ -2012,9 +2018,13 @@ async function applyChatJobLifecycleEvent(payload) {
       activeChatJobs.delete(taskId);
       if (typeof activeSessionId !== "undefined" && activeSessionId === jobInfo.targetSessionId) {
         if (typeof renderGenerationStopped === "function") {
-          renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend);
+          renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend, { sessionMsgRef: jobInfo.targetMsgRef || null });
         }
-        if (typeof setSendButtonState === "function") setSendButtonState("idle");
+      }
+      if (typeof syncSendButtonForActiveSession === "function") {
+        syncSendButtonForActiveSession();
+      } else if (typeof setSendButtonState === "function") {
+        setSendButtonState("idle");
       }
       if (typeof renderChatHistorySidebar === "function") renderChatHistorySidebar();
     }
@@ -2678,6 +2688,7 @@ function closeOnlineConsentModal() {
   if (onlineConsentModal) onlineConsentModal.classList.add("hidden");
   pendingOnlineConsentMode = null;
   pendingOnlineConsentOptions = null;
+  pendingZeroKeyPreset = null;
 }
 
 function openOnlineConsentModal(mode, options) {
@@ -2689,6 +2700,12 @@ function openOnlineConsentModal(mode, options) {
 
   pendingOnlineConsentMode = mode || "internet";
   pendingOnlineConsentOptions = options && typeof options === "object" ? options : null;
+  pendingZeroKeyPreset =
+    pendingOnlineConsentMode === "zero_key_cloud"
+      ? ((options && options.preset) ||
+          (options && options.model_name ? options : null) ||
+          ZERO_KEY_CLOUD_PRESETS[0])
+      : null;
 
   if (onlineConsentTitle && onlineConsentLead && btnConfirmOnlineConsent && btnCancelOnlineConsent) {
     if (pendingOnlineConsentMode === "factcheck") {
@@ -2703,6 +2720,13 @@ function openOnlineConsentModal(mode, options) {
         "Fact-Checking requires Online mode. Confirming sends chat prompts and up to 3 sentences from every model reply to external web APIs (Wikipedia, DuckDuckGo, Wikidata, OpenAlex, and arXiv).";
       btnCancelOnlineConsent.textContent = "Stay Offline";
       btnConfirmOnlineConsent.textContent = "Enable Online & Fact-Check";
+    } else if (pendingOnlineConsentMode === "zero_key_cloud") {
+      const providerLabel = (pendingZeroKeyPreset && pendingZeroKeyPreset.name) || "Zero-Key Cloud";
+      onlineConsentTitle.textContent = "Enable Online Mode for Zero-Key Cloud?";
+      onlineConsentLead.textContent =
+        `Enabling Online mode allows HUGUR Studio to send chat prompts to external zero-key cloud providers (such as ${providerLabel}) until local Ollama is installed.`;
+      btnCancelOnlineConsent.textContent = "Stay Offline";
+      btnConfirmOnlineConsent.textContent = "Enable Online & Zero-Key Cloud";
     } else {
       onlineConsentTitle.textContent = "Enable Online Web Grounding?";
       onlineConsentLead.textContent =
@@ -2720,7 +2744,7 @@ function handleOnlineConsentCancel() {
   const mode = pendingOnlineConsentMode;
   const opts = pendingOnlineConsentOptions;
   closeOnlineConsentModal();
-  if (mode === "internet" || mode === "factcheck_and_internet") {
+  if (mode === "internet" || mode === "factcheck_and_internet" || mode === "zero_key_cloud") {
     if (toggleInternet) toggleInternet.checked = false;
   }
   if (mode === "factcheck" || mode === "factcheck_and_internet") {
@@ -2731,6 +2755,9 @@ function handleOnlineConsentCancel() {
     Boolean(toggleFactcheck && toggleFactcheck.checked)
   );
   syncChatOptionsUI();
+  if (typeof updateZeroKeySetupBanner === "function") {
+    updateZeroKeySetupBanner();
+  }
   if (opts && typeof opts.onCancel === "function") {
     opts.onCancel();
   }
@@ -2739,6 +2766,7 @@ function handleOnlineConsentCancel() {
 async function handleOnlineConsentConfirm() {
   const mode = pendingOnlineConsentMode;
   const opts = pendingOnlineConsentOptions;
+  const presetToActivate = pendingZeroKeyPreset;
   closeOnlineConsentModal();
   let confirmedOk = false;
   if (mode === "internet") {
@@ -2750,6 +2778,11 @@ async function handleOnlineConsentConfirm() {
     if (onlineOk) {
       confirmedOk = await applyFactcheckState(true);
     }
+  } else if (mode === "zero_key_cloud") {
+    confirmedOk = await applyInternetState(true);
+    if (confirmedOk && presetToActivate) {
+      await activateZeroKeyPreset(presetToActivate, { silent: false });
+    }
   }
   if (confirmedOk && opts && typeof opts.onConfirm === "function") {
     await opts.onConfirm();
@@ -2759,6 +2792,7 @@ async function handleOnlineConsentConfirm() {
 function initOnlineConsentModal() {
   if (_onlineConsentModalBound) return;
   _onlineConsentModalBound = true;
+  openOnlineConsentModalFn = openOnlineConsentModal;
   const btnCancelOnlineConsent = document.getElementById("btn-cancel-online-consent-modal");
   const btnCloseOnlineConsent = document.getElementById("btn-close-online-consent-modal");
   const btnConfirmOnlineConsent = document.getElementById("btn-confirm-online-consent-modal");
@@ -2970,6 +3004,12 @@ function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
 
   if (typeof populateModelSelectors === "function" && Array.isArray(availableModels)) {
     populateModelSelectors(availableModels);
+  }
+  if (typeof latestPreflightData !== "undefined" && latestPreflightData && latestPreflightData.cloud) {
+    latestPreflightData.cloud.internet_enabled = Boolean(isOnline);
+  }
+  if (typeof updateZeroKeySetupBanner === "function") {
+    updateZeroKeySetupBanner();
   }
   if (window.__lastTeamRosterState && typeof renderTeamRoster === "function") {
     renderTeamRoster(window.__lastTeamRosterState.roster, window.__lastTeamRosterState.availableModels);
@@ -6661,7 +6701,7 @@ function renderBranchesDrawer() {
   }
 }
 
-function renderVersionSwitcherHtml(turnMeta) {
+function renderDagVersionSwitcherHtml(turnMeta) {
   if (!turnMeta || Number(turnMeta.sibling_count || 1) <= 1) return "";
   const idx = Number(turnMeta.sibling_index || 0);
   const count = Number(turnMeta.sibling_count || 1);
@@ -6733,7 +6773,7 @@ function patchMessageNodeTurnMeta(msgEl, turnMeta) {
   }
   if (!needsSwitcher) return;
 
-  const switcherHtml = renderVersionSwitcherHtml(turnMeta).trim();
+  const switcherHtml = renderDagVersionSwitcherHtml(turnMeta).trim();
   if (!switcherHtml) return;
   const tmp = document.createElement("div");
   tmp.innerHTML = switcherHtml;
@@ -7345,13 +7385,17 @@ function enterAssistantMessageEditMode(msgEl, currentText, extra = {}) {
   });
 }
 
-function regenerateAssistantMessage(msgEl, promptForRetry) {
+function regenerateAssistantMessage(msgEl, promptForRetry, opts = {}) {
   if (isSessionGenerating(activeSessionId)) {
     stopCurrentChatGeneration();
   }
   const parentUserTurnId = msgEl?.getAttribute("data-parent-turn-id") || "";
   if (!parentUserTurnId) {
-    regeneratePrompt(promptForRetry);
+    regeneratePrompt(promptForRetry, {
+      botMsgId: msgEl?.id || "",
+      sessionMsgRef: opts?.sessionMsgRef || null,
+      sessionMsgId: msgEl?.dataset?.sessionMsgId || "",
+    });
     return;
   }
 
@@ -7476,6 +7520,262 @@ function createNewChatSession(render = true) {
   syncSendButtonForActiveSession();
 }
 
+function generateChatMessageId(prefix = "msg") {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+}
+
+function ensureMessageId(record) {
+  if (!record || typeof record !== "object") return "";
+  if (!record.id) {
+    record.id = generateChatMessageId(record.role === "user" ? "umsg" : "amsg");
+  }
+  return record.id;
+}
+
+function isErrorAssistantRecord(record) {
+  if (!record || record.role !== "assistant") return false;
+  if (record.status === "error") return true;
+  if (typeof record.text === "string") {
+    const trimmed = record.text.trim();
+    if (/^(?:Error:|Server connection error:)/i.test(trimmed)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildAssistantVersionSnapshot(src = {}, fallbackTimestamp = "") {
+  return {
+    text: typeof src.text === "string" ? src.text : (typeof src.response === "string" ? src.response : ""),
+    thinking: src.thinking || "",
+    grounding: Array.isArray(src.grounding) ? src.grounding : (src.grounding || null),
+    factcheck: src.factcheck || null,
+    is_image: !!src.is_image,
+    image_url: src.image_url || null,
+    model: src.model || null,
+    filename: src.filename || null,
+    is_team: !!src.is_team,
+    teamData: src.teamData || (src.is_team ? src : null),
+    visual_data: src.visual_data || null,
+    applied_skills: Array.isArray(src.applied_skills) ? src.applied_skills : [],
+    summoned_agents: Array.isArray(src.summoned_agents) ? src.summoned_agents : [],
+    learned_skill: src.learned_skill || null,
+    workflow_worthy: !!src.workflow_worthy,
+    openui_profile: src.openui_profile || "off",
+    openui_state: src.openui_state || null,
+    pending_confirmation: src.pending_confirmation || null,
+    pending_mcp_confirmation: src.pending_mcp_confirmation || null,
+    pending_question: src.pending_question || null,
+    auto_saved_memory: src.auto_saved_memory || null,
+    council_result: src.council_result || null,
+    desktop_steps: src.desktop_steps || null,
+    tool_trace: src.tool_trace || null,
+    requires_pc_control: !!src.requires_pc_control,
+    deep_think_used: !!src.deep_think_used,
+    thought_graph_mermaid: src.thought_graph_mermaid || null,
+    context_budget: src.context_budget || null,
+    document_citations: Array.isArray(src.document_citations) ? src.document_citations : [],
+    rag_meta: src.rag_meta || null,
+    inference_telemetry: src.inference_telemetry || null,
+    context_telemetry: src.context_telemetry || null,
+    timestamp: src.timestamp || fallbackTimestamp || new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+  };
+}
+
+function syncRecordTopLevelFromVersion(record, version) {
+  if (!record || !version) return;
+  record.text = version.text || "";
+  record.thinking = version.thinking || "";
+  record.grounding = version.grounding || null;
+  record.factcheck = version.factcheck || null;
+  record.is_image = !!version.is_image;
+  record.image_url = version.image_url || null;
+  record.model = version.model || record.model || null;
+  record.filename = version.filename || null;
+  record.is_team = !!version.is_team;
+  record.teamData = version.teamData || null;
+  record.visual_data = version.visual_data || null;
+  record.applied_skills = Array.isArray(version.applied_skills) ? version.applied_skills : [];
+  record.summoned_agents = Array.isArray(version.summoned_agents) ? version.summoned_agents : [];
+  record.learned_skill = version.learned_skill || null;
+  record.workflow_worthy = !!version.workflow_worthy;
+  record.openui_profile = version.openui_profile || "off";
+  record.openui_state = version.openui_state || null;
+  record.pending_confirmation = version.pending_confirmation || null;
+  record.document_citations = Array.isArray(version.document_citations) ? version.document_citations : [];
+  record.rag_meta = version.rag_meta || null;
+  record.inference_telemetry = version.inference_telemetry || null;
+  record.context_telemetry = version.context_telemetry || null;
+  record.timestamp = version.timestamp || record.timestamp;
+}
+
+function normalizeAssistantVersions(record) {
+  if (!record || record.role !== "assistant") return record;
+  ensureMessageId(record);
+  if (isErrorAssistantRecord(record)) {
+    return record;
+  }
+  if (Array.isArray(record.versions) && record.versions.length > 0) {
+    let idx = Number.isInteger(record.activeVersionIndex) ? record.activeVersionIndex : (record.versions.length - 1);
+    if (idx < 0) idx = 0;
+    if (idx >= record.versions.length) idx = record.versions.length - 1;
+    record.activeVersionIndex = idx;
+    syncRecordTopLevelFromVersion(record, record.versions[idx]);
+  }
+  return record;
+}
+
+function getActiveAssistantVersion(record) {
+  if (!record || record.role !== "assistant") return null;
+  if (Array.isArray(record.versions) && record.versions.length > 0) {
+    let idx = Number.isInteger(record.activeVersionIndex) ? record.activeVersionIndex : (record.versions.length - 1);
+    if (idx < 0) idx = 0;
+    if (idx >= record.versions.length) idx = record.versions.length - 1;
+    return record.versions[idx];
+  }
+  return record;
+}
+
+function buildCleanHistoryFromMessages(messages, stopBeforeIndex = null) {
+  if (!Array.isArray(messages) || messages.length === 0) return [];
+  const limit = (typeof stopBeforeIndex === "number" && stopBeforeIndex >= 0)
+    ? Math.min(stopBeforeIndex, messages.length)
+    : messages.length;
+  const out = [];
+  for (let i = 0; i < limit; i++) {
+    const m = messages[i];
+    if (!m) continue;
+    if (m.role === "user") {
+      const txt = m.text || m.content || "";
+      if (txt) out.push({ role: "user", content: txt });
+    } else if (m.role === "assistant") {
+      if (isErrorAssistantRecord(m)) continue;
+      const activeVer = getActiveAssistantVersion(m);
+      const txt = (activeVer && (activeVer.text || activeVer.content)) || "";
+      if (txt) out.push({ role: "assistant", content: txt });
+    }
+  }
+  return out;
+}
+
+function rebuildChatHistoryFromSession(session) {
+  if (!session || !Array.isArray(session.messages)) {
+    chatHistory = [];
+    return chatHistory;
+  }
+  chatHistory = buildCleanHistoryFromMessages(session.messages);
+  return chatHistory;
+}
+
+function createErrorAssistantRecord(errText, promptToSend = "", existingId = "") {
+  const cleanErr = String(errText || "Execution error").replace(/^(?:Error:\s*)+/i, "").trim() || "Execution error";
+  return {
+    id: existingId || generateChatMessageId("amsg"),
+    role: "assistant",
+    status: "error",
+    errorText: cleanErr,
+    text: "",
+    userPrompt: promptToSend || "",
+    timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+  };
+}
+
+function renderAssistantSessionRecord(botId, item, opts = {}) {
+  if (!item) return;
+  normalizeAssistantVersions(item);
+  const msgEl = (opts && opts.msgEl) || document.getElementById(botId);
+  if (msgEl) {
+    msgEl.dataset.sessionMsgId = ensureMessageId(item);
+    const timeEl = msgEl.querySelector(".msg-time");
+    const activeVer = getActiveAssistantVersion(item);
+    if (timeEl && (activeVer?.timestamp || item.timestamp)) {
+      timeEl.textContent = activeVer?.timestamp || item.timestamp;
+    }
+  }
+
+  if (isErrorAssistantRecord(item)) {
+    const rawErr = item.errorText || item.text || "Execution error";
+    updateAssistantError(botId, rawErr, item.userPrompt || "", {
+      msgEl,
+      sessionMsgRef: item,
+      preserveScroll: !!opts.preserveScroll,
+      skipScroll: !!opts.skipScroll,
+    });
+    return;
+  }
+
+  const active = getActiveAssistantVersion(item) || item;
+  const resolvedTurnMeta = opts.turnMeta || (item.turn_id ? {
+    turn_id: item.turn_id,
+    parent_turn_id: item.parent_turn_id || null,
+    topic_id: item.topic_id || "",
+    sibling_index: Number(item.sibling_index || 0),
+    sibling_count: Number(item.sibling_count || 1),
+    sibling_ids: Array.isArray(item.sibling_ids) ? item.sibling_ids : [item.turn_id],
+    edited: !!item.edited,
+  } : null);
+
+  if (active.is_image) {
+    updateAssistantMessageImage(botId, active.image_url, active.text, active.model, active.filename, {
+      msgEl,
+      sessionMsgRef: item,
+      turnMeta: resolvedTurnMeta,
+      rawContent: active.text || "",
+      preserveScroll: !!opts.preserveScroll,
+      skipScroll: !!opts.skipScroll,
+    });
+  } else if (active.is_team && active.teamData) {
+    updateAssistantTeamMessage(botId, active.teamData, item.userPrompt || "", {
+      msgEl,
+      sessionMsgRef: item,
+      turnMeta: resolvedTurnMeta,
+      rawContent: active.text || "",
+      preserveScroll: !!opts.preserveScroll,
+      skipScroll: !!opts.skipScroll,
+    });
+  } else if (active.stopped || active.aborted || item.stopped || item.aborted) {
+    renderGenerationStopped(botId, item.userPrompt || "", {
+      partialText: active.text || "",
+      partialThinking: active.thinking || "",
+      msgEl,
+      sessionMsgRef: item,
+      skipScroll: !!opts.skipScroll,
+      turnMeta: resolvedTurnMeta,
+    });
+  } else {
+    updateAssistantMessage(botId, active.text, active.factcheck, active.grounding, item.userPrompt || "", active.thinking || "", {
+      auto_saved_memory: active.auto_saved_memory || null,
+      visual_data: active.visual_data || null,
+      pending_confirmation: active.pending_confirmation || null,
+      pending_mcp_confirmation: active.pending_mcp_confirmation || null,
+      pending_question: active.pending_question || null,
+      council_result: active.council_result || null,
+      desktop_steps: active.desktop_steps || null,
+      tool_trace: active.tool_trace || null,
+      requires_pc_control: !!active.requires_pc_control,
+      deep_think_used: !!active.deep_think_used,
+      thought_graph_mermaid: active.thought_graph_mermaid || null,
+      context_budget: active.context_budget || null,
+      document_citations: active.document_citations || [],
+      rag_meta: active.rag_meta || null,
+      inference_telemetry: active.inference_telemetry || null,
+      context_telemetry: active.context_telemetry || null,
+      workflow_worthy: active.workflow_worthy,
+      applied_skills: active.applied_skills,
+      summoned_agents: active.summoned_agents,
+      learned_skill: active.learned_skill,
+      openui_state: active.openui_state || null,
+      sessionMsgRef: item,
+      sessionId: (opts && opts.sessionId) || activeSessionId,
+      turnMeta: resolvedTurnMeta,
+      fromHistoryReload: !!opts.fromHistoryReload,
+      msgEl,
+      preserveScroll: !!opts.preserveScroll,
+      skipScroll: !!opts.skipScroll,
+    });
+  }
+}
+
 function loadSessionMessages(session) {
   if (!session) return;
   if (typeof syncParamsInspectorFromSession === "function") {
@@ -7536,72 +7836,49 @@ function loadSessionMessages(session) {
         edited: !!item.edited,
       } : null;
       if (item.role === "user") {
-        appendUserMessage(item.text, item.attachments || [], turnMeta, {
+        ensureMessageId(item);
+        const uEl = appendUserMessage(item.text, item.attachments || [], turnMeta, {
           container: frag,
           skipScroll: true,
         });
-        chatHistory.push({ role: "user", content: item.text });
+        if (uEl) uEl.dataset.sessionMsgId = item.id;
       } else if (item.role === "assistant") {
-        const botId = "hist-msg-" + Math.random().toString(36).substring(2, 8);
+        normalizeAssistantVersions(item);
+        const botId = (ongoingJob && ongoingJob.isRegenerate && ongoingJob.targetMsgId && ongoingJob.targetMsgId === item.id)
+          ? ongoingJob.botMsgId
+          : ("hist-msg-" + Math.random().toString(36).substring(2, 8));
         const botEl = appendAssistantPlaceholder(botId, item.is_team, {
           container: frag,
           skipScroll: true,
         });
-        if (item.is_image) {
-          updateAssistantMessageImage(botId, item.image_url, item.text, item.model, item.filename, {
-            msgEl: botEl,
-            skipScroll: true,
-            turnMeta,
-            rawContent: item.text || "",
-          });
-        } else if (item.is_team && item.teamData) {
-          updateAssistantTeamMessage(botId, item.teamData, item.userPrompt || "", {
-            msgEl: botEl,
-            skipScroll: true,
-            turnMeta,
-            rawContent: item.text || "",
-          });
-        } else if (item.stopped || item.aborted) {
-          renderGenerationStopped(botId, item.userPrompt || "", {
-            partialText: item.text || "",
-            partialThinking: item.thinking || "",
-            msgEl: botEl,
-            skipScroll: true,
-            turnMeta,
-          });
-        } else {
-          updateAssistantMessage(botId, item.text, item.factcheck, item.grounding, item.userPrompt || "", item.thinking || "", {
-            visual_data: item.visual_data || null,
-            pending_confirmation: item.pending_confirmation || null,
-            workflow_worthy: item.workflow_worthy,
-            applied_skills: item.applied_skills,
-            summoned_agents: item.summoned_agents,
-            learned_skill: item.learned_skill,
-            document_citations: item.document_citations || [],
-            rag_meta: item.rag_meta || null,
-            openui_state: item.openui_state || null,
-            inference_telemetry: item.inference_telemetry || null,
-            context_telemetry: item.context_telemetry || null,
-            sessionMsgRef: item,
-            sessionId: session.id,
-            turnMeta,
-            fromHistoryReload: true,
-            msgEl: botEl,
-            skipScroll: true,
-          });
-        }
-        chatHistory.push({ role: "assistant", content: item.text });
+        renderAssistantSessionRecord(botId, item, {
+          msgEl: botEl,
+          sessionId: session.id,
+          preserveScroll: true,
+          skipScroll: true,
+          fromHistoryReload: true,
+          turnMeta,
+        });
       }
     });
     messagesList.appendChild(frag);
+    rebuildChatHistoryFromSession(session);
   }
   syncComposerContextBarFromMessages(session.messages || []);
 
   if (ongoingJob) {
-    appendAssistantPlaceholder(ongoingJob.botMsgId, ongoingJob.isTeam, { skipScroll: true });
-    const botMsgEl = document.getElementById(ongoingJob.botMsgId);
+    let botMsgEl = document.getElementById(ongoingJob.botMsgId);
+    if (!botMsgEl && ongoingJob.isRegenerate && ongoingJob.targetMsgId) {
+      botMsgEl = messagesList.querySelector(`.message.assistant[data-session-msg-id="${ongoingJob.targetMsgId}"]`);
+      if (botMsgEl) botMsgEl.id = ongoingJob.botMsgId;
+    }
+    if (!botMsgEl) {
+      botMsgEl = appendAssistantPlaceholder(ongoingJob.botMsgId, ongoingJob.isTeam, { skipScroll: true });
+    } else if (ongoingJob.isRegenerate) {
+      resetAssistantBubbleToLoading(ongoingJob.botMsgId, ongoingJob.isTeam);
+    }
     if (botMsgEl && ongoingJob.lastPhase) {
-      const thText = botMsgEl.querySelector(".thinking-stage-text");
+      const thText = botMsgEl.querySelector(".status-note-text") || botMsgEl.querySelector(".thinking-stage-text");
       if (thText) thText.textContent = ongoingJob.lastPhase;
     }
     if (ongoingJob.streamText || ongoingJob.streamThink) {
@@ -7841,15 +8118,81 @@ function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options =
   }
   session._messagesLoaded = true;
 
-  const msgs = session.messages;
-  const alreadyHasUser = msgs && msgs.length > 0 && msgs.some(m => m.role === "user" && m.text === userRecord.text);
-  if (!alreadyHasUser) {
-    session.messages.push(userRecord);
+  ensureMessageId(assistantRecord);
+  if (userRecord) ensureMessageId(userRecord);
+
+  let storedRecord = assistantRecord;
+  if (options && options.isRegenerate) {
+    let targetIdx = -1;
+    if (options.targetMsgRef) {
+      targetIdx = session.messages.indexOf(options.targetMsgRef);
+    }
+    if (targetIdx === -1 && options.targetMsgId) {
+      targetIdx = session.messages.findIndex(m => m && m.id === options.targetMsgId);
+    }
+
+    if (targetIdx !== -1) {
+      const existing = session.messages[targetIdx];
+      if (isErrorAssistantRecord(assistantRecord)) {
+        // Preserve any prior valid versions if regenerating an already-versioned reply fails
+        existing.status = "error";
+        existing.errorText = assistantRecord.errorText || "Execution error";
+        existing.text = "";
+        existing.timestamp = assistantRecord.timestamp;
+        existing.userPrompt = assistantRecord.userPrompt || existing.userPrompt || (userRecord ? userRecord.text : "");
+        storedRecord = existing;
+      } else {
+        const newSnap = buildAssistantVersionSnapshot(assistantRecord, assistantRecord.timestamp);
+        const hadValidContent = !isErrorAssistantRecord(existing) && (
+          (Array.isArray(existing.versions) && existing.versions.length > 0) ||
+          !!(existing.text || existing.is_image || existing.is_team)
+        );
+        if (hadValidContent) {
+          if (!Array.isArray(existing.versions) || existing.versions.length === 0) {
+            existing.versions = [buildAssistantVersionSnapshot(existing, existing.timestamp)];
+          }
+          existing.versions.push(newSnap);
+          existing.activeVersionIndex = existing.versions.length - 1;
+        } else if (Array.isArray(existing.versions) && existing.versions.length > 0) {
+          existing.versions.push(newSnap);
+          existing.activeVersionIndex = existing.versions.length - 1;
+        } else {
+          existing.versions = [newSnap];
+          existing.activeVersionIndex = 0;
+        }
+        delete existing.status;
+        delete existing.errorText;
+        existing.userPrompt = assistantRecord.userPrompt || existing.userPrompt || (userRecord ? userRecord.text : "");
+        syncRecordTopLevelFromVersion(existing, newSnap);
+        storedRecord = existing;
+      }
+    } else {
+      if (!isErrorAssistantRecord(assistantRecord)) {
+        const snap = buildAssistantVersionSnapshot(assistantRecord, assistantRecord.timestamp);
+        assistantRecord.versions = [snap];
+        assistantRecord.activeVersionIndex = 0;
+      }
+      session.messages.push(assistantRecord);
+      storedRecord = assistantRecord;
+    }
+  } else {
+    const msgs = session.messages;
+    const alreadyHasUser = userRecord && msgs && msgs.length > 0 && msgs.some(m => m === userRecord || (m.role === "user" && m.id && userRecord.id && m.id === userRecord.id) || (m.role === "user" && m.text === userRecord.text));
+    if (userRecord && !alreadyHasUser) {
+      session.messages.push(userRecord);
+    }
+    if (!isErrorAssistantRecord(assistantRecord) && (!Array.isArray(assistantRecord.versions) || assistantRecord.versions.length === 0)) {
+      const snap = buildAssistantVersionSnapshot(assistantRecord, assistantRecord.timestamp);
+      assistantRecord.versions = [snap];
+      assistantRecord.activeVersionIndex = 0;
+    }
+    session.messages.push(assistantRecord);
+    storedRecord = assistantRecord;
   }
-  session.messages.push(assistantRecord);
+
   session.updatedAt = new Date().toISOString();
 
-  if (!session.titleEdited && (session.title === "New Conversation" || session.messages.filter(m => m.role === 'user').length <= 1)) {
+  if (userRecord && !session.titleEdited && (session.title === "New Conversation" || session.messages.filter(m => m.role === 'user').length <= 1)) {
     let clean = (userRecord.text || "").replace(/^[\/\#\*\-\s]+/, "").trim();
     if (clean.length > 28) {
       clean = clean.substring(0, 28) + "...";
@@ -7860,10 +8203,11 @@ function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options =
     }
   }
 
-  if (!options.skipSave) {
+  if (!(options && options.skipSave)) {
     saveChatSessions(session.id);
   }
   renderChatHistorySidebar();
+  return storedRecord;
 }
 
 function getActiveJobForSession(sessionId) {
@@ -9117,6 +9461,7 @@ function finalizeAbortedChatJob(jobInfo, payload = {}) {
     renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend, {
       partialText,
       partialThinking: partialThink,
+      sessionMsgRef: jobInfo.targetMsgRef || null,
     });
   }
 
@@ -9195,6 +9540,7 @@ function renderGenerationStopped(id, userPrompt = "", opts = {}) {
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
     window.HugurOpenUIHost.unmountContainer(body);
   }
+  msg.classList.remove("msg-error-card");
   body.classList.remove("loading-indicator");
 
   const promptForRetry = userPrompt || lastSentPrompt;
@@ -9245,17 +9591,30 @@ function renderGenerationStopped(id, userPrompt = "", opts = {}) {
 
   const btnRegen = noticeBar.querySelector(".btn-regenerate-msg");
   if (btnRegen && promptForRetry) {
-    btnRegen.addEventListener("click", () => regeneratePrompt(promptForRetry));
+    btnRegen.addEventListener("click", () => regeneratePrompt(promptForRetry, {
+      botMsgId: id,
+      sessionMsgRef: opts?.sessionMsgRef || null,
+      sessionMsgId: msg.dataset.sessionMsgId || opts?.sessionMsgId || "",
+    }));
   }
 }
 
 // -----------------------------------------------------------------------------
-// Unified Chat Request Dispatcher (With Background Daemon & Poller)
+// Unified Chat Request Dispatcher (With Background Daemon & Bounded Poller)
 // -----------------------------------------------------------------------------
 const activeChatJobs = new Map();
 
-async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, userMsgRecord, isTeam, dagOptions = {}) {
-  const targetSessionId = activeSessionId;
+async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, userMsgRecord, isTeam, options = {}) {
+  const opts = (options && typeof options === "object") ? options : {};
+  const regenContext = opts.isRegenerate ? opts : null;
+  const dagOptions = opts;
+  const targetSessionId = (regenContext && regenContext.targetSessionId) || activeSessionId;
+  const isRegenerate = !!(regenContext && regenContext.isRegenerate);
+  const saveOpts = isRegenerate ? {
+    isRegenerate: true,
+    targetMsgRef: regenContext.targetMsgRef || null,
+    targetMsgId: regenContext.targetMsgId || "",
+  } : {};
   const jobAbortController = new AbortController();
   const pendingKey = `pending_${botMsgId}`;
 
@@ -9268,6 +9627,9 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
     promptToSend,
     userMsgRecord,
     isTeam,
+    isRegenerate,
+    targetMsgRef: regenContext?.targetMsgRef || null,
+    targetMsgId: regenContext?.targetMsgId || "",
     abortController: jobAbortController,
     lastPhase: "Submitting request...",
     streamText: "",
@@ -9287,22 +9649,28 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
   const isCouncil = (chkCouncilMode && chkCouncilMode.checked) || trimmedLower.startsWith("/council");
   const isPcControl = !!(chkPcControlMode && chkPcControlMode.checked);
 
-  // Build reliable history directly from active session (or explicit DAG ancestor history)
-  let effectiveHistory = Array.isArray(dagOptions.historyOverride)
-    ? [...dagOptions.historyOverride]
-    : (Array.isArray(chatHistory) ? [...chatHistory] : []);
-  if (!Array.isArray(dagOptions.historyOverride)) {
+  // Build reliable history strictly before the target turn (or explicit DAG ancestor history),
+  // excluding error records and inactive versions
+  let effectiveHistory = [];
+  if (isRegenerate && Array.isArray(regenContext.effectiveHistory)) {
+    effectiveHistory = regenContext.effectiveHistory;
+  } else if (Array.isArray(dagOptions.historyOverride)) {
+    effectiveHistory = [...dagOptions.historyOverride];
+  } else {
     try {
       const activeSesObj = chatSessions.find(s => s.id === targetSessionId);
       if (activeSesObj && Array.isArray(activeSesObj.messages) && activeSesObj.messages.length > 0) {
-        const priorMsgs = activeSesObj.messages.filter(m => m !== userMsgRecord);
-        if (priorMsgs.length > effectiveHistory.length) {
-          effectiveHistory = priorMsgs
-            .filter(m => m && (m.role === "user" || m.role === "assistant") && (m.text || m.content))
-            .map(m => ({ role: m.role, content: m.text || m.content }));
-        }
+        const userIdx = userMsgRecord ? activeSesObj.messages.lastIndexOf(userMsgRecord) : -1;
+        effectiveHistory = buildCleanHistoryFromMessages(
+          activeSesObj.messages,
+          userIdx >= 0 ? userIdx : activeSesObj.messages.length
+        );
+      } else if (Array.isArray(chatHistory)) {
+        effectiveHistory = chatHistory.filter(m => m && (m.role === "user" || (m.role === "assistant" && !/^(?:Error:|Server connection error:)/i.test(String(m.content || "").trim()))));
       }
-    } catch (_) {}
+    } catch (_) {
+      effectiveHistory = [];
+    }
   }
 
   try {
@@ -9402,6 +9770,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         data.user_turn_id || null
       );
       const assistantMsgRecord = {
+        id: (regenContext && regenContext.targetMsgId) || generateChatMessageId("amsg"),
         role: "assistant",
         text: data.response || (data.is_image ? `[Generated Image: ${data.prompt}]` : `[Action Completed]`),
         factcheck: data.factcheck,
@@ -9410,16 +9779,27 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         rag_meta: data.rag_meta || null,
         is_image: !!data.is_image,
         image_url: data.image_url,
-        model: data.model,
+        model: data.model || activeModel,
         filename: data.filename,
         is_team: !!data.is_team,
         teamData: data.is_team ? data : null,
+        thinking: data.thinking || "",
         visual_data: data.visual_data || null,
-        pending_confirmation: data.pending_confirmation || null,
         applied_skills: data.applied_skills || [],
         summoned_agents: data.summoned_agents || [],
         learned_skill: data.learned_skill || null,
         workflow_worthy: !!data.workflow_worthy,
+        auto_saved_memory: data.auto_saved_memory || null,
+        council_result: data.council_result || null,
+        pending_confirmation: data.pending_confirmation || null,
+        pending_mcp_confirmation: data.pending_mcp_confirmation || null,
+        pending_question: data.pending_question || null,
+        desktop_steps: data.desktop_steps || null,
+        tool_trace: data.tool_trace || null,
+        requires_pc_control: !!data.requires_pc_control,
+        deep_think_used: !!data.deep_think_used,
+        thought_graph_mermaid: data.thought_graph_mermaid || null,
+        context_budget: data.context_budget || null,
         inference_telemetry: data.inference_telemetry || null,
         context_telemetry: data.context_telemetry || null,
         userPrompt: promptToSend,
@@ -9430,86 +9810,61 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       if (data.user_turn_id && userMsgRecord) {
         userMsgRecord.turn_id = data.user_turn_id;
       }
-      if (data.is_image) {
-        updateAssistantMessageImage(botMsgId, data.image_url, data.prompt, data.model, data.filename, {
+      const willSyncDag = Array.isArray(data.dag_active_path) && data.dag_active_path.length > 0 && activeSessionId === targetSessionId && !isSessionGenerating(targetSessionId);
+      const storedRecord = saveTurnToSessionById(targetSessionId, userMsgRecord, assistantMsgRecord, {
+        ...saveOpts,
+        skipSave: willSyncDag,
+      });
+      const activeSes = chatSessions.find(s => s.id === targetSessionId);
+      if (activeSes && activeSessionId === targetSessionId) {
+        rebuildChatHistoryFromSession(activeSes);
+      }
+      if (activeSessionId === targetSessionId) {
+        renderAssistantSessionRecord(botMsgId, storedRecord, {
+          preserveScroll: isRegenerate,
           turnMeta: assistantTurnMeta,
-          rawContent: data.response || `[Generated Image: ${data.prompt}]`,
         });
-      } else if (data.is_team) {
-        updateAssistantTeamMessage(botMsgId, data, promptToSend, {
-          turnMeta: assistantTurnMeta,
-          rawContent: data.response || "",
-        });
-        if (activeProjectPath) {
+        if (data.is_team && activeProjectPath) {
           loadProjectFiles(activeProjectPath);
         }
-      } else {
-        updateAssistantMessage(botMsgId, data.response, data.factcheck, data.grounding, promptToSend, data.thinking, {
-          auto_saved_memory: data.auto_saved_memory,
-          applied_skills: data.applied_skills,
-          summoned_agents: data.summoned_agents,
-          learned_skill: data.learned_skill,
-          workflow_worthy: data.workflow_worthy,
-          council_result: data.council_result,
-          pending_confirmation: assistantMsgRecord.pending_confirmation,
-          pending_mcp_confirmation: data.pending_mcp_confirmation,
-          pending_question: data.pending_question,
-          desktop_steps: data.desktop_steps,
-          tool_trace: data.tool_trace,
-          requires_pc_control: data.requires_pc_control,
-          deep_think_used: data.deep_think_used,
-          thought_graph_mermaid: data.thought_graph_mermaid,
-          context_budget: data.context_budget,
-          context_telemetry: data.context_telemetry,
-          document_citations: data.document_citations || [],
-          rag_meta: data.rag_meta || null,
-          inference_telemetry: data.inference_telemetry || null,
-          visual_data: data.visual_data || null,
-          turnMeta: assistantTurnMeta,
-          sessionMsgRef: assistantMsgRecord,
-        });
-      }
-      chatHistory.push({ role: "user", content: promptToSend });
-      chatHistory.push({ role: "assistant", content: data.response || `[Action Completed]` });
-      if (messagesList && typeof messagesList.setAttribute === "function") {
-        messagesList.setAttribute("aria-busy", "false");
-      }
-      if (window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
-        window.HugurA11y.announceStatus(
-          data.is_image
-            ? "Assistant generated an image."
-            : data.is_team
-              ? "AI Team response complete."
-              : "Assistant reply complete."
-        );
-      }
-      const willSyncDag = Array.isArray(data.dag_active_path) && data.dag_active_path.length > 0 && activeSessionId === targetSessionId && !isSessionGenerating(targetSessionId);
-      saveTurnToSessionById(targetSessionId, userMsgRecord, assistantMsgRecord, { skipSave: willSyncDag });
-      if (Array.isArray(data.dag_active_path) && data.dag_active_path.length > 0) {
-        applyDagTreeToUi(targetSessionId, {
-          active_topic_id: data.topic_routing?.topic_id || activeDagState.activeTopicId,
-          branches: data.topic_routing?.branches || activeDagState.branches,
-          active_path: data.dag_active_path,
-        }, { forceSave: willSyncDag, completedBotMsgId: botMsgId });
-      } else {
-        if (data.user_turn_id) {
-          const botEl = document.getElementById(botMsgId);
-          const prevUserEl = botEl?.previousElementSibling;
-          if (prevUserEl && prevUserEl.classList.contains("user") && !prevUserEl.getAttribute("data-turn-id")) {
-            patchMessageNodeTurnMeta(prevUserEl, {
-              turn_id: data.user_turn_id,
-              parent_turn_id: userMsgRecord?.parent_turn_id || null,
-              sibling_index: 0,
-              sibling_count: 1,
-              sibling_ids: [data.user_turn_id],
-              edited: false,
-            });
-          }
+        if (messagesList && typeof messagesList.setAttribute === "function") {
+          messagesList.setAttribute("aria-busy", "false");
         }
-        if (data.topic_routing?.branches) {
-          activeDagState.branches = data.topic_routing.branches;
-          activeDagState.activeTopicId = data.topic_routing.topic_id || activeDagState.activeTopicId;
-          renderBranchesDrawer();
+        if (window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+          window.HugurA11y.announceStatus(
+            data.is_image
+              ? "Assistant generated an image."
+              : data.is_team
+                ? "AI Team response complete."
+                : "Assistant reply complete."
+          );
+        }
+        if (Array.isArray(data.dag_active_path) && data.dag_active_path.length > 0) {
+          applyDagTreeToUi(targetSessionId, {
+            active_topic_id: data.topic_routing?.topic_id || activeDagState.activeTopicId,
+            branches: data.topic_routing?.branches || activeDagState.branches,
+            active_path: data.dag_active_path,
+          }, { forceSave: willSyncDag, completedBotMsgId: botMsgId });
+        } else {
+          if (data.user_turn_id) {
+            const botEl = document.getElementById(botMsgId);
+            const prevUserEl = botEl?.previousElementSibling;
+            if (prevUserEl && prevUserEl.classList.contains("user") && !prevUserEl.getAttribute("data-turn-id")) {
+              patchMessageNodeTurnMeta(prevUserEl, {
+                turn_id: data.user_turn_id,
+                parent_turn_id: userMsgRecord?.parent_turn_id || null,
+                sibling_index: 0,
+                sibling_count: 1,
+                sibling_ids: [data.user_turn_id],
+                edited: false,
+              });
+            }
+          }
+          if (data.topic_routing?.branches) {
+            activeDagState.branches = data.topic_routing.branches;
+            activeDagState.activeTopicId = data.topic_routing.topic_id || activeDagState.activeTopicId;
+            renderBranchesDrawer();
+          }
         }
       }
     } else {
@@ -9518,16 +9873,16 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         return;
       }
       activeChatJobs.delete(pendingKey);
-      if (activeSessionId === targetSessionId) {
-        updateAssistantError(botMsgId, data.error || "Execution error", promptToSend);
+      const errText = data.error || "Execution error";
+      const errorRecord = createErrorAssistantRecord(errText, promptToSend, regenContext?.targetMsgId || "");
+      const storedErr = saveTurnToSessionById(targetSessionId, userMsgRecord, errorRecord, saveOpts);
+      const activeSes = chatSessions.find(s => s.id === targetSessionId);
+      if (activeSes && activeSessionId === targetSessionId) {
+        rebuildChatHistoryFromSession(activeSes);
       }
-      const errorRecord = {
-        role: "assistant",
-        text: `Error: ${data.error || "Execution error"}`,
-        userPrompt: promptToSend,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      };
-      saveTurnToSessionById(targetSessionId, userMsgRecord, errorRecord);
+      if (activeSessionId === targetSessionId) {
+        updateAssistantError(botMsgId, errText, promptToSend, { sessionMsgRef: storedErr, preserveScroll: isRegenerate });
+      }
     }
   } catch (err) {
     if ((err && err.name === "AbortError") || jobAbortController.signal.aborted) {
@@ -9535,16 +9890,16 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       return;
     }
     activeChatJobs.delete(pendingKey);
-    if (activeSessionId === targetSessionId) {
-      updateAssistantError(botMsgId, `Server connection error: ${err.message}`, promptToSend);
+    const errText = `Server connection error: ${err.message}`;
+    const connErrRecord = createErrorAssistantRecord(errText, promptToSend, regenContext?.targetMsgId || "");
+    const storedErr = saveTurnToSessionById(targetSessionId, userMsgRecord, connErrRecord, saveOpts);
+    const activeSes = chatSessions.find(s => s.id === targetSessionId);
+    if (activeSes && activeSessionId === targetSessionId) {
+      rebuildChatHistoryFromSession(activeSes);
     }
-    const connErrRecord = {
-      role: "assistant",
-      text: `Server connection error: ${err.message}`,
-      userPrompt: promptToSend,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    };
-    saveTurnToSessionById(targetSessionId, userMsgRecord, connErrRecord);
+    if (activeSessionId === targetSessionId) {
+      updateAssistantError(botMsgId, errText, promptToSend, { sessionMsgRef: storedErr, preserveScroll: isRegenerate });
+    }
   } finally {
     if (pendingJobInfo.isPendingSubmit || pendingJobInfo.isSyncFallback) {
       activeChatJobs.delete(pendingKey);
@@ -10636,6 +10991,7 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
   activeChatJobs.delete(taskId);
   const res = result || {};
   const assistantMsgRecord = {
+    id: jobInfo.targetMsgId || generateChatMessageId("amsg"),
     role: "assistant",
     text: res.response || (res.is_image ? `[Generated Image: ${res.prompt}]` : `[Action Completed]`),
     factcheck: res.factcheck,
@@ -10647,15 +11003,25 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     is_team: !!res.is_team,
     teamData: res.is_team ? res : null,
     userPrompt: jobInfo.promptToSend,
-    thinking: res.thinking,
+    thinking: res.thinking || "",
     visual_data: res.visual_data || null,
-    pending_confirmation: res.pending_confirmation || null,
     applied_skills: res.applied_skills || [],
     summoned_agents: res.summoned_agents || [],
     learned_skill: res.learned_skill || null,
     document_citations: res.document_citations || [],
     rag_meta: res.rag_meta || null,
     workflow_worthy: !!res.workflow_worthy,
+    auto_saved_memory: res.auto_saved_memory || null,
+    council_result: res.council_result || null,
+    pending_confirmation: res.pending_confirmation || null,
+    pending_mcp_confirmation: res.pending_mcp_confirmation || null,
+    pending_question: res.pending_question || null,
+    desktop_steps: res.desktop_steps || null,
+    tool_trace: res.tool_trace || null,
+    requires_pc_control: !!res.requires_pc_control,
+    deep_think_used: !!res.deep_think_used,
+    thought_graph_mermaid: res.thought_graph_mermaid || null,
+    context_budget: res.context_budget || null,
     openui_profile: res.openui_profile || "off",
     openui_state: null,
     task_id: taskId,
@@ -10675,14 +11041,17 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     res.dag_active_path.length > 0 &&
     !isSessionGenerating(jobInfo.targetSessionId);
 
-  saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, assistantMsgRecord, { skipSave: willSyncDag });
+  const saveOpts = jobInfo.isRegenerate ? {
+    isRegenerate: true,
+    targetMsgRef: jobInfo.targetMsgRef || null,
+    targetMsgId: jobInfo.targetMsgId || "",
+    skipSave: willSyncDag,
+  } : { skipSave: willSyncDag };
+  const storedRecord = saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, assistantMsgRecord, saveOpts);
 
   if (activeSessionId === jobInfo.targetSessionId) {
-    chatHistory.push({ role: "user", content: jobInfo.promptToSend });
-    chatHistory.push({
-      role: "assistant",
-      content: res.response || (res.is_image ? `[Generated Image: ${res.prompt}]` : `[Action Completed]`),
-    });
+    const curSes = chatSessions.find((s) => s.id === activeSessionId);
+    if (curSes) rebuildChatHistoryFromSession(curSes);
     const assistantTurnMeta = extractTurnMetaFromDagPath(
       res.dag_active_path,
       res.assistant_turn_id,
@@ -10692,57 +11061,15 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     const botMsgEl = document.getElementById(jobInfo.botMsgId);
     if (botMsgEl) botMsgEl.setAttribute("aria-busy", "false");
     if (!botMsgEl) {
-      const curSes = chatSessions.find((s) => s.id === activeSessionId);
       if (curSes) loadSessionMessages(curSes);
     } else {
-      if (res.is_image) {
-        updateAssistantMessageImage(jobInfo.botMsgId, res.image_url, res.prompt, res.model, res.filename, {
-          turnMeta: assistantTurnMeta,
-          rawContent: res.response || `[Generated Image: ${res.prompt}]`,
-        });
-      } else if (res.is_team) {
-        updateAssistantTeamMessage(jobInfo.botMsgId, res, jobInfo.promptToSend, {
-          turnMeta: assistantTurnMeta,
-          rawContent: res.response || "",
-        });
-        if (activeProjectPath) {
-          loadProjectFiles(activeProjectPath);
-        }
-      } else {
-        updateAssistantMessage(
-          jobInfo.botMsgId,
-          res.response,
-          res.factcheck,
-          res.grounding,
-          jobInfo.promptToSend,
-          res.thinking,
-          {
-            auto_saved_memory: res.auto_saved_memory,
-            applied_skills: res.applied_skills,
-            summoned_agents: res.summoned_agents,
-            learned_skill: res.learned_skill,
-            workflow_worthy: res.workflow_worthy,
-            council_result: res.council_result,
-            pending_confirmation: res.pending_confirmation,
-            pending_mcp_confirmation: res.pending_mcp_confirmation,
-            pending_question: res.pending_question,
-            desktop_steps: res.desktop_steps,
-            tool_trace: res.tool_trace,
-            requires_pc_control: res.requires_pc_control,
-            deep_think_used: res.deep_think_used,
-            thought_graph_mermaid: res.thought_graph_mermaid,
-            context_budget: res.context_budget,
-            context_telemetry: res.context_telemetry,
-            document_citations: res.document_citations || [],
-            rag_meta: res.rag_meta || null,
-            inference_telemetry: res.inference_telemetry || null,
-            visual_data: res.visual_data || null,
-            openui_state: assistantMsgRecord.openui_state,
-            sessionMsgRef: assistantMsgRecord,
-            sessionId: jobInfo.targetSessionId,
-            turnMeta: assistantTurnMeta,
-          }
-        );
+      renderAssistantSessionRecord(jobInfo.botMsgId, storedRecord, {
+        sessionId: jobInfo.targetSessionId,
+        preserveScroll: !!jobInfo.isRegenerate,
+        turnMeta: assistantTurnMeta,
+      });
+      if (res.is_team && activeProjectPath) {
+        loadProjectFiles(activeProjectPath);
       }
     }
     syncSendButtonForActiveSession();
@@ -10791,6 +11118,36 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     connectStatusStream("disconnected");
   }
   refreshMemoryOptimizerPill(false);
+}
+
+function finalizeFailedChatJob(taskId, jobInfo, errText) {
+  if (typeof _cancelStreamingMarkdownJob === "function") {
+    _cancelStreamingMarkdownJob(taskId);
+  }
+  activeChatJobs.delete(taskId);
+  const saveOpts = jobInfo.isRegenerate ? {
+    isRegenerate: true,
+    targetMsgRef: jobInfo.targetMsgRef || null,
+    targetMsgId: jobInfo.targetMsgId || "",
+  } : {};
+  const errorRecord = createErrorAssistantRecord(errText, jobInfo.promptToSend, jobInfo.targetMsgId || "");
+  const storedErr = saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord, saveOpts);
+
+  if (activeSessionId === jobInfo.targetSessionId) {
+    const curSes = chatSessions.find((s) => s.id === activeSessionId);
+    if (curSes) rebuildChatHistoryFromSession(curSes);
+    const botMsgEl = document.getElementById(jobInfo.botMsgId);
+    if (!botMsgEl) {
+      if (curSes) loadSessionMessages(curSes);
+    } else {
+      updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend, {
+        sessionMsgRef: storedErr,
+        preserveScroll: !!jobInfo.isRegenerate,
+      });
+    }
+    chatInput?.focus();
+  }
+  syncSendButtonForActiveSession();
 }
 
 async function streamChatJobUntilComplete(taskId) {
@@ -10944,20 +11301,34 @@ async function streamChatJobUntilComplete(taskId) {
         }
         cancelScheduledRender();
         if (!activeChatJobs.has(taskId)) return;
-        activeChatJobs.delete(taskId);
         const errText = payload.error || "Execution error in background engine";
-        const errorRecord = {
-          role: "assistant",
-          text: `Error: ${errText}`,
-          userPrompt: jobInfo.promptToSend,
-          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        };
-        saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
-        if (activeSessionId === jobInfo.targetSessionId) {
-          updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend);
+        if (typeof finalizeFailedChatJob === "function") {
+          finalizeFailedChatJob(taskId, jobInfo, errText);
+        } else {
+          activeChatJobs.delete(taskId);
+          const errorRecord = typeof createErrorAssistantRecord === "function"
+            ? createErrorAssistantRecord(errText, jobInfo.promptToSend, jobInfo.targetMsgId || "")
+            : {
+                role: "assistant",
+                status: "error",
+                errorText: String(errText || "Execution error"),
+                text: "",
+                userPrompt: jobInfo.promptToSend || "",
+                timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+              };
+          if (typeof saveTurnToSessionById === "function") {
+            saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
+          }
+          if (activeSessionId === jobInfo.targetSessionId && typeof updateAssistantError === "function") {
+            updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend);
+          }
+          if (typeof syncSendButtonForActiveSession === "function") {
+            syncSendButtonForActiveSession();
+          } else if (typeof setSendButtonState === "function") {
+            setSendButtonState("idle");
+          }
+          if (typeof renderChatHistorySidebar === "function") renderChatHistorySidebar();
         }
-        syncSendButtonForActiveSession();
-        renderChatHistorySidebar();
       }
     };
 
@@ -11003,180 +11374,243 @@ async function streamChatJobUntilComplete(taskId) {
   }
 }
 
-function pollChatJobUntilComplete(taskId) {
+function sleepAbortable(ms, signal) {
   return new Promise((resolve) => {
-    const jobInfo = activeChatJobs.get(taskId);
-    if (!jobInfo) {
+    if (signal?.aborted) {
       resolve();
       return;
     }
-
-    const unlockChatControls = () => {
-      if (chatInput) chatInput.disabled = false;
-      if (typeof syncSendButtonForActiveSession === "function") {
-        syncSendButtonForActiveSession();
-      } else {
-        setSendButtonState("idle");
-      }
-      if (btnSend && !isSessionGenerating(activeSessionId)) {
-        btnSend.disabled = false;
-      }
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, Math.max(0, ms));
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
     };
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+}
 
-    const failChatJob = (errText) => {
-      activeChatJobs.delete(taskId);
-      const safeErr = errText || "Lost connection to the local HUGUR bridge while waiting for the response.";
-      const errorRecord = {
-        role: "assistant",
-        text: `Error: ${safeErr}`,
-        userPrompt: jobInfo.promptToSend,
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      };
-      saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
+function pollChatJobUntilComplete(taskId) {
+  const jobInfo = activeChatJobs.get(taskId);
+  if (!jobInfo) return Promise.resolve();
 
-      if (activeSessionId === jobInfo.targetSessionId) {
-        const botMsgEl = document.getElementById(jobInfo.botMsgId);
-        if (!botMsgEl) {
-          const curSes = chatSessions.find((s) => s.id === activeSessionId);
-          if (curSes) loadSessionMessages(curSes);
-        } else {
-          updateAssistantError(jobInfo.botMsgId, safeErr, jobInfo.promptToSend);
-        }
-      }
-      unlockChatControls();
-      renderChatHistorySidebar();
-      if (typeof showToast === "function") {
-        showToast(safeErr, "error");
+  const cfg = (typeof window !== "undefined" && window.__HUGUR_POLL_CONFIG__) || {};
+  const maxConsecutiveFailures = Number(cfg.maxConsecutiveFailures) > 0 ? Number(cfg.maxConsecutiveFailures) : 5;
+  const idleTimeoutMs = Number(cfg.idleTimeoutMs) > 0 ? Number(cfg.idleTimeoutMs) : 180000;
+  const pollIntervalMs = Number(cfg.pollIntervalMs) >= 0 ? Number(cfg.pollIntervalMs) : 1200;
+  const hiddenPollIntervalMs = Number(cfg.hiddenPollIntervalMs) > 0
+    ? Number(cfg.hiddenPollIntervalMs)
+    : Math.max(pollIntervalMs, 5000);
+  const backoffScheduleMs = Array.isArray(cfg.backoffScheduleMs) && cfg.backoffScheduleMs.length > 0
+    ? cfg.backoffScheduleMs
+    : [500, 1000, 1500, 2000];
+
+  let consecutiveFailures = 0;
+  let lastProgressAt = Date.now();
+  let lastObservedPhase = jobInfo.lastPhase || "";
+  let lastObservedTextLen = (jobInfo.streamText || "").length;
+  let lastObservedThinkLen = (jobInfo.streamThink || "").length;
+  let lastObservedStatus = "";
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let poller = null;
+    const abortSig = jobInfo.abortController?.signal;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (abortSig) abortSig.removeEventListener("abort", onAbort);
+      if (poller) {
+        poller.stop();
+        if (jobInfo.poller === poller) jobInfo.poller = null;
       }
       resolve();
     };
 
-    const maxConsecutiveFailures = 5;
-    let consecutiveFailures = 0;
+    const onAbort = () => {
+      finalizeAbortedChatJob(jobInfo);
+      finish();
+    };
 
-    const poller = createManagedPoller({
-      name: `chatJob:${taskId}`,
-      intervalMs: 1200,
-      hiddenIntervalMs: 5000,
-      run: async (ctx) => {
-        if (!activeChatJobs.has(taskId)) {
-          poller.stop();
-          resolve();
+    if (abortSig) {
+      if (abortSig.aborted) {
+        onAbort();
+        return;
+      }
+      abortSig.addEventListener("abort", onAbort, { once: true });
+    }
+
+    const runPollTick = async (ctx) => {
+      while (!settled && activeChatJobs.has(taskId)) {
+        if (abortSig?.aborted || jobInfo._finalized) {
+          finalizeAbortedChatJob(jobInfo);
+          finish();
           return;
         }
-        if (jobInfo.abortController?.signal?.aborted || jobInfo._finalized) {
-          poller.stop();
-          finalizeAbortedChatJob(jobInfo, {
-            partial_text: jobInfo.streamText,
-            partial_thinking: jobInfo.streamThink,
+
+        let failedThisTick = false;
+        try {
+          const res = await fetch(`${API_BASE}/api/chat/status?task_id=${encodeURIComponent(taskId)}`, {
+            signal: abortSig,
           });
-          resolve();
-          return;
-        }
 
-        const res = await fetchBridgeJson(
-          `/api/chat/status?task_id=${encodeURIComponent(taskId)}`,
-          { timeoutMs: 8000 }
-        );
-
-        if (!activeChatJobs.has(taskId)) {
-          poller.stop();
-          resolve();
-          return;
-        }
-
-        if (!res.ok) {
-          if (res.status === 403 || res.status === 404) {
-            poller.stop();
-            const msg = res.status === 404
-              ? "Chat task could not be found (the local bridge may have restarted). You can send your message again."
-              : "Bridge rejected chat status polling (HTTP 403). Check your local session token or origin.";
-            failChatJob(msg);
+          if (res.status === 404) {
+            finalizeFailedChatJob(
+              taskId,
+              jobInfo,
+              "Local engine job was not found (bridge may have restarted). Your prompt was kept and this error is excluded from chat history."
+            );
+            finish();
             return;
           }
 
+          if (res.status === 403) {
+            finalizeFailedChatJob(
+              taskId,
+              jobInfo,
+              "Bridge rejected chat status polling (HTTP 403). Check your local session token or origin."
+            );
+            finish();
+            return;
+          }
+
+          if (!res.ok) {
+            failedThisTick = true;
+          } else {
+            const data = await res.json();
+            if (!data || !data.success || !data.task) {
+              failedThisTick = true;
+            } else {
+              consecutiveFailures = 0;
+              const task = data.task;
+              const status = task.status;
+
+              if (jobInfo.abortController?.signal?.aborted || jobInfo._finalized || status === "aborted") {
+                finalizeAbortedChatJob(jobInfo, {
+                  partial_text: task.partial_text,
+                  partial_thinking: task.partial_thinking,
+                });
+                finish();
+                return;
+              }
+
+              if (status === "completed") {
+                if (chatInput) chatInput.disabled = false;
+                finalizeCompletedChatJob(taskId, jobInfo, task.result || {});
+                finish();
+                return;
+              }
+
+              if (status === "error") {
+                const errText = task.error || "Execution error in background engine";
+                finalizeFailedChatJob(taskId, jobInfo, errText);
+                finish();
+                return;
+              }
+
+              const nextPhase = task.phase || "Reasoning and generating in background...";
+              const nextTextLen = (task.partial_text || "").length;
+              const nextThinkLen = (task.partial_thinking || "").length;
+              const madeProgress = (
+                nextPhase !== lastObservedPhase ||
+                nextTextLen > lastObservedTextLen ||
+                nextThinkLen > lastObservedThinkLen ||
+                (status && status !== lastObservedStatus)
+              );
+
+              if (madeProgress) {
+                lastProgressAt = Date.now();
+                lastObservedPhase = nextPhase;
+                lastObservedTextLen = Math.max(lastObservedTextLen, nextTextLen);
+                lastObservedThinkLen = Math.max(lastObservedThinkLen, nextThinkLen);
+                lastObservedStatus = status || lastObservedStatus;
+              }
+
+              if (status === "running" || status === "queued" || status === "pending") {
+                jobInfo.lastPhase = nextPhase;
+                if (task.partial_text && task.partial_text.length > (jobInfo.streamText || "").length) {
+                  jobInfo.streamText = task.partial_text;
+                }
+                if (task.partial_thinking && task.partial_thinking.length > (jobInfo.streamThink || "").length) {
+                  jobInfo.streamThink = task.partial_thinking;
+                }
+                if (!ctx?.hidden && !isAppWindowHidden()) {
+                  renderStreamingJobPreview(jobInfo);
+                }
+              }
+
+              if (Date.now() - lastProgressAt >= idleTimeoutMs) {
+                finalizeFailedChatJob(
+                  taskId,
+                  jobInfo,
+                  "Connection to local engine timed out with no progress updates. Your prompt was kept and this error is excluded from chat history."
+                );
+                finish();
+                return;
+              }
+
+              // Healthy non-terminal poll: return so createManagedPoller schedules the next tick
+              return;
+            }
+          }
+        } catch (e) {
+          if ((e && e.name === "AbortError") || jobInfo.abortController?.signal?.aborted) {
+            finalizeAbortedChatJob(jobInfo);
+            finish();
+            return;
+          }
+          console.warn("Poll status tick error:", e);
+          failedThisTick = true;
+        }
+
+        if (failedThisTick) {
           consecutiveFailures += 1;
           if (consecutiveFailures >= maxConsecutiveFailures) {
-            poller.stop();
-            failChatJob(
-              res.message || "Lost connection to the local HUGUR bridge while waiting for the response."
+            finalizeFailedChatJob(
+              taskId,
+              jobInfo,
+              `Connection to local engine timed out after ${maxConsecutiveFailures} retries. Your prompt was kept and this error is excluded from chat history.`
             );
+            finish();
+            return;
           }
-          return;
+          const delayIdx = Math.min(consecutiveFailures - 1, backoffScheduleMs.length - 1);
+          await sleepAbortable(backoffScheduleMs[delayIdx], abortSig);
         }
+      }
 
-        consecutiveFailures = 0;
-        const data = res.data;
-        if (!data || !data.success || !data.task) {
-          return;
-        }
+      if (!activeChatJobs.has(taskId)) {
+        finish();
+      }
+    };
 
-        const task = data.task;
-        const status = task.status;
-
-        if (jobInfo.abortController?.signal?.aborted || jobInfo._finalized) {
-          poller.stop();
-          finalizeAbortedChatJob(jobInfo, {
-            partial_text: task.partial_text,
-            partial_thinking: task.partial_thinking,
-          });
-          resolve();
-          return;
+    if (typeof createManagedPoller === "function") {
+      poller = createManagedPoller({
+        name: `chatJob:${taskId}`,
+        intervalMs: Math.max(1, pollIntervalMs),
+        hiddenIntervalMs: hiddenPollIntervalMs,
+        immediate: true,
+        run: runPollTick,
+        onError: (e) => {
+          console.warn("Poll status tick error:", e);
+        },
+      });
+      jobInfo.poller = poller;
+    } else {
+      (async () => {
+        while (!settled && activeChatJobs.has(taskId)) {
+          await runPollTick({ hidden: isAppWindowHidden(), reason: "interval" });
+          if (settled || !activeChatJobs.has(taskId)) break;
+          await sleepAbortable(isAppWindowHidden() ? hiddenPollIntervalMs : pollIntervalMs, abortSig);
         }
-
-        if (status === "aborted") {
-          poller.stop();
-          finalizeAbortedChatJob(jobInfo, {
-            partial_text: task.partial_text,
-            partial_thinking: task.partial_thinking,
-          });
-          resolve();
-          return;
-        }
-
-        if (status === "running") {
-          jobInfo.lastPhase = task.phase || "Reasoning and generating in background...";
-          if (task.partial_text && task.partial_text.length > (jobInfo.streamText || "").length) {
-            jobInfo.streamText = task.partial_text;
-          }
-          if (task.partial_thinking && task.partial_thinking.length > (jobInfo.streamThink || "").length) {
-            jobInfo.streamThink = task.partial_thinking;
-          }
-          if (!ctx?.hidden && !isAppWindowHidden()) {
-            renderStreamingJobPreview(jobInfo);
-          }
-          return;
-        }
-
-        if (status === "completed") {
-          poller.stop();
-          if (chatInput) chatInput.disabled = false;
-          finalizeCompletedChatJob(taskId, jobInfo, task.result || {});
-          resolve();
-          return;
-        }
-
-        if (status === "error") {
-          if (typeof _cancelStreamingMarkdownJob === "function") {
-            _cancelStreamingMarkdownJob(taskId);
-          }
-          poller.stop();
-          failChatJob(task.error || "Execution error in background engine.");
-          return;
-        }
-      },
-      onError: (e) => {
-        console.warn("Poll status tick error:", e);
-        consecutiveFailures += 1;
-        if (consecutiveFailures >= maxConsecutiveFailures) {
-          poller.stop();
-          failChatJob(
-            (e && e.message) || "Lost connection to the local HUGUR bridge while waiting for the response."
-          );
-        }
-      },
-    });
-    jobInfo.poller = poller;
+        finish();
+      })();
+    }
   });
 }
 
@@ -11268,7 +11702,7 @@ function appendUserMessage(text, attachments = [], turnMeta = null, options = {}
   }
 
   let attachmentsHtml = renderAttachmentsHtml(attachments);
-  const versionSwitcherHtml = renderVersionSwitcherHtml(turnMeta);
+  const versionSwitcherHtml = renderDagVersionSwitcherHtml(turnMeta);
 
   msg.innerHTML = `
     <div class="msg-header">
@@ -11475,6 +11909,34 @@ function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = []) {
     topicId: activeDagState.activeTopicId || "",
     historyOverride: ancestorHistory,
   });
+}
+
+function resetAssistantBubbleToLoading(id, isTeam = false) {
+  const msg = document.getElementById(id);
+  if (!msg) return null;
+  msg.classList.remove("msg-error-card");
+  const body = msg.querySelector(".msg-body");
+  if (!body) return msg;
+  if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
+    window.HugurOpenUIHost.unmountContainer(body);
+  }
+  const statusNote = isTeam ? "Reviewing codebase, planning WBS & synthesizing code..." : "Regenerating response...";
+  body.className = "msg-body loading-indicator";
+  body.innerHTML = `
+    <div class="loading-status-line">
+      <span class="dot-flashing"></span>
+      <span class="status-note-text">${statusNote}</span>
+    </div>
+    <button type="button" class="btn-cancel-generating" id="btn-cancel-${id}" title="Stop generation (Cancel)">
+      <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"></rect></svg>
+      <span>Stop</span>
+    </button>
+  `;
+  const btnCancel = body.querySelector(".btn-cancel-generating");
+  if (btnCancel) {
+    btnCancel.addEventListener("click", () => stopCurrentChatGeneration());
+  }
+  return msg;
 }
 
 function appendAssistantPlaceholder(id, isTeam = false, options = {}) {
@@ -11789,6 +12251,47 @@ function isResponseWorkflowWorthy(text, userPrompt = "", extra = {}) {
   return hasToolTrace || hasCodeFence || hasSteps || (hasCli && (hasBuildOrFix || aTxt.length >= 180));
 }
 
+function renderVersionSwitcherHtml(sessionMsgRef) {
+  if (!sessionMsgRef || !Array.isArray(sessionMsgRef.versions) || sessionMsgRef.versions.length <= 1) {
+    return "";
+  }
+  const total = sessionMsgRef.versions.length;
+  let idx = Number.isInteger(sessionMsgRef.activeVersionIndex) ? sessionMsgRef.activeVersionIndex : (total - 1);
+  if (idx < 0) idx = 0;
+  if (idx >= total) idx = total - 1;
+  return `
+    <div class="msg-version-switcher" role="group" aria-label="Response versions">
+      <button type="button" class="btn-version-nav btn-version-prev" title="Previous version" aria-label="Previous version" ${idx <= 0 ? "disabled" : ""}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+      </button>
+      <span class="version-counter">${idx + 1} / ${total}</span>
+      <button type="button" class="btn-version-nav btn-version-next" title="Next version" aria-label="Next version" ${idx >= total - 1 ? "disabled" : ""}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
+      </button>
+    </div>
+  `;
+}
+
+function bindVersionSwitcherActions(body, botMsgId, sessionMsgRef) {
+  if (!body || !sessionMsgRef || !Array.isArray(sessionMsgRef.versions) || sessionMsgRef.versions.length <= 1) return;
+  const switchTo = (delta) => {
+    const total = sessionMsgRef.versions.length;
+    const cur = Number.isInteger(sessionMsgRef.activeVersionIndex) ? sessionMsgRef.activeVersionIndex : (total - 1);
+    const next = cur + delta;
+    if (next < 0 || next >= total) return;
+    sessionMsgRef.activeVersionIndex = next;
+    syncRecordTopLevelFromVersion(sessionMsgRef, sessionMsgRef.versions[next]);
+    saveChatSessions(activeSessionId);
+    const curSes = chatSessions.find(s => s.id === activeSessionId);
+    if (curSes) rebuildChatHistoryFromSession(curSes);
+    renderAssistantSessionRecord(botMsgId, sessionMsgRef, { preserveScroll: true });
+  };
+  const btnPrev = body.querySelector(".btn-version-prev");
+  const btnNext = body.querySelector(".btn-version-next");
+  if (btnPrev) btnPrev.addEventListener("click", () => switchTo(-1));
+  if (btnNext) btnNext.addEventListener("click", () => switchTo(1));
+}
+
 let composerContextBarEventsBound = false;
 
 function formatInferenceTelemetry(telemetry) {
@@ -12014,6 +12517,10 @@ function syncComposerContextBarFromMessages(messages) {
 function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "", thinking = "", extra = {}) {
   const msg = (extra && extra.msgEl) || document.getElementById(id);
   if (!msg) return;
+  msg.classList.remove("msg-error-card");
+  if (extra && extra.sessionMsgRef) {
+    msg.dataset.sessionMsgId = ensureMessageId(extra.sessionMsgRef);
+  }
   const body = msg.querySelector(".msg-body");
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
     window.HugurOpenUIHost.unmountContainer(body);
@@ -12367,16 +12874,19 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     msg.setAttribute("data-edited", "false");
     msg.setAttribute("data-sibling-sig", "");
   }
-  const versionSwitcherHtml = renderVersionSwitcherHtml(turnMeta);
+  const hasLocalVersions = !!(extra && extra.sessionMsgRef && Array.isArray(extra.sessionMsgRef.versions) && extra.sessionMsgRef.versions.length > 1);
+  const versionSwitcherHtml = hasLocalVersions
+    ? renderVersionSwitcherHtml(extra.sessionMsgRef)
+    : renderDagVersionSwitcherHtml(turnMeta);
   const showSaveSkillBtn = !!(promptForRetry && isResponseWorkflowWorthy(text, promptForRetry, extra));
   const telemetryView = formatInferenceTelemetry(extra && extra.inference_telemetry);
   const telemetryHtml = telemetryView
     ? `<span class="msg-footer-telemetry" title="${escapeHtml(telemetryView.tooltip)}">${escapeHtml(telemetryView.text)}</span>`
     : "";
   html += `
-    <div class="msg-footer-actions">
+    <div class="msg-footer-actions${versionSwitcherHtml ? " has-version-switcher" : ""}">
       ${versionSwitcherHtml}
-      <div class="msg-footer-btn-group">
+      <div class="msg-footer-right msg-footer-btn-group">
         <button type="button" class="btn-msg-action btn-copy-msg" title="Copy response to clipboard">
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
           <span>Copy</span>
@@ -12525,7 +13035,11 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
           if (chkPc) chkPc.checked = true;
           if (btnAbort) btnAbort.classList.remove("hidden");
           syncChatOptionsUI();
-          regeneratePrompt(promptForRetry);
+          regeneratePrompt(promptForRetry, {
+            botMsgId: id,
+            sessionMsgRef: (extra && extra.sessionMsgRef) || null,
+            sessionMsgId: msg.dataset.sessionMsgId || "",
+          });
         } else {
           btnEnablePc.disabled = false;
         }
@@ -12547,7 +13061,9 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
 
   const btnRegen = body.querySelector(".btn-regenerate-msg");
   if (btnRegen) {
-    btnRegen.addEventListener("click", () => regenerateAssistantMessage(msg, promptForRetry));
+    btnRegen.addEventListener("click", () => regenerateAssistantMessage(msg, promptForRetry, {
+      sessionMsgRef: (extra && extra.sessionMsgRef) || null,
+    }));
   }
 
   const btnFork = body.querySelector(".btn-fork-msg");
@@ -12566,7 +13082,11 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     });
   }
 
-  bindVersionSwitcher(body, turnMeta);
+  if (hasLocalVersions) {
+    bindVersionSwitcherActions(body, id, extra && extra.sessionMsgRef);
+  } else {
+    bindVersionSwitcher(body, turnMeta);
+  }
 
   const btnSaveSkill = body.querySelector(".btn-save-chat-skill");
   if (btnSaveSkill && promptForRetry) {
@@ -12581,7 +13101,7 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     });
   }
 
-  if (!(extra && extra.skipScroll) && messagesList) {
+  if (!(extra && (extra.preserveScroll || extra.skipScroll)) && messagesList) {
     if (typeof _scrollMessagesListToBottom === "function") {
       _scrollMessagesListToBottom();
     } else {
@@ -12593,6 +13113,10 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
 function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
   const msg = (options && options.msgEl) || document.getElementById(id);
   if (!msg) return;
+  msg.classList.remove("msg-error-card");
+  if (options && options.sessionMsgRef) {
+    msg.dataset.sessionMsgId = ensureMessageId(options.sessionMsgRef);
+  }
   const body = msg.querySelector(".msg-body");
   body.classList.remove("loading-indicator");
   const turnMeta = (options && options.turnMeta) || null;
@@ -12612,7 +13136,7 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
 
   const promptForRetry = userPrompt || lastSentPrompt;
   const showTeamSaveSkill = !!(promptForRetry && (data.workflow_worthy !== false));
-  const versionSwitcherHtml = renderVersionSwitcherHtml(turnMeta);
+  const versionSwitcherHtml = typeof renderDagVersionSwitcherHtml === "function" ? renderDagVersionSwitcherHtml(turnMeta) : "";
   body.innerHTML = `
     <div class="chat-team-summary">
       <div class="chat-team-header">
@@ -12660,7 +13184,12 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
   }
   const btnRegen = body.querySelector(".btn-regenerate-msg");
   if (btnRegen) {
-    btnRegen.addEventListener("click", () => regeneratePrompt(promptForRetry));
+    btnRegen.addEventListener("click", () => regeneratePrompt(promptForRetry, {
+      botMsgId: id,
+      sessionMsgRef: (options && options.sessionMsgRef) || null,
+      sessionMsgId: msg.dataset.sessionMsgId || "",
+      isTeam: true,
+    }));
   }
   bindVersionSwitcher(body, turnMeta);
 
@@ -12677,7 +13206,7 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
     });
   }
 
-  if (!(options && options.skipScroll) && messagesList) {
+  if (!(options && (options.preserveScroll || options.skipScroll)) && messagesList) {
     if (typeof _scrollMessagesListToBottom === "function") {
       _scrollMessagesListToBottom();
     } else {
@@ -12731,6 +13260,10 @@ async function saveGeneratedImageAs(dataUrl, filename, btnEl) {
 function updateAssistantMessageImage(id, dataUrl, prompt, model, filename, options = {}) {
   const msg = (options && options.msgEl) || document.getElementById(id);
   if (!msg) return;
+  msg.classList?.remove("msg-error-card");
+  if (options && options.sessionMsgRef && msg.dataset) {
+    msg.dataset.sessionMsgId = ensureMessageId(options.sessionMsgRef);
+  }
   const body = msg.querySelector(".msg-body");
   body.classList.remove("loading-indicator");
   const safeDataUrl = sanitizeImageDataUrl(dataUrl);
@@ -12741,7 +13274,7 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename, optio
   if (turnMeta && typeof applyTurnMetaAttributes === "function") {
     applyTurnMetaAttributes(msg, turnMeta);
   }
-  const versionSwitcherHtml = typeof renderVersionSwitcherHtml === "function" ? renderVersionSwitcherHtml(turnMeta) : "";
+  const versionSwitcherHtml = typeof renderDagVersionSwitcherHtml === "function" ? renderDagVersionSwitcherHtml(turnMeta) : "";
 
   body.innerHTML = `
     <div class="chat-image-card">
@@ -12796,13 +13329,17 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename, optio
   }
   const btnRegen = body.querySelector(".btn-regenerate-msg");
   if (btnRegen) {
-    btnRegen.addEventListener("click", () => regeneratePrompt(`/image ${prompt}`));
+    btnRegen.addEventListener("click", () => regeneratePrompt(`/image ${prompt}`, {
+      botMsgId: id,
+      sessionMsgRef: (options && options.sessionMsgRef) || null,
+      sessionMsgId: msg.dataset.sessionMsgId || "",
+    }));
   }
   if (typeof bindVersionSwitcher === "function") {
     bindVersionSwitcher(body, turnMeta);
   }
 
-  if (!(options && options.skipScroll) && messagesList) {
+  if (!(options && (options.preserveScroll || options.skipScroll)) && messagesList) {
     if (typeof _scrollMessagesListToBottom === "function") {
       _scrollMessagesListToBottom();
     } else {
@@ -12815,6 +13352,9 @@ function formatFriendlyChatError(rawErr) {
   let msg = String(rawErr || "An unexpected error occurred.").trim();
   msg = msg.replace(/^(?:Error:\s*)+/i, "").replace(/^Image generation failed:\s*/i, "").trim();
   const low = msg.toLowerCase();
+  if (low.includes("excluded from chat history") || low.includes("local engine")) {
+    return msg;
+  }
   if (low.includes("ggml_cuda_init") || low.includes("load_backend:") || low.includes("ram graph capacity")) {
     return "Not enough free RAM/VRAM right now to run this heavy image model locally. Try clicking the RAM button (top-right) -> 'Optimize & Free Memory Now', switch to lighter 'sd-turbo', or enable Internet for Free Cloud FLUX.";
   }
@@ -12834,16 +13374,66 @@ function formatFriendlyChatError(rawErr) {
   return msg;
 }
 
-function updateAssistantError(id, errText, promptForRetry = "") {
+function dismissAssistantErrorCard(botMsgId, sessionMsgRef = null) {
+  const msg = document.getElementById(botMsgId);
+  const sessionMsgId = (sessionMsgRef && sessionMsgRef.id) || (msg && msg.dataset.sessionMsgId) || "";
+  const session = chatSessions.find(s => s.id === activeSessionId);
+
+  if (session && Array.isArray(session.messages)) {
+    let idx = sessionMsgRef ? session.messages.indexOf(sessionMsgRef) : -1;
+    if (idx === -1 && sessionMsgId) {
+      idx = session.messages.findIndex(m => m && m.id === sessionMsgId);
+    }
+    if (idx !== -1) {
+      const rec = session.messages[idx];
+      if (rec && Array.isArray(rec.versions) && rec.versions.length > 0) {
+        // Restore prior valid version if this was a failed regeneration of an existing answer
+        delete rec.status;
+        delete rec.errorText;
+        normalizeAssistantVersions(rec);
+        saveChatSessions(session.id);
+        rebuildChatHistoryFromSession(session);
+        renderAssistantSessionRecord(botMsgId, rec, { sessionId: session.id, preserveScroll: true });
+        return;
+      }
+      session.messages.splice(idx, 1);
+      session.updatedAt = new Date().toISOString();
+      saveChatSessions(session.id);
+      rebuildChatHistoryFromSession(session);
+    }
+  }
+
+  if (msg) {
+    if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
+      window.HugurOpenUIHost.unmountContainer(msg);
+    }
+    msg.remove();
+  }
+
+  if (session && (!session.messages || session.messages.length === 0)) {
+    loadSessionMessages(session);
+  }
+}
+
+function updateAssistantError(id, errText, promptForRetry = "", opts = {}) {
   if (messagesList && typeof messagesList.setAttribute === "function") {
     messagesList.setAttribute("aria-busy", "false");
   }
-  const msg = document.getElementById(id);
+  const msg = (opts && opts.msgEl) || document.getElementById(id);
   if (!msg) return;
-  msg.setAttribute("aria-busy", "false");
+  if (typeof msg.setAttribute === "function") {
+    msg.setAttribute("aria-busy", "false");
+  }
+  msg.classList?.add("msg-error-card");
+  if (opts && opts.sessionMsgRef && msg.dataset) {
+    msg.dataset.sessionMsgId = ensureMessageId(opts.sessionMsgRef);
+  }
   const body = msg.querySelector(".msg-body");
+  if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
+    window.HugurOpenUIHost.unmountContainer(body);
+  }
   body.classList.remove("loading-indicator");
-  const p = promptForRetry || lastSentPrompt;
+  const p = promptForRetry || (opts?.sessionMsgRef?.userPrompt) || lastSentPrompt;
   const friendly = formatFriendlyChatError(errText);
   if (window.HugurA11y && typeof window.HugurA11y.announceAlert === "function") {
     window.HugurA11y.announceAlert(`Assistant error: ${friendly}`);
@@ -12852,20 +13442,24 @@ function updateAssistantError(id, errText, promptForRetry = "") {
     <div class="friendly-error-card">
       <p class="error-text">${escapeHtml(friendly)}</p>
     </div>
-    ${p ? `
-      <div class="msg-footer-actions">
-        <button type="button" class="btn-msg-action btn-regenerate-msg" title="Retry this request">
-          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-          <span>Retry / Regenerate</span>
-        </button>
-      </div>
-    ` : ""}
+    <div class="msg-error-actions">
+      ${p ? `<button type="button" class="btn-error-retry" title="Retry this request">Retry</button>` : ""}
+      <button type="button" class="btn-error-dismiss" title="Dismiss this error card">Dismiss</button>
+    </div>
   `;
-  const btnRegen = body.querySelector(".btn-regenerate-msg");
-  if (btnRegen) {
-    btnRegen.addEventListener("click", () => regeneratePrompt(p));
+  const btnRetry = body.querySelector(".btn-error-retry");
+  if (btnRetry && p) {
+    btnRetry.addEventListener("click", () => regeneratePrompt(p, {
+      botMsgId: id,
+      sessionMsgRef: (opts && opts.sessionMsgRef) || null,
+      sessionMsgId: msg.dataset.sessionMsgId || "",
+    }));
   }
-  if (messagesList) {
+  const btnDismiss = body.querySelector(".btn-error-dismiss");
+  if (btnDismiss) {
+    btnDismiss.addEventListener("click", () => dismissAssistantErrorCard(id, (opts && opts.sessionMsgRef) || null));
+  }
+  if (!(opts && (opts.preserveScroll || opts.skipScroll)) && messagesList) {
     if (typeof _scrollMessagesListToBottom === "function") {
       _scrollMessagesListToBottom();
     } else {
@@ -21145,7 +21739,9 @@ function populateModelSelectors(models) {
           opt.selected = true;
           activeModel = mName;
           hasSelected = true;
-          activeDisplayLabel = `${mName} (${provTitle})`;
+          activeDisplayLabel = (isZeroKey && mName === prov.default_model)
+            ? provTitle
+            : `${mName} (${provTitle})`;
         }
         grpProv.appendChild(opt);
 
@@ -21543,6 +22139,9 @@ async function switchModel(modelName) {
         showToast(`Model switched to ${modelName}`, "success");
       }
       loadInstalledModels();
+      if (typeof updateZeroKeySetupBanner === "function") {
+        updateZeroKeySetupBanner();
+      }
     } else {
       _pendingPreloadModel = null;
       updateModelTriggerStatusBadge();
@@ -24414,6 +25013,451 @@ function initLiveEnvironmentTelemetry() {
 
 let preflightPollTimer = null;
 let preflightDismissed = false;
+let latestPreflightData = null;
+let zeroKeyAutoRegistered = false;
+let pendingZeroKeyPreset = null;
+let openOnlineConsentModalFn = null;
+
+function isZeroKeyOnlineConsented(pf) {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return false;
+  }
+  if (pf && pf.cloud && typeof pf.cloud.internet_enabled === "boolean") {
+    return Boolean(pf.cloud.internet_enabled);
+  }
+  return Boolean(typeof toggleInternet !== "undefined" && toggleInternet && toggleInternet.checked);
+}
+
+const ZERO_KEY_BANNER_DISMISSED_KEY = "hugur_zero_key_banner_dismissed";
+const ZERO_KEY_CLOUD_PRESETS = [
+  {
+    id: "kilo",
+    name: "Kilo Gateway",
+    shortLabel: "Kilo Gateway (Zero-Key)",
+    model_name: "nvidia/nemotron-3-super-120b-a12b:free",
+    provider_url: "https://api.kilo.ai/api/gateway/v1",
+    model_type: "chat",
+  },
+  {
+    id: "llm7",
+    name: "LLM7.io",
+    shortLabel: "LLM7.io (Zero-Key)",
+    model_name: "gpt-oss-20b",
+    provider_url: "https://api.llm7.io/v1",
+    model_type: "chat",
+  },
+  {
+    id: "ovh",
+    name: "OVH AI",
+    shortLabel: "OVH AI (Zero-Key)",
+    model_name: "Meta-Llama-3_3-70B-Instruct",
+    provider_url: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+    model_type: "chat",
+  },
+  {
+    id: "aihorde",
+    name: "AI Horde",
+    shortLabel: "AI Horde (Zero-Key)",
+    model_name: "koboldcpp/Mixtral-8x7B-Instruct-v0.1",
+    provider_url: "https://oai.aihorde.net/v1",
+    model_type: "chat",
+  },
+  {
+    id: "pollinations",
+    name: "Pollinations",
+    shortLabel: "Pollinations (Zero-Key)",
+    model_name: "openai",
+    provider_url: "https://text.pollinations.ai/openai",
+    model_type: "chat",
+  },
+];
+
+function findZeroKeyPresetForModel(modelName) {
+  const m = String(modelName || "").trim();
+  if (!m) return null;
+  const direct = ZERO_KEY_CLOUD_PRESETS.find((p) => p.model_name === m);
+  if (direct) return direct;
+  const providers = window.__cloudProviders || [];
+  const matchedProv = providers.find((p) => p.zero_key && Array.isArray(p.models) && p.models.includes(m));
+  if (matchedProv) {
+    const byId = ZERO_KEY_CLOUD_PRESETS.find((p) => p.id === matchedProv.id);
+    if (byId) return byId;
+    return {
+      id: matchedProv.id,
+      name: String(matchedProv.name || matchedProv.id || "Zero-Key Cloud").replace(/\s*\(Zero-Key.*\)$/i, ""),
+      shortLabel: matchedProv.name || `${matchedProv.id} (Zero-Key)`,
+      model_name: m,
+      provider_url: "",
+      model_type: "chat",
+    };
+  }
+  return null;
+}
+
+function getOllamaOsGuidance(pf) {
+  const ol = (pf && pf.ollama) || {};
+  if (ol.platform_label && ol.download_url) {
+    return {
+      platform: ol.platform || "desktop",
+      label: ol.platform_label,
+      downloadUrl: ol.download_url,
+      installCommand: ol.install_command || "",
+      installHint: ol.install_hint || `Install Ollama for ${ol.platform_label} to run local AI models offline.`,
+    };
+  }
+  const ua = (typeof navigator !== "undefined" ? `${navigator.platform || ""} ${navigator.userAgent || ""}` : "").toLowerCase();
+  if (ua.includes("linux")) {
+    return {
+      platform: "linux",
+      label: "Linux",
+      downloadUrl: "https://ollama.com/download/linux",
+      installCommand: "curl -fsSL https://ollama.com/install.sh | sh",
+      installHint: "Run the official Linux install script in your terminal or visit ollama.com/download/linux.",
+    };
+  }
+  if (ua.includes("mac") || ua.includes("darwin")) {
+    return {
+      platform: "macos",
+      label: "macOS",
+      downloadUrl: "https://ollama.com/download/mac",
+      installCommand: "brew install ollama",
+      installHint: "Download Ollama for macOS or run brew install ollama.",
+    };
+  }
+  return {
+    platform: "windows",
+    label: "Windows",
+    downloadUrl: "https://ollama.com/download/windows",
+    installCommand: "winget install Ollama.Ollama",
+    installHint: "Download the Ollama Windows installer or run winget install Ollama.Ollama.",
+  };
+}
+
+async function activateZeroKeyPreset(preset, { silent = false } = {}) {
+  if (!preset || !preset.model_name || !preset.provider_url) return false;
+  if (!isZeroKeyOnlineConsented(latestPreflightData)) {
+    if (!silent && typeof openOnlineConsentModalFn === "function") {
+      openOnlineConsentModalFn("zero_key_cloud", preset);
+    }
+    return false;
+  }
+  try {
+    const saveRes = await fetch(`${API_BASE}/api/cloud/save_model`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model_name: preset.model_name,
+        provider_url: preset.provider_url,
+        api_key: "",
+        model_type: preset.model_type || "chat",
+        provider: preset.id,
+      }),
+    });
+    const saveData = await saveRes.json().catch(() => ({}));
+    const isBuiltinZeroKey = (window.__cloudProviders || []).some((p) => p.id === preset.id && p.zero_key);
+    if ((!saveRes.ok || !saveData.success) && !isBuiltinZeroKey) {
+      if (!silent) {
+        showToast(saveData.error || `Failed to activate ${preset.name}.`, "error");
+      }
+      return false;
+    }
+
+    const switchRes = await fetch(`${API_BASE}/api/models/switch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: preset.model_name }),
+    });
+    const switchData = await switchRes.json().catch(() => ({}));
+    if (switchRes.ok && switchData.success) {
+      activeModel = preset.model_name;
+    }
+
+    await loadCloudModels();
+    if (headerModelSelect) {
+      headerModelSelect.value = preset.model_name;
+    }
+    populateModelSelectors(availableModels);
+    updateTriggerLabel(preset.shortLabel || `${preset.name} (Zero-Key)`);
+    updateChatPlaceholderForActiveModel();
+    updateVirtualModelsBarActive(activeModel);
+    updateZeroKeySetupBanner();
+    if (!silent) {
+      showToast(`Switched to ${preset.shortLabel || preset.name}`, "success", "Zero-Key Cloud");
+    }
+    return true;
+  } catch (err) {
+    console.warn("Zero-key preset activation warning:", err);
+    if (!silent) {
+      showToast(`Failed to switch provider: ${err.message}`, "error");
+    }
+    return false;
+  }
+}
+
+async function ensureZeroKeyFallbackOnStartup(pf) {
+  if (zeroKeyAutoRegistered) return;
+  const localModels = (pf && pf.models && Array.isArray(pf.models.installed))
+    ? pf.models.installed
+    : (availableModels || []);
+  if (localModels.length > 0) {
+    // Returning user with local Ollama models: select local model and keep banner hidden.
+    return;
+  }
+
+  if (!isZeroKeyOnlineConsented(pf)) {
+    return;
+  }
+
+  const configuredCloud = (window.__configuredCloudModels && window.__configuredCloudModels.length > 0)
+    ? window.__configuredCloudModels
+    : ((pf && pf.cloud && Array.isArray(pf.cloud.configured_models)) ? pf.cloud.configured_models : []);
+  const hasSavedCloudChat = configuredCloud.some((cm) => (cm.model_type || "chat").toLowerCase() === "chat");
+  const hasUserApiKeys = (window.__cloudProviders || []).some((p) => !p.zero_key && (p.key_count || 0) > 0);
+
+  if (hasSavedCloudChat || hasUserApiKeys) {
+    // Respect user's already-configured cloud model; ensure a valid model is selected if activeModel is still "auto".
+    if ((!activeModel || activeModel === "auto") && configuredCloud.length > 0) {
+      const firstChat = configuredCloud.find((cm) => (cm.model_type || "chat").toLowerCase() === "chat");
+      if (firstChat && firstChat.model_name) {
+        activeModel = firstChat.model_name;
+        populateModelSelectors(availableModels);
+      }
+    }
+    return;
+  }
+
+  zeroKeyAutoRegistered = true;
+  const defaultPreset = ZERO_KEY_CLOUD_PRESETS[0]; // Kilo Gateway
+  await activateZeroKeyPreset(defaultPreset, { silent: true });
+}
+
+function renderZeroKeyProviderPopover() {
+  const popover = document.getElementById("zero-key-provider-popover");
+  if (!popover) return;
+  popover.innerHTML = "";
+  const activePreset = findZeroKeyPresetForModel(activeModel);
+
+  ZERO_KEY_CLOUD_PRESETS.forEach((preset) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const isAct = Boolean(activePreset && activePreset.id === preset.id);
+    btn.className = `zero-key-provider-option${isAct ? " is-active" : ""}`;
+    btn.setAttribute("role", "menuitem");
+    btn.dataset.providerId = preset.id;
+
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = preset.shortLabel;
+    const metaSpan = document.createElement("span");
+    metaSpan.className = "zero-key-provider-meta";
+    metaSpan.textContent = isAct ? "Active" : preset.model_name;
+
+    btn.appendChild(nameSpan);
+    btn.appendChild(metaSpan);
+    btn.addEventListener("click", async () => {
+      closeZeroKeyProviderPopover();
+      await activateZeroKeyPreset(preset, { silent: false });
+    });
+    popover.appendChild(btn);
+  });
+
+  const divider = document.createElement("div");
+  divider.className = "zero-key-provider-divider";
+  popover.appendChild(divider);
+
+  const manageBtn = document.createElement("button");
+  manageBtn.type = "button";
+  manageBtn.className = "zero-key-provider-option";
+  manageBtn.setAttribute("role", "menuitem");
+  manageBtn.textContent = "Configure Custom Cloud Keys...";
+  manageBtn.addEventListener("click", () => {
+    closeZeroKeyProviderPopover();
+    if (typeof switchTab === "function") switchTab("cloud");
+  });
+  popover.appendChild(manageBtn);
+}
+
+function closeZeroKeyProviderPopover() {
+  const popover = document.getElementById("zero-key-provider-popover");
+  const trigger = document.getElementById("btn-banner-switch-provider");
+  if (popover) popover.classList.add("hidden");
+  if (trigger) trigger.setAttribute("aria-expanded", "false");
+}
+
+function updateZeroKeySetupBanner() {
+  const banner = document.getElementById("zero-key-setup-banner");
+  if (!banner) return;
+  const titleEl = document.getElementById("zero-key-banner-title");
+  const subtitleEl = document.getElementById("zero-key-banner-subtitle");
+  const setupBtn = document.getElementById("btn-banner-setup-local");
+  const switchBtn = document.getElementById("btn-banner-switch-provider");
+
+  const hasLocalModels = Array.isArray(availableModels) && availableModels.length > 0;
+  if (hasLocalModels) {
+    banner.classList.add("hidden");
+    banner.classList.remove("is-offline");
+    closeZeroKeyProviderPopover();
+    return;
+  }
+
+  const isOffline = !isZeroKeyOnlineConsented(latestPreflightData);
+
+  const osGuidance = getOllamaOsGuidance(latestPreflightData);
+
+  if (isOffline) {
+    banner.classList.remove("hidden");
+    banner.classList.add("is-offline");
+    if (titleEl) {
+      titleEl.textContent = `Offline Mode — Local Ollama Required (${osGuidance.label})`;
+    }
+    if (subtitleEl) {
+      subtitleEl.textContent = `Local-only default is active. Install Ollama for ${osGuidance.label} to chat privately offline, or opt in to Online Mode to use zero-key cloud providers.`;
+    }
+    if (setupBtn) {
+      setupBtn.textContent = `Install Ollama (${osGuidance.label})`;
+    }
+    if (switchBtn) {
+      switchBtn.textContent = "Enable Online Cloud...";
+      switchBtn.classList.remove("hidden");
+    }
+    closeZeroKeyProviderPopover();
+    return;
+  }
+
+  let isDismissed = false;
+  try {
+    isDismissed = localStorage.getItem(ZERO_KEY_BANNER_DISMISSED_KEY) === "1";
+  } catch (_) {}
+  if (isDismissed) {
+    banner.classList.add("hidden");
+    closeZeroKeyProviderPopover();
+    return;
+  }
+
+  const activePreset = findZeroKeyPresetForModel(activeModel);
+  const configuredCloud = window.__configuredCloudModels || [];
+  const hasCustomPaidKey = (window.__cloudProviders || []).some((p) => !p.zero_key && (p.key_count || 0) > 0);
+  const usingCustomNonZeroModel = !activePreset
+    && activeModel
+    && activeModel !== "auto"
+    && (configuredCloud.some((cm) => cm.model_name === activeModel && !ZERO_KEY_CLOUD_PRESETS.some((p) => p.id === cm.provider)) || hasCustomPaidKey);
+
+  if (usingCustomNonZeroModel) {
+    banner.classList.add("hidden");
+    closeZeroKeyProviderPopover();
+    return;
+  }
+
+  const displayPreset = activePreset || ZERO_KEY_CLOUD_PRESETS[0];
+  banner.classList.remove("hidden", "is-offline");
+  if (titleEl) {
+    titleEl.textContent = `Ready to chat on Zero-Key Cloud (${displayPreset.name})`;
+  }
+  if (subtitleEl) {
+    subtitleEl.textContent = `No API key or download needed. Prompts route via ${displayPreset.name} (free cloud) until local Ollama is installed.`;
+  }
+  if (setupBtn) {
+    const olRunning = Boolean(latestPreflightData && latestPreflightData.ollama && latestPreflightData.ollama.running);
+    setupBtn.textContent = olRunning ? "Download Local Model" : "Set Up Local AI";
+  }
+  if (switchBtn) {
+    switchBtn.textContent = "Switch Provider";
+    switchBtn.classList.remove("hidden");
+  }
+}
+
+function setupZeroKeySetupBanner() {
+  const setupBtn = document.getElementById("btn-banner-setup-local");
+  const switchBtn = document.getElementById("btn-banner-switch-provider");
+  const popover = document.getElementById("zero-key-provider-popover");
+  const dismissBtn = document.getElementById("btn-banner-dismiss");
+
+  if (setupBtn) {
+    setupBtn.addEventListener("click", async () => {
+      closeZeroKeyProviderPopover();
+      let pf = latestPreflightData;
+      try {
+        const res = await fetch(`${API_BASE}/api/system/preflight`);
+        const fresh = await res.json();
+        if (fresh && fresh.success) {
+          latestPreflightData = fresh;
+          pf = fresh;
+        }
+      } catch (_) {}
+
+      if (pf && pf.ollama && pf.ollama.running && ((pf.models && pf.models.count) || 0) === 0) {
+        showToast("Downloading llama3.2:3b in the background — you can keep chatting while it installs.", "info", "Local AI Setup");
+        pullModel("llama3.2:3b");
+        return;
+      }
+
+      if (pf && pf.success) {
+        showPreflightModal(pf, true);
+      } else {
+        const fallbackOs = getOllamaOsGuidance(null);
+        showPreflightModal({
+          success: true,
+          ready: false,
+          python: { version: "3.12", status: "healthy" },
+          ollama: {
+            installed: false,
+            running: false,
+            platform: fallbackOs.platform,
+            platform_label: fallbackOs.label,
+            download_url: fallbackOs.downloadUrl,
+            install_command: fallbackOs.installCommand,
+            install_hint: fallbackOs.installHint,
+          },
+          models: { count: 0, installed: [] },
+        }, true);
+      }
+    });
+  }
+
+  if (switchBtn && popover) {
+    switchBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!isZeroKeyOnlineConsented(latestPreflightData)) {
+        closeZeroKeyProviderPopover();
+        if (typeof openOnlineConsentModalFn === "function") {
+          openOnlineConsentModalFn("zero_key_cloud", ZERO_KEY_CLOUD_PRESETS[0]);
+        }
+        return;
+      }
+      const willOpen = popover.classList.contains("hidden");
+      if (willOpen) {
+        renderZeroKeyProviderPopover();
+        popover.classList.remove("hidden");
+        switchBtn.setAttribute("aria-expanded", "true");
+      } else {
+        closeZeroKeyProviderPopover();
+      }
+    });
+
+    document.addEventListener("click", (e) => {
+      if (!popover.classList.contains("hidden") && !popover.contains(e.target) && e.target !== switchBtn) {
+        closeZeroKeyProviderPopover();
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeZeroKeyProviderPopover();
+    });
+  }
+
+  if (dismissBtn) {
+    dismissBtn.addEventListener("click", () => {
+      try {
+        localStorage.setItem(ZERO_KEY_BANNER_DISMISSED_KEY, "1");
+      } catch (_) {}
+      const banner = document.getElementById("zero-key-setup-banner");
+      if (banner) banner.classList.add("hidden");
+      closeZeroKeyProviderPopover();
+    });
+  }
+
+  window.addEventListener("online", updateZeroKeySetupBanner);
+  window.addEventListener("offline", updateZeroKeySetupBanner);
+}
+
 let preflightRequestInFlight = null;
 
 function fetchSystemPreflight() {
@@ -24478,13 +25522,16 @@ registerVisibilityListener((hidden) => {
   }
 });
 
-// 10. Startup Preflight Check
-async function checkStartupPreflight(deferModal = false) {
+// 10. Startup Preflight Check (non-blocking; modal only opens on explicit user request)
+async function checkStartupPreflight(deferModal = true) {
   try {
     const data = await fetchSystemPreflight();
+    if (data && data.success) {
+      latestPreflightData = data;
+    }
     if (data.success && data.models) {
-      if (!deferModal && !preflightDismissed && (!data.ready || (data.ollama && !data.ollama.running))) {
-        showPreflightModal(data);
+      if (!deferModal && !preflightDismissed) {
+        showPreflightModal(data, true);
       }
       availableModels = data.models.installed || [];
       renderInstalledModels(availableModels);
@@ -24497,6 +25544,7 @@ async function checkStartupPreflight(deferModal = false) {
           freeDisplay.textContent = `${data.models.storage.free_gb} GB Free (${data.models.storage.drive})`;
         }
       }
+      updateZeroKeySetupBanner();
     }
     return data;
   } catch (err) {
@@ -24505,8 +25553,14 @@ async function checkStartupPreflight(deferModal = false) {
   }
 }
 
-function showPreflightModal(data) {
+function showPreflightModal(data, forceOpen = false) {
+  if (forceOpen) {
+    preflightDismissed = false;
+  }
   if (preflightDismissed) return;
+  if (data && data.success) {
+    latestPreflightData = data;
+  }
   preflightStatusItems.innerHTML = "";
 
   const pyItem = document.createElement("div");
@@ -24514,7 +25568,7 @@ function showPreflightModal(data) {
   pyItem.innerHTML = `
     <div class="preflight-item-info">
       <span class="preflight-item-title">Python Runtime</span>
-      <span class="preflight-item-detail">v${data.python.version}</span>
+      <span class="preflight-item-detail">v${escapeHtml(String(data.python?.version || "3.12"))}</span>
     </div>
     <span class="preflight-badge healthy">Ready</span>
   `;
@@ -24522,17 +25576,38 @@ function showPreflightModal(data) {
 
   const olItem = document.createElement("div");
   olItem.className = "preflight-item";
-  const olHealthy = data.ollama.running;
+  const olHealthy = Boolean(data.ollama && data.ollama.running);
+  const olInstalled = Boolean(data.ollama && data.ollama.installed);
   olItem.innerHTML = `
     <div class="preflight-item-info">
       <span class="preflight-item-title">Ollama Local Engine</span>
-      <span class="preflight-item-detail">${olHealthy ? "127.0.0.1:11434 Active" : (data.ollama.installed ? "Service Starting... (Checking localhost:11434)" : "Not Installed")}</span>
+      <span class="preflight-item-detail">${olHealthy ? "127.0.0.1:11434 Active" : (olInstalled ? "Service Starting... (Checking localhost:11434)" : "Not Installed")}</span>
     </div>
-    <span class="preflight-badge ${olHealthy ? 'healthy' : (data.ollama.installed ? 'warning' : 'error')}">
-      ${olHealthy ? 'Online' : (data.ollama.installed ? 'Standby' : 'Missing')}
+    <span class="preflight-badge ${olHealthy ? 'healthy' : (olInstalled ? 'warning' : 'error')}">
+      ${olHealthy ? 'Online' : (olInstalled ? 'Standby' : 'Missing')}
     </span>
   `;
   preflightStatusItems.appendChild(olItem);
+
+  if (data.cloud) {
+    const cloudItem = document.createElement("div");
+    cloudItem.className = "preflight-item";
+    const cloudReady = Boolean(data.cloud.has_cloud_chat);
+    const zkCount = Array.isArray(data.cloud.zero_key_providers) ? data.cloud.zero_key_providers.length : 0;
+    const cloudDetail = !data.cloud.internet_enabled
+      ? "Offline Air-Gap Mode active"
+      : `${zkCount} built-in zero-key provider${zkCount === 1 ? "" : "s"} available`;
+    cloudItem.innerHTML = `
+      <div class="preflight-item-info">
+        <span class="preflight-item-title">Zero-Key Cloud Fallback</span>
+        <span class="preflight-item-detail">${escapeHtml(cloudDetail)}</span>
+      </div>
+      <span class="preflight-badge ${cloudReady ? 'healthy' : 'warning'}">
+        ${cloudReady ? 'Ready' : 'Offline'}
+      </span>
+    `;
+    preflightStatusItems.appendChild(cloudItem);
+  }
 
   if (data.hardware) {
     const hwItem = document.createElement("div");
@@ -24541,7 +25616,7 @@ function showPreflightModal(data) {
     hwItem.innerHTML = `
       <div class="preflight-item-info">
         <span class="preflight-item-title">System & Hardware</span>
-        <span class="preflight-item-detail">${escapeHtml(data.hardware.cpu || 'CPU')} &bull; ${escapeHtml(gpuName)} &bull; ${data.hardware.ram_total_gb || 16} GB RAM</span>
+        <span class="preflight-item-detail">${escapeHtml(data.hardware.cpu || 'CPU')} &bull; ${escapeHtml(gpuName)} &bull; ${escapeHtml(String(data.hardware.ram_total_gb || 16))} GB RAM</span>
       </div>
       <span class="preflight-badge healthy">Detected</span>
     `;
@@ -24550,7 +25625,7 @@ function showPreflightModal(data) {
 
   const mdItem = document.createElement("div");
   mdItem.className = "preflight-item";
-  const mdCount = data.models.count || 0;
+  const mdCount = (data.models && data.models.count) || 0;
   mdItem.innerHTML = `
     <div class="preflight-item-info">
       <span class="preflight-item-title">Local AI Models</span>
@@ -24562,14 +25637,34 @@ function showPreflightModal(data) {
   `;
   preflightStatusItems.appendChild(mdItem);
 
-  if (!data.ollama.installed) {
+  const osGuidance = getOllamaOsGuidance(data);
+  const safeDownloadUrl = sanitizeUrl(osGuidance.downloadUrl) || "https://ollama.com/download";
+
+  if (!olInstalled) {
     preflightActionBox.classList.remove("hidden");
-    preflightActionText.textContent = "Ollama is required to run local AI models privately on your device.";
+    preflightActionText.textContent = `Ollama is required to run local AI models privately on your ${osGuidance.label} device. ${osGuidance.installHint}`;
+    const cmdRowHtml = osGuidance.installCommand
+      ? `
+        <div class="preflight-cmd-row">
+          <code id="preflight-ollama-cmd">${escapeHtml(osGuidance.installCommand)}</code>
+          <button type="button" class="btn btn-secondary btn-xs" id="btn-preflight-copy-cmd">Copy</button>
+        </div>
+      `
+      : "";
     preflightActionButtons.innerHTML = `
-      <a href="https://ollama.com/download/windows" target="_blank" class="btn btn-primary btn-sm">
-        ${SVG_ICONS.globe} Download Ollama for Windows
+      <a href="${escapeHtml(safeDownloadUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
+        ${SVG_ICONS.globe} Download Ollama for ${escapeHtml(osGuidance.label)}
       </a>
+      ${cmdRowHtml}
     `;
+    document.getElementById("btn-preflight-copy-cmd")?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(osGuidance.installCommand);
+        showToast(`Copied ${osGuidance.label} Ollama install command.`, "success");
+      } catch (_) {
+        showToast(osGuidance.installCommand, "info", "Install Command");
+      }
+    });
     stopPreflightPolling();
   } else if (!olHealthy) {
     // Ollama is installed but starting/standby: poll automatically and provide manual start trigger
@@ -24589,13 +25684,13 @@ function showPreflightModal(data) {
       try {
         const res = await fetch(`${API_BASE}/api/system/preflight`);
         const updated = await res.json();
-        if (updated.success) showPreflightModal(updated);
+        if (updated.success) showPreflightModal(updated, true);
       } catch (_) {}
     });
     startPreflightPolling();
   } else if (mdCount === 0) {
     preflightActionBox.classList.remove("hidden");
-    preflightActionText.textContent = "No local models are currently installed. We recommend installing Meta Llama 3.2 3B (2.0 GB) for fast, lightweight local reasoning.";
+    preflightActionText.textContent = "No local models are currently installed. Download Meta Llama 3.2 3B (2.0 GB) in the background while you keep chatting.";
     preflightActionButtons.innerHTML = `
       <button type="button" class="btn btn-primary btn-sm" id="btn-preflight-pull-llama">
         ${SVG_ICONS.cpu} Download llama3.2:3b (Recommended)
@@ -24603,7 +25698,7 @@ function showPreflightModal(data) {
     `;
     document.getElementById("btn-preflight-pull-llama")?.addEventListener("click", () => {
       dismissPreflightModal();
-      switchTab("models");
+      showToast("Downloading llama3.2:3b in the background — chat remains usable.", "info", "Local AI Setup");
       pullModel("llama3.2:3b");
     });
     stopPreflightPolling();
@@ -24613,11 +25708,11 @@ function showPreflightModal(data) {
   }
 
   if (btnDismissPreflight) {
-    if (olHealthy) {
-      btnDismissPreflight.textContent = "Launch HUGUR Studio";
+    if (olHealthy || data.ready) {
+      btnDismissPreflight.textContent = "Continue to HUGUR Studio";
       btnDismissPreflight.className = "btn btn-primary";
     } else {
-      btnDismissPreflight.textContent = "Launch Anyway";
+      btnDismissPreflight.textContent = "Close";
       btnDismissPreflight.className = "btn btn-secondary";
     }
   }
@@ -24789,6 +25884,20 @@ function setupSettings() {
   document.getElementById("btn-refresh-diagnostics")?.addEventListener("click", () => {
     loadDoctorTelemetry({ fresh: true });
     showToast("System diagnostics refreshed!", "info");
+  });
+
+  document.getElementById("btn-open-preflight-modal")?.addEventListener("click", async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/system/preflight`);
+      const data = await res.json();
+      if (data && data.success) {
+        showPreflightModal(data, true);
+      } else {
+        showToast("Unable to load system preflight diagnostics.", "error");
+      }
+    } catch (err) {
+      showToast(`Preflight check failed: ${err.message}`, "error");
+    }
   });
 
   document.getElementById("btn-view-live-logs")?.addEventListener("click", () => {
@@ -27538,14 +28647,110 @@ document.addEventListener("click", (e) => {
   }
 });
 
-function regeneratePrompt(promptToRetry) {
-  const p = promptToRetry || lastSentPrompt;
-  if (!p) {
+function regeneratePrompt(promptOrTarget, targetOpts = {}) {
+  if (isSessionGenerating(activeSessionId)) {
+    showToast("Please wait or stop current generation before regenerating", "info");
+    return;
+  }
+
+  let promptHint = "";
+  let opts = targetOpts || {};
+  if (promptOrTarget && typeof promptOrTarget === "object") {
+    opts = promptOrTarget;
+    promptHint = opts.prompt || opts.promptToRetry || "";
+  } else {
+    promptHint = String(promptOrTarget || "");
+  }
+
+  const session = chatSessions.find(s => s.id === activeSessionId);
+  const messages = (session && Array.isArray(session.messages)) ? session.messages : [];
+
+  let targetIdx = -1;
+  if (typeof opts.msgIndex === "number" && opts.msgIndex >= 0 && opts.msgIndex < messages.length) {
+    targetIdx = opts.msgIndex;
+  }
+  if (targetIdx === -1 && opts.sessionMsgRef) {
+    targetIdx = messages.indexOf(opts.sessionMsgRef);
+  }
+  if (targetIdx === -1 && opts.sessionMsgId) {
+    targetIdx = messages.findIndex(m => m && m.id === opts.sessionMsgId);
+  }
+  if (targetIdx === -1 && opts.botMsgId) {
+    const el = document.getElementById(opts.botMsgId);
+    const sid = el?.dataset?.sessionMsgId;
+    if (sid) {
+      targetIdx = messages.findIndex(m => m && m.id === sid);
+    }
+  }
+  if (targetIdx === -1 && messages.length > 0 && !opts.botMsgId) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i] && messages[i].role === "assistant") {
+        targetIdx = i;
+        break;
+      }
+    }
+  }
+
+  const targetRecord = targetIdx >= 0 ? messages[targetIdx] : (opts.sessionMsgRef || null);
+  const targetMsgId = targetRecord ? ensureMessageId(targetRecord) : (opts.sessionMsgId || "");
+
+  // Locate the preceding user message for this turn
+  let userIdx = -1;
+  const searchStart = targetIdx > 0 ? (targetIdx - 1) : (messages.length - 1);
+  for (let i = searchStart; i >= 0; i--) {
+    if (messages[i] && messages[i].role === "user") {
+      userIdx = i;
+      break;
+    }
+  }
+  const userRecord = userIdx >= 0 ? messages[userIdx] : null;
+  const promptToSend = promptHint || (targetRecord && targetRecord.userPrompt) || (userRecord && userRecord.text) || lastSentPrompt;
+
+  if (!promptToSend) {
     showToast("No previous instruction to regenerate", "info");
     return;
   }
-  chatInput.value = p;
-  chatForm.dispatchEvent(new Event("submit"));
+
+  // Strictly build history from messages before the target turn
+  const historyCutoff = userIdx >= 0 ? userIdx : (targetIdx >= 0 ? targetIdx : messages.length);
+  const effectiveHistory = buildCleanHistoryFromMessages(messages, historyCutoff);
+  const attachments = (userRecord && Array.isArray(userRecord.attachments)) ? userRecord.attachments : [];
+  const isTeam = typeof opts.isTeam === "boolean" ? opts.isTeam : !!(targetRecord && targetRecord.is_team) || !!(toggleTeamMode && toggleTeamMode.checked);
+
+  // Locate or reuse existing assistant bubble DOM element
+  let botMsgId = opts.botMsgId || "";
+  let botMsgEl = botMsgId ? document.getElementById(botMsgId) : null;
+  if (!botMsgEl && targetMsgId && messagesList) {
+    botMsgEl = messagesList.querySelector(`.message.assistant[data-session-msg-id="${targetMsgId}"]`);
+    if (botMsgEl) {
+      if (!botMsgEl.id) botMsgEl.id = "msg-" + Date.now();
+      botMsgId = botMsgEl.id;
+    }
+  }
+  if (!botMsgEl && messagesList) {
+    const allBotEls = messagesList.querySelectorAll(".message.assistant:not(.welcome)");
+    if (allBotEls.length > 0) {
+      botMsgEl = allBotEls[allBotEls.length - 1];
+      if (!botMsgEl.id) botMsgEl.id = "msg-" + Date.now();
+      botMsgId = botMsgEl.id;
+    }
+  }
+
+  if (botMsgEl) {
+    resetAssistantBubbleToLoading(botMsgId, isTeam);
+  } else {
+    botMsgId = "msg-" + Date.now();
+    appendAssistantPlaceholder(botMsgId, isTeam);
+  }
+
+  lastSentPrompt = promptToSend;
+  dispatchChatRequest(promptToSend, botMsgId, attachments, userRecord, isTeam, {
+    isRegenerate: true,
+    targetSessionId: activeSessionId,
+    targetMsgRef: targetRecord,
+    targetMsgId: targetMsgId,
+    effectiveHistory,
+  });
 }
 
 
