@@ -2754,7 +2754,7 @@ function handleOnlineConsentCancel() {
     Boolean(toggleInternet && toggleInternet.checked),
     Boolean(toggleFactcheck && toggleFactcheck.checked)
   );
-  syncChatOptionsUI();
+  if (typeof syncChatOptionsUI === "function") syncChatOptionsUI();
   if (typeof updateZeroKeySetupBanner === "function") {
     updateZeroKeySetupBanner();
   }
@@ -2824,7 +2824,7 @@ async function applyFactcheckState(val) {
     if (toggleFactcheck) toggleFactcheck.checked = isFactcheckNow;
     const isOnlineNow = Boolean(toggleInternet && toggleInternet.checked);
     updateComposerPrivacyBar(isOnlineNow, isFactcheckNow);
-    syncChatOptionsUI();
+    if (typeof syncChatOptionsUI === "function") syncChatOptionsUI();
     if (data.success) {
       showToast(`Live Fact-Checking engine ${isFactcheckNow ? "enabled" : "disabled"}`, "info");
       if (typeof invalidateSkillsCache === "function") invalidateSkillsCache();
@@ -2852,7 +2852,7 @@ async function applyInternetState(val) {
     if (toggleInternet) toggleInternet.checked = isNowOnline;
 
     updateInternetUIState(isNowOnline, data.active_model, isFactcheckNow);
-    syncChatOptionsUI();
+    if (typeof syncChatOptionsUI === "function") syncChatOptionsUI();
 
     if (isNowOnline) {
       showToast("Real-Time Internet grounding and cloud models enabled.", "info", "Internet Online");
@@ -2930,7 +2930,7 @@ function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
       }
     }
   }
-  syncChatOptionsUI();
+  if (typeof syncChatOptionsUI === "function") syncChatOptionsUI();
 
   // 1b. Composer outbound privacy status strip
   updateComposerPrivacyBar(isOnline, effectiveFactcheck);
