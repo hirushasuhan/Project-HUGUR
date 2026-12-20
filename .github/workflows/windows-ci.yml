@@ -209,6 +209,8 @@ jobs:
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: 1.100.1
 
       - name: Build Release Rust Core Binary
         working-directory: core
@@ -346,6 +348,7 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: 1.100.1
           components: rustfmt, clippy
 
       - name: Set up Python for conformance drift check
@@ -482,6 +485,8 @@ jobs:
 
       - name: Set up Rust toolchain for Linux Differential Gate
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: 1.100.1
 
       - name: Build Release Rust Core Binary on Linux
         working-directory: core
@@ -598,6 +603,8 @@ jobs:
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: 1.100.1
 
       - name: Build Release Rust Binaries (pai-core, hugur-core, pai-launcher)
         working-directory: core
