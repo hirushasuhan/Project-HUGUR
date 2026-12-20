@@ -182,6 +182,31 @@ class TestCIGateRunnerValidation(unittest.TestCase):
         self.assertTrue(ok, msg)
         self.assertIn("SUCCESS", msg)
 
+    def test_full_suite_allows_optional_playwright_skips_on_linux_and_win32(self):
+        for plat in ("linux", "win32"):
+            res = _make_result(
+                tests_run=1096,
+                skipped=[
+                    (
+                        "test_desktop_accessibility.TestDesktopAccessibility.test_browser_keyboard_model_select_sessions_and_file_tree",
+                        "playwright is not installed in this environment",
+                    ),
+                    (
+                        "test_desktop_accessibility.TestDesktopAccessibility.test_browser_keyboard_model_select_sessions_and_file_tree",
+                        "Chromium unavailable for Playwright",
+                    ),
+                ],
+            )
+            ok, msg = ci_gate_runner.validate_test_result(
+                res,
+                gate_label=f"Full test suite ({plat})",
+                min_tests=ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"][plat],
+                allowed_skips=ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS[plat],
+                allow_any_skips=True,
+            )
+            self.assertTrue(ok, f"{plat}: {msg}")
+            self.assertIn("SUCCESS", msg)
+
     def test_sub_floor_test_count_fails(self):
         res = _make_result(tests_run=44)
         ok, msg = ci_gate_runner.validate_test_result(
