@@ -315,14 +315,26 @@ const chatDropOverlay = document.getElementById("chat-drop-overlay");
 // Chat History & Saved Sessions DOM
 const chatHistorySidebar = document.getElementById("chat-history-sidebar");
 const btnNewChat = document.getElementById("btn-new-chat");
+const chatHistorySearchInput = document.getElementById("chat-history-search");
+const btnClearChatSearch = document.getElementById("btn-clear-chat-search");
 const chatHistoryList = document.getElementById("chat-history-list");
+const btnExportAllHistory = document.getElementById("btn-export-all-history");
 const btnClearAllHistory = document.getElementById("btn-clear-all-history");
 const btnToggleChatHistory = document.getElementById("btn-toggle-chat-history");
+const chatSessionIndicator = document.getElementById("chat-session-indicator");
 const currentChatTitle = document.getElementById("current-chat-title");
+const btnExportCurrentChat = document.getElementById("btn-export-current-chat");
+const chatHeaderExportMenu = document.getElementById("chat-header-export-menu");
 
 let currentChatAttachments = [];
 let chatSessions = [];
 let activeSessionId = null;
+let chatHistorySearchQuery = "";
+let editingSessionId = null;
+let activeRowExportMenu = null;
+let activeRowExportRow = null;
+let lastSidebarClickId = null;
+let lastSidebarClickAt = 0;
 
 // Projects DOM
 const createProjectForm = document.getElementById("create-project-form");
@@ -882,6 +894,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   };
   const startupTasks = Promise.allSettled([
+    ensureChatHistoryReady(),
     checkStartupPreflight(true).then((pf) => {
       deferredPreflight = pf;
       if (startupWindowRevealed) {
@@ -4439,34 +4452,673 @@ function initDocumentsDrawer() {
 }
 
 // ==========================================================================
-// Chat History & Saved Conversation Sessions Engine
+// Chat History & Saved Conversation Sessions Engine (IndexedDB: hugur_chat_db)
 // ==========================================================================
 
-function initChatHistory() {
-  loadChatDrafts();
-  try {
-    const raw = localStorage.getItem("pai_chat_sessions");
-    if (raw) {
-      chatSessions = JSON.parse(raw);
+const CHAT_DB_NAME = "hugur_chat_db";
+const CHAT_DB_VERSION = 1;
+const CHAT_STORE_META = "session_meta";
+const CHAT_STORE_MESSAGES = "session_messages";
+const LEGACY_CHAT_SESSIONS_KEY = "pai_chat_sessions";
+const LEGACY_TOMBSTONES_KEY = "pai_chat_legacy_tombstones";
+const ACTIVE_CHAT_SESSION_KEY = "pai_active_chat_session_id";
+const FALLBACK_ACTIVE_SESSION_KEY = "pai_active_chat_session_fallback";
+const CHAT_SAVE_DEBOUNCE_MS = 250;
+
+let chatHistoryReadyPromise = null;
+let chatHistoryLifecycleBound = false;
+
+const chatHistoryStore = (() => {
+  let dbPromise = null;
+  let cachedDb = null;
+  let fallbackMode = false;
+  const memoryMeta = new Map();
+  const memoryMessages = new Map();
+  const dirtySessionIds = new Set();
+  let debounceTimer = null;
+  let pendingFlushPromise = Promise.resolve();
+  let mutationSeq = 0;
+  let lastClearSeq = 0;
+  const deletedSessionSeq = new Map();
+  let inFlightDestructiveOps = 0;
+  let lastErrorToastAt = 0;
+
+  function reportStorageError(action, err) {
+    const detail = err && err.message ? err.message : String(err || "Unknown storage error");
+    console.warn(`[ChatHistoryStore] ${action} failed:`, err);
+    const now = Date.now();
+    if (typeof showToast === "function" && now - lastErrorToastAt > 2000) {
+      lastErrorToastAt = now;
+      showToast(`Chat history ${action} failed: ${detail}`, "error");
     }
-  } catch (e) {
-    console.warn("Could not read stored chat sessions:", e);
-    chatSessions = [];
   }
 
-  const savedActiveId = localStorage.getItem("pai_active_chat_session_id");
-  if (!chatSessions || chatSessions.length === 0) {
-    createNewChatSession(false);
-  } else {
-    const found = chatSessions.find(s => s.id === savedActiveId);
-    if (found) {
-      activeSessionId = found.id;
-      loadSessionMessages(found);
-    } else {
-      activeSessionId = chatSessions[0].id;
-      loadSessionMessages(chatSessions[0]);
+  function hasLegacyRecoveryKey() {
+    try {
+      return localStorage.getItem(LEGACY_CHAT_SESSIONS_KEY) !== null;
+    } catch (_) {
+      return false;
     }
-    restoreChatDraftForSession(activeSessionId);
+  }
+
+  function readLegacyTombstones() {
+    try {
+      const raw = localStorage.getItem(LEGACY_TOMBSTONES_KEY);
+      if (!raw) return { clearedAll: false, deletedIds: new Set() };
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") {
+        return { clearedAll: false, deletedIds: new Set() };
+      }
+      const deletedIds = new Set(
+        Array.isArray(parsed.deletedIds)
+          ? parsed.deletedIds.filter((id) => typeof id === "string" && id.length > 0)
+          : []
+      );
+      return {
+        clearedAll: parsed.clearedAll === true,
+        deletedIds,
+      };
+    } catch (_) {
+      return { clearedAll: false, deletedIds: new Set() };
+    }
+  }
+
+  function writeLegacyTombstones(tombstones) {
+    try {
+      localStorage.setItem(
+        LEGACY_TOMBSTONES_KEY,
+        JSON.stringify({
+          clearedAll: Boolean(tombstones.clearedAll),
+          deletedIds: tombstones.clearedAll ? [] : Array.from(tombstones.deletedIds),
+        })
+      );
+    } catch (err) {
+      reportStorageError("tombstone save", err);
+    }
+  }
+
+  function recordLegacyDeletedSession(sessionId) {
+    if (!sessionId || !hasLegacyRecoveryKey()) return;
+    const tombstones = readLegacyTombstones();
+    if (tombstones.clearedAll) return;
+    tombstones.deletedIds.add(sessionId);
+    writeLegacyTombstones(tombstones);
+  }
+
+  function recordLegacyClearedAll() {
+    if (!hasLegacyRecoveryKey()) return;
+    writeLegacyTombstones({ clearedAll: true, deletedIds: new Set() });
+  }
+
+  function clearLegacyTombstones() {
+    try {
+      localStorage.removeItem(LEGACY_TOMBSTONES_KEY);
+    } catch (_) {}
+  }
+
+  function cleanupLegacyLocalStorageKeys() {
+    try {
+      localStorage.removeItem(LEGACY_CHAT_SESSIONS_KEY);
+    } catch (err) {
+      reportStorageError("legacy cleanup", err);
+      return false;
+    }
+    if (hasLegacyRecoveryKey()) {
+      return false;
+    }
+    clearLegacyTombstones();
+    return true;
+  }
+
+  function filterLegacySessionsWithTombstones(validSessions, tombstones = readLegacyTombstones()) {
+    if (tombstones.clearedAll) return [];
+    if (tombstones.deletedIds.size === 0) return validSessions;
+    return validSessions.filter((s) => !tombstones.deletedIds.has(s.id));
+  }
+
+  function hydrateFallbackActiveSession(tombstones = readLegacyTombstones()) {
+    try {
+      const rawFallback = localStorage.getItem(FALLBACK_ACTIVE_SESSION_KEY);
+      if (!rawFallback) return;
+      const parsed = JSON.parse(rawFallback);
+      if (!parsed || typeof parsed !== "object" || typeof parsed.id !== "string" || !parsed.id) {
+        return;
+      }
+      if (tombstones && tombstones.deletedIds.has(parsed.id)) {
+        return;
+      }
+      memoryMeta.set(parsed.id, toMetaRecord(parsed));
+      memoryMessages.set(parsed.id, Array.isArray(parsed.messages) ? parsed.messages : []);
+    } catch (_) {}
+  }
+
+  function isWriteStillValid(sessionId, writeSeq) {
+    if (!sessionId) return false;
+    if (lastClearSeq > writeSeq) return false;
+    const delSeq = deletedSessionSeq.get(sessionId) || 0;
+    if (delSeq > writeSeq) return false;
+    return chatSessions.some((s) => s && s.id === sessionId);
+  }
+
+  function toMetaRecord(session) {
+    return {
+      id: session.id,
+      title: session.title || "New Conversation",
+      createdAt: session.createdAt || new Date().toISOString(),
+      updatedAt: session.updatedAt || session.createdAt || new Date().toISOString(),
+      pinned: Boolean(session.pinned),
+      titleEdited: Boolean(session.titleEdited),
+    };
+  }
+
+  function sortSessionMetas(metas) {
+    return metas.sort((a, b) => {
+      const ta = Date.parse(a.updatedAt || a.createdAt || 0) || 0;
+      const tb = Date.parse(b.updatedAt || b.createdAt || 0) || 0;
+      return tb - ta;
+    });
+  }
+
+  function sanitizeMessagesForStorage(messages) {
+    if (!Array.isArray(messages)) return [];
+    if (typeof stripAttachmentForStorage !== "function") return messages;
+    return messages.map((m) => {
+      if (!m || !Array.isArray(m.attachments) || m.attachments.length === 0) return m;
+      return {
+        ...m,
+        attachments: m.attachments.map((att) => stripAttachmentForStorage(att)),
+      };
+    });
+  }
+
+  function saveActiveSessionFallback(session) {
+    if (!session) return;
+    try {
+      const payload = {
+        ...toMetaRecord(session),
+        messages: sanitizeMessagesForStorage(session.messages),
+      };
+      localStorage.setItem(FALLBACK_ACTIVE_SESSION_KEY, JSON.stringify(payload));
+    } catch (err) {
+      reportStorageError("fallback save", err);
+    }
+  }
+
+  function openDb() {
+    if (fallbackMode) return Promise.resolve(null);
+    if (cachedDb) return Promise.resolve(cachedDb);
+    if (dbPromise) return dbPromise;
+
+    if (typeof indexedDB === "undefined" || !indexedDB || typeof indexedDB.open !== "function") {
+      fallbackMode = true;
+      return Promise.resolve(null);
+    }
+
+    dbPromise = new Promise((resolve) => {
+      try {
+        const req = indexedDB.open(CHAT_DB_NAME, CHAT_DB_VERSION);
+        req.onupgradeneeded = (event) => {
+          const db = event.target.result;
+          if (!db.objectStoreNames.contains(CHAT_STORE_META)) {
+            db.createObjectStore(CHAT_STORE_META, { keyPath: "id" });
+          }
+          if (!db.objectStoreNames.contains(CHAT_STORE_MESSAGES)) {
+            db.createObjectStore(CHAT_STORE_MESSAGES, { keyPath: "sessionId" });
+          }
+        };
+        req.onsuccess = (event) => {
+          const db = event.target.result;
+          cachedDb = db;
+          db.onversionchange = () => {
+            try { db.close(); } catch (_) {}
+            cachedDb = null;
+            dbPromise = null;
+          };
+          resolve(db);
+        };
+        req.onerror = () => {
+          fallbackMode = true;
+          cachedDb = null;
+          dbPromise = null;
+          reportStorageError("database open", req.error || new Error("IndexedDB unavailable"));
+          resolve(null);
+        };
+        req.onblocked = () => {
+          fallbackMode = true;
+          cachedDb = null;
+          dbPromise = null;
+          reportStorageError("database open", new Error("IndexedDB open blocked"));
+          resolve(null);
+        };
+      } catch (err) {
+        fallbackMode = true;
+        cachedDb = null;
+        dbPromise = null;
+        reportStorageError("database open", err);
+        resolve(null);
+      }
+    });
+
+    return dbPromise;
+  }
+
+  async function migrateLegacyLocalStorage(db) {
+    let raw = null;
+    try {
+      raw = localStorage.getItem(LEGACY_CHAT_SESSIONS_KEY);
+    } catch (_) {
+      return { migrated: false };
+    }
+    if (!raw) return { migrated: false };
+
+    let parsed = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      reportStorageError("legacy migration parse", err);
+      return { migrated: false };
+    }
+
+    if (!Array.isArray(parsed)) {
+      return { migrated: false };
+    }
+
+    const validSessions = parsed.filter(
+      (s) => s && typeof s === "object" && typeof s.id === "string" && s.id.length > 0
+    );
+    const sessionsToMigrate = filterLegacySessionsWithTombstones(validSessions);
+
+    if (!db) {
+      // IndexedDB unavailable: hydrate in-memory fallback without deleting legacy localStorage key
+      sessionsToMigrate.forEach((s) => {
+        memoryMeta.set(s.id, toMetaRecord(s));
+        memoryMessages.set(s.id, Array.isArray(s.messages) ? s.messages : []);
+      });
+      return { migrated: false };
+    }
+
+    if (validSessions.length === 0) {
+      const legacyCleanedUp = cleanupLegacyLocalStorageKeys();
+      return { migrated: true, legacyCleanedUp };
+    }
+
+    await new Promise((resolve, reject) => {
+      try {
+        const tx = db.transaction([CHAT_STORE_META, CHAT_STORE_MESSAGES], "readwrite");
+        const metaStore = tx.objectStore(CHAT_STORE_META);
+        const msgStore = tx.objectStore(CHAT_STORE_MESSAGES);
+        for (const s of sessionsToMigrate) {
+          metaStore.put(toMetaRecord(s));
+          msgStore.put({
+            sessionId: s.id,
+            messages: sanitizeMessagesForStorage(s.messages),
+          });
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error("Migration transaction failed"));
+        tx.onabort = () => reject(tx.error || new Error("Migration transaction aborted"));
+      } catch (err) {
+        reject(err);
+      }
+    });
+
+    // Only remove legacy key after migration transaction succeeds, and only clear
+    // tombstones if legacy-key removal actually succeeded.
+    const legacyCleanedUp = cleanupLegacyLocalStorageKeys();
+    return { migrated: true, legacyCleanedUp };
+  }
+
+  async function loadAllSessionMeta() {
+    const db = await openDb();
+    try {
+      await migrateLegacyLocalStorage(db);
+    } catch (err) {
+      reportStorageError("legacy migration", err);
+      // Preserve legacy key on failure and hydrate in-memory (respecting tombstones) so user does not lose history
+      const tombstones = readLegacyTombstones();
+      try {
+        const raw = localStorage.getItem(LEGACY_CHAT_SESSIONS_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            const validSessions = parsed.filter(
+              (s) => s && typeof s === "object" && typeof s.id === "string" && s.id.length > 0
+            );
+            const surviving = filterLegacySessionsWithTombstones(validSessions, tombstones);
+            surviving.forEach((s) => {
+              memoryMeta.set(s.id, toMetaRecord(s));
+              memoryMessages.set(s.id, Array.isArray(s.messages) ? s.messages : []);
+            });
+          }
+        }
+      } catch (_) {}
+      hydrateFallbackActiveSession(tombstones);
+      return sortSessionMetas(Array.from(memoryMeta.values())).map((m) => ({
+        ...m,
+        messages: memoryMessages.get(m.id) || [],
+        _messagesLoaded: true,
+      }));
+    }
+
+    if (!db) {
+      hydrateFallbackActiveSession(readLegacyTombstones());
+      return sortSessionMetas(Array.from(memoryMeta.values())).map((m) => ({
+        ...m,
+        messages: null,
+        _messagesLoaded: false,
+      }));
+    }
+
+    const metas = await new Promise((resolve, reject) => {
+      try {
+        const tx = db.transaction([CHAT_STORE_META], "readonly");
+        const store = tx.objectStore(CHAT_STORE_META);
+        const req = store.getAll();
+        req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+        req.onerror = () => reject(req.error || new Error("Failed to read session metadata"));
+      } catch (err) {
+        reject(err);
+      }
+    });
+
+    return sortSessionMetas(metas).map((m) => ({
+      ...toMetaRecord(m),
+      messages: null,
+      _messagesLoaded: false,
+    }));
+  }
+
+  async function loadSessionMessagesById(sessionId) {
+    if (!sessionId) return [];
+    const db = await openDb();
+    if (!db) {
+      return Array.isArray(memoryMessages.get(sessionId)) ? memoryMessages.get(sessionId) : [];
+    }
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = db.transaction([CHAT_STORE_MESSAGES], "readonly");
+        const store = tx.objectStore(CHAT_STORE_MESSAGES);
+        const req = store.get(sessionId);
+        req.onsuccess = () => {
+          const rec = req.result;
+          resolve(rec && Array.isArray(rec.messages) ? rec.messages : []);
+        };
+        req.onerror = () => reject(req.error || new Error("Failed to read session messages"));
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  function writeSessionsWithDb(db, sessionsToWrite, writeSeq) {
+    if (!sessionsToWrite || sessionsToWrite.length === 0) return Promise.resolve();
+    const validToWrite = sessionsToWrite.filter((s) => s && isWriteStillValid(s.id, writeSeq));
+    if (validToWrite.length === 0) return Promise.resolve();
+
+    if (!db) {
+      for (const s of validToWrite) {
+        memoryMeta.set(s.id, toMetaRecord(s));
+        if (s._messagesLoaded || Array.isArray(s.messages)) {
+          memoryMessages.set(s.id, Array.isArray(s.messages) ? s.messages : []);
+        }
+        if (s.id === activeSessionId) {
+          saveActiveSessionFallback(s);
+        }
+      }
+      return Promise.resolve();
+    }
+
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = db.transaction([CHAT_STORE_META, CHAT_STORE_MESSAGES], "readwrite");
+        const metaStore = tx.objectStore(CHAT_STORE_META);
+        const msgStore = tx.objectStore(CHAT_STORE_MESSAGES);
+        for (const s of validToWrite) {
+          metaStore.put(toMetaRecord(s));
+          if (s._messagesLoaded || Array.isArray(s.messages)) {
+            msgStore.put({
+              sessionId: s.id,
+              messages: sanitizeMessagesForStorage(s.messages),
+            });
+          }
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error("Failed to save session"));
+        tx.onabort = () => reject(tx.error || new Error("Save transaction aborted"));
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  function markDirty(sessionId, options = {}) {
+    if (activeSessionId) {
+      try {
+        localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, activeSessionId);
+      } catch (err) {
+        reportStorageError("active session save", err);
+      }
+    }
+    const targetId = sessionId || activeSessionId;
+    if (targetId) {
+      dirtySessionIds.add(targetId);
+    }
+    if (options.immediate) {
+      return flushDirty();
+    }
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+    }
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      flushDirty();
+    }, CHAT_SAVE_DEBOUNCE_MS);
+    return pendingFlushPromise;
+  }
+
+  function flushDirty() {
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    if (dirtySessionIds.size === 0) {
+      return pendingFlushPromise;
+    }
+    const ids = Array.from(dirtySessionIds);
+    dirtySessionIds.clear();
+
+    const sessionsToWrite = [];
+    for (const id of ids) {
+      const ses = chatSessions.find((s) => s.id === id);
+      if (ses) sessionsToWrite.push(ses);
+    }
+    if (sessionsToWrite.length === 0) {
+      return pendingFlushPromise;
+    }
+
+    const writeSeq = ++mutationSeq;
+
+    // Start IDB transaction synchronously if DB is already open and no delete/clear is in-flight
+    // (critical for pagehide/beforeunload)
+    if (cachedDb && inFlightDestructiveOps === 0) {
+      const txPromise = writeSessionsWithDb(cachedDb, sessionsToWrite, writeSeq).catch((err) => {
+        reportStorageError("save", err);
+      });
+      pendingFlushPromise = pendingFlushPromise.catch(() => {}).then(() => txPromise);
+      return pendingFlushPromise;
+    }
+
+    pendingFlushPromise = pendingFlushPromise
+      .catch(() => {})
+      .then(() => openDb())
+      .then((db) => writeSessionsWithDb(db, sessionsToWrite, writeSeq))
+      .catch((err) => {
+        reportStorageError("save", err);
+      });
+    return pendingFlushPromise;
+  }
+
+  async function deleteSession(sessionId) {
+    if (!sessionId) return;
+    const delSeq = ++mutationSeq;
+    deletedSessionSeq.set(sessionId, delSeq);
+    dirtySessionIds.delete(sessionId);
+    memoryMeta.delete(sessionId);
+    memoryMessages.delete(sessionId);
+    recordLegacyDeletedSession(sessionId);
+
+    const removeFallbackIfMatching = () => {
+      try {
+        const rawFallback = localStorage.getItem(FALLBACK_ACTIVE_SESSION_KEY);
+        if (rawFallback) {
+          const parsed = JSON.parse(rawFallback);
+          if (parsed && parsed.id === sessionId) {
+            localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
+          }
+        }
+      } catch (_) {}
+    };
+    removeFallbackIfMatching();
+
+    inFlightDestructiveOps += 1;
+    const prevOp = flushDirty().catch(() => {});
+    const deleteOp = prevOp
+      .then(async () => {
+        memoryMeta.delete(sessionId);
+        memoryMessages.delete(sessionId);
+        removeFallbackIfMatching();
+
+        const db = await openDb();
+        if (!db) return;
+
+        try {
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction([CHAT_STORE_META, CHAT_STORE_MESSAGES], "readwrite");
+            tx.objectStore(CHAT_STORE_META).delete(sessionId);
+            tx.objectStore(CHAT_STORE_MESSAGES).delete(sessionId);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error || new Error("Failed to delete session"));
+            tx.onabort = () => reject(tx.error || new Error("Delete transaction aborted"));
+          });
+        } catch (err) {
+          reportStorageError("delete", err);
+        }
+      })
+      .finally(() => {
+        inFlightDestructiveOps = Math.max(0, inFlightDestructiveOps - 1);
+      });
+
+    pendingFlushPromise = deleteOp;
+    return deleteOp;
+  }
+
+  async function clearAll() {
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    const clearSeq = ++mutationSeq;
+    lastClearSeq = clearSeq;
+    dirtySessionIds.clear();
+    memoryMeta.clear();
+    memoryMessages.clear();
+    recordLegacyClearedAll();
+    try {
+      localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
+    } catch (_) {}
+
+    inFlightDestructiveOps += 1;
+    const prevOp = pendingFlushPromise.catch(() => {});
+    const clearOp = prevOp
+      .then(async () => {
+        if (mutationSeq === clearSeq) {
+          memoryMeta.clear();
+          memoryMessages.clear();
+          try {
+            localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
+          } catch (_) {}
+        }
+
+        const db = await openDb();
+        if (!db) return;
+
+        try {
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction([CHAT_STORE_META, CHAT_STORE_MESSAGES], "readwrite");
+            tx.objectStore(CHAT_STORE_META).clear();
+            tx.objectStore(CHAT_STORE_MESSAGES).clear();
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error || new Error("Failed to clear chat history"));
+            tx.onabort = () => reject(tx.error || new Error("Clear transaction aborted"));
+          });
+        } catch (err) {
+          reportStorageError("clear", err);
+        }
+      })
+      .finally(() => {
+        inFlightDestructiveOps = Math.max(0, inFlightDestructiveOps - 1);
+      });
+
+    pendingFlushPromise = clearOp;
+    return clearOp;
+  }
+
+  return {
+    openDb,
+    loadAllSessionMeta,
+    loadSessionMessagesById,
+    markDirty,
+    flushDirty,
+    deleteSession,
+    clearAll,
+    isFallbackMode: () => fallbackMode,
+    getDirtyCount: () => dirtySessionIds.size,
+  };
+})();
+
+function ensureChatHistoryReady() {
+  if (!chatHistoryReadyPromise) {
+    return initChatHistory();
+  }
+  return chatHistoryReadyPromise;
+}
+
+async function ensureSessionMessagesLoaded(session) {
+  if (!session) return [];
+  if (session._messagesLoaded && Array.isArray(session.messages)) {
+    return session.messages;
+  }
+  try {
+    const msgs = await chatHistoryStore.loadSessionMessagesById(session.id);
+    session.messages = Array.isArray(msgs) ? msgs : [];
+    session._messagesLoaded = true;
+    return session.messages;
+  } catch (err) {
+    console.warn("Could not load messages for session:", session.id, err);
+    if (typeof showToast === "function") {
+      showToast(`Failed to load conversation messages: ${err?.message || "Storage error"}`, "error");
+    }
+    session.messages = Array.isArray(session.messages) ? session.messages : [];
+    session._messagesLoaded = true;
+    return session.messages;
+  }
+}
+
+function initChatHistory() {
+  if (chatHistoryReadyPromise) return chatHistoryReadyPromise;
+
+  if (typeof loadChatDrafts === "function") {
+    loadChatDrafts();
+  }
+
+  if (!chatHistoryLifecycleBound) {
+    chatHistoryLifecycleBound = true;
+    window.addEventListener("pagehide", () => {
+      chatHistoryStore.flushDirty();
+    });
+    window.addEventListener("beforeunload", () => {
+      chatHistoryStore.flushDirty();
+    });
   }
 
   function setChatHistoryCollapsed(collapsed, options = {}) {
@@ -4503,17 +5155,106 @@ function initChatHistory() {
     localStorage.getItem("pai_history_collapsed") === "true" || shouldAutoCollapseNarrow;
   setChatHistoryCollapsed(initialCollapsed, { restoreFocus: false });
 
-  renderChatHistorySidebar();
-  reconcileBackendChatJobs();
-
   const btnCloseHistoryDrawer = document.getElementById("btn-close-history-drawer");
   btnCloseHistoryDrawer?.addEventListener("click", () => {
     setChatHistoryCollapsed(true, { persist: window.innerWidth > 900 });
   });
 
+  // Live search input
+  if (typeof chatHistorySearchInput !== "undefined" && chatHistorySearchInput) {
+    chatHistorySearchInput.addEventListener("input", () => {
+      chatHistorySearchQuery = chatHistorySearchInput.value || "";
+      if (typeof btnClearChatSearch !== "undefined") {
+        btnClearChatSearch?.classList.toggle("hidden", !chatHistorySearchQuery);
+      }
+      if (typeof closeAllChatExportMenus === "function") {
+        closeAllChatExportMenus();
+      }
+      renderChatHistorySidebar();
+    });
+    chatHistorySearchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && chatHistorySearchInput.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof clearChatHistorySearch === "function") {
+          clearChatHistorySearch();
+        }
+      }
+    });
+  }
+  if (typeof btnClearChatSearch !== "undefined") {
+    btnClearChatSearch?.addEventListener("click", () => {
+      if (typeof clearChatHistorySearch === "function") {
+        clearChatHistorySearch();
+      }
+      if (typeof chatHistorySearchInput !== "undefined") {
+        chatHistorySearchInput?.focus();
+      }
+    });
+  }
+
+  // Bulk export all sessions as JSON
+  if (typeof btnExportAllHistory !== "undefined") {
+    btnExportAllHistory?.addEventListener("click", () => {
+      if (typeof closeAllChatExportMenus === "function") {
+        closeAllChatExportMenus();
+      }
+      if (typeof exportAllChatSessions === "function") {
+        exportAllChatSessions();
+      }
+    });
+  }
+
+  // Inline rename from #current-chat-title in chat header
+  if (typeof currentChatTitle !== "undefined" && currentChatTitle && typeof currentChatTitle.addEventListener === "function") {
+    currentChatTitle.addEventListener("click", () => startHeaderTitleRename());
+    currentChatTitle.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " " || e.key === "F2") {
+        e.preventDefault();
+        startHeaderTitleRename();
+      }
+    });
+  }
+
+  // Header single-chat export dropdown
+  if (typeof btnExportCurrentChat !== "undefined" && typeof chatHeaderExportMenu !== "undefined" && btnExportCurrentChat && chatHeaderExportMenu) {
+    btnExportCurrentChat.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = chatHeaderExportMenu.classList.contains("hidden");
+      closeAllChatExportMenus();
+      if (willOpen) {
+        chatHeaderExportMenu.classList.remove("hidden");
+        btnExportCurrentChat.setAttribute("aria-expanded", "true");
+      }
+    });
+    btnExportCurrentChat.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        closeAllChatExportMenus();
+        chatHeaderExportMenu.classList.remove("hidden");
+        btnExportCurrentChat.setAttribute("aria-expanded", "true");
+        chatHeaderExportMenu.querySelector(".chat-export-menu-item")?.focus();
+      }
+    });
+    chatHeaderExportMenu.addEventListener("click", (e) => {
+      const itemBtn = e.target.closest(".chat-export-menu-item");
+      if (!itemBtn) return;
+      e.stopPropagation();
+      const fmt = itemBtn.getAttribute("data-export-format") || "md";
+      closeAllChatExportMenus();
+      exportChatSession(activeSessionId, fmt);
+    });
+    chatHeaderExportMenu.addEventListener("keydown", (e) => {
+      handleExportMenuKeydown(e, chatHeaderExportMenu, btnExportCurrentChat);
+    });
+  }
+
   // Auto-collapse overlay drawer when snapping into compact viewport or clicking outside / Escape
   let lastNarrowMode = window.innerWidth <= 900;
   window.addEventListener("resize", () => {
+    if (typeof closeAllChatExportMenus === "function") {
+      closeAllChatExportMenus();
+    }
     const isNarrow = window.innerWidth <= 900;
     if (isNarrow && !lastNarrowMode && chatHistorySidebar) {
       setChatHistoryCollapsed(true);
@@ -4522,6 +5263,17 @@ function initChatHistory() {
   });
 
   document.addEventListener("click", (e) => {
+    if (typeof activeRowExportMenu !== "undefined" && activeRowExportMenu && !activeRowExportMenu.contains(e.target)) {
+      closeAllChatExportMenus();
+    } else if (
+      typeof chatHeaderExportMenu !== "undefined" &&
+      chatHeaderExportMenu &&
+      !chatHeaderExportMenu.classList.contains("hidden") &&
+      !chatHeaderExportMenu.contains(e.target) &&
+      !(typeof btnExportCurrentChat !== "undefined" && btnExportCurrentChat?.contains(e.target))
+    ) {
+      closeAllChatExportMenus();
+    }
     if (window.innerWidth <= 900 && chatHistorySidebar && !chatHistorySidebar.classList.contains("collapsed")) {
       if (!chatHistorySidebar.contains(e.target) && !btnToggleChatHistory?.contains(e.target)) {
         setChatHistoryCollapsed(true);
@@ -4531,6 +5283,14 @@ function initChatHistory() {
 
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (typeof hasOpenChatExportMenu === "function" && hasOpenChatExportMenu()) {
+      e.preventDefault();
+      closeAllChatExportMenus();
+      return;
+    }
+    if (typeof editingSessionId !== "undefined" && editingSessionId) {
+      return;
+    }
     if (window.innerWidth > 900 || !chatHistorySidebar || chatHistorySidebar.classList.contains("collapsed")) return;
     const hasOpenModal = Boolean(
       document.querySelector('.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)')
@@ -4543,7 +5303,11 @@ function initChatHistory() {
     }
   });
 
-  btnNewChat?.addEventListener("click", () => {
+  btnNewChat?.addEventListener("click", async () => {
+    await ensureChatHistoryReady();
+    if (typeof clearChatHistorySearch === "function") {
+      clearChatHistorySearch(false);
+    }
     createNewChatSession();
     if (window.innerWidth <= 900) {
       setChatHistoryCollapsed(true);
@@ -4551,6 +5315,7 @@ function initChatHistory() {
   });
 
   btnClearAllHistory?.addEventListener("click", async () => {
+    await ensureChatHistoryReady();
     const ok = await showPaiConfirm({
       title: "Clear Conversation History",
       badge: "Destructive",
@@ -4561,11 +5326,12 @@ function initChatHistory() {
       danger: true,
     });
     if (ok) {
-      clearAllChatSessions();
+      await clearAllChatSessions();
     }
   });
 
   btnToggleChatHistory?.addEventListener("click", () => {
+    closeAllChatExportMenus();
     if (chatHistorySidebar) {
       setChatHistoryCollapsed(!chatHistorySidebar.classList.contains("collapsed"), { persist: true });
     }
@@ -4573,6 +5339,47 @@ function initChatHistory() {
 
   initBranchesDrawer();
   initDocumentsDrawer();
+
+  chatHistoryReadyPromise = (async () => {
+    try {
+      chatSessions = await chatHistoryStore.loadAllSessionMeta();
+    } catch (e) {
+      console.warn("Could not read stored chat sessions:", e);
+      if (typeof showToast === "function") {
+        showToast("Could not load saved chat history", "error");
+      }
+      chatSessions = [];
+    }
+
+    const savedActiveId = localStorage.getItem(ACTIVE_CHAT_SESSION_KEY);
+    if (!chatSessions || chatSessions.length === 0) {
+      createNewChatSession(false);
+    } else {
+      const targetSession = chatSessions.find(s => s.id === savedActiveId) || chatSessions[0];
+      activeSessionId = targetSession.id;
+      try {
+        localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, activeSessionId);
+      } catch (_) {}
+      renderChatHistorySidebar();
+      await ensureSessionMessagesLoaded(targetSession);
+      if (activeSessionId === targetSession.id) {
+        loadSessionMessages(targetSession);
+        if (typeof restoreChatDraftForSession === "function") {
+          restoreChatDraftForSession(activeSessionId);
+        }
+      }
+    }
+
+    renderChatHistorySidebar();
+  })();
+
+  chatHistoryReadyPromise.then(() => {
+    if (typeof reconcileBackendChatJobs === "function") {
+      reconcileBackendChatJobs();
+    }
+  });
+
+  return chatHistoryReadyPromise;
 }
 
 // ==========================================================================
@@ -4951,8 +5758,9 @@ function syncLocalSessionFromDagPath(sessionId, activePath, options = {}) {
     return nextRec;
   });
   session.messages = nextMessages;
+  session._messagesLoaded = true;
   if (changed || options.forceSave) {
-    saveChatSessions();
+    saveChatSessions(sessionId);
     return true;
   }
   return false;
@@ -5149,6 +5957,7 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
               inference_telemetry: localMeta.inference_telemetry || null,
               context_telemetry: localMeta.context_telemetry || null,
               sessionMsgRef: localMeta,
+              sessionId,
               turnMeta,
               msgEl: botEl,
               skipScroll: true,
@@ -5283,7 +6092,7 @@ async function deleteTurnId(turnId, msgEl = null) {
       const ses = chatSessions.find((s) => s.id === activeSessionId);
       if (ses && Array.isArray(ses.messages) && idx >= 0 && idx < ses.messages.length) {
         ses.messages.splice(idx, 1);
-        saveChatSessions();
+        saveChatSessions(activeSessionId);
       }
       if (idx >= 0 && idx < chatHistory.length) {
         chatHistory.splice(idx, 1);
@@ -5398,10 +6207,10 @@ function enterAssistantMessageEditMode(msgEl, currentText, extra = {}) {
       }
     }
 
-    // Fallback when turn is only in localStorage
+    // Fallback when turn is only in local client storage
     if (extra && extra.sessionMsgRef) {
       extra.sessionMsgRef.text = newText;
-      saveChatSessions();
+      saveChatSessions((extra && extra.sessionId) || activeSessionId);
     }
     const idx = Array.from(messagesList.querySelectorAll(".message:not(.welcome)")).indexOf(msgEl);
     if (idx >= 0 && idx < chatHistory.length) {
@@ -5478,6 +6287,17 @@ function regenerateAssistantMessage(msgEl, promptForRetry) {
   });
 }
 
+function clearChatHistorySearch(rerender = true) {
+  chatHistorySearchQuery = "";
+  if (chatHistorySearchInput) {
+    chatHistorySearchInput.value = "";
+  }
+  btnClearChatSearch?.classList.add("hidden");
+  if (rerender) {
+    renderChatHistorySidebar();
+  }
+}
+
 function createNewChatSession(render = true) {
   if (activeSessionId && chatInput) {
     setChatDraft(activeSessionId, chatInput.value);
@@ -5488,12 +6308,17 @@ function createNewChatSession(render = true) {
     title: "New Conversation",
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
-    messages: []
+    pinned: false,
+    titleEdited: false,
+    messages: [],
+    _messagesLoaded: true,
   };
   chatSessions.unshift(newSession);
   activeSessionId = newId;
-  saveChatSessions();
-  restoreChatDraftForSession(newId);
+  saveChatSessions(newId);
+  if (typeof restoreChatDraftForSession === "function") {
+    restoreChatDraftForSession(newId);
+  }
 
   chatHistory = [];
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
@@ -5625,6 +6450,7 @@ function loadSessionMessages(session) {
             inference_telemetry: item.inference_telemetry || null,
             context_telemetry: item.context_telemetry || null,
             sessionMsgRef: item,
+            sessionId: session.id,
             turnMeta,
             fromHistoryReload: true,
             msgEl: botEl,
@@ -5660,7 +6486,8 @@ function loadSessionMessages(session) {
   }
 }
 
-function switchChatSession(id) {
+async function switchChatSession(id) {
+  await ensureChatHistoryReady();
   if (id === activeSessionId) return;
   const session = chatSessions.find(s => s.id === id);
   if (!session) return;
@@ -5668,17 +6495,32 @@ function switchChatSession(id) {
     setChatDraft(activeSessionId, chatInput.value);
   }
   activeSessionId = id;
-  localStorage.setItem("pai_active_chat_session_id", id);
-  loadSessionMessages(session);
-  restoreChatDraftForSession(id);
+  try {
+    localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, id);
+  } catch (_) {}
+  if (typeof restoreChatDraftForSession === "function") {
+    restoreChatDraftForSession(id);
+  }
   renderChatHistorySidebar();
+  await ensureSessionMessagesLoaded(session);
+  if (activeSessionId !== id) return;
+  loadSessionMessages(session);
 }
 
-function deleteChatSession(id, e) {
+async function deleteChatSession(id, e) {
   e?.stopPropagation();
-  clearChatDraft(id);
+  await ensureChatHistoryReady();
+  if (typeof closeAllChatExportMenus === "function") {
+    closeAllChatExportMenus();
+  }
+  if (typeof editingSessionId !== "undefined" && editingSessionId === id) {
+    editingSessionId = null;
+  }
+  if (typeof clearChatDraft === "function") {
+    clearChatDraft(id);
+  }
   chatSessions = chatSessions.filter(s => s.id !== id);
-  saveChatSessions();
+  await chatHistoryStore.deleteSession(id);
   if (id) {
     fetch(`${API_BASE}/api/chat/attachments/delete`, {
       method: "POST",
@@ -5688,10 +6530,18 @@ function deleteChatSession(id, e) {
   }
   if (activeSessionId === id) {
     if (chatSessions.length > 0) {
-      activeSessionId = chatSessions[0].id;
-      localStorage.setItem("pai_active_chat_session_id", activeSessionId);
-      loadSessionMessages(chatSessions[0]);
-      restoreChatDraftForSession(activeSessionId);
+      const nextSession = chatSessions[0];
+      activeSessionId = nextSession.id;
+      try {
+        localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, activeSessionId);
+      } catch (_) {}
+      if (typeof restoreChatDraftForSession === "function") {
+        restoreChatDraftForSession(activeSessionId);
+      }
+      await ensureSessionMessagesLoaded(nextSession);
+      if (activeSessionId === nextSession.id) {
+        loadSessionMessages(nextSession);
+      }
     } else {
       activeSessionId = null;
       createNewChatSession(false);
@@ -5701,11 +6551,23 @@ function deleteChatSession(id, e) {
   showToast("Conversation deleted", "info");
 }
 
-function clearAllChatSessions() {
-  clearAllChatDrafts();
+async function clearAllChatSessions() {
+  await ensureChatHistoryReady();
+  if (typeof closeAllChatExportMenus === "function") {
+    closeAllChatExportMenus();
+  }
+  if (typeof editingSessionId !== "undefined") {
+    editingSessionId = null;
+  }
+  if (typeof clearChatHistorySearch === "function") {
+    clearChatHistorySearch(false);
+  }
+  if (typeof clearAllChatDrafts === "function") {
+    clearAllChatDrafts();
+  }
   chatSessions = [];
   activeSessionId = null;
-  saveChatSessions();
+  await chatHistoryStore.clearAll();
   fetch(`${API_BASE}/api/chat/attachments/delete`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -5715,29 +6577,8 @@ function clearAllChatSessions() {
   showToast("All chat history cleared", "info");
 }
 
-function saveChatSessions() {
-  try {
-    // Persist only lightweight attachment_id references and metadata (never raw content or image_base64)
-    const sanitizedSessions = (chatSessions || []).map((ses) => {
-      if (!ses || !Array.isArray(ses.messages)) return ses;
-      return {
-        ...ses,
-        messages: ses.messages.map((m) => {
-          if (!m || !Array.isArray(m.attachments) || m.attachments.length === 0) return m;
-          return {
-            ...m,
-            attachments: m.attachments.map((att) => stripAttachmentForStorage(att)),
-          };
-        }),
-      };
-    });
-    localStorage.setItem("pai_chat_sessions", JSON.stringify(sanitizedSessions));
-    if (activeSessionId) {
-      localStorage.setItem("pai_active_chat_session_id", activeSessionId);
-    }
-  } catch (e) {
-    console.warn("Could not save chat sessions:", e);
-  }
+function saveChatSessions(sessionId = activeSessionId, options = {}) {
+  return chatHistoryStore.markDirty(sessionId || activeSessionId, options);
 }
 
 function showSystemNotification(title, body) {
@@ -5784,10 +6625,17 @@ function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options =
       title: "New Conversation",
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-      messages: []
+      pinned: false,
+      titleEdited: false,
+      messages: [],
+      _messagesLoaded: true,
     };
     chatSessions.unshift(session);
   }
+  if (!Array.isArray(session.messages)) {
+    session.messages = [];
+  }
+  session._messagesLoaded = true;
 
   const msgs = session.messages;
   const alreadyHasUser = msgs && msgs.length > 0 && msgs.some(m => m.role === "user" && m.text === userRecord.text);
@@ -5797,7 +6645,7 @@ function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options =
   session.messages.push(assistantRecord);
   session.updatedAt = new Date().toISOString();
 
-  if (session.title === "New Conversation" || session.messages.filter(m => m.role === 'user').length <= 1) {
+  if (!session.titleEdited && (session.title === "New Conversation" || session.messages.filter(m => m.role === 'user').length <= 1)) {
     let clean = (userRecord.text || "").replace(/^[\/\#\*\-\s]+/, "").trim();
     if (clean.length > 28) {
       clean = clean.substring(0, 28) + "...";
@@ -5809,7 +6657,7 @@ function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options =
   }
 
   if (!options.skipSave) {
-    saveChatSessions();
+    saveChatSessions(session.id);
   }
   renderChatHistorySidebar();
 }
@@ -5846,6 +6694,7 @@ async function reconcileBackendChatJobs() {
     if (!data || !data.success || !Array.isArray(data.jobs) || data.jobs.length === 0) return;
 
     let sessionsChanged = false;
+    const dirtyReconciledIds = new Set();
     const jobsOldestFirst = [...data.jobs].reverse();
     const reattachedTaskIds = [];
 
@@ -5870,9 +6719,13 @@ async function reconcileBackendChatJobs() {
           createdAt: job.created_at ? new Date(job.created_at * 1000).toISOString() : new Date().toISOString(),
           updatedAt: job.updated_at ? new Date(job.updated_at * 1000).toISOString() : new Date().toISOString(),
           messages: [],
+          _messagesLoaded: true,
         };
         chatSessions.unshift(session);
         sessionsChanged = true;
+        dirtyReconciledIds.add(sessionId);
+      } else {
+        await ensureSessionMessagesLoaded(session);
       }
 
       if (job.status === "running") {
@@ -5883,6 +6736,7 @@ async function reconcileBackendChatJobs() {
           session.messages.push(userRecord);
           session.updatedAt = new Date().toISOString();
           sessionsChanged = true;
+          dirtyReconciledIds.add(sessionId);
         }
         const botMsgId = "msg-reattached-" + taskId;
         const hasEventCount = typeof job.event_count === "number" && job.event_count > 0;
@@ -5953,8 +6807,8 @@ async function reconcileBackendChatJobs() {
       }
     }
 
-    if (sessionsChanged) {
-      saveChatSessions();
+    for (const sid of dirtyReconciledIds) {
+      saveChatSessions(sid);
     }
 
     if (sessionsChanged || reattachedTaskIds.length > 0) {
@@ -5973,8 +6827,514 @@ async function reconcileBackendChatJobs() {
   }
 }
 
+function getSessionSortTimestamp(session) {
+  const raw = (session && (session.updatedAt || session.createdAt)) || "";
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function sortSessionsByUpdatedDesc(a, b) {
+  return getSessionSortTimestamp(b) - getSessionSortTimestamp(a);
+}
+
+function matchesChatSearch(session, query) {
+  const q = (query || "").trim().toLowerCase();
+  if (!q) return true;
+  if (typeof session.title === "string" && session.title.toLowerCase().includes(q)) {
+    return true;
+  }
+  if (Array.isArray(session.messages)) {
+    return session.messages.some(m => m && typeof m.text === "string" && m.text.toLowerCase().includes(q));
+  }
+  return false;
+}
+
+function togglePinChatSession(id, e) {
+  e?.stopPropagation();
+  if (typeof closeAllChatExportMenus === "function") {
+    closeAllChatExportMenus();
+  }
+  const session = chatSessions.find(s => s.id === id);
+  if (!session) return;
+  session.pinned = !Boolean(session.pinned);
+  saveChatSessions(session.id);
+  renderChatHistorySidebar();
+  showToast(session.pinned ? "Conversation pinned" : "Conversation unpinned", "info");
+}
+
+function renameChatSession(id, rawTitle) {
+  const session = chatSessions.find(s => s.id === id);
+  if (!session) return false;
+  const trimmed = (rawTitle || "").trim();
+  if (!trimmed) return false;
+  session.title = trimmed;
+  session.titleEdited = true;
+  if (currentChatTitle && session.id === activeSessionId) {
+    currentChatTitle.textContent = session.title;
+  }
+  saveChatSessions(session.id);
+  renderChatHistorySidebar();
+  return true;
+}
+
+function startSidebarRename(sessionId) {
+  closeAllChatExportMenus();
+  const session = chatSessions.find(s => s.id === sessionId);
+  if (!session) return;
+  editingSessionId = sessionId;
+  renderChatHistorySidebar();
+  const input = chatHistoryList?.querySelector(".chat-history-rename-input");
+  if (input) {
+    input.focus();
+    input.select();
+  }
+}
+
+function startHeaderTitleRename() {
+  if (!currentChatTitle || !chatSessionIndicator) return;
+  if (chatSessionIndicator.querySelector(".current-chat-title-input")) return;
+  const session = chatSessions.find(s => s.id === activeSessionId);
+  if (!session) return;
+
+  closeAllChatExportMenus();
+  const originalTitle = session.title || "New Conversation";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "current-chat-title-input";
+  input.value = originalTitle;
+  input.setAttribute("aria-label", "Edit current conversation title");
+  input.maxLength = 120;
+
+  currentChatTitle.classList.add("hidden");
+  chatSessionIndicator.appendChild(input);
+  input.focus();
+  input.select();
+
+  let finished = false;
+  const cleanup = (restoreFocus = false) => {
+    if (input.parentNode) input.remove();
+    currentChatTitle.classList.remove("hidden");
+    if (restoreFocus) currentChatTitle.focus();
+  };
+  const commit = () => {
+    if (finished) return;
+    finished = true;
+    const next = input.value.trim();
+    cleanup(false);
+    if (next && next !== originalTitle) {
+      renameChatSession(session.id, next);
+      showToast("Conversation renamed", "info");
+    } else if (next) {
+      session.titleEdited = true;
+      saveChatSessions(session.id);
+    }
+  };
+  const cancel = () => {
+    if (finished) return;
+    finished = true;
+    cleanup(true);
+  };
+
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      commit();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      cancel();
+    }
+  });
+  input.addEventListener("blur", () => commit());
+}
+
+function sanitizeExportFilename(rawName, fallback = "hugur-chat") {
+  let cleaned = String(rawName || "")
+    .replace(/[\x00-\x1f\x7f]/g, "")
+    .replace(/[\/\\<>:"|?*]+/g, "-")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^[\.\-\s]+|[\.\-\s]+$/g, "");
+  if (cleaned.length > 64) {
+    cleaned = cleaned.substring(0, 64).replace(/[\.\-]+$/, "");
+  }
+  return cleaned || fallback;
+}
+
+function stripBase64ImagesFromMarkdown(text) {
+  if (typeof text !== "string") return "";
+  return text
+    .replace(/!\[([^\]]*)\]\(data:image\/[^)]+\)/gi, (_m, alt) => `[Image omitted${alt ? `: ${alt}` : ""}]`)
+    .replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+/gi, "[image data omitted]");
+}
+
+function formatSessionAsMarkdown(session) {
+  const title = session.title || "New Conversation";
+  const lines = [
+    `# ${title}`,
+    "",
+    `- **Session ID:** ${session.id || ""}`,
+    `- **Created:** ${session.createdAt || "Unknown"}`,
+    `- **Updated:** ${session.updatedAt || "Unknown"}`,
+    `- **Pinned:** ${session.pinned ? "Yes" : "No"}`,
+    "",
+    "---",
+    ""
+  ];
+
+  const messages = Array.isArray(session.messages) ? session.messages : [];
+  if (messages.length === 0) {
+    lines.push("_No messages in this conversation._", "");
+    return lines.join("\n");
+  }
+
+  messages.forEach(msg => {
+    if (!msg || typeof msg !== "object") return;
+    const roleLabel = msg.role === "user" ? "User" : (msg.role === "assistant" ? "Assistant" : String(msg.role || "Message"));
+    const ts = msg.timestamp ? ` (${msg.timestamp})` : "";
+    lines.push(`## ${roleLabel}${ts}`, "");
+
+    if (msg.is_image) {
+      const caption = stripBase64ImagesFromMarkdown(msg.text || "").trim();
+      const fileLabel = msg.filename ? `: ${msg.filename}` : "";
+      lines.push(`_[Generated image${fileLabel} — binary image data omitted]_`);
+      if (caption) lines.push("", caption);
+    } else {
+      const body = stripBase64ImagesFromMarkdown(msg.text || "").trim();
+      lines.push(body || "_(empty message)_");
+    }
+
+    if (Array.isArray(msg.attachments) && msg.attachments.length > 0) {
+      const names = msg.attachments
+        .map(att => (att && (att.name || att.filename)) || "attachment")
+        .filter(Boolean);
+      if (names.length > 0) {
+        lines.push("", `_Attachments: ${names.join(", ")}_`);
+      }
+    }
+
+    lines.push("");
+  });
+
+  return lines.join("\n");
+}
+
+function formatSessionAsJson(session) {
+  const payload = {
+    id: session.id,
+    title: session.title || "New Conversation",
+    createdAt: session.createdAt || null,
+    updatedAt: session.updatedAt || null,
+    pinned: Boolean(session.pinned),
+    titleEdited: Boolean(session.titleEdited),
+    exportedAt: new Date().toISOString(),
+    messages: Array.isArray(session.messages) ? session.messages : []
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+function formatAllSessionsAsJson(sessions) {
+  const payload = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    sessionCount: Array.isArray(sessions) ? sessions.length : 0,
+    sessions: Array.isArray(sessions) ? sessions : []
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+function triggerBlobDownload(content, filename, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const a = document.createElement("a");
+  const url = URL.createObjectURL(blob);
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+async function exportChatSession(sessionId, format = "md") {
+  await ensureChatHistoryReady();
+  const session = chatSessions.find(s => s.id === sessionId);
+  if (!session) {
+    showToast("No conversation selected to export.", "info");
+    return;
+  }
+  await ensureSessionMessagesLoaded(session);
+  const baseName = sanitizeExportFilename(session.title, "hugur-chat");
+  if (format === "json") {
+    const jsonText = formatSessionAsJson(session);
+    triggerBlobDownload(jsonText, `${baseName}.json`, "application/json;charset=utf-8");
+    showToast(`Exported "${session.title || "Conversation"}" as JSON`, "success");
+  } else {
+    const mdText = formatSessionAsMarkdown(session);
+    triggerBlobDownload(mdText, `${baseName}.md`, "text/markdown;charset=utf-8");
+    showToast(`Exported "${session.title || "Conversation"}" as Markdown`, "success");
+  }
+}
+
+async function exportAllChatSessions() {
+  await ensureChatHistoryReady();
+  if (!Array.isArray(chatSessions) || chatSessions.length === 0) {
+    showToast("No saved conversations to export.", "info");
+    return;
+  }
+  await Promise.all(chatSessions.map((s) => ensureSessionMessagesLoaded(s)));
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const filename = sanitizeExportFilename(`hugur-chats-backup-${dateTag}`, "hugur-chats-backup") + ".json";
+  const jsonText = formatAllSessionsAsJson(chatSessions);
+  triggerBlobDownload(jsonText, filename, "application/json;charset=utf-8");
+  showToast(`Exported ${chatSessions.length} saved conversation${chatSessions.length === 1 ? "" : "s"} as JSON`, "success");
+}
+
+function hasOpenChatExportMenu() {
+  return Boolean(
+    activeRowExportMenu ||
+    (chatHeaderExportMenu && !chatHeaderExportMenu.classList.contains("hidden"))
+  );
+}
+
+function closeAllChatExportMenus() {
+  if (chatHeaderExportMenu && !chatHeaderExportMenu.classList.contains("hidden")) {
+    chatHeaderExportMenu.classList.add("hidden");
+    btnExportCurrentChat?.setAttribute("aria-expanded", "false");
+  }
+  if (activeRowExportMenu) {
+    activeRowExportMenu.remove();
+    activeRowExportMenu = null;
+  }
+  if (activeRowExportRow) {
+    activeRowExportRow.classList.remove("menu-open");
+    const trigger = activeRowExportRow.querySelector(".btn-export-session");
+    trigger?.setAttribute("aria-expanded", "false");
+    activeRowExportRow = null;
+  }
+}
+
+function handleExportMenuKeydown(e, menuEl, triggerEl) {
+  const items = Array.from(menuEl.querySelectorAll(".chat-export-menu-item"));
+  if (!items.length) return;
+  const idx = items.indexOf(document.activeElement);
+  if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    closeAllChatExportMenus();
+    triggerEl?.focus();
+  } else if (e.key === "ArrowDown") {
+    e.preventDefault();
+    items[(idx + 1) % items.length].focus();
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    items[(idx - 1 + items.length) % items.length].focus();
+  }
+}
+
+function openRowExportMenu(sessionId, triggerBtn, rowEl) {
+  const wasSame = activeRowExportRow === rowEl && activeRowExportMenu;
+  closeAllChatExportMenus();
+  if (wasSame) return;
+
+  const menu = document.createElement("div");
+  menu.className = "chat-export-menu floating";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", "Export conversation format");
+  menu.innerHTML = `
+    <button type="button" class="chat-export-menu-item" data-export-format="md" role="menuitem" aria-label="Export as Markdown">
+      <span>Export as Markdown (.md)</span>
+    </button>
+    <button type="button" class="chat-export-menu-item" data-export-format="json" role="menuitem" aria-label="Export as JSON">
+      <span>Export as JSON (.json)</span>
+    </button>
+  `;
+
+  document.body.appendChild(menu);
+  const rect = triggerBtn.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  let left = rect.left;
+  let top = rect.bottom + 4;
+  if (left + menuRect.width > window.innerWidth - 8) {
+    left = Math.max(8, window.innerWidth - menuRect.width - 8);
+  }
+  if (top + menuRect.height > window.innerHeight - 8) {
+    top = Math.max(8, rect.top - menuRect.height - 4);
+  }
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+
+  activeRowExportMenu = menu;
+  activeRowExportRow = rowEl;
+  rowEl.classList.add("menu-open");
+  triggerBtn.setAttribute("aria-expanded", "true");
+
+  menu.addEventListener("click", (e) => {
+    const itemBtn = e.target.closest(".chat-export-menu-item");
+    if (!itemBtn) return;
+    e.stopPropagation();
+    const fmt = itemBtn.getAttribute("data-export-format") || "md";
+    closeAllChatExportMenus();
+    exportChatSession(sessionId, fmt);
+  });
+  menu.addEventListener("keydown", (e) => {
+    handleExportMenuKeydown(e, menu, triggerBtn);
+  });
+}
+
+function createChatHistoryItemElement(session) {
+  const isActive = session.id === activeSessionId;
+  const isRunning = isSessionGenerating(session.id);
+  const isPinned = Boolean(session.pinned);
+  const isEditing = editingSessionId === session.id;
+  const item = document.createElement("div");
+  item.className = `chat-history-item${isActive ? " active" : ""}${isPinned ? " pinned" : ""}${isEditing ? " editing" : ""}`;
+  item.dataset.sessionId = session.id;
+  item.title = session.title || "Conversation";
+
+  if (isEditing) {
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "chat-history-rename-input";
+    input.value = session.title || "New Conversation";
+    input.setAttribute("aria-label", "Rename conversation");
+    input.maxLength = 120;
+
+    let finished = false;
+    const commit = () => {
+      if (finished) return;
+      finished = true;
+      const next = input.value.trim();
+      const prev = session.title || "New Conversation";
+      editingSessionId = null;
+      if (next && next !== prev) {
+        renameChatSession(session.id, next);
+        showToast("Conversation renamed", "info");
+      } else {
+        if (next) {
+          session.titleEdited = true;
+          saveChatSessions(session.id);
+        }
+        renderChatHistorySidebar();
+      }
+    };
+    const cancel = () => {
+      if (finished) return;
+      finished = true;
+      editingSessionId = null;
+      renderChatHistorySidebar();
+    };
+
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        commit();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        cancel();
+      }
+    });
+    input.addEventListener("blur", () => commit());
+    item.appendChild(input);
+    return item;
+  }
+
+  const sessionTitle = session.title || "New Conversation";
+  const leadingIcon = isPinned
+    ? `<svg class="chat-history-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg>`
+    : `<svg class="chat-history-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>`;
+
+  const safeTitle = escapeHtml(session.title || "New Conversation");
+  item.innerHTML = `
+    <button type="button" class="chat-history-item-content chat-history-select-btn" title="${safeTitle}" aria-current="${isActive ? "true" : "false"}">
+      ${leadingIcon}
+      <span class="chat-history-item-title">${safeTitle}</span>
+    </button>
+    <div class="chat-history-item-actions">
+      ${isRunning ? `<span class="chat-generating-spinner" title="AI thinking & generating in background..." aria-label="Generating response"></span>` : ""}
+      <div class="chat-history-row-buttons">
+        <button type="button" class="btn-session-action btn-pin-session${isPinned ? " is-pinned" : ""}" title="${isPinned ? "Unpin conversation" : "Pin conversation"}" aria-label="${isPinned ? "Unpin conversation" : "Pin conversation"}" aria-pressed="${isPinned ? "true" : "false"}">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="${isPinned ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 17v5"></path>
+            <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path>
+          </svg>
+        </button>
+        <button type="button" class="btn-session-action btn-rename-session" title="Rename conversation" aria-label="Rename conversation">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 20h9"></path>
+            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+          </svg>
+        </button>
+        <button type="button" class="btn-session-action btn-export-session" title="Export conversation" aria-label="Export conversation" aria-haspopup="menu" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+        </button>
+        ${renderAccessibleIconButtonHtml({
+          label: `Delete conversation: ${sessionTitle}`,
+          title: "Delete conversation",
+          className: "btn-delete-session",
+          iconHtml: `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`,
+        })}
+      </div>
+    </div>
+  `;
+
+  const btnSelect = item.querySelector(".chat-history-item-content") || item.querySelector(".chat-history-select-btn");
+  btnSelect?.addEventListener("click", () => {
+    const now = Date.now();
+    if (lastSidebarClickId === session.id && (now - lastSidebarClickAt) < 380) {
+      lastSidebarClickId = null;
+      lastSidebarClickAt = 0;
+      startSidebarRename(session.id);
+      return;
+    }
+    lastSidebarClickId = session.id;
+    lastSidebarClickAt = now;
+    switchChatSession(session.id);
+  });
+
+  btnSelect?.addEventListener("dblclick", (e) => {
+    e.stopPropagation();
+    startSidebarRename(session.id);
+  });
+
+  item.addEventListener("keydown", (e) => {
+    if (e.key === "F2") {
+      e.preventDefault();
+      startSidebarRename(session.id);
+    }
+  });
+
+  const btnPin = item.querySelector(".btn-pin-session");
+  btnPin?.addEventListener("click", (e) => togglePinChatSession(session.id, e));
+
+  const btnRename = item.querySelector(".btn-rename-session");
+  btnRename?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    startSidebarRename(session.id);
+  });
+
+  const btnExport = item.querySelector(".btn-export-session");
+  btnExport?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openRowExportMenu(session.id, btnExport, item);
+  });
+
+  const btnDel = item.querySelector(".btn-delete-session");
+  btnDel?.addEventListener("click", (e) => deleteChatSession(session.id, e));
+
+  return item;
+}
+
 function renderChatHistorySidebar() {
   if (!chatHistoryList) return;
+  if (typeof closeAllChatExportMenus === "function") closeAllChatExportMenus();
   chatHistoryList.innerHTML = "";
 
   if (!chatSessions || chatSessions.length === 0) {
@@ -5982,38 +7342,77 @@ function renderChatHistorySidebar() {
     return;
   }
 
-  chatSessions.forEach(session => {
-    const isRunning = isSessionGenerating(session.id);
-    const isActive = session.id === activeSessionId;
-    const sessionTitle = session.title || "New Conversation";
-    const item = document.createElement("div");
-    item.className = `chat-history-item ${isActive ? "active" : ""}`;
+  const query = typeof chatHistorySearchQuery === "string" ? chatHistorySearchQuery : "";
+  const filtered = typeof matchesChatSearch === "function"
+    ? chatSessions.filter(s => matchesChatSearch(s, query))
+    : chatSessions.slice();
+  if (filtered.length === 0) {
+    chatHistoryList.innerHTML = `<div class="chat-history-empty" style="padding: 16px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;">No matching conversations</div>`;
+    return;
+  }
 
-    item.innerHTML = `
-      <button type="button" class="chat-history-item-content chat-history-select-btn" title="${escapeHtml(sessionTitle)}" aria-current="${isActive ? "true" : "false"}">
-        <svg class="chat-history-item-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
-        </svg>
-        <span class="chat-history-item-title">${escapeHtml(sessionTitle)}</span>
-      </button>
-      <div class="chat-history-item-actions">
-        ${isRunning ? `<span class="chat-generating-spinner" title="AI thinking & generating in background..." aria-label="Generating response"></span>` : ""}
-        ${renderAccessibleIconButtonHtml({
-          label: `Delete conversation: ${sessionTitle}`,
-          title: "Delete conversation",
-          className: "btn-delete-session",
-          iconHtml: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`,
-        })}
-      </div>
-    `;
+  const sortFn = typeof sortSessionsByUpdatedDesc === "function" ? sortSessionsByUpdatedDesc : () => 0;
+  const renderRow = typeof createChatHistoryItemElement === "function"
+    ? createChatHistoryItemElement
+    : (session) => {
+        const isActive = session.id === activeSessionId;
+        const isRunning = typeof isSessionGenerating === "function" && isSessionGenerating(session.id);
+        const sessionTitle = session.title || "New Conversation";
+        const item = document.createElement("div");
+        item.className = "chat-history-item" + (isActive ? " active" : "");
+        item.dataset.id = session.id;
+        item.innerHTML = `
+          <button type="button" class="chat-history-item-content chat-history-select-btn" title="${escapeHtml(sessionTitle)}" aria-current="${isActive ? "true" : "false"}">
+            <svg class="chat-history-item-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+            </svg>
+            <span class="chat-history-item-title">${escapeHtml(sessionTitle)}</span>
+          </button>
+          <div class="chat-history-item-actions">
+            ${isRunning ? `<span class="chat-generating-spinner" title="AI thinking & generating in background..." aria-label="Generating response"></span>` : ""}
+            ${renderAccessibleIconButtonHtml({
+              label: `Delete conversation: ${sessionTitle}`,
+              title: "Delete conversation",
+              className: "btn-delete-session",
+              iconHtml: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`,
+            })}
+          </div>
+        `;
+        const btnSelect = item.querySelector(".chat-history-item-content") || item.querySelector(".chat-history-select-btn");
+        btnSelect?.addEventListener("click", () => switchChatSession(session.id));
+        const btnDel = item.querySelector(".btn-delete-session");
+        btnDel?.addEventListener("click", (e) => deleteChatSession(session.id, e));
+        return item;
+      };
 
-    const btnSelect = item.querySelector(".chat-history-item-content") || item.querySelector(".chat-history-select-btn");
-    btnSelect?.addEventListener("click", () => switchChatSession(session.id));
-    const btnDel = item.querySelector(".btn-delete-session");
-    btnDel?.addEventListener("click", (e) => deleteChatSession(session.id, e));
+  const pinnedSessions = filtered.filter(s => Boolean(s.pinned)).sort(sortFn);
+  const unpinnedSessions = filtered.filter(s => !Boolean(s.pinned)).sort(sortFn);
 
-    chatHistoryList.appendChild(item);
-  });
+  if (pinnedSessions.length > 0) {
+    const pinnedHeader = document.createElement("div");
+    pinnedHeader.className = "chat-history-group-header";
+    pinnedHeader.dataset.group = "pinned";
+    pinnedHeader.textContent = "Pinned";
+    chatHistoryList.appendChild(pinnedHeader);
+
+    pinnedSessions.forEach(session => {
+      chatHistoryList.appendChild(renderRow(session));
+    });
+  }
+
+  if (unpinnedSessions.length > 0) {
+    if (pinnedSessions.length > 0) {
+      const savedHeader = document.createElement("div");
+      savedHeader.className = "chat-history-group-header";
+      savedHeader.dataset.group = "saved";
+      savedHeader.textContent = "Saved Chats";
+      chatHistoryList.appendChild(savedHeader);
+    }
+
+    unpinnedSessions.forEach(session => {
+      chatHistoryList.appendChild(renderRow(session));
+    });
+  }
 }
 
 function setupChat() {
@@ -6124,6 +7523,7 @@ function setupChat() {
 
   chatForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    await ensureChatHistoryReady();
     if (isSessionGenerating(activeSessionId)) {
       stopCurrentChatGeneration();
       return;
@@ -6141,8 +7541,9 @@ function setupChat() {
       const actSession = chatSessions.find(s => s.id === activeSessionId);
       if (actSession) {
         actSession.messages = [];
+        actSession._messagesLoaded = true;
         actSession.updatedAt = new Date().toISOString();
-        saveChatSessions();
+        saveChatSessions(activeSessionId);
       }
       if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
         window.HugurOpenUIHost.unmountContainer(messagesList);
@@ -6317,19 +7718,26 @@ function setupChat() {
         title: promptToSend.substring(0, 28) || "New Conversation",
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
-        messages: []
+        pinned: false,
+        titleEdited: false,
+        messages: [],
+        _messagesLoaded: true,
       };
       chatSessions.unshift(currentSession);
     }
+    if (!Array.isArray(currentSession.messages)) {
+      currentSession.messages = [];
+    }
+    currentSession._messagesLoaded = true;
     currentSession.messages.push(userMsgRecord);
     currentSession.updatedAt = new Date().toISOString();
-    if (currentSession.title === "New Conversation" || currentSession.messages.filter(m => m.role === 'user').length <= 1) {
+    if (!currentSession.titleEdited && (currentSession.title === "New Conversation" || currentSession.messages.filter(m => m.role === 'user').length <= 1)) {
       let clean = promptToSend.replace(/^[\/\#\*\-\s]+/, "").trim();
       if (clean.length > 28) clean = clean.substring(0, 28) + "...";
       currentSession.title = clean || "Conversation";
       if (currentChatTitle) currentChatTitle.textContent = currentSession.title;
     }
-    saveChatSessions();
+    saveChatSessions(currentSession.id);
     renderChatHistorySidebar();
 
     const botMsgId = "msg-" + Date.now();
@@ -7341,6 +8749,7 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
             visual_data: res.visual_data || null,
             openui_state: assistantMsgRecord.openui_state,
             sessionMsgRef: assistantMsgRecord,
+            sessionId: jobInfo.targetSessionId,
             turnMeta: assistantTurnMeta,
           }
         );
@@ -8899,7 +10308,7 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
               : {};
             cur[String(segIdx)] = nextState;
             extra.sessionMsgRef.openui_state = cur;
-            saveChatSessions();
+            saveChatSessions((extra && extra.sessionId) || activeSessionId);
           }
         },
       });
