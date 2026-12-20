@@ -20,11 +20,11 @@ from __future__ import annotations
 import argparse
 import ast
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, List, Set, Tuple
 
-SCAN_ROOTS: Tuple[str, ...] = ("research", "desktop", "tools")
+SCAN_ROOTS: tuple[str, ...] = ("research", "desktop", "tools")
 
 ALLOWED_FILES: frozenset[str] = frozenset(
     {
@@ -50,7 +50,7 @@ class Violation:
     snippet: str
 
 
-def _is_test_path(rel_parts: Tuple[str, ...]) -> bool:
+def _is_test_path(rel_parts: tuple[str, ...]) -> bool:
     if "__pycache__" in rel_parts:
         return True
     if "tests" in rel_parts or "target" in rel_parts or "corpus" in rel_parts:
@@ -61,7 +61,7 @@ def _is_test_path(rel_parts: Tuple[str, ...]) -> bool:
     return False
 
 
-def _iter_production_py_files(repo_root: Path) -> Iterable[Tuple[str, Path]]:
+def _iter_production_py_files(repo_root: Path) -> Iterable[tuple[str, Path]]:
     for root_name in SCAN_ROOTS:
         root_dir = repo_root / root_name
         if not root_dir.is_dir():
@@ -87,9 +87,9 @@ def _is_import_error_handler(handler: ast.ExceptHandler) -> bool:
     return False
 
 
-def _collect_fallback_allowed_nodes(tree: ast.AST) -> Set[int]:
+def _collect_fallback_allowed_nodes(tree: ast.AST) -> set[int]:
     """Return AST node ids inside the documented ImportError fallback `no_window_kwargs`."""
-    allowed: Set[int] = set()
+    allowed: set[int] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.ExceptHandler):
             continue
@@ -107,7 +107,7 @@ def scan_python_source(
     source: str,
     *,
     allow_fallback_fn: bool = False,
-) -> List[Violation]:
+) -> list[Violation]:
     """Parse Python source and return any raw CREATE_NO_WINDOW / 0x08000000 violations."""
     try:
         tree = ast.parse(source, filename=rel_path)
@@ -123,8 +123,8 @@ def scan_python_source(
 
     lines = source.splitlines()
     allowed_ids = _collect_fallback_allowed_nodes(tree) if allow_fallback_fn else set()
-    violations: List[Violation] = []
-    seen: Set[Tuple[int, str]] = set()
+    violations: list[Violation] = []
+    seen: set[tuple[int, str]] = set()
 
     def _record(node: ast.AST, kind: str) -> None:
         if id(node) in allowed_ids:
@@ -177,12 +177,12 @@ def scan_python_source(
     return violations
 
 
-def audit_subprocess_win32(repo_root: Path) -> Tuple[bool, List[Violation], int]:
+def audit_subprocess_win32(repo_root: Path) -> tuple[bool, list[Violation], int]:
     """Audit production Python files under repo_root.
 
     Returns (passed, violations, scanned_file_count).
     """
-    violations: List[Violation] = []
+    violations: list[Violation] = []
     scanned = 0
 
     for rel_path, file_path in _iter_production_py_files(repo_root):
@@ -204,7 +204,7 @@ def audit_subprocess_win32(repo_root: Path) -> Tuple[bool, List[Violation], int]
     return len(violations) == 0, violations, scanned
 
 
-def main(argv: List[str] | None = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Verify all production subprocess callers use "

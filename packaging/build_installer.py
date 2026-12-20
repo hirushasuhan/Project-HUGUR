@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -54,7 +54,7 @@ class CompilerNotFoundError(InstallerBuildError):
     """Raised when Inno Setup compiler (ISCC.exe) cannot be located."""
 
 
-def find_iscc_compiler(explicit_path: Optional[str | Path] = None) -> Path:
+def find_iscc_compiler(explicit_path: str | Path | None = None) -> Path:
     """
     Locates the Inno Setup command-line compiler (ISCC.exe).
     Searches explicit path, PATH, and standard user/system installation locations.
@@ -107,7 +107,7 @@ def find_iscc_compiler(explicit_path: Optional[str | Path] = None) -> Path:
     )
 
 
-def verify_installer_pe(installer_path: Path) -> Dict[str, Any]:
+def verify_installer_pe(installer_path: Path) -> dict[str, Any]:
     """
     Validates that built installer is a valid Windows PE executable.
     """
@@ -175,16 +175,16 @@ def build_inno_installer(
     version: str,
     tag: str = DEFAULT_TAG,
     platform: str = "win-x64",
-    iscc_path: Optional[str | Path] = None,
-    payload_dir: Optional[str | Path] = None,
-    embed_python_zip: Optional[str | Path] = None,
+    iscc_path: str | Path | None = None,
+    payload_dir: str | Path | None = None,
+    embed_python_zip: str | Path | None = None,
     clean: bool = False,
     verbose: bool = False,
-    expected_research_tree: Optional[str] = None,
-    expected_binary_sha256: Optional[str] = None,
-    launcher_trust_json: Optional[str | Path] = None,
-    sign_manifest_fn: Optional[Any] = None,
-) -> Dict[str, Any]:
+    expected_research_tree: str | None = None,
+    expected_binary_sha256: str | None = None,
+    launcher_trust_json: str | Path | None = None,
+    sign_manifest_fn: Any | None = None,
+) -> dict[str, Any]:
     """
     End-to-end builder for PAI Inno Setup Windows installer.
     """
@@ -409,7 +409,7 @@ def build_inno_installer(
     return result
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="PAI Inno Setup Installer Builder (Milestone P5)."
     )

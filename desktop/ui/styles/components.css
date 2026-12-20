@@ -2315,7 +2315,7 @@
   }
 
   .skill-usage-badge.agency {
-    background: rgba(59, 130, 246, 0.14);
+    background: var(--bg-surface-hover);
     color: var(--accent);
     border-color: var(--border-strong);
   }
@@ -2332,7 +2332,7 @@
     background: var(--bg-base);
   }
   .skill-scope-pill.project {
-    background: rgba(168, 85, 247, 0.14);
+    background: var(--bg-surface-hover);
     color: var(--text-secondary);
     border-color: var(--border-strong);
   }

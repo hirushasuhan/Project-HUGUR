@@ -25,7 +25,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Dict, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
@@ -193,7 +192,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
         self,
         with_embedded_python: bool = True,
         sign: bool = True,
-    ) -> Tuple[Path, str]:
+    ) -> tuple[Path, str]:
         """Assemble a minimal realistic release directory with manifest.json and optional manifest.sig."""
         rel_dir = self.tmp_dir / "release"
         (rel_dir / "bin").mkdir(parents=True, exist_ok=True)
@@ -243,7 +242,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
                     | stat.S_IXOTH
                 )
 
-        files_map: Dict[str, Dict[str, object]] = {}
+        files_map: dict[str, dict[str, object]] = {}
         for root, _, filenames in os.walk(rel_dir):
             for fname in sorted(filenames):
                 full_p = Path(root) / fname
