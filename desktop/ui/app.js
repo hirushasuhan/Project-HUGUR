@@ -9290,6 +9290,7 @@ function _trimCodeElementWhitespace(codeEl) {
   if (!codeEl) return;
   const kids = codeEl.childNodes || codeEl.children;
   if (!kids) return;
+  // Trim leading whitespace across leading text nodes
   while (codeEl.firstChild) {
     const first = codeEl.firstChild;
     const raw = typeof first.data === "string" ? first.data : (first.textContent || "");
@@ -9304,6 +9305,7 @@ function _trimCodeElementWhitespace(codeEl) {
     }
     break;
   }
+  // Trim trailing whitespace across trailing text nodes
   while (codeEl.lastChild || (codeEl.children && codeEl.children.length)) {
     const last = codeEl.lastChild || codeEl.children[codeEl.children.length - 1];
     if (!last) break;
