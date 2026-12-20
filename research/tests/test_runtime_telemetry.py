@@ -505,8 +505,10 @@ class TestHeaderPopoverAndResidencyUIContract(unittest.TestCase):
         index_html = (REPO_ROOT / "desktop" / "ui" / "index.html").read_text(
             encoding="utf-8"
         )
-        style_css = (REPO_ROOT / "desktop" / "ui" / "style.css").read_text(
-            encoding="utf-8"
+        ui_dir = REPO_ROOT / "desktop" / "ui"
+        style_css = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in [ui_dir / "style.css", *sorted((ui_dir / "styles").glob("*.css"))]
         )
         app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
 

@@ -317,6 +317,28 @@ class TestCIGateRunnerModes(unittest.TestCase):
             )
         self.assertNotEqual(rc, 0)
 
+    def test_full_suite_allows_playwright_unavailable_skip(self):
+        for platform in ("win32", "linux"):
+            fake_res = _make_result(
+                tests_run=950,
+                skipped=[
+                    ("test_browser", "playwright is not installed in this environment"),
+                    ("test_chromium", "Chromium unavailable for Playwright"),
+                ],
+            )
+            with (
+                mock.patch.object(
+                    unittest.TestLoader, "discover", return_value=unittest.TestSuite()
+                ),
+                mock.patch.object(
+                    unittest.TextTestRunner, "run", return_value=fake_res
+                ),
+            ):
+                rc = ci_gate_runner.main(
+                    ["full-suite", "--platform", platform, "--verbosity", "0"]
+                )
+            self.assertEqual(rc, 0)
+
     def test_full_suite_rejects_sub_floor_with_nonzero_exit(self):
         fake_res = _make_result(tests_run=50)
         with (

@@ -25911,8 +25911,6 @@ function setColorMode(mode, save = true) {
   const themeMeta = document.querySelector('meta[name="theme-color"]');
   if (effectiveMode === "light") {
     document.documentElement.setAttribute("data-theme", "light");
-    document.body.classList.remove("dark-theme");
-    document.body.classList.add("light-theme");
     if (themeMeta) themeMeta.setAttribute("content", "#ffffff");
     const iconMoon = document.querySelector(".theme-icon.icon-moon");
     const iconSun = document.querySelector(".theme-icon.icon-sun");
@@ -25922,8 +25920,6 @@ function setColorMode(mode, save = true) {
     if (text) text.textContent = "Light";
   } else {
     document.documentElement.setAttribute("data-theme", "dark");
-    document.body.classList.remove("light-theme");
-    document.body.classList.add("dark-theme");
     if (themeMeta) themeMeta.setAttribute("content", "#000000");
     const iconMoon = document.querySelector(".theme-icon.icon-moon");
     const iconSun = document.querySelector(".theme-icon.icon-sun");
@@ -25973,7 +25969,7 @@ function setupSettings() {
     btnThemeModeToggle.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const isCurrentlyLight = document.documentElement.getAttribute("data-theme") === "light" || document.body.classList.contains("light-theme");
+      const isCurrentlyLight = document.documentElement.getAttribute("data-theme") === "light";
       const nextMode = isCurrentlyLight ? "dark" : "light";
       setColorMode(nextMode);
       showToast(`Switched to ${nextMode.toUpperCase()} mode workstation`, "info", "Color Mode Changed");
@@ -32313,6 +32309,9 @@ function setupModalAccessibilityController() {
   }
 
   function onModalClosed(modal) {
+    if (modal.classList.contains("hidden") && modal.style && modal.style.display) {
+      modal.style.display = "";
+    }
     const idx = openStack.findIndex((entry) => entry.modal === modal);
     if (idx === -1) return;
     const [entry] = openStack.splice(idx, 1);
