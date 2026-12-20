@@ -9324,22 +9324,112 @@ def parse_uploaded_file_content(
     }
 
 
+_ZERO_KEY_PREFLIGHT_ORDER = ("kilo", "llm7", "ovh", "aihorde", "pollinations")
+
+
+def _get_ollama_install_info(system_name: Optional[str] = None) -> Dict[str, str]:
+    """Return OS-accurate Ollama download URL and CLI install guidance."""
+    raw_sys = (system_name if system_name is not None else platform.system()) or ""
+    sys_low = raw_sys.strip().lower()
+    if sys_low.startswith("win"):
+        return {
+            "platform": "windows",
+            "platform_label": "Windows",
+            "download_url": "https://ollama.com/download/windows",
+            "install_command": "winget install Ollama.Ollama",
+            "install_hint": "Download the Ollama Windows installer or run winget install Ollama.Ollama.",
+        }
+    if sys_low == "linux":
+        return {
+            "platform": "linux",
+            "platform_label": "Linux",
+            "download_url": "https://ollama.com/download/linux",
+            "install_command": "curl -fsSL https://ollama.com/install.sh | sh",
+            "install_hint": "Run the official Linux install script in your terminal or visit ollama.com/download/linux.",
+        }
+    if sys_low in ("darwin", "macos", "mac"):
+        return {
+            "platform": "macos",
+            "platform_label": "macOS",
+            "download_url": "https://ollama.com/download/mac",
+            "install_command": "brew install ollama",
+            "install_hint": "Download Ollama for macOS or run brew install ollama.",
+        }
+    return {
+        "platform": sys_low or "unknown",
+        "platform_label": raw_sys.strip() or "Desktop",
+        "download_url": "https://ollama.com/download",
+        "install_command": "curl -fsSL https://ollama.com/install.sh | sh",
+        "install_hint": "Visit ollama.com/download to install Ollama for your operating system.",
+    }
+
+
+def _strip_chat_completions_suffix(endpoint: str) -> str:
+    ep = (endpoint or "").strip().rstrip("/")
+    if ep.endswith("/chat/completions"):
+        return ep[: -len("/chat/completions")]
+    return ep
+
+
+def _collect_zero_key_chat_providers() -> List[Dict[str, Any]]:
+    """Collect built-in zero-key cloud chat providers in canonical priority order."""
+    ordered_ids = list(_ZERO_KEY_PREFLIGHT_ORDER) + [
+        pid for pid in CLOUD_PROVIDERS.keys() if pid not in _ZERO_KEY_PREFLIGHT_ORDER
+    ]
+    providers: List[Dict[str, Any]] = []
+    for pid in ordered_ids:
+        meta = CLOUD_PROVIDERS.get(pid)
+        if not isinstance(meta, dict):
+            continue
+        if not meta.get("zero_key", False):
+            continue
+        if (meta.get("type") or "chat").lower() != "chat":
+            continue
+        providers.append(
+            {
+                "id": pid,
+                "name": meta.get("display_name", pid.upper()),
+                "default_model": meta.get("default_model", ""),
+                "provider_url": _strip_chat_completions_suffix(
+                    meta.get("endpoint", "")
+                ),
+                "type": "chat",
+                "zero_key": True,
+            }
+        )
+    return providers
+
+
 def get_system_preflight() -> Dict[str, Any]:
-    """Inspect local prerequisites without blocking on Ollama boot, and scan models."""
+    """Inspect local prerequisites without blocking on Ollama boot, and report local & cloud readiness."""
     py_ver = platform.python_version()
     py_exe = sys.executable
+    os_info = _get_ollama_install_info()
 
     # 1. Fast read-only Ollama probe; trigger background boot if installed and offline
     ollama_path = shutil.which("ollama")
     if not ollama_path:
-        cand_paths = [
-            Path(os.environ.get("LOCALAPPDATA", ""))
-            / "Programs"
-            / "Ollama"
-            / "ollama.exe",
-            Path("C:/Program Files/Ollama/ollama.exe"),
-            Path.home() / "AppData" / "Local" / "Programs" / "Ollama" / "ollama.exe",
-        ]
+        if os_info["platform"] == "windows":
+            cand_paths = [
+                Path(os.environ.get("LOCALAPPDATA", ""))
+                / "Programs"
+                / "Ollama"
+                / "ollama.exe",
+                Path("C:/Program Files/Ollama/ollama.exe"),
+                Path.home()
+                / "AppData"
+                / "Local"
+                / "Programs"
+                / "Ollama"
+                / "ollama.exe",
+            ]
+        else:
+            cand_paths = [
+                Path("/usr/local/bin/ollama"),
+                Path("/usr/bin/ollama"),
+                Path("/opt/homebrew/bin/ollama"),
+                Path.home() / ".local" / "bin" / "ollama",
+            ]
         for c in cand_paths:
             if c.is_file():
                 ollama_path = str(c)
@@ -9376,13 +9466,40 @@ def get_system_preflight() -> Dict[str, Any]:
         )
         active_ctx = 16384
 
-    # 4. Hardware telemetry
+    # 4. Configured cloud models & built-in zero-key chat providers
+    internet_ok = is_internet_enabled()
+    try:
+        raw_configured = get_configured_models() or []
+    except Exception:
+        raw_configured = []
+    sanitized_configured = [
+        {k: v for k, v in cm.items() if k != "api_key"}
+        for cm in raw_configured
+        if isinstance(cm, dict)
+    ]
+    zero_key_providers = _collect_zero_key_chat_providers()
+    default_zero_key = zero_key_providers[0] if zero_key_providers else None
+    has_configured_cloud_chat = any(
+        (cm.get("model_type") or "chat").lower() == "chat"
+        for cm in sanitized_configured
+    )
+    has_cloud_chat = bool(
+        internet_ok and (has_configured_cloud_chat or len(zero_key_providers) > 0)
+    )
+
+    # 5. Hardware telemetry & overall readiness
     hw = detect_system_hardware()
-    ready = bool(ollama_online and model_count > 0)
+    local_ready = bool(ollama_online and model_count > 0)
+    ready = bool(local_ready or has_cloud_chat)
 
     return {
         "success": True,
         "ready": ready,
+        "local_ready": local_ready,
+        "os": {
+            "system": os_info["platform"],
+            "label": os_info["platform_label"],
+        },
         "python": {
             "version": py_ver,
             "executable": py_exe,
@@ -9392,11 +9509,23 @@ def get_system_preflight() -> Dict[str, Any]:
             "installed": ollama_installed,
             "running": ollama_online,
             "path": str(ollama_path) if ollama_path else "",
-            "download_url": "https://ollama.com/download/windows",
+            "platform": os_info["platform"],
+            "platform_label": os_info["platform_label"],
+            "download_url": os_info["download_url"],
+            "install_command": os_info["install_command"],
+            "install_hint": os_info["install_hint"],
             "status": "healthy"
             if ollama_online
             else ("not_running" if ollama_installed else "missing"),
             "models_path": get_model_storage_path(),
+        },
+        "cloud": {
+            "internet_enabled": internet_ok,
+            "configured_count": len(sanitized_configured),
+            "configured_models": sanitized_configured,
+            "zero_key_providers": zero_key_providers,
+            "default_zero_key": default_zero_key,
+            "has_cloud_chat": has_cloud_chat,
         },
         "models": {
             "count": model_count,
