@@ -783,7 +783,6 @@ const serverStatusText = document.getElementById("server-status-text");
 const headerModelSelect = document.getElementById("header-model-select");
 const headerProjectSelect = document.getElementById("header-project-select");
 const btnHeaderBrowseFolder = document.getElementById("btn-header-browse-folder");
-const toggleTeamMode = document.getElementById("toggle-team-mode");
 const toggleInternet = document.getElementById("toggle-internet");
 const toggleFactcheck = document.getElementById("toggle-factcheck");
 const btnOpenSettings = document.getElementById("btn-open-settings");
@@ -1073,20 +1072,9 @@ const saveStatusNotice = document.getElementById("save-model-status");
 const configuredModelsList = document.getElementById("configured-models-list");
 const configuredCountSpan = document.getElementById("configured-count");
 
-// Antigravity DOM
-const antigravityTaskInput = document.getElementById("antigravity-task-input");
-const btnRunAntigravity = document.getElementById("btn-run-antigravity");
+// Antigravity Supervisor Log & Toggle (inside Unified Run Composer)
 const antigravityLog = document.getElementById("antigravity-log");
 const toggleAgTeamMode = document.getElementById("toggle-ag-team-mode");
-const agTargetWorkspaceBadge = document.getElementById("ag-target-workspace-badge");
-
-// Tools DOM
-const toolWeatherCity = document.getElementById("tool-weather-city");
-const btnGetWeather = document.getElementById("btn-get-weather");
-const weatherResultBox = document.getElementById("weather-result-box");
-const toolSearchQuery = document.getElementById("tool-search-query");
-const btnRunSearch = document.getElementById("btn-run-search");
-const searchResultBox = document.getElementById("search-result-box");
 
 // Toast Container & Modals
 const toastContainer = document.getElementById("toast-container");
@@ -1178,7 +1166,6 @@ const CONTROL_ACCESSIBLE_LABELS = Object.freeze({
   "agency-search-input": "Search Agency and ECC roles",
   "agency-division-filter": "Filter by division",
   "github-token-input": "GitHub Personal Access Token",
-  "tool-search-query": "Web search query",
   "humanizer-voice-sample": "Writing voice sample",
   "humanizer-file-input": "Upload document for humanizer",
   "humanizer-input-text": "Input text to analyze or humanize",
@@ -1194,7 +1181,6 @@ const CONTROL_ACCESSIBLE_LABELS = Object.freeze({
   "para-new-cat": "PARA memory category",
   "para-new-name": "PARA memory topic",
   "para-new-content": "PARA memory content",
-  "antigravity-task-input": "Antigravity task prompt",
   "pai-dialog-input": "Dialog input",
   "rag-new-collection-name": "New collection name",
   "rag-file-input": "Upload document to local RAG collection",
@@ -1409,9 +1395,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupHardwareReadinessControls();
   setupFineTuneLab();
   setupCloudKeys();
-  setupAntigravity();
-  setupWebSearch();
-  setupToolsHub();
   setupHumanizerTool();
   setupUpdateSystem();
   setupMemoryOptimizer();
@@ -1468,7 +1451,6 @@ function hydrateDeferredStartupCatalogs() {
     loadTeamRoster(),
     TrustStateStore.syncFromServer(),
   ]);
-  initLiveEnvironmentTelemetry();
 }
 
 // ============================================================================
@@ -2597,22 +2579,6 @@ function setupNavigation() {
     }
   });
 
-  toggleTeamMode.addEventListener("change", async (e) => {
-    if (toggleTeamMode.checked) {
-      if (!activeProjectPath) {
-        showToast("AI Team mode requires an active project directory to read and write code.", "warning", "Project Needed");
-        const picked = await browseAndActivateProjectFolder();
-        if (!picked) {
-          toggleTeamMode.checked = false;
-        }
-      } else {
-        showToast(`AI Team mode active for: ${activeProjectName}`, "success", "AI Team Active");
-      }
-    } else {
-      showToast("Switched back to standard single-assistant chat mode", "info");
-    }
-  });
-
   initOnlineConsentModal();
 
   const btnComposerPrivacyAction = document.getElementById("btn-composer-privacy-action");
@@ -2936,49 +2902,7 @@ function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
     cloudOfflineBanner.classList.toggle("hidden", Boolean(isOnline));
   }
 
-  // 2. Web search panel inputs
-  const toolSearchQuery = document.getElementById("tool-search-query");
-  const btnRunSearch = document.getElementById("btn-run-search");
-  const searchResultBox = document.getElementById("search-result-box");
-  const searchStatus = document.getElementById("search-status-tag");
-
-  if (toolSearchQuery) {
-    if (!isOnline) {
-      toolSearchQuery.disabled = true;
-      toolSearchQuery.placeholder = "Offline Air-Gap Mode: Web Search is disabled (Internet Disconnected).";
-    } else {
-      toolSearchQuery.disabled = false;
-      toolSearchQuery.placeholder = "e.g. President of Sri Lanka, Latest AI model releases, Python 3.14 features...";
-    }
-  }
-  if (btnRunSearch) {
-    btnRunSearch.disabled = !isOnline;
-    btnRunSearch.style.opacity = isOnline ? "1" : "0.5";
-  }
-  if (searchStatus) {
-    searchStatus.textContent = isOnline ? "Ready" : "Offline Air-Gap";
-  }
-  if (searchResultBox) {
-    if (!isOnline) {
-      searchResultBox.innerHTML = `
-        <div class="offline-warning-banner">
-          <div class="offline-banner-copy">
-            <strong class="offline-banner-title">Complete Offline Air-Gap Mode Active</strong>
-            <p class="offline-banner-desc">Live web search, Wikipedia queries, and external intelligence sources are strictly cut off while offline. Enable Online mode to restore web search.</p>
-          </div>
-          <button type="button" class="btn btn-primary btn-sm btn-inline-enable-online" id="btn-search-enable-online">Enable Online Mode...</button>
-        </div>
-      `;
-      const btnSearchEnableOnline = searchResultBox.querySelector("#btn-search-enable-online");
-      if (btnSearchEnableOnline) {
-        btnSearchEnableOnline.addEventListener("click", () => openOnlineConsentModal("internet"));
-      }
-    } else if (searchResultBox.innerHTML && searchResultBox.innerHTML.includes("Complete Offline Air-Gap Mode Active")) {
-      searchResultBox.textContent = "Enter a search query above or click a suggested topic to explore live internet data.";
-    }
-  }
-
-  // 3. Update Model dropdown and switch away from cloud models if offline
+  // 2. Update Model dropdown and switch away from cloud models if offline
   if (switchedModel) {
     activeModel = switchedModel;
   } else if (!isOnline) {
@@ -3014,20 +2938,28 @@ function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
   }
 }
 
+function isLabEnabled(labKey) {
+  return localStorage.getItem(`hugur_lab_${labKey}`) === "true";
+}
+
 function switchTab(tab) {
-  let requestedToolCard = null;
+  let requestedSupervisorMode = false;
   if (tab === "search") {
-    tab = "tools";
-    requestedToolCard = "web-knowledge";
-  } else if (tab === "humanizer") {
-    tab = "tools";
-    requestedToolCard = "humanizer";
+    tab = "chat";
+    showToast("Use /web <query> in Chat or enable the Internet toggle for live web grounding.", "info", "Web Grounding");
+  } else if (tab === "humanizer" || tab === "tools") {
+    if (!isLabEnabled("humanizer")) {
+      tab = "settings";
+      showToast("Enable Humanizer & AI Detector under Settings → Labs & Optional Modules.", "info", "Labs Module");
+    } else {
+      tab = "tools";
+    }
   }
-  if (tab === "antigravity" || tab === "team") {
+  if (tab === "antigravity" || tab === "supervisor") {
     tab = "cowork";
-    setTimeout(() => {
-      if (typeof switchCoworkSubnav === "function") switchCoworkSubnav("team");
-    }, 20);
+    requestedSupervisorMode = true;
+  } else if (tab === "team") {
+    tab = "cowork";
   }
   currentTab = tab;
 
@@ -3035,10 +2967,10 @@ function switchTab(tab) {
     chat: "Chat & Reasoning",
     cowork: "HUGUR Cowork & AI Team Workstation",
     projects: "Project Workspaces",
+    skills: "Plugins & MCPs",
     models: "Models & Hardware",
     cloud: "Cloud Models",
-    tools: "Tools",
-    search: "Tools › Web Knowledge",
+    tools: "Labs › Humanizer & AI Detector",
     team: "HUGUR Cowork & AI Team Workstation",
     developer: "Developer",
     settings: "Settings & System"
@@ -3078,6 +3010,13 @@ function switchTab(tab) {
   if (tab === "team" || tab === "cowork") {
     loadCoworkData();
     loadTeamRoster();
+    if (typeof populateCoworkRunComposerSelectors === "function") {
+      populateCoworkRunComposerSelectors();
+    }
+    if (requestedSupervisorMode && typeof setCoworkRunMode === "function") {
+      window.switchCoworkSubnav?.("sessions");
+      setCoworkRunMode("supervisor");
+    }
     if (_officeRenderDirty && _lastOfficeState && isVirtualOfficeVisible()) {
       flushVirtualOfficeRender({ forceWires: true });
     }
@@ -3094,12 +3033,10 @@ function switchTab(tab) {
     loadMcpServers();
   }
   if (tab === "tools") {
-    if (typeof openToolsCard === "function") {
-      openToolsCard(requestedToolCard);
+    if (typeof window._refreshHumanizerStatus === "function") {
+      window._refreshHumanizerStatus();
     }
-    if (requestedToolCard === "web-knowledge") {
-      setTimeout(() => toolSearchQuery?.focus(), 50);
-    }
+    setTimeout(() => document.getElementById("humanizer-input-text")?.focus(), 50);
   }
   if (tab === "settings") {
     loadSystemCapabilities();
@@ -3299,17 +3236,16 @@ const SLASH_COMMANDS = [
   { cmd: "/tot", desc: "Explore BFS/DFS Tree-of-Thoughts branches (e.g. /tot dfs <goal>)", cat: "Reasoning" },
   { cmd: "/swarm", desc: "Dispatch autonomous multi-agent engineering swarm with deep verification", cat: "Agents" },
   { cmd: "/council", desc: "Convene multi-model deliberation council across independent local models", cat: "Reasoning" },
-  { cmd: "/team", desc: "Toggle autonomous 7-role AI engineering team", cat: "Agents" },
-  { cmd: "/supervisor", desc: "Open Antigravity Autonomous Supervisor in AI Team", cat: "Agents" },
-  { cmd: "/antigravity", desc: "Launch continuous autonomous agent in AI Team tab", cat: "Agents" },
+  { cmd: "/team", desc: "Open AI Team Cowork Run Composer", cat: "Agents" },
+  { cmd: "/supervisor", desc: "Open Continuous Supervisor mode in AI Team Cowork", cat: "Agents" },
+  { cmd: "/antigravity", desc: "Open Continuous Supervisor mode in AI Team Cowork", cat: "Agents" },
   { cmd: "/image", desc: "Generate image with Local FLUX (sd.cpp) or Free Cloud FLUX / Imagen / DALL-E", cat: "Creative" },
   { cmd: "/weather", desc: "Fetch live real-time weather telemetry", cat: "Tools" },
   { cmd: "/web", desc: "Search live web knowledge and display citations", cat: "Tools" },
   { cmd: "/mcp", desc: "Manage Model Context Protocol (MCP) servers & tools", cat: "System" },
   { cmd: "/models", desc: "Open Model Manager to pull or switch local models", cat: "System" },
   { cmd: "/projects", desc: "Open Project Workspace context & in-app file editor", cat: "System" },
-  { cmd: "/search", desc: "Open Web Knowledge Search & ground truth citations", cat: "Search" },
-  { cmd: "/settings", desc: "Open developer font typography, color mode & hardware diagnostics", cat: "System" },
+  { cmd: "/settings", desc: "Open developer font typography, color mode, integrations & Labs", cat: "System" },
   { cmd: "/clear", desc: "Clear current conversation history", cat: "Chat" },
   { cmd: "/wifi", desc: "Scan & report currently connected Wi-Fi and all nearby networks", cat: "PC Diagnostics" },
   { cmd: "/doctor", desc: "Full workstation diagnostics (CPU, GPU, RAM, Disk, Battery, Wi-Fi, Ollama)", cat: "PC Diagnostics" },
@@ -3343,7 +3279,7 @@ const KEYBOARD_SHORTCUTS = [
   { keys: "Ctrl+B", desc: "Toggle collapsible left sidebar rail", category: "Navigation & Workspace" },
   { keys: "Ctrl+Shift+D", desc: "Toggle Dark / Light monochrome theme", category: "Navigation & Workspace" },
   { keys: "Ctrl+Shift+L", desc: "Toggle Developer Logs drawer", category: "Navigation & Workspace" },
-  { keys: "Ctrl+1..7", desc: "Switch workspace tabs (when focus is outside text inputs)", category: "Navigation & Workspace" },
+  { keys: "Ctrl+1..8", desc: "Switch workspace tabs (when focus is outside text inputs)", category: "Navigation & Workspace" },
   { keys: "Enter", desc: "Send chat message", category: "Chat & Composer" },
   { keys: "Shift+Enter", desc: "Insert a newline in the chat composer", category: "Chat & Composer" },
   { keys: "ArrowUp", desc: "Edit your last sent message (when chat composer is empty)", category: "Chat & Composer" },
@@ -7411,7 +7347,7 @@ function regenerateAssistantMessage(msgEl, promptForRetry, opts = {}) {
     cur = next;
   }
 
-  const isTeam = toggleTeamMode.checked;
+  const isTeam = false;
   const botMsgId = "msg-" + Date.now();
   appendAssistantPlaceholder(botMsgId, isTeam);
 
@@ -9140,15 +9076,17 @@ function setupChat() {
       return;
     }
     if (lowerPrompt === "/team") {
-      toggleTeamMode.checked = !toggleTeamMode.checked;
-      toggleTeamMode.dispatchEvent(new Event("change"));
       chatInput.value = "";
-      showToast(`AI Team mode ${toggleTeamMode.checked ? "activated" : "deactivated"}`, "info");
+      switchTab("cowork");
+      window.switchCoworkSubnav?.("sessions");
+      if (typeof setCoworkRunMode === "function") setCoworkRunMode("team");
+      setTimeout(() => teamTaskInput?.focus(), 60);
       return;
     }
     if (lowerPrompt === "/antigravity" || lowerPrompt === "/supervisor") {
-      switchTab("team");
       chatInput.value = "";
+      switchTab("antigravity");
+      setTimeout(() => teamTaskInput?.focus(), 60);
       return;
     }
     if (lowerPrompt === "/internet on" || lowerPrompt === "/internet off") {
@@ -9181,12 +9119,13 @@ function setupChat() {
       return;
     }
     if (lowerPrompt === "/search" || lowerPrompt === "/web") {
-      switchTab("search");
-      chatInput.value = "";
+      chatInput.value = "/web ";
+      chatInput.focus();
+      showToast("Type a query after /web (e.g. /web Python 3.14 features) and press Enter.", "info", "Web Grounding");
       return;
     }
     if (lowerPrompt === "/tools") {
-      switchTab("tools");
+      switchTab("settings");
       chatInput.value = "";
       return;
     }
@@ -9238,7 +9177,7 @@ function setupChat() {
         `- \`/whatsapp\` / \`/telegram\` : Draft and stage messages safely with approval\n` +
         `- \`/internet [on|off]\` : Toggle real-time web grounding and RAG\n` +
         `- \`/factcheck [on|off]\` : Toggle automated claim verification and audit engine\n` +
-        `- \`/team\` / \`/swarm <goal>\` : Toggle AI Engineering Team or dispatch autonomous swarm\n` +
+        `- \`/team\` / \`/swarm <goal>\` : Open AI Team Cowork Run Composer or dispatch autonomous swarm\n` +
         `- \`/deep <prompt>\` / \`/tot <goal>\` : Run deep reasoning or Tree-of-Thoughts exploration\n` +
         `- \`/ps <cmd>\` / \`/cmd <cmd>\` : Run PowerShell or CMD terminal commands safely\n` +
         `- \`/wifi\` / \`/doctor\` / \`/disk\` / \`/time\` : Live PC telemetry & hardware diagnostics\n` +
@@ -9253,12 +9192,7 @@ function setupChat() {
       return;
     }
 
-    const isTeam = toggleTeamMode.checked;
-    if (isTeam && !activeProjectPath) {
-      showToast("Please select a project folder before running AI Team mode", "warning", "Workspace Required");
-      await browseAndActivateProjectFolder();
-      if (!activeProjectPath) return;
-    }
+    const isTeam = false;
 
     if (isSessionGenerating(activeSessionId)) {
       stopCurrentChatGeneration();
@@ -11850,7 +11784,7 @@ function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = []) {
   chatHistory = [...ancestorHistory];
 
   // 3. Create new Assistant placeholder
-  const isTeam = toggleTeamMode.checked;
+  const isTeam = false;
   const botMsgId = "msg-" + Date.now();
   appendAssistantPlaceholder(botMsgId, isTeam);
 
@@ -14652,12 +14586,17 @@ function updateActiveProjectUI() {
     chatProjectBanner.classList.remove("hidden");
     chatProjectName.textContent = activeProjectName;
     chatProjectPath.textContent = activeProjectPath;
-    teamTargetProjNote.textContent = `Target: ${activeProjectName} (${activeProjectPath})`;
-    agTargetWorkspaceBadge.textContent = `Target: ${activeProjectName}`;
+    if (teamTargetProjNote) {
+      teamTargetProjNote.textContent = `Target: ${activeProjectName} (${activeProjectPath})`;
+    }
   } else {
     chatProjectBanner.classList.add("hidden");
-    teamTargetProjNote.textContent = "Target: Standalone sprint directory";
-    agTargetWorkspaceBadge.textContent = "Target: Global Workspace";
+    if (teamTargetProjNote) {
+      teamTargetProjNote.textContent = "Target: Active project directory";
+    }
+  }
+  if (typeof populateCoworkRunComposerSelectors === "function") {
+    populateCoworkRunComposerSelectors();
   }
 }
 
@@ -14857,20 +14796,124 @@ function setupTeam() {
   document.getElementById("btn-office-preview-web")?.addEventListener("click", (e) => openWebPreviewFromUi(e.currentTarget));
   document.getElementById("btn-deliv-preview-web")?.addEventListener("click", (e) => openWebPreviewFromUi(e.currentTarget));
 
-  teamSprintForm.addEventListener("submit", async (e) => {
+  // Unified Run Composer mode & collapsible Advanced Options
+  let coworkRunMode = "team";
+  const modeButtons = document.querySelectorAll("#cowork-run-mode-group [data-run-mode]");
+  const advancedToggle = document.getElementById("cowork-advanced-toggle");
+  const advancedPanel = document.getElementById("cowork-advanced-panel");
+  const supervisorTeamOpt = document.getElementById("cowork-supervisor-team-opt");
+  const btnRunTeamLabel = document.getElementById("btn-run-team-label");
+
+  window.setCoworkRunMode = function setCoworkRunMode(mode) {
+    const valid = ["team", "solo", "supervisor"].includes(mode) ? mode : "team";
+    coworkRunMode = valid;
+    modeButtons.forEach((btn) => {
+      const isActive = btn.getAttribute("data-run-mode") === valid;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-pressed", String(isActive));
+    });
+    if (supervisorTeamOpt) {
+      supervisorTeamOpt.classList.toggle("hidden", valid !== "supervisor");
+    }
+    if (btnRunTeamLabel) {
+      btnRunTeamLabel.textContent = "Start Run";
+    }
+  };
+
+  modeButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      window.setCoworkRunMode(btn.getAttribute("data-run-mode"));
+    });
+  });
+
+  if (advancedToggle && advancedPanel) {
+    advancedToggle.addEventListener("click", () => {
+      const willOpen = advancedPanel.classList.contains("hidden");
+      advancedPanel.classList.toggle("hidden", !willOpen);
+      advancedToggle.setAttribute("aria-expanded", String(willOpen));
+      if (willOpen && typeof populateCoworkRunComposerSelectors === "function") {
+        populateCoworkRunComposerSelectors();
+      }
+    });
+  }
+
+  teamSprintForm?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const task = teamTaskInput.value.trim();
+    const task = teamTaskInput?.value?.trim() || "";
     if (!task) return;
 
     const rbSelect = document.getElementById("team-runbook-select");
     const runbook = rbSelect ? rbSelect.value : "auto";
-    await startAsyncTeamSprint({
-      task,
-      project_dir: activeProjectPath || "",
-      runbook,
-      model: "",
-      cowork_task_id: "",
-    });
+    const modelSel = document.getElementById("cowork-run-model");
+    const taskModel = modelSel ? modelSel.value : "";
+    const folderSel = document.getElementById("cowork-run-folder");
+    const targetFolder = (folderSel && folderSel.value) || activeProjectPath || "";
+    const checklistRaw = document.getElementById("cowork-run-checklist")?.value || "";
+    const checklist = checklistRaw.split("\n").map((s) => s.trim()).filter(Boolean);
+
+    if (coworkRunMode === "team") {
+      await startAsyncTeamSprint({
+        task,
+        project_dir: targetFolder,
+        runbook,
+        model: taskModel,
+        cowork_task_id: "",
+      });
+      return;
+    }
+
+    if (coworkRunMode === "solo") {
+      const title = task.length > 72 ? `${task.slice(0, 69)}...` : task;
+      if (btnRunTeam) btnRunTeam.disabled = true;
+      try {
+        const res = await fetch(`${API_BASE}/api/cowork/tasks/create`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title,
+            goal: task,
+            folder: targetFolder,
+            mode: "solo",
+            runbook,
+            model: taskModel,
+            auto_run: true,
+            checklist,
+          }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          const taskId = data.task?.task_id || "1";
+          showToast(`Dispatched solo task #${taskId}: '${title}'`, "success", "Solo Task Dispatched");
+          loadCoworkData();
+          _trackedSoloCoworkTasks.set(taskId, { title });
+          fetch(`${API_BASE}/api/cowork/tasks/run_auto`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ task_id: taskId, mode: "solo" }),
+          }).then(() => {
+            ensureOfficePolling("", taskId);
+            if (!_sseConnected) {
+              _coworkFallbackPoller.start(false);
+            }
+          }).catch(() => {});
+        } else {
+          showToast(`Failed to dispatch solo task: ${data.error || "Unknown error"}`, "error", "Dispatch Error");
+        }
+      } catch (err) {
+        showToast(`Failed to dispatch solo task: ${err.message || err}`, "error", "Dispatch Error");
+      } finally {
+        if (btnRunTeam) btnRunTeam.disabled = false;
+      }
+      return;
+    }
+
+    if (coworkRunMode === "supervisor") {
+      await runContinuousSupervisor({
+        task,
+        project_path: targetFolder,
+        use_team: toggleAgTeamMode ? toggleAgTeamMode.checked : true,
+      });
+    }
   });
 
   const btnCancelOffice = document.getElementById("btn-office-cancel-run");
@@ -19106,7 +19149,10 @@ function setupFineTuneLab() {
   }
 
   recipeSel.addEventListener("change", refreshFtStatus);
-  refreshFtStatus();
+  window._refreshFineTuneStatus = refreshFtStatus;
+  if (isLabEnabled("finetune")) {
+    refreshFtStatus();
+  }
 
   btnDataset?.addEventListener("click", async () => {
     btnDataset.disabled = true;
@@ -23480,55 +23526,59 @@ function renderConfiguredCloudModels(customModels, activeModel, cloudProviders) 
   });
 }
 
-// 8. Antigravity Autonomous Supervisor with AI Team Integration
-function setupAntigravity() {
-  btnRunAntigravity.addEventListener("click", async () => {
-    const task = antigravityTaskInput.value.trim();
-    if (!task) return;
-
-    const useTeam = toggleAgTeamMode ? toggleAgTeamMode.checked : true;
-    const ok = await showPaiConfirm({
-      title: "Start Autonomous Agent Run",
-      badge: "Autonomous",
-      message: `Start autonomous supervisor for: "${task}"?`,
-      safety: activeProjectPath
-        ? `Scoped to registered workspace: ${activeProjectPath}`
-        : "Runs autonomous agent steps in the background.",
-      confirmText: "Start Run",
-      cancelText: "Cancel",
-    });
-    if (!ok) return;
-
-    appendLog(`[START] Running autonomous task supervisor: "${task}"`);
-    if (useTeam) {
-      appendLog(`[AI TEAM] Delegating execution steps to PM, Architect, Specialist & QA...`);
-    }
-
-    try {
-      const res = await fetch(`${API_BASE}/api/antigravity/run`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          task,
-          project_path: activeProjectPath,
-          use_team: useTeam,
-          confirm: true,
-        }),
-      });
-      const data = await res.json();
-      if (data.success) {
-        appendLog(`[STEERING] ${data.message}`);
-        appendLog(`[STATUS] Continuous supervisor loop iterating across SDLC milestones...`);
-      } else {
-        appendLog(`[ERROR] ${data.error}`);
-      }
-    } catch (err) {
-      appendLog(`[CONNECTION ERROR] ${err.message}`);
-    }
+// 8. Continuous Supervisor (Antigravity) invoked from Unified Run Composer
+async function runContinuousSupervisor({ task, project_path = "", use_team = true }) {
+  if (!task) return;
+  const targetPath = project_path || activeProjectPath || "";
+  const ok = await showPaiConfirm({
+    title: "Start Autonomous Antigravity Supervisor",
+    badge: "Antigravity",
+    message: `Start autonomous execution for "${task}"?`,
+    safety: targetPath
+      ? `Scoped to registered workspace: ${targetPath}`
+      : "Runs autonomous agent steps in the background.",
+    confirmText: "Start Supervisor",
+    cancelText: "Cancel",
   });
+  if (!ok) return;
+
+  if (antigravityLog) antigravityLog.classList.remove("hidden");
+  appendLog(`[START] Running continuous supervisor: "${task}"`);
+  if (use_team) {
+    appendLog(`[AI TEAM] Delegating execution steps to PM, Architect, Specialist & QA...`);
+  }
+  if (btnRunTeam) btnRunTeam.disabled = true;
+  try {
+    const res = await fetch(`${API_BASE}/api/antigravity/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        task,
+        project_path: project_path || activeProjectPath || "",
+        use_team,
+        confirm: true,
+      }),
+    });
+    const data = await res.json();
+    if (data.success) {
+      appendLog(`[STEERING] ${data.message || data.summary || "Continuous supervisor loop started."}`);
+      appendLog(`[STATUS] Continuous supervisor loop iterating across SDLC milestones...`);
+      showToast(data.message || "Continuous supervisor started.", "success", "Supervisor Active");
+    } else {
+      appendLog(`[ERROR] ${data.error}`);
+      showToast(data.error || "Continuous supervisor failed", "error");
+    }
+  } catch (err) {
+    appendLog(`[CONNECTION ERROR] ${err.message}`);
+    showToast(`Supervisor connection error: ${err.message}`, "error");
+  } finally {
+    if (btnRunTeam) btnRunTeam.disabled = false;
+  }
 }
 
 function appendLog(line) {
+  if (!antigravityLog) return;
+  antigravityLog.classList.remove("hidden");
   const div = document.createElement("div");
   div.className = "log-line info";
   div.textContent = `[${new Date().toLocaleTimeString()}] ${line}`;
@@ -23536,118 +23586,11 @@ function appendLog(line) {
   antigravityLog.scrollTop = antigravityLog.scrollHeight;
 }
 
-// 9. Web Knowledge Search
-function setupWebSearch() {
-  if (!btnRunSearch || !toolSearchQuery) return;
-
-  executeWebSearch = async function(query) {
-    if (toggleInternet && !toggleInternet.checked) {
-      showToast("Cannot search web: Offline Air-Gap Mode is active. Turn on Internet in the top bar to enable search.", "warning", "Offline Mode");
-      return;
-    }
-    const q = (query !== undefined ? query : toolSearchQuery.value).trim();
-    if (!q) return;
-    toolSearchQuery.value = q;
-    const statusTag = document.getElementById("search-status-tag");
-    if (statusTag) {
-      window.HugurA11y?.setStatusBanner?.(statusTag, { isError: false });
-      statusTag.textContent = "Searching...";
-    }
-    searchResultBox.innerHTML = `<div class="text-muted">Searching live internet & Wikipedia for "${escapeHtml(q)}"...</div>`;
-
-    try {
-      const res = await fetch(`${API_BASE}/api/search?q=${encodeURIComponent(q)}`);
-      const data = await res.json();
-      if (statusTag) {
-        window.HugurA11y?.setStatusBanner?.(statusTag, { isError: false });
-        statusTag.textContent = "Complete";
-      }
-
-      if (data.results && Array.isArray(data.results) && data.results.length > 0) {
-        searchResultBox.innerHTML = data.results.map((r, i) => `
-          <div class="search-finding-card">
-            <div class="search-finding-title">${i + 1}. ${escapeHtml(r.title || "Web Result")}</div>
-            <div class="search-finding-snippet">${escapeHtml(r.snippet || r.body || "")}</div>
-            ${r.url ? `<div class="search-finding-source"><span>Source:</span> <a href="${escapeHtml(sanitizeUrl(r.url))}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.url)}</a></div>` : ""}
-          </div>
-        `).join("");
-      } else if (data.message) {
-        searchResultBox.textContent = data.message;
-      } else {
-        searchResultBox.textContent = "No verified web results found for this query.";
-      }
-    } catch (err) {
-      if (statusTag) {
-        window.HugurA11y?.setStatusBanner?.(statusTag, {
-          isError: true,
-          announce: true,
-          message: `Search error: ${err.message}`,
-        });
-        statusTag.textContent = "Error";
-      }
-      searchResultBox.textContent = `Search error: ${err.message}`;
-    }
-  }
-
-  btnRunSearch.addEventListener("click", () => executeWebSearch());
-  toolSearchQuery.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      executeWebSearch();
-    }
-  });
-
-  document.querySelectorAll(".btn-quick-search").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const q = btn.getAttribute("data-query");
-      if (q) executeWebSearch(q);
-    });
-  });
-}
-
-// 9b. Tools Hub Navigation & Humanizer / AI Detector Tool
-function openToolsCard(cardName) {
-  const hub = document.getElementById("tools-hub-panel");
-  const webPanel = document.getElementById("tool-panel-web-knowledge");
-  const hmPanel = document.getElementById("tool-panel-humanizer");
-  const viewBreadcrumb = document.getElementById("current-view-name");
-  if (!hub || !webPanel || !hmPanel) return;
-
-  if (cardName === "web-knowledge") {
-    hub.classList.add("hidden");
-    hmPanel.classList.add("hidden");
-    webPanel.classList.remove("hidden");
-    if (viewBreadcrumb && currentTab === "tools") viewBreadcrumb.textContent = "Tools › Web Knowledge";
-    setTimeout(() => document.getElementById("tool-search-query")?.focus(), 50);
-  } else if (cardName === "humanizer") {
-    hub.classList.add("hidden");
-    webPanel.classList.add("hidden");
-    hmPanel.classList.remove("hidden");
-    if (viewBreadcrumb && currentTab === "tools") viewBreadcrumb.textContent = "Tools › Humanizer & AI Detector";
-    if (typeof window._refreshHumanizerStatus === "function") {
-      window._refreshHumanizerStatus();
-    }
-    setTimeout(() => document.getElementById("humanizer-input-text")?.focus(), 50);
-  } else {
-    webPanel.classList.add("hidden");
-    hmPanel.classList.add("hidden");
-    hub.classList.remove("hidden");
-    if (viewBreadcrumb && currentTab === "tools") viewBreadcrumb.textContent = "Tools";
-  }
-}
-
-function setupToolsHub() {
-  document.querySelectorAll("[data-tool-card]").forEach((card) => {
-    card.addEventListener("click", () => {
-      const target = card.getAttribute("data-tool-card");
-      openToolsCard(target);
-    });
-  });
-  document.getElementById("btn-tools-back-search")?.addEventListener("click", () => openToolsCard(null));
-  document.getElementById("btn-tools-back-humanizer")?.addEventListener("click", () => openToolsCard(null));
-}
-
+// 9. Opt-in Labs: Humanizer & AI Detector Tool
 function setupHumanizerTool() {
+  document.getElementById("btn-tools-back-humanizer")?.addEventListener("click", () => {
+    switchTab("settings");
+  });
   const inputEl = document.getElementById("humanizer-input-text");
   const outputEl = document.getElementById("humanizer-output-text");
   const countsEl = document.getElementById("humanizer-input-counts");
@@ -24860,92 +24803,7 @@ const WEATHER_SVGS = {
   </svg>`,
 };
 
-function initLiveEnvironmentTelemetry() {
-  const clockEl = document.getElementById("env-live-clock");
-  const tempEl = document.getElementById("env-weather-temp");
-  const condEl = document.getElementById("env-weather-cond");
-  const iconEl = document.getElementById("env-weather-icon");
-
-  function updateClock() {
-    if (!clockEl) return;
-    const now = new Date();
-    clockEl.textContent = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  }
-
-  updateClock();
-  createVisibilityDomTimer(updateClock, 1000);
-
-  const WEATHER_REFRESH_MS = 10 * 60 * 1000;
-  let lastWeatherFetchAt = 0;
-  let weatherInFlight = false;
-  let weatherTimerId = null;
-
-  async function fetchLiveWeatherTelemetry() {
-    if (weatherInFlight || isAppWindowHidden()) return;
-    weatherInFlight = true;
-    try {
-      const res = await fetch(`${API_BASE}/api/weather?city=Colombo`);
-      const data = await res.json();
-      lastWeatherFetchAt = Date.now();
-      if (data.success && data.data) {
-        const w = data.data;
-        if (tempEl) tempEl.textContent = `${Math.round(w.temperature_c)}°C`;
-        if (condEl) condEl.textContent = w.condition_en || "Clear";
-        if (iconEl) {
-          const code = w.weathercode || 0;
-          const currentHour = new Date().getHours();
-          const isDay = (w.is_day !== undefined) ? (w.is_day === 1) : (currentHour >= 6 && currentHour < 18);
-
-          let svgKey = "cloudy";
-          if (code === 0) svgKey = isDay ? "clear_day" : "clear_night";
-          else if (code <= 3) svgKey = isDay ? "partly_cloudy_day" : "partly_cloudy_night";
-          else if (code <= 48) svgKey = "fog";
-          else if (code <= 67) svgKey = "rain";
-          else if (code <= 82) svgKey = "showers";
-          else if (code <= 99) svgKey = "thunderstorm";
-
-          iconEl.innerHTML = WEATHER_SVGS[svgKey] || WEATHER_SVGS.cloudy;
-        }
-      }
-    } catch (e) {
-      if (condEl) condEl.textContent = "Offline";
-    } finally {
-      weatherInFlight = false;
-      scheduleNextWeather();
-    }
-  }
-
-  function scheduleNextWeather() {
-    if (weatherTimerId !== null) {
-      clearTimeout(weatherTimerId);
-      weatherTimerId = null;
-    }
-    if (isAppWindowHidden()) return;
-    const elapsed = lastWeatherFetchAt ? (Date.now() - lastWeatherFetchAt) : 0;
-    const delay = lastWeatherFetchAt ? Math.max(1000, WEATHER_REFRESH_MS - elapsed) : WEATHER_REFRESH_MS;
-    weatherTimerId = setTimeout(() => {
-      weatherTimerId = null;
-      fetchLiveWeatherTelemetry();
-    }, delay);
-  }
-
-  registerVisibilityListener((hidden) => {
-    if (hidden) {
-      if (weatherTimerId !== null) {
-        clearTimeout(weatherTimerId);
-        weatherTimerId = null;
-      }
-    } else if (!lastWeatherFetchAt || (Date.now() - lastWeatherFetchAt) >= WEATHER_REFRESH_MS) {
-      fetchLiveWeatherTelemetry();
-    } else {
-      scheduleNextWeather();
-    }
-  });
-
-  if (!isAppWindowHidden()) {
-    fetchLiveWeatherTelemetry();
-  }
-}
+// Weather telemetry is strictly on-demand via /weather [city] in Chat (no startup polling).
 
 let preflightPollTimer = null;
 let preflightDismissed = false;
@@ -26095,6 +25953,62 @@ function setupSettings() {
   document.getElementById("btn-refresh-diagnostics")?.addEventListener("click", () => {
     loadDoctorTelemetry({ fresh: true });
     showToast("System diagnostics refreshed!", "info");
+  });
+
+  // Labs & Optional Modules opt-in toggles (off by default in localStorage)
+  const applyLabsVisibility = () => {
+    const hmOn = isLabEnabled("humanizer");
+    const ftOn = isLabEnabled("finetune");
+
+    const chkHm = document.getElementById("setting-lab-humanizer");
+    const chkFt = document.getElementById("setting-lab-finetune");
+    const btnHm = document.getElementById("btn-launch-lab-humanizer");
+    const btnFt = document.getElementById("btn-launch-lab-finetune");
+    const ftCard = document.getElementById("finetune-lab-card");
+
+    if (chkHm) chkHm.checked = hmOn;
+    if (chkFt) chkFt.checked = ftOn;
+    if (btnHm) btnHm.classList.toggle("hidden", !hmOn);
+    if (btnFt) btnFt.classList.toggle("hidden", !ftOn);
+    if (ftCard) ftCard.classList.toggle("hidden", !ftOn);
+  };
+
+  applyLabsVisibility();
+
+  document.getElementById("setting-lab-humanizer")?.addEventListener("change", (e) => {
+    const enabled = Boolean(e.target.checked);
+    localStorage.setItem("hugur_lab_humanizer", enabled ? "true" : "false");
+    applyLabsVisibility();
+    showToast(
+      enabled ? "Humanizer & AI Detector enabled. Click 'Open Humanizer' to launch." : "Humanizer & AI Detector disabled.",
+      "info",
+      "Labs Module"
+    );
+  });
+
+  document.getElementById("setting-lab-finetune")?.addEventListener("change", (e) => {
+    const enabled = Boolean(e.target.checked);
+    localStorage.setItem("hugur_lab_finetune", enabled ? "true" : "false");
+    applyLabsVisibility();
+    if (enabled && typeof window._refreshFineTuneStatus === "function") {
+      window._refreshFineTuneStatus();
+    }
+    showToast(
+      enabled ? "Local Fine-Tune Lab enabled in Model Manager." : "Local Fine-Tune Lab hidden from Model Manager.",
+      "info",
+      "Labs Module"
+    );
+  });
+
+  document.getElementById("btn-launch-lab-humanizer")?.addEventListener("click", () => {
+    switchTab("humanizer");
+  });
+
+  document.getElementById("btn-launch-lab-finetune")?.addEventListener("click", () => {
+    switchTab("models");
+    setTimeout(() => {
+      document.getElementById("finetune-lab-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 80);
   });
 
   document.getElementById("btn-open-preflight-modal")?.addEventListener("click", async () => {
@@ -29159,9 +29073,10 @@ function setupDesktopContextMenu() {
   ctxWebSearch?.addEventListener("click", () => {
     hideContextMenu({ restoreFocus: false });
     if (activeSelectedText) {
-      switchTab("search");
-      if (typeof executeWebSearch === "function") {
-        executeWebSearch(activeSelectedText);
+      switchTab("chat");
+      if (chatInput) {
+        chatInput.value = `/web ${activeSelectedText}`;
+        chatInput.focus();
       }
     }
   });
@@ -29261,12 +29176,12 @@ function setupDesktopContextMenu() {
       return;
     }
 
-    // 3. Tab switching shortcuts: Ctrl + 1..7 (when not typing in an input)
-    if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key >= "1" && e.key <= "7") {
+    // 3. Tab switching shortcuts: Ctrl + 1..8 (when not typing in an input)
+    if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key >= "1" && e.key <= "8") {
       const isInput = e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA");
       if (!isInput) {
         e.preventDefault();
-        const tabs = ["chat", "projects", "models", "cloud", "search", "team", "settings"];
+        const tabs = ["chat", "cowork", "projects", "skills", "models", "cloud", "developer", "settings"];
         const idx = parseInt(e.key, 10) - 1;
         if (tabs[idx]) {
           switchTab(tabs[idx]);
@@ -29355,42 +29270,37 @@ function setupDesktopContextMenu() {
     }
   });
 
-  // Modal Handlers for Cowork Task
-  const coworkModal = document.getElementById("cowork-task-modal");
-  const coworkModalForm = document.getElementById("cowork-task-modal-form");
-  const btnCloseCoworkModal = document.getElementById("btn-close-cowork-modal");
-  const btnCancelCoworkModal = document.getElementById("btn-cancel-cowork-modal");
-  const coworkFolderSelect = document.getElementById("cowork-modal-folder");
+  // Unified Run Composer Advanced Options: Folder & Model Selectors
+  const coworkFolderSelect = document.getElementById("cowork-run-folder");
   const btnCoworkBrowseFolder = document.getElementById("btn-cowork-browse-folder");
-  const coworkFolderHint = document.getElementById("cowork-modal-folder-hint");
+  const coworkFolderHint = document.getElementById("cowork-run-folder-hint");
 
-  function openCoworkTaskModal() {
-    if (!coworkModal) return;
+  window.populateCoworkRunComposerSelectors = function populateCoworkRunComposerSelectors() {
     if (coworkFolderSelect) {
-      coworkFolderSelect.innerHTML = `<option value="">(No specific workspace folder)</option>`;
+      const prevVal = coworkFolderSelect.value;
+      coworkFolderSelect.innerHTML = `<option value="">Use Active Project Directory</option>`;
       if (activeProjectPath) {
         const opt = document.createElement("option");
         opt.value = activeProjectPath;
         opt.textContent = `Active Project: ${activeProjectName || activeProjectPath}`;
-        opt.selected = true;
+        opt.selected = !prevVal || pathsMatch(prevVal, activeProjectPath);
         coworkFolderSelect.appendChild(opt);
         if (coworkFolderHint) {
           coworkFolderHint.textContent = `Active target: ${activeProjectPath}`;
-          coworkFolderHint.style.color = "var(--accent-cyan)";
         }
       } else if (coworkFolderHint) {
-        coworkFolderHint.textContent = "Select an active project or click Browse to choose any folder on your machine.";
-        coworkFolderHint.style.color = "";
+        coworkFolderHint.textContent = "Defaults to the active project directory in the top bar.";
       }
-      fetch("http://127.0.0.1:8765/api/cowork/folders")
-        .then(r => r.json())
-        .then(d => {
-          if (d.success && d.folders) {
-            d.folders.forEach(f => {
-              if (f.host_path !== activeProjectPath) {
+      fetch(`${API_BASE}/api/cowork/folders`)
+        .then((r) => r.json())
+        .then((d) => {
+          if (d.success && Array.isArray(d.folders)) {
+            d.folders.forEach((f) => {
+              if (f.host_path && f.host_path !== activeProjectPath) {
                 const opt = document.createElement("option");
                 opt.value = f.host_path;
                 opt.textContent = `Mounted: ${f.name} (${f.host_path})`;
+                if (prevVal && pathsMatch(prevVal, f.host_path)) opt.selected = true;
                 coworkFolderSelect.appendChild(opt);
               }
             });
@@ -29398,34 +29308,28 @@ function setupDesktopContextMenu() {
         })
         .catch(() => {});
     }
-    const titleInp = document.getElementById("cowork-modal-title");
-    const goalInp = document.getElementById("cowork-modal-goal");
-    const checkInp = document.getElementById("cowork-modal-checklist");
-    const modelSel = document.getElementById("cowork-modal-model");
-    if (titleInp) titleInp.value = "";
-    if (goalInp) goalInp.value = "";
-    if (checkInp) checkInp.value = "Decompose requirements\nExecute modifications\nVerify test results";
+
+    const modelSel = document.getElementById("cowork-run-model");
     if (modelSel) {
-      modelSel.innerHTML = buildGroupedModelOptionsHtml("", true, availableModels);
+      const prevModel = modelSel.value || "";
+      modelSel.innerHTML = buildGroupedModelOptionsHtml(prevModel, true, availableModels);
     }
-
-    coworkModal.classList.remove("hidden");
-    titleInp?.focus();
-  }
-
-  function closeCoworkTaskModal() {
-    if (coworkModal) coworkModal.classList.add("hidden");
-  }
+  };
 
   coworkFolderSelect?.addEventListener("change", () => {
     const val = coworkFolderSelect.value;
     if (coworkFolderHint) {
+      coworkFolderHint.textContent = val
+        ? `Target folder override: ${val}`
+        : "Defaults to the active project directory in the top bar.";
+    }
+    if (teamTargetProjNote) {
       if (val) {
-        coworkFolderHint.textContent = `Active target: ${val}`;
-        coworkFolderHint.style.color = "var(--accent-cyan)";
+        teamTargetProjNote.textContent = `Target: ${val}`;
+      } else if (activeProjectPath && activeProjectName) {
+        teamTargetProjNote.textContent = `Target: ${activeProjectName} (${activeProjectPath})`;
       } else {
-        coworkFolderHint.textContent = "No specific workspace folder selected (Global task).";
-        coworkFolderHint.style.color = "";
+        teamTargetProjNote.textContent = "Target: Active project directory";
       }
     }
   });
@@ -29443,7 +29347,6 @@ function setupDesktopContextMenu() {
         const folderPath = picked.path;
         const folderName = picked.name || folderPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace";
 
-        // Check if already in dropdown
         let found = false;
         if (coworkFolderSelect) {
           for (let i = 0; i < coworkFolderSelect.options.length; i++) {
@@ -29462,16 +29365,17 @@ function setupDesktopContextMenu() {
           }
         }
         if (coworkFolderHint) {
-          coworkFolderHint.textContent = `Active target: ${folderPath}`;
-          coworkFolderHint.style.color = "var(--accent-cyan)";
+          coworkFolderHint.textContent = `Target folder override: ${folderPath}`;
+        }
+        if (teamTargetProjNote) {
+          teamTargetProjNote.textContent = `Target: ${folderName} (${folderPath})`;
         }
         showToast(`Workspace folder selected: ${folderName}`, "success", "Folder Selected");
 
-        // Automatically connect to cowork backend
-        fetch("http://127.0.0.1:8765/api/cowork/folders/connect", {
+        fetch(`${API_BASE}/api/cowork/folders/connect`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ path: folderPath, name: folderName })
+          body: JSON.stringify({ path: folderPath, name: folderName }),
         }).then(() => loadCoworkData()).catch(() => {});
       }
     } catch (err) {
@@ -29480,110 +29384,6 @@ function setupDesktopContextMenu() {
     }
   });
 
-  // Cowork Quick Preset Pills Handlers
-  document.querySelectorAll(".cowork-preset-pill").forEach(pill => {
-    pill.addEventListener("click", () => {
-      const preset = pill.getAttribute("data-preset");
-      const titleInp = document.getElementById("cowork-modal-title");
-      const goalInp = document.getElementById("cowork-modal-goal");
-      const checkInp = document.getElementById("cowork-modal-checklist");
-      if (preset === "refactor") {
-        if (titleInp) titleInp.value = "Refactor Codebase Architecture & Modularization";
-        if (goalInp) goalInp.value = "Review existing module structure, decouple monolithic components, apply clean separation of concerns, and ensure all unit tests pass without regression.";
-        if (checkInp) checkInp.value = "Audit architectural boundaries and hotspots\nExtract modular helper services and interfaces\nRefactor call sites\nRun automated verification suite";
-      } else if (preset === "bugfix") {
-        if (titleInp) titleInp.value = "Investigate & Resolve Edge Case Bugs";
-        if (goalInp) goalInp.value = "Reproduce reported issues, isolate root causes in codebase, implement targeted bug fixes, and add regression tests.";
-        if (checkInp) checkInp.value = "Reproduce failure in isolated test case\nIdentify root cause in source file\nApply minimal robust patch\nVerify full test suite passes";
-      } else if (preset === "feature") {
-        if (titleInp) titleInp.value = "Implement New Workspace Feature";
-        if (goalInp) goalInp.value = "Design and build the requested capability according to project conventions, including data models, handlers, and unit tests.";
-        if (checkInp) checkInp.value = "Decompose feature specifications\nImplement core data models and methods\nIntegrate into application flow\nVerify functionality with end-to-end test";
-      } else if (preset === "docs") {
-        if (titleInp) titleInp.value = "Generate API Specs & Technical Documentation";
-        if (goalInp) goalInp.value = "Inspect code signatures, exported types, and architecture to generate comprehensive Markdown documentation and developer guides.";
-        if (checkInp) checkInp.value = "Scan codebase symbols and exported APIs\nDraft architectural overview & sequence flows\nDocument configuration and setup instructions\nVerify markdown compliance";
-      }
-    });
-  });
-
-  document.getElementById("btn-cowork-new-task")?.addEventListener("click", openCoworkTaskModal);
-  btnCloseCoworkModal?.addEventListener("click", closeCoworkTaskModal);
-  btnCancelCoworkModal?.addEventListener("click", closeCoworkTaskModal);
-  coworkModal?.addEventListener("click", (e) => {
-    if (e.target === coworkModal) closeCoworkTaskModal();
-  });
-
-  coworkModalForm?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const title = document.getElementById("cowork-modal-title")?.value?.trim();
-    const goal = document.getElementById("cowork-modal-goal")?.value?.trim();
-    const folder = document.getElementById("cowork-modal-folder")?.value || "";
-    const checklistRaw = document.getElementById("cowork-modal-checklist")?.value || "";
-    const checklist = checklistRaw.split("\n").map(s => s.trim()).filter(Boolean);
-    const execMode = document.querySelector('input[name="cowork-exec-mode"]:checked')?.value || "team";
-    const runbook = document.getElementById("cowork-modal-runbook")?.value || "auto";
-    const taskModel = document.getElementById("cowork-modal-model")?.value || "";
-
-    if (!title || !goal) {
-      showToast("Please provide both a title and objective goal.", "info", "Validation");
-      return;
-    }
-
-    try {
-      const res = await fetch(`${API_BASE}/api/cowork/tasks/create`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title,
-          goal,
-          folder,
-          mode: execMode,
-          runbook,
-          model: taskModel,
-          auto_run: execMode !== "team",
-          checklist: checklist.length > 0 ? checklist : []
-        })
-      });
-      const data = await res.json();
-      if (data.success) {
-        const taskId = data.task?.task_id || "1";
-        showToast(`Dispatched task #${taskId}: '${title}' (${execMode === 'team' ? 'AI Team Sprint' : 'Direct Solo'})`, "success", "Task Dispatched");
-        closeCoworkTaskModal();
-        loadCoworkData();
-
-        if (execMode === "team") {
-          window.switchCoworkSubnav?.("sessions");
-          const targetDir = folder || activeProjectPath || "";
-          await startAsyncTeamSprint({
-            task: `${title}: ${goal}`,
-            project_dir: targetDir,
-            runbook,
-            model: taskModel,
-            cowork_task_id: taskId,
-          });
-        } else {
-          // Direct Solo mode: Trigger autonomous background loop and watch live via SSE push
-          window.switchCoworkSubnav?.("sessions");
-          _trackedSoloCoworkTasks.set(taskId, { title });
-          fetch(`${API_BASE}/api/cowork/tasks/run_auto`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ task_id: taskId, mode: "solo" })
-          }).then(() => {
-            ensureOfficePolling("", taskId);
-            if (!_sseConnected) {
-              _coworkFallbackPoller.start(false);
-            }
-          }).catch(() => {});
-        }
-      } else {
-        showToast(`Failed to dispatch task: ${data.error || "Unknown error"}`, "error", "Dispatch Error");
-      }
-    } catch (err) {
-      showToast(`Failed to dispatch task: ${err}`, "error", "Dispatch Error");
-    }
-  });
 
   // Modal Handlers for Author Writing Style & Tone Calibration
   const styleModal = document.getElementById("writing-style-modal");
@@ -32466,14 +32266,6 @@ function setupModalAccessibilityController() {
         }
         break;
       }
-      case "cowork-task-modal": {
-        const btn = document.getElementById("btn-close-cowork-modal");
-        if (btn) {
-          btn.click();
-          return;
-        }
-        break;
-      }
       case "writing-style-modal": {
         const btn = document.getElementById("btn-close-style-modal");
         if (btn) {
@@ -32812,14 +32604,13 @@ function buildCommandPaletteGroups(rawQuery) {
   // 4. WORKSPACE TABS
   const tabDefs = [
     { tab: "chat", label: "Chat & Reasoning", meta: "Ctrl+1" },
-    { tab: "cowork", label: "AI Team Cowork", meta: "Ctrl+6" },
-    { tab: "projects", label: "Projects", meta: "Ctrl+2" },
-    { tab: "tools", label: "Tools", meta: "Ctrl+5" },
-    { tab: "skills", label: "Plugins & MCPs", meta: "Tab" },
-    { tab: "models", label: "Model Manager", meta: "Ctrl+3" },
-    { tab: "cloud", label: "Cloud & Images", meta: "Ctrl+4" },
-    { tab: "developer", label: "Developer", meta: "Tab" },
-    { tab: "settings", label: "Settings & System", meta: "Ctrl+7" },
+    { tab: "cowork", label: "AI Team Cowork", meta: "Ctrl+2" },
+    { tab: "projects", label: "Projects", meta: "Ctrl+3" },
+    { tab: "skills", label: "Plugins & MCPs", meta: "Ctrl+4" },
+    { tab: "models", label: "Model Manager", meta: "Ctrl+5" },
+    { tab: "cloud", label: "Cloud & Images", meta: "Ctrl+6" },
+    { tab: "developer", label: "Developer", meta: "Ctrl+7" },
+    { tab: "settings", label: "Settings & System", meta: "Ctrl+8" },
   ];
   const filteredTabs = tabDefs
     .filter((t) => matches(t.label, t.tab, "tab navigate view"))

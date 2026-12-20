@@ -154,11 +154,11 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
         self.assertIn("btn-toggle-key-visibility", self.all_id_set)
         self.assertIn("btn-toggle-modal-key-visibility", self.all_id_set)
 
-    def test_all_11_modals_have_required_dialog_aria_attributes(self):
+    def test_all_12_modals_have_required_dialog_aria_attributes(self):
         self.assertEqual(
             len(self.inspector.modals),
-            13,
-            f"Expected 13 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
+            12,
+            f"Expected 12 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
         )
         alertdialog_ids = {"model-delete-confirm-modal", "api-key-remove-modal"}
         expected_describedby = {
@@ -439,7 +439,6 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         remaining = [
             "preflight-modal",
             "model-delete-confirm-modal",
-            "cowork-task-modal",
             "writing-style-modal",
             "api-key-modal",
             "api-key-remove-modal",
@@ -1044,44 +1043,45 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         )
         self.assertEqual(hidden_ancestor_res["activeAfterTab"], "btn-close-style-modal")
 
-        # 2. Named radio group in #cowork-task-modal: when the checked radio is the last
+        # 2. Named radio group inside an active modal: when the checked radio is the last
         #    tabbable control (followed only by an unchecked radio in the same group),
         #    Tab must wrap to the first focusable control instead of leaking out.
         radio_res = self.page.evaluate(
             """async () => {
-                const modal = document.getElementById('cowork-task-modal');
-                const teamRadio = modal.querySelector('input[type="radio"][name="cowork-exec-mode"][value="team"]');
-                const soloRadio = modal.querySelector('input[type="radio"][name="cowork-exec-mode"][value="solo"]');
-                teamRadio.checked = true;
-                soloRadio.checked = false;
-
-                // Temporarily disable controls that come after the radio group in DOM order
-                const allControls = Array.from(modal.querySelectorAll('button, input, select, textarea'));
-                const soloIdx = allControls.indexOf(soloRadio);
-                const disabledLater = [];
-                for (let i = soloIdx + 1; i < allControls.length; i++) {
-                    if (!allControls[i].disabled) {
-                        allControls[i].disabled = true;
-                        disabledLater.push(allControls[i]);
-                    }
-                }
+                const modal = document.getElementById('writing-style-modal');
+                const content = modal.querySelector('.modal-content') || modal;
+                const radioGroup = document.createElement('div');
+                radioGroup.id = 'test-radio-group-wrapper';
+                const radioA = document.createElement('input');
+                radioA.type = 'radio';
+                radioA.name = 'test-trap-exec-mode';
+                radioA.value = 'team';
+                radioA.checked = true;
+                const radioB = document.createElement('input');
+                radioB.type = 'radio';
+                radioB.name = 'test-trap-exec-mode';
+                radioB.value = 'solo';
+                radioB.checked = false;
+                radioGroup.appendChild(radioA);
+                radioGroup.appendChild(radioB);
+                content.appendChild(radioGroup);
 
                 modal.classList.remove('hidden');
                 modal.style.display = 'flex';
                 await new Promise(r => setTimeout(r, 30));
 
-                teamRadio.focus();
+                radioA.focus();
                 document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
                 await new Promise(r => setTimeout(r, 10));
                 const activeAfterTab = document.activeElement ? document.activeElement.id : null;
 
-                disabledLater.forEach(el => { el.disabled = false; });
                 document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                radioGroup.remove();
                 await new Promise(r => setTimeout(r, 20));
                 return { activeAfterTab };
             }"""
         )
-        self.assertEqual(radio_res["activeAfterTab"], "btn-close-cowork-modal")
+        self.assertEqual(radio_res["activeAfterTab"], "btn-close-style-modal")
 
     def test_update_modal_release_notes_keyboard_focusable_and_semantic_list(self):
         res = self.page.evaluate(
