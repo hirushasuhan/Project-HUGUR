@@ -792,10 +792,6 @@
     color: var(--text-muted);
     border: 1px solid var(--border-strong);
   }
-  .cmd-option.is-active .cmd-tier-pill {
-    color: var(--btn-primary-fg);
-    border-color: currentColor;
-  }
   .cmd-tier-pill.pro,
   .cmd-tier-pill.reasoning,
   .cmd-tier-pill.code,

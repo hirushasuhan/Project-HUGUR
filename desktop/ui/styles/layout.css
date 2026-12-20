@@ -536,6 +536,10 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  #header-model-select {
+    max-width: 220px;
+    min-width: 96px;
+  }
   .nav-control-select:focus,
   .nav-control-select:hover {
     border-color: var(--border-glow);
@@ -620,12 +624,6 @@
     border-color: var(--border-glow);
     color: var(--text-main);
   }
-  .toggle-pill:focus-within {
-    outline: 2px solid var(--text-main);
-    outline-offset: 2px;
-    border-color: var(--border-glow);
-    color: var(--text-main);
-  }
   .toggle-pill input {
     position: absolute;
     width: 1px;
@@ -638,6 +636,20 @@
     border: 0;
     opacity: 0;
     pointer-events: none;
+  }
+  .toggle-pill:has(input:focus-visible) {
+    border-color: var(--border-glow);
+    outline: 2px solid var(--text-main);
+    outline-offset: 2px;
+    color: var(--text-main);
+  }
+  @supports not selector(:has(*)) {
+    .toggle-pill:focus-within {
+      border-color: var(--border-glow);
+      outline: 2px solid var(--text-main);
+      outline-offset: 2px;
+      color: var(--text-main);
+    }
   }
   .toggle-text {
     display: inline-flex;
