@@ -25145,7 +25145,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             try:
                 conn.settimeout(prev_timeout)
             except OSError:
-                return
+                pass
 
     def _send_openai_json(self, payload: Dict[str, Any], status: int = 200) -> None:
         try:

@@ -59,6 +59,20 @@ def _alloc_free_port() -> int:
         return int(s.getsockname()[1])
 
 
+class TestOpenAILocalErrorDrain(unittest.TestCase):
+    def test_timeout_restore_error_does_not_hide_unexpected_receive_error(self):
+        conn = MagicMock()
+        conn.gettimeout.return_value = 1.0
+        conn.settimeout.side_effect = [None, OSError("socket closed")]
+        conn.recv.side_effect = RuntimeError("unexpected receive failure")
+        handler = object.__new__(bridge_server.OpenAILocalHandler)
+        handler.connection = conn
+
+        with self.assertRaisesRegex(RuntimeError, "unexpected receive failure"):
+            handler._graceful_close_after_error()
+        self.assertEqual(conn.settimeout.call_count, 2)
+
+
 class TestOpenAILocalServer(unittest.TestCase):
     """Tests for OpenAILocalServer lifecycle, OpenAI endpoints, and security guards."""
 
