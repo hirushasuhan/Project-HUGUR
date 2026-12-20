@@ -2,6 +2,8 @@
 
 ## Current v1.5.4-beta.3 Candidate Pins (2026-12-20)
 
+Draft status: regenerate these values from a deterministic CI build after the MSVC linker configuration change in PR #298. Do not tag or publish beta.3 using the values below yet.
+
 These are the candidate pins for the new beta.3 release. They supersede the older v1.1.0-rc4 values for the current `tools/check_pins.py` and `tools/check_n_plus_1.py` audits. The v1.1.0-rc4 procedure below remains a historical record and must not be used to tag beta.3.
 
 - `core/` tree ID: `af03faac38080017a2193401d86b428971d24bbe`
