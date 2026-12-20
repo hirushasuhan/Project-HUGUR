@@ -1414,9 +1414,546 @@ body.light-theme .badge-warn { color: #b45309; background: rgba(245, 158, 11, 0.
    ========================================================================== */
 .views-wrapper {
   flex: 1;
+  min-width: 0;
   position: relative;
   overflow: hidden;
   background: var(--bg-base);
+}
+
+/* ==========================================================================
+   Sub-Header Runtime Telemetry Bar (Compact <= 36px) & Collapsible VRAM Drawer
+   ========================================================================== */
+.runtime-telemetry-bar {
+  height: 36px;
+  min-height: 36px;
+  max-height: 36px;
+  padding: 0 14px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  user-select: none;
+  overflow: hidden;
+}
+
+.rt-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.rt-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.rt-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  flex-shrink: 0;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-base);
+  color: var(--text-muted);
+}
+
+.rt-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  flex-shrink: 0;
+}
+
+/* Quiet Standby / IDLE state: zero flashing or pulsing animations */
+.rt-status-badge.rt-badge-idle {
+  background: var(--bg-base);
+  border-color: var(--border-subtle);
+  color: var(--text-muted);
+}
+.rt-status-badge.rt-badge-idle .rt-status-dot {
+  background: var(--text-dim);
+  animation: none;
+}
+
+/* Resident state: emerald status badge */
+.rt-status-badge.rt-badge-resident {
+  background: rgba(34, 197, 94, 0.12);
+  border-color: rgba(34, 197, 94, 0.45);
+  color: var(--accent-green);
+}
+.rt-status-badge.rt-badge-resident .rt-status-dot {
+  background: var(--accent-green);
+}
+
+/* Loading / Evicting state: amber status badge */
+.rt-status-badge.rt-badge-loading,
+.rt-status-badge.rt-badge-evicting {
+  background: rgba(234, 179, 8, 0.12);
+  border-color: rgba(234, 179, 8, 0.45);
+  color: var(--accent-amber);
+}
+.rt-status-badge.rt-badge-loading .rt-status-dot,
+.rt-status-badge.rt-badge-evicting .rt-status-dot {
+  background: var(--accent-amber);
+  animation: rtPulse 1.4s ease-in-out infinite;
+}
+
+/* Error state: red status badge */
+.rt-status-badge.rt-badge-error {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: var(--accent-red);
+}
+.rt-status-badge.rt-badge-error .rt-status-dot {
+  background: var(--accent-red);
+}
+
+@keyframes rtPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.rt-active-model {
+  color: var(--text-primary);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+}
+
+.runtime-telemetry-bar.state-idle .rt-active-model {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.rt-load-progress-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.rt-load-progress-wrap.hidden {
+  display: none;
+}
+
+.rt-progress-track {
+  width: 72px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.rt-progress-fill {
+  height: 100%;
+  background: var(--accent-amber);
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.rt-progress-text {
+  color: var(--accent-amber);
+  font-size: 10px;
+  font-weight: 600;
+  min-width: 28px;
+}
+
+.rt-vram-gauge-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  padding: 2px 6px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color var(--trans-fast), background var(--trans-fast);
+}
+
+.rt-vram-gauge-btn:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-subtle);
+}
+
+.rt-vram-track {
+  width: 96px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.rt-vram-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent-green);
+  border-radius: 999px;
+  transition: width 0.25s ease, background-color 0.2s ease;
+}
+
+.rt-vram-fill.vram-warn {
+  background: var(--accent-amber);
+}
+
+.rt-vram-fill.vram-crit {
+  background: var(--accent-red);
+}
+
+.rt-vram-text {
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.rt-ram-text {
+  color: var(--text-muted);
+  border-left: 1px solid var(--border-subtle);
+  padding-left: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rt-action-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-frost);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--trans-fast), border-color var(--trans-fast), color var(--trans-fast);
+}
+
+.rt-action-btn:hover:not(:disabled) {
+  background: var(--bg-card-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.rt-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rt-action-btn.hidden {
+  display: none;
+}
+
+.rt-inspector-toggle[aria-expanded="true"] {
+  background: var(--bg-card-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.rt-inspector-toggle[aria-expanded="true"] .rt-inspector-icon {
+  color: var(--accent-green);
+}
+
+.rt-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+/* Workspace Body (Views + Right-Side Collapsible Inspector Drawer) */
+.workspace-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.vram-inspector-drawer {
+  width: 288px;
+  flex-shrink: 0;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow: hidden;
+}
+
+.vram-inspector-drawer.hidden {
+  display: none;
+}
+
+.vram-drawer-scroll {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.vram-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.vram-drawer-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.vram-drawer-close {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vram-drawer-close:hover {
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+
+.vram-drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vram-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vram-section-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.vram-stream-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  font-size: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-base);
+  color: var(--text-muted);
+}
+
+.vram-stream-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-dim);
+}
+
+.vram-stream-badge.stream-live {
+  background: rgba(34, 197, 94, 0.12);
+  border-color: rgba(34, 197, 94, 0.45);
+  color: var(--accent-green);
+}
+
+.vram-stream-badge.stream-live .vram-stream-dot {
+  background: var(--accent-green);
+}
+
+.vram-stream-badge.stream-polling {
+  background: rgba(234, 179, 8, 0.12);
+  border-color: rgba(234, 179, 8, 0.45);
+  color: var(--accent-amber);
+}
+
+.vram-stream-badge.stream-polling .vram-stream-dot {
+  background: var(--accent-amber);
+}
+
+.vram-drawer-bar-track {
+  width: 100%;
+  height: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.vram-drawer-bar-fill {
+  height: 100%;
+  background: var(--accent-green);
+  transition: width 0.25s ease, background-color 0.2s ease;
+}
+
+.vram-drawer-bar-fill.vram-warn {
+  background: var(--accent-amber);
+}
+
+.vram-drawer-bar-fill.vram-crit {
+  background: var(--accent-red);
+}
+
+.vram-drawer-breakdown {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.vram-drawer-ram {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.vram-engines-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vram-engine-card {
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vram-engine-card.standby {
+  opacity: 0.75;
+}
+
+.vram-engine-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.vram-engine-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vram-engine-card.standby .vram-engine-name {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.vram-engine-meta {
+  font-size: 10px;
+  color: var(--text-muted);
+  margin-top: 3px;
+  line-height: 1.35;
+}
+
+.vram-engine-unload-btn {
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-frost);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--trans-fast), color var(--trans-fast), border-color var(--trans-fast);
+}
+
+.vram-engine-unload-btn:hover:not(:disabled) {
+  background: var(--bg-card-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.vram-engine-unload-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.vram-drawer-footer {
+  padding: 12px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-base);
+  flex-shrink: 0;
+}
+
+.vram-evict-all-btn {
+  width: 100%;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-frost);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--trans-fast), border-color var(--trans-fast), color var(--trans-fast);
+}
+
+.vram-evict-all-btn:hover:not(:disabled) {
+  background: var(--bg-card-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.vram-evict-all-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .tab-view {
   position: absolute;
@@ -3833,6 +4370,43 @@ body.light-theme .cmd-status-badge.is-loaded {
 }
 .cmd-chevron { stroke: var(--text-dim); transition: transform 0.16s ease; flex-shrink: 0; }
 .custom-model-trigger.is-open .cmd-chevron { transform: rotate(180deg); stroke: var(--text-main); }
+.cmd-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  flex-shrink: 0;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  background: var(--bg-surface);
+}
+.cmd-status-badge.hidden { display: none !important; }
+.cmd-status-badge.is-loaded {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.55);
+  color: #34d399;
+}
+body.light-theme .cmd-status-badge.is-loaded {
+  background: rgba(5, 150, 105, 0.12);
+  border-color: rgba(5, 150, 105, 0.45);
+  color: #047857;
+}
+.cmd-status-badge.is-loading {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: var(--accent-amber);
+}
+.cmd-status-badge.is-standby {
+  background: var(--bg-surface);
+  border-color: var(--border-subtle);
+  color: var(--text-dim);
+}
 
 .custom-model-menu {
   position: absolute;
