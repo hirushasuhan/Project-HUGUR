@@ -137,7 +137,8 @@ class TestScrollAndTableAccessibility(unittest.TestCase):
 
     def setUp(self) -> None:
         self.index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
-        self.style_css = (UI_DIR / "style.css").read_text(encoding="utf-8")
+        css_paths = [UI_DIR / "style.css", *sorted((UI_DIR / "styles").glob("*.css"))]
+        self.style_css = "\n".join(p.read_text(encoding="utf-8") for p in css_paths)
         self.openui_theme_css = (UI_DIR / "openui_theme.css").read_text(
             encoding="utf-8"
         )

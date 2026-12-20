@@ -16,8 +16,15 @@ from pathlib import Path
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 
-STYLE_CSS = REPO_ROOT / "desktop" / "ui" / "style.css"
-OPENUI_THEME_CSS = REPO_ROOT / "desktop" / "ui" / "openui_theme.css"
+UI_DIR = REPO_ROOT / "desktop" / "ui"
+STYLE_CSS = UI_DIR / "style.css"
+STYLES_DIR = UI_DIR / "styles"
+OPENUI_THEME_CSS = UI_DIR / "openui_theme.css"
+
+
+def _load_desktop_style_css() -> str:
+    css_files = [STYLE_CSS, *sorted(STYLES_DIR.glob("*.css"))]
+    return "\n".join(path.read_text(encoding="utf-8") for path in css_files)
 
 
 def _extract_brace_block(text: str, open_brace_idx: int) -> str:
@@ -41,6 +48,13 @@ def _find_rule_block(css: str, selector_pattern: str) -> str:
     return _extract_brace_block(css, match.end() - 1)
 
 
+def _find_all_rule_blocks(css: str, selector_pattern: str) -> list[str]:
+    return [
+        _extract_brace_block(css, match.end() - 1)
+        for match in re.finditer(selector_pattern + r"\s*\{", css, re.MULTILINE)
+    ]
+
+
 def _strip_comments(css: str) -> str:
     return re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
 
@@ -50,15 +64,17 @@ class TestFocusTokensAndTargetSizes(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.style_css = STYLE_CSS.read_text(encoding="utf-8")
+        cls.style_css = _load_desktop_style_css()
         cls.openui_css = OPENUI_THEME_CSS.read_text(encoding="utf-8")
 
     def test_focus_tokens_defined_in_dark_and_light_themes(self) -> None:
         dark_block = _find_rule_block(
             self.style_css,
-            r':root,\s*:root\[data-theme="dark"\],\s*body\.dark-theme',
+            r'^\s*:root,\s*:root\[data-theme="dark"\]',
         )
-        self.assertTrue(dark_block, "Dark theme token block not found in style.css")
+        self.assertTrue(
+            dark_block, "Dark theme token block not found in desktop UI stylesheets"
+        )
         for decl in (
             "--focus-ring-color: #ffffff;",
             "--focus-ring-offset-color: #000000;",
@@ -69,9 +85,11 @@ class TestFocusTokensAndTargetSizes(unittest.TestCase):
 
         light_block = _find_rule_block(
             self.style_css,
-            r':root\[data-theme="light"\],\s*body\.light-theme',
+            r'^\s*:root\[data-theme="light"\]',
         )
-        self.assertTrue(light_block, "Light theme token block not found in style.css")
+        self.assertTrue(
+            light_block, "Light theme token block not found in desktop UI stylesheets"
+        )
         for decl in (
             "--focus-ring-color: #000000;",
             "--focus-ring-offset-color: #ffffff;",
@@ -80,11 +98,14 @@ class TestFocusTokensAndTargetSizes(unittest.TestCase):
         ):
             self.assertIn(decl, light_block)
 
-        # OpenUI theme parity
-        self.assertIn("--focus-ring-color: #ffffff;", self.openui_css)
-        self.assertIn("--focus-ring-offset-color: #000000;", self.openui_css)
-        self.assertIn("--focus-ring-color: #000000;", self.openui_css)
-        self.assertIn("--focus-ring-offset-color: #ffffff;", self.openui_css)
+        # OpenUI theme parity (uses semantic design tokens governed by Stylelint)
+        for decl in (
+            "--focus-ring-color: var(--text-main);",
+            "--focus-ring-offset-color: var(--bg-base);",
+            "--focus-ring-width: 2px;",
+            "--focus-ring-offset: 2px;",
+        ):
+            self.assertIn(decl, self.openui_css)
 
     def test_global_focus_visible_and_forced_colors_support(self) -> None:
         focus_block = _find_rule_block(
@@ -92,7 +113,8 @@ class TestFocusTokensAndTargetSizes(unittest.TestCase):
             r":focus-visible,\s*\.toggle-pill:has\(input:focus-visible\),\s*\.radio-pill:has\(input:focus-visible\)",
         )
         self.assertTrue(
-            focus_block, "Global :focus-visible block not found in style.css"
+            focus_block,
+            "Global :focus-visible block not found in desktop UI stylesheets",
         )
         self.assertIn(
             "outline: var(--focus-ring-width) solid var(--focus-ring-color);",
@@ -108,7 +130,8 @@ class TestFocusTokensAndTargetSizes(unittest.TestCase):
             r"@media\s*\(\s*forced-colors\s*:\s*active\s*\)\s*\{", self.style_css
         )
         self.assertIsNotNone(
-            forced_match, "style.css missing @media (forced-colors: active)"
+            forced_match,
+            "Desktop UI stylesheets missing @media (forced-colors: active)",
         )
         forced_block = _extract_brace_block(self.style_css, forced_match.end() - 1)
         for required in (
@@ -154,17 +177,23 @@ class TestFocusTokensAndTargetSizes(unittest.TestCase):
 
         # Confirm wrapper :focus-within rules render the two-color ring
         for selector_re in (
-            r"^\.chat-form:focus-within,\s*\.chat-input-wrapper:focus-within",
-            r"^\.code-editor-pane:focus-within",
-            r"^\.switch input:focus-visible \+ \.slider",
+            r"^\s*\.chat-form:focus-within,\s*\.chat-input-wrapper:focus-within",
+            r"^\s*\.code-editor-pane:focus-within",
+            r"^\s*\.switch input:focus-visible \+ \.slider",
         ):
-            block = _find_rule_block(self.style_css, selector_re)
-            self.assertTrue(block, f"Missing focus ring rule for {selector_re}")
-            self.assertIn("var(--focus-ring-color)", block)
-            self.assertIn("var(--focus-ring-offset-color)", block)
+            blocks = _find_all_rule_blocks(self.style_css, selector_re)
+            self.assertTrue(blocks, f"Missing focus ring rule for {selector_re}")
+            self.assertTrue(
+                any(
+                    "var(--focus-ring-color)" in block
+                    and "var(--focus-ring-offset-color)" in block
+                    for block in blocks
+                ),
+                f"No two-color focus ring rule found for {selector_re}",
+            )
 
     def test_delete_session_button_accessible_on_focus_within(self) -> None:
-        btn_block = _find_rule_block(self.style_css, r"^\.btn-delete-session")
+        btn_block = _find_rule_block(self.style_css, r"^\s*\.btn-delete-session")
         self.assertTrue(btn_block, ".btn-delete-session block not found")
         self.assertNotIn("display: none", btn_block)
         self.assertIn("opacity: 0;", btn_block)
@@ -185,16 +214,16 @@ class TestFocusTokensAndTargetSizes(unittest.TestCase):
 
     def test_compact_controls_meet_24px_minimum_target_size(self) -> None:
         square_min_selectors = [
-            r"^\.btn-delete-session",
-            r"^\.btn-clear-history-compact",
-            r"^\.btn-chat-options",
-            r"^\.chat-mode-chip-remove",
-            r"^\.btn-msg-action",
-            r"^\.btn-copy-code",
-            r"^\.chat-attachment-chip \.att-remove",
-            r"^\.btn-xs",
-            r"^\.btn-reset-pill",
-            r"^\.toast-close",
+            r"^\s*\.btn-delete-session",
+            r"^\s*\.btn-clear-history-compact",
+            r"^\s*\.btn-chat-options",
+            r"^\s*\.chat-mode-chip-remove",
+            r"^\s*\.btn-msg-action",
+            r"^\s*\.btn-copy-code",
+            r"^\s*\.chat-attachment-chip \.att-remove",
+            r"^\s*\.btn-xs",
+            r"^\s*\.btn-reset-pill",
+            r"^\s*\.toast-close",
         ]
         for selector_re in square_min_selectors:
             block = _find_rule_block(self.style_css, selector_re)
@@ -207,13 +236,13 @@ class TestFocusTokensAndTargetSizes(unittest.TestCase):
             )
 
         # .custom-model-trigger has min-width >= 24px and min-height >= 24px
-        trigger_block = _find_rule_block(self.style_css, r"^\.custom-model-trigger")
+        trigger_block = _find_rule_block(self.style_css, r"^\s*\.custom-model-trigger")
         self.assertTrue(trigger_block, "Missing .custom-model-trigger block")
         self.assertRegex(trigger_block, r"min-height:\s*(?:[3-9]\d|\d{3,}|2[4-9])px;")
         self.assertRegex(trigger_block, r"min-width:\s*(?:[3-9]\d|\d{3,}|2[4-9])px;")
 
         # .switch resized to 44x24px
-        switch_block = _find_rule_block(self.style_css, r"^\.switch")
+        switch_block = _find_rule_block(self.style_css, r"^\s*\.switch")
         self.assertTrue(switch_block, "Missing .switch block")
         self.assertIn("width: 44px;", switch_block)
         self.assertIn("height: 24px;", switch_block)

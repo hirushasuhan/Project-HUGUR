@@ -86,8 +86,9 @@ class TestDesktopAccessibility(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+        css_paths = [UI_DIR / "style.css", *sorted((UI_DIR / "styles").glob("*.css"))]
+        cls.style_css = "\n".join(p.read_text(encoding="utf-8") for p in css_paths)
         cls.app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
-        cls.style_css = (UI_DIR / "style.css").read_text(encoding="utf-8")
         cls.mcp_host_js = (UI_DIR / "mcp_app_host.js").read_text(encoding="utf-8")
         cls.parsed = _AccessibilityHTMLParser()
         cls.parsed.feed(cls.index_html)
@@ -1230,7 +1231,7 @@ vm.runInContext(bundle, ctx);
                     proc.stderr.close()
 
     def test_skip_link_and_landmark_shell_markup(self) -> None:
-        style_css = (UI_DIR / "style.css").read_text(encoding="utf-8")
+        style_css = self.style_css
         splash_html = (UI_DIR / "splash.html").read_text(encoding="utf-8")
 
         # Skip link must be the first element inside <body> targeting #main-content
@@ -1270,7 +1271,7 @@ vm.runInContext(bundle, ctx);
         self.assertIn('<h1 class="splash-title">HUGUR Studio</h1>', splash_html)
 
     def test_all_views_have_h1_headings_and_matching_styles(self) -> None:
-        style_css = (UI_DIR / "style.css").read_text(encoding="utf-8")
+        style_css = self.style_css
         self.assertIn(".panel-header h1,", style_css)
         self.assertIn(".dev-header-title h1,", style_css)
 
@@ -1886,13 +1887,13 @@ vm.runInContext(bundle, ctx);
 
     def test_light_theme_tokens_meet_wcag_aa_contrast(self) -> None:
         light_block_match = re.search(
-            r"body\.light-theme\s*\{(.*?)\}",
+            r':root\[data-theme="light"\]\s*\{(.*?)\}',
             self.style_css,
             re.S,
         )
         self.assertIsNotNone(
             light_block_match,
-            "body.light-theme block must be defined in desktop/ui/style.css",
+            ':root[data-theme="light"] block must be defined in desktop/ui/styles/tokens.css',
         )
         tokens = dict(
             re.findall(
