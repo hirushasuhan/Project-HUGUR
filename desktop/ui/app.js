@@ -5,12 +5,36 @@
 
 let API_BASE = "http://127.0.0.1:8765";
 
+function resolveLoopbackApiBase(port = 8765) {
+  const parsedPort = String(port || "8765").trim();
+  let host = "127.0.0.1";
+  try {
+    const locHost = window.location && window.location.hostname ? window.location.hostname.toLowerCase() : "";
+    if (locHost === "localhost") {
+      host = "localhost";
+    }
+  } catch (_) {}
+  return `http://${host}:${parsedPort}`;
+}
+
+try {
+  const loc = window.location;
+  if (loc && (loc.hostname === "localhost" || loc.hostname === "127.0.0.1") && loc.port) {
+    API_BASE = `http://${loc.hostname}:${loc.port}`;
+  } else {
+    API_BASE = resolveLoopbackApiBase(8765);
+  }
+} catch (_) {}
+
 // Keep loopback bridge token in private IIFE closure scope (never exposed on window)
 // and wrap window.fetch to inject X-PAI-Token only for API_BASE origin and rewrite default bridge port if bound port changes.
 const _bridgeAuth = (() => {
   let _token = "";
   const _originalFetch = window.fetch;
-  const DEFAULT_BRIDGE_ORIGIN = "http://127.0.0.1:8765";
+  const DEFAULT_BRIDGE_ORIGINS = new Set([
+    "http://127.0.0.1:8765",
+    "http://localhost:8765",
+  ]);
 
   function _getBridgeOrigin() {
     try {
@@ -48,12 +72,12 @@ const _bridgeAuth = (() => {
 
   function _rewriteDefaultBridgeUrl(rawUrl) {
     const bridgeOrigin = _getBridgeOrigin();
-    if (!bridgeOrigin || bridgeOrigin === DEFAULT_BRIDGE_ORIGIN) {
+    if (!bridgeOrigin) {
       return rawUrl;
     }
     try {
       const parsed = new URL(rawUrl);
-      if (parsed.origin === DEFAULT_BRIDGE_ORIGIN) {
+      if (DEFAULT_BRIDGE_ORIGINS.has(parsed.origin) && parsed.origin !== bridgeOrigin) {
         return `${bridgeOrigin}${parsed.pathname}${parsed.search}${parsed.hash}`;
       }
     } catch (_) {
@@ -142,6 +166,9 @@ const _bridgeAuth = (() => {
 
 // Sanitizes external URLs before inserting into anchor href attributes (FINDING-09)
 function sanitizeUrl(rawUrl) {
+  if (typeof window !== "undefined" && window.HugurMarkdownCore && typeof window.HugurMarkdownCore.sanitizeUrl === "function") {
+    return window.HugurMarkdownCore.sanitizeUrl(rawUrl);
+  }
   if (!rawUrl || typeof rawUrl !== "string") return "#";
   const trimmed = rawUrl.trim();
   const lower = trimmed.toLowerCase();
@@ -235,7 +262,7 @@ async function initBridgeConfig() {
       const hashToken = params.get("token");
       const hashPort = params.get("port");
       if (hashToken) _bridgeAuth.setToken(hashToken);
-      if (hashPort) API_BASE = `http://127.0.0.1:${hashPort}`;
+      if (hashPort) API_BASE = resolveLoopbackApiBase(hashPort);
     }
   } catch (_) {}
 
@@ -243,13 +270,476 @@ async function initBridgeConfig() {
   try {
     const cfg = await invokeTauri("get_bridge_config");
     if (cfg && typeof cfg === "object") {
-      if (cfg.port) API_BASE = `http://127.0.0.1:${cfg.port}`;
+      if (cfg.port) API_BASE = resolveLoopbackApiBase(cfg.port);
       if (cfg.token) _bridgeAuth.setToken(cfg.token);
     }
   } catch (_) {}
 
   window.__HUGUR_API_BASE__ = API_BASE;
 }
+
+// ==========================================================================
+// Shared Bridge Connection Store, Fetch Helper, Error Renderer & Bounded Poller
+// ==========================================================================
+const BridgeConnectionStore = {
+  state: "connecting", // "connecting" | "ready" | "degraded" | "offline"
+  bridgeOk: false,
+  ollamaOnline: false,
+  lastError: null,
+  failedPanels: new Map(),
+  reloadingOnReconnect: false,
+
+  registerFailedPanel(panelKey, reloadFn) {
+    if (!panelKey || typeof reloadFn !== "function") return;
+    this.failedPanels.set(String(panelKey), reloadFn);
+  },
+
+  clearFailedPanel(panelKey) {
+    if (!panelKey) return;
+    this.failedPanels.delete(String(panelKey));
+  },
+
+  updateFooter() {
+    const dot = document.getElementById("server-status-dot");
+    const label = document.getElementById("server-status-text");
+    const reconnectBtn = document.getElementById("btn-bridge-reconnect");
+    if (dot && label) {
+      if (this.state === "ready") {
+        dot.className = "status-dot online";
+        label.textContent = "Engine Ready";
+        label.title = "Local HUGUR bridge and Ollama engine are ready";
+      } else if (this.state === "degraded") {
+        dot.className = "status-dot degraded";
+        label.textContent = "Degraded";
+        label.title = "Bridge online; local Ollama engine is offline";
+      } else if (this.state === "offline") {
+        dot.className = "status-dot offline";
+        label.textContent = "Bridge Offline";
+        label.title = this.lastError || "Local HUGUR bridge is unreachable";
+      } else {
+        dot.className = "status-dot connecting";
+        label.textContent = "Connecting...";
+        label.title = "Connecting to local HUGUR bridge";
+      }
+    }
+    if (reconnectBtn) {
+      const showBtn = this.state === "offline" || this.state === "degraded";
+      reconnectBtn.classList.toggle("hidden", !showBtn);
+      if (this.state === "offline") {
+        reconnectBtn.textContent = "Reconnect";
+      } else if (this.state === "degraded") {
+        reconnectBtn.textContent = "Retry";
+      }
+    }
+    if (typeof updateEngineHealthPopoverState === "function") {
+      const popoverState =
+        this.state === "ready"
+          ? "online"
+          : this.state === "degraded"
+            ? "degraded"
+            : "offline";
+      updateEngineHealthPopoverState(popoverState);
+    }
+  },
+
+  async reloadFailedPanelsOnce() {
+    if (this.reloadingOnReconnect || this.failedPanels.size === 0) return;
+    this.reloadingOnReconnect = true;
+    const entries = Array.from(this.failedPanels.entries());
+    this.failedPanels.clear();
+    try {
+      await Promise.allSettled(
+        entries.map(([, fn]) => Promise.resolve().then(() => fn()))
+      );
+    } finally {
+      this.reloadingOnReconnect = false;
+    }
+  },
+
+  setStatus({ bridgeOk, ollamaOnline, status, error = null }) {
+    const wasOffline = this.state === "offline";
+    this.bridgeOk = Boolean(bridgeOk);
+    this.ollamaOnline = Boolean(ollamaOnline);
+    this.lastError = error || null;
+
+    if (!this.bridgeOk) {
+      this.state = "offline";
+    } else if (status === "checking" || status === "connecting") {
+      this.state = "connecting";
+    } else if (typeof ollamaOnline === "boolean") {
+      this.state = ollamaOnline ? "ready" : "degraded";
+    } else if (status === "ready" || status === "ok") {
+      this.state = "ready";
+    } else {
+      this.state = "degraded";
+    }
+    this.updateFooter();
+
+    if (wasOffline && this.bridgeOk) {
+      this.reloadFailedPanelsOnce();
+    }
+  },
+
+  markOffline(reason = "The local HUGUR bridge is unreachable.") {
+    this.bridgeOk = false;
+    this.ollamaOnline = false;
+    this.lastError = reason;
+    this.state = "offline";
+    this.updateFooter();
+  },
+
+  async reconnect() {
+    const reconnectBtn = document.getElementById("btn-bridge-reconnect");
+    if (reconnectBtn) {
+      reconnectBtn.disabled = true;
+      reconnectBtn.textContent = "Checking...";
+    }
+    try {
+      const ok = await checkServerHealth({ manual: true });
+      if (ok) {
+        await this.reloadFailedPanelsOnce();
+      }
+    } finally {
+      if (reconnectBtn) {
+        reconnectBtn.disabled = false;
+      }
+      this.updateFooter();
+    }
+  },
+};
+window.BridgeConnectionStore = BridgeConnectionStore;
+
+async function fetchBridgeJson(pathOrUrl, options = {}) {
+  const {
+    timeoutMs = 8000,
+    skipHealthSync = false,
+    signal: callerSignal,
+    ...fetchOpts
+  } = options || {};
+
+  const url = typeof pathOrUrl === "string" && pathOrUrl.startsWith("/")
+    ? `${API_BASE}${pathOrUrl}`
+    : pathOrUrl;
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const timerId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, Math.max(500, Number(timeoutMs) || 8000));
+
+  const onCallerAbort = () => controller.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      clearTimeout(timerId);
+      return { ok: false, kind: "aborted", status: 0, message: "Request was cancelled." };
+    }
+    callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+  }
+
+  try {
+    const res = await fetch(url, { ...fetchOpts, signal: controller.signal });
+    clearTimeout(timerId);
+    if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
+
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (_) {
+      data = null;
+    }
+
+    if (!res.ok) {
+      if (res.status === 403) {
+        return {
+          ok: false,
+          kind: "forbidden",
+          status: 403,
+          data,
+          message: "Bridge access was rejected (HTTP 403). Check your local session token or origin.",
+        };
+      }
+      if (res.status === 404) {
+        return {
+          ok: false,
+          kind: "not_found",
+          status: 404,
+          data,
+          message: "The requested bridge endpoint or task was not found (HTTP 404).",
+        };
+      }
+      if (res.status >= 500) {
+        return {
+          ok: false,
+          kind: "server",
+          status: res.status,
+          data,
+          message: "The local HUGUR bridge encountered a server error. Try again shortly.",
+        };
+      }
+      const safeServerMsg = (data && typeof data.error === "string" && data.error.trim().length > 0 && data.error.trim().length < 180)
+        ? data.error.trim()
+        : `Request failed (HTTP ${res.status}).`;
+      return {
+        ok: false,
+        kind: "http",
+        status: res.status,
+        data,
+        message: safeServerMsg,
+      };
+    }
+
+    if (data === null) {
+      return {
+        ok: false,
+        kind: "parse",
+        status: res.status,
+        data: null,
+        message: "Received an unreadable response from the local HUGUR bridge.",
+      };
+    }
+
+    if (!skipHealthSync && BridgeConnectionStore.state === "offline") {
+      setTimeout(() => { checkServerHealth(); }, 0);
+    }
+
+    return { ok: true, status: res.status, data };
+  } catch (_) {
+    clearTimeout(timerId);
+    if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
+    if (callerSignal && callerSignal.aborted && !timedOut) {
+      return { ok: false, kind: "aborted", status: 0, message: "Request was cancelled." };
+    }
+    const msg = timedOut
+      ? "The local HUGUR bridge timed out. Check that it is running and try again."
+      : "The local HUGUR bridge is unreachable.";
+    if (!skipHealthSync) {
+      BridgeConnectionStore.markOffline(msg);
+    }
+    return {
+      ok: false,
+      kind: timedOut ? "timeout" : "network",
+      status: 0,
+      data: null,
+      message: msg,
+    };
+  }
+}
+window.fetchBridgeJson = fetchBridgeJson;
+
+function formatPanelErrorMessage(subject, resultOrMsg) {
+  const detail = (resultOrMsg && typeof resultOrMsg === "object" && resultOrMsg.message)
+    ? resultOrMsg.message
+    : (typeof resultOrMsg === "string" && resultOrMsg.trim() ? resultOrMsg.trim() : "The local HUGUR bridge is unreachable.");
+  return subject ? `Could not load ${subject}. ${detail}` : detail;
+}
+
+function renderPanelErrorState(container, { message, onRetry, panelKey = "", variant = "error" } = {}) {
+  if (!container) return;
+  if (panelKey && typeof onRetry === "function") {
+    BridgeConnectionStore.registerFailedPanel(panelKey, onRetry);
+  }
+
+  container.innerHTML = "";
+
+  const row = document.createElement("div");
+  row.className = variant === "warning" ? "bridge-inline-error is-warning" : "bridge-inline-error";
+  row.setAttribute("role", "alert");
+
+  const body = document.createElement("div");
+  body.className = "bridge-inline-error-body";
+
+  const iconWrap = document.createElement("span");
+  iconWrap.className = "bridge-inline-error-icon";
+  iconWrap.setAttribute("aria-hidden", "true");
+  iconWrap.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>`;
+
+  const textSpan = document.createElement("span");
+  textSpan.className = "bridge-inline-error-msg";
+  textSpan.textContent = message || "The local HUGUR bridge is unreachable.";
+
+  body.appendChild(iconWrap);
+  body.appendChild(textSpan);
+  row.appendChild(body);
+
+  if (typeof onRetry === "function") {
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "bridge-inline-retry-btn";
+    retryBtn.textContent = "Retry";
+    retryBtn.addEventListener("click", async () => {
+      retryBtn.disabled = true;
+      retryBtn.textContent = "Retrying...";
+      try {
+        await onRetry();
+      } finally {
+        if (retryBtn.isConnected) {
+          retryBtn.disabled = false;
+          retryBtn.textContent = "Retry";
+        }
+      }
+    });
+    row.appendChild(retryBtn);
+  }
+
+  container.appendChild(row);
+}
+window.renderPanelErrorState = renderPanelErrorState;
+
+function createBoundedPoller({
+  url,
+  intervalMs = 1000,
+  maxConsecutiveFailures = 5,
+  backoffMultiplier = 1.5,
+  maxIntervalMs = 8000,
+  timeoutMs = 8000,
+  stopWhenHidden = false,
+  shouldRun = null,
+  onTick,
+  onError,
+} = {}) {
+  let stopped = false;
+  let timerId = null;
+  let consecutiveFailures = 0;
+  let inFlight = false;
+  let activeAbortController = null;
+
+  const isBlockedByVisibilityOrGuard = () => {
+    if (stopWhenHidden && typeof isAppWindowHidden === "function" && isAppWindowHidden()) {
+      return true;
+    }
+    if (typeof shouldRun === "function" && !shouldRun()) {
+      return true;
+    }
+    return false;
+  };
+
+  const stop = () => {
+    stopped = true;
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    if (activeAbortController) {
+      const ctrl = activeAbortController;
+      activeAbortController = null;
+      try {
+        ctrl.abort();
+      } catch (_) {}
+    }
+  };
+
+  const scheduleNext = (delay) => {
+    if (stopped) return;
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    timerId = setTimeout(runTick, delay);
+  };
+
+  const runTick = async () => {
+    if (stopped || inFlight) return;
+    timerId = null;
+
+    if (isBlockedByVisibilityOrGuard()) {
+      stop();
+      return;
+    }
+
+    inFlight = true;
+    const reqController = typeof AbortController === "function" ? new AbortController() : null;
+    activeAbortController = reqController;
+
+    let res;
+    try {
+      const targetUrl = typeof url === "function" ? url() : url;
+      res = await fetchBridgeJson(targetUrl, {
+        timeoutMs,
+        signal: reqController ? reqController.signal : undefined,
+      });
+    } finally {
+      if (activeAbortController === reqController) {
+        activeAbortController = null;
+      }
+      inFlight = false;
+    }
+
+    if (stopped || isBlockedByVisibilityOrGuard()) {
+      stop();
+      return;
+    }
+
+    if (!res.ok) {
+      if (res.kind === "aborted" && stopped) {
+        return;
+      }
+      if (res.status === 403 || res.status === 404) {
+        stop();
+        if (typeof onError === "function") {
+          onError({
+            fatal: true,
+            status: res.status,
+            kind: res.kind,
+            consecutiveFailures: consecutiveFailures + 1,
+            message: res.message,
+          });
+        }
+        return;
+      }
+
+      consecutiveFailures += 1;
+      if (consecutiveFailures >= maxConsecutiveFailures) {
+        stop();
+        if (typeof onError === "function") {
+          onError({
+            fatal: true,
+            status: res.status,
+            kind: res.kind,
+            consecutiveFailures,
+            message: res.message || "Polling stopped after repeated connection failures.",
+          });
+        }
+        return;
+      }
+
+      const nextDelay = Math.min(
+        maxIntervalMs,
+        Math.round(intervalMs * Math.pow(backoffMultiplier, consecutiveFailures))
+      );
+      scheduleNext(nextDelay);
+      return;
+    }
+
+    consecutiveFailures = 0;
+    let shouldStop = false;
+    try {
+      if (typeof onTick === "function") {
+        shouldStop = (await onTick(res.data, stop)) === true;
+      }
+    } catch (tickErr) {
+      console.warn("Bounded poller tick callback error:", tickErr);
+    }
+    if (shouldStop || stopped || isBlockedByVisibilityOrGuard()) {
+      stop();
+      return;
+    }
+    scheduleNext(intervalMs);
+  };
+
+  if (isBlockedByVisibilityOrGuard()) {
+    stopped = true;
+  } else {
+    scheduleNext(intervalMs);
+  }
+
+  return {
+    stop,
+    isRunning: () => !stopped,
+    isInFlight: () => inFlight,
+  };
+}
+window.createBoundedPoller = createBoundedPoller;
 
 // State
 let currentTab = "chat";
@@ -300,6 +790,39 @@ const btnOpenSettings = document.getElementById("btn-open-settings");
 
 // Chat DOM
 const messagesList = document.getElementById("messages-list");
+let isMessagesListSticky = true;
+let _ignoreProgrammaticMessagesScroll = false;
+let _programmaticMessagesScrollToken = 0;
+function _scrollMessagesListToBottom() {
+  if (!messagesList) return;
+  isMessagesListSticky = true;
+  _ignoreProgrammaticMessagesScroll = true;
+  const token = ++_programmaticMessagesScrollToken;
+  messagesList.scrollTop = 1e9;
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => {
+      if (_programmaticMessagesScrollToken === token) {
+        _ignoreProgrammaticMessagesScroll = false;
+      }
+    });
+  } else {
+    _ignoreProgrammaticMessagesScroll = false;
+  }
+}
+if (messagesList) {
+  messagesList.addEventListener(
+    "scroll",
+    () => {
+      if (_ignoreProgrammaticMessagesScroll) {
+        _ignoreProgrammaticMessagesScroll = false;
+        return;
+      }
+      const distFromBottom = messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight;
+      isMessagesListSticky = distFromBottom < 220;
+    },
+    { passive: true }
+  );
+}
 const chatForm = document.getElementById("chat-form");
 const chatInput = document.getElementById("chat-input");
 const btnSend = document.getElementById("btn-send");
@@ -856,7 +1379,19 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   await reportStartupProgress("Connecting local HUGUR bridge server...", 24);
   await initBridgeConfig();
-  await waitForBridgeReady(12, 220);
+
+  const btnBridgeReconnect = document.getElementById("btn-bridge-reconnect");
+  if (btnBridgeReconnect && !btnBridgeReconnect._wired) {
+    btnBridgeReconnect._wired = true;
+    btnBridgeReconnect.addEventListener("click", () => {
+      BridgeConnectionStore.reconnect();
+    });
+  }
+
+  const bridgeReady = await waitForBridgeReady(12, 220);
+  if (!bridgeReady) {
+    BridgeConnectionStore.markOffline("The local HUGUR bridge is unreachable.");
+  }
 
   setupDesktopTitlebar();
   applyStoredSettings();
@@ -884,7 +1419,12 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupDesktopContextMenu();
   setupCommandPaletteAndShortcuts();
 
-  await reportStartupProgress("Loading AI models, hardware profile, projects & agents...", 55);
+  await checkServerHealth();
+
+  await reportStartupProgress(
+    bridgeReady ? "Loading AI models, hardware profile, projects & agents..." : "Bridge offline — rendering recovery actions...",
+    55
+  );
   let deferredPreflight = null;
   let startupWindowRevealed = false;
   const maybeShowPreflightModal = (pf) => {
@@ -907,13 +1447,14 @@ document.addEventListener("DOMContentLoaded", async () => {
     refreshMemoryOptimizerPill(false),
     loadProjects(),
     loadMcpServers().then(() => syncDynamicMcpPromptsToSlashCommands()),
+    loadTeamRoster(),
     TrustStateStore.syncFromServer(),
   ]);
   await Promise.race([startupTasks, new Promise((r) => setTimeout(r, 3000))]);
 
   initSecurityDrawer();
   initLiveEnvironmentTelemetry();
-  await reportStartupProgress("Workstation ready.", 100);
+  await reportStartupProgress(bridgeReady ? "Workstation ready." : "Workstation opened (bridge offline).", 100);
 
   // Allow browser/WebView one paint frame so lists/models render cleanly before window reveal
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -1021,17 +1562,49 @@ function createSingleFlightPoller(fn, intervalMs, opts = {}) {
 
 const _healthFallbackPoller = createSingleFlightPoller(() => checkServerHealth(), 5000);
 const _memoryFallbackPoller = createSingleFlightPoller(() => pollHeaderMemoryStatus(), 20000);
-const _officeFallbackPoller = createSingleFlightPoller(async () => {
-  if (!_activeOfficeSubscription) {
-    _officeFallbackPoller.stop();
-    return;
-  }
-  const { runId, taskId } = _activeOfficeSubscription;
-  const snap = await fetchOfficeStatusOnce(runId, taskId, true);
-  if (snap) {
-    applyOfficeStatusSnapshot(snap);
-  }
-}, 850);
+const _officeFallbackPoller = (() => {
+  let _poller = null;
+  return {
+    start() {
+      if (_poller && _poller.isRunning()) return;
+      if (!_activeOfficeSubscription || isAppWindowHidden()) return;
+      const { runId = "", taskId = "" } = _activeOfficeSubscription;
+      let statusPath = "/api/team/status";
+      if (runId) statusPath += `?run_id=${encodeURIComponent(runId)}`;
+      else if (taskId) statusPath += `?task_id=${encodeURIComponent(taskId)}`;
+      _poller = createBoundedPoller({
+        url: statusPath,
+        intervalMs: 850,
+        maxConsecutiveFailures: 5,
+        timeoutMs: 8000,
+        stopWhenHidden: true,
+        shouldRun: () => Boolean(_activeOfficeSubscription && !isAppWindowHidden()),
+        onTick: (data) => {
+          if (!_activeOfficeSubscription || isAppWindowHidden()) {
+            return true;
+          }
+          if (data && data.success) {
+            applyOfficeStatusSnapshot(data, { fromFullFetch: true });
+          }
+          return !_activeOfficeSubscription;
+        },
+        onError: (errInfo) => {
+          _poller = null;
+          handleOfficePollingError(errInfo, runId, taskId);
+        },
+      });
+    },
+    stop() {
+      if (_poller) {
+        _poller.stop();
+        _poller = null;
+      }
+    },
+    isRunning() {
+      return Boolean(_poller && _poller.isRunning());
+    },
+  };
+})();
 const _updateFallbackPoller = createSingleFlightPoller(async () => {
   if (!_isSoftwareUpdateActive) {
     _updateFallbackPoller.stop();
@@ -3292,25 +3865,51 @@ async function loadAgencyCatalog(forceRefresh = false) {
   if (agencyCatalogLoaded && !forceRefresh && agencyCatalog.length > 0) return agencyCatalog;
   if (agencyCatalogInFlight && !forceRefresh) return agencyCatalogInFlight;
   const requestPromise = (async () => {
-    try {
-      const res = await fetch(`${API_BASE}/api/agents/catalog?limit=600`);
-      const data = await res.json();
-      if (data && data.success && Array.isArray(data.agents)) {
-        agencyCatalog = data.agents;
-        agencyDivisions = Array.isArray(data.divisions) ? data.divisions : [];
-        agencyCatalogLoaded = true;
-        if (typeof isSkillsViewActive === "function" ? isSkillsViewActive() : true) {
-          renderAgencyDivisionOptions();
-          renderAgencyDirectory();
-          _agencyDirectoryRendered = true;
-        } else {
-          _agencyDirectoryRendered = false;
-        }
-        if (typeof renderHireCatalogDivisionOptions === "function") renderHireCatalogDivisionOptions();
-        if (typeof renderHireCatalogResults === "function") renderHireCatalogResults();
+    const grid = document.getElementById("agency-catalog-grid");
+    let res;
+    if (typeof fetchBridgeJson === "function") {
+      res = await fetchBridgeJson("/api/agents/catalog?limit=600");
+    } else {
+      try {
+        const raw = await fetch(`${API_BASE}/api/agents/catalog?limit=600`);
+        const data = await raw.json();
+        res = { ok: true, data };
+      } catch (err) {
+        res = { ok: false, message: err && err.message ? err.message : String(err) };
       }
-    } catch (err) {
-      console.warn("Agency catalog load skipped/failed:", err);
+    }
+    if (res.ok && res.data && res.data.success && Array.isArray(res.data.agents)) {
+      agencyCatalog = res.data.agents;
+      agencyDivisions = Array.isArray(res.data.divisions) ? res.data.divisions : [];
+      agencyCatalogLoaded = true;
+      if (
+        typeof BridgeConnectionStore !== "undefined" &&
+        BridgeConnectionStore &&
+        typeof BridgeConnectionStore.clearFailedPanel === "function"
+      ) {
+        BridgeConnectionStore.clearFailedPanel("agency-catalog");
+      }
+      if (typeof isSkillsViewActive === "function" ? isSkillsViewActive() : true) {
+        renderAgencyDivisionOptions();
+        renderAgencyDirectory();
+        _agencyDirectoryRendered = true;
+      } else {
+        _agencyDirectoryRendered = false;
+      }
+      if (typeof renderHireCatalogDivisionOptions === "function") renderHireCatalogDivisionOptions();
+      if (typeof renderHireCatalogResults === "function") renderHireCatalogResults();
+      return agencyCatalog;
+    }
+    console.warn("Agency catalog load skipped/failed:", res.message || res.status);
+    if (grid && typeof renderPanelErrorState === "function") {
+      renderPanelErrorState(grid, {
+        message:
+          typeof formatPanelErrorMessage === "function"
+            ? formatPanelErrorMessage("the specialist agents directory", res)
+            : "Unable to load the specialist agents directory.",
+        onRetry: () => loadAgencyCatalog(true),
+        panelKey: "agency-catalog",
+      });
     }
     return agencyCatalog;
   })();
@@ -5859,6 +6458,17 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
 
   // Match shared prefix in place to preserve DOM nodes and mounted OpenUI hosts.
   // Never reuse existing DOM nodes if messagesList was rendered for a different session.
+  const activeEditContainers = !isCrossSessionDom
+    ? messagesList.querySelectorAll(".user-msg-edit-container, .assistant-msg-edit-container")
+    : [];
+  let activeEditMessageEls = null;
+  if (activeEditContainers.length > 0) {
+    activeEditMessageEls = new Set();
+    for (let i = 0; i < activeEditContainers.length; i++) {
+      const msgHost = activeEditContainers[i].closest(".message");
+      if (msgHost) activeEditMessageEls.add(msgHost);
+    }
+  }
   let prefixLen = 0;
   while (!isCrossSessionDom && prefixLen < existingNodes.length && prefixLen < activePath.length) {
     const el = existingNodes[prefixLen];
@@ -5866,7 +6476,7 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
     const elRole = el.classList.contains("user") ? "user" : (el.classList.contains("assistant") ? "assistant" : "");
     if (elRole !== node.role) break;
     if (el.getAttribute("data-needs-rebind") === "true") break;
-    if (el.querySelector(".user-msg-edit-container, .assistant-msg-edit-container")) break;
+    if (activeEditMessageEls && activeEditMessageEls.has(el)) break;
 
     const elTurnId = el.getAttribute("data-turn-id") || "";
     if (elTurnId && node.turn_id && elTurnId !== node.turn_id) break;
@@ -5992,7 +6602,11 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
   syncComposerContextBarFromMessages(hydratedSession?.messages || []);
   setSendButtonState("idle");
   if (didMutateDom && messagesList) {
-    messagesList.scrollTop = messagesList.scrollHeight;
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
   }
 }
 
@@ -6365,6 +6979,10 @@ function createNewChatSession(render = true) {
 
 function loadSessionMessages(session) {
   if (!session) return;
+  if (typeof _invalidateStreamingMarkdownAll === "function") {
+    _invalidateStreamingMarkdownAll();
+  }
+  isMessagesListSticky = true;
   if (currentChatTitle) {
     currentChatTitle.textContent = session.title || "New Conversation";
   }
@@ -6373,6 +6991,7 @@ function loadSessionMessages(session) {
     window.HugurOpenUIHost.unmountContainer(messagesList);
   }
   messagesList.setAttribute("data-session-id", session.id || "");
+  _ignoreProgrammaticMessagesScroll = true;
   messagesList.innerHTML = "";
   chatHistory = [];
 
@@ -6494,7 +7113,11 @@ function loadSessionMessages(session) {
   }
 
   if (messagesList) {
-    messagesList.scrollTop = messagesList.scrollHeight;
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
   }
 }
 
@@ -6503,6 +7126,9 @@ async function switchChatSession(id) {
   if (id === activeSessionId) return;
   const session = chatSessions.find(s => s.id === id);
   if (!session) return;
+  if (typeof _invalidateStreamingMarkdownAll === "function") {
+    _invalidateStreamingMarkdownAll();
+  }
   if (activeSessionId && chatInput) {
     setChatDraft(activeSessionId, chatInput.value);
   }
@@ -7818,6 +8444,9 @@ function finalizeAbortedChatJob(jobInfo, payload = {}) {
   jobInfo._finalized = true;
 
   if (jobInfo.taskId) {
+    if (typeof _cancelStreamingMarkdownJob === "function") {
+      _cancelStreamingMarkdownJob(jobInfo.taskId);
+    }
     activeChatJobs.delete(jobInfo.taskId);
   }
   if (jobInfo.pendingKey) {
@@ -8292,11 +8921,43 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
 
 const _streamContainerStates = new WeakMap();
 const _hybridSlotStates = new WeakMap();
+const _streamThinkStates = new WeakMap();
+let _streamingMarkdownClient = null;
+
+function _getStreamingMarkdownClient() {
+  if (!_streamingMarkdownClient && typeof window !== "undefined" && window.HugurMarkdownCore && typeof window.HugurMarkdownCore.createStreamingParseClient === "function") {
+    _streamingMarkdownClient = window.HugurMarkdownCore.createStreamingParseClient({
+      workerUrl: "markdown_worker.js",
+    });
+  }
+  return _streamingMarkdownClient;
+}
+
+function _invalidateStreamingMarkdownJob(taskId) {
+  if (_streamingMarkdownClient && taskId) {
+    _streamingMarkdownClient.invalidate(taskId);
+  }
+}
+
+function _cancelStreamingMarkdownJob(taskId) {
+  if (_streamingMarkdownClient && taskId) {
+    _streamingMarkdownClient.cancel(taskId);
+  }
+}
+
+function _invalidateStreamingMarkdownAll() {
+  if (_streamingMarkdownClient) {
+    _streamingMarkdownClient.invalidateAll();
+  }
+}
 
 function resetStreamingContainerState(containerEl) {
   if (!containerEl) return;
   _streamContainerStates.delete(containerEl);
   _hybridSlotStates.delete(containerEl);
+  if (typeof _streamThinkStates !== "undefined") {
+    _streamThinkStates.delete(containerEl);
+  }
   delete containerEl._hugurLastMode;
   delete containerEl._hugurLastMdRaw;
   if (containerEl.children && containerEl.children.length) {
@@ -8304,6 +8965,9 @@ function resetStreamingContainerState(containerEl) {
       const child = containerEl.children[i];
       _streamContainerStates.delete(child);
       _hybridSlotStates.delete(child);
+      if (typeof _streamThinkStates !== "undefined") {
+        _streamThinkStates.delete(child);
+      }
       delete child._hugurLastMode;
       delete child._hugurLastMdRaw;
     }
@@ -8365,7 +9029,438 @@ function _appendHtmlBefore(containerEl, html, beforeNode) {
   }
 }
 
-function _renderIncrementalMarkdown(containerEl, raw) {
+function _trimCodeElementWhitespace(codeEl) {
+  if (!codeEl) return;
+  const kids = codeEl.childNodes || codeEl.children;
+  if (!kids) return;
+  while (codeEl.firstChild) {
+    const first = codeEl.firstChild;
+    const raw = typeof first.data === "string" ? first.data : (first.textContent || "");
+    const trimmed = raw.replace(/^\s+/, "");
+    if (!trimmed) {
+      codeEl.removeChild(first);
+      continue;
+    }
+    if (trimmed !== raw) {
+      if (typeof first.data === "string") first.data = trimmed;
+      else first.textContent = trimmed;
+    }
+    break;
+  }
+  while (codeEl.lastChild || (codeEl.children && codeEl.children.length)) {
+    const last = codeEl.lastChild || codeEl.children[codeEl.children.length - 1];
+    if (!last) break;
+    const raw = typeof last.data === "string" ? last.data : (last.textContent || "");
+    const trimmed = raw.replace(/\s+$/, "");
+    if (!trimmed) {
+      codeEl.removeChild(last);
+      continue;
+    }
+    if (trimmed !== raw) {
+      if (typeof last.data === "string") last.data = trimmed;
+      else last.textContent = trimmed;
+    }
+    break;
+  }
+}
+
+function _appendInlineHtmlNodes(parentEl, html, beforeNode) {
+  const inserted = [];
+  if (!html) return inserted;
+  const tmp = document.createElement("div");
+  tmp.innerHTML = html;
+  while (tmp.firstChild) {
+    const node = tmp.firstChild;
+    if (beforeNode) parentEl.insertBefore(node, beforeNode);
+    else parentEl.appendChild(node);
+    inserted.push(node);
+  }
+  return inserted;
+}
+
+function _createActiveMarkdownBlock(tailText) {
+  if (!tailText) return null;
+  let blockStart = 0;
+  const len = tailText.length;
+  while (blockStart < len) {
+    const nl = tailText.indexOf("\n", blockStart);
+    if (nl === -1) return null;
+    const rawEnd = nl > blockStart && tailText.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+    if (!tailText.slice(blockStart, rawEnd).trim()) {
+      blockStart = nl + 1;
+      continue;
+    }
+    break;
+  }
+  if (blockStart >= len) return null;
+
+  const firstNl = tailText.indexOf("\n", blockStart);
+  if (firstNl === -1) return null;
+  const firstRawEnd = firstNl > blockStart && tailText.charCodeAt(firstNl - 1) === 13 ? firstNl - 1 : firstNl;
+  const firstLine = tailText.slice(blockStart, firstRawEnd);
+  const firstTrim = firstLine.trim();
+
+  // 1. Fenced code block: opening ```lang\n
+  const fenceMatch = firstLine.match(/^```([a-zA-Z0-9_\-]*)$/);
+  if (fenceMatch) {
+    const rawLang = (fenceMatch[1] || "").trim();
+    const language = escapeHtml(rawLang || "code");
+    const wrapper = document.createElement("div");
+    wrapper.className = "code-block-wrapper";
+    const headerEl = document.createElement("div");
+    headerEl.className = "code-block-header";
+    headerEl.innerHTML = _buildCodeBlockHeaderInnerHtml(language);
+    const preEl = document.createElement("pre");
+    preEl.className = "a11y-scroll-region";
+    preEl.setAttribute("tabindex", "0");
+    preEl.setAttribute("role", "region");
+    preEl.setAttribute("aria-label", rawLang ? `Code block (${rawLang})` : "Code block");
+    const codeEl = document.createElement("code");
+    codeEl.className = `language-${rawLang || "code"} font-mono-target`;
+    preEl.appendChild(codeEl);
+    wrapper.appendChild(headerEl);
+    wrapper.appendChild(preEl);
+    return {
+      type: "code",
+      rootEl: wrapper,
+      codeEl,
+      previewNode: null,
+      blockStart,
+      consumedPos: firstNl + 1,
+      lastPreviewText: "",
+      closed: false,
+      afterNodes: [],
+      lastAfterText: "",
+    };
+  }
+
+  // 2. Markdown table: header + separator lines
+  const escFirst = escapeHtml(firstLine);
+  if (_isMdTableRow(escFirst)) {
+    const secondNl = tailText.indexOf("\n", firstNl + 1);
+    if (secondNl === -1) return null;
+    const secondRawEnd = secondNl > firstNl + 1 && tailText.charCodeAt(secondNl - 1) === 13 ? secondNl - 1 : secondNl;
+    const secondLine = tailText.slice(firstNl + 1, secondRawEnd);
+    if (!_isMdTableSep(escapeHtml(secondLine))) return null;
+
+    const headers = _splitTableCells(escFirst);
+    const headerMeta = _buildMdTableHeaderMeta(headers);
+    const wrapEl = document.createElement("div");
+    wrapEl.className = "a11y-scroll-region md-table-wrap";
+    wrapEl.setAttribute("tabindex", "0");
+    wrapEl.setAttribute("role", "region");
+    wrapEl.setAttribute("aria-label", "Chat data table");
+    const tableEl = document.createElement("table");
+    tableEl.className = "md-table";
+    const captionEl = document.createElement("caption");
+    captionEl.className = "sr-only";
+    captionEl.textContent = "Chat data table";
+    const theadEl = document.createElement("thead");
+    const headTr = document.createElement("tr");
+    headTr.innerHTML = headers.map((h) => `<th scope="col">${_applyInlineMd(h)}</th>`).join("");
+    theadEl.appendChild(headTr);
+    const tbodyEl = document.createElement("tbody");
+    tableEl.appendChild(captionEl);
+    tableEl.appendChild(theadEl);
+    tableEl.appendChild(tbodyEl);
+    wrapEl.appendChild(tableEl);
+    return {
+      type: "table",
+      rootEl: wrapEl,
+      tbodyEl,
+      headerMeta,
+      previewTr: null,
+      blockStart,
+      consumedPos: secondNl + 1,
+      lastPreviewText: "",
+      closed: false,
+      afterNodes: [],
+      lastAfterText: "",
+    };
+  }
+
+  // 3. Blockquote: > ...
+  if (firstTrim.startsWith("> ")) {
+    const bqEl = document.createElement("blockquote");
+    return {
+      type: "blockquote",
+      rootEl: bqEl,
+      lineCount: 0,
+      previewNodes: [],
+      blockStart,
+      consumedPos: blockStart,
+      lastPreviewText: "",
+      closed: false,
+      afterNodes: [],
+      lastAfterText: "",
+    };
+  }
+
+  // 4. Unordered list: - ... or * ...
+  if (/^[-*]\s+/.test(firstTrim)) {
+    const ulEl = document.createElement("ul");
+    ulEl.className = "md-list";
+    return {
+      type: "ul",
+      rootEl: ulEl,
+      itemRe: /^[-*]\s+/,
+      previewLi: null,
+      blockStart,
+      consumedPos: blockStart,
+      lastPreviewText: "",
+      closed: false,
+      afterNodes: [],
+      lastAfterText: "",
+    };
+  }
+
+  // 5. Ordered list: 1. ...
+  if (/^\d+\.\s+/.test(firstTrim)) {
+    const olEl = document.createElement("ol");
+    olEl.className = "md-list";
+    return {
+      type: "ol",
+      rootEl: olEl,
+      itemRe: /^\d+\.\s+/,
+      previewLi: null,
+      blockStart,
+      consumedPos: blockStart,
+      lastPreviewText: "",
+      closed: false,
+      afterNodes: [],
+      lastAfterText: "",
+    };
+  }
+
+  return null;
+}
+
+function _updateActiveMarkdownBlock(active, tailText, tailEl) {
+  if (!active.closed) {
+    if (active.type === "code") {
+      const remaining = tailText.slice(active.consumedPos);
+      const closeRel = remaining.indexOf("```");
+      if (closeRel !== -1) {
+        const beforeClose = remaining.slice(0, closeRel);
+        if (beforeClose) {
+          const textNode = document.createTextNode(beforeClose);
+          if (active.previewNode && active.previewNode.parentNode === active.codeEl) {
+            active.codeEl.insertBefore(textNode, active.previewNode);
+          } else {
+            active.codeEl.appendChild(textNode);
+          }
+        }
+        if (active.previewNode && active.previewNode.parentNode === active.codeEl) {
+          active.codeEl.removeChild(active.previewNode);
+        }
+        active.previewNode = null;
+        active.lastPreviewText = "";
+        _trimCodeElementWhitespace(active.codeEl);
+        active.consumedPos += closeRel + 3;
+        active.closed = true;
+      } else {
+        const lastNl = tailText.lastIndexOf("\n");
+        if (lastNl >= active.consumedPos) {
+          const completedChunk = tailText.slice(active.consumedPos, lastNl + 1);
+          const textNode = document.createTextNode(completedChunk);
+          if (active.previewNode && active.previewNode.parentNode === active.codeEl) {
+            active.codeEl.insertBefore(textNode, active.previewNode);
+          } else {
+            active.codeEl.appendChild(textNode);
+          }
+          active.consumedPos = lastNl + 1;
+        }
+        const rem = tailText.slice(active.consumedPos);
+        if (rem) {
+          if (!active.previewNode) {
+            active.previewNode = document.createTextNode(rem);
+            active.codeEl.appendChild(active.previewNode);
+            active.lastPreviewText = rem;
+          } else if (rem !== active.lastPreviewText) {
+            if (typeof active.previewNode.data === "string") active.previewNode.data = rem;
+            else active.previewNode.textContent = rem;
+            active.lastPreviewText = rem;
+          }
+        } else if (active.previewNode) {
+          if (active.previewNode.parentNode === active.codeEl) {
+            active.codeEl.removeChild(active.previewNode);
+          }
+          active.previewNode = null;
+          active.lastPreviewText = "";
+        }
+      }
+    } else if (active.type === "table") {
+      while (active.consumedPos < tailText.length) {
+        const nl = tailText.indexOf("\n", active.consumedPos);
+        if (nl === -1) break;
+        const rawEnd = nl > active.consumedPos && tailText.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+        const rawLine = tailText.slice(active.consumedPos, rawEnd);
+        const escLine = escapeHtml(rawLine);
+        if (_isMdTableRow(escLine)) {
+          const tr = document.createElement("tr");
+          tr.innerHTML = _renderMdTableRowCellsHtml(escLine, active.headerMeta);
+          if (active.previewTr && active.previewTr.parentNode === active.tbodyEl) {
+            active.tbodyEl.insertBefore(tr, active.previewTr);
+          } else {
+            active.tbodyEl.appendChild(tr);
+          }
+          active.consumedPos = nl + 1;
+        } else {
+          if (active.previewTr && active.previewTr.parentNode === active.tbodyEl) {
+            active.tbodyEl.removeChild(active.previewTr);
+          }
+          active.previewTr = null;
+          active.lastPreviewText = "";
+          active.closed = true;
+          break;
+        }
+      }
+      if (!active.closed) {
+        const rem = tailText.slice(active.consumedPos);
+        const escRem = escapeHtml(rem);
+        if (rem && _isMdTableRow(escRem)) {
+          if (!active.previewTr) {
+            active.previewTr = document.createElement("tr");
+            active.tbodyEl.appendChild(active.previewTr);
+          }
+          if (rem !== active.lastPreviewText) {
+            active.previewTr.innerHTML = _renderMdTableRowCellsHtml(escRem, active.headerMeta);
+            active.lastPreviewText = rem;
+          }
+        } else if (active.previewTr) {
+          if (active.previewTr.parentNode === active.tbodyEl) {
+            active.tbodyEl.removeChild(active.previewTr);
+          }
+          active.previewTr = null;
+          active.lastPreviewText = "";
+        }
+      }
+    } else if (active.type === "ul" || active.type === "ol") {
+      while (active.consumedPos < tailText.length) {
+        const nl = tailText.indexOf("\n", active.consumedPos);
+        if (nl === -1) break;
+        const rawEnd = nl > active.consumedPos && tailText.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+        const trimmed = tailText.slice(active.consumedPos, rawEnd).trim();
+        if (active.itemRe.test(trimmed)) {
+          const li = document.createElement("li");
+          li.innerHTML = _applyInlineMd(escapeHtml(trimmed.replace(active.itemRe, "")));
+          if (active.previewLi && active.previewLi.parentNode === active.rootEl) {
+            active.rootEl.insertBefore(li, active.previewLi);
+          } else {
+            active.rootEl.appendChild(li);
+          }
+          active.consumedPos = nl + 1;
+        } else {
+          if (active.previewLi && active.previewLi.parentNode === active.rootEl) {
+            active.rootEl.removeChild(active.previewLi);
+          }
+          active.previewLi = null;
+          active.lastPreviewText = "";
+          active.closed = true;
+          break;
+        }
+      }
+      if (!active.closed) {
+        const rem = tailText.slice(active.consumedPos);
+        const remTrim = rem.trim();
+        if (active.itemRe.test(remTrim)) {
+          if (!active.previewLi) {
+            active.previewLi = document.createElement("li");
+            active.rootEl.appendChild(active.previewLi);
+          }
+          if (rem !== active.lastPreviewText) {
+            active.previewLi.innerHTML = _applyInlineMd(escapeHtml(remTrim.replace(active.itemRe, "")));
+            active.lastPreviewText = rem;
+          }
+        } else if (active.previewLi) {
+          if (active.previewLi.parentNode === active.rootEl) {
+            active.rootEl.removeChild(active.previewLi);
+          }
+          active.previewLi = null;
+          active.lastPreviewText = "";
+        }
+      }
+    } else if (active.type === "blockquote") {
+      while (active.consumedPos < tailText.length) {
+        const nl = tailText.indexOf("\n", active.consumedPos);
+        if (nl === -1) break;
+        const rawEnd = nl > active.consumedPos && tailText.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+        const trimmed = tailText.slice(active.consumedPos, rawEnd).trim();
+        if (trimmed.startsWith("> ")) {
+          if (active.previewNodes.length) {
+            for (let k = 0; k < active.previewNodes.length; k++) {
+              const pn = active.previewNodes[k];
+              if (pn.parentNode === active.rootEl) active.rootEl.removeChild(pn);
+            }
+            active.previewNodes = [];
+            active.lastPreviewText = "";
+          }
+          if (active.lineCount > 0) {
+            active.rootEl.appendChild(document.createElement("br"));
+          }
+          _appendInlineHtmlNodes(active.rootEl, _applyInlineMd(escapeHtml(trimmed.slice(2))), null);
+          active.lineCount++;
+          active.consumedPos = nl + 1;
+        } else {
+          if (active.previewNodes.length) {
+            for (let k = 0; k < active.previewNodes.length; k++) {
+              const pn = active.previewNodes[k];
+              if (pn.parentNode === active.rootEl) active.rootEl.removeChild(pn);
+            }
+            active.previewNodes = [];
+            active.lastPreviewText = "";
+          }
+          active.closed = true;
+          break;
+        }
+      }
+      if (!active.closed) {
+        const rem = tailText.slice(active.consumedPos);
+        if (rem !== active.lastPreviewText) {
+          if (active.previewNodes.length) {
+            for (let k = 0; k < active.previewNodes.length; k++) {
+              const pn = active.previewNodes[k];
+              if (pn.parentNode === active.rootEl) active.rootEl.removeChild(pn);
+            }
+            active.previewNodes = [];
+          }
+          const remTrim = rem.trim();
+          if (remTrim.startsWith("> ")) {
+            if (active.lineCount > 0) {
+              const br = document.createElement("br");
+              active.rootEl.appendChild(br);
+              active.previewNodes.push(br);
+            }
+            const nodes = _appendInlineHtmlNodes(active.rootEl, _applyInlineMd(escapeHtml(remTrim.slice(2))), null);
+            for (let k = 0; k < nodes.length; k++) {
+              active.previewNodes.push(nodes[k]);
+            }
+          }
+          active.lastPreviewText = rem;
+        }
+      }
+    }
+  }
+
+  if (active.closed && tailEl) {
+    const afterText = tailText.slice(active.consumedPos);
+    if (afterText !== active.lastAfterText) {
+      if (active.afterNodes.length) {
+        for (let k = 0; k < active.afterNodes.length; k++) {
+          const an = active.afterNodes[k];
+          if (an.parentNode === tailEl) tailEl.removeChild(an);
+        }
+        active.afterNodes = [];
+      }
+      if (afterText.trim()) {
+        active.afterNodes = _appendInlineHtmlNodes(tailEl, formatMarkdown(afterText), null);
+      }
+      active.lastAfterText = afterText;
+    }
+  }
+}
+
+function _renderIncrementalMarkdown(containerEl, raw, opts = {}) {
   let state = _streamContainerStates.get(containerEl);
   const needsReset =
     !state ||
@@ -8387,6 +9482,7 @@ function _renderIncrementalMarkdown(containerEl, raw) {
       lastText: "",
       lastTailText: "",
       tailEl,
+      activeBlock: null,
     };
     _streamContainerStates.set(containerEl, state);
   }
@@ -8399,38 +9495,132 @@ function _renderIncrementalMarkdown(containerEl, raw) {
   const nextCommittedEnd = _advanceMarkdownStreamBoundary(raw, state);
   if (nextCommittedEnd > prevCommittedEnd) {
     const newlyCommitted = raw.slice(prevCommittedEnd, nextCommittedEnd);
-    if (newlyCommitted.trim()) {
-      _appendHtmlBefore(containerEl, formatMarkdown(newlyCommitted), state.tailEl);
+    if (state.activeBlock && typeof _updateActiveMarkdownBlock === "function") {
+      _updateActiveMarkdownBlock(state.activeBlock, newlyCommitted, state.tailEl);
+      if (state.activeBlock.type === "code" && !state.activeBlock.closed && typeof _trimCodeElementWhitespace === "function") {
+        _trimCodeElementWhitespace(state.activeBlock.codeEl);
+      }
+      containerEl.insertBefore(state.activeBlock.rootEl, state.tailEl);
+      if (state.activeBlock.afterNodes && state.activeBlock.afterNodes.length) {
+        for (let k = 0; k < state.activeBlock.afterNodes.length; k++) {
+          containerEl.insertBefore(state.activeBlock.afterNodes[k], state.tailEl);
+        }
+      }
+      state.activeBlock = null;
+      state.tailEl.innerHTML = "";
+      state.lastTailText = "";
+    } else if (newlyCommitted.trim()) {
+      const workerClient = opts && opts.workerClient ? opts.workerClient : null;
+      const workerThreshold =
+        opts && typeof opts.workerCommitThreshold === "number" ? opts.workerCommitThreshold : 512;
+      const useWorkerForCommit =
+        !!workerClient &&
+        typeof workerClient.requestChunkParse === "function" &&
+        (typeof workerClient.canUseWorker !== "function" || workerClient.canUseWorker()) &&
+        newlyCommitted.length >= workerThreshold;
+
+      if (useWorkerForCommit) {
+        const placeholder = document.createElement("div");
+        placeholder.className = "stream-md-committed-pending";
+        containerEl.insertBefore(placeholder, state.tailEl);
+        const taskKey = (opts && opts.taskId) || "__md_chunk__";
+        const isStillValid = opts && typeof opts.isStillValid === "function" ? opts.isStillValid : null;
+        workerClient.requestChunkParse(taskKey, newlyCommitted, (html) => {
+          if (isStillValid && !isStillValid()) return;
+          if (placeholder.parentNode !== containerEl) return;
+          if (html) {
+            _appendHtmlBefore(containerEl, html, placeholder);
+          }
+          if (placeholder.parentNode === containerEl) {
+            containerEl.removeChild(placeholder);
+          }
+          if (typeof _scrollMessagesListIfSticky === "function") {
+            _scrollMessagesListIfSticky();
+          }
+        });
+      } else {
+        _appendHtmlBefore(containerEl, formatMarkdown(newlyCommitted), state.tailEl);
+      }
     }
   }
 
   const tailText = raw.slice(nextCommittedEnd);
   if (tailText !== state.lastTailText) {
-    state.tailEl.innerHTML = tailText ? formatMarkdown(tailText) : "";
+    if (!tailText) {
+      state.activeBlock = null;
+      state.tailEl.innerHTML = "";
+      state.lastTailText = "";
+      return;
+    }
+
+    if (!state.activeBlock && typeof _createActiveMarkdownBlock === "function") {
+      const created = _createActiveMarkdownBlock(tailText);
+      if (created) {
+        state.tailEl.innerHTML = "";
+        state.tailEl.appendChild(created.rootEl);
+        state.activeBlock = created;
+      }
+    }
+
+    if (state.activeBlock && typeof _updateActiveMarkdownBlock === "function") {
+      _updateActiveMarkdownBlock(state.activeBlock, tailText, state.tailEl);
+    } else {
+      state.tailEl.innerHTML = formatMarkdown(tailText);
+    }
     state.lastTailText = tailText;
   }
 }
 
+function _getOpenUIActionCallbacks() {
+  return {
+    onContinueChat: (msgText) => {
+      if (!msgText || isSessionGenerating(activeSessionId)) return;
+      if (chatInput) {
+        chatInput.value = msgText;
+        chatForm?.requestSubmit();
+      }
+    },
+    onConfirmMutation: async (toolName, args, hitlInfo) => {
+      return showPaiConfirm({
+        title: "Approve OpenUI Action",
+        badge: "ToolBroker",
+        badgeTone: "warn",
+        message: `Execute "${toolName}" from interactive card?`,
+        safety: (hitlInfo && hitlInfo.reason) || "Mutating action requires explicit confirmation.",
+        code: JSON.stringify(args || {}, null, 2),
+        confirmText: "Approve & Execute",
+        cancelText: "Decline",
+      });
+    },
+  };
+}
+
 function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
   if (!containerEl) return false;
-  const raw = String(text || "");
   const host = window.HugurOpenUIHost;
+  const raw = String(text || "");
   const isStreaming = !!opts.isStreaming;
+  const preParsedSegments = Array.isArray(opts.parsedSegments) ? opts.parsedSegments : null;
   let containerState = _streamContainerStates.get(containerEl);
 
-  if (!host || !host.hasOpenUISegments(raw)) {
+  const hasOpenUIInput = preParsedSegments
+    ? preParsedSegments.some((s) => s && s.type === "openui")
+    : !!(host && host.hasOpenUISegments(raw));
+
+  if (!host || !hasOpenUIInput) {
     if (containerState && containerState.mode === "hybrid") {
       if (host) host.unmountContainer(containerEl);
       resetStreamingContainerState(containerEl);
     }
     if (isStreaming) {
-      _renderIncrementalMarkdown(containerEl, raw);
+      _renderIncrementalMarkdown(containerEl, raw, opts);
       return false;
     }
     if (host) host.unmountContainer(containerEl);
     const hasPlainDom =
       (containerEl.childNodes && containerEl.childNodes.length > 0) ||
-      (containerEl.children && containerEl.children.length > 0);
+      (containerEl.children && containerEl.children.length > 0) ||
+      !!containerEl.innerHTML;
     const unchangedPlain =
       !containerState &&
       containerEl._hugurLastMode === "plain" &&
@@ -8457,11 +9647,12 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
     _streamContainerStates.set(containerEl, containerState);
   }
 
-  const segments = host.parseHybridSegments(raw, isStreaming, containerState.parseState);
+  const segments = preParsedSegments || host.parseHybridSegments(raw, isStreaming, containerState.parseState);
   if (!segments.length) {
     const hasPlainDom =
       (containerEl.childNodes && containerEl.childNodes.length > 0) ||
-      (containerEl.children && containerEl.children.length > 0);
+      (containerEl.children && containerEl.children.length > 0) ||
+      !!containerEl.innerHTML;
     const unchangedPlain =
       containerEl._hugurLastMode === "plain" &&
       containerEl._hugurLastMdRaw === raw &&
@@ -8492,25 +9683,30 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
   }
 
   let hasOpenUI = false;
-  const onContinueChat = (msgText) => {
-    if (!msgText || isSessionGenerating(activeSessionId)) return;
-    if (chatInput) {
-      chatInput.value = msgText;
-      chatForm?.requestSubmit();
-    }
-  };
-  const onConfirmMutation = async (toolName, args, hitlInfo) => {
-    return showPaiConfirm({
-      title: "Approve OpenUI Action",
-      badge: "ToolBroker",
-      badgeTone: "warn",
-      message: `Execute "${toolName}" from interactive card?`,
-      safety: (hitlInfo && hitlInfo.reason) || "Mutating action requires explicit confirmation.",
-      code: JSON.stringify(args || {}, null, 2),
-      confirmText: "Approve & Execute",
-      cancelText: "Decline",
-    });
-  };
+  const { onContinueChat, onConfirmMutation } =
+    typeof _getOpenUIActionCallbacks === "function"
+      ? _getOpenUIActionCallbacks()
+      : {
+          onContinueChat: (msgText) => {
+            if (!msgText || isSessionGenerating(activeSessionId)) return;
+            if (chatInput) {
+              chatInput.value = msgText;
+              chatForm?.requestSubmit();
+            }
+          },
+          onConfirmMutation: async (toolName, args, hitlInfo) => {
+            return showPaiConfirm({
+              title: "Approve OpenUI Action",
+              badge: "ToolBroker",
+              badgeTone: "warn",
+              message: `Execute "${toolName}" from interactive card?`,
+              safety: (hitlInfo && hitlInfo.reason) || "Mutating action requires explicit confirmation.",
+              code: JSON.stringify(args || {}, null, 2),
+              confirmText: "Approve & Execute",
+              cancelText: "Decline",
+            });
+          },
+        };
 
   segments.forEach((seg, idx) => {
     let slot = containerEl.children[idx];
@@ -8568,10 +9764,10 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
         return;
       }
       if (isTrailingStreamingMd) {
-        _renderIncrementalMarkdown(slot, seg.content);
+        _renderIncrementalMarkdown(slot, seg.content, opts);
       } else {
         resetStreamingContainerState(slot);
-        slot.innerHTML = formatMarkdown(seg.content);
+        slot.innerHTML = Array.isArray(seg.blocks) ? seg.blocks.join("\n") : formatMarkdown(seg.content);
       }
       _hybridSlotStates.set(slot, {
         type: "markdown",
@@ -8588,6 +9784,69 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
   return hasOpenUI;
 }
 
+function _updateStreamThinkPre(pre, text) {
+  if (!pre) return;
+  const nextText = String(text || "");
+  const st = typeof _streamThinkStates !== "undefined" ? _streamThinkStates.get(pre) : null;
+  if (st && nextText === st.lastText && (!st.textNode || st.textNode.parentNode === pre)) {
+    return;
+  }
+  if (
+    st &&
+    st.textNode &&
+    st.textNode.parentNode === pre &&
+    nextText.length > st.renderedLen &&
+    nextText.startsWith(st.lastText)
+  ) {
+    const delta = nextText.slice(st.renderedLen);
+    if (typeof st.textNode.appendData === "function") {
+      st.textNode.appendData(delta);
+    } else if (typeof document.createTextNode === "function") {
+      pre.appendChild(document.createTextNode(delta));
+    } else {
+      pre.textContent = nextText;
+    }
+    st.renderedLen = nextText.length;
+    st.lastText = nextText;
+    return;
+  }
+
+  if (typeof document.createTextNode === "function") {
+    while (pre.firstChild) {
+      pre.removeChild(pre.firstChild);
+    }
+    const textNode = document.createTextNode(nextText);
+    pre.appendChild(textNode);
+    if (typeof _streamThinkStates !== "undefined") {
+      _streamThinkStates.set(pre, {
+        textNode,
+        renderedLen: nextText.length,
+        lastText: nextText,
+      });
+    }
+  } else {
+    pre.textContent = nextText;
+    if (typeof _streamThinkStates !== "undefined") {
+      _streamThinkStates.set(pre, {
+        textNode: null,
+        renderedLen: nextText.length,
+        lastText: nextText,
+      });
+    }
+  }
+}
+
+function _scrollMessagesListIfSticky() {
+  // Write-only auto-scroll guarded by passive scroll listener stickiness state (zero forced layout reads)
+  if (messagesList && isMessagesListSticky) {
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
+  }
+}
+
 function getAdaptiveStreamRenderIntervalMs(textLength) {
   const len = Number(textLength || 0);
   if (len >= 4096) return 100;
@@ -8602,10 +9861,12 @@ function renderStreamingJobPreview(jobInfo) {
   const body = botMsgEl.querySelector(".msg-body");
   if (!body) return;
 
-  // Read scroll proximity strictly before any DOM writes to avoid forced synchronous layout
+  // Use passive scroll stickiness when available (zero layout reads); otherwise read scroll proximity strictly before any DOM writes
   const shouldAutoScroll =
-    !!(jobInfo.streamText && messagesList) &&
-    (messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight) < 220;
+    typeof isMessagesListSticky === "boolean"
+      ? isMessagesListSticky
+      : !!(jobInfo.streamText && messagesList) &&
+        (messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight) < 220;
 
   if (messagesList && typeof messagesList.setAttribute === "function") {
     messagesList.setAttribute("aria-busy", "true");
@@ -8627,12 +9888,37 @@ function renderStreamingJobPreview(jobInfo) {
     if (!thinkBox) {
       thinkBox = document.createElement("details");
       thinkBox.className = "thinking-accordion mb-2 stream-think-preview";
-      thinkBox.innerHTML = `<summary class="thinking-summary"><span>Thinking Process (Streaming...)</span></summary><div class="thinking-body"><pre></pre></div>`;
+      const summary = document.createElement("summary");
+      summary.className = "thinking-summary";
+      const summarySpan = document.createElement("span");
+      summarySpan.textContent = "Thinking Process (Streaming...)";
+      summary.appendChild(summarySpan);
+      const thinkBody = document.createElement("div");
+      thinkBody.className = "thinking-body";
+      const preEl = document.createElement("pre");
+      preEl.className = "a11y-scroll-region";
+      preEl.setAttribute("tabindex", "0");
+      preEl.setAttribute("role", "region");
+      preEl.setAttribute("aria-label", "Streaming thinking process");
+      thinkBody.appendChild(preEl);
+      thinkBox.appendChild(summary);
+      thinkBox.appendChild(thinkBody);
       body.insertBefore(thinkBox, body.firstChild);
     }
     const pre = thinkBox.querySelector("pre");
-    if (pre && pre.textContent !== jobInfo.streamThink) {
-      pre.textContent = jobInfo.streamThink;
+    if (pre) {
+      if (typeof _updateStreamThinkPre === "function") {
+        _updateStreamThinkPre(pre, jobInfo.streamThink);
+      } else if (pre.textContent !== jobInfo.streamThink) {
+        pre.textContent = jobInfo.streamThink;
+      }
+    }
+  } else {
+    const staleThinkBox = body.querySelector(".stream-think-preview");
+    if (staleThinkBox) {
+      const stalePre = staleThinkBox.querySelector("pre");
+      if (stalePre && typeof _streamThinkStates !== "undefined") _streamThinkStates.delete(stalePre);
+      if (staleThinkBox.parentNode) staleThinkBox.parentNode.removeChild(staleThinkBox);
     }
   }
 
@@ -8647,14 +9933,65 @@ function renderStreamingJobPreview(jobInfo) {
         body.appendChild(liveBox);
       }
     }
-    renderHybridContentIntoContainer(liveBox, jobInfo.streamText, { isStreaming: true });
-    if (shouldAutoScroll && messagesList) {
-      messagesList.scrollTop = 1e9;
+
+    const client = typeof _getStreamingMarkdownClient === "function" ? _getStreamingMarkdownClient() : null;
+    const taskKey = jobInfo.taskId || jobInfo.botMsgId;
+    const isStillValid = () =>
+      activeSessionId === jobInfo.targetSessionId &&
+      (!jobInfo.taskId || typeof activeChatJobs === "undefined" || activeChatJobs.get(jobInfo.taskId) === jobInfo);
+    const hasOpenUI =
+      typeof window !== "undefined" &&
+      window.HugurMarkdownCore &&
+      typeof window.HugurMarkdownCore.hasOpenUISegments === "function"
+        ? window.HugurMarkdownCore.hasOpenUISegments(jobInfo.streamText)
+        : typeof window !== "undefined" &&
+            window.HugurOpenUIHost &&
+            typeof window.HugurOpenUIHost.hasOpenUISegments === "function"
+          ? window.HugurOpenUIHost.hasOpenUISegments(jobInfo.streamText)
+          : false;
+
+    if (hasOpenUI && client && (typeof client.canUseWorker !== "function" || client.canUseWorker())) {
+      client.requestParse(taskKey, jobInfo.streamText, true, (parsed) => {
+        if (!isStillValid()) return;
+        const currentBotEl = document.getElementById(jobInfo.botMsgId);
+        if (!currentBotEl) return;
+        const currentLiveBox = currentBotEl.querySelector(".stream-live-content");
+        if (!currentLiveBox) return;
+        renderHybridContentIntoContainer(currentLiveBox, jobInfo.streamText, {
+          isStreaming: true,
+          parsedSegments: parsed && Array.isArray(parsed.segments) ? parsed.segments : undefined,
+          taskId: taskKey,
+          workerClient: client,
+          isStillValid,
+        });
+        if (typeof _scrollMessagesListIfSticky === "function") {
+          _scrollMessagesListIfSticky();
+        } else if (shouldAutoScroll && messagesList) {
+          messagesList.scrollTop = 1e9;
+        }
+      });
+    } else {
+      renderHybridContentIntoContainer(liveBox, jobInfo.streamText, {
+        isStreaming: true,
+        taskId: taskKey,
+        workerClient: client,
+        isStillValid,
+      });
+      if (shouldAutoScroll) {
+        if (typeof _scrollMessagesListIfSticky === "function") {
+          _scrollMessagesListIfSticky();
+        } else if (messagesList) {
+          messagesList.scrollTop = 1e9;
+        }
+      }
     }
   }
 }
 
 function finalizeCompletedChatJob(taskId, jobInfo, result) {
+  if (typeof _cancelStreamingMarkdownJob === "function") {
+    _cancelStreamingMarkdownJob(taskId);
+  }
   activeChatJobs.delete(taskId);
   const res = result || {};
   const assistantMsgRecord = {
@@ -8911,6 +10248,9 @@ async function streamChatJobUntilComplete(taskId) {
         jobInfo.lastPhase = payload.phase;
         scheduleRender();
       } else if (evName === "reset") {
+        if (typeof _invalidateStreamingMarkdownJob === "function") {
+          _invalidateStreamingMarkdownJob(taskId);
+        }
         cancelScheduledRender();
         jobInfo.streamText = "";
         jobInfo.streamThink = "";
@@ -8923,8 +10263,15 @@ async function streamChatJobUntilComplete(taskId) {
           delete liveBox._hugurLastMdRaw;
           delete liveBox._hugurLastMode;
         }
-        const thinkPre = botMsgEl?.querySelector(".stream-think-preview pre");
-        if (thinkPre) thinkPre.textContent = "";
+        const thinkBox = botMsgEl?.querySelector(".stream-think-preview");
+        if (thinkBox) {
+          const pre = thinkBox.querySelector("pre");
+          if (pre) {
+            if (typeof _streamThinkStates !== "undefined") _streamThinkStates.delete(pre);
+            pre.textContent = "";
+          }
+          if (thinkBox.parentNode) thinkBox.parentNode.removeChild(thinkBox);
+        }
         lastRenderAt = nowMs();
         renderStreamingJobPreview(jobInfo);
       } else if (evName === "think" && payload.delta) {
@@ -8935,16 +10282,25 @@ async function streamChatJobUntilComplete(taskId) {
         scheduleRender();
       } else if (evName === "done") {
         finished = true;
+        if (typeof _cancelStreamingMarkdownJob === "function") {
+          _cancelStreamingMarkdownJob(taskId);
+        }
         cancelScheduledRender();
         if (!activeChatJobs.has(taskId)) return;
         finalizeCompletedChatJob(taskId, jobInfo, payload.result || {});
       } else if (evName === "aborted") {
         finished = true;
+        if (typeof _cancelStreamingMarkdownJob === "function") {
+          _cancelStreamingMarkdownJob(taskId);
+        }
         cancelScheduledRender();
         if (!activeChatJobs.has(taskId)) return;
         finalizeAbortedChatJob(jobInfo, payload);
       } else if (evName === "error") {
         finished = true;
+        if (typeof _cancelStreamingMarkdownJob === "function") {
+          _cancelStreamingMarkdownJob(taskId);
+        }
         cancelScheduledRender();
         if (!activeChatJobs.has(taskId)) return;
         activeChatJobs.delete(taskId);
@@ -9014,6 +10370,49 @@ function pollChatJobUntilComplete(taskId) {
       return;
     }
 
+    const unlockChatControls = () => {
+      if (chatInput) chatInput.disabled = false;
+      if (typeof syncSendButtonForActiveSession === "function") {
+        syncSendButtonForActiveSession();
+      } else {
+        setSendButtonState("idle");
+      }
+      if (btnSend && !isSessionGenerating(activeSessionId)) {
+        btnSend.disabled = false;
+      }
+    };
+
+    const failChatJob = (errText) => {
+      activeChatJobs.delete(taskId);
+      const safeErr = errText || "Lost connection to the local HUGUR bridge while waiting for the response.";
+      const errorRecord = {
+        role: "assistant",
+        text: `Error: ${safeErr}`,
+        userPrompt: jobInfo.promptToSend,
+        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      };
+      saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
+
+      if (activeSessionId === jobInfo.targetSessionId) {
+        const botMsgEl = document.getElementById(jobInfo.botMsgId);
+        if (!botMsgEl) {
+          const curSes = chatSessions.find((s) => s.id === activeSessionId);
+          if (curSes) loadSessionMessages(curSes);
+        } else {
+          updateAssistantError(jobInfo.botMsgId, safeErr, jobInfo.promptToSend);
+        }
+      }
+      unlockChatControls();
+      renderChatHistorySidebar();
+      if (typeof showToast === "function") {
+        showToast(safeErr, "error");
+      }
+      resolve();
+    };
+
+    const maxConsecutiveFailures = 5;
+    let consecutiveFailures = 0;
+
     const poller = createManagedPoller({
       name: `chatJob:${taskId}`,
       intervalMs: 1200,
@@ -9024,31 +10423,72 @@ function pollChatJobUntilComplete(taskId) {
           resolve();
           return;
         }
-        const res = await fetch(`${API_BASE}/api/chat/status?task_id=${encodeURIComponent(taskId)}`);
-        if (!res.ok) return;
-
-        const data = await res.json();
-        if (!data.success || !data.task) return;
-
-        const task = data.task;
-        const status = task.status;
-
         if (jobInfo.abortController?.signal?.aborted || jobInfo._finalized) {
+          poller.stop();
           finalizeAbortedChatJob(jobInfo, {
-            partial_text: task.partial_text,
-            partial_thinking: task.partial_thinking,
+            partial_text: jobInfo.streamText,
+            partial_thinking: jobInfo.streamThink,
           });
+          resolve();
+          return;
+        }
+
+        const res = await fetchBridgeJson(
+          `/api/chat/status?task_id=${encodeURIComponent(taskId)}`,
+          { timeoutMs: 8000 }
+        );
+
+        if (!activeChatJobs.has(taskId)) {
           poller.stop();
           resolve();
           return;
         }
 
-        if (status === "aborted") {
+        if (!res.ok) {
+          if (res.status === 403 || res.status === 404) {
+            poller.stop();
+            const msg = res.status === 404
+              ? "Chat task could not be found (the local bridge may have restarted). You can send your message again."
+              : "Bridge rejected chat status polling (HTTP 403). Check your local session token or origin.";
+            failChatJob(msg);
+            return;
+          }
+
+          consecutiveFailures += 1;
+          if (consecutiveFailures >= maxConsecutiveFailures) {
+            poller.stop();
+            failChatJob(
+              res.message || "Lost connection to the local HUGUR bridge while waiting for the response."
+            );
+          }
+          return;
+        }
+
+        consecutiveFailures = 0;
+        const data = res.data;
+        if (!data || !data.success || !data.task) {
+          return;
+        }
+
+        const task = data.task;
+        const status = task.status;
+
+        if (jobInfo.abortController?.signal?.aborted || jobInfo._finalized) {
+          poller.stop();
           finalizeAbortedChatJob(jobInfo, {
             partial_text: task.partial_text,
             partial_thinking: task.partial_thinking,
           });
+          resolve();
+          return;
+        }
+
+        if (status === "aborted") {
           poller.stop();
+          finalizeAbortedChatJob(jobInfo, {
+            partial_text: task.partial_text,
+            partial_thinking: task.partial_thinking,
+          });
           resolve();
           return;
         }
@@ -9064,42 +10504,38 @@ function pollChatJobUntilComplete(taskId) {
           if (!ctx?.hidden && !isAppWindowHidden()) {
             renderStreamingJobPreview(jobInfo);
           }
-        } else if (status === "completed") {
+          return;
+        }
+
+        if (status === "completed") {
           poller.stop();
+          if (chatInput) chatInput.disabled = false;
           finalizeCompletedChatJob(taskId, jobInfo, task.result || {});
           resolve();
-        } else if (status === "error") {
-          poller.stop();
-          activeChatJobs.delete(taskId);
+          return;
+        }
 
-          const errText = task.error || "Execution error in background engine";
-          const errorRecord = {
-            role: "assistant",
-            text: `Error: ${errText}`,
-            userPrompt: jobInfo.promptToSend,
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-          };
-          saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
-
-          if (activeSessionId === jobInfo.targetSessionId) {
-            const botMsgEl = document.getElementById(jobInfo.botMsgId);
-            if (!botMsgEl) {
-              const curSes = chatSessions.find(s => s.id === activeSessionId);
-              if (curSes) loadSessionMessages(curSes);
-            } else {
-              updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend);
-            }
+        if (status === "error") {
+          if (typeof _cancelStreamingMarkdownJob === "function") {
+            _cancelStreamingMarkdownJob(taskId);
           }
-
-          syncSendButtonForActiveSession();
-          renderChatHistorySidebar();
-          resolve();
+          poller.stop();
+          failChatJob(task.error || "Execution error in background engine.");
+          return;
         }
       },
       onError: (e) => {
         console.warn("Poll status tick error:", e);
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= maxConsecutiveFailures) {
+          poller.stop();
+          failChatJob(
+            (e && e.message) || "Lost connection to the local HUGUR bridge while waiting for the response."
+          );
+        }
       },
     });
+    jobInfo.poller = poller;
   });
 }
 
@@ -9206,7 +10642,11 @@ function appendUserMessage(text, attachments = [], turnMeta = null, options = {}
   const targetContainer = (options && options.container) || messagesList;
   targetContainer.appendChild(msg);
   if (!(options && options.skipScroll) && messagesList) {
-    messagesList.scrollTop = messagesList.scrollHeight;
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
   }
   return msg;
 }
@@ -9404,7 +10844,11 @@ function appendAssistantPlaceholder(id, isTeam = false, options = {}) {
   const targetContainer = (options && options.container) || messagesList;
   targetContainer.appendChild(msg);
   if (!(options && options.skipScroll) && messagesList) {
-    messagesList.scrollTop = messagesList.scrollHeight;
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
   }
   return msg;
 }
@@ -10472,7 +11916,11 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
   }
 
   if (!(extra && extra.skipScroll) && messagesList) {
-    messagesList.scrollTop = messagesList.scrollHeight;
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
   }
 }
 
@@ -10564,7 +12012,11 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
   }
 
   if (!(options && options.skipScroll) && messagesList) {
-    messagesList.scrollTop = messagesList.scrollHeight;
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
   }
 }
 
@@ -10685,7 +12137,11 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename, optio
   }
 
   if (!(options && options.skipScroll) && messagesList) {
-    messagesList.scrollTop = messagesList.scrollHeight;
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
   }
 }
 
@@ -10743,7 +12199,13 @@ function updateAssistantError(id, errText, promptForRetry = "") {
   if (btnRegen) {
     btnRegen.addEventListener("click", () => regeneratePrompt(p));
   }
-  messagesList.scrollTop = messagesList.scrollHeight;
+  if (messagesList) {
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
+  }
 }
 
 // 3. Project Workspace System with Native Windows Folder Picker
@@ -10949,25 +12411,31 @@ async function browseAndActivateProjectFolder() {
 }
 
 async function loadProjects() {
-  try {
-    const res = await fetch(`${API_BASE}/api/projects`);
-    const data = await res.json();
-    if (data && (data.success || Array.isArray(data.projects))) {
-      projectsData = data;
-      activeProjectPath = data.active_project || "";
-      const activeObj = (data.projects || []).find(p => pathsMatch(p.path, activeProjectPath));
-      activeProjectName = activeObj ? activeObj.name : (activeProjectPath ? activeProjectPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace" : "");
+  const res = await fetchBridgeJson("/api/projects");
+  if (res.ok && res.data && (res.data.success || Array.isArray(res.data.projects))) {
+    const data = res.data;
+    projectsData = data;
+    activeProjectPath = data.active_project || "";
+    const activeObj = (data.projects || []).find(p => pathsMatch(p.path, activeProjectPath));
+    activeProjectName = activeObj ? activeObj.name : (activeProjectPath ? activeProjectPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace" : "");
 
-      renderProjectsList(data.projects || [], activeProjectPath);
-      populateHeaderProjectDropdown(data.projects || [], activeProjectPath);
-      updateActiveProjectUI();
+    BridgeConnectionStore.clearFailedPanel("projects");
+    renderProjectsList(data.projects || [], activeProjectPath);
+    populateHeaderProjectDropdown(data.projects || [], activeProjectPath);
+    updateActiveProjectUI();
 
-      if (activeProjectPath) {
-        loadProjectFiles(activeProjectPath);
-      }
+    if (activeProjectPath) {
+      loadProjectFiles(activeProjectPath);
     }
-  } catch (err) {
-    console.error("Failed to load projects:", err);
+    return;
+  }
+  console.error("Failed to load projects:", res.message || res.status);
+  if (projectsListContainer) {
+    renderPanelErrorState(projectsListContainer, {
+      message: formatPanelErrorMessage("saved projects", res),
+      onRetry: loadProjects,
+      panelKey: "projects",
+    });
   }
 }
 
@@ -12197,8 +13665,7 @@ function setupTeam() {
           body: JSON.stringify({ run_id: targetRunId }),
         });
         const data = await res.json().catch(() => ({}));
-        _activeOfficeSubscription = null;
-        _officeFallbackPoller.stop();
+        stopOfficePolling();
         _activeOfficeRunId = "";
         if (btnRunTeam) btnRunTeam.disabled = false;
         if (data && data.roles) {
@@ -13631,6 +15098,15 @@ function renderVirtualOfficeStage(state, opts = {}) {
   }
 }
 
+function stopOfficePolling() {
+  _activeOfficeSubscription = null;
+  _officeFallbackPoller.stop();
+  if (_officePollTimer && typeof _officePollTimer.stop === "function") {
+    _officePollTimer.stop();
+  }
+  _officePollTimer = null;
+}
+
 function triggerOfficeResync(runId = "") {
   if (_officeResyncInFlight) return;
   _officeResyncInFlight = true;
@@ -13639,31 +15115,52 @@ function triggerOfficeResync(runId = "") {
   });
 }
 
-async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false, opts = {}) {
-  try {
-    let url = `${API_BASE}/api/team/status`;
-    if (runId) url += `?run_id=${encodeURIComponent(runId)}`;
-    else if (taskId) url += `?task_id=${encodeURIComponent(taskId)}`;
-    const res = await fetch(url);
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (data && data.success) {
-      if (data.office_control) {
-        _lastOfficeControlSnapshot = { ...(data.office_control || {}), budget: data.budget || (data.office_control || {}).budget };
-      }
-      if (!fromPoll) {
-        applyOfficeStatusSnapshot(data, { fromFullFetch: true, silentRender: Boolean(opts.silentRender) });
-        if (data.run_id && data.status === "RUNNING") {
-          _activeOfficeRunId = data.run_id;
-          ensureOfficePolling(data.run_id, "");
-        }
-      }
-      return data;
-    }
-  } catch (err) {
-    console.error("Office status poll error:", err);
+function handleOfficePollingError(errInfo, runId = "", taskId = "") {
+  const sub = _activeOfficeSubscription;
+  _activeOfficeSubscription = null;
+  _activeOfficeRunId = "";
+  if (btnRunTeam) btnRunTeam.disabled = false;
+
+  const errMsg = errInfo && errInfo.status === 404
+    ? "Virtual Office sprint status was not found (the local bridge may have restarted)."
+    : errInfo && errInfo.status === 403
+      ? "Bridge rejected Virtual Office status polling (HTTP 403). Check your local session token or origin."
+      : ((errInfo && errInfo.message) || "Lost connection to the local HUGUR bridge during the sprint.");
+
+  if (teamActivityFeed) {
+    renderPanelErrorState(teamActivityFeed, {
+      message: errMsg,
+      onRetry: () => fetchOfficeStatusOnce(runId, taskId, false),
+      panelKey: "team-status",
+    });
   }
-  return null;
+  if (sub && typeof sub.onComplete === "function") {
+    sub.onComplete({ status: "FAILED", error: errMsg });
+  } else if (typeof showToast === "function") {
+    showToast(errMsg, "error");
+  }
+}
+
+async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = false, opts = {}) {
+  let url = "/api/team/status";
+  if (runId) url += `?run_id=${encodeURIComponent(runId)}`;
+  else if (taskId) url += `?task_id=${encodeURIComponent(taskId)}`;
+  const res = await fetchBridgeJson(url, { timeoutMs: 6000 });
+  if (!res.ok || !res.data || !res.data.success) {
+    return null;
+  }
+  const data = res.data;
+  if (data.office_control) {
+    _lastOfficeControlSnapshot = { ...(data.office_control || {}), budget: data.budget || (data.office_control || {}).budget };
+  }
+  if (!fromPoll) {
+    applyOfficeStatusSnapshot(data, { fromFullFetch: true, silentRender: Boolean(opts.silentRender) });
+    if (data.run_id && data.status === "RUNNING") {
+      _activeOfficeRunId = data.run_id;
+      ensureOfficePolling(data.run_id, "");
+    }
+  }
+  return data;
 }
 
 function mergeOfficeDeltaIntoState(delta) {
@@ -13861,11 +15358,10 @@ function applyOfficeStatusSnapshot(snap, opts = {}) {
 }
 
 function ensureOfficePolling(runId = "", taskId = "", onComplete = null) {
+  _officeFallbackPoller.stop();
   _activeOfficeSubscription = { runId, taskId, onComplete };
   if (!_sseConnected && !isAppWindowHidden()) {
-    _officeFallbackPoller.start(false);
-  } else {
-    _officeFallbackPoller.stop();
+    _officeFallbackPoller.start();
   }
 }
 
@@ -13947,16 +15443,23 @@ async function startAsyncTeamSprint({ task, project_dir = "", runbook = "auto", 
 }
 
 async function loadTeamRoster() {
-  try {
-    const res = await fetch(`${API_BASE}/api/team/roster`);
-    const data = await res.json();
-    if (data.success) {
-      teamRosterData = data.roster;
-      syncOfficeRosterSelectors(data.org_chart || data.roster);
-      renderTeamRoster(data.roster, data.available_models);
+  const res = await fetchBridgeJson("/api/team/roster");
+  if (res.ok && res.data && res.data.success) {
+    teamRosterData = res.data.roster;
+    BridgeConnectionStore.clearFailedPanel("team-roster");
+    if (typeof syncOfficeRosterSelectors === "function") {
+      syncOfficeRosterSelectors(res.data.org_chart || res.data.roster);
     }
-  } catch (err) {
-    console.error("Failed to load team roster:", err);
+    renderTeamRoster(res.data.roster, res.data.available_models);
+    return;
+  }
+  console.error("Failed to load team roster:", res.message || res.status);
+  if (teamRosterCards) {
+    renderPanelErrorState(teamRosterCards, {
+      message: formatPanelErrorMessage("the team roster", res),
+      onRetry: loadTeamRoster,
+      panelKey: "team-roster",
+    });
   }
 }
 
@@ -14588,27 +16091,71 @@ async function loadSkills(forceRefresh = false) {
 
   const reqVersion = _skillsCacheVersion;
   const requestPromise = (async () => {
-    try {
-      const pq = encodeURIComponent(activeProjectPath || "");
-      const extQ = _scanExternalWorkspaceSkills ? "1" : "0";
-      const res = await fetch(`${API_BASE}/api/skills?project_path=${pq}&scan_external=${extQ}`);
-      const data = await res.json();
-      if (data && data.success) {
-        if (reqVersion === _skillsCacheVersion && cacheKey === _getSkillsCacheKey()) {
-          _skillsCacheData = data;
-          _skillsCacheKey = cacheKey;
-          _skillsCacheDirty = false;
-          if (isSkillsViewActive()) {
-            _renderSkillsPayload(data, cacheKey);
-          } else {
-            _skillsRenderedKey = null;
-          }
-        }
-        syncDynamicMcpPromptsToSlashCommands();
-        return data;
+    const pq = encodeURIComponent(activeProjectPath || "");
+    const extQ = _scanExternalWorkspaceSkills ? "1" : "0";
+    const endpoint = `/api/skills?project_path=${pq}&scan_external=${extQ}`;
+    let res;
+    if (typeof fetchBridgeJson === "function") {
+      res = await fetchBridgeJson(endpoint);
+    } else {
+      try {
+        const raw = await fetch(`${API_BASE}${endpoint}`);
+        const data = await raw.json();
+        res = { ok: true, data };
+      } catch (err) {
+        res = { ok: false, message: err && err.message ? err.message : String(err) };
       }
-    } catch (err) {
-      console.error("Failed to load skills:", err);
+    }
+    if (res.ok && res.data && res.data.success) {
+      const data = res.data;
+      if (
+        typeof BridgeConnectionStore !== "undefined" &&
+        BridgeConnectionStore &&
+        typeof BridgeConnectionStore.clearFailedPanel === "function"
+      ) {
+        BridgeConnectionStore.clearFailedPanel("skills");
+      }
+      if (reqVersion === _skillsCacheVersion && cacheKey === _getSkillsCacheKey()) {
+        _skillsCacheData = data;
+        _skillsCacheKey = cacheKey;
+        _skillsCacheDirty = false;
+        if (isSkillsViewActive()) {
+          _renderSkillsPayload(data, cacheKey);
+        } else {
+          _skillsRenderedKey = null;
+        }
+      }
+      syncDynamicMcpPromptsToSlashCommands();
+      return data;
+    }
+    console.error("Failed to load skills:", res.message || res.status);
+    if (typeof renderPanelErrorState === "function") {
+      const skillsGridEl =
+        typeof skillsCatalogGrid !== "undefined" && skillsCatalogGrid
+          ? skillsCatalogGrid
+          : document.getElementById("skills-catalog-grid");
+      const retrySkills = () => loadSkills(true);
+      if (skillsGridEl) {
+        renderPanelErrorState(skillsGridEl, {
+          message:
+            typeof formatPanelErrorMessage === "function"
+              ? formatPanelErrorMessage("installed skills", res)
+              : "Unable to load installed skills.",
+          onRetry: retrySkills,
+          panelKey: "skills",
+        });
+      }
+      const eccGrid = document.getElementById("ecc-skills-grid");
+      if (eccGrid) {
+        renderPanelErrorState(eccGrid, {
+          message:
+            typeof formatPanelErrorMessage === "function"
+              ? formatPanelErrorMessage("the ECC skills library", res)
+              : "Unable to load the ECC skills library.",
+          onRetry: retrySkills,
+          panelKey: "skills",
+        });
+      }
     }
     return _skillsCacheData;
   })();
@@ -14872,6 +16419,7 @@ function renderMcpVerifiedRegistry() {
 async function loadMcpVerifiedRegistry(refreshLive = false) {
   const searchEl = document.getElementById("mcp-registry-search");
   const syncBtn = document.getElementById("btn-sync-github-mcp");
+  const registryGrid = document.getElementById("mcp-verified-registry-grid");
   if (searchEl && !searchEl._wired) {
     searchEl._wired = true;
     searchEl.addEventListener("input", () => renderMcpVerifiedRegistry());
@@ -14886,17 +16434,24 @@ async function loadMcpVerifiedRegistry(refreshLive = false) {
   }
   try {
     const q = encodeURIComponent((searchEl?.value || "").trim());
-    const res = await fetch(`${API_BASE}/api/mcp/registry?q=${q}&refresh=${refreshLive ? "1" : "0"}`);
-    const data = await res.json();
-    if (data.success && Array.isArray(data.catalog)) {
-      mcpVerifiedCatalog = data.catalog;
+    const res = await fetchBridgeJson(`/api/mcp/registry?q=${q}&refresh=${refreshLive ? "1" : "0"}`);
+    if (res.ok && res.data && res.data.success && Array.isArray(res.data.catalog)) {
+      mcpVerifiedCatalog = res.data.catalog;
+      BridgeConnectionStore.clearFailedPanel("mcp-registry");
       renderMcpVerifiedRegistry();
-      if (refreshLive && data.message) {
-        showToast(data.message, data.synced_live ? "success" : "warning");
+      if (refreshLive && res.data.message) {
+        showToast(res.data.message, res.data.synced_live ? "success" : "warning");
+      }
+    } else {
+      console.error("Failed to load MCP registry:", res.message || res.status);
+      if (registryGrid) {
+        renderPanelErrorState(registryGrid, {
+          message: formatPanelErrorMessage("the verified MCP registry", res),
+          onRetry: () => loadMcpVerifiedRegistry(refreshLive),
+          panelKey: "mcp-registry",
+        });
       }
     }
-  } catch (err) {
-    console.error("Failed to load MCP registry:", err);
   } finally {
     if (refreshLive && syncBtn) {
       syncBtn.disabled = false;
@@ -15364,33 +16919,48 @@ function renderMcpInspector() {
 
 async function loadMcpServers(preserveEditorText = false) {
   if (!mcpStudioSplit && !mcpJsonEditor) return;
-  try {
-    const [cfgRes, toolsRes] = await Promise.all([
-      fetch(`${API_BASE}/api/mcp/config_json`),
-      fetch(`${API_BASE}/api/mcp/tools?limit=100`),
-    ]);
-    const cfgData = await cfgRes.json();
-    const toolsData = await toolsRes.json();
-    if (cfgData && cfgData.success) {
-      const srvList = cfgData.servers || [];
-      _mcpStudioServers = srvList;
-      if (typeof TrustStateStore !== "undefined") {
-        TrustStateStore.mcpServers = Array.isArray(srvList) ? srvList : [];
-        TrustStateStore.renderMcpPolicyMatrix();
-      }
-      mcpInstalledNamesSet = new Set(srvList.map((s) => String(s.name || "").toLowerCase()));
-      if (mcpJsonEditor && (!preserveEditorText || !mcpJsonEditor.value.trim())) {
-        mcpJsonEditor.value = JSON.stringify(cfgData.config || { mcpServers: {} }, null, 2);
-        lintMcpJsonEditor();
-      }
+  const [cfgRes, toolsRes] = await Promise.all([
+    fetchBridgeJson("/api/mcp/config_json"),
+    fetchBridgeJson("/api/mcp/tools?limit=100"),
+  ]);
+  if (cfgRes.ok && cfgRes.data && cfgRes.data.success) {
+    const cfgData = cfgRes.data;
+    const srvList = cfgData.servers || [];
+    _mcpStudioServers = srvList;
+    if (typeof TrustStateStore !== "undefined") {
+      TrustStateStore.mcpServers = Array.isArray(srvList) ? srvList : [];
+      TrustStateStore.renderMcpPolicyMatrix();
     }
-    if (toolsData && toolsData.success && Array.isArray(toolsData.tools)) {
-      _mcpStudioLiveTools = toolsData.tools;
+    mcpInstalledNamesSet = new Set(srvList.map((s) => String(s.name || "").toLowerCase()));
+    if (mcpJsonEditor && (!preserveEditorText || !mcpJsonEditor.value.trim())) {
+      mcpJsonEditor.value = JSON.stringify(cfgData.config || { mcpServers: {} }, null, 2);
+      lintMcpJsonEditor();
     }
+    if (toolsRes.ok && toolsRes.data && toolsRes.data.success && Array.isArray(toolsRes.data.tools)) {
+      _mcpStudioLiveTools = toolsRes.data.tools;
+    }
+    BridgeConnectionStore.clearFailedPanel("mcp-servers");
     renderMcpInspector();
     loadMcpVerifiedRegistry(false);
-  } catch (err) {
-    console.error("Failed to load MCP studio config:", err);
+    return;
+  }
+  console.error("Failed to load MCP studio config:", cfgRes.message || cfgRes.status);
+  if (mcpInspectorToolsList) {
+    renderPanelErrorState(mcpInspectorToolsList, {
+      message: formatPanelErrorMessage("MCP servers", cfgRes),
+      onRetry: () => loadMcpServers(preserveEditorText),
+      panelKey: "mcp-servers",
+    });
+  } else {
+    BridgeConnectionStore.registerFailedPanel("mcp-servers", () => loadMcpServers(preserveEditorText));
+  }
+  const registryGrid = document.getElementById("mcp-verified-registry-grid");
+  if (registryGrid && (registryGrid.querySelector(".loading-spinner") || registryGrid.children.length === 0)) {
+    renderPanelErrorState(registryGrid, {
+      message: formatPanelErrorMessage("the verified MCP registry", cfgRes),
+      onRetry: () => loadMcpVerifiedRegistry(false),
+      panelKey: "mcp-registry",
+    });
   }
 }
 
@@ -17196,23 +18766,35 @@ function setupModels() {
 }
 
 async function loadModelStoragePath() {
-  try {
-    const res = await fetch(`${API_BASE}/api/models/storage`);
-    const data = await res.json();
-    if (data.success) {
-      const display = document.getElementById("model-storage-path-display");
-      if (display) display.textContent = data.path;
-      const freeDisplay = document.getElementById("storage-free-display");
-      if (freeDisplay && data.storage) {
-        freeDisplay.textContent = `${data.storage.free_gb} GB Free (${data.storage.drive})`;
-      }
-      const targetInput = document.getElementById("pull-model-target-path");
-      if (targetInput && !targetInput.value) {
-        targetInput.placeholder = data.path;
-      }
+  const display = document.getElementById("model-storage-path-display");
+  const freeDisplay = document.getElementById("storage-free-display");
+  const res = await fetchBridgeJson("/api/models/storage");
+  if (res.ok && res.data && res.data.success) {
+    const data = res.data;
+    BridgeConnectionStore.clearFailedPanel("model-storage");
+    if (display) {
+      display.classList.remove("is-error");
+      display.textContent = data.path;
     }
-  } catch (e) {
-    console.error("Error loading model storage path:", e);
+    if (freeDisplay && data.storage) {
+      freeDisplay.textContent = `${data.storage.free_gb} GB Free (${data.storage.drive})`;
+    }
+    const targetInput = document.getElementById("pull-model-target-path");
+    if (targetInput && !targetInput.value) {
+      targetInput.placeholder = data.path;
+    }
+    return;
+  }
+  console.error("Error loading model storage path:", res.message || res.status);
+  BridgeConnectionStore.registerFailedPanel("model-storage", loadModelStoragePath);
+  if (display) {
+    display.classList.add("is-error");
+    display.textContent = res.status === 403
+      ? "Unable to read storage path (bridge access rejected)"
+      : "Unable to read storage path (bridge offline)";
+  }
+  if (freeDisplay) {
+    freeDisplay.textContent = "-- GB Free";
   }
 }
 
@@ -17476,28 +19058,56 @@ function setupHardwareReadinessControls() {
 }
 
 async function loadInstalledModels() {
-  try {
-    const data = await fetchSystemPreflight();
-    if (data.models) {
-      availableModels = data.models.installed || [];
-      serverVisionReady = Boolean(data.models.vision_ready);
-      if (data.models.active_context_window) {
-        serverContextWindow = Number(data.models.active_context_window) || serverContextWindow;
-      }
+  const res = await fetchBridgeJson("/api/system/preflight");
+  if (res.ok && res.data && res.data.models) {
+    const data = res.data;
+    availableModels = data.models.installed || [];
+    serverVisionReady = Boolean(data.models.vision_ready);
+    if (data.models.active_context_window) {
+      serverContextWindow = Number(data.models.active_context_window) || serverContextWindow;
+    }
+    const ollamaOffline = Boolean(data.ollama && data.ollama.running === false);
+
+    if (ollamaOffline && availableModels.length === 0 && installedModelsList) {
+      renderPanelErrorState(installedModelsList, {
+        message: "Local Ollama engine is offline. Start Ollama and retry to view installed models.",
+        onRetry: loadInstalledModels,
+        panelKey: "installed-models",
+        variant: "warning",
+      });
+    } else {
+      BridgeConnectionStore.clearFailedPanel("installed-models");
       renderInstalledModels(availableModels);
-      populateModelSelectors(availableModels);
-      renderRecommendedModels(data.models.recommended || []);
-      updateAttachmentCapabilities();
-      if (data.models.storage) {
-        const freeDisplay = document.getElementById("storage-free-display");
-        if (freeDisplay) {
-          freeDisplay.textContent = `${data.models.storage.free_gb} GB Free (${data.models.storage.drive})`;
-        }
+    }
+
+    populateModelSelectors(availableModels);
+    BridgeConnectionStore.clearFailedPanel("recommended-models");
+    renderRecommendedModels(data.models.recommended || []);
+    updateAttachmentCapabilities();
+    if (data.models.storage) {
+      const freeDisplay = document.getElementById("storage-free-display");
+      if (freeDisplay) {
+        freeDisplay.textContent = `${data.models.storage.free_gb} GB Free (${data.models.storage.drive})`;
       }
       refreshHardwareFitCache({ force: true });
     }
-  } catch (err) {
-    console.error("Models fetch error:", err);
+    return;
+  }
+
+  console.error("Models fetch error:", res.message || res.status);
+  if (installedModelsList) {
+    renderPanelErrorState(installedModelsList, {
+      message: formatPanelErrorMessage("installed models", res),
+      onRetry: loadInstalledModels,
+      panelKey: "installed-models",
+    });
+  }
+  if (recommendedModelsGrid && (recommendedModelsGrid.querySelector(".loading-spinner") || recommendedModelsGrid.children.length === 0)) {
+    renderPanelErrorState(recommendedModelsGrid, {
+      message: formatPanelErrorMessage("recommended models", res),
+      onRetry: loadRecommendedModels,
+      panelKey: "recommended-models",
+    });
   }
 }
 
@@ -18212,14 +19822,19 @@ function hideDownloadWidgets() {
 }
 
 async function loadRecommendedModels() {
-  try {
-    const res = await fetch(`${API_BASE}/api/models/recommended`);
-    const data = await res.json();
-    if (data.success && data.recommended) {
-      renderRecommendedModels(data.recommended);
-    }
-  } catch (e) {
-    console.warn("Failed to load recommended models:", e);
+  const res = await fetchBridgeJson("/api/models/recommended");
+  if (res.ok && res.data && res.data.success && res.data.recommended) {
+    BridgeConnectionStore.clearFailedPanel("recommended-models");
+    renderRecommendedModels(res.data.recommended);
+    return;
+  }
+  console.warn("Failed to load recommended models:", res.message || res.status);
+  if (recommendedModelsGrid) {
+    renderPanelErrorState(recommendedModelsGrid, {
+      message: formatPanelErrorMessage("recommended models", res),
+      onRetry: loadRecommendedModels,
+      panelKey: "recommended-models",
+    });
   }
 }
 
@@ -20170,9 +21785,10 @@ function updateVirtualModelsBarActive(modelName) {
 }
 
 async function loadCloudModels() {
-  try {
-    const res = await fetch(`${API_BASE}/api/cloud/config`);
-    const data = await res.json();
+  const res = await fetchBridgeJson("/api/cloud/config");
+  if (res.ok && res.data) {
+    const data = res.data;
+    BridgeConnectionStore.clearFailedPanel("cloud-models");
     let providersArr = [];
     if (data.providers) {
       providersArr = Array.isArray(data.providers)
@@ -20191,8 +21807,24 @@ async function loadCloudModels() {
       renderTeamRoster(window.__lastTeamRosterState.roster, window.__lastTeamRosterState.availableModels);
     }
     updateVirtualModelsBarActive(data.active_model || activeModel);
-  } catch (err) {
-    console.error("Cloud config error:", err);
+    return;
+  }
+  console.error("Cloud config error:", res.message || res.status);
+  const providersHub = document.getElementById("cloud-providers-hub");
+  if (providersHub) {
+    renderPanelErrorState(providersHub, {
+      message: formatPanelErrorMessage("cloud providers", res),
+      onRetry: loadCloudModels,
+      panelKey: "cloud-models",
+    });
+  }
+  const configuredList = document.getElementById("configured-models-list");
+  if (configuredList) {
+    renderPanelErrorState(configuredList, {
+      message: formatPanelErrorMessage("configured cloud models", res),
+      onRetry: loadCloudModels,
+      panelKey: "cloud-models",
+    });
   }
 }
 
@@ -22881,16 +24513,19 @@ function navigateToSettingsDiagnostics() {
 
 // Server Health Heartbeat
 function applyHealthStatusPayload(data) {
-  if (!data || typeof data !== "object") return;
-  if (data.status === "ready" || data.status === "ok") {
-    if (serverStatusDot) serverStatusDot.className = "status-dot online";
-    if (serverStatusText) serverStatusText.textContent = "Engine Ready";
-    updateEngineHealthPopoverState("online");
-  } else {
-    if (serverStatusDot) serverStatusDot.className = "status-dot degraded";
-    if (serverStatusText) serverStatusText.textContent = "Degraded";
-    updateEngineHealthPopoverState("degraded");
-  }
+  if (!data || typeof data !== "object") return false;
+  const bridgeOk = data.bridge_ok !== false;
+  const ollamaOnline = data.ollama_online !== undefined
+    ? Boolean(data.ollama_online)
+    : undefined;
+  const effectiveStatus = data.engine_status || data.status || (ollamaOnline ? "ready" : "degraded");
+
+  BridgeConnectionStore.setStatus({
+    bridgeOk,
+    ollamaOnline,
+    status: effectiveStatus,
+  });
+
   if (data.version) {
     updateActiveVersionDisplay(data.version);
   }
@@ -22911,18 +24546,21 @@ function applyHealthStatusPayload(data) {
       updateComposerPrivacyBar(isOnline, isFactcheck);
     }
   }
+  return bridgeOk;
 }
 
-async function checkServerHealth() {
-  try {
-    const res = await fetch(`${API_BASE}/api/status`);
-    const data = await res.json();
-    applyHealthStatusPayload(data);
-  } catch (err) {
-    if (serverStatusDot) serverStatusDot.className = "status-dot offline";
-    if (serverStatusText) serverStatusText.textContent = "Offline";
-    updateEngineHealthPopoverState("offline");
+async function checkServerHealth({ manual = false } = {}) {
+  const res = await fetchBridgeJson("/api/status", {
+    timeoutMs: manual ? 3000 : 2500,
+    skipHealthSync: true,
+  });
+
+  if (!res.ok || !res.data) {
+    BridgeConnectionStore.markOffline(res.message || "The local HUGUR bridge is unreachable.");
+    return false;
   }
+
+  return applyHealthStatusPayload(res.data);
 }
 
 // ==========================================================================
@@ -24499,6 +26137,9 @@ async function applySoftwareUpdateAndRestart() {
 
 // Helpers
 function escapeHtml(text) {
+  if (typeof window !== "undefined" && window.HugurMarkdownCore && typeof window.HugurMarkdownCore.escapeHtml === "function") {
+    return window.HugurMarkdownCore.escapeHtml(text);
+  }
   if (!text) return "";
   return String(text)
     .replace(/&/g, "&amp;")
@@ -24790,6 +26431,9 @@ function _renderColorProgressBar(pct, inverse = false, note = "") {
 }
 
 function _applyInlineMd(rawEscaped) {
+  if (typeof window !== "undefined" && window.HugurMarkdownCore && typeof window.HugurMarkdownCore._applyInlineMd === "function") {
+    return window.HugurMarkdownCore._applyInlineMd(rawEscaped);
+  }
   let s = rawEscaped;
   // Convert legacy `[#####]` / `[###..]` or colored emoji percentage badges to crisp Red/Yellow/Green bars
   const barSpans = [];
@@ -24848,31 +26492,62 @@ function _splitTableCells(line) {
   return inner.split("|").map((c) => c.trim());
 }
 
+function _buildCodeBlockHeaderInnerHtml(language) {
+  return `<span class="code-lang font-mono-target">${language}</span><button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy code block"><svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy</span></button>`;
+}
+
+function _buildCodeBlockHtml(lang, code) {
+  const rawLang = (lang || "").trim();
+  const language = escapeHtml(rawLang || "code");
+  const codeRegion = renderScrollableCodeRegion(escapeHtml(String(code || "").trim()), {
+    label: rawLang ? `Code block (${rawLang})` : "Code block",
+    wrapInCode: true,
+    codeClass: `language-${rawLang || "code"} font-mono-target`,
+  });
+  return `<div class="code-block-wrapper"><div class="code-block-header">${_buildCodeBlockHeaderInnerHtml(language)}</div>${codeRegion}</div>`;
+}
+
+function _buildMdTableHeaderMeta(headers) {
+  return headers.map((h) => {
+    const hdr = String(h || "").toLowerCase();
+    return {
+      isPctCol: /(signal|usage|used|battery|health|load|progress|confidence|score)/.test(hdr),
+      inverse: /(usage|used|load)/.test(hdr),
+    };
+  });
+}
+
+function _renderMdTableRowCellsHtml(escapedLine, headerMeta) {
+  const cells = _splitTableCells(escapedLine);
+  return cells.map((c, cIdx) => {
+    const meta = headerMeta[cIdx];
+    if (meta && meta.isPctCol) {
+      const plainCell = String(c || "").replace(/<[^>]+>/g, "").trim();
+      const pctOnly = plainCell.match(/^(\d{1,3}(?:\.\d+)?)%$/);
+      if (pctOnly) {
+        return `<td>${_renderColorProgressBar(parseFloat(pctOnly[1]), meta.inverse)}</td>`;
+      }
+    }
+    return `<td>${_applyInlineMd(c)}</td>`;
+  }).join("");
+}
+
 function formatMarkdown(text) {
+  if (typeof window !== "undefined" && window.HugurMarkdownCore && typeof window.HugurMarkdownCore.formatMarkdown === "function") {
+    return window.HugurMarkdownCore.formatMarkdown(text);
+  }
   if (!text) return "";
   // Extract fenced code blocks before escaping/block parsing
   const codeBlocks = [];
-  const withPlaceholders = String(text).replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
-    const rawLang = (lang || "").trim();
-    const language = escapeHtml(rawLang || "code");
-    const codeRegion = renderScrollableCodeRegion(escapeHtml(code.trim()), {
-      label: rawLang ? `Code block (${rawLang})` : "Code block",
-      wrapInCode: true,
-      codeClass: `language-${rawLang || "code"} font-mono-target`,
-    });
+  let withPlaceholders = String(text).replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
     const idx = codeBlocks.length;
-    codeBlocks.push(`
-      <div class="code-block-wrapper">
-        <div class="code-block-header">
-          <span class="code-lang font-mono-target">${language}</span>
-          <button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy code block">
-            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-            <span>Copy</span>
-          </button>
-        </div>
-        ${codeRegion}
-      </div>
-    `);
+    codeBlocks.push(_buildCodeBlockHtml(lang, code));
+    return `\n__CODE_BLOCK_${idx}__\n`;
+  });
+  // Extract any unclosed trailing fenced code block so fallback parses never run _applyInlineMd on code lines
+  withPlaceholders = withPlaceholders.replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*)$/, (_, lang, code) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(_buildCodeBlockHtml(lang, code));
     return `\n__CODE_BLOCK_${idx}__\n`;
   });
 
@@ -24899,23 +26574,15 @@ function formatMarkdown(text) {
     // Markdown Table
     if (i + 1 < lines.length && _isMdTableRow(rawLine) && _isMdTableSep(lines[i + 1])) {
       const headers = _splitTableCells(rawLine);
+      const headerMeta = _buildMdTableHeaderMeta(headers);
       i += 2;
       const rows = [];
       while (i < lines.length && _isMdTableRow(lines[i])) {
-        rows.push(_splitTableCells(lines[i]));
+        rows.push(lines[i]);
         i++;
       }
       const headerCells = headers.map((h) => _applyInlineMd(h));
-      const bodyRows = rows.map((r) => `<tr>${r.map((c, cIdx) => {
-        const hdr = String(headers[cIdx] || "").toLowerCase();
-        const plainCell = String(c || "").replace(/<[^>]+>/g, "").trim();
-        const pctOnly = plainCell.match(/^(\d{1,3}(?:\.\d+)?)%$/);
-        if (pctOnly && /(signal|usage|used|battery|health|load|progress|confidence|score)/.test(hdr)) {
-          const inv = /(usage|used|load)/.test(hdr);
-          return `<td>${_renderColorProgressBar(parseFloat(pctOnly[1]), inv)}</td>`;
-        }
-        return `<td>${_applyInlineMd(c)}</td>`;
-      }).join("")}</tr>`);
+      const bodyRows = rows.map((rLine) => `<tr>${_renderMdTableRowCellsHtml(rLine, headerMeta)}</tr>`);
       out.push(renderAccessibleTable(headerCells, bodyRows, {
         wrapperClass: "md-table-wrap",
         tableClass: "md-table",
