@@ -24,8 +24,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence, Set, Tuple
 
 # Ensure UTF-8 console output on Windows runners
 if hasattr(sys.stdout, "reconfigure"):
@@ -46,18 +46,25 @@ DEFAULT_CONSTITUTION = REPO_ROOT / "docs" / "CONSTITUTION.md"
 
 CODEOWNERS_REL_PATH = ".github/CODEOWNERS"
 REQUIRED_CODEOWNER = "@hirushasuhan"
-REQUIRED_CODEOWNERS_PATHS: Tuple[str, ...] = (
+REQUIRED_CODEOWNERS_PATHS: tuple[str, ...] = (
     "docs/CONSTITUTION.md",
     "research/trust.json",
     ".github/CODEOWNERS",
     ".github/workflows/",
+    ".github/rulesets/",
+    ".github/rulesets/master-ci-gate.json",
     "tools/check_trust_root.py",
+    "tools/check_threat_model_sync.py",
+    "tools/check_codeowners_parity.py",
 )
 
-PROTECTED_TRUST_ROOT_FILES: Tuple[str, ...] = (
+PROTECTED_TRUST_ROOT_FILES: tuple[str, ...] = (
     "docs/CONSTITUTION.md",
     "research/trust.json",
     CODEOWNERS_REL_PATH,
+    ".github/rulesets/master-ci-gate.json",
+    "tools/check_threat_model_sync.py",
+    "tools/check_codeowners_parity.py",
 )
 REQUIRED_APPROVAL_LABEL = "trust-root-approved"
 
@@ -84,14 +91,14 @@ def _normalize_repo_path(raw_path: str) -> str:
 def verify_trust_root(
     trust_json_path: Path = DEFAULT_TRUST_JSON,
     constitution_path: Path = DEFAULT_CONSTITUTION,
-) -> Tuple[bool, List[str]]:
+) -> tuple[bool, list[str]]:
     """
     Validates trust.json via research/updater.py, ensures at least one non-revoked
     valid Ed25519 key is present, and verifies live SHA-256 parity with CONSTITUTION.md.
 
     Returns (passed, report_lines).
     """
-    lines: List[str] = []
+    lines: list[str] = []
     all_ok = True
 
     lines.append("=" * 80)
@@ -103,7 +110,7 @@ def verify_trust_root(
 
     # 1. Trust JSON parsing & Ed25519 key validation via research/updater.py
     updater_instance = None
-    trust_error: Optional[str] = None
+    trust_error: str | None = None
     if not trust_path.is_file():
         trust_error = f"trust.json not found at: {trust_path}"
     else:
@@ -127,7 +134,7 @@ def verify_trust_root(
         lines.append(f"   [FAIL    ] trust.json                    : {trust_error}")
         lines.append("")
         pinned_sha = None
-        active_key_ids: List[str] = []
+        active_key_ids: list[str] = []
     else:
         active_key_ids = sorted(
             kid for kid in updater_instance.keys if isinstance(kid, str) and kid.strip()
@@ -180,7 +187,7 @@ def verify_trust_root(
     return all_ok, lines
 
 
-def get_pr_changed_files(base_ref: str, repo_root: Path = REPO_ROOT) -> List[str]:
+def get_pr_changed_files(base_ref: str, repo_root: Path = REPO_ROOT) -> list[str]:
     """Returns normalized file paths modified between base_ref...HEAD (fail-closed on git error)."""
     if not base_ref or not base_ref.strip():
         raise RuntimeError("PR base ref must be a non-empty git reference.")
@@ -234,14 +241,14 @@ def verify_codeowners_rules(
     codeowners_path: Path = REPO_ROOT / CODEOWNERS_REL_PATH,
     required_paths: Sequence[str] = REQUIRED_CODEOWNERS_PATHS,
     required_owner: str = REQUIRED_CODEOWNER,
-) -> Tuple[bool, List[str]]:
+) -> tuple[bool, list[str]]:
     """Verifies that CODEOWNERS assigns required_owner to all required trust-root paths."""
-    errors: List[str] = []
+    errors: list[str] = []
     path = Path(codeowners_path)
     if not path.is_file():
         return False, [f"CODEOWNERS file not found at {path}"]
 
-    entries: dict[str, List[str]] = {}
+    entries: dict[str, list[str]] = {}
     for raw_line in path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#"):
@@ -262,15 +269,15 @@ def verify_codeowners_rules(
 
 
 def parse_pr_labels(
-    pr_labels_arg: Optional[str] = None,
-    env: Optional[dict] = None,
-) -> Set[str]:
+    pr_labels_arg: str | None = None,
+    env: dict | None = None,
+) -> set[str]:
     """
     Resolves pull request labels from CLI --pr-labels, PR_LABELS env var, or GITHUB_EVENT_PATH.
     """
     env_map = os.environ if env is None else env
 
-    raw_labels: Optional[str] = pr_labels_arg
+    raw_labels: str | None = pr_labels_arg
     if raw_labels is None and "PR_LABELS" in env_map:
         raw_labels = env_map.get("PR_LABELS", "")
 
@@ -302,7 +309,7 @@ def check_pr_diff_guard(
     protected_files: Sequence[str] = PROTECTED_TRUST_ROOT_FILES,
     required_label: str = REQUIRED_APPROVAL_LABEL,
     bootstrap_allowed_files: Iterable[str] = (),
-) -> Tuple[bool, List[str]]:
+) -> tuple[bool, list[str]]:
     """
     Fails closed if any protected trust-root file was modified without the required PR label.
     Files in bootstrap_allowed_files (e.g. initial creation of a verified .github/CODEOWNERS
@@ -321,7 +328,7 @@ def check_pr_diff_guard(
     touched = [p for p in all_protected_touched if p not in bootstrap_set]
     label_set = {label.strip() for label in pr_labels if label and label.strip()}
 
-    lines: List[str] = []
+    lines: list[str] = []
     lines.append("=" * 80)
     lines.append("HUGUR AI PULL REQUEST TRUST-ROOT DIFF GUARD")
     lines.append("=" * 80)
@@ -359,8 +366,10 @@ def check_pr_diff_guard(
     lines.append("")
     lines.append(
         "POLICY VIOLATION (AGENTS.md lines 51-52): docs/CONSTITUTION.md, research/trust.json, "
-        "and .github/CODEOWNERS are protected trust-root governance files and must not be "
-        "modified without explicit owner authorization (@hirushasuhan)."
+        ".github/CODEOWNERS, .github/rulesets/master-ci-gate.json, "
+        "tools/check_threat_model_sync.py, and tools/check_codeowners_parity.py are protected "
+        "trust-root and merge-gate governance files and must not be modified without explicit "
+        "owner authorization (@hirushasuhan)."
     )
     lines.append(
         f"After owner review and hash-parity verification, a maintainer must apply the "
@@ -370,7 +379,7 @@ def check_pr_diff_guard(
     return False, lines
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Verify research/trust.json validity, active Ed25519 keys, live SHA-256 parity "
@@ -420,7 +429,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.pr_base_ref is not None:
             changed_files = get_pr_changed_files(args.pr_base_ref, repo_root=REPO_ROOT)
             labels = parse_pr_labels(pr_labels_arg=args.pr_labels)
-            bootstrap_allowed: List[str] = []
+            bootstrap_allowed: list[str] = []
             if CODEOWNERS_REL_PATH in changed_files:
                 existed_in_base = file_exists_in_git_ref(
                     args.pr_base_ref,

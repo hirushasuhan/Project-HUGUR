@@ -37,8 +37,10 @@ import ed25519_ref
 import pai_core_bridge
 
 if __package__:
+    from .atomic_io import atomic_write_json
     from .hash_utils import sha256_file
 else:
+    from atomic_io import atomic_write_json
     from hash_utils import sha256_file
 
 MANIFEST = "manifest.json"
@@ -165,16 +167,7 @@ def build_manifest(
 
 
 def _atomic_write_json(path: str, obj) -> None:
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(obj, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    atomic_write_json(path, obj, indent=2, ensure_ascii=True)
 
 
 def trust_root_is_protected(path: str) -> bool:

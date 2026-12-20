@@ -40,7 +40,7 @@ import sys
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 # Ensure research/ is on sys.path
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -54,7 +54,7 @@ import pai_core_bridge  # noqa: E402
 
 
 def resolve_evaluated_commit(
-    cli_commit: Optional[str] = None, repo_root: Optional[Path] = None
+    cli_commit: str | None = None, repo_root: Path | None = None
 ) -> str:
     """
     Resolves the pinned evaluated commit hash (Findings AS & AU).
@@ -65,7 +65,7 @@ def resolve_evaluated_commit(
     3. Pinned commit file tools/corpus/EVALUATED_COMMIT
     """
     root = repo_root or REPO_ROOT
-    commit_val: Optional[str] = None
+    commit_val: str | None = None
 
     if cli_commit:
         commit_val = cli_commit.strip()
@@ -99,8 +99,8 @@ def resolve_evaluated_commit(
 
 
 def verify_shadow_evaluation_gate(
-    repo_root: Path, evaluated_commit: Optional[str] = None
-) -> Dict[str, Any]:
+    repo_root: Path, evaluated_commit: str | None = None
+) -> dict[str, Any]:
     """
     Finding AW, AZ & BA Gate: Verifies that the host environment and working tree are properly configured
     to exercise and measure the Rust core shadow comparison path before workload execution.
@@ -306,8 +306,8 @@ def check_or_update_evaluation_manifest(
     log_dir: Path,
     evaluated_commit: str,
     binary_hash: str,
-    research_tree_id: Optional[str] = None,
-    core_tree_id: Optional[str] = None,
+    research_tree_id: str | None = None,
+    core_tree_id: str | None = None,
 ) -> Path:
     """
     Finding AX & BA Manifest: Writes or verifies the durable evaluation manifest
@@ -387,7 +387,7 @@ def check_or_update_evaluation_manifest(
     return manifest_path
 
 
-def ensure_frozen_snapshot(repo_root: Path, commit_sha: str) -> Tuple[Path, str]:
+def ensure_frozen_snapshot(repo_root: Path, commit_sha: str) -> tuple[Path, str]:
     """
     Extracts a frozen snapshot from git archive of the target commit (Findings AS & AY).
     Clears the snapshot directory before extraction to prevent stale files from lingering.
@@ -448,8 +448,8 @@ def ensure_frozen_snapshot(repo_root: Path, commit_sha: str) -> Tuple[Path, str]
 
 
 def resolve_manual_projects_dir(
-    cli_dir: Optional[str] = None, repo_root: Optional[Path] = None
-) -> Optional[Path]:
+    cli_dir: str | None = None, repo_root: Path | None = None
+) -> Path | None:
     """
     Resolves the directory containing manual real-world projects for the corpus (Finding AT).
     Order of precedence:
@@ -491,7 +491,7 @@ def _is_ignored(p: Path, scan_root: Path) -> bool:
     return False
 
 
-def get_pai_docs_supported_extensions(repo_root: Optional[Path] = None) -> Set[str]:
+def get_pai_docs_supported_extensions(repo_root: Path | None = None) -> set[str]:
     """
     Dynamically extracts supported document extensions from `cmd_docs` in `research/pai.py`.
     Prevents drift between the driver's candidate scanner and the reference CLI (Finding AN, AP & Re-check).
@@ -524,20 +524,20 @@ def get_pai_docs_supported_extensions(repo_root: Optional[Path] = None) -> Set[s
 
 def get_default_docs_files(
     repo_root: Path,
-    snapshot_dir: Optional[Path] = None,
-    manual_projects_dir: Optional[Path] = None,
-) -> Tuple[List[Path], int]:
+    snapshot_dir: Path | None = None,
+    manual_projects_dir: Path | None = None,
+) -> tuple[list[Path], int]:
     """
     Finds candidate documents in the frozen snapshot and external manual projects (Findings AP, AS, AT).
     Ensures high corpus diversity with a minimum of 50 distinct real source/doc files.
     Returns (discovered_files, skipped_candidates_count).
     """
     valid_exts = get_pai_docs_supported_extensions(repo_root)
-    discovered: List[Path] = []
-    seen_paths: Set[Path] = set()
+    discovered: list[Path] = []
+    seen_paths: set[Path] = set()
     skipped_count = 0
 
-    scan_roots: List[Path] = []
+    scan_roots: list[Path] = []
     if snapshot_dir and snapshot_dir.exists():
         scan_roots.append(snapshot_dir)
     else:
@@ -579,18 +579,18 @@ def get_default_docs_files(
 
 def get_default_analyze_folders(
     repo_root: Path,
-    snapshot_dir: Optional[Path] = None,
-    manual_projects_dir: Optional[Path] = None,
-) -> List[Path]:
+    snapshot_dir: Path | None = None,
+    manual_projects_dir: Path | None = None,
+) -> list[Path]:
     """
     Finds candidate directory targets to exercise `pai analyze` (Findings AP, AS, AT).
     Ensures high corpus diversity with a minimum of 20 distinct real directories
     drawn from the frozen snapshot and external manual real-world projects.
     """
-    discovered: List[Path] = []
-    seen_paths: Set[Path] = set()
+    discovered: list[Path] = []
+    seen_paths: set[Path] = set()
 
-    scan_roots: List[Path] = []
+    scan_roots: list[Path] = []
     if snapshot_dir and snapshot_dir.exists():
         scan_roots.append(snapshot_dir)
     else:
@@ -668,7 +668,7 @@ def _get_cursor_path() -> Path:
     return Path.home() / ".pai" / "workload_cursor.json"
 
 
-def load_workload_cursor() -> Dict[str, int]:
+def load_workload_cursor() -> dict[str, int]:
     """Loads persistent pool offsets across driver invocations (Finding BD)."""
     p = _get_cursor_path()
     if p.exists():
@@ -701,15 +701,15 @@ def save_workload_cursor(docs_offset: int, folder_offset: int) -> None:
 
 def run_workload(
     iterations: int = 10,
-    docs_files: List[Path] | None = None,
-    analyze_folders: List[Path] | None = None,
+    docs_files: list[Path] | None = None,
+    analyze_folders: list[Path] | None = None,
     model: str = "stub-model",
     dry_run: bool = False,
-    commit_sha: Optional[str] = None,
+    commit_sha: str | None = None,
     use_live_repo: bool = False,
-    snapshot_dir_override: Optional[Path] = None,
-    manual_dir_override: Optional[str] = None,
-    start_offset: Optional[int] = None,
+    snapshot_dir_override: Path | None = None,
+    manual_dir_override: str | None = None,
+    start_offset: int | None = None,
 ) -> int:
     """Executes the scripted dogfood workload across files and folders."""
     if hasattr(sys.stdout, "reconfigure"):

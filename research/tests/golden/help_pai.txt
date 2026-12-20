@@ -1,8 +1,8 @@
-usage: pai [-h]
-           {doctor,clear-shadow,calibrate,models,route,code,analyze,docs,forecast,chat,generate}
-           ...
+usage: hugur [-h]
+             {doctor,clear-shadow,calibrate,models,route,code,analyze,docs,forecast,chat,generate}
+             ...
 
-Personal Agentic AI (PAI) - Privacy-First Local Assistant CLI
+HUGUR CLI - Privacy-First Local Assistant CLI
 
 positional arguments:
   {doctor,clear-shadow,calibrate,models,route,code,analyze,docs,forecast,chat,generate}

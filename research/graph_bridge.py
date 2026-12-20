@@ -32,7 +32,6 @@ import stat
 import sys
 import threading
 import time
-import uuid
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,9 +39,11 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 if __package__ == "research":
     from research import ingest
+    from research.atomic_io import atomic_write_bytes
     from research.memory_reflector import ReflectionStore
 else:
     import ingest
+    from atomic_io import atomic_write_bytes
     from memory_reflector import ReflectionStore
 
 
@@ -217,15 +218,12 @@ def _max_graph_bytes_limit() -> int:
 
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     raw_bytes = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode(
         "utf-8"
     )
     if len(raw_bytes) > _max_graph_bytes_limit():
         raise ValueError("Graph payload exceeds configured max graph byte limit.")
-    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    tmp.write_bytes(raw_bytes)
-    os.replace(tmp, path)
+    atomic_write_bytes(path, raw_bytes)
 
 
 def _node_topo_hash(nid: str) -> int:

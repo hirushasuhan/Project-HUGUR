@@ -27,7 +27,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Dict, List
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -122,7 +121,7 @@ class TestInstallerP5(unittest.TestCase):
 
     def setUp(self) -> None:
         self.tmp_dir = tempfile.mkdtemp(prefix="pai_p5_test_")
-        self.test_subkeys: List[str] = []
+        self.test_subkeys: list[str] = []
 
     def tearDown(self) -> None:
         # Clean up any test registry subkeys created
@@ -164,7 +163,7 @@ class TestInstallerP5(unittest.TestCase):
         )
         return subkey_name
 
-    def _get_reg_path_details(self, subkey_name: str) -> Dict[str, str]:
+    def _get_reg_path_details(self, subkey_name: str) -> dict[str, str]:
         """Reads raw unexpanded Path value and its RegistryValueKind."""
         cmd = [
             "powershell",

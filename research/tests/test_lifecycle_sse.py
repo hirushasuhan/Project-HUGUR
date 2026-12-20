@@ -31,6 +31,7 @@ import time
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 try:
@@ -548,6 +549,258 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_slow_ollama_probe_does_not_block_sse_snapshot_keepalive_or_memory(
+        self,
+    ) -> None:
+        """Negative control: a blocked/slow Ollama loopback probe must never stall SSE
+        snapshot, keepalive, or periodic memory delivery, and must emit truthful
+        pending -> fresh health state once the single-flight probe completes."""
+        probe_started = threading.Event()
+        release_probe = threading.Event()
+        probe_finished = threading.Event()
+        probe_calls = {"n": 0}
+        mem_calls = {"n": 0}
+
+        def _slow_ollama_probe(timeout: float = 0.5) -> bool:
+            probe_calls["n"] += 1
+            probe_started.set()
+            # Deterministic gate: remains blocked well past the SSE read timeout
+            # unless explicitly released after snapshot/keepalive/memory arrive.
+            # If SSE ever waited synchronously on this probe, the test fails
+            # deterministically with TimeoutError.
+            release_probe.wait(timeout=30.0)
+            probe_finished.set()
+            return True
+
+        def _dynamic_mem(*args, **kwargs):
+            mem_calls["n"] += 1
+            avail = 8192.0 if mem_calls["n"] == 1 else 6144.0
+            return {
+                "total_ram_mb": 16384.0,
+                "avail_ram_mb": avail,
+                "memory_load_pct": 50.0,
+                "page_avail_mb": avail,
+                "vram_mb": None,
+                "llama_running": False,
+                "ollama_loaded_models": [],
+                "active_engines": [],
+                "top_external_apps": [],
+            }
+
+        bridge_server._reset_ollama_probe_cache()
+        try:
+            with (
+                mock.patch.object(bridge_server, "_SSE_WAIT_SLICE_SEC", 0.05),
+                mock.patch.object(bridge_server, "_SSE_FG_KEEPALIVE_SEC", 0.15),
+                mock.patch.object(bridge_server, "_SSE_PERIODIC_REFRESH_SEC", 0.25),
+                mock.patch.object(
+                    bridge_server,
+                    "_check_ollama_online",
+                    side_effect=_slow_ollama_probe,
+                ),
+                # Isolate expensive host-dependent non-probe snapshot builders so
+                # this test deterministically exercises only the Ollama probe gate.
+                mock.patch.object(
+                    bridge_server, "is_vision_model_installed", return_value=False
+                ),
+                mock.patch.object(
+                    bridge_server, "is_model_vision_capable", return_value=False
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "_get_adaptive_budget",
+                    return_value=SimpleNamespace(num_ctx=16384),
+                ),
+                mock.patch.object(
+                    PAIBridgeHandler,
+                    "_build_team_status_payload",
+                    return_value={
+                        "success": True,
+                        "status": "idle",
+                        "tickets": {"tickets": []},
+                    },
+                ),
+                mock.patch.object(
+                    _update_manager, "get_status", return_value={"status": "idle"}
+                ),
+                mock.patch.object(
+                    bridge_server._cowork_orchestrator,
+                    "list_tasks",
+                    return_value=[],
+                ),
+                mock.patch.object(
+                    bridge_server.memory_optimizer,
+                    "get_memory_optimizer_status",
+                    side_effect=_dynamic_mem,
+                ),
+            ):
+                conn, resp = self._open_sse(
+                    "/api/events/stream?mode=foreground",
+                    headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+                )
+                try:
+                    self.assertEqual(resp.status, 200)
+                    ev_name, snap = _read_next_sse_event(resp, timeout=5.0)
+                    self.assertEqual(ev_name, "snapshot")
+                    self.assertFalse(
+                        release_probe.is_set(),
+                        "release_probe must still be unset when snapshot arrives",
+                    )
+                    self.assertFalse(
+                        probe_finished.is_set(),
+                        "Initial SSE snapshot must arrive while slow Ollama probe is still blocked",
+                    )
+                    health = snap["health"]
+                    self.assertTrue(health.get("bridge_ok"))
+                    self.assertFalse(health.get("ollama_online"))
+                    self.assertEqual(health.get("ollama_probe_state"), "pending")
+                    self.assertEqual(health.get("engine_status"), "checking")
+                    self.assertEqual(health.get("status"), "ready")
+                    self.assertTrue(
+                        probe_started.wait(timeout=2.0),
+                        "Expected single-flight background Ollama probe to start",
+                    )
+
+                    # While the Ollama probe is STILL blocked (release_probe unset),
+                    # keepalive and periodic memory events must arrive without stalling.
+                    saw_keepalive = False
+                    saw_memory = False
+                    deadline = time.monotonic() + 3.5
+                    ev_cur = "message"
+                    data_lines: list[str] = []
+                    while time.monotonic() < deadline and not (
+                        saw_keepalive and saw_memory
+                    ):
+                        raw = resp.fp.readline()
+                        if not raw:
+                            break
+                        line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                        if line == ": keepalive":
+                            saw_keepalive = True
+                            continue
+                        if line == "":
+                            if data_lines and ev_cur == "memory":
+                                saw_memory = True
+                            ev_cur = "message"
+                            data_lines = []
+                            continue
+                        if line.startswith("event:"):
+                            ev_cur = line[6:].strip()
+                        elif line.startswith("data:"):
+                            data_lines.append(line[5:].strip())
+
+                    self.assertTrue(
+                        saw_keepalive,
+                        "Expected : keepalive comment while Ollama probe is blocked",
+                    )
+                    self.assertTrue(
+                        saw_memory,
+                        "Expected periodic memory event while Ollama probe is blocked",
+                    )
+                    self.assertFalse(
+                        release_probe.is_set(),
+                        "release_probe must remain unset throughout keepalive/memory delivery",
+                    )
+                    self.assertFalse(
+                        probe_finished.is_set(),
+                        "Slow Ollama probe must still be blocked during keepalive/memory delivery",
+                    )
+                    self.assertEqual(
+                        probe_calls["n"],
+                        1,
+                        "Expected single-flight bound (only 1 in-flight Ollama probe)",
+                    )
+
+                    # Release the slow probe and verify truthful transition to ready/fresh.
+                    release_probe.set()
+                    self.assertTrue(
+                        probe_finished.wait(timeout=2.0),
+                        "Expected blocked Ollama probe to finish once released",
+                    )
+                    fresh_health = None
+                    health_deadline = time.monotonic() + 3.5
+                    while time.monotonic() < health_deadline:
+                        ev_next, payload_next = _read_next_sse_event(resp, timeout=3.0)
+                        if ev_next == "health":
+                            fresh_health = payload_next
+                            break
+                    self.assertIsNotNone(
+                        fresh_health,
+                        "Expected health SSE event after background Ollama probe completed",
+                    )
+                    self.assertTrue(fresh_health.get("ollama_online"))
+                    self.assertEqual(fresh_health.get("ollama_probe_state"), "fresh")
+                    self.assertEqual(fresh_health.get("engine_status"), "ready")
+                finally:
+                    release_probe.set()
+                    conn.close()
+        finally:
+            release_probe.set()
+            bridge_server._reset_ollama_probe_cache()
+
+    def test_ollama_probe_cache_freshness_and_fail_closed_expiry_policy(self) -> None:
+        """Verify pending, fresh, stale, and fail-closed expired transitions."""
+        bridge_server._reset_ollama_probe_cache()
+        try:
+            scheduled = {"n": 0}
+
+            def _fake_schedule(timeout: float = 0.5) -> bool:
+                scheduled["n"] += 1
+                return True
+
+            with mock.patch.object(
+                bridge_server,
+                "_schedule_ollama_probe_refresh",
+                side_effect=_fake_schedule,
+            ):
+                # 1. Cold cache -> pending (fail-closed False) + schedules 1 refresh
+                online, state = bridge_server._get_ollama_health_state(
+                    allow_blocking=False
+                )
+                self.assertFalse(online)
+                self.assertEqual(state, "pending")
+                self.assertEqual(scheduled["n"], 1)
+
+                # 2. Fresh cache -> returns cached True without scheduling refresh
+                now = time.monotonic()
+                with bridge_server._OLLAMA_PROBE_CACHE_LOCK:
+                    bridge_server._OLLAMA_PROBE_CACHE_VALUE = True
+                    bridge_server._OLLAMA_PROBE_CACHE_TS = now
+                online, state = bridge_server._get_ollama_health_state(
+                    allow_blocking=False
+                )
+                self.assertTrue(online)
+                self.assertEqual(state, "fresh")
+                self.assertEqual(scheduled["n"], 1)
+
+                # 3. Stale window -> returns cached True with state='stale' + schedules refresh
+                with bridge_server._OLLAMA_PROBE_CACHE_LOCK:
+                    bridge_server._OLLAMA_PROBE_CACHE_TS = (
+                        time.monotonic() - bridge_server._OLLAMA_PROBE_TTL_SEC - 1.0
+                    )
+                online, state = bridge_server._get_ollama_health_state(
+                    allow_blocking=False
+                )
+                self.assertTrue(online)
+                self.assertEqual(state, "stale")
+                self.assertEqual(scheduled["n"], 2)
+
+                # 4. Expired window -> fail-closed False with state='expired' + schedules refresh
+                with bridge_server._OLLAMA_PROBE_CACHE_LOCK:
+                    bridge_server._OLLAMA_PROBE_CACHE_TS = (
+                        time.monotonic()
+                        - bridge_server._OLLAMA_PROBE_STALE_MAX_SEC
+                        - 1.0
+                    )
+                online, state = bridge_server._get_ollama_health_state(
+                    allow_blocking=False
+                )
+                self.assertFalse(online)
+                self.assertEqual(state, "expired")
+                self.assertEqual(scheduled["n"], 3)
+        finally:
+            bridge_server._reset_ollama_probe_cache()
+
 
 class TestFrontendChatJobLifecycleJS(unittest.TestCase):
     """Behavior tests for applyChatJobLifecycleEvent in desktop/ui/app.js via Node.js."""
@@ -699,6 +952,244 @@ class TestStaticLifecycleAndPollingAudit(unittest.TestCase):
         self.assertIn("hugur://window-shown", app_js)
         self.assertIn("/api/events/stream", app_js)
         self.assertIn("visibilitychange", app_js)
+
+    def test_office_sse_emits_compact_monotonic_deltas_and_bounds_bus_memory(
+        self,
+    ) -> None:
+        """Verify 60-step 7-role sprint stays under 250KB cumulative SSE, <8KB completion frame, and compacts bus."""
+        bus = bridge_server.BridgeEventBus(max_events=256, max_office_events_per_run=8)
+        run_id = f"delta_bench_{int(time.time() * 1000)}"
+        roles_order = [
+            "project_manager",
+            "explorer",
+            "planner",
+            "specialist_developer",
+            "senior_developer",
+            "qa_engineer",
+            "debugger",
+        ]
+        roles = {
+            rid: {
+                "role": rid,
+                "title": rid.replace("_", " ").title(),
+                "badge": rid[:3].upper(),
+                "status": "WAITING",
+                "progress_pct": 0,
+                "assigned_model": "qwen2.5-coder:7b",
+                "actual_model_used": "",
+                "current_task": "Waiting for assignment",
+                "thoughts": [],
+                "artifacts": [],
+                "desired_skills": ["python", "testing"],
+                "charter": f"Own {rid} responsibilities cleanly.",
+                "lifecycle_state": "ready",
+                "active_ticket": "",
+            }
+            for rid in roles_order
+        }
+        tickets = {
+            "goal_title": "Benchmark sprint",
+            "total": 4,
+            "counts": {"todo": 4},
+            "tickets": [
+                {
+                    "ticket_id": f"HUG-{i + 1}",
+                    "title": f"Task {i + 1}",
+                    "status": "todo",
+                    "assignee_role": roles_order[i % len(roles_order)],
+                    "blocked_by": [],
+                }
+                for i in range(4)
+            ],
+        }
+        budget = {
+            "calls_used": 0,
+            "calls_limit": 28,
+            "est_tokens_used": 0,
+            "token_budget": 120000,
+            "utilization_pct": 0,
+            "status": "healthy",
+        }
+        org_chart = {
+            rid: {"role": rid, "title": rid, "charter": "x" * 200}
+            for rid in roles_order
+        }
+        office_control = {
+            "org_chart": org_chart,
+            "routines": [{"id": "r1", "title": "Audit", "status": "paused"}],
+            "para": {"projects": [{"slug": "demo", "summary": "S" * 500}]},
+        }
+        messages: list[dict] = []
+        raw_log_lines: list[str] = []
+        emitted_frames: list[dict] = []
+
+        orig_publish = bus.publish
+
+        def capture_publish(
+            ev_type: str, data: dict, background_eligible: bool = False
+        ) -> int:
+            if ev_type == "office":
+                emitted_frames.append(copy.deepcopy(data))
+            return orig_publish(ev_type, data, background_eligible=background_eligible)
+
+        with (
+            mock.patch.object(bridge_server, "_bridge_event_bus", bus),
+            mock.patch.object(bus, "publish", side_effect=capture_publish),
+        ):
+            try:
+                # Step 0: initial snapshot
+                _store_team_run_snapshot(
+                    run_id,
+                    {
+                        "task": "60-step 7-role sprint",
+                        "status": "RUNNING",
+                        "overall_progress_pct": 4,
+                        "active_role": "project_manager",
+                        "roles": copy.deepcopy(roles),
+                        "tickets": copy.deepcopy(tickets),
+                        "budget": copy.deepcopy(budget),
+                        "org_chart": org_chart,
+                        "office_control": office_control,
+                        "messages": [],
+                        "raw_log": "",
+                    },
+                )
+                # 60 role micro-events + 3 intermediate deliverable previews + 1 handoff
+                for step in range(1, 64):
+                    rid = roles_order[step % len(roles_order)]
+                    roles[rid]["status"] = "WORKING"
+                    roles[rid]["progress_pct"] = min(100, (step * 7) % 101)
+                    roles[rid]["current_task"] = f"Executing sprint step {step}"
+                    roles[rid]["thoughts"] = (
+                        roles[rid]["thoughts"]
+                        + [f"Step {step}: analyzing module {rid}"]
+                    )[-12:]
+                    raw_log_lines.append(
+                        f"[step {step}] {rid}: detailed log " + ("L" * 160)
+                    )
+                    if step % 3 == 0:
+                        messages.append(
+                            {
+                                "id": f"msg_{step}",
+                                "sender": rid,
+                                "recipient": roles_order[(step + 1) % len(roles_order)],
+                                "performative": "INFORM",
+                                "content": f"Completed step {step} handoff payload.",
+                                "timestamp": f"12:00:{step % 60:02d}",
+                            }
+                        )
+                    if step % 15 == 0:
+                        budget["calls_used"] += 1
+                        budget["est_tokens_used"] += 2000
+                        budget["utilization_pct"] = min(100, budget["calls_used"] * 4)
+                    patch = {
+                        "status": "RUNNING",
+                        "overall_progress_pct": min(98, 4 + step),
+                        "active_role": rid,
+                        "roles": copy.deepcopy(roles),
+                        "tickets": copy.deepcopy(tickets),
+                        "budget": copy.deepcopy(budget),
+                        "org_chart": org_chart,
+                        "office_control": office_control,
+                        "messages": list(messages[-40:]),
+                        "raw_log": "\n".join(raw_log_lines[-60:]),
+                    }
+                    if step in (20, 40, 60):
+                        patch["plan"] = "WBS Plan\n" + ("P" * 4000)
+                        patch["code_updates"] = {"src/app.py": "C" * 8000}
+                    _store_team_run_snapshot(run_id, patch)
+
+                # Step 64: completion broadcast with bulky deliverables, office_state, and uncapped raw_log
+                completion_payload = {
+                    "run_id": run_id,
+                    "success": True,
+                    "status": "COMPLETED",
+                    "overall_progress_pct": 100,
+                    "active_role": "project_manager",
+                    "roles": copy.deepcopy(roles),
+                    "tickets": copy.deepcopy(tickets),
+                    "budget": copy.deepcopy(budget),
+                    "org_chart": org_chart,
+                    "office_state": {
+                        "roles": copy.deepcopy(roles),
+                        "org_chart": org_chart,
+                    },
+                    "plan": "Final Plan\n" + ("P" * 8000),
+                    "specialist_assets": "A" * 6000,
+                    "code_updates": {"src/main.py": "X" * 16000},
+                    "qa_verdict": "PASS - Verified\n" + ("Q" * 3000),
+                    "messages": list(messages),
+                    "raw_log": "\n".join(raw_log_lines),
+                }
+                _store_team_run_snapshot(run_id, completion_payload)
+
+                self.assertEqual(len(emitted_frames), 65)
+                seqs = [f["seq"] for f in emitted_frames]
+                self.assertEqual(seqs, list(range(1, 66)))
+
+                total_bytes = sum(
+                    len(json.dumps(f, ensure_ascii=False).encode("utf-8"))
+                    for f in emitted_frames
+                )
+                completion_frame = emitted_frames[-1]
+                completion_bytes = len(
+                    json.dumps(completion_frame, ensure_ascii=False).encode("utf-8")
+                )
+
+                self.assertLess(
+                    total_bytes,
+                    250_000,
+                    f"Cumulative SSE bytes too high: {total_bytes}",
+                )
+                self.assertLess(
+                    completion_bytes,
+                    8_000,
+                    f"Completion SSE frame too large: {completion_bytes}",
+                )
+                self.assertNotIn("office_state", completion_frame)
+                self.assertNotIn("raw_log", completion_frame)
+                self.assertNotIn("code_updates", completion_frame)
+                self.assertIn("revisions", completion_frame)
+                self.assertGreaterEqual(
+                    completion_frame["revisions"]["deliverables"], 1
+                )
+
+                # Bus ring buffer must compact superseded office entries for the same run_id
+                with bus.lock:
+                    retained_office = [
+                        item for item in bus._events if item[1] == "office"
+                    ]
+                self.assertLessEqual(len(retained_office), 8)
+                retained_bytes = sum(
+                    len(json.dumps(item[2], ensure_ascii=False).encode("utf-8"))
+                    for item in retained_office
+                )
+                self.assertLess(retained_bytes, 50_000)
+
+                # Full deliverables and raw_log must remain retrievable from _TEAM_RUNS
+                with bridge_server._TEAM_RUNS_LOCK:
+                    stored = bridge_server._TEAM_RUNS[run_id]
+                self.assertIn("Final Plan", stored.get("plan", ""))
+                self.assertIn("src/main.py", stored.get("code_updates", {}))
+                self.assertEqual(len(stored.get("raw_log", "").splitlines()), 63)
+            finally:
+                with bridge_server._TEAM_RUNS_LOCK:
+                    bridge_server._TEAM_RUNS.pop(run_id, None)
+
+    def test_frontend_app_js_visibility_gating_and_dedup_audit(self) -> None:
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("function isVirtualOfficeVisible()", app_js)
+        self.assertIn("function mergeOfficeDeltaIntoState(delta)", app_js)
+        self.assertIn("function triggerOfficeResync(", app_js)
+        self.assertIn("function scheduleVirtualOfficeRender(", app_js)
+        self.assertIn("function flushVirtualOfficeRender(", app_js)
+        # Ensure duplicate renderOfficeControlPanes calls were removed from applyOfficeStatusSnapshot & fetchOfficeStatusOnce
+        apply_idx = app_js.index("function applyOfficeStatusSnapshot(")
+        apply_end = app_js.index("function ensureOfficePolling(", apply_idx)
+        self.assertNotIn("renderOfficeControlPanes(", app_js[apply_idx:apply_end])
+        fetch_idx = app_js.index("async function fetchOfficeStatusOnce(")
+        fetch_end = app_js.index("function mergeOfficeDeltaIntoState(", fetch_idx)
+        self.assertNotIn("renderOfficeControlPanes(", app_js[fetch_idx:fetch_end])
 
     def test_tauri_main_rs_emits_window_hidden_and_shown(self) -> None:
         main_rs = (REPO_ROOT / "desktop" / "src-tauri" / "src" / "main.rs").read_text(

@@ -15,6 +15,57 @@
     return node;
   }
 
+  let _a11yIdSeq = 0;
+  function _nextAccessibleId(prefix) {
+    _a11yIdSeq += 1;
+    return `${prefix || "mcp-ctrl"}-${_a11yIdSeq}`;
+  }
+
+  function _createAccessibleIconButton(opts) {
+    const cfg = opts || {};
+    const label = String(cfg.label || "").trim();
+    if (!label) {
+      throw new Error("Accessible icon button requires a non-empty label");
+    }
+    const btn = _el("button", cfg.className || "");
+    btn.type = cfg.type || "button";
+    btn.setAttribute("aria-label", label);
+    btn.title = cfg.title || label;
+    if (cfg.iconText) {
+      const sym = _el("span", "", cfg.iconText);
+      sym.setAttribute("aria-hidden", "true");
+      btn.appendChild(sym);
+    }
+    if (typeof cfg.onClick === "function") {
+      btn.addEventListener("click", cfg.onClick);
+    }
+    return btn;
+  }
+
+  function _createLabeledSelect(opts) {
+    const cfg = opts || {};
+    const labelText = String(cfg.label || "").trim();
+    if (!labelText) {
+      throw new Error("Labeled select requires a non-empty label");
+    }
+    const id = String(cfg.id || "").trim() || _nextAccessibleId(cfg.idPrefix || "mcp-select");
+    const labelEl = _el("label", cfg.labelClass || "hw-panel-label", labelText);
+    labelEl.htmlFor = id;
+    const selectEl = _el("select", cfg.selectClass || "select-field");
+    selectEl.id = id;
+    if (cfg.style) {
+      selectEl.style.cssText = cfg.style;
+    }
+    (cfg.options || []).forEach(([val, lbl]) => {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = lbl;
+      if (val === cfg.selectedValue) opt.selected = true;
+      selectEl.appendChild(opt);
+    });
+    return { labelEl, selectEl };
+  }
+
   function _row(label, value) {
     const r = _el("div", "hw-panel-row");
     const labelEl = _el("span", "hw-panel-label", label);
@@ -665,21 +716,19 @@
       // Tuning Profile & Actions Card
       const ctrlCard = _el("div", "hw-panel-card");
       const profRow = _el("div", "hw-panel-row");
-      const profLabel = _el("label", "hw-panel-label", "KV & Context Profile");
-      profLabel.htmlFor = "hugur-mcp-hw-profile-select";
-      const profSel = _el("select", "select-field");
-      profSel.id = "hugur-mcp-hw-profile-select";
-      profSel.style.cssText = "font-size:12px;padding:4px 8px;min-width:190px;";
-      [
-        ["auto_balanced", "Auto Balanced"],
-        ["max_context", "Max Context (q8_0 KV)"],
-        ["max_speed", "Max Decode Speed"],
-        ["qlora_training_guard", "QLoRA Training Guard"],
-      ].forEach(([val, lbl]) => {
-        const opt = document.createElement("option");
-        opt.value = val;
-        opt.textContent = lbl;
-        profSel.appendChild(opt);
+      const { labelEl: profLabel, selectEl: profSel } = _createLabeledSelect({
+        id: "hugur-mcp-hw-profile-select",
+        idPrefix: "mcp-hw-profile-select",
+        label: "KV & Context Profile",
+        labelClass: "hw-panel-label",
+        selectClass: "select-field",
+        style: "font-size:12px;padding:4px 8px;min-width:190px;",
+        options: [
+          ["auto_balanced", "Auto Balanced"],
+          ["max_context", "Max Context (q8_0 KV)"],
+          ["max_speed", "Max Decode Speed"],
+          ["qlora_training_guard", "QLoRA Training Guard"],
+        ],
       });
       profRow.appendChild(profLabel);
       profRow.appendChild(profSel);
@@ -697,42 +746,67 @@
       const statusMsg = _el("div", "hw-advisory-banner", "Hardware headroom nominal. KV cache auto-tuning active.");
       statusMsg.setAttribute("role", "status");
       statusMsg.setAttribute("aria-live", "polite");
+      statusMsg.setAttribute("aria-atomic", "true");
       ctrlCard.appendChild(statusMsg);
+
+      const setStatusState = (message, isError = false, shouldAnnounce = false) => {
+        statusMsg.classList.toggle("warn", Boolean(isError));
+        if (global.HugurA11y && typeof global.HugurA11y.setStatusBanner === "function") {
+          global.HugurA11y.setStatusBanner(statusMsg, {
+            isError: Boolean(isError),
+            announce: Boolean(shouldAnnounce),
+            message,
+          });
+        } else {
+          statusMsg.setAttribute("role", isError ? "alert" : "status");
+          statusMsg.setAttribute("aria-live", isError ? "assertive" : "polite");
+          statusMsg.setAttribute("aria-atomic", "true");
+        }
+        statusMsg.textContent = message;
+      };
 
       let isProbing = false;
       let isReclaiming = false;
 
-      const reloadAll = async (selectedProf) => {
+      const reloadAll = async (selectedProf, opts) => {
         if (isProbing) return;
         isProbing = true;
+        ctrlCard.setAttribute("aria-busy", "true");
         btnRefresh.setAttribute("aria-disabled", "true");
         btnRefresh.setAttribute("aria-busy", "true");
         btnRefresh.textContent = "Probing...";
         try {
           const p = selectedProf || profSel.value || "auto_balanced";
-          const [deepRes, fitRes] = await Promise.all([
-            fetch(this._getApiBase() + "/api/hardware/deep_status", { headers: this._headers() }),
-            fetch(this._getApiBase() + "/api/hardware/model_fit_matrix?profile=" + encodeURIComponent(p), { headers: this._headers() }),
-          ]);
+          const freshParam = opts && opts.fresh ? "&fresh=1" : "";
+          const deepRes = await fetch(
+            this._getApiBase() +
+              "/api/hardware/deep_status?include_fit_matrix=1&profile=" +
+              encodeURIComponent(p) +
+              freshParam,
+            { headers: this._headers() }
+          );
           const deepJson = await deepRes.json();
-          const fitJson = await fitRes.json();
           const nextPayload = Object.assign({}, deepJson.deep_hardware || {}, {
-            profile: p,
+            profile: deepJson.profile || p,
             sidecar_slots: (deepJson.sidecar_telemetry && deepJson.sidecar_telemetry.slots) || [],
-            fit_matrix: fitJson.matrix || [],
+            fit_matrix: deepJson.fit_matrix || [],
           });
           this._latestPayload = nextPayload;
           if (this._activeUri === hwUri && this._viewCache && this._viewCache.uri === hwUri) {
             this._renderHardwareInspector(container, nextPayload);
           }
-          if (typeof global.loadDoctorTelemetry === "function") {
-            global.loadDoctorTelemetry();
+          if (typeof global.applyDoctorHardwareTelemetry === "function") {
+            global.applyDoctorHardwareTelemetry(deepJson);
+          }
+          if (global.HugurA11y && typeof global.HugurA11y.announceStatus === "function") {
+            global.HugurA11y.announceStatus("Hardware probes refreshed.");
           }
         } catch (err) {
-          statusMsg.classList.add("warn");
-          statusMsg.textContent = "Probe error: " + (err && err.message ? err.message : String(err));
+          const errMsg = "Probe error: " + (err && err.message ? err.message : String(err));
+          setStatusState(errMsg, true, true);
         } finally {
           isProbing = false;
+          ctrlCard.setAttribute("aria-busy", "false");
           btnRefresh.removeAttribute("aria-disabled");
           btnRefresh.removeAttribute("aria-busy");
           btnRefresh.textContent = "Refresh Live Probes";
@@ -754,16 +828,17 @@
             global.showToast(`Hardware tuning profile set to ${nextProf}`, "success");
           }
         } catch (err) {
-          statusMsg.classList.add("warn");
-          statusMsg.textContent = "Profile update failed: " + (err && err.message ? err.message : String(err));
+          const errMsg = "Profile update failed: " + (err && err.message ? err.message : String(err));
+          setStatusState(errMsg, true, true);
         }
       });
 
-      btnRefresh.addEventListener("click", () => reloadAll(profSel.value));
+      btnRefresh.addEventListener("click", () => reloadAll(profSel.value, { fresh: true }));
 
       btnReclaim.addEventListener("click", async () => {
         if (isReclaiming) return;
         isReclaiming = true;
+        ctrlCard.setAttribute("aria-busy", "true");
         btnReclaim.setAttribute("aria-disabled", "true");
         btnReclaim.setAttribute("aria-busy", "true");
         btnReclaim.textContent = "Reclaiming...";
@@ -771,13 +846,14 @@
           const res = await this._callTool("reclaim_idle_memory", {}, true);
           const sc = (res && res.structuredContent) || res || {};
           const freed = sc.evicted_models ? `Evicted ${sc.evicted_models.length} idle model(s). ` : "";
-          statusMsg.textContent = `${freed}Memory reclaim completed cleanly.`;
-          await reloadAll(profSel.value);
+          setStatusState(`${freed}Memory reclaim completed cleanly.`, false, true);
+          await reloadAll(profSel.value, { fresh: true });
         } catch (err) {
-          statusMsg.classList.add("warn");
-          statusMsg.textContent = "Reclaim error: " + (err && err.message ? err.message : String(err));
+          const errMsg = "Reclaim error: " + (err && err.message ? err.message : String(err));
+          setStatusState(errMsg, true, true);
         } finally {
           isReclaiming = false;
+          ctrlCard.setAttribute("aria-busy", "false");
           btnReclaim.removeAttribute("aria-disabled");
           btnReclaim.removeAttribute("aria-busy");
           btnReclaim.textContent = "Reclaim Idle VRAM / RAM";
@@ -799,10 +875,15 @@
       matCard.appendChild(fitRowsWrap);
 
       const slotsWrap = _el("div", "hw-slots-wrap hidden");
-      slotsWrap.appendChild(_el("strong", "hw-panel-label", "Live llama.cpp Runtime Slots (/slots)"));
+      slotsWrap.appendChild(_el("strong", "hw-panel-label", "Active Model Runtime Slots"));
+      const slotsRowsWrap = _el("div", "hw-slots-rows-list");
+      slotsWrap.appendChild(slotsRowsWrap);
+      const slotsDetails = _el("details", "aux-raw-json-details");
+      slotsDetails.appendChild(_el("summary", "", "View raw JSON"));
       const slotsPre = _el("pre", "hw-fit-meta", "");
       slotsPre.style.whiteSpace = "pre-wrap";
-      slotsWrap.appendChild(slotsPre);
+      slotsDetails.appendChild(slotsPre);
+      slotsWrap.appendChild(slotsDetails);
       matCard.appendChild(slotsWrap);
 
       container.appendChild(matCard);
@@ -824,6 +905,7 @@
         fitRowsWrap,
         fitRows: [],
         slotsWrap,
+        slotsRowsWrap,
         slotsPre,
         initialized: false,
       };
@@ -936,12 +1018,79 @@
 
       const slots = Array.isArray(data.sidecar_slots) ? data.sidecar_slots : [];
       if (slots.length > 0) {
+        view.slotsRowsWrap.replaceChildren();
+        slots.forEach((slot, idx) => {
+          const slotId = slot && slot.id != null ? slot.id : idx;
+          const stateStr = slot && typeof slot.is_processing === "boolean"
+            ? (slot.is_processing ? "Processing" : "Idle")
+            : (slot && slot.state ? String(slot.state) : "Ready");
+          const ctxPart = slot && slot.n_ctx ? ` · Context ${slot.n_ctx}` : "";
+          const modelPart = slot && slot.model ? ` · ${slot.model}` : "";
+          view.slotsRowsWrap.appendChild(_row(`Slot ${slotId}`, `${stateStr}${ctxPart}${modelPart}`).row);
+        });
         view.slotsPre.textContent = JSON.stringify(slots, null, 2);
         view.slotsWrap.classList.remove("hidden");
       } else {
+        view.slotsRowsWrap.replaceChildren();
         view.slotsPre.textContent = "";
         view.slotsWrap.classList.add("hidden");
       }
+    },
+
+    _humanizeUriTitle(uri) {
+      const known = {
+        "ui://hugur/desktop-autonomy-live": "Desktop Automation Status",
+        "ui://hugur/hardware-resource-inspector": "Hardware Resource Inspector",
+        "ui://hugur/tool-firewall": "Tool Safety Log",
+        "ui://hugur/mcp-status": "Connected Tool Server Status",
+      };
+      const raw = String(uri || "").trim();
+      if (known[raw]) return known[raw];
+      const slug = raw.replace(/^ui:\/\/hugur\//i, "").replace(/^ui:\/\//i, "");
+      if (!slug) return "Workstation Diagnostics";
+      return slug
+        .split(/[\/_-]+/)
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(" ");
+    },
+
+    _humanizeKey(key) {
+      return String(key || "")
+        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .replace(/[_-]+/g, " ")
+        .trim()
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+    },
+
+    _formatSummaryValue(val) {
+      if (val === null || val === undefined || val === "") return "None";
+      if (typeof val === "boolean") return val ? "Yes" : "No";
+      if (typeof val === "number" || typeof val === "string") return String(val);
+      if (Array.isArray(val)) {
+        if (val.length === 0) return "None";
+        if (val.every((v) => v === null || ["string", "number", "boolean"].includes(typeof v))) {
+          return val.slice(0, 5).join(", ") + (val.length > 5 ? ` (+${val.length - 5} more)` : "");
+        }
+        return `${val.length} item${val.length === 1 ? "" : "s"}`;
+      }
+      if (typeof val === "object") {
+        const keys = Object.keys(val);
+        if (keys.length === 0) return "Empty";
+        if (keys.length <= 3 && keys.every((k) => val[k] === null || ["string", "number", "boolean"].includes(typeof val[k]))) {
+          return keys.map((k) => `${this._humanizeKey(k)}: ${val[k]}`).join(" · ");
+        }
+        return `${keys.length} field${keys.length === 1 ? "" : "s"}`;
+      }
+      return String(val);
+    },
+
+    _buildRawJsonDisclosure(data, summaryLabel) {
+      const details = _el("details", "aux-raw-json-details");
+      details.appendChild(_el("summary", "", summaryLabel || "View raw JSON"));
+      const pre = _el("pre", "hw-fit-meta", JSON.stringify(data, null, 2));
+      details.appendChild(pre);
+      return details;
     },
 
     _renderBuiltinJsonPane(container, uri, payload) {
@@ -949,7 +1098,7 @@
       if (!view || view.uri !== uri || view.container !== container) {
         this._clearViewCache();
         const card = _el("div", "hw-panel-card");
-        card.appendChild(_el("strong", "hw-panel-label", uri));
+        card.appendChild(_el("strong", "hw-panel-label", this._humanizeUriTitle(uri)));
         let stopBtn = null;
         if (uri === "ui://hugur/desktop-autonomy-live") {
           stopBtn = _el("button", "btn btn-secondary btn-sm", "Emergency Abort Loop");
@@ -960,15 +1109,42 @@
           });
           card.appendChild(stopBtn);
         }
+        const rowsWrap = _el("div", "hw-summary-rows");
+        card.appendChild(rowsWrap);
+        const moreNote = _el("div", "hw-fit-meta hidden", "");
+        card.appendChild(moreNote);
+        const rawDetails = _el("details", "aux-raw-json-details");
+        rawDetails.appendChild(_el("summary", "", "View raw JSON"));
         const pre = _el("pre", "hw-fit-meta", "");
         pre.style.whiteSpace = "pre-wrap";
         pre.style.wordBreak = "break-word";
-        card.appendChild(pre);
+        rawDetails.appendChild(pre);
+        card.appendChild(rawDetails);
         container.appendChild(card);
-        view = { uri, container, card, stopBtn, pre };
+        view = { uri, container, card, stopBtn, rowsWrap, moreNote, rawDetails, pre };
         this._viewCache = view;
       }
-      view.pre.textContent = JSON.stringify(payload || {}, null, 2);
+
+      const data = payload && typeof payload === "object" ? payload : {};
+      const entries = Object.entries(data);
+      view.rowsWrap.replaceChildren();
+      if (entries.length === 0) {
+        view.rowsWrap.appendChild(_el("div", "hw-fit-meta", "No active diagnostic data yet."));
+        view.moreNote.textContent = "";
+        view.moreNote.classList.add("hidden");
+      } else {
+        entries.slice(0, 12).forEach(([k, v]) => {
+          view.rowsWrap.appendChild(_row(this._humanizeKey(k), this._formatSummaryValue(v)).row);
+        });
+        if (entries.length > 12) {
+          view.moreNote.textContent = `+${entries.length - 12} additional fields available in raw JSON below.`;
+          view.moreNote.classList.remove("hidden");
+        } else {
+          view.moreNote.textContent = "";
+          view.moreNote.classList.add("hidden");
+        }
+      }
+      view.pre.textContent = JSON.stringify({ resource: uri, data: data }, null, 2);
     },
 
     async open(uri, initialPayload) {

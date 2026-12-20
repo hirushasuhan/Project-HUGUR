@@ -26,14 +26,13 @@ import sys
 import time
 import unittest
 from pathlib import Path
-from typing import Dict, List, Optional, Set
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
 TESTS_DIR = RESEARCH_DIR / "tests"
 
 # Factual per-test exclusions with verbatim traceback reasons (Finding CJ, --no-overlay mode):
-EXACT_UNOVERLAYED_EXCLUSIONS: Dict[str, str] = {
+EXACT_UNOVERLAYED_EXCLUSIONS: dict[str, str] = {
     # 1. test_eval_harness.py (3 tests expecting docs/evidence/eval_sets_hashes.json)
     "test_eval_harness.TestEvalHarness.test_eval_harness_end_to_end_with_repeats": (
         "eval_harness.EvalSetIntegrityError: Frozen eval set hash registry not found: docs/evidence/eval_sets_hashes.json"
@@ -71,7 +70,7 @@ EXACT_UNOVERLAYED_EXCLUSIONS: Dict[str, str] = {
 
 
 def generate_machine_header(
-    payload_dir: Optional[Path] = None, python_exe: Optional[str] = None
+    payload_dir: Path | None = None, python_exe: str | None = None
 ) -> str:
     """
     Finding CI: Automatically writes a machine and repo header directly from
@@ -84,7 +83,7 @@ def generate_machine_header(
     ]
     lines.append(f"Timestamp (UTC): {datetime.datetime.now(datetime.UTC).isoformat()}")
 
-    def run_cmd(args: List[str]) -> str:
+    def run_cmd(args: list[str]) -> str:
         try:
             return subprocess.run(
                 args, capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=5
@@ -177,13 +176,13 @@ class TemporaryPayloadOverlay:
     Cleans up all junctions and environment modifications on exit.
     """
 
-    def __init__(self, payload_dir: Optional[Path] = None, enable: bool = True):
+    def __init__(self, payload_dir: Path | None = None, enable: bool = True):
         self.payload_dir = payload_dir.resolve() if payload_dir else None
         self.enable = enable and (self.payload_dir is not None)
-        self.created_junctions: List[Path] = []
-        self.created_dirs: List[Path] = []
-        self.orig_env: Dict[str, str] = {}
-        self.orig_sys_path: List[str] = []
+        self.created_junctions: list[Path] = []
+        self.created_dirs: list[Path] = []
+        self.orig_env: dict[str, str] = {}
+        self.orig_sys_path: list[str] = []
 
     def __enter__(self) -> TemporaryPayloadOverlay:
         if not self.enable or not self.payload_dir:
@@ -282,8 +281,8 @@ class TemporaryPayloadOverlay:
 
 def create_filtered_suite(
     tests_dir: Path,
-    exclude_files: Set[str],
-    exclude_test_ids: Set[str],
+    exclude_files: set[str],
+    exclude_test_ids: set[str],
 ) -> unittest.TestSuite:
     """Discovers tests and filters out excluded test suites or individual tests."""
     loader = unittest.TestLoader()
@@ -300,7 +299,7 @@ def create_filtered_suite(
 
 
 def _filter_suite(
-    suite: unittest.TestSuite, exclude_ids: Set[str]
+    suite: unittest.TestSuite, exclude_ids: set[str]
 ) -> unittest.TestSuite:
     filtered = unittest.TestSuite()
     for item in suite:
@@ -314,7 +313,7 @@ def _filter_suite(
     return filtered
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="PAI Payload Test Suite Runner.")
     parser.add_argument(
         "--payload-dir", default=None, help="Path to assembled payload directory"

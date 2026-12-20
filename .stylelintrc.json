@@ -1,0 +1,37 @@
+{
+  "ignoreFiles": [
+    "desktop/ui/assets/**"
+  ],
+  "rules": {
+    "declaration-no-important": true,
+    "color-no-hex": true,
+    "declaration-property-value-disallowed-list": {
+      "color": [
+        "/#[0-9a-fA-F]{3,8}\\b/",
+        "/\\b(?:rgb|rgba|hsl|hsla)\\(/"
+      ],
+      "background-color": [
+        "/#[0-9a-fA-F]{3,8}\\b/",
+        "/\\b(?:rgb|rgba|hsl|hsla)\\(/"
+      ],
+      "border-color": [
+        "/#[0-9a-fA-F]{3,8}\\b/",
+        "/\\b(?:rgb|rgba|hsl|hsla)\\(/"
+      ],
+      "font-size": [
+        "/\\b\\d+(?:\\.\\d+)?px\\b/"
+      ]
+    }
+  },
+  "overrides": [
+    {
+      "files": [
+        "desktop/ui/styles/tokens.css"
+      ],
+      "rules": {
+        "color-no-hex": null,
+        "declaration-property-value-disallowed-list": null
+      }
+    }
+  ]
+}

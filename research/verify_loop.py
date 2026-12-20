@@ -36,7 +36,6 @@ import secrets
 import shutil
 import stat
 import sys
-import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -45,6 +44,7 @@ _CURR_DIR = os.path.dirname(os.path.abspath(__file__))
 if _CURR_DIR not in sys.path:
     sys.path.insert(0, _CURR_DIR)
 
+from atomic_io import atomic_write_text  # noqa: E402
 from sandbox import get_sandbox, is_sandbox_supported  # noqa: E402
 from value_codec import (  # noqa: E402
     MAX_COLLECTION_LENGTH,
@@ -2504,21 +2504,13 @@ def _stage_single_file_atomic(
             )
     else:
         # Atomic replace via temporary file in target directory
-        tmp_path = os.path.join(abs_out, f".{filename}.tmp.{uuid.uuid4().hex}")
-        try:
-            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-            fd = os.open(tmp_path, flags, 0o644)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(content)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_path, dest_path)
-        finally:
-            if os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except Exception:
-                    pass
+        atomic_write_text(
+            dest_path,
+            content,
+            create_parents=False,
+            reject_symlinks=True,
+            nofollow=True,
+        )
 
     return dest_path
 

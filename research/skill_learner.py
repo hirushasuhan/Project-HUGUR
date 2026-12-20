@@ -19,7 +19,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -27,6 +30,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
     from research import ingest
+    from research.atomic_io import atomic_write_json
     from research.plugin_manager import (
         PluginBundleManager,
         PluginScanner,
@@ -35,6 +39,7 @@ if __package__ == "research":
     )
 else:
     import ingest
+    from atomic_io import atomic_write_json
     from plugin_manager import (
         PluginBundleManager,
         PluginScanner,
@@ -1009,6 +1014,10 @@ class SkillDistiller:
 
     def __init__(self, plugin_mgr: Optional[PluginBundleManager] = None) -> None:
         self.plugin_mgr = plugin_mgr or PluginBundleManager()
+        self._instincts_lock = threading.RLock()
+        self._instincts_cache: Optional[
+            Tuple[str, Optional[Tuple[int, int, int]], List[Dict[str, Any]]]
+        ] = None
 
     def ensure_agency_presets_seeded(self, enable_core: bool = True) -> int:
         """Seeds curated Agency Specialist skills as safe local bundles if not yet present."""
@@ -1725,25 +1734,93 @@ class SkillDistiller:
     def _instincts_path(self) -> Path:
         return self.plugin_mgr.bundles_dir.parent / "instincts.json"
 
+    @staticmethod
+    def _clone_instinct_records(
+        items: Sequence[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for x in items:
+            copied = dict(x)
+            if "project_ids" in copied and isinstance(copied["project_ids"], list):
+                copied["project_ids"] = list(copied["project_ids"])
+            out.append(copied)
+        return out
+
+    @staticmethod
+    def _stat_is_symlink_or_reparse(st: os.stat_result) -> bool:
+        if stat.S_ISLNK(st.st_mode):
+            return True
+        attrs = getattr(st, "st_file_attributes", None)
+        if attrs is None:
+            return False
+        return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
     def _load_instincts(self) -> List[Dict[str, Any]]:
         p = self._instincts_path()
-        if not p.is_file():
+        path_key = os.path.normcase(os.path.abspath(os.fspath(p)))
+        try:
+            st = os.lstat(p)
+            stat_sig: Optional[Tuple[int, int, int]] = (
+                (st.st_mtime_ns, st.st_size, st.st_ino)
+                if (
+                    not self._stat_is_symlink_or_reparse(st)
+                    and stat.S_ISREG(st.st_mode)
+                )
+                else None
+            )
+        except OSError:
+            stat_sig = None
+
+        with self._instincts_lock:
+            if (
+                self._instincts_cache is not None
+                and self._instincts_cache[0] == path_key
+                and self._instincts_cache[1] == stat_sig
+            ):
+                return self._clone_instinct_records(self._instincts_cache[2])
+
+        if stat_sig is None:
+            with self._instincts_lock:
+                self._instincts_cache = (path_key, None, [])
             return []
+
         try:
             data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
-            return [x for x in (data.get("instincts") or []) if isinstance(x, dict)]
+            parsed = [x for x in (data.get("instincts") or []) if isinstance(x, dict)]
         except Exception:
+            with self._instincts_lock:
+                self._instincts_cache = None
             return []
+
+        with self._instincts_lock:
+            self._instincts_cache = (path_key, stat_sig, parsed)
+        return self._clone_instinct_records(parsed)
 
     def _save_instincts(self, items: List[Dict[str, Any]]) -> None:
         p = self._instincts_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps({"version": 2, "instincts": items[-200:]}, indent=2),
-            encoding="utf-8",
-        )
-        tmp.replace(p)
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            st = None
+        if st is not None and (
+            self._stat_is_symlink_or_reparse(st) or not stat.S_ISREG(st.st_mode)
+        ):
+            with self._instincts_lock:
+                self._instincts_cache = None
+            raise ValueError(
+                f"Refusing to write non-regular or symlinked instincts file '{p.name}'."
+            )
+        try:
+            atomic_write_json(
+                p,
+                {"version": 2, "instincts": items[-200:]},
+                indent=2,
+                ensure_ascii=True,
+                reject_symlinks=True,
+            )
+        finally:
+            with self._instincts_lock:
+                self._instincts_cache = None
 
     def record_instinct(
         self,

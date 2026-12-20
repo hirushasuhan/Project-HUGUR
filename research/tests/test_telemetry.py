@@ -69,6 +69,52 @@ class TierPolicy(unittest.TestCase):
         self.assertEqual(b.compute_tier, "BALANCED")
         self.assertIn("memory-telemetry-unavailable", b.reasons)
 
+    def test_non_finite_memory_telemetry_falls_back_to_balanced(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            for avail, load in ((bad, 10), (8000, bad), (bad, bad)):
+                b = self.tier(avail, load)
+                self.assertEqual(b.compute_tier, "BALANCED")
+                self.assertEqual(b.reasons, ["memory-telemetry-unavailable"])
+                self.assertEqual(b.max_context_bytes, CONTEXT_BYTES["BALANCED"])
+                self.assertFalse(b.allow_speculation)
+                self.assertEqual(b.thread_pool_limit, 2)
+                if avail is bad:
+                    self.assertIsNone(b.avail_ram_mb)
+
+    def test_non_finite_battery_and_cpu_telemetry_ignored(self):
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            b = self.tier(
+                8000,
+                10,
+                cpu=bad,
+                battery={"percent": bad, "on_ac": False},
+            )
+            self.assertEqual(b.compute_tier, "HIGH")
+            self.assertEqual(b.reasons, [])
+            self.assertTrue(b.allow_speculation)
+            self.assertEqual(b.thread_pool_limit, 8)
+
+    def test_zero_and_negative_cpu_cores_clamped_to_at_least_one_thread(self):
+        for cores in (0, -1):
+            self.t.cpu_count = cores
+            high = self.tier(8000, 10)
+            self.assertEqual(high.compute_tier, "HIGH")
+            self.assertEqual(high.thread_pool_limit, 1)
+
+            balanced = self.tier(1500, 10)
+            self.assertEqual(balanced.compute_tier, "BALANCED")
+            self.assertEqual(balanced.thread_pool_limit, 1)
+
+            compressed = self.tier(100, 10)
+            self.assertEqual(compressed.compute_tier, "COMPRESSED")
+            self.assertEqual(compressed.thread_pool_limit, 1)
+
+            hot_high = self.tier(8000, 10, cpu=95)
+            self.assertEqual(hot_high.compute_tier, "HIGH")
+            self.assertEqual(hot_high.thread_pool_limit, 1)
+            self.assertEqual(hot_high.reasons, ["cpu-saturated"])
+            self.assertFalse(hot_high.allow_speculation)
+
 
 class Snapshot(unittest.TestCase):
     def test_snapshot_shape_and_ipc_json(self):

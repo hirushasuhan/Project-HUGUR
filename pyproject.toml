@@ -8,15 +8,32 @@ select = [
     "F",
     "W",
     "I",
+    "UP006",
+    "UP007",
     "UP012",
     "UP015",
     "UP017",
     "UP022",
     "UP024",
     "UP031",
+    "UP035",
     "UP041",
+    "UP045",
 ]
 ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Frozen SHA-256 hash-pinned evaluation sets (verified by research/tests/test_eval_harness.py)
+"research/eval_sets/**" = ["UP006", "UP007", "UP035", "UP045"]
+# Phased PEP 585/604 typing migration (Wave 1 enforces packaging/, tests/, tools/).
+# research/ and desktop/ are deferred to dedicated follow-up waves to avoid merge
+# conflicts with active feature PRs and to keep research/ release-tree hashes untouched.
+"research/**" = ["UP006", "UP007", "UP035", "UP045"]
+"desktop/**" = ["UP006", "UP007", "UP035", "UP045"]
+# Trust-root-protected merge-gate scripts (PROTECTED_TRUST_ROOT_FILES in tools/check_trust_root.py)
+# require explicit @hirushasuhan 'trust-root-approved' authorization to modify.
+"tools/check_threat_model_sync.py" = ["UP006", "UP007", "UP035", "UP045"]
+"tools/check_codeowners_parity.py" = ["UP006", "UP007", "UP035", "UP045"]
 
 [tool.ruff.format]
 quote-style = "double"

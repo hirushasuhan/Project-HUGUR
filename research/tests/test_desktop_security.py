@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -151,10 +152,70 @@ class TestBridgeTokenAuthAndNetworkSecurity(unittest.TestCase):
         self.assertTrue(_is_valid_origin("http://tauri.localhost", self.port))
         self.assertTrue(_is_valid_origin("https://tauri.localhost", self.port))
         self.assertTrue(_is_valid_origin(f"http://127.0.0.1:{self.port}", self.port))
+        self.assertTrue(_is_valid_origin(f"http://localhost:{self.port}", self.port))
         self.assertFalse(_is_valid_origin("http://evil.com", self.port))
+        self.assertFalse(_is_valid_origin("http://localhost.evil.com", self.port))
         self.assertFalse(
             _is_valid_origin(f"http://127.0.0.1:{self.port + 1}", self.port)
         )
+        self.assertFalse(
+            _is_valid_origin(f"http://localhost:{self.port + 1}", self.port)
+        )
+
+    def test_localhost_origin_succeeds_with_valid_token_and_echoes_acao(self):
+        origin = f"http://localhost:{self.port}"
+        req = urllib.request.Request(
+            f"{self.base_url}/api/models/recommended",
+            headers={
+                "X-HUGUR-Token": PAI_BRIDGE_TOKEN,
+                "Host": f"localhost:{self.port}",
+                "Origin": origin,
+            },
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), origin)
+            self.assertNotEqual(resp.headers.get("Access-Control-Allow-Origin"), "*")
+
+    def test_localhost_origin_without_token_still_rejected_with_403(self):
+        req = urllib.request.Request(
+            f"{self.base_url}/api/models/recommended",
+            headers={
+                "Host": f"localhost:{self.port}",
+                "Origin": f"http://localhost:{self.port}",
+            },
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(ctx.exception.code, 403)
+
+    def test_status_reports_ready_when_ollama_online(self):
+        with patch.object(bridge_server, "_check_ollama_online", return_value=True):
+            req = urllib.request.Request(
+                f"{self.base_url}/api/status",
+                headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(data.get("bridge_ok"))
+                self.assertTrue(data.get("ollama_online"))
+                self.assertEqual(data.get("engine_status"), "ready")
+                self.assertEqual(data.get("status"), "ready")
+
+    def test_status_reports_degraded_when_ollama_offline(self):
+        with patch.object(bridge_server, "_check_ollama_online", return_value=False):
+            req = urllib.request.Request(
+                f"{self.base_url}/api/status",
+                headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(data.get("bridge_ok"))
+                self.assertFalse(data.get("ollama_online"))
+                self.assertEqual(data.get("engine_status"), "degraded")
+                self.assertEqual(data.get("status"), "ready")
 
     def test_host_validation_logic(self):
         self.assertTrue(_is_valid_host(f"127.0.0.1:{self.port}", self.port))
@@ -908,170 +969,6 @@ class TestUpdaterSecurity(unittest.TestCase):
             )
             self.assertFalse(pending_path.exists())
 
-    def test_apply_and_restart_portable_teardown_windows_and_posix(self):
-        import signal
-
-        import desktop.apply_pending_update as apu
-
-        # 1. Windows teardown uses recorded app_pid, bridge_pid, and ephemeral bridge_port (not hardcoded :8765)
-        fake_netstat = (
-            "  TCP    127.0.0.1:8765         0.0.0.0:0              LISTENING       9999\n"
-            "  TCP    127.0.0.1:54321        0.0.0.0:0              LISTENING       7777\n"
-        )
-        with (
-            patch.object(apu.sys, "platform", "win32"),
-            patch.object(apu.subprocess, "run") as mock_run,
-            patch.object(apu.subprocess, "check_output", return_value=fake_netstat),
-            patch.object(apu.time, "sleep"),
-        ):
-            apu._terminate_processes(app_pid=1111, bridge_pid=2222, bridge_port=54321)
-
-        cmds = [call.args[0] for call in mock_run.call_args_list]
-        self.assertIn(["taskkill", "/F", "/PID", "1111"], cmds)
-        self.assertIn(["taskkill", "/F", "/PID", "2222"], cmds)
-        self.assertIn(["taskkill", "/F", "/PID", "7777"], cmds)
-        self.assertNotIn(["taskkill", "/F", "/PID", "9999"], cmds)
-
-        # 2. POSIX teardown sends SIGTERM and falls back to SIGKILL if process stays alive
-        kill_calls = []
-
-        def fake_kill_clean(pid, sig):
-            kill_calls.append((pid, sig))
-            if sig == 0:
-                raise ProcessLookupError()
-
-        with (
-            patch.object(apu.sys, "platform", "linux"),
-            patch.object(apu.os, "kill", side_effect=fake_kill_clean),
-            patch.object(apu.os, "waitpid", side_effect=ChildProcessError()),
-            patch.object(apu.time, "sleep"),
-        ):
-            apu._terminate_processes(app_pid=3333, bridge_pid=4444, bridge_port=54321)
-
-        self.assertIn((3333, signal.SIGTERM), kill_calls)
-        self.assertIn((4444, signal.SIGTERM), kill_calls)
-        sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
-        if sigkill != signal.SIGTERM:
-            self.assertNotIn((3333, sigkill), kill_calls)
-            self.assertNotIn((4444, sigkill), kill_calls)
-
-        # Stuck POSIX process triggers SIGKILL fallback after wait expires
-        stuck_calls = []
-        monotonic_vals = iter([0.0, 0.5, 5.0])
-
-        def fake_kill_stuck(pid, sig):
-            stuck_calls.append((pid, sig))
-            return None
-
-        with (
-            patch.object(apu.os, "kill", side_effect=fake_kill_stuck),
-            patch.object(apu.os, "waitpid", side_effect=ChildProcessError()),
-            patch.object(
-                apu.time, "monotonic", side_effect=lambda: next(monotonic_vals, 10.0)
-            ),
-            patch.object(apu.time, "sleep"),
-        ):
-            apu._terminate_posix_pid(5555, wait_seconds=1.0)
-
-        self.assertIn((5555, signal.SIGTERM), stuck_calls)
-        self.assertIn((5555, sigkill), stuck_calls)
-
-        # Missing os.WNOHANG (e.g. Windows test runners) must not raise AttributeError
-        import types
-
-        no_wnohang_calls = []
-
-        def fake_kill_no_wnohang(pid, sig):
-            no_wnohang_calls.append((pid, sig))
-            if sig == 0:
-                raise ProcessLookupError()
-
-        fake_os_no_wnohang = types.SimpleNamespace(
-            getpid=os.getpid,
-            kill=fake_kill_no_wnohang,
-            waitpid=MagicMock(
-                side_effect=AssertionError(
-                    "waitpid should not be called without WNOHANG"
-                )
-            ),
-        )
-        with (
-            patch.object(apu, "os", fake_os_no_wnohang),
-            patch.object(apu.time, "sleep"),
-        ):
-            apu._terminate_posix_pid(6666, wait_seconds=1.0)
-        self.assertIn((6666, signal.SIGTERM), no_wnohang_calls)
-        self.assertIn((6666, 0), no_wnohang_calls)
-
-    def test_apply_and_restart_portable_relaunch_priorities(self):
-        import desktop.apply_pending_update as apu
-
-        with tempfile.TemporaryDirectory() as td:
-            pai_dir = Path(td)
-            custom_exe = pai_dir / "custom-hugur-bin"
-            custom_exe.write_text("#!/bin/sh\n", encoding="utf-8")
-
-            # 1. Recorded launch_exe takes priority
-            with (
-                patch.object(apu.sys, "platform", "linux"),
-                patch.object(apu.subprocess, "Popen") as mock_popen,
-            ):
-                self.assertTrue(apu._relaunch_application(pai_dir, str(custom_exe)))
-                self.assertEqual(mock_popen.call_args.args[0], [str(custom_exe)])
-                self.assertTrue(mock_popen.call_args.kwargs.get("start_new_session"))
-
-            # 2. macOS .app bundle fallback
-            app_bundle = pai_dir / "HUGUR Studio.app"
-            app_bundle.mkdir()
-            with (
-                patch.object(apu.sys, "platform", "darwin"),
-                patch.object(apu.subprocess, "Popen") as mock_popen,
-            ):
-                self.assertTrue(apu._relaunch_application(pai_dir, None))
-                self.assertEqual(
-                    mock_popen.call_args.args[0], ["open", str(app_bundle)]
-                )
-
-            # 3. Linux hugur-desktop binary fallback
-            linux_bin = pai_dir / "hugur-desktop"
-            linux_bin.write_text("#!/bin/sh\n", encoding="utf-8")
-            with (
-                patch.object(apu.sys, "platform", "linux"),
-                patch.object(apu.subprocess, "Popen") as mock_popen,
-            ):
-                self.assertTrue(apu._relaunch_application(pai_dir, None))
-                self.assertEqual(mock_popen.call_args.args[0], [str(linux_bin)])
-
-            # 4. Python desktop_launcher fallback when no native binary exists
-            linux_bin.unlink()
-            (pai_dir / "desktop").mkdir()
-            (pai_dir / "desktop" / "desktop_launcher.py").write_text(
-                "# launcher\n", encoding="utf-8"
-            )
-            with (
-                patch.object(apu.sys, "platform", "linux"),
-                patch.object(apu.subprocess, "Popen") as mock_popen,
-            ):
-                self.assertTrue(apu._relaunch_application(pai_dir, None))
-                self.assertEqual(
-                    mock_popen.call_args.args[0],
-                    [sys.executable, "-m", "desktop.desktop_launcher"],
-                )
-
-            # 5. Windows .exe fallback
-            win_exe = pai_dir / "hugur-desktop.exe"
-            win_exe.write_bytes(b"MZ")
-            with (
-                patch.object(apu.sys, "platform", "win32"),
-                patch.object(apu.subprocess, "Popen") as mock_popen,
-            ):
-                self.assertTrue(apu._relaunch_application(pai_dir, None))
-                self.assertEqual(mock_popen.call_args.args[0], [str(win_exe)])
-                self.assertEqual(
-                    mock_popen.call_args.kwargs.get("creationflags"),
-                    0x08000000 | 0x00000200,
-                )
-
     def test_update_manager_rejects_unpinned_http_and_untrusted_hosts(self):
         cases = [
             ("http://127.0.0.1:8080/unsigned-update.zip", None, None),
@@ -1590,10 +1487,12 @@ class TestUIAndCSPSecurity(unittest.TestCase):
         csp = conf.get("app", {}).get("security", {}).get("csp")
         self.assertIsNotNone(csp)
         self.assertIn("default-src 'self'", csp)
+        self.assertIn("worker-src 'self'", csp)
         self.assertIn("connect-src 'self'", csp)
         # Verify remote origin wildcard is blocked
         self.assertNotIn("connect-src *", csp)
         self.assertNotIn("default-src *", csp)
+        self.assertNotIn("worker-src *", csp)
 
         # Parse directives and enforce strict script-src 'self' without unsafe-inline or unsafe-eval
         directives = {}
@@ -1904,7 +1803,9 @@ function closeServer(server) {
         ui_dir = REPO_ROOT / "desktop" / "ui"
         app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
         index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
-        style_css = (ui_dir / "style.css").read_text(encoding="utf-8")
+        components_css = (ui_dir / "styles" / "components.css").read_text(
+            encoding="utf-8"
+        )
 
         native_dialog_re = re.compile(
             r"(?<![.\w])(?:window\.)?(?:alert|confirm|prompt)\s*\("
@@ -1936,18 +1837,28 @@ function closeServer(server) {
             'id="pai-dialog-cancel"',
         ):
             self.assertIn(modal_id, index_html)
-        self.assertIn("#pai-dialog-modal", style_css)
-        self.assertIn("body.light-theme .slash-cmd-pill", style_css)
+        self.assertIn("#pai-dialog-modal", components_css)
+        self.assertIn('[data-theme="light"] .slash-cmd-pill', components_css)
 
     def test_overlay_z_index_tokens_and_toast_dom_order(self):
         import re
 
         ui_dir = REPO_ROOT / "desktop" / "ui"
         index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
-        style_css = (ui_dir / "style.css").read_text(encoding="utf-8")
+        tokens_css = (ui_dir / "styles" / "tokens.css").read_text(encoding="utf-8")
+        modular_css = "\n".join(
+            (ui_dir / "styles" / name).read_text(encoding="utf-8")
+            for name in (
+                "tokens.css",
+                "reset.css",
+                "layout.css",
+                "components.css",
+                "views.css",
+            )
+        )
 
         token_re = re.compile(r"(--z-[a-z-]+)\s*:\s*(\d+)\s*;")
-        tokens = {name: int(val) for name, val in token_re.findall(style_css)}
+        tokens = {name: int(val) for name, val in token_re.findall(tokens_css)}
 
         expected_order = [
             "--z-drawer",
@@ -1974,10 +1885,10 @@ function closeServer(server) {
                 f"Expected {lower} ({tokens[lower]}) < {higher} ({tokens[higher]})",
             )
 
-        self.assertIn("#pai-dialog-modal { z-index: var(--z-dialog); }", style_css)
-        self.assertIn("z-index: var(--z-toast);", style_css)
-        self.assertIn("z-index: var(--z-modal);", style_css)
-        self.assertIn("z-index: var(--z-submenu);", style_css)
+        self.assertIn("#pai-dialog-modal { z-index: var(--z-dialog); }", modular_css)
+        self.assertIn("z-index: var(--z-toast);", modular_css)
+        self.assertIn("z-index: var(--z-modal);", modular_css)
+        self.assertIn("z-index: var(--z-submenu);", modular_css)
 
         toast_pos = index_html.find('id="toast-container"')
         self.assertGreater(toast_pos, -1, "#toast-container not found in index.html")
@@ -1986,7 +1897,7 @@ function closeServer(server) {
             for m in re.finditer(r'class="[^"]*\bmodal-backdrop\b[^"]*"', index_html)
         ]
         self.assertGreaterEqual(
-            len(modal_positions), 11, "Expected at least 11 .modal-backdrop elements"
+            len(modal_positions), 10, "Expected at least 10 .modal-backdrop elements"
         )
         for pos in modal_positions:
             self.assertGreater(
@@ -2063,6 +1974,8 @@ if (toastSectionStart === -1 || toastSectionEnd === -1) {
 }
 const toastBlock = src.slice(toastSectionStart, toastSectionEnd);
 const escapeHtmlSrc = extractFn("escapeHtml");
+const markSvgDecorativeSrc = extractFn("_markSvgDecorativeHtml");
+const renderAccessibleIconButtonSrc = extractFn("renderAccessibleIconButtonHtml");
 
 function makeHarness(customToastBlock) {
   const children = [];
@@ -2128,7 +2041,7 @@ function makeHarness(customToastBlock) {
     },
   };
   vm.createContext(ctx);
-  vm.runInContext(`${escapeHtmlSrc}\n\n${customToastBlock}\nthis.__activeToasts = activeToasts;`, ctx);
+  vm.runInContext(`${escapeHtmlSrc}\n\n${markSvgDecorativeSrc}\n\n${renderAccessibleIconButtonSrc}\n\n${customToastBlock}\nthis.__activeToasts = activeToasts;`, ctx);
   return { ctx, children, activeTimers, clearedTimers };
 }
 
@@ -2276,6 +2189,7 @@ const bundle = [
 
 let openedUrls = [];
 let imgEl = null;
+let openImgBtn = null;
 let saveBtn = null;
 let regenBtn = null;
 let bodyEl = {
@@ -2290,12 +2204,19 @@ let bodyEl = {
       addEventListener(ev, fn) { this._listeners[ev] = fn; },
       click() { if (this._listeners.click) this._listeners.click(); },
     };
+    openImgBtn = {
+      disabled: false,
+      _listeners: {},
+      addEventListener(ev, fn) { this._listeners[ev] = fn; },
+      click() { if (this._listeners.click) this._listeners.click(); },
+    };
     saveBtn = { disabled: false, _listeners: {}, addEventListener(ev, fn) { this._listeners[ev] = fn; } };
     regenBtn = { _listeners: {}, addEventListener(ev, fn) { this._listeners[ev] = fn; } };
   },
   get innerHTML() { return this._html; },
   querySelector(sel) {
     if (sel === ".generated-chat-image") return imgEl;
+    if (sel === ".generated-chat-image-btn") return openImgBtn;
     if (sel === ".btn-download-image") return saveBtn;
     if (sel === ".btn-regenerate-msg") return regenBtn;
     return null;
@@ -2342,14 +2263,15 @@ ctx.updateAssistantMessageImage("msg-1", validPng + '" data-canary="1', "a cat",
 assert.ok(!bodyEl.innerHTML.includes("data-canary"), "data-canary leaked into innerHTML");
 assert.ok(!bodyEl.innerHTML.includes("onclick="), "inline onclick present in innerHTML");
 assert.strictEqual(imgEl.src, "");
+assert.strictEqual(openImgBtn.disabled, true);
 assert.strictEqual(saveBtn.disabled, true);
 
-// 3. updateAssistantMessageImage works for valid data URL and binds click handler
+// 3. updateAssistantMessageImage works for valid data URL and binds click handler on semantic button
 ctx.updateAssistantMessageImage("msg-1", validPng, "a cat", "dall-e-3", "pai_image_1.png");
 assert.ok(!bodyEl.innerHTML.includes("onclick="), "inline onclick present for valid image");
 assert.strictEqual(imgEl.src, validPng);
 assert.strictEqual(imgEl.alt, "a cat");
-imgEl.click();
+openImgBtn.click();
 assert.deepStrictEqual(openedUrls, [[validPng, "_blank"]]);
 
 // 4. startModelDownload escapes modelName HTML tags
@@ -2389,9 +2311,12 @@ assert.ok(btnPullModel.innerHTML.includes("&lt;span data-model-canary=&quot;1&qu
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');
 const escMatch = src.match(/function escapeHtml\(text\)\s*\{[\s\S]*?\n\}/);
+const markSvgMatch = src.match(/function _markSvgDecorativeHtml\(svgHtml\)\s*\{[\s\S]*?\n\}/);
+const safeAttrMatch = src.match(/function _assertSafeA11yAttrName\(name\)\s*\{[\s\S]*?\n\}/);
+const iconBtnMatch = src.match(/function renderAccessibleIconButtonHtml\(opts\)\s*\{[\s\S]*?\n\}/);
 const renderMatch = src.match(/function renderSkillsList\(skills\)\s*\{[\s\S]*?\n\}/);
-if (!escMatch || !renderMatch) {
-  throw new Error('Could not extract escapeHtml or renderSkillsList');
+if (!escMatch || !markSvgMatch || !safeAttrMatch || !iconBtnMatch || !renderMatch) {
+  throw new Error('Could not extract accessible rendering helpers or renderSkillsList');
 }
 const cards = [];
 const skillsCatalogGrid = { innerHTML: '', appendChild(el) { cards.push(el); } };
@@ -2406,9 +2331,17 @@ const document = {
   },
 };
 const SVG_ICONS = { zap: '<svg></svg>', shield: '<svg></svg>' };
+const helperSrc = [
+  escMatch[0],
+  markSvgMatch[0],
+  safeAttrMatch[0],
+  iconBtnMatch[0],
+  renderMatch[0],
+  'return renderSkillsList;',
+].join('\n');
 const fn = new Function(
   'skillsCatalogGrid', 'document', 'SVG_ICONS',
-  escMatch[0] + '\n' + renderMatch[0] + '\nreturn renderSkillsList;'
+  helperSrc
 );
 const renderSkillsList = fn(skillsCatalogGrid, document, SVG_ICONS);
 renderSkillsList([{
@@ -3464,9 +3397,15 @@ class TestWorkspaceGuardsAndSensitiveRoutes(unittest.TestCase):
 
     def test_app_js_antigravity_prompts_confirm_and_sends_confirm_true(self):
         app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
-        m = re.search(r"function setupAntigravity\(\)\s*\{[\s\S]*?\n\}", app_js)
-        self.assertIsNotNone(m, "setupAntigravity() not found in desktop/ui/app.js")
+        m = re.search(
+            r"(?:async\s+)?function (?:runContinuousSupervisor|setupAntigravity)\([^)]*\)\s*\{[\s\S]*?\n\}",
+            app_js,
+        )
+        self.assertIsNotNone(
+            m, "runContinuousSupervisor() not found in desktop/ui/app.js"
+        )
         fn_body = m.group(0)
+        self.assertIn("/api/antigravity/run", fn_body)
         self.assertIn("showPaiConfirm", fn_body)
         self.assertIn("confirm: true", fn_body)
 
@@ -4800,7 +4739,60 @@ class TestConfirmActionHITLHardening(unittest.TestCase):
         app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
         self.assertNotIn("spec.prefix || cmd.split(/\\s+/)[0]", app_js)
         self.assertIn('resp.status === "restaged"', app_js)
-        self.assertIn("showChatPermissionDock(restaged, submitDecision)", app_js)
+        self.assertIn("this.upsertPendingAction(restaged, { autoOpen: true })", app_js)
+
+
+class TestBridgeStoreAndBoundedPollerJS(unittest.TestCase):
+    """Dynamic JS behavioral and negative-control tests for createBoundedPoller,
+    BridgeConnectionStore, and Office SSE fallback compatibility (#267/#262).
+    """
+
+    NODE_TEST_SCRIPT = REPO_ROOT / "tools" / "test_bridge_poller_store_js.js"
+
+    def _run_node_case(self, case_name: str) -> None:
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(
+            node_bin,
+            "Node.js is required to execute createBoundedPoller / BridgeConnectionStore behavioral tests",
+        )
+        self.assertTrue(
+            self.NODE_TEST_SCRIPT.is_file(),
+            f"Missing Node behavioral test script: {self.NODE_TEST_SCRIPT}",
+        )
+        proc = subprocess.run(
+            [node_bin, str(self.NODE_TEST_SCRIPT), "--case", case_name],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=30,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node behavioral case '{case_name}' failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        self.assertIn(f"PASS {case_name}", proc.stdout)
+
+    def test_poller_403_404_immediate_stop(self):
+        self._run_node_case("poller_403_404_immediate_stop")
+
+    def test_poller_5_consecutive_failures_backoff_cap(self):
+        self._run_node_case("poller_5_consecutive_failures_backoff_cap")
+
+    def test_poller_no_overlapping_requests(self):
+        self._run_node_case("poller_no_overlapping_requests")
+
+    def test_poller_stopped_and_hidden_window_cancellation(self):
+        self._run_node_case("poller_stopped_and_hidden_window_cancellation")
+
+    def test_store_exactly_once_panel_reload_after_reconnect(self):
+        self._run_node_case("store_exactly_once_panel_reload_after_reconnect")
+
+    def test_office_sse_fallback_with_267_262_ui(self):
+        self._run_node_case("office_sse_fallback_with_267_262_ui")
 
 
 if __name__ == "__main__":

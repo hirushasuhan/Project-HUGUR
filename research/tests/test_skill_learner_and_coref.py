@@ -1424,6 +1424,294 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
             self.assertIsNotNone(d1)
             self.assertIs(d1, d2)
 
+    def test_warm_skills_and_instincts_zero_scandir_zero_reads_and_invalidation(
+        self,
+    ) -> None:
+        import json
+        import os
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            pm = plugin_manager.PluginBundleManager(
+                plugins_json_path=td_p / "plugins.json",
+                bundles_dir=td_p / "plugins",
+            )
+            dist = skill_learner.SkillDistiller(plugin_mgr=pm)
+            dist.ensure_agency_presets_seeded(enable_core=True)
+
+            ws = td_p / "ws_warm"
+            ws.mkdir(parents=True, exist_ok=True)
+            ok_ws, _ = pm.save_workspace_skill(
+                ws,
+                {
+                    "slug": "rust-audit-helper",
+                    "name": "Rust Audit Helper",
+                    "description": "Audit Rust unsafe blocks and clippy lints.",
+                    "tags": ["rust", "audit", "clippy"],
+                    "skill_prompt": "# Rust Audit\nRun cargo clippy and deny unsafe_code.",
+                },
+            )
+            self.assertTrue(ok_ws)
+
+            dist.record_instinct(
+                trigger="when auditing rust crates",
+                action="Run cargo clippy with -D warnings before committing",
+                domain="rust",
+                project_path=str(ws),
+                confidence_delta=0.25,
+            )
+
+            # Warmup call
+            ctx1, meta1 = dist.build_skills_context(
+                query="audit rust clippy warnings",
+                project_path=str(ws),
+            )
+            self.assertIn("cargo clippy", ctx1)
+            self.assertTrue(meta1)
+
+            # Warm turn must do 0 os.scandir and 0 Path.read_text calls.
+            with (
+                mock.patch.object(
+                    os, "scandir", side_effect=os.scandir
+                ) as mock_scandir,
+                mock.patch.object(
+                    Path, "read_text", side_effect=Path.read_text
+                ) as mock_read_text,
+            ):
+                ctx2, meta2 = dist.build_skills_context(
+                    query="audit rust clippy warnings",
+                    project_path=str(ws),
+                )
+
+            self.assertEqual(mock_scandir.call_count, 0)
+            self.assertEqual(mock_read_text.call_count, 0)
+            self.assertEqual(ctx1, ctx2)
+            self.assertEqual(meta1, meta2)
+
+            # Recording a new instinct invalidates _load_instincts cache immediately.
+            dist.record_instinct(
+                trigger="when testing python caches",
+                action="Verify stat-validated invalidation with negative controls",
+                domain="testing",
+                project_path=str(ws),
+                confidence_delta=0.30,
+            )
+            instincts_after_save = dist.list_instincts(project_path=str(ws))
+            self.assertTrue(
+                any(
+                    "stat-validated invalidation" in i.get("action", "")
+                    for i in instincts_after_save
+                )
+            )
+
+            # Direct disk modification to instincts.json invalidates cache via stat signature.
+            inst_path = dist._instincts_path()
+            payload = json.loads(inst_path.read_text(encoding="utf-8"))
+            payload["instincts"].append(
+                {
+                    "id": "ext_disk_01",
+                    "trigger": "external edit",
+                    "action": "External disk instinct visible immediately",
+                    "domain": "ops",
+                    "confidence": 0.9,
+                    "scope": "global",
+                    "project_ids": ["global"],
+                    "evidence_count": 2,
+                    "updated_at": 100.0,
+                }
+            )
+            inst_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            st = os.stat(inst_path)
+            os.utime(inst_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+            instincts_after_disk = dist.list_instincts(project_path=str(ws))
+            self.assertTrue(
+                any(i.get("id") == "ext_disk_01" for i in instincts_after_disk)
+            )
+
+    def test_warm_bundle_cache_hits_when_direntry_stat_returns_zero_inode(
+        self,
+    ) -> None:
+        """Regression test for Windows: DirEntry.stat(follow_symlinks=False) has st_ino=0 while os.lstat returns NTFS file index."""
+        import os
+        from unittest import mock
+
+        real_scandir = os.scandir
+
+        class _ZeroInodeDirEntry:
+            def __init__(self, inner) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+            def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+                st = self._inner.stat(follow_symlinks=follow_symlinks)
+                if not follow_symlinks:
+                    return os.stat_result(
+                        (
+                            st.st_mode,
+                            0,
+                            0,
+                            0,
+                            st.st_uid,
+                            st.st_gid,
+                            st.st_size,
+                            st.st_atime,
+                            st.st_mtime,
+                            st.st_ctime,
+                        )
+                    )
+                return st
+
+        class _ZeroInodeScandir:
+            def __init__(self, path) -> None:
+                self._cm = real_scandir(path)
+                self._it = self._cm
+
+            def __enter__(self):
+                self._it = self._cm.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                return self._cm.__exit__(*exc)
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                return _ZeroInodeDirEntry(next(self._it))
+
+            def close(self) -> None:
+                self._cm.close()
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            pm = plugin_manager.PluginBundleManager(
+                plugins_json_path=td_p / "plugins.json",
+                bundles_dir=td_p / "plugins",
+            )
+            ws = td_p / "ws_win_inode"
+            ws.mkdir(parents=True, exist_ok=True)
+            ok_ws, _ = pm.save_workspace_skill(
+                ws,
+                {
+                    "slug": "win-inode-check",
+                    "name": "Win Inode Check",
+                    "description": "Verify Windows DirEntry st_ino parity.",
+                    "tags": ["windows", "inode", "cache"],
+                    "skill_prompt": "# Win Inode\nAlways match os.lstat signatures.",
+                },
+            )
+            self.assertTrue(ok_ws)
+
+            with mock.patch(
+                "os.scandir", side_effect=lambda p=".": _ZeroInodeScandir(p)
+            ):
+                selected1 = pm.select_active_skills(
+                    query="windows inode cache", project_path=str(ws)
+                )
+            self.assertTrue(selected1)
+
+            with (
+                mock.patch.object(
+                    os, "scandir", side_effect=os.scandir
+                ) as mock_scandir,
+                mock.patch.object(
+                    Path, "read_text", autospec=True, side_effect=Path.read_text
+                ) as mock_read_text,
+            ):
+                selected2 = pm.select_active_skills(
+                    query="windows inode cache", project_path=str(ws)
+                )
+
+            self.assertEqual(mock_scandir.call_count, 0)
+            self.assertEqual(mock_read_text.call_count, 0)
+            self.assertEqual(selected1, selected2)
+
+    def test_instincts_cache_negative_controls_external_edit_failed_write_and_symlink(
+        self,
+    ) -> None:
+        import json
+        import os
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            pm = plugin_manager.PluginBundleManager(
+                plugins_json_path=td_p / "plugins.json",
+                bundles_dir=td_p / "plugins",
+            )
+            dist = skill_learner.SkillDistiller(plugin_mgr=pm)
+            ws = td_p / "ws_neg"
+            ws.mkdir(parents=True, exist_ok=True)
+
+            dist.record_instinct(
+                trigger="when deploying python services",
+                action="Verify atomic write cleanup before release",
+                domain="ops",
+                project_path=str(ws),
+                confidence_delta=0.25,
+            )
+            initial = dist.list_instincts(project_path=str(ws))
+            self.assertEqual(len(initial), 1)
+            self.assertIsNotNone(dist._instincts_cache)
+
+            inst_path = dist._instincts_path()
+            original_raw = inst_path.read_text(encoding="utf-8")
+
+            # Negative control 1: Failed write (os.replace raises PermissionError)
+            # propagates, cleans up .tmp, preserves on-disk file, and clears cache.
+            with mock.patch.object(
+                os, "replace", side_effect=PermissionError("locked")
+            ):
+                with self.assertRaises(PermissionError):
+                    dist.record_instinct(
+                        trigger="when running failed write",
+                        action="This failed write must not corrupt instincts cache",
+                        domain="ops",
+                        project_path=str(ws),
+                        confidence_delta=0.25,
+                    )
+
+            self.assertIsNone(dist._instincts_cache)
+            self.assertEqual(list(inst_path.parent.glob("*.tmp")), [])
+            self.assertEqual(inst_path.read_text(encoding="utf-8"), original_raw)
+            after_fail = dist.list_instincts(project_path=str(ws))
+            self.assertEqual(len(after_fail), 1)
+            self.assertIn("atomic write cleanup", after_fail[0]["action"])
+
+            # Negative control 2: External corrupt edit clears cache and returns empty list.
+            inst_path.write_text("{corrupt-instincts", encoding="utf-8")
+            st = os.lstat(inst_path)
+            os.utime(inst_path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+            self.assertEqual(dist.list_instincts(project_path=str(ws)), [])
+            self.assertIsNone(dist._instincts_cache)
+
+            # Negative control 3: External valid edit reloads immediately.
+            ext_payload = json.loads(original_raw)
+            ext_payload["instincts"][0]["action"] = "Externally edited instinct action"
+            inst_path.write_text(json.dumps(ext_payload, indent=2), encoding="utf-8")
+            st2 = os.lstat(inst_path)
+            os.utime(inst_path, ns=(st2.st_atime_ns, st2.st_mtime_ns + 2_000_000_000))
+            reloaded = dist.list_instincts(project_path=str(ws))
+            self.assertEqual(len(reloaded), 1)
+            self.assertEqual(reloaded[0]["action"], "Externally edited instinct action")
+
+            # Negative control 4: Symlinked instincts.json is ignored on read and rejected on save.
+            outside_file = td_p / "outside_instincts.json"
+            outside_file.write_text(original_raw, encoding="utf-8")
+            inst_path.unlink()
+            try:
+                os.symlink(str(outside_file), str(inst_path))
+            except (OSError, NotImplementedError):
+                pass
+            else:
+                self.assertEqual(dist.list_instincts(project_path=str(ws)), [])
+                with self.assertRaises(ValueError):
+                    dist._save_instincts(reloaded)
+                self.assertEqual(outside_file.read_text(encoding="utf-8"), original_raw)
+
 
 if __name__ == "__main__":
     unittest.main()

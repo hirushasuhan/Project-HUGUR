@@ -1,0 +1,380 @@
+"""Unit, SSE streaming, and negative-control tests for per-session job isolation and task-scoped cancellation.
+
+Covers:
+  1. Per-task threading.Event isolation in ChatJobManager (cancelling Task A does not abort Task B).
+  2. Legacy /api/chat/abort without task_id sets only _sync_chat_abort_event and leaves background jobs running.
+  3. ChatJobManager.cancel_job emits partial_text and partial_thinking in the aborted event,
+     ignores late tokens/resets after abort, and persists non-empty partial turns to disk.
+  4. Cloud AI cancellation inside _execute_chat_pipeline_sync passes abort_fn and on_reset to
+     query_cloud_ai and exits without falling through to local fallback models.
+  5. Live HTTP/SSE integration tests against PAIBridgeHandler for /api/chat/jobs, /api/chat/stop,
+     /api/chat/abort, and /api/chat/stream?offset=...
+  6. Frontend static assertions verifying removal of global generation flags and presence of
+     reconcileBackendChatJobs + stopped-notice-bar UI.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+try:
+    import _bootstrap  # noqa: F401
+except ImportError:
+    pass
+
+RESEARCH_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = RESEARCH_DIR.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(RESEARCH_DIR) not in sys.path:
+    sys.path.insert(0, str(RESEARCH_DIR))
+
+import desktop.bridge_server as bridge_server  # noqa: E402
+from desktop.bridge_server import (  # noqa: E402
+    PAI_BRIDGE_TOKEN,
+    ChatJobManager,
+    PAIBridgeHandler,
+)
+
+
+class TestChatJobManagerIsolation(unittest.TestCase):
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.mgr = ChatJobManager()
+        self.mgr.sessions_dir = Path(self._tmpdir.name)
+
+    def tearDown(self):
+        self.mgr.executor.shutdown(wait=False)
+        self._tmpdir.cleanup()
+
+    def test_per_task_abort_event_isolation(self):
+        self.mgr.register_job("task_a", "sess_a", "Prompt A", "auto")
+        self.mgr.register_job("task_b", "sess_b", "Prompt B", "auto")
+
+        ev_a = self.mgr.get_abort_event("task_a")
+        ev_b = self.mgr.get_abort_event("task_b")
+        self.assertIsNotNone(ev_a)
+        self.assertIsNotNone(ev_b)
+        self.assertIsNot(ev_a, ev_b)
+        self.assertFalse(self.mgr.is_job_aborted("task_a"))
+        self.assertFalse(self.mgr.is_job_aborted("task_b"))
+
+        # Cancel only task_a
+        self.assertTrue(self.mgr.cancel_job("task_a"))
+        self.assertTrue(ev_a.is_set())
+        self.assertTrue(self.mgr.is_job_aborted("task_a"))
+
+        # task_b must remain unaffected
+        self.assertFalse(ev_b.is_set())
+        self.assertFalse(self.mgr.is_job_aborted("task_b"))
+        job_b = self.mgr.get_job("task_b")
+        self.assertEqual(job_b["status"], "running")
+
+    def test_cancel_job_emits_partial_and_persists_to_disk(self):
+        self.mgr.register_job(
+            "task_partial",
+            "sess_partial",
+            "Analyze latency bottlenecks",
+            "gemini-2.5-flash",
+            {
+                "role": "user",
+                "text": "Analyze latency bottlenecks",
+                "timestamp": "10:00 AM",
+            },
+        )
+        self.mgr.emit_event(
+            "task_partial", "think", {"delta": "Checking bridge_server.py..."}
+        )
+        self.mgr.emit_event(
+            "task_partial", "token", {"delta": "Profiling shows p95 spikes "}
+        )
+        self.mgr.emit_event("task_partial", "token", {"delta": "at 420ms."})
+
+        self.assertTrue(self.mgr.cancel_job("task_partial"))
+
+        # Late events / reset after abort must be ignored and never wipe partial text
+        self.mgr.emit_event("task_partial", "reset", {})
+        self.mgr.emit_event("task_partial", "token", {"delta": "SHOULD NOT APPEAR"})
+
+        with self.mgr.lock:
+            job_raw = self.mgr.jobs["task_partial"]
+            aborted_events = [e for e in job_raw["events"] if e["type"] == "aborted"]
+            self.assertEqual(len(aborted_events), 1)
+            aborted_data = aborted_events[0]["data"]
+            self.assertEqual(
+                aborted_data["partial_text"], "Profiling shows p95 spikes at 420ms."
+            )
+            self.assertEqual(
+                aborted_data["partial_thinking"], "Checking bridge_server.py..."
+            )
+            self.assertEqual(
+                job_raw["partial_text"], "Profiling shows p95 spikes at 420ms."
+            )
+
+        # Idempotent second cancel should not duplicate events or disk entries
+        self.assertTrue(self.mgr.cancel_job("task_partial"))
+        with self.mgr.lock:
+            aborted_events_again = [
+                e
+                for e in self.mgr.jobs["task_partial"]["events"]
+                if e["type"] == "aborted"
+            ]
+            self.assertEqual(len(aborted_events_again), 1)
+
+        # Persisted session file on disk must contain the partial assistant turn
+        sess_file = self.mgr.sessions_dir / "sess_partial.json"
+        self.assertTrue(sess_file.is_file())
+        saved = json.loads(sess_file.read_text(encoding="utf-8"))
+        msgs = saved.get("messages", [])
+        self.assertEqual(len(msgs), 2)
+        self.assertEqual(msgs[0]["role"], "user")
+        self.assertEqual(msgs[1]["role"], "assistant")
+        self.assertEqual(msgs[1]["text"], "Profiling shows p95 spikes at 420ms.")
+        self.assertEqual(msgs[1]["thinking"], "Checking bridge_server.py...")
+        self.assertTrue(msgs[1]["stopped"])
+        self.assertTrue(msgs[1]["aborted"])
+
+    def test_cancel_job_with_empty_partial_does_not_write_empty_turn(self):
+        self.mgr.register_job("task_empty", "sess_empty", "Hello", "auto")
+        self.assertTrue(self.mgr.cancel_job("task_empty"))
+        sess_file = self.mgr.sessions_dir / "sess_empty.json"
+        self.assertFalse(sess_file.exists())
+
+    def test_list_jobs_includes_event_count_and_strips_raw_events(self):
+        self.mgr.register_job("task_cnt", "sess_cnt", "Count events", "auto")
+        self.mgr.emit_event("task_cnt", "token", {"delta": "A"})
+        self.mgr.emit_event("task_cnt", "token", {"delta": "B"})
+        jobs = self.mgr.list_jobs()
+        self.assertEqual(len(jobs), 1)
+        self.assertNotIn("events", jobs[0])
+        self.assertEqual(jobs[0]["event_count"], 2)
+        self.assertEqual(jobs[0]["partial_text"], "AB")
+
+
+class TestCloudCancellationNoLocalFallback(unittest.TestCase):
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self._orig_mgr = bridge_server._chat_job_manager
+        self.mgr = ChatJobManager()
+        self.mgr.sessions_dir = Path(self._tmpdir.name)
+        bridge_server._chat_job_manager = self.mgr
+        bridge_server._sync_chat_abort_event.clear()
+
+    def tearDown(self):
+        bridge_server._chat_job_manager = self._orig_mgr
+        self.mgr.executor.shutdown(wait=False)
+        self._tmpdir.cleanup()
+
+    def test_cloud_cancel_exits_without_local_fallback(self):
+        task_id = "task_cloud_cancel"
+        self.mgr.register_job(
+            task_id, "sess_cloud", "Explain distributed consensus", "gemini-2.5-flash"
+        )
+
+        captured_kwargs = {}
+        local_fallback_mock = MagicMock(
+            return_value=(True, "SHOULD NOT RUN LOCAL FALLBACK", "llama3.2:3b")
+        )
+
+        def fake_query_cloud_ai(**kwargs):
+            captured_kwargs.update(kwargs)
+            on_token = kwargs.get("on_token")
+            abort_fn = kwargs.get("abort_fn")
+            on_reset = kwargs.get("on_reset")
+            if callable(on_token):
+                on_token("Partial cloud answer...")
+            # Simulate user pressing Stop mid-stream
+            self.mgr.cancel_job(task_id)
+            self.assertTrue(callable(abort_fn) and abort_fn())
+            # Simulate cloud_ai calling on_reset on failure/cancel
+            if callable(on_reset):
+                on_reset()
+            return False, "Generation cancelled by user"
+
+        handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
+        with (
+            patch.object(
+                bridge_server, "query_cloud_ai", side_effect=fake_query_cloud_ai
+            ),
+            patch.object(
+                bridge_server, "_execute_local_with_failover", local_fallback_mock
+            ),
+            patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            patch.object(bridge_server, "has_usable_cloud_keys", return_value=True),
+            patch.object(
+                bridge_server, "_can_route_model_via_cloud", return_value=True
+            ),
+            patch.object(bridge_server, "is_cloud_model", return_value=True),
+            patch.object(
+                bridge_server,
+                "get_all_installed_local_models",
+                return_value=([{"name": "llama3.2:3b"}], None),
+            ),
+            patch.object(bridge_server, "parse_automation_intent", return_value=None),
+        ):
+            res = handler._execute_chat_pipeline_sync(
+                {
+                    "prompt": "Explain distributed consensus",
+                    "model": "gemini-2.5-flash",
+                    "session_id": "sess_cloud",
+                    "history": [],
+                },
+                task_id=task_id,
+            )
+
+        self.assertFalse(res.get("success"))
+        self.assertTrue(res.get("aborted"))
+        self.assertTrue(callable(captured_kwargs.get("abort_fn")))
+        self.assertTrue(callable(captured_kwargs.get("on_reset")))
+        local_fallback_mock.assert_not_called()
+
+        # Partial cloud answer must still be preserved despite on_reset() being called after cancel
+        job = self.mgr.get_job(task_id)
+        self.assertEqual(job["partial_text"], "Partial cloud answer...")
+
+
+class TestLiveBridgeChatJobEndpoints(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmpdir = tempfile.TemporaryDirectory()
+        cls._orig_mgr = bridge_server._chat_job_manager
+        cls.mgr = ChatJobManager()
+        cls.mgr.sessions_dir = Path(cls._tmpdir.name)
+        bridge_server._chat_job_manager = cls.mgr
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), PAIBridgeHandler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        bridge_server._chat_job_manager = cls._orig_mgr
+        cls.mgr.executor.shutdown(wait=False)
+        cls._tmpdir.cleanup()
+
+    def _req(self, path: str, method: str = "GET", body: dict | None = None):
+        url = f"http://127.0.0.1:{self.port}{path}"
+        headers = {"X-PAI-Token": PAI_BRIDGE_TOKEN}
+        data = None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status, resp.read().decode("utf-8")
+
+    def test_stop_endpoint_is_task_scoped_and_legacy_abort_preserves_jobs(self):
+        bridge_server._sync_chat_abort_event.clear()
+        self.mgr.register_job("live_a", "sess_live_a", "Prompt A", "auto")
+        self.mgr.register_job("live_b", "sess_live_b", "Prompt B", "auto")
+        self.mgr.emit_event("live_a", "token", {"delta": "Hello from A"})
+
+        # 1. Legacy /api/chat/abort without task_id must NOT abort live_a or live_b
+        st, raw = self._req("/api/chat/abort", method="POST", body={})
+        self.assertEqual(st, 200)
+        self.assertTrue(bridge_server._sync_chat_abort_event.is_set())
+        self.assertFalse(self.mgr.is_job_aborted("live_a"))
+        self.assertFalse(self.mgr.is_job_aborted("live_b"))
+
+        # 2. Task-scoped /api/chat/stop cancels only live_a
+        bridge_server._sync_chat_abort_event.clear()
+        st, raw = self._req("/api/chat/stop", method="POST", body={"task_id": "live_a"})
+        self.assertEqual(st, 200)
+        self.assertFalse(bridge_server._sync_chat_abort_event.is_set())
+        self.assertTrue(self.mgr.is_job_aborted("live_a"))
+        self.assertFalse(self.mgr.is_job_aborted("live_b"))
+
+        # 3. GET /api/chat/jobs reflects live_a aborted (with partial_text) and live_b running
+        st, raw = self._req("/api/chat/jobs", method="GET")
+        self.assertEqual(st, 200)
+        jobs = {j["task_id"]: j for j in json.loads(raw)["jobs"]}
+        self.assertEqual(jobs["live_a"]["status"], "aborted")
+        self.assertEqual(jobs["live_a"]["partial_text"], "Hello from A")
+        self.assertEqual(jobs["live_b"]["status"], "running")
+
+        # 4. SSE stream for aborted job emits partial_text in aborted event
+        st, sse_body = self._req(
+            "/api/chat/stream?task_id=live_a&offset=0", method="GET"
+        )
+        self.assertEqual(st, 200)
+        self.assertIn("event: aborted", sse_body)
+        self.assertIn("Hello from A", sse_body)
+
+    def test_cancelling_session_a_cannot_stop_session_b_or_discard_partial_stream(self):
+        """Negative control: cancelling session A must not stop session B or discard B's partial stream."""
+        bridge_server._sync_chat_abort_event.clear()
+        self.mgr.register_job("neg_a", "sess_neg_a", "Prompt A", "auto")
+        self.mgr.register_job("neg_b", "sess_neg_b", "Prompt B", "auto")
+
+        self.mgr.emit_event("neg_a", "think", {"delta": "A thinking..."})
+        self.mgr.emit_event("neg_a", "token", {"delta": "Partial A"})
+        self.mgr.emit_event("neg_b", "think", {"delta": "B thinking..."})
+        self.mgr.emit_event("neg_b", "token", {"delta": "Partial B part 1"})
+
+        # Cancel session A via /api/chat/stop
+        st, _ = self._req("/api/chat/stop", method="POST", body={"task_id": "neg_a"})
+        self.assertEqual(st, 200)
+
+        # Session A is aborted with its partial stream preserved
+        job_a = self.mgr.get_job("neg_a")
+        self.assertEqual(job_a["status"], "aborted")
+        self.assertTrue(self.mgr.is_job_aborted("neg_a"))
+        self.assertEqual(job_a["partial_text"], "Partial A")
+        self.assertEqual(job_a["partial_thinking"], "A thinking...")
+
+        # Negative control: session B must remain running and retain its partial stream
+        self.assertFalse(self.mgr.is_job_aborted("neg_b"))
+        job_b_mid = self.mgr.get_job("neg_b")
+        self.assertEqual(job_b_mid["status"], "running")
+        self.assertEqual(job_b_mid["partial_text"], "Partial B part 1")
+        self.assertEqual(job_b_mid["partial_thinking"], "B thinking...")
+
+        # Session B must continue accepting tokens after session A is cancelled
+        self.mgr.emit_event("neg_b", "token", {"delta": " + part 2"})
+        st, raw = self._req("/api/chat/jobs", method="GET")
+        self.assertEqual(st, 200)
+        jobs = {j["task_id"]: j for j in json.loads(raw)["jobs"]}
+        self.assertEqual(jobs["neg_b"]["status"], "running")
+        self.assertEqual(jobs["neg_b"]["partial_text"], "Partial B part 1 + part 2")
+        self.assertEqual(jobs["neg_b"]["partial_thinking"], "B thinking...")
+
+        # Complete session B and verify its SSE stream contains the full partial + post-cancel output
+        self.mgr.update_job(
+            "neg_b",
+            status="completed",
+            result={"reply": "Partial B part 1 + part 2"},
+        )
+        self.mgr.emit_event("neg_b", "done", {"reply": "Partial B part 1 + part 2"})
+        st, sse_b = self._req("/api/chat/stream?task_id=neg_b&offset=0", method="GET")
+        self.assertEqual(st, 200)
+        self.assertIn("Partial B part 1", sse_b)
+        self.assertIn(" + part 2", sse_b)
+        self.assertIn("event: done", sse_b)
+        self.assertNotIn("event: aborted", sse_b)
+
+
+class TestFrontendIsolationContract(unittest.TestCase):
+    def test_app_js_has_no_global_generation_flags_and_supports_reattach(self):
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertNotIn("let isGeneratingResponse", app_js)
+        self.assertNotIn("let currentChatAbortController", app_js)
+        self.assertNotIn("let currentGeneratingBotId", app_js)
+        self.assertIn("function reconcileBackendChatJobs()", app_js)
+        self.assertIn("Stopped by user · Partial response saved", app_js)
+        self.assertIn("btn-continue-msg", app_js)
+        self.assertIn("btn-regenerate-msg", app_js)
+
+
+if __name__ == "__main__":
+    unittest.main()
