@@ -1412,7 +1412,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   let startupPreflight = null;
   const minimalModelTasks = Promise.allSettled([
     ensureChatHistoryReady(),
-    checkStartupPreflight(true).then((pf) => { startupPreflight = pf; }),
+    checkStartupPreflight(true).then((pf) => {
+      startupPreflight = pf;
+    }),
     loadCloudModels(),
   ]).then(async () => {
     await ensureZeroKeyFallbackOnStartup(startupPreflight);
@@ -7429,6 +7431,7 @@ function createNewChatSession(render = true) {
         <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
       </div>
     </div>
+    ${typeof buildStarterCardsHtml === "function" ? buildStarterCardsHtml() : ""}
   `;
 
   if (currentChatTitle) {
@@ -7739,6 +7742,7 @@ function loadSessionMessages(session) {
           <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
         </div>
       </div>
+      ${typeof buildStarterCardsHtml === "function" ? buildStarterCardsHtml() : ""}
     `;
     setSendButtonState("idle");
     updateComposerContextBar(null);
@@ -9065,6 +9069,7 @@ function setupChat() {
             <p>Conversation cleared. Ready for your next instruction!</p>
           </div>
         </div>
+        ${typeof buildStarterCardsHtml === "function" ? buildStarterCardsHtml() : ""}
       `;
       chatInput.value = "";
       showToast("Conversation cleared", "info");
@@ -11579,6 +11584,7 @@ function bindUserMessageActions(msg, text, attachments = [], turnMeta = null) {
 }
 
 function appendUserMessage(text, attachments = [], turnMeta = null, options = {}) {
+  messagesList?.querySelector(".starter-prompts-grid")?.remove();
   const msg = document.createElement("div");
   msg.className = "message user";
   msg.setAttribute("data-raw-prompt", text);
@@ -20813,6 +20819,7 @@ let isDownloadPaused = false;
 let activeDownloadingModelTag = null;
 let activeDownloadPct = 0;
 let activeDownloadBytes = "0 MB / 0 MB";
+let activeDownloadSpeed = "";
 let activeDownloadStatus = "";
 let activeDownloadAbortController = null;
 
@@ -20922,10 +20929,11 @@ function renderRecommendedModels(recs) {
   });
 }
 
-function syncDownloadUI(pct, statusText, bytesText, isPaused = false) {
+function syncDownloadUI(pct, statusText, bytesText, isPaused = false, speedText = undefined) {
   if (pct !== undefined && pct !== null) activeDownloadPct = pct;
   if (statusText) activeDownloadStatus = statusText;
   if (bytesText) activeDownloadBytes = bytesText;
+  if (speedText !== undefined) activeDownloadSpeed = speedText;
 
   const tag = activeDownloadingModelTag || "Model";
   const pctNum = Math.max(0, Math.min(100, Math.round(Number(activeDownloadPct) || 0)));
@@ -21070,6 +21078,9 @@ function syncDownloadUI(pct, statusText, bytesText, isPaused = false) {
   if (pullPercentText) pullPercentText.textContent = `${activeDownloadPct}%`;
   if (pullStatusText && activeDownloadStatus) pullStatusText.textContent = activeDownloadStatus;
 
+  // 7. Inline chat first-run setup card progress
+  syncInlineSetupDownloadUI(isPaused);
+
   // Announce only major milestones (paused, 25%, 50%, 75%) so rapid 1% ticks do not flood speech.
   if (window.HugurA11y && typeof window.HugurA11y.announceProgressMilestone === "function" && isModelDownloading) {
     window.HugurA11y.announceProgressMilestone(`model-download:${tag}`, {
@@ -21141,9 +21152,11 @@ function cancelActiveDownload() {
   activeDownloadingModelTag = null;
   activeDownloadPct = 0;
   activeDownloadBytes = "0 MB / 0 MB";
+  activeDownloadSpeed = "";
   activeDownloadStatus = "";
 
   hideDownloadWidgets();
+  resetInlineSetupDownloadUI("");
 
   const progressSec = document.getElementById("install-modal-progress-section");
   if (progressSec) progressSec.classList.add("hidden");
@@ -22290,6 +22303,7 @@ function handleDownloadSuccess(modelName) {
   activeDownloadingModelTag = null;
   activeDownloadAbortController = null;
   activeDownloadPct = 100;
+  activeDownloadSpeed = "";
 
   if (window.HugurA11y && typeof window.HugurA11y.announceProgressMilestone === "function") {
     window.HugurA11y.announceProgressMilestone(`model-download:${modelName || "Model"}`, {
@@ -22300,7 +22314,7 @@ function handleDownloadSuccess(modelName) {
     });
   }
 
-  syncDownloadUI(100, `Successfully installed ${modelName}!`, activeDownloadBytes, false);
+  syncDownloadUI(100, `Successfully installed ${modelName}!`, activeDownloadBytes, false, "");
 
   const confirmLabel = document.getElementById("btn-confirm-install-label");
   const cancelBtn = document.getElementById("btn-cancel-install-modal");
@@ -22313,8 +22327,15 @@ function handleDownloadSuccess(modelName) {
   }
 
   hideDownloadWidgets();
+  dismissInlineSetupCard();
   showToast(`Successfully downloaded and installed ${modelName}!`, "success", "Download Complete");
-  loadInstalledModels();
+  Promise.resolve(loadInstalledModels())
+    .then(() => {
+      if (modelName) {
+        return switchModel(modelName);
+      }
+    })
+    .catch(() => {});
   loadRecommendedModels();
   loadModelStoragePath();
 }
@@ -22381,9 +22402,11 @@ function handleDownloadFailure(errorMsg) {
   }
 
   const friendlyError = formatDownloadError(errorMsg);
+  activeDownloadSpeed = "";
 
-  syncDownloadUI(0, `Download failed: ${friendlyError}`, "0 MB / 0 MB", false);
+  syncDownloadUI(0, `Download failed: ${friendlyError}`, "0 MB / 0 MB", false, "");
   hideDownloadWidgets();
+  resetInlineSetupDownloadUI(friendlyError);
 
   const confirmLabel = document.getElementById("btn-confirm-install-label");
   const cancelBtn = document.getElementById("btn-cancel-install-modal");
@@ -22411,6 +22434,9 @@ function startModelDownload(modelInfo, targetPath = "") {
   activeDownloadAbortController = new AbortController();
   activeDownloadPct = 0;
   activeDownloadBytes = "0 MB / 0 MB";
+  activeDownloadSpeed = "";
+  let lastSpeedSampleTime = Date.now();
+  let lastSpeedSampleBytes = 0;
 
   if (window.HugurA11y) {
     if (typeof window.HugurA11y.resetProgressMilestones === "function") {
@@ -22520,10 +22546,26 @@ function startModelDownload(modelInfo, targetPath = "") {
 
               let statusMsg = d.status || "";
               let bytesStr = activeDownloadBytes;
+              let speedStr = activeDownloadSpeed;
               let pct = activeDownloadPct || 0;
 
               const isRuntimePhase = d.phase === "runtime" || /runtime|cudart|extracting|\.zip|llama\.cpp|stable-diffusion\.cpp/i.test(statusMsg);
               if (typeof d.total === "number" && d.total > 0 && typeof d.completed === "number") {
+                const nowMs = Date.now();
+                const deltaMs = nowMs - lastSpeedSampleTime;
+                if (d.completed < lastSpeedSampleBytes) {
+                  lastSpeedSampleBytes = d.completed;
+                  lastSpeedSampleTime = nowMs;
+                } else if (deltaMs >= 450 && d.completed > lastSpeedSampleBytes) {
+                  const bytesPerSec = ((d.completed - lastSpeedSampleBytes) * 1000) / deltaMs;
+                  if (bytesPerSec >= 1024 * 1024) {
+                    speedStr = `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+                  } else if (bytesPerSec >= 1024) {
+                    speedStr = `${Math.round(bytesPerSec / 1024)} KB/s`;
+                  }
+                  lastSpeedSampleBytes = d.completed;
+                  lastSpeedSampleTime = nowMs;
+                }
                 if (isRuntimePhase) {
                   pct = Math.max(pct, Math.max(1, Math.min(12, Math.round((d.completed / d.total) * 12))));
                   const completedMB = (d.completed / (1024 * 1024)).toFixed(1);
@@ -22550,9 +22592,10 @@ function startModelDownload(modelInfo, targetPath = "") {
               if (hasCompletedSuccess) {
                 pct = 100;
                 statusMsg = `Successfully installed ${modelName}!`;
+                speedStr = "";
               }
 
-              syncDownloadUI(pct, statusMsg, bytesStr, false);
+              syncDownloadUI(pct, statusMsg, bytesStr, false, speedStr);
 
               if (hasCompletedSuccess) {
                 handleDownloadSuccess(modelName);
@@ -25034,6 +25077,54 @@ function closeZeroKeyProviderPopover() {
   if (trigger) trigger.setAttribute("aria-expanded", "false");
 }
 
+function formatInlineHardwareSummary(data) {
+  const hw = (data && data.hardware) || {};
+  const parts = [];
+  if (hw.ram_total_gb) {
+    parts.push(`${Math.round(Number(hw.ram_total_gb))} GB RAM`);
+  }
+  if (hw.vram_total_gb && Number(hw.vram_total_gb) > 0) {
+    parts.push(`${Number(hw.vram_total_gb).toFixed(Number(hw.vram_total_gb) % 1 === 0 ? 0 : 1)} GB VRAM`);
+  } else if (Array.isArray(hw.gpus) && hw.gpus.length > 0) {
+    const m = String(hw.gpus[0]).match(/(\d+(?:\.\d+)?)\s*GB\s*VRAM/i);
+    if (m) parts.push(`${m[1]} GB VRAM`);
+  }
+  const freeGb = (data && data.models && data.models.storage && data.models.storage.free_gb)
+    ?? (hw.storage && hw.storage.free_gb);
+  if (freeGb !== undefined && freeGb !== null && Number(freeGb) > 0) {
+    parts.push(`${Math.round(Number(freeGb))} GB Free`);
+  }
+  if (parts.length === 0) {
+    return "";
+  }
+  return `Detected: ${parts.join(" · ")}`;
+}
+
+function resolveZeroKeySetupPreset(presetOrBtn) {
+  if (presetOrBtn && typeof presetOrBtn === "object" && presetOrBtn.model_name && presetOrBtn.provider_url) {
+    return presetOrBtn;
+  }
+  const cloudCfg = latestPreflightData && latestPreflightData.zero_key_cloud;
+  if (cloudCfg && cloudCfg.provider) {
+    const matched = ZERO_KEY_CLOUD_PRESETS.find((p) => p.id === cloudCfg.provider);
+    if (matched) return matched;
+  }
+  return ZERO_KEY_CLOUD_PRESETS[0];
+}
+
+async function activateZeroKeyCloudSetup(presetOrBtn) {
+  const preset = resolveZeroKeySetupPreset(presetOrBtn);
+  if (!isZeroKeyOnlineConsented(latestPreflightData)) {
+    if (typeof openOnlineConsentModalFn === "function") {
+      openOnlineConsentModalFn("zero_key_cloud", preset);
+    } else if (typeof openOnlineConsentModal === "function") {
+      openOnlineConsentModal("zero_key_cloud", preset);
+    }
+    return false;
+  }
+  return await activateZeroKeyPreset(preset, { silent: false });
+}
+
 function updateZeroKeySetupBanner() {
   const banner = document.getElementById("zero-key-setup-banner");
   if (!banner) return;
@@ -25041,6 +25132,11 @@ function updateZeroKeySetupBanner() {
   const subtitleEl = document.getElementById("zero-key-banner-subtitle");
   const setupBtn = document.getElementById("btn-banner-setup-local");
   const switchBtn = document.getElementById("btn-banner-switch-provider");
+  const hwRowEl = document.getElementById("zero-key-banner-hw-row");
+  const hwTextEl = document.getElementById("zero-key-banner-hw-text");
+  const recSepEl = document.getElementById("zero-key-banner-rec-sep");
+  const recModelEl = document.getElementById("zero-key-banner-rec-model");
+  const fitBadgeEl = document.getElementById("zero-key-banner-fit-badge");
 
   const hasLocalModels = Array.isArray(availableModels) && availableModels.length > 0;
   if (hasLocalModels) {
@@ -25050,27 +25146,101 @@ function updateZeroKeySetupBanner() {
     return;
   }
 
-  const isOffline = !isZeroKeyOnlineConsented(latestPreflightData);
+  const sessionDismissed = typeof preflightDismissed !== "undefined" && Boolean(preflightDismissed);
+  const downloadingNow = (typeof isModelDownloading !== "undefined" && Boolean(isModelDownloading))
+    || (typeof isDownloadPaused !== "undefined" && Boolean(isDownloadPaused));
+  if (sessionDismissed && !downloadingNow) {
+    banner.classList.add("hidden");
+    closeZeroKeyProviderPopover();
+    return;
+  }
 
+  const isOffline = !isZeroKeyOnlineConsented(latestPreflightData);
   const osGuidance = getOllamaOsGuidance(latestPreflightData);
+  const olRunning = Boolean(latestPreflightData && latestPreflightData.ollama && latestPreflightData.ollama.running);
+  const olInstalled = Boolean(latestPreflightData && latestPreflightData.ollama && latestPreflightData.ollama.installed);
+  const rec = (latestPreflightData && latestPreflightData.recommended_first_model) || null;
+  const hwSummary = formatInlineHardwareSummary(latestPreflightData);
+
+  if (hwRowEl) {
+    const showHw = Boolean(hwSummary || rec);
+    hwRowEl.classList.toggle("hidden", !showHw);
+    if (hwTextEl) {
+      hwTextEl.textContent = hwSummary;
+      hwTextEl.classList.toggle("hidden", !hwSummary);
+    }
+    if (recSepEl) {
+      recSepEl.classList.toggle("hidden", !(hwSummary && rec));
+    }
+    if (recModelEl) {
+      if (rec) {
+        recModelEl.textContent = `Recommended: ${rec.name || rec.tag} (${rec.size || "Compact"})`;
+        recModelEl.classList.remove("hidden");
+      } else {
+        recModelEl.textContent = "";
+        recModelEl.classList.add("hidden");
+      }
+    }
+    if (fitBadgeEl) {
+      fitBadgeEl.classList.remove("fit-full", "fit-partial", "fit-cpu");
+      if (rec) {
+        const tierClass = rec.fit_tier === "full" ? "fit-full" : (rec.fit_tier === "partial" ? "fit-partial" : "fit-cpu");
+        const fitLabel = rec.fit_label || (rec.fit_tier === "full" ? "Full GPU Fit" : (rec.fit_tier === "partial" ? "Partial GPU Offload" : "CPU Fit"));
+        fitBadgeEl.textContent = fitLabel;
+        fitBadgeEl.classList.add(tierClass);
+        fitBadgeEl.classList.remove("hidden");
+        if (typeof fitBadgeEl.setAttribute === "function") {
+          fitBadgeEl.setAttribute("title", rec.fit_reason || fitLabel);
+        }
+      } else {
+        fitBadgeEl.textContent = "";
+        fitBadgeEl.classList.add("hidden");
+      }
+    }
+  }
 
   if (isOffline) {
     banner.classList.remove("hidden");
     banner.classList.add("is-offline");
-    if (titleEl) {
-      titleEl.textContent = `Offline Mode — Local Ollama Required (${osGuidance.label})`;
-    }
-    if (subtitleEl) {
-      subtitleEl.textContent = `Local-only default is active. Install Ollama for ${osGuidance.label} to chat privately offline, or opt in to Online Mode to use zero-key cloud providers.`;
-    }
-    if (setupBtn) {
-      setupBtn.textContent = `Install Ollama (${osGuidance.label})`;
+    if (olRunning) {
+      if (titleEl) {
+        titleEl.textContent = `Offline Mode — Ready to Download Local AI (${osGuidance.label})`;
+      }
+      if (subtitleEl) {
+        subtitleEl.textContent = "Local-only default is active. Download your hardware-matched model in 1 click for private offline chat, or opt in to Online Mode to use zero-key cloud providers.";
+      }
+      if (setupBtn) {
+        setupBtn.textContent = rec ? `Download ${rec.name || rec.tag} (1-Click)` : "Download Local Model (1-Click)";
+      }
+    } else if (olInstalled) {
+      if (titleEl) {
+        titleEl.textContent = `Offline Mode — Local Ollama Stopped (${osGuidance.label})`;
+      }
+      if (subtitleEl) {
+        subtitleEl.textContent = `Local-only default is active. Ollama is installed on ${osGuidance.label} but not running — start Ollama for private offline chat, or opt in to Online Mode to use zero-key cloud providers.`;
+      }
+      if (setupBtn) {
+        setupBtn.textContent = "Start Ollama Engine";
+      }
+    } else {
+      if (titleEl) {
+        titleEl.textContent = `Offline Mode — Local Ollama Required (${osGuidance.label})`;
+      }
+      if (subtitleEl) {
+        subtitleEl.textContent = `Local-only default is active. Install Ollama for ${osGuidance.label} to chat privately offline, or opt in to Online Mode to use zero-key cloud providers.`;
+      }
+      if (setupBtn) {
+        setupBtn.textContent = `Install Ollama (${osGuidance.label})`;
+      }
     }
     if (switchBtn) {
       switchBtn.textContent = "Enable Online Cloud...";
       switchBtn.classList.remove("hidden");
     }
     closeZeroKeyProviderPopover();
+    if (downloadingNow && typeof syncInlineSetupDownloadUI === "function") {
+      syncInlineSetupDownloadUI(Boolean(typeof isDownloadPaused !== "undefined" && isDownloadPaused));
+    }
     return;
   }
 
@@ -25078,7 +25248,7 @@ function updateZeroKeySetupBanner() {
   try {
     isDismissed = localStorage.getItem(ZERO_KEY_BANNER_DISMISSED_KEY) === "1";
   } catch (_) {}
-  if (isDismissed) {
+  if (isDismissed && !downloadingNow) {
     banner.classList.add("hidden");
     closeZeroKeyProviderPopover();
     return;
@@ -25092,7 +25262,7 @@ function updateZeroKeySetupBanner() {
     && activeModel !== "auto"
     && (configuredCloud.some((cm) => cm.model_name === activeModel && !ZERO_KEY_CLOUD_PRESETS.some((p) => p.id === cm.provider)) || hasCustomPaidKey);
 
-  if (usingCustomNonZeroModel) {
+  if (usingCustomNonZeroModel && !downloadingNow) {
     banner.classList.add("hidden");
     closeZeroKeyProviderPopover();
     return;
@@ -25107,12 +25277,18 @@ function updateZeroKeySetupBanner() {
     subtitleEl.textContent = `No API key or download needed. Prompts route via ${displayPreset.name} (free cloud) until local Ollama is installed.`;
   }
   if (setupBtn) {
-    const olRunning = Boolean(latestPreflightData && latestPreflightData.ollama && latestPreflightData.ollama.running);
-    setupBtn.textContent = olRunning ? "Download Local Model" : "Set Up Local AI";
+    if (olRunning) {
+      setupBtn.textContent = rec ? `Download ${rec.name || rec.tag} (1-Click)` : "Download Local Model";
+    } else {
+      setupBtn.textContent = "Set Up Local AI";
+    }
   }
   if (switchBtn) {
     switchBtn.textContent = "Switch Provider";
     switchBtn.classList.remove("hidden");
+  }
+  if (downloadingNow && typeof syncInlineSetupDownloadUI === "function") {
+    syncInlineSetupDownloadUI(Boolean(typeof isDownloadPaused !== "undefined" && isDownloadPaused));
   }
 }
 
@@ -25121,6 +25297,7 @@ function setupZeroKeySetupBanner() {
   const switchBtn = document.getElementById("btn-banner-switch-provider");
   const popover = document.getElementById("zero-key-provider-popover");
   const dismissBtn = document.getElementById("btn-banner-dismiss");
+  const cancelDlBtn = document.getElementById("btn-inline-cancel-dl");
 
   if (setupBtn) {
     setupBtn.addEventListener("click", async () => {
@@ -25136,8 +25313,27 @@ function setupZeroKeySetupBanner() {
       } catch (_) {}
 
       if (pf && pf.ollama && pf.ollama.running && ((pf.models && pf.models.count) || 0) === 0) {
-        showToast("Downloading llama3.2:3b in the background — you can keep chatting while it installs.", "info", "Local AI Setup");
-        pullModel("llama3.2:3b");
+        const rec = pf.recommended_first_model || {
+          tag: "llama3.2:3b",
+          name: "llama3.2:3b",
+          size: "2.0 GB",
+          desc: "Hardware-matched local AI model.",
+        };
+        const targetTag = rec.tag || rec.name || "llama3.2:3b";
+        if (typeof startModelDownload === "function") {
+          startModelDownload({
+            tag: targetTag,
+            name: rec.name || targetTag,
+            size: rec.size || "2.0 GB",
+            desc: rec.desc || "Hardware-matched local AI model.",
+          });
+          if (typeof syncInlineSetupDownloadUI === "function") {
+            syncInlineSetupDownloadUI(false);
+          }
+        } else {
+          showToast(`Downloading ${targetTag} in the background — you can keep chatting while it installs.`, "info", "Local AI Setup");
+          pullModel(targetTag);
+        }
         return;
       }
 
@@ -25169,9 +25365,7 @@ function setupZeroKeySetupBanner() {
       e.stopPropagation();
       if (!isZeroKeyOnlineConsented(latestPreflightData)) {
         closeZeroKeyProviderPopover();
-        if (typeof openOnlineConsentModalFn === "function") {
-          openOnlineConsentModalFn("zero_key_cloud", ZERO_KEY_CLOUD_PRESETS[0]);
-        }
+        activateZeroKeyCloudSetup(ZERO_KEY_CLOUD_PRESETS[0]);
         return;
       }
       const willOpen = popover.classList.contains("hidden");
@@ -25194,11 +25388,24 @@ function setupZeroKeySetupBanner() {
     });
   }
 
+  if (cancelDlBtn) {
+    cancelDlBtn.addEventListener("click", () => {
+      if (typeof cancelActiveDownload === "function") {
+        cancelActiveDownload();
+      }
+    });
+  }
+
   if (dismissBtn) {
     dismissBtn.addEventListener("click", () => {
-      try {
-        localStorage.setItem(ZERO_KEY_BANNER_DISMISSED_KEY, "1");
-      } catch (_) {}
+      if (typeof preflightDismissed !== "undefined") {
+        preflightDismissed = true;
+      }
+      if (isZeroKeyOnlineConsented(latestPreflightData)) {
+        try {
+          localStorage.setItem(ZERO_KEY_BANNER_DISMISSED_KEY, "1");
+        } catch (_) {}
+      }
       const banner = document.getElementById("zero-key-setup-banner");
       if (banner) banner.classList.add("hidden");
       closeZeroKeyProviderPopover();
@@ -25273,7 +25480,116 @@ registerVisibilityListener((hidden) => {
   }
 });
 
-// 10. Startup Preflight Check (non-blocking; modal only opens on explicit user request)
+// 10. Startup Preflight Check & Inline Chat Onboarding
+const STARTER_PROMPTS = [
+  {
+    title: "Debug a code snippet",
+    desc: "Find the root cause and propose a clean fix",
+    prompt: "Debug a code snippet: Find the root cause and propose a clean fix",
+  },
+  {
+    title: "Summarize a document",
+    desc: "Extract key decisions, risks, and action items",
+    prompt: "Summarize a document: Extract key decisions, risks, and action items",
+  },
+  {
+    title: "Compare architectures",
+    desc: "Evaluate tradeoffs across performance and cost",
+    prompt: "Compare architectures: Evaluate tradeoffs across performance and cost",
+  },
+  {
+    title: "Draft a quick script",
+    desc: "Write a tested Python utility for local files",
+    prompt: "Draft a quick script: Write a tested Python utility for local files",
+  },
+];
+
+function buildStarterCardsHtml() {
+  const cards = STARTER_PROMPTS.map((item) => `
+    <button type="button" class="starter-prompt-card" data-prompt="${escapeHtml(item.prompt)}">
+      <span class="starter-prompt-title">${escapeHtml(item.title)}</span>
+      <span class="starter-prompt-desc">${escapeHtml(item.desc)}</span>
+    </button>
+  `).join("");
+  return `<div class="starter-prompts-grid" id="starter-prompts-grid" role="group" aria-label="Starter prompt suggestions">${cards}</div>`;
+}
+
+if (messagesList) {
+  messagesList.addEventListener("click", (e) => {
+    const card = e.target.closest(".starter-prompt-card");
+    if (!card || !chatInput) return;
+    const promptText = card.getAttribute("data-prompt") || "";
+    if (!promptText) return;
+    chatInput.value = promptText;
+    chatInput.dispatchEvent(new Event("input", { bubbles: true }));
+    chatInput.focus();
+    chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+  });
+}
+
+function dismissInlineSetupCard() {
+  preflightDismissed = true;
+  stopPreflightPolling();
+  resetInlineSetupDownloadUI("");
+  const banner = document.getElementById("zero-key-setup-banner");
+  if (banner) banner.classList.add("hidden");
+  closeZeroKeyProviderPopover();
+}
+
+function syncInlineSetupDownloadUI(isPaused = false) {
+  const banner = document.getElementById("zero-key-setup-banner");
+  if (!banner) return;
+  const actionsEl = banner.querySelector("#inline-setup-actions");
+  const progressEl = banner.querySelector("#inline-setup-progress");
+  const errorEl = banner.querySelector("#inline-setup-error");
+  if (!progressEl) return;
+
+  if (isModelDownloading || isDownloadPaused) {
+    banner.classList.remove("hidden");
+    if (actionsEl) actionsEl.classList.add("hidden");
+    if (errorEl) errorEl.classList.add("hidden");
+    progressEl.classList.remove("hidden");
+
+    const statusEl = banner.querySelector("#inline-setup-dl-status");
+    const pctEl = banner.querySelector("#inline-setup-dl-pct");
+    const barEl = banner.querySelector("#inline-setup-dl-bar");
+    const metaEl = banner.querySelector("#inline-setup-dl-meta");
+
+    const tag = activeDownloadingModelTag || "model";
+    if (statusEl) {
+      statusEl.textContent = activeDownloadStatus || (isPaused ? `Paused ${tag}` : `Downloading ${tag}...`);
+    }
+    if (pctEl) pctEl.textContent = `${activeDownloadPct}%`;
+    if (barEl) barEl.style.width = `${activeDownloadPct}%`;
+    if (metaEl) {
+      const metaParts = [];
+      if (activeDownloadBytes) metaParts.push(activeDownloadBytes);
+      if (activeDownloadSpeed) metaParts.push(activeDownloadSpeed);
+      metaEl.textContent = metaParts.join(" · ") || "Preparing...";
+    }
+  }
+}
+
+function resetInlineSetupDownloadUI(errorMsg = "") {
+  const banner = document.getElementById("zero-key-setup-banner");
+  if (!banner) return;
+  const actionsEl = banner.querySelector("#inline-setup-actions");
+  const progressEl = banner.querySelector("#inline-setup-progress");
+  const errorEl = banner.querySelector("#inline-setup-error");
+  if (progressEl) progressEl.classList.add("hidden");
+  if (actionsEl) actionsEl.classList.remove("hidden");
+  if (errorEl) {
+    if (errorMsg) {
+      errorEl.textContent = errorMsg;
+      errorEl.classList.remove("hidden");
+    } else {
+      errorEl.textContent = "";
+      errorEl.classList.add("hidden");
+    }
+  }
+}
+
+// Startup Preflight Check (non-blocking; modal only opens on explicit user request)
 async function checkStartupPreflight(deferModal = true) {
   try {
     const data = await fetchSystemPreflight();
@@ -25281,9 +25597,6 @@ async function checkStartupPreflight(deferModal = true) {
       latestPreflightData = data;
     }
     if (data.success && data.models) {
-      if (!deferModal && !preflightDismissed) {
-        showPreflightModal(data, true);
-      }
       availableModels = data.models.installed || [];
       renderInstalledModels(availableModels);
       populateModelSelectors(availableModels);
@@ -25440,17 +25753,22 @@ function showPreflightModal(data, forceOpen = false) {
     });
     startPreflightPolling();
   } else if (mdCount === 0) {
+    const rec = data.recommended_first_model || { tag: "llama3.2:3b", name: "llama3.2:3b", size: "2.0 GB", fit_label: "CPU Fit" };
     preflightActionBox.classList.remove("hidden");
-    preflightActionText.textContent = "No local models are currently installed. Download Meta Llama 3.2 3B (2.0 GB) in the background while you keep chatting.";
+    preflightActionText.textContent = `No local models are currently installed. Recommended for your hardware: ${rec.name || rec.tag} (${rec.size || "Compact"}) · ${rec.fit_label || "CPU Fit"}.`;
     preflightActionButtons.innerHTML = `
       <button type="button" class="btn btn-primary btn-sm" id="btn-preflight-pull-llama">
-        ${SVG_ICONS.cpu} Download llama3.2:3b (Recommended)
+        ${SVG_ICONS.cpu} Download ${escapeHtml(rec.name || rec.tag)} (Recommended)
       </button>
     `;
     document.getElementById("btn-preflight-pull-llama")?.addEventListener("click", () => {
       dismissPreflightModal();
-      showToast("Downloading llama3.2:3b in the background — chat remains usable.", "info", "Local AI Setup");
-      pullModel("llama3.2:3b");
+      startModelDownload({
+        tag: rec.tag || rec.name || "llama3.2:3b",
+        name: rec.name || rec.tag || "llama3.2:3b",
+        size: rec.size || "2.0 GB",
+        desc: rec.desc || "Hardware-matched local AI model.",
+      });
     });
     stopPreflightPolling();
   } else {
@@ -25468,7 +25786,7 @@ function showPreflightModal(data, forceOpen = false) {
     }
   }
 
-  if (!preflightDismissed) {
+  if (forceOpen || !preflightDismissed) {
     preflightModal.classList.remove("hidden");
   }
 }
