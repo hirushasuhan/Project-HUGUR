@@ -1671,6 +1671,24 @@ function evictToastEntry(entry) {
 }
 
 function showToast(message, type = "info", title = "", duration = null) {
+  const isAlert = type === "error" || type === "warning";
+  const defaultTitle = type === "success" ? "Success" :
+                       type === "error" ? "Error" :
+                       type === "warning" ? "Notice" : "Information";
+  const resolvedTitle = title || defaultTitle;
+  const resolvedMessage = String(message ?? "");
+  const announceText = resolvedTitle && resolvedMessage && !resolvedMessage.toLowerCase().startsWith(String(resolvedTitle).toLowerCase())
+    ? `${resolvedTitle}: ${resolvedMessage}`
+    : (resolvedMessage || resolvedTitle);
+
+  if (typeof window !== "undefined" && window.HugurA11y) {
+    if (isAlert && typeof window.HugurA11y.announceAlert === "function") {
+      window.HugurA11y.announceAlert(announceText);
+    } else if (!isAlert && typeof window.HugurA11y.announceStatus === "function") {
+      window.HugurA11y.announceStatus(announceText);
+    }
+  }
+
   if (!toastContainer) return;
 
   const DEFAULT_TOAST_DURATION_MS = 4000;
@@ -1700,12 +1718,6 @@ function showToast(message, type = "info", title = "", duration = null) {
                   type === "error" ? SVG_ICONS.alert :
                   type === "warning" ? SVG_ICONS.alert : SVG_ICONS.info;
 
-  const defaultTitle = type === "success" ? "Success" :
-                       type === "error" ? "Error" :
-                       type === "warning" ? "Notice" : "Information";
-
-  const resolvedTitle = title || defaultTitle;
-  const resolvedMessage = String(message ?? "");
   const key = `${type}|${resolvedTitle}|${resolvedMessage}`;
 
   const existing = activeToasts.get(key);
@@ -1738,9 +1750,13 @@ function showToast(message, type = "info", title = "", duration = null) {
 
   const toast = document.createElement("div");
   toast.className = `toast toast-${type}`;
+  if (typeof toast.setAttribute === "function") {
+    toast.setAttribute("role", isAlert ? "alert" : "status");
+    toast.setAttribute("aria-atomic", "true");
+  }
 
   toast.innerHTML = `
-    <div class="toast-icon">${iconSvg}</div>
+    <div class="toast-icon" aria-hidden="true">${iconSvg}</div>
     <div class="toast-body">
       <div class="toast-title">${escapeHtml(resolvedTitle)}</div>
       <div class="toast-msg">${escapeHtml(resolvedMessage)}</div>
@@ -1897,11 +1913,22 @@ function setupNavigation() {
 
   headerModelSelect.addEventListener("change", async (e) => {
     const selected = e.target.value;
-    const shouldPreload = isLocalModelName(selected);
+    const isOffline = Boolean(typeof toggleInternet !== "undefined" && toggleInternet && !toggleInternet.checked);
+    const selectedOpt = Array.from(headerModelSelect.options || []).find((opt) => opt.value === selected);
+    const cloudProviders = (typeof window !== "undefined" && Array.isArray(window.__cloudProviders)) ? window.__cloudProviders : [];
+    const configuredCloud = (typeof window !== "undefined" && Array.isArray(window.__configuredCloudModels)) ? window.__configuredCloudModels : [];
+    const isCloudModel = cloudProviders.some((p) => Array.isArray(p.models) && p.models.includes(selected))
+      || configuredCloud.some((cm) => cm && cm.model_name === selected);
+    if (isOffline && (isCloudModel || Boolean(selectedOpt && selectedOpt.disabled))) {
+      headerModelSelect.value = activeModel || "auto";
+      showToast("Cloud models are disabled while Offline Air-Gap Mode is active.", "warning", "Offline Mode");
+      return;
+    }
+    const shouldPreload = typeof isLocalModelName === "function" ? isLocalModelName(selected) : false;
     try {
       if (shouldPreload) {
         _pendingPreloadModel = selected;
-        updateModelTriggerStatusBadge();
+        if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
       } else {
         _pendingPreloadModel = null;
       }
@@ -1913,7 +1940,7 @@ function setupNavigation() {
       const data = await res.json();
       if (data.success) {
         activeModel = selected;
-        updateTriggerLabel(selected);
+        if (typeof updateTriggerLabel === "function") updateTriggerLabel(selected);
         updateChatPlaceholderForActiveModel();
         updateVirtualModelsBarActive(selected);
         document.querySelectorAll(".phub-model-pill").forEach((pill) => {
@@ -1923,21 +1950,21 @@ function setupNavigation() {
         });
         if (data.preloading) {
           _pendingPreloadModel = data.loading_model || selected;
-          updateModelTriggerStatusBadge();
-          triggerActiveMemoryPolling(true);
+          if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
+          if (typeof triggerActiveMemoryPolling === "function") triggerActiveMemoryPolling(true);
           showToast(`Loading ${selected} into GPU memory...`, "info", "Preloading Model");
         } else {
           _pendingPreloadModel = null;
-          updateModelTriggerStatusBadge();
+          if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
           showToast(`Switched active model to ${selected}`, "success", "Model Changed");
         }
       } else {
         _pendingPreloadModel = null;
-        updateModelTriggerStatusBadge();
+        if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
       }
     } catch (err) {
       _pendingPreloadModel = null;
-      updateModelTriggerStatusBadge();
+      if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
       console.error("Failed to switch model:", err);
       showToast(`Failed to switch model: ${err.message}`, "error");
     }
@@ -2523,7 +2550,7 @@ function isImageModelName(modelName) {
 
 function switchToBestChatModel() {
   if (!headerModelSelect) return;
-  const opts = Array.from(headerModelSelect.options);
+  const opts = Array.from(headerModelSelect.options).filter((o) => !o.disabled);
   const preferred = opts.find((o) => o.value && !isImageModelName(o.value) && !o.value.startsWith("auto") && o.value !== "fusion")
     || opts.find((o) => o.value === "auto" || o.value === "auto:smart")
     || opts.find((o) => o.value && !isImageModelName(o.value));
@@ -5970,7 +5997,7 @@ function renderChatHistorySidebar() {
     item.className = `chat-history-item ${isActive ? "active" : ""}`;
 
     item.innerHTML = `
-      <button type="button" class="chat-history-item-content chat-history-select-btn" title="${escapeHtml(sessionTitle)}" ${isActive ? 'aria-current="page"' : ""}>
+      <button type="button" class="chat-history-item-content chat-history-select-btn" title="${escapeHtml(sessionTitle)}" aria-current="${isActive ? "true" : "false"}">
         <svg class="chat-history-item-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
         </svg>
@@ -5987,7 +6014,7 @@ function renderChatHistorySidebar() {
       </div>
     `;
 
-    const btnSelect = item.querySelector(".chat-history-select-btn");
+    const btnSelect = item.querySelector(".chat-history-item-content") || item.querySelector(".chat-history-select-btn");
     btnSelect?.addEventListener("click", () => switchChatSession(session.id));
     const btnDel = item.querySelector(".btn-delete-session");
     btnDel?.addEventListener("click", (e) => deleteChatSession(session.id, e));
@@ -6347,6 +6374,9 @@ function setupChat() {
 // -----------------------------------------------------------------------------
 
 function setSendButtonState(state) {
+  if (messagesList && typeof messagesList.setAttribute === "function") {
+    messagesList.setAttribute("aria-busy", state === "generating" ? "true" : "false");
+  }
   if (!btnSend) return;
   if (state === "generating") {
     btnSend.classList.add("btn-stop-mode");
@@ -6466,8 +6496,14 @@ function continueFromPartialResponse(partialText, originalPrompt = "") {
 }
 
 function renderGenerationStopped(id, userPrompt = "", opts = {}) {
+  if (messagesList && typeof messagesList.setAttribute === "function") {
+    messagesList.setAttribute("aria-busy", "false");
+  }
   const msg = opts.msgEl || document.getElementById(id);
   if (!msg) return;
+  if (typeof msg.setAttribute === "function") {
+    msg.setAttribute("aria-busy", "false");
+  }
   if (opts.turnMeta && typeof applyTurnMetaAttributes === "function") {
     applyTurnMetaAttributes(msg, opts.turnMeta);
   }
@@ -6756,6 +6792,18 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       }
       chatHistory.push({ role: "user", content: promptToSend });
       chatHistory.push({ role: "assistant", content: data.response || `[Action Completed]` });
+      if (messagesList && typeof messagesList.setAttribute === "function") {
+        messagesList.setAttribute("aria-busy", "false");
+      }
+      if (window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+        window.HugurA11y.announceStatus(
+          data.is_image
+            ? "Assistant generated an image."
+            : data.is_team
+              ? "AI Team response complete."
+              : "Assistant reply complete."
+        );
+      }
       const willSyncDag = Array.isArray(data.dag_active_path) && data.dag_active_path.length > 0 && activeSessionId === targetSessionId && !isSessionGenerating(targetSessionId);
       saveTurnToSessionById(targetSessionId, userMsgRecord, assistantMsgRecord, { skipSave: willSyncDag });
       if (Array.isArray(data.dag_active_path) && data.dag_active_path.length > 0) {
@@ -7148,6 +7196,13 @@ function renderStreamingJobPreview(jobInfo) {
     !!(jobInfo.streamText && messagesList) &&
     (messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight) < 220;
 
+  if (messagesList && typeof messagesList.setAttribute === "function") {
+    messagesList.setAttribute("aria-busy", "true");
+  }
+  if (typeof botMsgEl.setAttribute === "function") {
+    botMsgEl.setAttribute("aria-busy", "true");
+  }
+
   let statusLine = body.querySelector(".loading-status-line");
   if (statusLine && jobInfo.lastPhase) {
     const noteEl = statusLine.querySelector(".status-note-text");
@@ -7246,6 +7301,7 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
       res.user_turn_id || null
     );
     const botMsgEl = document.getElementById(jobInfo.botMsgId);
+    if (botMsgEl) botMsgEl.setAttribute("aria-busy", "false");
     if (!botMsgEl) {
       const curSes = chatSessions.find((s) => s.id === activeSessionId);
       if (curSes) loadSessionMessages(curSes);
@@ -7300,6 +7356,15 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
       }
     }
     syncSendButtonForActiveSession();
+    if (window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+      window.HugurA11y.announceStatus(
+        res.is_image
+          ? "Assistant generated an image."
+          : res.is_team
+            ? "AI Team response complete."
+            : "Assistant reply complete."
+      );
+    }
     if (Array.isArray(res.dag_active_path) && res.dag_active_path.length > 0) {
       applyDagTreeToUi(jobInfo.targetSessionId, {
         active_topic_id: res.topic_routing?.topic_id || activeDagState.activeTopicId,
@@ -7950,11 +8015,6 @@ function initChatInteractiveDock() {
   dock._wired = true;
 
   dismissBtn?.addEventListener("click", hideChatInteractiveDock);
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !dock.classList.contains("hidden")) {
-      hideChatInteractiveDock();
-    }
-  });
   form?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const val = (input?.value || "").trim();
@@ -9020,7 +9080,7 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
   if (data.saved_files && data.saved_files.length > 0) {
     filesHtml = `
       <div class="chat-team-files-list">
-        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
+        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}" aria-current="${f === currentOpenFile ? "true" : "false"}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
       </div>
     `;
   }
@@ -9181,6 +9241,7 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename, optio
     </div>
   `;
 
+  const imgBtnEl = body.querySelector(".generated-chat-image-btn");
   const imgEl = body.querySelector(".generated-chat-image");
   if (imgEl) {
     imgEl.alt = String(prompt || "");
@@ -9188,15 +9249,13 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename, optio
       imgEl.src = safeDataUrl;
     }
   }
-  const btnOpenImg = body.querySelector(".generated-chat-image-btn");
-  if (btnOpenImg) {
-    if (safeDataUrl) {
-      btnOpenImg.addEventListener("click", () => {
-        window.open(safeDataUrl, "_blank");
-      });
-    } else {
-      btnOpenImg.disabled = true;
-    }
+  const openTarget = imgBtnEl || imgEl;
+  if (openTarget && safeDataUrl) {
+    openTarget.addEventListener("click", () => {
+      window.open(safeDataUrl, "_blank");
+    });
+  } else if (imgBtnEl && !safeDataUrl) {
+    imgBtnEl.disabled = true;
   }
   const btnSaveImg = body.querySelector(".btn-download-image");
   if (btnSaveImg) {
@@ -9243,12 +9302,19 @@ function formatFriendlyChatError(rawErr) {
 }
 
 function updateAssistantError(id, errText, promptForRetry = "") {
+  if (messagesList && typeof messagesList.setAttribute === "function") {
+    messagesList.setAttribute("aria-busy", "false");
+  }
   const msg = document.getElementById(id);
   if (!msg) return;
+  msg.setAttribute("aria-busy", "false");
   const body = msg.querySelector(".msg-body");
   body.classList.remove("loading-indicator");
   const p = promptForRetry || lastSentPrompt;
   const friendly = formatFriendlyChatError(errText);
+  if (window.HugurA11y && typeof window.HugurA11y.announceAlert === "function") {
+    window.HugurA11y.announceAlert(`Assistant error: ${friendly}`);
+  }
   body.innerHTML = `
     <div class="friendly-error-card">
       <p class="error-text">${escapeHtml(friendly)}</p>
@@ -10529,14 +10595,13 @@ function renderFileTree(files, basePath) {
   files.forEach((f) => {
     const relPath = typeof f === "string" ? f : (f.relative_path || f.name);
     const displayName = typeof f === "string" ? f : (f.relative_path || f.name);
-    const isActiveFile = relPath === currentOpenFile;
+    const isCurrent = relPath === currentOpenFile;
     const item = document.createElement("button");
     item.type = "button";
-    item.className = `file-item ${isActiveFile ? "active" : ""}`;
+    item.className = `file-item ${isCurrent ? "active" : ""}`;
     item.title = relPath;
-    if (isActiveFile) {
-      item.setAttribute("aria-current", "true");
-    }
+    item.dataset.relPath = relPath;
+    item.setAttribute("aria-current", isCurrent ? "true" : "false");
     item.innerHTML = `${SVG_ICONS.file} <span class="font-mono-target">${escapeHtml(displayName)}</span>`;
     item.addEventListener("click", () => openProjectFile(basePath, relPath, item));
     fragment.appendChild(item);
@@ -10549,17 +10614,17 @@ async function openProjectFile(basePath, filename, itemElem) {
   if (!basePath || !filename) return;
   const relFile = typeof filename === "string" ? filename : (filename.relative_path || filename.name);
 
-  let activeEl = itemElem || null;
+  let targetElem = itemElem || null;
   document.querySelectorAll(".file-item").forEach(el => {
     el.classList.remove("active");
-    el.removeAttribute("aria-current");
-    if (!activeEl && el.title === relFile) {
-      activeEl = el;
+    el.setAttribute("aria-current", "false");
+    if (!targetElem && ((el.dataset && el.dataset.relPath === relFile) || el.title === relFile)) {
+      targetElem = el;
     }
   });
-  if (activeEl) {
-    activeEl.classList.add("active");
-    activeEl.setAttribute("aria-current", "true");
+  if (targetElem) {
+    targetElem.classList.add("active");
+    targetElem.setAttribute("aria-current", "true");
   }
 
   currentOpenFile = relFile;
@@ -15382,7 +15447,6 @@ function setupModels() {
   const btnPagePauseDownload = document.getElementById("btn-page-pause-download");
   const btnExpandDownloadModal = document.getElementById("btn-expand-download-modal");
   const headerDownloadingPill = document.getElementById("header-downloading-pill");
-  const floatingDownloadWidget = document.getElementById("floating-download-widget");
   const btnFloatingOpen = document.getElementById("btn-floating-open");
   const btnFloatingPause = document.getElementById("btn-floating-pause");
   const btnModelsStripPause = document.getElementById("btn-models-strip-pause");
@@ -16272,17 +16336,42 @@ function syncDownloadUI(pct, statusText, bytesText, isPaused = false, speedText 
   if (speedText !== undefined) activeDownloadSpeed = speedText;
 
   const tag = activeDownloadingModelTag || "Model";
+  const pctNum = Math.max(0, Math.min(100, Math.round(Number(activeDownloadPct) || 0)));
+  const progressValueText = isPaused
+    ? `Paused at ${pctNum}%${activeDownloadBytes ? ` (${activeDownloadBytes})` : ""}`
+    : `${pctNum}%${activeDownloadBytes ? ` (${activeDownloadBytes})` : ""}`;
+  const applyProgressA11y = (trackEl, label) => {
+    if (!trackEl) return;
+    if (window.HugurA11y && typeof window.HugurA11y.setProgressBar === "function") {
+      window.HugurA11y.setProgressBar(trackEl, {
+        value: pctNum,
+        min: 0,
+        max: 100,
+        valueText: progressValueText,
+        label,
+      });
+    } else {
+      trackEl.setAttribute("role", "progressbar");
+      trackEl.setAttribute("aria-valuemin", "0");
+      trackEl.setAttribute("aria-valuemax", "100");
+      trackEl.setAttribute("aria-valuenow", String(pctNum));
+      trackEl.setAttribute("aria-valuetext", progressValueText);
+      trackEl.setAttribute("aria-label", label);
+    }
+  };
 
   // 1. Modal Elements
   const statusEl = document.getElementById("install-modal-status-text");
   const pctEl = document.getElementById("install-modal-pct-text");
   const barEl = document.getElementById("install-modal-progress-bar");
+  const modalTrackEl = document.getElementById("install-modal-progress-track") || barEl?.parentElement;
   const bytesEl = document.getElementById("install-modal-bytes-text");
   const pauseBtn = document.getElementById("btn-pause-install-download");
 
   if (statusEl && activeDownloadStatus) statusEl.textContent = activeDownloadStatus;
   if (pctEl) pctEl.textContent = `${activeDownloadPct}%`;
   if (barEl) barEl.style.width = `${activeDownloadPct}%`;
+  applyProgressA11y(modalTrackEl, `Downloading ${tag}`);
   if (bytesEl && activeDownloadBytes) bytesEl.textContent = activeDownloadBytes;
 
   const playSvg = `<svg class="btn-icon-xs" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>`;
@@ -16313,6 +16402,10 @@ function syncDownloadUI(pct, statusText, bytesText, isPaused = false, speedText 
     if (floatingName) floatingName.textContent = isPaused ? `⏸ Paused: ${tag}` : `Downloading ${tag}`;
     if (floatingPct) floatingPct.textContent = `${activeDownloadPct}%`;
     if (floatingBar) floatingBar.style.width = `${activeDownloadPct}%`;
+    applyProgressA11y(
+      document.getElementById("floating-download-progress-track") || floatingBar?.parentElement,
+      `Background download progress for ${tag}`
+    );
     if (floatingBytes) floatingBytes.textContent = activeDownloadBytes;
     if (floatingPauseBtn) {
       floatingPauseBtn.classList.toggle("paused", !!isPaused);
@@ -16346,6 +16439,10 @@ function syncDownloadUI(pct, statusText, bytesText, isPaused = false, speedText 
     if (stripTitle) stripTitle.textContent = isPaused ? `⏸ Paused: ${tag}` : `Downloading ${tag}`;
     if (stripStatus) stripStatus.textContent = activeDownloadStatus || "In progress...";
     if (stripBar) stripBar.style.width = `${activeDownloadPct}%`;
+    applyProgressA11y(
+      document.getElementById("models-strip-progress-track") || stripBar?.parentElement,
+      `Model download progress for ${tag}`
+    );
     if (stripPct) stripPct.textContent = `${activeDownloadPct}%`;
     if (stripBytes) stripBytes.textContent = activeDownloadBytes;
     if (stripPauseBtn) {
@@ -16374,11 +16471,24 @@ function syncDownloadUI(pct, statusText, bytesText, isPaused = false, speedText 
   // 6. Pull input progress on main page
   if (pullProgressContainer) pullProgressContainer.classList.remove("hidden");
   if (pullProgressBar) pullProgressBar.style.width = `${activeDownloadPct}%`;
+  applyProgressA11y(
+    document.getElementById("pull-progress-track") || pullProgressBar?.parentElement,
+    `Custom model download progress for ${tag}`
+  );
   if (pullPercentText) pullPercentText.textContent = `${activeDownloadPct}%`;
   if (pullStatusText && activeDownloadStatus) pullStatusText.textContent = activeDownloadStatus;
 
   // 7. Inline chat first-run setup card progress
   syncInlineSetupDownloadUI(isPaused);
+
+  // Announce only major milestones (paused, 25%, 50%, 75%) so rapid 1% ticks do not flood speech.
+  if (window.HugurA11y && typeof window.HugurA11y.announceProgressMilestone === "function" && isModelDownloading) {
+    window.HugurA11y.announceProgressMilestone(`model-download:${tag}`, {
+      label: `Downloading ${tag}`,
+      status: isPaused ? "paused" : "progress",
+      pct: pctNum,
+    });
+  }
 }
 
 function hideDownloadWidgets() {
@@ -17499,6 +17609,15 @@ function handleDownloadSuccess(modelName) {
   activeDownloadPct = 100;
   activeDownloadSpeed = "";
 
+  if (window.HugurA11y && typeof window.HugurA11y.announceProgressMilestone === "function") {
+    window.HugurA11y.announceProgressMilestone(`model-download:${modelName || "Model"}`, {
+      label: `Downloading ${modelName || "Model"}`,
+      status: "completed",
+      pct: 100,
+      silent: true,
+    });
+  }
+
   syncDownloadUI(100, `Successfully installed ${modelName}!`, activeDownloadBytes, false, "");
 
   const confirmLabel = document.getElementById("btn-confirm-install-label");
@@ -17571,10 +17690,20 @@ function formatDownloadError(rawError) {
 }
 
 function handleDownloadFailure(errorMsg) {
+  const failedTag = activeDownloadingModelTag || "Model";
   isModelDownloading = false;
   isDownloadPaused = false;
   activeDownloadingModelTag = null;
   activeDownloadAbortController = null;
+
+  if (window.HugurA11y && typeof window.HugurA11y.announceProgressMilestone === "function") {
+    window.HugurA11y.announceProgressMilestone(`model-download:${failedTag}`, {
+      label: `Downloading ${failedTag}`,
+      status: "failed",
+      pct: activeDownloadPct,
+      silent: true,
+    });
+  }
 
   const friendlyError = formatDownloadError(errorMsg);
   activeDownloadSpeed = "";
@@ -17612,6 +17741,19 @@ function startModelDownload(modelInfo, targetPath = "") {
   activeDownloadSpeed = "";
   let lastSpeedSampleTime = Date.now();
   let lastSpeedSampleBytes = 0;
+
+  if (window.HugurA11y) {
+    if (typeof window.HugurA11y.resetProgressMilestones === "function") {
+      window.HugurA11y.resetProgressMilestones(`model-download:${modelName}`);
+    }
+    if (typeof window.HugurA11y.announceProgressMilestone === "function") {
+      window.HugurA11y.announceProgressMilestone(`model-download:${modelName}`, {
+        label: `Downloading ${modelName}`,
+        status: "started",
+        pct: 0,
+      });
+    }
+  }
 
   const progressSec = document.getElementById("install-modal-progress-section");
   const targetEl = document.getElementById("install-modal-save-target");
@@ -18739,13 +18881,19 @@ function setupWebSearch() {
     if (!q) return;
     toolSearchQuery.value = q;
     const statusTag = document.getElementById("search-status-tag");
-    if (statusTag) statusTag.textContent = "Searching...";
+    if (statusTag) {
+      window.HugurA11y?.setStatusBanner?.(statusTag, { isError: false });
+      statusTag.textContent = "Searching...";
+    }
     searchResultBox.innerHTML = `<div class="text-muted">Searching live internet & Wikipedia for "${escapeHtml(q)}"...</div>`;
 
     try {
       const res = await fetch(`${API_BASE}/api/search?q=${encodeURIComponent(q)}`);
       const data = await res.json();
-      if (statusTag) statusTag.textContent = "Complete";
+      if (statusTag) {
+        window.HugurA11y?.setStatusBanner?.(statusTag, { isError: false });
+        statusTag.textContent = "Complete";
+      }
 
       if (data.results && Array.isArray(data.results) && data.results.length > 0) {
         searchResultBox.innerHTML = data.results.map((r, i) => `
@@ -18761,7 +18909,14 @@ function setupWebSearch() {
         searchResultBox.textContent = "No verified web results found for this query.";
       }
     } catch (err) {
-      if (statusTag) statusTag.textContent = "Error";
+      if (statusTag) {
+        window.HugurA11y?.setStatusBanner?.(statusTag, {
+          isError: true,
+          announce: true,
+          message: `Search error: ${err.message}`,
+        });
+        statusTag.textContent = "Error";
+      }
       searchResultBox.textContent = `Search error: ${err.message}`;
     }
   }
@@ -19250,7 +19405,10 @@ function setupHumanizerTool() {
       return;
     }
     setHumanizerBusy(true, "detect");
-    if (statusEl) statusEl.textContent = `Extracting ${file.name}...`;
+    if (statusEl) {
+      window.HugurA11y?.setStatusBanner?.(statusEl, { isError: false });
+      statusEl.textContent = `Extracting ${file.name}...`;
+    }
     try {
       const base64 = await new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -19279,7 +19437,10 @@ function setupHumanizerTool() {
       if (noteBar) noteBar.textContent = `Extracted ${Number(data.char_count || 0)} characters from ${file.name}. Click Detect AI, Grammar, Plagiarism, or Humanize Text.`;
       showToast(`Extracted text from ${file.name}`, "success", "Document Loaded");
     } catch (err) {
-      if (statusEl) statusEl.textContent = "Error";
+      if (statusEl) {
+        window.HugurA11y?.setStatusBanner?.(statusEl, { isError: true });
+        statusEl.textContent = "Error";
+      }
       showToast(`Could not extract file: ${err.message}`, "error", "File Upload");
     } finally {
       if (fileInputEl) fileInputEl.value = "";
@@ -19324,7 +19485,10 @@ function setupHumanizerTool() {
     }
     const tone = document.getElementById("humanizer-tone-select")?.value || "standard";
     setHumanizerBusy(true, "grammar");
-    if (statusEl) statusEl.textContent = "Checking grammar...";
+    if (statusEl) {
+      window.HugurA11y?.setStatusBanner?.(statusEl, { isError: false });
+      statusEl.textContent = "Checking grammar...";
+    }
     try {
       const res = await fetch(`${API_BASE}/api/tools/grammar`, {
         method: "POST",
@@ -19338,7 +19502,10 @@ function setupHumanizerTool() {
       if (statusEl) statusEl.textContent = `Grammar ${data.grammar_score}% (${data.issue_count} issue(s))`;
       if (noteBar) noteBar.textContent = `Checked ${targetKind} grammar: ${data.verdict} (${data.grammar_score}%).`;
     } catch (err) {
-      if (statusEl) statusEl.textContent = "Error";
+      if (statusEl) {
+        window.HugurA11y?.setStatusBanner?.(statusEl, { isError: true });
+        statusEl.textContent = "Error";
+      }
       showToast(`Grammar check failed: ${err.message}`, "error");
     } finally {
       setHumanizerBusy(false);
@@ -19356,7 +19523,10 @@ function setupHumanizerTool() {
       return;
     }
     setHumanizerBusy(true, "plagiarism");
-    if (statusEl) statusEl.textContent = "Scanning originality & web matches...";
+    if (statusEl) {
+      window.HugurA11y?.setStatusBanner?.(statusEl, { isError: false });
+      statusEl.textContent = "Scanning originality & web matches...";
+    }
     try {
       const res = await fetch(`${API_BASE}/api/tools/plagiarism`, {
         method: "POST",
@@ -19374,7 +19544,10 @@ function setupHumanizerTool() {
       if (statusEl) statusEl.textContent = `Originality ${data.originality_score}% (${data.similarity_percent}% overlap)`;
       if (noteBar) noteBar.textContent = data.status_note || `Originality: ${data.originality_score}%`;
     } catch (err) {
-      if (statusEl) statusEl.textContent = "Error";
+      if (statusEl) {
+        window.HugurA11y?.setStatusBanner?.(statusEl, { isError: true });
+        statusEl.textContent = "Error";
+      }
       showToast(`Plagiarism check failed: ${err.message}`, "error");
     } finally {
       setHumanizerBusy(false);
@@ -19392,8 +19565,14 @@ function setupHumanizerTool() {
       return;
     }
     setHumanizerBusy(true, "detect");
-    if (statusEl) statusEl.textContent = "Analyzing...";
-    if (noteBar) noteBar.textContent = "Running PyOD stylometry, ZipPy entropy & Ollama log-probability detector...";
+    if (statusEl) {
+      window.HugurA11y?.setStatusBanner?.(statusEl, { isError: false });
+      statusEl.textContent = "Analyzing...";
+    }
+    if (noteBar) {
+      window.HugurA11y?.setStatusBanner?.(noteBar, { isError: false });
+      noteBar.textContent = "Running PyOD stylometry, ZipPy entropy & Ollama log-probability detector...";
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 90000);
     try {
@@ -19417,8 +19596,14 @@ function setupHumanizerTool() {
       document.querySelector('.humanizer-subtab[data-hm-tab="heatmap"]')?.click();
     } catch (err) {
       const msg = err?.name === "AbortError" ? "Detection timed out after 90s." : (err?.message || "Unknown error");
-      if (statusEl) statusEl.textContent = "Error";
-      if (noteBar) noteBar.textContent = `Error: ${msg}`;
+      if (statusEl) {
+        window.HugurA11y?.setStatusBanner?.(statusEl, { isError: true });
+        statusEl.textContent = "Error";
+      }
+      if (noteBar) {
+        window.HugurA11y?.setStatusBanner?.(noteBar, { isError: true });
+        noteBar.textContent = `Error: ${msg}`;
+      }
       showToast(`AI Detection failed: ${msg}`, "error");
     } finally {
       clearTimeout(timer);
@@ -19524,14 +19709,26 @@ function setupHumanizerTool() {
       if (data.paraphrase_originality) notes.push(`Originality vs Source: ${data.paraphrase_originality.originality_score}%`);
       if (wm > 0) notes.push(`Scrubbed ${wm} hidden watermark(s)`);
       if (data.fallback_note) notes.push(data.fallback_note);
-      if (noteBar) noteBar.textContent = notes.join(" · ");
-      if (statusEl) statusEl.textContent = `Complete (${beforeProb}% → ${data.after?.ai_probability}% AI)`;
+      if (noteBar) {
+        window.HugurA11y?.setStatusBanner?.(noteBar, { isError: false });
+        noteBar.textContent = notes.join(" · ");
+      }
+      if (statusEl) {
+        window.HugurA11y?.setStatusBanner?.(statusEl, { isError: false });
+        statusEl.textContent = `Complete (${beforeProb}% → ${data.after?.ai_probability}% AI)`;
+      }
     } catch (err) {
       const msg = err?.name === "AbortError"
         ? "Request timed out after 180s. Try shorter paragraphs or Deterministic mode."
         : (err?.message || "Unknown error");
-      if (statusEl) statusEl.textContent = "Error";
-      if (noteBar) noteBar.textContent = `Error: ${msg}`;
+      if (statusEl) {
+        window.HugurA11y?.setStatusBanner?.(statusEl, { isError: true });
+        statusEl.textContent = "Error";
+      }
+      if (noteBar) {
+        window.HugurA11y?.setStatusBanner?.(noteBar, { isError: true });
+        noteBar.textContent = `Error: ${msg}`;
+      }
       showToast(`Humanization failed: ${msg}`, "error");
     } finally {
       tickTimer.stop();
@@ -21950,7 +22147,8 @@ function openSoftwareUpdateModal() {
     let htmlNotes = escapeHtml(relNotes)
       .replace(/### (.*)/g, '<h4 style="font-size: 13px; font-weight: 600; margin: 6px 0; color: var(--text-normal);">$1</h4>')
       .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-      .replace(/^- (.*)/gm, '<li style="margin-left: 18px; margin-bottom: 4px; color: var(--text-dim);">$1</li>');
+      .replace(/^- (.*)/gm, '<li style="margin-left: 18px; margin-bottom: 4px; color: var(--text-dim);">$1</li>')
+      .replace(/(?:<li[^>]*>[\s\S]*?<\/li>\s*)+/g, (match) => `<ul style="margin: 4px 0 8px 0; padding: 0;">${match}</ul>`);
     notesEl.innerHTML = htmlNotes;
   }
 
@@ -22238,6 +22436,24 @@ async function startSoftwareUpdateDownload(options = {}) {
   if (metricsLabel) metricsLabel.textContent = "Connecting to update server... (3%)";
   if (modalMetrics) modalMetrics.textContent = "Connecting to update server...";
 
+  const updateLabel = `HUGUR Studio update v${targetVer} download progress`;
+  const initUpdateProgressA11y = (trackEl) => {
+    if (!trackEl) return;
+    if (window.HugurA11y && typeof window.HugurA11y.setProgressBar === "function") {
+      window.HugurA11y.setProgressBar(trackEl, {
+        value: 3,
+        min: 0,
+        max: 100,
+        valueText: "3% — Connecting to update server",
+        label: updateLabel,
+      });
+    }
+  };
+  initUpdateProgressA11y(document.getElementById("floating-update-progress-track") || floatingBar?.parentElement);
+  initUpdateProgressA11y(document.getElementById("update-progress-track") || progressBar?.parentElement);
+  initUpdateProgressA11y(document.getElementById("modal-update-progress-track") || modalProgressBar?.parentElement);
+  window.HugurA11y?.resetProgressMilestones?.(`software-update:${targetVer}`);
+
   // Reset pause state
   isSoftwareUpdatePaused = false;
   updatePauseUI(false);
@@ -22333,10 +22549,37 @@ function applySoftwareUpdateState(state, currentVersion) {
   const speed = state.speed_mbps ? `${state.speed_mbps} MB/s` : "Normal";
   const targetVer = state.target_version || (currentCachedUpdate?.latest_version) || "1.4.0-beta.1";
 
+  const pctRounded = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+
   if (!isHidden) {
     if (progressBar) progressBar.style.width = `${pct}%`;
     if (modalProgressBar) modalProgressBar.style.width = `${pct}%`;
     if (floatingBar) floatingBar.style.width = `${Math.max(pct, 2)}%`;
+
+    const updateLabel = `HUGUR Studio update v${targetVer} download progress`;
+    const updateValText = state.status === "paused"
+      ? `Paused at ${pctRounded}% (${mbDownloaded} MB / ${dispTotal} MB)`
+      : state.status === "verifying"
+        ? `Verifying cryptographic signatures (${pctRounded}%)`
+        : state.status === "ready"
+          ? "100% — Ready to install"
+          : `${pctRounded}% (${mbDownloaded} MB / ${dispTotal} MB)`;
+    const syncUpdateTrackA11y = (trackEl, val) => {
+      if (!trackEl) return;
+      if (window.HugurA11y && typeof window.HugurA11y.setProgressBar === "function") {
+        window.HugurA11y.setProgressBar(trackEl, {
+          value: val,
+          min: 0,
+          max: 100,
+          valueText: updateValText,
+          label: updateLabel,
+        });
+      }
+    };
+    const effectivePct = state.status === "ready" ? 100 : pctRounded;
+    syncUpdateTrackA11y(document.getElementById("floating-update-progress-track") || floatingBar?.parentElement, effectivePct);
+    syncUpdateTrackA11y(document.getElementById("update-progress-track") || progressBar?.parentElement, effectivePct);
+    syncUpdateTrackA11y(document.getElementById("modal-update-progress-track") || modalProgressBar?.parentElement, effectivePct);
 
     const metricsText = `${mbDownloaded} MB / ${dispTotal} MB (${pct}%) • ${speed}`;
     if (metricsLabel) metricsLabel.textContent = metricsText;
@@ -22353,6 +22596,11 @@ function applySoftwareUpdateState(state, currentVersion) {
       if (floatingTitle) floatingTitle.textContent = `⏸ Paused: HUGUR v${targetVer}`;
       if (headerText) headerText.textContent = `⏸ HUGUR Update: ${pct}%`;
     }
+    window.HugurA11y?.announceProgressMilestone?.(`software-update:${targetVer}`, {
+      label: `HUGUR update v${targetVer}`,
+      status: "paused",
+      pct: pctRounded,
+    });
     return;
   } else if (state.status === "downloading") {
     _isSoftwareUpdateActive = true;
@@ -22373,6 +22621,11 @@ function applySoftwareUpdateState(state, currentVersion) {
       if (headerPill) headerPill.classList.remove("hidden");
       if (floatingWidget && !floatingWidget.dataset.dismissed) floatingWidget.classList.remove("hidden");
     }
+    window.HugurA11y?.announceProgressMilestone?.(`software-update:${targetVer}`, {
+      label: `HUGUR update v${targetVer}`,
+      status: "progress",
+      pct: pctRounded,
+    });
   }
 
   if (state.status === "verifying") {
@@ -22383,6 +22636,11 @@ function applySoftwareUpdateState(state, currentVersion) {
       if (floatingTitle) floatingTitle.textContent = `Verifying HUGUR v${targetVer}...`;
       if (headerText) headerText.textContent = "Verifying...";
     }
+    window.HugurA11y?.announceProgressMilestone?.(`software-update:${targetVer}`, {
+      label: `HUGUR update v${targetVer}`,
+      status: "verifying",
+      pct: pctRounded,
+    });
   }
 
   if (state.verification) {
@@ -22453,11 +22711,23 @@ function applySoftwareUpdateState(state, currentVersion) {
     }
     if (headerText) headerText.textContent = `HUGUR v${targetVer} Ready (Restart)`;
 
+    window.HugurA11y?.announceProgressMilestone?.(`software-update:${targetVer}`, {
+      label: `HUGUR update v${targetVer}`,
+      status: "completed",
+      pct: 100,
+      silent: true,
+    });
     showToast(`HUGUR Studio update v${targetVer} ready (${verifMeta.label}). Restart to apply.`, "success", "Update Ready", 8000);
   } else if (state.status === "error") {
     _isSoftwareUpdateActive = false;
     _updateFallbackPoller.stop();
     isSoftwareUpdatePaused = false;
+    window.HugurA11y?.announceProgressMilestone?.(`software-update:${targetVer}`, {
+      label: `HUGUR update v${targetVer}`,
+      status: "failed",
+      pct: pctRounded,
+      silent: true,
+    });
     showToast(`Update download failed: ${state.error_message}`, "error", "Download Failed");
     const btnDownloadUpdate = document.getElementById("btn-download-update");
     const btnModalDownload = document.getElementById("btn-modal-download");
@@ -25663,6 +25933,7 @@ function setupModalAccessibilityController() {
     '[tabindex]:not([tabindex="-1"])',
   ].join(", ");
 
+  const MANAGED_DIALOG_SELECTOR = ".modal-backdrop, #chat-interactive-dock";
   const DESTRUCTIVE_SELECTOR = ".btn-danger, .btn-danger-solid";
   const DESTRUCTIVE_MODAL_IDS = new Set([
     "model-delete-confirm-modal",
@@ -25774,16 +26045,32 @@ function setupModalAccessibilityController() {
   function getFocusableElements(container) {
     if (!container) return [];
     const nodes = Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR));
-    return nodes.filter((el) => {
+    const visible = nodes.filter((el) => {
       if (!el || !el.isConnected) return false;
       if (el.hasAttribute("hidden") || el.classList.contains("hidden")) return false;
-      if (el.closest(".hidden")) return false;
+      if (el.closest(".hidden") || el.closest("[hidden]")) return false;
       if (el.closest("[inert]")) return false;
       if (el.getAttribute("aria-hidden") === "true") return false;
       if (el.style && (el.style.display === "none" || el.style.visibility === "hidden")) return false;
       if (typeof window.getComputedStyle === "function") {
         const cs = window.getComputedStyle(el);
         if (cs && (cs.display === "none" || cs.visibility === "hidden")) return false;
+        if (el.offsetParent === null && (!cs || cs.position !== "fixed")) return false;
+      }
+      return true;
+    });
+
+    const checkedRadios = new Map();
+    for (const el of visible) {
+      if (el.tagName === "INPUT" && el.type === "radio" && el.name && el.checked) {
+        checkedRadios.set(el.name, el);
+      }
+    }
+
+    return visible.filter((el) => {
+      if (el.tagName === "INPUT" && el.type === "radio" && el.name) {
+        const checked = checkedRadios.get(el.name);
+        if (checked && checked !== el) return false;
       }
       return true;
     });
@@ -25891,7 +26178,7 @@ function setupModalAccessibilityController() {
   }
 
   function syncOpenModals() {
-    const allModals = Array.from(document.querySelectorAll(".modal-backdrop"));
+    const allModals = Array.from(document.querySelectorAll(MANAGED_DIALOG_SELECTOR));
     // Remove closed modals first
     let lastClosed = null;
     for (let i = openStack.length - 1; i >= 0; i--) {
@@ -26008,6 +26295,12 @@ function setupModalAccessibilityController() {
           return;
         }
         break;
+      case "chat-interactive-dock":
+        if (typeof hideChatInteractiveDock === "function") {
+          hideChatInteractiveDock();
+          return;
+        }
+        break;
       case "skill-distill-modal": {
         const btn = document.getElementById("btn-close-skill-modal");
         if (btn) {
@@ -26034,7 +26327,7 @@ function setupModalAccessibilityController() {
     }
   }
 
-  const modals = Array.from(document.querySelectorAll(".modal-backdrop"));
+  const modals = Array.from(document.querySelectorAll(MANAGED_DIALOG_SELECTOR));
   const observer = new MutationObserver((mutations) => {
     const seen = new Set();
     for (const m of mutations) {
