@@ -875,10 +875,15 @@
       matCard.appendChild(fitRowsWrap);
 
       const slotsWrap = _el("div", "hw-slots-wrap hidden");
-      slotsWrap.appendChild(_el("strong", "hw-panel-label", "Live llama.cpp Runtime Slots (/slots)"));
+      slotsWrap.appendChild(_el("strong", "hw-panel-label", "Active Model Runtime Slots"));
+      const slotsRowsWrap = _el("div", "hw-slots-rows-list");
+      slotsWrap.appendChild(slotsRowsWrap);
+      const slotsDetails = _el("details", "aux-raw-json-details");
+      slotsDetails.appendChild(_el("summary", "", "View raw JSON"));
       const slotsPre = _el("pre", "hw-fit-meta", "");
       slotsPre.style.whiteSpace = "pre-wrap";
-      slotsWrap.appendChild(slotsPre);
+      slotsDetails.appendChild(slotsPre);
+      slotsWrap.appendChild(slotsDetails);
       matCard.appendChild(slotsWrap);
 
       container.appendChild(matCard);
@@ -900,6 +905,7 @@
         fitRowsWrap,
         fitRows: [],
         slotsWrap,
+        slotsRowsWrap,
         slotsPre,
         initialized: false,
       };
@@ -1012,12 +1018,79 @@
 
       const slots = Array.isArray(data.sidecar_slots) ? data.sidecar_slots : [];
       if (slots.length > 0) {
+        view.slotsRowsWrap.replaceChildren();
+        slots.forEach((slot, idx) => {
+          const slotId = slot && slot.id != null ? slot.id : idx;
+          const stateStr = slot && typeof slot.is_processing === "boolean"
+            ? (slot.is_processing ? "Processing" : "Idle")
+            : (slot && slot.state ? String(slot.state) : "Ready");
+          const ctxPart = slot && slot.n_ctx ? ` · Context ${slot.n_ctx}` : "";
+          const modelPart = slot && slot.model ? ` · ${slot.model}` : "";
+          view.slotsRowsWrap.appendChild(_row(`Slot ${slotId}`, `${stateStr}${ctxPart}${modelPart}`).row);
+        });
         view.slotsPre.textContent = JSON.stringify(slots, null, 2);
         view.slotsWrap.classList.remove("hidden");
       } else {
+        view.slotsRowsWrap.replaceChildren();
         view.slotsPre.textContent = "";
         view.slotsWrap.classList.add("hidden");
       }
+    },
+
+    _humanizeUriTitle(uri) {
+      const known = {
+        "ui://hugur/desktop-autonomy-live": "Desktop Automation Status",
+        "ui://hugur/hardware-resource-inspector": "Hardware Resource Inspector",
+        "ui://hugur/tool-firewall": "Tool Safety Log",
+        "ui://hugur/mcp-status": "Connected Tool Server Status",
+      };
+      const raw = String(uri || "").trim();
+      if (known[raw]) return known[raw];
+      const slug = raw.replace(/^ui:\/\/hugur\//i, "").replace(/^ui:\/\//i, "");
+      if (!slug) return "Workstation Diagnostics";
+      return slug
+        .split(/[\/_-]+/)
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(" ");
+    },
+
+    _humanizeKey(key) {
+      return String(key || "")
+        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .replace(/[_-]+/g, " ")
+        .trim()
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+    },
+
+    _formatSummaryValue(val) {
+      if (val === null || val === undefined || val === "") return "None";
+      if (typeof val === "boolean") return val ? "Yes" : "No";
+      if (typeof val === "number" || typeof val === "string") return String(val);
+      if (Array.isArray(val)) {
+        if (val.length === 0) return "None";
+        if (val.every((v) => v === null || ["string", "number", "boolean"].includes(typeof v))) {
+          return val.slice(0, 5).join(", ") + (val.length > 5 ? ` (+${val.length - 5} more)` : "");
+        }
+        return `${val.length} item${val.length === 1 ? "" : "s"}`;
+      }
+      if (typeof val === "object") {
+        const keys = Object.keys(val);
+        if (keys.length === 0) return "Empty";
+        if (keys.length <= 3 && keys.every((k) => val[k] === null || ["string", "number", "boolean"].includes(typeof val[k]))) {
+          return keys.map((k) => `${this._humanizeKey(k)}: ${val[k]}`).join(" · ");
+        }
+        return `${keys.length} field${keys.length === 1 ? "" : "s"}`;
+      }
+      return String(val);
+    },
+
+    _buildRawJsonDisclosure(data, summaryLabel) {
+      const details = _el("details", "aux-raw-json-details");
+      details.appendChild(_el("summary", "", summaryLabel || "View raw JSON"));
+      const pre = _el("pre", "hw-fit-meta", JSON.stringify(data, null, 2));
+      details.appendChild(pre);
+      return details;
     },
 
     _renderBuiltinJsonPane(container, uri, payload) {
@@ -1025,7 +1098,7 @@
       if (!view || view.uri !== uri || view.container !== container) {
         this._clearViewCache();
         const card = _el("div", "hw-panel-card");
-        card.appendChild(_el("strong", "hw-panel-label", uri));
+        card.appendChild(_el("strong", "hw-panel-label", this._humanizeUriTitle(uri)));
         let stopBtn = null;
         if (uri === "ui://hugur/desktop-autonomy-live") {
           stopBtn = _el("button", "btn btn-secondary btn-sm", "Emergency Abort Loop");
@@ -1036,15 +1109,42 @@
           });
           card.appendChild(stopBtn);
         }
+        const rowsWrap = _el("div", "hw-summary-rows");
+        card.appendChild(rowsWrap);
+        const moreNote = _el("div", "hw-fit-meta hidden", "");
+        card.appendChild(moreNote);
+        const rawDetails = _el("details", "aux-raw-json-details");
+        rawDetails.appendChild(_el("summary", "", "View raw JSON"));
         const pre = _el("pre", "hw-fit-meta", "");
         pre.style.whiteSpace = "pre-wrap";
         pre.style.wordBreak = "break-word";
-        card.appendChild(pre);
+        rawDetails.appendChild(pre);
+        card.appendChild(rawDetails);
         container.appendChild(card);
-        view = { uri, container, card, stopBtn, pre };
+        view = { uri, container, card, stopBtn, rowsWrap, moreNote, rawDetails, pre };
         this._viewCache = view;
       }
-      view.pre.textContent = JSON.stringify(payload || {}, null, 2);
+
+      const data = payload && typeof payload === "object" ? payload : {};
+      const entries = Object.entries(data);
+      view.rowsWrap.replaceChildren();
+      if (entries.length === 0) {
+        view.rowsWrap.appendChild(_el("div", "hw-fit-meta", "No active diagnostic data yet."));
+        view.moreNote.textContent = "";
+        view.moreNote.classList.add("hidden");
+      } else {
+        entries.slice(0, 12).forEach(([k, v]) => {
+          view.rowsWrap.appendChild(_row(this._humanizeKey(k), this._formatSummaryValue(v)).row);
+        });
+        if (entries.length > 12) {
+          view.moreNote.textContent = `+${entries.length - 12} additional fields available in raw JSON below.`;
+          view.moreNote.classList.remove("hidden");
+        } else {
+          view.moreNote.textContent = "";
+          view.moreNote.classList.add("hidden");
+        }
+      }
+      view.pre.textContent = JSON.stringify({ resource: uri, data: data }, null, 2);
     },
 
     async open(uri, initialPayload) {

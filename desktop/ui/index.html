@@ -254,33 +254,8 @@
           </div>
         </div>
 
-        <!-- Right: Real-Time Grounding Toggles + Theme Mode -->
+        <!-- Right: Header Utilities & Theme Mode Toggle -->
         <div class="top-nav-right">
-          <div class="toggles-box">
-            <!-- Internet Toggle (Fail-closed Local-Only default) -->
-            <label class="toggle-pill" title="Toggle live web search & real-time grounding (Off = Local-Only Air-Gap)">
-              <input type="checkbox" id="toggle-internet" />
-              <span class="toggle-slider"></span>
-              <span class="toggle-text">
-                <svg class="pill-icon icon-internet-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
-                <svg class="pill-icon icon-internet-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
-                <span>Internet</span>
-              </span>
-            </label>
-
-            <!-- Fact-Check Toggle (Fail-closed Local-Only default) -->
-            <label class="toggle-pill" title="Toggle automatic fact-checking against web sources">
-              <input type="checkbox" id="toggle-factcheck" />
-              <span class="toggle-slider"></span>
-              <span class="toggle-text">
-                <svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
-                <span>Fact-Check</span>
-              </span>
-            </label>
-          </div>
-
-          <div class="nav-control-divider"></div>
-
           <!-- Header Utilities & Theme Mode Toggle -->
           <div class="header-utils-box">
             <!-- 1-Click Local Model Eject Button -->
@@ -453,75 +428,6 @@
                   <span>Docs (<span id="documents-active-count-badge">0</span>)</span>
                 </button>
                 <div class="chat-header-actions flex-center-gap">
-                  <div class="virtual-models-bar" id="virtual-models-bar" role="group" aria-label="AI strategy presets" title="Intelligent AI Strategy Presets">
-                    <button type="button" class="btn-vmodel" data-model="auto" aria-pressed="true" title="Auto: Best balanced model routing">
-                      <svg class="vmodel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
-                      <span>Auto</span>
-                    </button>
-                    <button type="button" class="btn-vmodel" data-model="auto:fast" aria-pressed="false" title="Fast: Speed-optimized generation (1B-2B / Low Latency)">
-                      <svg class="vmodel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"></path><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"></path></svg>
-                      <span>Fast</span>
-                    </button>
-                    <button type="button" class="btn-vmodel" data-model="auto:smart" aria-pressed="false" title="Smart: Deep reasoning & complex problem solving (DeepSeek-R1 / Coder)">
-                      <svg class="vmodel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"></path></svg>
-                      <span>Smart</span>
-                    </button>
-                    <button type="button" class="btn-vmodel" data-model="fusion" aria-pressed="false" title="Fusion: Collaborative dual-model synthesis (Draft + Review)">
-                      <svg class="vmodel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
-                      <span>Fusion</span>
-                    </button>
-                  </div>
-                  <div class="chat-engine-badge" id="chat-active-engine-badge" title="Active Engine & Strategy Tier">
-                    <span class="engine-badge-dot"></span>
-                    <span class="engine-badge-text" id="chat-engine-badge-text">Engine: Auto</span>
-                  </div>
-                  <label class="toggle-pill" id="label-deep-think-mode" title="Enable Deep Tree-of-Thoughts, ThinkTools 5-stage analysis, and expanded context window">
-                    <input type="checkbox" id="chk-deep-think-mode" />
-                    <span class="toggle-slider"></span>
-                    <span class="toggle-text">
-                      <svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="2.5"></circle><circle cx="6" cy="18" r="2.5"></circle><circle cx="18" cy="18" r="2.5"></circle><line x1="11" y1="7.3" x2="7" y2="15.7"></line><line x1="13" y1="7.3" x2="17" y2="15.7"></line></svg>
-                      <span>Deep Think</span>
-                    </span>
-                  </label>
-                  <label class="toggle-pill" id="label-chat-council-mode" title="Convene multi-model deliberation council across independent local models for complex reasoning">
-                    <input type="checkbox" id="chk-chat-council-mode" />
-                    <span class="toggle-slider"></span>
-                    <span class="toggle-text">
-                      <svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
-                      <span>Model Council</span>
-                    </span>
-                  </label>
-                  <label class="toggle-pill" id="label-pc-control-mode" title="Allow HUGUR AI to inspect Windows UI elements and control mouse/keyboard (moves to top-left corner (0,0) for emergency abort)">
-                    <input type="checkbox" id="chk-pc-control-mode" />
-                    <span class="toggle-slider"></span>
-                    <span class="toggle-text">
-                      <svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
-                      <span>PC Control</span>
-                    </span>
-                  </label>
-                  <label class="toggle-pill" id="label-show-citations" title="Show or Hide Web Citations under chat replies">
-                    <input type="checkbox" id="chk-show-citations" checked />
-                    <span class="toggle-slider"></span>
-                    <span class="toggle-text">
-                      <svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
-                      <span>Citations</span>
-                    </span>
-                  </label>
-                  <label class="toggle-pill" id="label-openui-mode" title="Control Generative Interactive UI (Charts, Forms, Tables via OpenUI)">
-                    <span class="toggle-text" style="gap:6px;">
-                      <svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
-                      <span>UI:</span>
-                      <select id="select-openui-mode" class="nav-control-select" style="font-size:11px;padding:1px 4px;min-width:74px;">
-                        <option value="auto" selected>Auto</option>
-                        <option value="interactive">Interactive</option>
-                        <option value="markdown">Text Only</option>
-                      </select>
-                    </span>
-                  </label>
-                  <button type="button" id="btn-distill-chat-session" class="btn-msg-action" title="Distill current multi-turn chat workflow into a reusable SKILL.md">
-                    <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
-                    <span>Distill Skill</span>
-                  </button>
                   <button type="button" id="btn-toggle-params-inspector" class="btn-msg-action btn-toggle-params" aria-pressed="false" aria-controls="chat-params-inspector" title="Toggle per-chat Inference Parameters Inspector">
                     <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
                     <span>Params</span>
@@ -530,6 +436,84 @@
                   <button type="button" id="btn-pc-abort" class="btn-pc-abort hidden" title="Emergency Stop PC Automation">
                     <span>Stop PC</span>
                   </button>
+                  <div class="chat-active-mode-chips" id="chat-active-mode-chips" aria-label="Active chat modes"></div>
+                  <div class="chat-options-wrapper" id="chat-options-wrapper">
+                    <button type="button" id="btn-chat-options" class="btn-chat-options" aria-haspopup="dialog" aria-expanded="false" aria-controls="chat-options-popover" title="Configure chat grounding, reasoning, output, and session options">
+                      <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+                      <span>Chat Options</span>
+                      <span class="chat-options-badge hidden" id="chat-options-badge">0</span>
+                    </button>
+
+                    <div id="chat-options-popover" class="chat-options-popover hidden" role="dialog" aria-label="Chat Options">
+                      <!-- Group 1: Grounding -->
+                      <div class="chat-options-section">
+                        <div class="chat-options-section-title">Grounding</div>
+                        <label class="chat-opt-row" title="Toggle live web search & real-time grounding (Off = Local-Only Air-Gap)">
+                          <span class="chat-opt-label">Internet</span>
+                          <input type="checkbox" id="toggle-internet" />
+                          <span class="chat-opt-switch" aria-hidden="true"></span>
+                        </label>
+                        <label class="chat-opt-row" title="Toggle automatic fact-checking against web sources">
+                          <span class="chat-opt-label">Fact-Check</span>
+                          <input type="checkbox" id="toggle-factcheck" />
+                          <span class="chat-opt-switch" aria-hidden="true"></span>
+                        </label>
+                        <label class="chat-opt-row" id="label-show-citations" title="Show or Hide Web Citations under chat replies">
+                          <span class="chat-opt-label">Citations</span>
+                          <input type="checkbox" id="chk-show-citations" class="chat-opt-checkbox" checked />
+                          <span class="chat-opt-switch" aria-hidden="true"></span>
+                        </label>
+                      </div>
+
+                      <div class="chat-options-divider"></div>
+
+                      <!-- Group 2: Reasoning & Agents -->
+                      <div class="chat-options-section">
+                        <div class="chat-options-section-title">Reasoning &amp; Agents</div>
+                        <label class="chat-opt-row" id="label-deep-think-mode" title="Enable Deep Tree-of-Thoughts, ThinkTools 5-stage analysis, and expanded context window">
+                          <span class="chat-opt-label">Deep Think</span>
+                          <input type="checkbox" id="chk-deep-think-mode" class="chat-opt-checkbox" />
+                          <span class="chat-opt-switch" aria-hidden="true"></span>
+                        </label>
+                        <label class="chat-opt-row" id="label-chat-council-mode" title="Convene multi-model deliberation council across independent local models for complex reasoning">
+                          <span class="chat-opt-label">Model Council</span>
+                          <input type="checkbox" id="chk-chat-council-mode" class="chat-opt-checkbox" />
+                          <span class="chat-opt-switch" aria-hidden="true"></span>
+                        </label>
+                        <label class="chat-opt-row" id="label-pc-control-mode" title="Allow HUGUR Studio to inspect Windows UI elements and control mouse/keyboard (moves to top-left corner (0,0) for emergency abort)">
+                          <span class="chat-opt-label">PC Control</span>
+                          <input type="checkbox" id="chk-pc-control-mode" class="chat-opt-checkbox" />
+                          <span class="chat-opt-switch" aria-hidden="true"></span>
+                        </label>
+                      </div>
+
+                      <div class="chat-options-divider"></div>
+
+                      <!-- Group 3: Output -->
+                      <div class="chat-options-section">
+                        <div class="chat-options-section-title">Output</div>
+                        <div class="chat-opt-select-row" id="label-openui-mode" title="Control Generative Interactive UI (Charts, Forms, Tables via OpenUI)">
+                          <label class="chat-opt-label" for="select-openui-mode">UI</label>
+                          <select id="select-openui-mode" class="chat-opt-select">
+                            <option value="auto" selected>Auto</option>
+                            <option value="interactive">Interactive</option>
+                            <option value="markdown">Text Only</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div class="chat-options-divider"></div>
+
+                      <!-- Group 4: Session -->
+                      <div class="chat-options-section">
+                        <div class="chat-options-section-title">Session</div>
+                        <button type="button" id="btn-distill-chat-session" class="btn-chat-opt-action" title="Distill current multi-turn chat workflow into a reusable SKILL.md">
+                          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+                          <span>Distill Skill</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -592,7 +576,7 @@
               <div class="message assistant welcome">
                 <div class="msg-header">
                   <span class="avatar-badge">HUGUR</span>
-                  <span class="msg-author">HUGUR AI Assistant</span>
+                  <span class="msg-author">HUGUR Studio Assistant</span>
                   <span class="msg-time">Just now</span>
                   <div class="msg-actions">
                     <button type="button" class="btn-msg-action btn-copy-msg" data-action="copy-msg" title="Copy message">
@@ -981,19 +965,19 @@
         <!-- 4. PLUGINS & MCPs TAB (Model Context Protocol & Cognitive Extensions) -->
         <section id="view-skills" class="tab-view">
           <div class="panel-header">
-            <h1>Plugins & MCP Protocol Hub</h1>
-            <p>Connect standard Model Context Protocol (MCP) tool servers, configure external integrations, and manage cognitive skills.</p>
+            <h1>Plugins &amp; Integrations</h1>
+            <p>Connect external tool servers, configure integrations, and manage workspace skills.</p>
           </div>
 
           <!-- Hub Telemetry Ribbon -->
           <div class="hub-stat-ribbon">
             <div class="hub-stat-pill">
               <svg class="box-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>
-              <span>MCP Servers: <strong id="ribbon-mcp-count">0 Connected</strong></span>
+              <span>Connected Tools: <strong id="ribbon-mcp-count">0 Connected</strong></span>
             </div>
             <div class="hub-stat-pill">
               <svg class="box-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
-              <span>Transports: <strong>STDIO & SSE</strong></span>
+              <span>Connections: <strong>Local &amp; Remote</strong></span>
             </div>
             <div class="hub-stat-pill">
               <svg class="box-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
@@ -1001,19 +985,19 @@
             </div>
           </div>
 
-          <!-- Section 1: Model Context Protocol (MCP) Servers -->
+          <!-- Section 1: Tool Servers & Registry -->
           <div class="glass-card mb-4">
             <div class="flex-between mb-3">
               <h3 class="card-title flex-center-gap mb-0">
                 <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>
-                <span>Model Context Protocol (MCP) Servers & Registry</span>
+                <span>Tool Servers &amp; Registry</span>
               </h3>
               <div class="flex-center-gap">
                 <button type="button" id="btn-mcp-firewall-log" class="btn btn-secondary btn-xs">Tool Firewall Log</button>
                 <span class="active-badge" id="mcp-servers-count">0 Connected</span>
               </div>
             </div>
-            <p class="text-muted mb-3">Connect local STDIO or Streamable HTTP/SSE MCP servers with GitHub Toolsets, Read-Only/Lockdown guardrails, and DPAPI Vault credentials.</p>
+            <p class="text-muted mb-3">Connect local or remote tool servers with safety guardrails and local Vault credentials.</p>
 
             <!-- Quick 1-Click MCP Registry Presets -->
             <div class="mcp-preset-pills">
@@ -1028,7 +1012,7 @@
               <button type="button" class="preset-pill-btn btn-mcp-preset" data-preset="fetch">Web Fetch</button>
               <button type="button" class="preset-pill-btn btn-mcp-preset" data-preset="memory">Memory Graph</button>
               <button type="button" class="preset-pill-btn btn-mcp-preset" data-preset="sqlite">SQLite</button>
-              <button type="button" class="preset-pill-btn btn-mcp-preset" data-preset="sse">Remote HTTP/SSE</button>
+              <button type="button" class="preset-pill-btn btn-mcp-preset" data-preset="sse">Remote Server</button>
             </div>
 
             <!-- Split-Pane MCP Studio: Canonical mcp.json Editor + Live Server & Tool Inspector -->
@@ -1120,6 +1104,15 @@
                 </div>
               </div>
             </div>
+
+            <details class="tech-details-disclosure mb-4">
+              <summary>Technical details (Protocol &amp; local storage path)</summary>
+              <div class="tech-details-body">
+                <div><strong>Protocol:</strong> Model Context Protocol (MCP) over local STDIO subprocess or remote Streamable HTTP/SSE.</div>
+                <div><strong>Config storage:</strong> Server definitions are saved in <code>~/.pai/mcp_servers.json</code>.</div>
+                <div><strong>Credential storage:</strong> Access tokens are encrypted at rest via Windows DPAPI on Windows (owner-only <code>0o600</code> local vault on POSIX) and referenced as <code>${VAULT:&lt;ref&gt;}</code> in JSON.</div>
+              </div>
+            </details>
 
             <!-- GitHub Verified & High-Star MCP Marketplace -->
             <div class="mcp-registry-section mt-4">
@@ -1600,9 +1593,9 @@
               <div>
                 <h3 class="card-title flex-center-gap mb-1">
                   <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
-                  <span>Local Fine-Tune Lab (Unsloth 4-bit QLoRA &amp; Colab Exporter)</span>
+                  <span>Local Fine-Tune Lab</span>
                 </h3>
-                <p class="text-muted text-xs mb-0">Builds a secret- &amp; taint-scrubbed ShareGPT dataset from local chats and generates Gemma 3 / Llama 3.2 / Qwen 2.5 QLoRA + Ollama Modelfile recipes.</p>
+                <p class="text-muted text-xs mb-0">Builds a privacy-scrubbed training dataset from local chats and generates custom Gemma 3, Llama 3.2, or Qwen 2.5 fine-tuning recipes.</p>
               </div>
               <span class="mcp-policy-pill readonly" id="ft-readiness-badge">Checking GPU...</span>
             </div>
@@ -1638,6 +1631,13 @@
             <div id="ft-status-box" class="text-xs text-muted p-2" role="status" aria-live="polite" aria-atomic="true" style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px;">
               Checking hardware readiness...
             </div>
+            <details class="tech-details-disclosure mt-2">
+              <summary>Technical details (Training format &amp; isolated environment)</summary>
+              <div class="tech-details-body">
+                <div><strong>Format:</strong> Unsloth 4-bit QLoRA recipes with ShareGPT dataset splits and Ollama Modelfile export.</div>
+                <div><strong>Environment path:</strong> Isolated Python virtual environment at <code>~/.pai/finetune_venv</code>.</div>
+              </div>
+            </details>
           </div>
         </section>
 
@@ -1645,7 +1645,7 @@
         <section id="view-cloud" class="tab-view">
           <div class="panel-header">
             <h1>3rd-Party Cloud AI & Free Multi-Provider Hub</h1>
-            <p>Pool free inference tiers across Google Gemini, Groq, Cerebras, OpenRouter, and more. 4D Quota management and automatic failover protect against rate limits. Credentials saved locally in <code>~/.pai/cloud_ai.json</code>.</p>
+            <p>Pool free inference tiers across Google Gemini, Groq, Cerebras, OpenRouter, and more. Quota management and automatic failover protect against rate limits. Credentials are saved in local app data.</p>
           </div>
 
           <!-- Offline Air-Gap Status Banner (toggled by updateInternetUIState) -->
@@ -1734,7 +1734,13 @@
                     <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
                   </button>
                 </div>
-                <span class="field-hint">Your secret key (optional for Zero-Key presets or FreeLLMAPI :3001). Saved strictly in ~/.pai/cloud_ai.json (Threat T22 compliant).</span>
+                <span class="field-hint">Your secret key (optional for Zero-Key presets or local proxy :3001). Saved only in local app data on this device.</span>
+                <details class="tech-details-disclosure mt-2">
+                  <summary>Technical details (Local storage path)</summary>
+                  <div class="tech-details-body">
+                    <div><strong>Credentials file:</strong> Stored locally in <code>~/.pai/cloud_ai.json</code> with secret-hygiene checks.</div>
+                  </div>
+                </details>
               </div>
 
               <!-- 4. Capability / Type -->
@@ -1798,7 +1804,7 @@
               </div>
               <div class="panel-header mb-0">
                 <h1>Humanizer &amp; AI Detector</h1>
-                <p>PyOD outlier detection (ECOD / COPOD / KNN) + ZipPy entropy + Ollama logprobs + meaning-locked prose humanizer.</p>
+                <p>Analyze writing patterns, remove hidden watermarks, and rewrite prose naturally while preserving facts and meaning.</p>
               </div>
             </div>
 
@@ -1831,7 +1837,7 @@
                 </div>
                 <div class="form-group mb-0">
                   <label class="form-label" for="humanizer-protected-input">Protected Terms (Never Altered)</label>
-                  <input type="text" id="humanizer-protected-input" class="form-input" placeholder="e.g. HUGUR, PyOD, IEEE 802.11, Dr. Silva" />
+                  <input type="text" id="humanizer-protected-input" class="form-input" placeholder="e.g. HUGUR, IEEE 802.11, Dr. Silva" />
                 </div>
               </div>
               <details class="hm-voice-details mt-2">
@@ -1882,18 +1888,18 @@
                 <span class="text-muted text-xs" id="hm-stat-anchors">Numbers, citations &amp; polarity locked</span>
               </div>
               <div class="glass-card humanizer-stat-card">
-                <span class="humanizer-stat-label">PyOD ECOD / COPOD</span>
+                <span class="humanizer-stat-label">Pattern Outlier Score</span>
                 <div class="humanizer-stat-value-row">
                   <strong id="hm-stat-ecod">--</strong>
                 </div>
-                <span class="text-muted text-xs" id="hm-stat-knn">KNN Margin: --</span>
+                <span class="text-muted text-xs" id="hm-stat-knn">Style Margin: --</span>
               </div>
               <div class="glass-card humanizer-stat-card">
                 <span class="humanizer-stat-label">Burstiness &amp; Entropy</span>
                 <div class="humanizer-stat-value-row">
                   <strong id="hm-stat-burstiness">--</strong>
                 </div>
-                <span class="text-muted text-xs" id="hm-stat-zippy">ZipPy Entropy: -- | Tells: --</span>
+                <span class="text-muted text-xs" id="hm-stat-zippy">Pattern Entropy: -- | Tells: --</span>
               </div>
             </div>
 
@@ -2187,7 +2193,7 @@
             </div>
 
             <p class="field-hint mb-3" style="font-size: 12px; color: var(--text-dim);">
-              Keep HUGUR AI updated with the latest memory-safe reasoning core, security patches, and desktop features via verified GitHub Releases (ADR-005 compliant).
+              Keep HUGUR Studio updated with the latest memory-safe reasoning core, security patches, and desktop features via signed GitHub Releases.
             </p>
 
             <div class="grid-2-cols mb-3">
@@ -2248,7 +2254,7 @@
                   <span class="text-xs text-muted" id="callout-release-date">Just released</span>
                 </div>
                 <p class="callout-notes text-sm text-muted mb-3" id="callout-release-notes">
-                  A new release of HUGUR AI is available with upgraded reasoning performance and fixes.
+                  A new release of HUGUR Studio is available with upgraded reasoning performance and fixes.
                 </p>
                 <div class="callout-actions flex-center-gap">
                   <button type="button" class="btn btn-primary btn-sm flex-center-gap" id="btn-download-update">
@@ -2697,7 +2703,7 @@
             </button>
             <button type="button" id="cowork-tab-team" class="cowork-subnav-btn" role="tab" aria-selected="false" aria-controls="cowork-subview-team" tabindex="-1" data-subview="team">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
-              <span>Roster Models &amp; FIPA Feed</span>
+              <span>Team Roster &amp; Activity Feed</span>
             </button>
             <button type="button" id="cowork-tab-deliverables" class="cowork-subnav-btn" role="tab" aria-selected="false" aria-controls="cowork-subview-deliverables" tabindex="-1" data-subview="deliverables">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
@@ -2947,7 +2953,7 @@
                 <div class="office-ctrl-tabs" id="office-ctrl-tabs" role="tablist" aria-label="Office control plane views">
                   <button type="button" id="office-ctrl-tab-tickets" class="deliv-tab-btn active" role="tab" aria-selected="true" aria-controls="office-ctrl-pane-tickets" tabindex="0" data-ctrl-tab="tickets">Ticket Queue (<span id="office-ticket-count">0</span>)</button>
                   <button type="button" id="office-ctrl-tab-routines" class="deliv-tab-btn" role="tab" aria-selected="false" aria-controls="office-ctrl-pane-routines" tabindex="-1" data-ctrl-tab="routines">Scheduled Routines</button>
-                  <button type="button" id="office-ctrl-tab-para" class="deliv-tab-btn" role="tab" aria-selected="false" aria-controls="office-ctrl-pane-para" tabindex="-1" data-ctrl-tab="para">PARA Org Memory</button>
+                  <button type="button" id="office-ctrl-tab-para" class="deliv-tab-btn" role="tab" aria-selected="false" aria-controls="office-ctrl-pane-para" tabindex="-1" data-ctrl-tab="para">Team Memory</button>
                 </div>
                 <button type="button" class="btn btn-secondary btn-xs" id="btn-refresh-office-ctrl" title="Refresh control plane">Refresh</button>
               </div>
@@ -3024,8 +3030,14 @@
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-add-para">+ Save Memory</button>
                 </div>
                 <div id="office-para-list" class="office-list-stack">
-                  <div class="text-xs text-muted">PARA memory stores durable project facts across sessions (~/.pai/virtual_office).</div>
+                  <div class="text-xs text-muted">Team Memory stores durable project facts across sessions in local app data.</div>
                 </div>
+                <details class="tech-details-disclosure mt-2">
+                  <summary>Technical details (Local storage path)</summary>
+                  <div class="tech-details-body">
+                    <div><strong>Storage path:</strong> Durable team notes are stored under <code>~/.pai/virtual_office</code>.</div>
+                  </div>
+                </details>
               </div>
             </div>
           </div>
@@ -3039,18 +3051,18 @@
                   <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle></svg>
                   <span id="team-roster-heading">Collaborative AI Engineering Roster (7 Roles)</span>
                 </h3>
-                <span class="text-xs text-muted">IEEE / FIPA-ACL Standard Architecture</span>
+                <span class="text-xs text-muted">Structured Multi-Agent Collaboration</span>
               </div>
               <div class="team-roster-grid" id="team-roster-cards">
                 <div class="loading-spinner">Loading team roster...</div>
               </div>
             </div>
 
-            <!-- FIPA-ACL Protocol Communication Feed -->
+            <!-- Agent Collaboration Feed -->
             <div class="glass-card mb-4">
               <h3 class="card-title flex-center-gap mb-3">
                 <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
-                <span>FIPA-ACL Inter-Agent Communication Feed</span>
+                <span>Agent Collaboration Feed</span>
               </h3>
               <div id="team-activity-feed" class="activity-feed-box" style="max-height: 280px; overflow-y: auto;">
                 <div class="text-muted feed-placeholder">No active sprint. Start a sprint to observe multi-agent collaboration in real-time.</div>
@@ -3090,7 +3102,7 @@
                 </div>
               </div>
               <div class="deliverables-tab-bar" role="tablist" aria-label="Sprint deliverables">
-                <button type="button" id="deliv-tab-plan" class="deliv-tab-btn active" role="tab" aria-selected="true" aria-controls="team-deliverable-view" tabindex="0" data-tab="plan">WBS Plan</button>
+                <button type="button" id="deliv-tab-plan" class="deliv-tab-btn active" role="tab" aria-selected="true" aria-controls="team-deliverable-view" tabindex="0" data-tab="plan">Task Plan</button>
                 <button type="button" id="deliv-tab-explore" class="deliv-tab-btn" role="tab" aria-selected="false" aria-controls="team-deliverable-view" tabindex="-1" data-tab="explore">Scout Citations</button>
                 <button type="button" id="deliv-tab-specialist" class="deliv-tab-btn" role="tab" aria-selected="false" aria-controls="team-deliverable-view" tabindex="-1" data-tab="specialist">Specialist Assets</button>
                 <button type="button" id="deliv-tab-code" class="deliv-tab-btn" role="tab" aria-selected="false" aria-controls="team-deliverable-view" tabindex="-1" data-tab="code">Synthesized Code</button>
@@ -3909,7 +3921,7 @@
             <div class="form-group mb-0">
               <label class="form-label" for="skill-draft-scope">Scope</label>
               <select id="skill-draft-scope" class="select-field">
-                <option value="global">Global User (~/.pai/plugins/)</option>
+                <option value="global">Global User (Local App Data)</option>
                 <option value="project">Workspace Repo (.hugur/skills/)</option>
               </select>
             </div>

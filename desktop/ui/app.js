@@ -1386,8 +1386,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupNavigation();
   setupCustomModelDropdown();
   setupChat();
+  setupChatOptionsPopover();
   setupZeroKeySetupBanner();
-  setupVirtualModelsBar();
   setupProjects();
   setupTeam();
   setupSkills();
@@ -2603,6 +2603,7 @@ function setupNavigation() {
     // Opting in to Online mode: require explicit outbound consent disclosure first
     e.preventDefault();
     toggleInternet.checked = false;
+    syncChatOptionsUI();
     openOnlineConsentModal("internet");
   });
 
@@ -2612,6 +2613,7 @@ function setupNavigation() {
       // Opting in to Fact-Check: require explicit outbound consent disclosure first
       e.preventDefault();
       toggleFactcheck.checked = false;
+      syncChatOptionsUI();
       if (!isInternetOnline()) {
         openOnlineConsentModal("factcheck_and_internet");
       } else {
@@ -2719,6 +2721,7 @@ function handleOnlineConsentCancel() {
     Boolean(toggleInternet && toggleInternet.checked),
     Boolean(toggleFactcheck && toggleFactcheck.checked)
   );
+  if (typeof syncChatOptionsUI === "function") syncChatOptionsUI();
   if (typeof updateZeroKeySetupBanner === "function") {
     updateZeroKeySetupBanner();
   }
@@ -2788,6 +2791,7 @@ async function applyFactcheckState(val) {
     if (toggleFactcheck) toggleFactcheck.checked = isFactcheckNow;
     const isOnlineNow = Boolean(toggleInternet && toggleInternet.checked);
     updateComposerPrivacyBar(isOnlineNow, isFactcheckNow);
+    if (typeof syncChatOptionsUI === "function") syncChatOptionsUI();
     if (data.success) {
       showToast(`Live Fact-Checking engine ${isFactcheckNow ? "enabled" : "disabled"}`, "info");
       if (typeof invalidateSkillsCache === "function") invalidateSkillsCache();
@@ -2815,6 +2819,7 @@ async function applyInternetState(val) {
     if (toggleInternet) toggleInternet.checked = isNowOnline;
 
     updateInternetUIState(isNowOnline, data.active_model, isFactcheckNow);
+    if (typeof syncChatOptionsUI === "function") syncChatOptionsUI();
 
     if (isNowOnline) {
       showToast("Real-Time Internet grounding and cloud models enabled.", "info", "Internet Online");
@@ -2892,6 +2897,7 @@ function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
       }
     }
   }
+  if (typeof syncChatOptionsUI === "function") syncChatOptionsUI();
 
   // 1b. Composer outbound privacy status strip
   updateComposerPrivacyBar(isOnline, effectiveFactcheck);
@@ -2943,6 +2949,7 @@ function isLabEnabled(labKey) {
 }
 
 function switchTab(tab) {
+  closeChatOptionsPopover();
   let requestedSupervisorMode = false;
   if (tab === "search") {
     tab = "chat";
@@ -3253,13 +3260,13 @@ const SLASH_COMMANDS = [
   { cmd: "/network", desc: "Show network adapters, IPv4, gateway, DNS & link speed", cat: "PC Diagnostics" },
   { cmd: "/battery", desc: "Show battery charge level, AC status & active Windows power plan", cat: "PC Diagnostics" },
   { cmd: "/processes", desc: "Show top running processes by RAM & CPU usage", cat: "PC Diagnostics" },
-  { cmd: "/ps", desc: "Run PowerShell command on host/project (read-only instant, mutating HITL approved)", cat: "Terminal" },
-  { cmd: "/cmd", desc: "Run CMD terminal command (read-only instant, general commands HITL approved)", cat: "Terminal" },
+  { cmd: "/ps", desc: "Run PowerShell command on host/project (read-only instant, changes require your approval)", cat: "Terminal" },
+  { cmd: "/cmd", desc: "Run CMD terminal command (read-only instant, general commands require your approval)", cat: "Terminal" },
   { cmd: "/github status", desc: "Inspect Git branch, modified files, ahead/behind & recent commits", cat: "GitHub" },
-  { cmd: "/github create repo", desc: "Create a new GitHub repository and connect origin remote (HITL confirmed)", cat: "GitHub" },
+  { cmd: "/github create repo", desc: "Create a new GitHub repository and connect origin remote (requires your approval)", cat: "GitHub" },
   { cmd: "/branch", desc: "Create and checkout a new Git branch (e.g. /branch feat/auth)", cat: "GitHub" },
-  { cmd: "/push", desc: "Push current branch commits to GitHub origin (HITL confirmed)", cat: "GitHub" },
-  { cmd: "/pull", desc: "Pull latest commits from GitHub origin (HITL confirmed)", cat: "GitHub" },
+  { cmd: "/push", desc: "Push current branch commits to GitHub origin (requires your approval)", cat: "GitHub" },
+  { cmd: "/pull", desc: "Pull latest commits from GitHub origin (requires your approval)", cat: "GitHub" },
   { cmd: "/ci", desc: "Check GitHub Actions CI/CD workflow runs & local workflow files", cat: "GitHub" },
   { cmd: "/pr", desc: "List or inspect GitHub Pull Requests for current repository", cat: "GitHub" },
   { cmd: "/deps", desc: "Run offline Dependency Doctor audit (requirements.txt, package.json)", cat: "Developer" },
@@ -3446,6 +3453,7 @@ function setupPcControlBar() {
       if (d && d.success) {
         chkPc.checked = !!d.control_enabled;
         if (btnAbort) btnAbort.classList.toggle("hidden", !d.control_enabled);
+        syncChatOptionsUI();
       }
     })
     .catch(() => {});
@@ -3458,7 +3466,7 @@ function setupPcControlBar() {
         badge: "Desktop Control",
         badgeTone: "warn",
         message:
-          "HUGUR AI will be allowed to inspect Windows UI elements and control mouse/keyboard on your desktop.",
+          "HUGUR Studio will be allowed to inspect Windows UI elements and control mouse/keyboard on your desktop.",
         safety:
           "Safety: Outbound Send actions always pause for Approve & Send, and moving your mouse to the top-left corner (0,0) triggers an immediate emergency stop.",
         confirmText: "Enable PC Control",
@@ -3466,6 +3474,7 @@ function setupPcControlBar() {
       });
       if (!ok) {
         chkPc.checked = false;
+        syncChatOptionsUI();
         return;
       }
     }
@@ -3479,16 +3488,19 @@ function setupPcControlBar() {
       if (data.success) {
         chkPc.checked = !!data.control_enabled;
         if (btnAbort) btnAbort.classList.toggle("hidden", !data.control_enabled);
+        syncChatOptionsUI();
         showToast(
           data.control_enabled ? "PC Control Mode enabled (0,0 corner = Emergency Stop)" : "PC Control Mode disabled",
           data.control_enabled ? "info" : "success"
         );
       } else {
         chkPc.checked = !wantOn;
+        syncChatOptionsUI();
         showToast(data.error || "Failed to toggle PC Control Mode", "error");
       }
     } catch (err) {
       chkPc.checked = !wantOn;
+      syncChatOptionsUI();
       showToast(`PC Control error: ${err.message}`, "error");
     }
   });
@@ -7423,11 +7435,11 @@ function createNewChatSession(render = true) {
     <div class="message assistant welcome">
       <div class="msg-header">
         <span class="avatar-badge">HUGUR</span>
-        <span class="msg-author">HUGUR AI Assistant</span>
+        <span class="msg-author">HUGUR Studio Assistant</span>
         <span class="msg-time">Just now</span>
       </div>
       <div class="msg-body">
-        <p>Hello! I am your native <strong>HUGUR AI</strong> companion.</p>
+        <p>Hello! I am your native <strong>HUGUR Studio</strong> companion.</p>
         <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
       </div>
     </div>
@@ -7734,11 +7746,11 @@ function loadSessionMessages(session) {
       <div class="message assistant welcome">
         <div class="msg-header">
           <span class="avatar-badge">HUGUR</span>
-          <span class="msg-author">HUGUR AI Assistant</span>
+          <span class="msg-author">HUGUR Studio Assistant</span>
           <span class="msg-time">Just now</span>
         </div>
         <div class="msg-body">
-          <p>Hello! I am your native <strong>HUGUR AI</strong> companion.</p>
+          <p>Hello! I am your native <strong>HUGUR Studio</strong> companion.</p>
           <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
         </div>
       </div>
@@ -9062,7 +9074,7 @@ function setupChat() {
         <div class="message assistant welcome">
           <div class="msg-header">
             <span class="avatar-badge">HUGUR</span>
-            <span class="msg-author">HUGUR AI Assistant</span>
+            <span class="msg-author">HUGUR Studio Assistant</span>
             <span class="msg-time">Just now</span>
           </div>
           <div class="msg-body">
@@ -9089,17 +9101,49 @@ function setupChat() {
       setTimeout(() => teamTaskInput?.focus(), 60);
       return;
     }
-    if (lowerPrompt === "/internet on" || lowerPrompt === "/internet off") {
-      const val = lowerPrompt.endsWith("on");
+    if (lowerPrompt === "/internet" || lowerPrompt === "/internet on" || lowerPrompt === "/internet off") {
+      const val = lowerPrompt === "/internet" ? !toggleInternet.checked : lowerPrompt.endsWith("on");
       toggleInternet.checked = val;
       toggleInternet.dispatchEvent(new Event("change"));
       chatInput.value = "";
       return;
     }
-    if (lowerPrompt === "/factcheck on" || lowerPrompt === "/factcheck off") {
-      const val = lowerPrompt.endsWith("on");
+    if (lowerPrompt === "/factcheck" || lowerPrompt === "/factcheck on" || lowerPrompt === "/factcheck off") {
+      const val = lowerPrompt === "/factcheck" ? !toggleFactcheck.checked : lowerPrompt.endsWith("on");
       toggleFactcheck.checked = val;
       toggleFactcheck.dispatchEvent(new Event("change"));
+      chatInput.value = "";
+      return;
+    }
+    if (lowerPrompt === "/deep" || lowerPrompt === "/deep on" || lowerPrompt === "/deep off") {
+      const chkDeep = document.getElementById("chk-deep-think-mode");
+      if (chkDeep) {
+        const val = lowerPrompt === "/deep" ? !chkDeep.checked : lowerPrompt.endsWith("on");
+        chkDeep.checked = val;
+        chkDeep.dispatchEvent(new Event("change"));
+        showToast(`Deep Think mode ${chkDeep.checked ? "enabled" : "disabled"}`, "info");
+      }
+      chatInput.value = "";
+      return;
+    }
+    if (lowerPrompt === "/council" || lowerPrompt === "/council on" || lowerPrompt === "/council off") {
+      const chkCouncil = document.getElementById("chk-chat-council-mode");
+      if (chkCouncil) {
+        const val = lowerPrompt === "/council" ? !chkCouncil.checked : lowerPrompt.endsWith("on");
+        chkCouncil.checked = val;
+        chkCouncil.dispatchEvent(new Event("change"));
+        showToast(`Model Council mode ${chkCouncil.checked ? "enabled" : "disabled"}`, "info");
+      }
+      chatInput.value = "";
+      return;
+    }
+    if (lowerPrompt === "/desktop" || lowerPrompt === "/desktop on" || lowerPrompt === "/desktop off") {
+      const chkPc = document.getElementById("chk-pc-control-mode");
+      if (chkPc) {
+        const val = lowerPrompt === "/desktop" ? !chkPc.checked : lowerPrompt.endsWith("on");
+        chkPc.checked = val;
+        chkPc.dispatchEvent(new Event("change"));
+      }
       chatInput.value = "";
       return;
     }
@@ -11840,7 +11884,7 @@ function appendAssistantPlaceholder(id, isTeam = false, options = {}) {
   msg.id = id;
   const title = isTeam ? "Autonomous AI Team (4 Roles)" : "HUGUR Assistant";
   const badge = isTeam ? "TEAM" : "HUGUR";
-  const statusNote = isTeam ? "Reviewing codebase, planning WBS & synthesizing code..." : "Thinking & grounding...";
+  const statusNote = isTeam ? "Reviewing codebase, building task plan & writing code..." : "Thinking & grounding...";
 
   msg.innerHTML = `
     <div class="msg-header">
@@ -12929,6 +12973,7 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
           const btnAbort = document.getElementById("btn-pc-abort");
           if (chkPc) chkPc.checked = true;
           if (btnAbort) btnAbort.classList.remove("hidden");
+          syncChatOptionsUI();
           regeneratePrompt(promptForRetry, {
             botMsgId: id,
             sessionMsgRef: (extra && extra.sessionMsgRef) || null,
@@ -15232,7 +15277,7 @@ function renderOfficeControlPanes(data) {
           `);
         });
       }
-      paraEl.innerHTML = rows.length > 0 ? rows.join("") : `<div class="text-xs text-muted">PARA memory stores durable project facts across sessions (~/.pai/virtual_office).</div>`;
+      paraEl.innerHTML = rows.length > 0 ? rows.join("") : `<div class="text-xs text-muted">Team Memory stores durable project facts across sessions in local app data.</div>`;
     }
   }
 }
@@ -15730,10 +15775,10 @@ function bindOfficeControlPlaneEvents() {
     const d = await res.json().catch(() => ({}));
     if (d.success) {
       if (bodyEl) bodyEl.value = "";
-      showToast("Saved sanitized note to PARA org memory.", "success", "PARA Memory");
+      showToast("Saved note to Team Memory.", "success", "Team Memory");
       fetchOfficeControlPlane();
     } else {
-      showToast(d.error || "Could not save PARA memory (secret guard active).", "error");
+      showToast(d.error || "Could not save to Team Memory (secret protection active).", "error");
     }
   });
 }
@@ -16841,7 +16886,7 @@ function renderTeamMessages(messages) {
   if (!messages || messages.length === 0) {
     _renderedFipaRunId = (_lastOfficeState && _lastOfficeState.run_id) || "";
     _renderedFipaMsgIds.clear();
-    teamActivityFeed.innerHTML = `<div class="text-muted feed-placeholder">Sprint completed without FIPA-ACL log.</div>`;
+    teamActivityFeed.innerHTML = `<div class="text-muted feed-placeholder">Sprint completed without agent activity log.</div>`;
     return;
   }
 
@@ -16892,8 +16937,8 @@ function renderTeamMessages(messages) {
 function renderDeliverableTab(tab) {
   if (tab === "plan") {
     let html = renderScrollableCodeRegion(
-      escapeHtml(currentDeliverables.plan || "No WBS plan generated yet."),
-      { label: "WBS plan deliverable" }
+      escapeHtml(currentDeliverables.plan || "No task plan generated yet."),
+      { label: "Task plan deliverable" }
     );
     const crit = currentDeliverables.critical_files || [];
     if (crit.length > 0) {
@@ -17044,7 +17089,7 @@ const MCP_PRESETS = {
     toolsets: "",
     read_only: true,
     lockdown_mode: true,
-    desc: "Remote Streamable HTTP / SSE MCP capability provider"
+    desc: "Remote tool server (HTTP/SSE)"
   },
   context7: {
     name: "context7-docs",
@@ -19064,6 +19109,7 @@ function renderSkillsList(skills) {
             if (toggleFactcheck) toggleFactcheck.checked = val;
             updateComposerPrivacyBar(Boolean(toggleInternet && toggleInternet.checked), val);
           }
+          syncChatOptionsUI();
           invalidateSkillsCache();
         } else {
           e.target.checked = !val;
@@ -19224,7 +19270,7 @@ function setupFineTuneLab() {
       title: "Launch Local 4-bit QLoRA Training",
       badge: "Fine-Tune Lab",
       badgeTone: "warn",
-      message: "Start Unsloth QLoRA training inside isolated '~/.pai/finetune_venv'?",
+      message: "Start local fine-tuning inside the isolated local app data environment?",
       safety: "Executes only the curated, generated script in isolated venv with local GPU headroom.",
       confirmText: "Approve & Train",
       cancelText: "Cancel",
@@ -23045,61 +23091,120 @@ function classifyModelStrategy(modelName) {
   return MODEL_TIER_STRATEGY[tier] || "auto";
 }
 
-function setupVirtualModelsBar() {
-  const bar = document.getElementById("virtual-models-bar");
-  if (!bar) return;
-  bar.querySelectorAll(".btn-vmodel").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const targetModel = btn.getAttribute("data-model");
-      if (targetModel) {
-        switchModel(targetModel);
+const CHAT_OPTION_MODE_CHIPS = [
+  { id: "toggle-internet", label: "Internet" },
+  { id: "toggle-factcheck", label: "Fact-Check" },
+  { id: "chk-deep-think-mode", label: "Deep Think" },
+  { id: "chk-chat-council-mode", label: "Model Council" },
+  { id: "chk-pc-control-mode", label: "PC Control" },
+];
+
+function closeChatOptionsPopover({ restoreFocus = false } = {}) {
+  const popover = document.getElementById("chat-options-popover");
+  const trigger = document.getElementById("btn-chat-options");
+  if (!popover || !trigger) return;
+  const wasOpen = !popover.classList.contains("hidden");
+  popover.classList.add("hidden");
+  trigger.classList.remove("is-open");
+  trigger.setAttribute("aria-expanded", "false");
+  if (wasOpen && restoreFocus) {
+    trigger.focus();
+  }
+}
+
+function syncChatOptionsUI() {
+  const chipsContainer = document.getElementById("chat-active-mode-chips");
+  const badge = document.getElementById("chat-options-badge");
+  const activeModes = [];
+
+  CHAT_OPTION_MODE_CHIPS.forEach((mode) => {
+    const input = document.getElementById(mode.id);
+    if (input && input.checked) {
+      activeModes.push({ ...mode, input });
+    }
+  });
+
+  if (chipsContainer) {
+    chipsContainer.textContent = "";
+    activeModes.forEach((mode) => {
+      const chip = document.createElement("span");
+      chip.className = "chat-mode-chip";
+      chip.dataset.modeId = mode.id;
+
+      const textSpan = document.createElement("span");
+      textSpan.textContent = mode.label;
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "chat-mode-chip-remove";
+      removeBtn.setAttribute("aria-label", `Disable ${mode.label}`);
+      removeBtn.title = `Disable ${mode.label}`;
+      removeBtn.textContent = "×";
+      removeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        mode.input.checked = false;
+        mode.input.dispatchEvent(new Event("change"));
+      });
+
+      chip.appendChild(textSpan);
+      chip.appendChild(removeBtn);
+      chipsContainer.appendChild(chip);
+    });
+  }
+
+  if (badge) {
+    badge.textContent = String(activeModes.length);
+    badge.classList.toggle("hidden", activeModes.length === 0);
+  }
+}
+
+function setupChatOptionsPopover() {
+  const wrapper = document.getElementById("chat-options-wrapper");
+  const trigger = document.getElementById("btn-chat-options");
+  const popover = document.getElementById("chat-options-popover");
+
+  if (trigger && popover) {
+    trigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = popover.classList.contains("hidden");
+      popover.classList.toggle("hidden", !willOpen);
+      trigger.classList.toggle("is-open", willOpen);
+      trigger.setAttribute("aria-expanded", String(willOpen));
+    });
+
+    document.addEventListener("click", (e) => {
+      if (popover.classList.contains("hidden")) return;
+      if (wrapper && !wrapper.contains(e.target)) {
+        closeChatOptionsPopover();
       }
     });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !popover.classList.contains("hidden")) {
+        e.preventDefault();
+        closeChatOptionsPopover({ restoreFocus: true });
+      }
+    });
+  }
+
+  ["chk-deep-think-mode", "chk-chat-council-mode"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener("change", () => syncChatOptionsUI());
+    }
   });
+
+  syncChatOptionsUI();
 }
 
 function updateVirtualModelsBarActive(modelName) {
   const current = modelName || activeModel || "auto";
-  const strategyTier = classifyModelStrategy(current);
-
-  // Synchronize active highlight and aria-pressed state on the strategy presets
-  AriaTabController.syncAriaPressed(
-    document.querySelectorAll("#virtual-models-bar .btn-vmodel"),
-    (btn) => btn.getAttribute("data-model") === strategyTier
-  );
 
   // Synchronize header dropdown to match active model if present
   if (headerModelSelect && headerModelSelect.value !== current) {
     const matchingOpt = Array.from(headerModelSelect.options).find(opt => opt.value === current);
     if (matchingOpt) {
       headerModelSelect.value = current;
-    }
-  }
-
-  // Update real-time chat header engine badge
-  const badgeDot = document.querySelector(".engine-badge-dot");
-  const badgeText = document.getElementById("chat-engine-badge-text");
-  if (badgeText) {
-    const isVirtual = ["auto", "auto:fast", "auto:smart", "fusion"].includes(current.toLowerCase());
-    if (isVirtual) {
-      const labels = {
-        "auto": "Auto (Balanced)",
-        "auto:fast": "Fast (Low-Latency)",
-        "auto:smart": "Smart (Reasoning R1)",
-        "fusion": "Dual Fusion (Draft + Review)"
-      };
-      badgeText.textContent = `Strategy: ${labels[current.toLowerCase()] || current}`;
-      if (badgeDot) {
-        badgeDot.className = current === "fusion" ? "engine-badge-dot fusion" : "engine-badge-dot cloud";
-      }
-    } else {
-      const badge = typeof getModelCategoryBadge === "function" ? getModelCategoryBadge(current) : { label: "Auto", cssClass: "auto" };
-      badgeText.textContent = `Engine: ${current} [${badge.label}]`;
-      if (badgeDot) {
-        const isCloud = (window.__cloudProviders || []).some(p => (p.models || []).includes(current)) ||
-                        (window.__configuredCloudModels || []).some(cm => cm.model_name === current);
-        badgeDot.className = isCloud ? "engine-badge-dot cloud" : "engine-badge-dot";
-      }
     }
   }
 }
@@ -23785,10 +23890,10 @@ function setupHumanizerTool() {
 
     if (ecodEl) ecodEl.textContent = `${m.ecod_score ?? "--"} / ${m.copod_score ?? "--"}`;
     if (knnEl) knnEl.textContent = m.logprob_model
-      ? `Logprob Top-5: ${Math.round((m.logprob_top5_rate || 0) * 100)}% (${m.logprob_model})`
-      : `KNN Margin: ${m.knn_ai_margin ?? "--"}`;
+      ? `Model Predictability Top-5: ${Math.round((m.logprob_top5_rate || 0) * 100)}% (${m.logprob_model})`
+      : `Style Margin: ${m.knn_ai_margin ?? "--"}`;
     if (burstEl) burstEl.textContent = `CV ${m.burstiness_cv ?? "--"}`;
-    if (zippyEl) zippyEl.textContent = `ZipPy: ${m.zippy_entropy ?? "--"} | Tells: ${m.ai_tell_count ?? 0}`;
+    if (zippyEl) zippyEl.textContent = `Pattern Entropy: ${m.zippy_entropy ?? "--"} | Tells: ${m.ai_tell_count ?? 0}`;
 
     const sents = Array.isArray(report?.sentence_analysis) ? report.sentence_analysis : [];
     if (heatmapBox) {
@@ -24182,7 +24287,7 @@ function setupHumanizerTool() {
     }
     if (noteBar) {
       window.HugurA11y?.setStatusBanner?.(noteBar, { isError: false });
-      noteBar.textContent = "Running PyOD stylometry, ZipPy entropy & Ollama log-probability detector...";
+      noteBar.textContent = "Analyzing writing patterns, text entropy & local model predictability...";
     }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 90000);
@@ -24202,7 +24307,7 @@ function setupHumanizerTool() {
         const wm = data.watermark_stats?.total_removed || 0;
         noteBar.textContent = wm > 0
           ? `Warning: ${wm} hidden zero-width/tracking character(s) found in source text.`
-          : "Analyzed with PyOD ECOD/COPOD stylometry + ZipPy compression + Ollama logprobs.";
+          : "Analyzed with statistical pattern scoring, text entropy, and local model predictability.";
       }
       document.querySelector('.humanizer-subtab[data-hm-tab="heatmap"]')?.click();
     } catch (err) {
@@ -27450,8 +27555,8 @@ function openSoftwareUpdateModal() {
   const data = currentCachedUpdate || {};
   const targetVer = data.latest_version || data.target_version || "1.4.3";
   const currVer = data.current_version || window.__pai_active_version || "1.5.0-beta.4";
-  const relName = data.release_name || `HUGUR AI v${targetVer}`;
-  const relNotes = data.release_notes || `### What's New in HUGUR AI v${targetVer}\n\n- Tauri 2.0 Native Auto-Updater & background atomic swap\n- Memory-safe stateless reasoning engine\n- Real-time hardware telemetry and background download progress strip`;
+  const relName = data.release_name || `HUGUR Studio v${targetVer}`;
+  const relNotes = data.release_notes || `### What's New in HUGUR Studio v${targetVer}\n\n- Native desktop auto-updater & background atomic swap\n- Memory-safe stateless reasoning engine\n- Real-time hardware telemetry and background download progress strip`;
   const verifMode = data.verification_mode || (data.is_simulated ? "simulated" : "unverified");
   applyUpdateVerificationUI(verifMode, targetVer, false);
 
@@ -27557,7 +27662,7 @@ async function simulateSoftwareUpdateFlow() {
       const tag = document.getElementById("callout-version-tag");
       const notes = document.getElementById("callout-release-notes");
       if (tag) tag.textContent = `v${data.latest_version || "1.4.3"} Available (${data.release_name || "Preview Build"})`;
-      if (notes) notes.textContent = data.release_notes || "A new verified release is available for HUGUR AI.";
+      if (notes) notes.textContent = data.release_notes || "A new signed release is available for HUGUR Studio.";
     }
 
     openSoftwareUpdateModal();
