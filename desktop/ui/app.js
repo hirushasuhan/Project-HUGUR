@@ -1910,11 +1910,22 @@ function setupNavigation() {
 
   headerModelSelect.addEventListener("change", async (e) => {
     const selected = e.target.value;
-    const shouldPreload = isLocalModelName(selected);
+    const isOffline = Boolean(typeof toggleInternet !== "undefined" && toggleInternet && !toggleInternet.checked);
+    const selectedOpt = Array.from(headerModelSelect.options || []).find((opt) => opt.value === selected);
+    const cloudProviders = (typeof window !== "undefined" && Array.isArray(window.__cloudProviders)) ? window.__cloudProviders : [];
+    const configuredCloud = (typeof window !== "undefined" && Array.isArray(window.__configuredCloudModels)) ? window.__configuredCloudModels : [];
+    const isCloudModel = cloudProviders.some((p) => Array.isArray(p.models) && p.models.includes(selected))
+      || configuredCloud.some((cm) => cm && cm.model_name === selected);
+    if (isOffline && (isCloudModel || Boolean(selectedOpt && selectedOpt.disabled))) {
+      headerModelSelect.value = activeModel || "auto";
+      showToast("Cloud models are disabled while Offline Air-Gap Mode is active.", "warning", "Offline Mode");
+      return;
+    }
+    const shouldPreload = typeof isLocalModelName === "function" ? isLocalModelName(selected) : false;
     try {
       if (shouldPreload) {
         _pendingPreloadModel = selected;
-        updateModelTriggerStatusBadge();
+        if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
       } else {
         _pendingPreloadModel = null;
       }
@@ -1926,7 +1937,7 @@ function setupNavigation() {
       const data = await res.json();
       if (data.success) {
         activeModel = selected;
-        updateTriggerLabel(selected);
+        if (typeof updateTriggerLabel === "function") updateTriggerLabel(selected);
         updateChatPlaceholderForActiveModel();
         updateVirtualModelsBarActive(selected);
         document.querySelectorAll(".phub-model-pill").forEach((pill) => {
@@ -1936,21 +1947,21 @@ function setupNavigation() {
         });
         if (data.preloading) {
           _pendingPreloadModel = data.loading_model || selected;
-          updateModelTriggerStatusBadge();
-          triggerActiveMemoryPolling(true);
+          if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
+          if (typeof triggerActiveMemoryPolling === "function") triggerActiveMemoryPolling(true);
           showToast(`Loading ${selected} into GPU memory...`, "info", "Preloading Model");
         } else {
           _pendingPreloadModel = null;
-          updateModelTriggerStatusBadge();
+          if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
           showToast(`Switched active model to ${selected}`, "success", "Model Changed");
         }
       } else {
         _pendingPreloadModel = null;
-        updateModelTriggerStatusBadge();
+        if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
       }
     } catch (err) {
       _pendingPreloadModel = null;
-      updateModelTriggerStatusBadge();
+      if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
       console.error("Failed to switch model:", err);
       showToast(`Failed to switch model: ${err.message}`, "error");
     }
@@ -2566,7 +2577,7 @@ function isImageModelName(modelName) {
 
 function switchToBestChatModel() {
   if (!headerModelSelect) return;
-  const opts = Array.from(headerModelSelect.options);
+  const opts = Array.from(headerModelSelect.options).filter((o) => !o.disabled);
   const preferred = opts.find((o) => o.value && !isImageModelName(o.value) && !o.value.startsWith("auto") && o.value !== "fusion")
     || opts.find((o) => o.value === "auto" || o.value === "auto:smart")
     || opts.find((o) => o.value && !isImageModelName(o.value));
@@ -6009,7 +6020,7 @@ function renderChatHistorySidebar() {
     item.className = `chat-history-item ${isActive ? "active" : ""}`;
 
     item.innerHTML = `
-      <button type="button" class="chat-history-item-content chat-history-select-btn" title="${escapeHtml(sessionTitle)}" ${isActive ? 'aria-current="page"' : ""}>
+      <button type="button" class="chat-history-item-content chat-history-select-btn" title="${escapeHtml(sessionTitle)}" aria-current="${isActive ? "true" : "false"}">
         <svg class="chat-history-item-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
         </svg>
@@ -6026,7 +6037,7 @@ function renderChatHistorySidebar() {
       </div>
     `;
 
-    const btnSelect = item.querySelector(".chat-history-select-btn");
+    const btnSelect = item.querySelector(".chat-history-item-content") || item.querySelector(".chat-history-select-btn");
     btnSelect?.addEventListener("click", () => switchChatSession(session.id));
     const btnDel = item.querySelector(".btn-delete-session");
     btnDel?.addEventListener("click", (e) => deleteChatSession(session.id, e));
@@ -9089,7 +9100,7 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
   if (data.saved_files && data.saved_files.length > 0) {
     filesHtml = `
       <div class="chat-team-files-list">
-        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
+        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}" aria-current="${f === currentOpenFile ? "true" : "false"}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
       </div>
     `;
   }
@@ -9250,6 +9261,7 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename, optio
     </div>
   `;
 
+  const imgBtnEl = body.querySelector(".generated-chat-image-btn");
   const imgEl = body.querySelector(".generated-chat-image");
   if (imgEl) {
     imgEl.alt = String(prompt || "");
@@ -9257,15 +9269,13 @@ function updateAssistantMessageImage(id, dataUrl, prompt, model, filename, optio
       imgEl.src = safeDataUrl;
     }
   }
-  const btnOpenImg = body.querySelector(".generated-chat-image-btn");
-  if (btnOpenImg) {
-    if (safeDataUrl) {
-      btnOpenImg.addEventListener("click", () => {
-        window.open(safeDataUrl, "_blank");
-      });
-    } else {
-      btnOpenImg.disabled = true;
-    }
+  const openTarget = imgBtnEl || imgEl;
+  if (openTarget && safeDataUrl) {
+    openTarget.addEventListener("click", () => {
+      window.open(safeDataUrl, "_blank");
+    });
+  } else if (imgBtnEl && !safeDataUrl) {
+    imgBtnEl.disabled = true;
   }
   const btnSaveImg = body.querySelector(".btn-download-image");
   if (btnSaveImg) {
@@ -10605,14 +10615,13 @@ function renderFileTree(files, basePath) {
   files.forEach((f) => {
     const relPath = typeof f === "string" ? f : (f.relative_path || f.name);
     const displayName = typeof f === "string" ? f : (f.relative_path || f.name);
-    const isActiveFile = relPath === currentOpenFile;
+    const isCurrent = relPath === currentOpenFile;
     const item = document.createElement("button");
     item.type = "button";
-    item.className = `file-item ${isActiveFile ? "active" : ""}`;
+    item.className = `file-item ${isCurrent ? "active" : ""}`;
     item.title = relPath;
-    if (isActiveFile) {
-      item.setAttribute("aria-current", "true");
-    }
+    item.dataset.relPath = relPath;
+    item.setAttribute("aria-current", isCurrent ? "true" : "false");
     item.innerHTML = `${SVG_ICONS.file} <span class="font-mono-target">${escapeHtml(displayName)}</span>`;
     item.addEventListener("click", () => openProjectFile(basePath, relPath, item));
     fragment.appendChild(item);
@@ -10625,17 +10634,17 @@ async function openProjectFile(basePath, filename, itemElem) {
   if (!basePath || !filename) return;
   const relFile = typeof filename === "string" ? filename : (filename.relative_path || filename.name);
 
-  let activeEl = itemElem || null;
+  let targetElem = itemElem || null;
   document.querySelectorAll(".file-item").forEach(el => {
     el.classList.remove("active");
-    el.removeAttribute("aria-current");
-    if (!activeEl && el.title === relFile) {
-      activeEl = el;
+    el.setAttribute("aria-current", "false");
+    if (!targetElem && ((el.dataset && el.dataset.relPath === relFile) || el.title === relFile)) {
+      targetElem = el;
     }
   });
-  if (activeEl) {
-    activeEl.classList.add("active");
-    activeEl.setAttribute("aria-current", "true");
+  if (targetElem) {
+    targetElem.classList.add("active");
+    targetElem.setAttribute("aria-current", "true");
   }
 
   currentOpenFile = relFile;
@@ -15458,7 +15467,6 @@ function setupModels() {
   const btnPagePauseDownload = document.getElementById("btn-page-pause-download");
   const btnExpandDownloadModal = document.getElementById("btn-expand-download-modal");
   const headerDownloadingPill = document.getElementById("header-downloading-pill");
-  const floatingDownloadWidget = document.getElementById("floating-download-widget");
   const btnFloatingOpen = document.getElementById("btn-floating-open");
   const btnFloatingPause = document.getElementById("btn-floating-pause");
   const btnModelsStripPause = document.getElementById("btn-models-strip-pause");
