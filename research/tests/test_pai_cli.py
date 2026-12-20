@@ -176,14 +176,23 @@ class TestPaiCLI(unittest.TestCase):
         self.assertIn("Error: Unknown or invalid command", f_err.getvalue())
 
     def test_deferred_commands_notice(self):
-        """Direct execution command (generate) prints deferred notice."""
+        """Direct execution command (generate) prints deferred notice without milestone tags."""
         for cmd in ("generate",):
             f_out = io.StringIO()
             with redirect_stdout(f_out):
                 code = main([cmd, "test argument"])
             self.assertEqual(code, 0)
-            self.assertIn("deferred to Milestone M6+", f_out.getvalue())
-            self.assertIn(f"pai route {cmd}", f_out.getvalue())
+            out = f_out.getvalue()
+            self.assertIn("not yet enabled", out)
+            self.assertNotIn("Milestone M6+", out)
+            self.assertIn(f"hugur route {cmd}", out)
+
+            # Legacy pai alias invocation preserves pai program name in guidance
+            f_pai = io.StringIO()
+            with redirect_stdout(f_pai):
+                code_pai = main([cmd, "test argument"], prog="pai")
+            self.assertEqual(code_pai, 0)
+            self.assertIn(f"pai route {cmd}", f_pai.getvalue())
 
     def test_probe_ollama_server_rejects_non_loopback(self):
         """SSRF Defense: probe_ollama_server strictly rejects non-loopback URLs."""
@@ -929,7 +938,7 @@ class TestPaiCLI(unittest.TestCase):
             self.assertEqual({record.get("source") for record in records}, {"doctor"})
 
     def test_hugur_cli_entrypoint_help(self):
-        """Verifies hugur.py entrypoint renders HUGUR AI help while preserving pai fallback."""
+        """Verifies hugur.py entrypoint renders unified HUGUR CLI help while preserving pai alias."""
         import hugur
 
         buf = io.StringIO()
@@ -939,7 +948,17 @@ class TestPaiCLI(unittest.TestCase):
         self.assertEqual(cm.exception.code, 0)
         out = buf.getvalue()
         self.assertIn("usage: hugur", out)
-        self.assertIn("HUGUR AI - Privacy-First Local Assistant CLI", out)
+        self.assertIn("HUGUR CLI - Privacy-First Local Assistant CLI", out)
+        self.assertNotIn("Personal Agentic AI (PAI)", out)
+
+        buf_pai = io.StringIO()
+        with redirect_stdout(buf_pai):
+            with self.assertRaises(SystemExit) as cm_pai:
+                main(["--help"], prog="pai")
+        self.assertEqual(cm_pai.exception.code, 0)
+        out_pai = buf_pai.getvalue()
+        self.assertIn("usage: pai", out_pai)
+        self.assertIn("HUGUR CLI - Privacy-First Local Assistant CLI", out_pai)
 
     def test_non_code_chat_json_succeeds_when_sandbox_probe_fails(self):
         """Non-code CLI commands (e.g. chat --json) must not require bwrap/sandbox probe."""

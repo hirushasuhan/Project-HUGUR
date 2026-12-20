@@ -541,6 +541,180 @@ runTest("DOMParser primary path falls back to strict default policy on CRLF cspH
 
   passed += 1;
   console.log("ok - Hardware Inspector Refresh Live Probes issues one consolidated request and avoids loadDoctorTelemetry");
+
+  // T105 Negative-control tests: hostile diagnostic keys/values must remain text-only
+  // in both summary rows and collapsed raw-JSON disclosures without injecting markup or handlers.
+  function makeStrictFakeEl(tag) {
+    const el = makeFakeEl(tag);
+    el._attrs = {};
+    el._listeners = {};
+    const origSetAttr = el.setAttribute;
+    el.setAttribute = (k, v) => {
+      if (/^on/i.test(String(k))) {
+        throw new Error(`Forbidden event handler attribute set on <${el.tagName}>: ${k}`);
+      }
+      el._attrs[String(k)] = String(v);
+      return origSetAttr(k, v);
+    };
+    const origAddListener = el.addEventListener;
+    el.addEventListener = (ev, fn) => {
+      if (!el._listeners[ev]) el._listeners[ev] = [];
+      el._listeners[ev].push(fn);
+      return origAddListener(ev, fn);
+    };
+    Object.defineProperty(el, "innerHTML", {
+      get() { return ""; },
+      set(val) { throw new Error(`Forbidden innerHTML write on <${el.tagName}>: ${val}`); },
+    });
+    Object.defineProperty(el, "outerHTML", {
+      get() { return ""; },
+      set(val) { throw new Error(`Forbidden outerHTML write on <${el.tagName}>: ${val}`); },
+    });
+    el.insertAdjacentHTML = (pos, html) => {
+      throw new Error(`Forbidden insertAdjacentHTML on <${el.tagName}>: ${html}`);
+    };
+    return el;
+  }
+
+  function walkTree(node, visitor) {
+    visitor(node);
+    for (const ch of node.children || []) {
+      if (ch) walkTree(ch, visitor);
+    }
+  }
+
+  const strictHost = loadHost({
+    __HUGUR_API_BASE__: "http://127.0.0.1:8765",
+    document: {
+      createElement: (tag) => makeStrictFakeEl(tag),
+      getElementById: () => null,
+      body: makeStrictFakeEl("body"),
+    },
+  });
+
+  const hostilePayload = {
+    "<img src=x onerror=alert(1)>": "<script>alert('xss')</script>",
+    "onclick": "javascript:alert(2)",
+    "nested_evil": { "<svg onload=alert(3)>": "<iframe src='javascript:alert(4)'></iframe>" },
+    "arr_evil": ["<img src=x onerror=alert(5)>", "<script>fetch('http://evil')</script>"],
+    "f5": "v5",
+    "f6": "v6",
+    "f7": "v7",
+    "f8": "v8",
+    "f9": "v9",
+    "f10": "v10",
+    "f11": "v11",
+    "f12": "v12",
+    "f13_truncated": "<img src=x onerror=alert(13)>",
+  };
+  Object.defineProperty(hostilePayload, "__proto__", {
+    value: "<script>alert('proto')</script>",
+    enumerable: true,
+  });
+
+  const diagContainer = makeStrictFakeEl("div");
+  strictHost._viewCache = null;
+  strictHost._renderBuiltinJsonPane(
+    diagContainer,
+    "ui://hugur/<img src=x onerror=alert('uri')>",
+    hostilePayload
+  );
+
+  const allowedDiagTags = new Set(["DIV", "STRONG", "SPAN", "DETAILS", "SUMMARY", "PRE"]);
+  const allTexts = [];
+  let detailsEl = null;
+  let preEl = null;
+  walkTree(diagContainer, (node) => {
+    assert.ok(
+      allowedDiagTags.has(node.tagName),
+      `Unexpected injected element tag in builtin diagnostic pane: <${node.tagName}>`
+    );
+    for (const attrName of Object.keys(node._attrs || {})) {
+      assert.ok(!/^on/i.test(attrName), `Unexpected event attribute: ${attrName}`);
+      assert.ok(attrName !== "href" && attrName !== "src", `Unexpected URL attribute: ${attrName}`);
+    }
+    assert.equal(
+      Object.keys(node._listeners || {}).length,
+      0,
+      `Diagnostic summary/raw disclosure nodes must not attach event listeners on <${node.tagName}>`
+    );
+    if (node.tagName === "DETAILS") detailsEl = node;
+    if (node.tagName === "PRE") preEl = node;
+    if (node.textContent) allTexts.push(node.textContent);
+  });
+
+  assert.ok(detailsEl, "Raw JSON <details> disclosure must be rendered");
+  assert.ok(!detailsEl._attrs.open && !detailsEl.open, "Raw JSON <details> must start collapsed");
+  assert.ok(preEl, "Raw JSON <pre> element must be rendered inside <details>");
+  assert.ok(
+    allTexts.some((t) => t.includes("<script>alert('xss')</script>")),
+    "Summary row must render hostile value strictly as literal textContent"
+  );
+  assert.ok(
+    allTexts.some((t) => t.includes("javascript:alert(2)")),
+    "Summary row must render javascript: value strictly as literal textContent"
+  );
+  assert.ok(
+    allTexts.some((t) => t.includes("additional fields available in raw JSON below.")),
+    "Summary rows must cap at 12 entries and note additional fields"
+  );
+  assert.ok(
+    preEl.textContent.includes("<img src=x onerror=alert(1)>") &&
+      preEl.textContent.includes("<img src=x onerror=alert(13)>"),
+    "Raw JSON disclosure <pre> must preserve hostile keys/values strictly as literal textContent"
+  );
+
+  passed += 1;
+  console.log("ok - T105 negative control: _renderBuiltinJsonPane keeps hostile diagnostic keys/values text-only in summary rows and raw JSON disclosure");
+
+  // Also test _renderHardwareInspector runtime slots with hostile slot metadata
+  const hwContainer = makeStrictFakeEl("div");
+  strictHost._viewCache = null;
+  strictHost._renderHardwareInspector(hwContainer, {
+    profile: "auto_balanced",
+    cpu: { physical_cores: 4, logical_cores: 8, isa: {} },
+    memory: { total_phys_mb: 8192, avail_phys_mb: 4096, commit_pct: 50 },
+    gpu: { gpus: [] },
+    budget: { compute_tier: "BALANCED" },
+    advisories: [],
+    fit_matrix: [],
+    sidecar_slots: [
+      {
+        id: "<img src=x onerror=alert(1)>",
+        state: "<script>alert(2)</script>",
+        n_ctx: "<b>4096</b>",
+        model: "<svg onload=alert(3)>",
+      },
+    ],
+  });
+
+  const slotsWrap = strictHost._viewCache.slotsWrap;
+  const allowedSlotTags = new Set(["DIV", "STRONG", "SPAN", "DETAILS", "SUMMARY", "PRE"]);
+  let slotPre = null;
+  const slotTexts = [];
+  walkTree(slotsWrap, (node) => {
+    assert.ok(
+      allowedSlotTags.has(node.tagName),
+      `Unexpected injected element tag in hardware slots view: <${node.tagName}>`
+    );
+    for (const attrName of Object.keys(node._attrs || {})) {
+      assert.ok(!/^on/i.test(attrName), `Unexpected event attribute in slots: ${attrName}`);
+    }
+    if (node.tagName === "PRE") slotPre = node;
+    if (node.textContent) slotTexts.push(node.textContent);
+  });
+  assert.ok(
+    slotTexts.some((t) => t.includes("<img src=x onerror=alert(1)>")) &&
+      slotTexts.some((t) => t.includes("<svg onload=alert(3)>")),
+    "Hardware runtime slot summary rows must render hostile slot fields as literal textContent"
+  );
+  assert.ok(
+    slotPre && slotPre.textContent.includes("<script>alert(2)</script>"),
+    "Hardware runtime slot raw JSON <pre> must render hostile fields as literal textContent"
+  );
+
+  passed += 1;
+  console.log("ok - T105 negative control: _renderHardwareInspector runtime slots keep hostile fields text-only in summary rows and raw JSON disclosure");
   console.log(`\nSUCCESS: ${passed} JavaScript MCP App Host CSP tests passed.`);
 })().catch((err) => {
   console.error(err);
