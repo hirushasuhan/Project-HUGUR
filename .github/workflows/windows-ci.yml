@@ -26,6 +26,32 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  ui-stylelint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'tools/stylelint/package-lock.json'
+
+      - name: Install Stylelint (locked)
+        run: |
+          npm ci --prefix tools/stylelint
+
+      - name: Run Stylelint Design-Token Governance Check
+        run: |
+          ./tools/stylelint/node_modules/.bin/stylelint "desktop/ui/**/*.css"
+
+      - name: Run Stylelint Negative-Control Tests
+        run: |
+          python3 -m unittest tools/test_ui_stylelint_gate.py -v
+
   python-lint:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -703,7 +729,7 @@ jobs:
     name: ci-gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [python-lint, release-preflight, trust-root-guard, threat-model-sync, codeowners-parity, python-research, rust-core, linux-portability, packaging-ci]
+    needs: [ui-stylelint, python-lint, release-preflight, trust-root-guard, threat-model-sync, codeowners-parity, python-research, rust-core, linux-portability, packaging-ci]
     if: always()
     steps:
       - name: Verify all required CI jobs succeeded

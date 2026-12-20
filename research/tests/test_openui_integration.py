@@ -903,6 +903,9 @@ function makeSlot(connected = true) {{
         for rel, ctype_sub in (
             ("/openui_theme.css", "text/css"),
             ("/openui_host.js", "javascript"),
+            ("/styles/tokens.css", "text/css"),
+            ("/styles/layout.css", "text/css"),
+            ("/splash.html", "text/html"),
             ("/markdown_core.js", "javascript"),
             ("/markdown_worker.js", "javascript"),
             ("/assets/openui/openui-styles.css", "text/css"),
@@ -923,11 +926,16 @@ function makeSlot(connected = true) {{
         for forbidden in ("fetch(", "XMLHttpRequest", "WebSocket", "__TAURI__"):
             self.assertNotIn(forbidden, worker_js)
 
-        # Negative control: traversal under /assets/ rejected
-        req_bad = urllib.request.Request(f"{self.base_url}/assets/../bridge_server.py")
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            urllib.request.urlopen(req_bad, timeout=5)
-        self.assertIn(ctx.exception.code, (403, 404))
+        # Negative control: traversal under /assets/ and /styles/ rejected
+        for bad_rel in (
+            "/assets/../bridge_server.py",
+            "/styles/../app.js",
+            "/styles/../../bridge_server.py",
+        ):
+            req_bad = urllib.request.Request(f"{self.base_url}{bad_rel}")
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_bad, timeout=5)
+            self.assertIn(ctx.exception.code, (403, 404), bad_rel)
 
     def test_local_model_headroom_failover(self) -> None:
         from unittest.mock import patch
@@ -1198,12 +1206,14 @@ class MockElement {
 // 1. Load openui_host.js with mock React/Renderer
 const renderedCalls = [];
 const reactRoots = new Map();
+const docEl = new MockElement("html");
 const bodyEl = new MockElement("body");
 const allOpenUISlots = [];
 
 const sandbox = {
   window: null,
   document: {
+    documentElement: docEl,
     body: bodyEl,
     createElement(tag) { return new MockElement(tag); },
     createDocumentFragment() { return new MockElement("#fragment"); },
@@ -1357,7 +1367,7 @@ assert.equal(sandbox.formatMarkdownCalls.length, initialFormatCalls + 2);
 
 // Theme switch triggers exactly one re-render, and preserves cached handleAction & toolProvider identity
 const firstRenderProps = renderedCalls[0].props;
-bodyEl.classList.add("light-theme");
+docEl.setAttribute("data-theme", "light");
 sandbox.HugurOpenUIHost.refreshAllThemes();
 assert.equal(uiRoot1.renderCount, 2);
 const secondRenderProps = renderedCalls[1].props;

@@ -268,7 +268,9 @@ class TestChatHistoryUIContracts(unittest.TestCase):
         self.assertIn("escapeHtml(session.title", src)
 
     def test_style_css_preserves_sidebar_width_and_focus_within_actions(self):
-        css = STYLE_CSS.read_text(encoding="utf-8")
+        styles_dir = STYLE_CSS.parent / "styles"
+        css_files = [STYLE_CSS] + sorted(styles_dir.glob("*.css"))
+        css = "\n".join(p.read_text(encoding="utf-8") for p in css_files)
         self.assertIn("width: 228px;", css)
         self.assertIn(".chat-history-item:focus-within .chat-history-row-buttons", css)
 

@@ -1,0 +1,275 @@
+/* ==========================================================================
+   HUGUR Studio — Design Tokens (Single Source of Truth)
+   Monochrome Architectural Workstation Design System
+   Dark Mode: Pure Black (#000000) & Crisp White Text (#FFFFFF)
+   Light Mode: Pure White (#FFFFFF) & Crisp Black Text (#000000)
+   ========================================================================== */
+
+@layer tokens {
+  :root,
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+
+    /* Core Pure Monochrome Polarity — Dark Mode */
+    --bg-base: #000000;
+    --bg-sidebar: #050505;
+    --bg-nav: #000000;
+    --bg-surface: #0a0a0a;
+    --bg-surface-hover: #141414;
+    --bg-hover: #141414;
+    --bg-card: #0a0a0a;
+    --bg-card-hover: #121212;
+    --bg-elevated: #141414;
+    --bg-input: #080808;
+    --bg-code: #060606;
+    --bg-active: #161616;
+    --bg-muted-pill: #121212;
+
+    --text-main: #ffffff;
+    --text-primary: #ffffff;
+    --text-secondary: #d4d4d4;
+    --text-muted: #a3a3a3;
+    --text-dim: #8c8c8c;
+    --text-inverse: #000000;
+
+    /* Crisp Architectural Hairline Borders (Structural vs Interactive Controls) */
+    --border-subtle: #222222;
+    --border-frost: #2e2e2e;
+    --border-control: #6b6b6b;
+    --border-strong: var(--border-control);
+    --border-glow: #ffffff;
+
+    /* Inverted High-Contrast Primary Controls */
+    --btn-primary-bg: #ffffff;
+    --btn-primary-fg: #000000;
+    --btn-primary-hover: #e5e5e5;
+    --btn-primary-pressed: #d4d4d4;
+    --btn-primary-disabled: rgba(255, 255, 255, 0.3);
+
+    /* Monochrome Accent Mapping (Zero Neon / Zero AI Gradients) */
+    --accent: #ffffff;
+    --accent-cyan: #ffffff;
+    --accent-blue: #e5e5e5;
+    --accent-magenta: #a3a3a3;
+    --accent-gradient: #ffffff;
+
+    /* Restrained Functional Semantic States */
+    --accent-green: #22c55e;
+    --accent-amber: #eab308;
+    --accent-red: #ef4444;
+
+    /* Solid Semantic Button Tokens */
+    --btn-success-bg: #22c55e;
+    --btn-success-fg: #000000;
+    --btn-warning-bg: #eab308;
+    --btn-warning-fg: #000000;
+    --btn-danger-bg: #dc2626;
+    --btn-danger-fg: #ffffff;
+
+    /* Shared Two-Color Keyboard Focus Tokens (WCAG 2.2 SC 2.4.7 / C40) */
+    --focus-ring-color: #ffffff;
+    --focus-ring-offset-color: #000000;
+    --focus-ring-width: 2px;
+    --focus-ring-offset: 2px;
+
+    --status-success: #22c55e;
+    --status-success-fg: #4ade80;
+    --status-success-bg: rgba(34, 197, 94, 0.12);
+    --status-success-border: rgba(34, 197, 94, 0.4);
+    --status-success-border-strong: rgba(34, 197, 94, 0.65);
+
+    --status-warn: #f59e0b;
+    --status-warn-fg: #fbbf24;
+    --status-warn-bg: rgba(245, 158, 11, 0.12);
+    --status-warn-border: rgba(245, 158, 11, 0.4);
+    --status-warn-border-strong: rgba(245, 158, 11, 0.65);
+
+    --status-danger: #ef4444;
+    --status-danger-fg: #f87171;
+    --status-danger-bg: rgba(239, 68, 68, 0.12);
+    --status-danger-border: rgba(239, 68, 68, 0.4);
+    --status-danger-border-strong: rgba(239, 68, 68, 0.65);
+
+    --status-info: #d4d4d4;
+    --status-info-fg: #e5e5e5;
+    --status-info-bg: rgba(255, 255, 255, 0.06);
+    --status-info-border: rgba(255, 255, 255, 0.22);
+
+    --window-close-bg: #e81123;
+    --window-close-fg: #ffffff;
+
+    /* Translucent Monochrome Elevation Scale (Shared with OpenUI Bridge) */
+    --surface-sunk-light: rgba(255, 255, 255, 0.03);
+    --surface-sunk: rgba(255, 255, 255, 0.05);
+    --surface-sunk-deep: rgba(255, 255, 255, 0.09);
+    --surface-elevated-light: rgba(255, 255, 255, 0.05);
+    --surface-elevated: rgba(255, 255, 255, 0.09);
+    --surface-elevated-strong: rgba(255, 255, 255, 0.16);
+    --surface-elevated-intense: rgba(255, 255, 255, 0.28);
+    --surface-highlight-subtle: rgba(255, 255, 255, 0.04);
+    --surface-highlight: rgba(255, 255, 255, 0.08);
+    --surface-highlight-strong: rgba(255, 255, 255, 0.14);
+    --border-accent-subtle: rgba(255, 255, 255, 0.18);
+    --border-accent-emphasis: rgba(255, 255, 255, 0.4);
+    --text-on-accent-secondary: #262626;
+    --text-on-accent-tertiary: #525252;
+
+    /* Scrollbar Tokens */
+    --scrollbar-track: transparent;
+    --scrollbar-thumb: #2e2e2e;
+    --scrollbar-thumb-hover: #525252;
+    --scrollbar-firefox: #333333;
+
+    /* Elevation & Backdrops */
+    --backdrop-bg: rgba(0, 0, 0, 0.72);
+    --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.24);
+    --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.36);
+    --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.55);
+
+    /* Engineered Geometry */
+    --radius-xs: 2px;
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius-lg: 8px;
+    --radius-pill: 4px;
+    --radius-full: 9999px;
+
+    /* Typographic Scale */
+    --text-2xs: 10px;
+    --text-xs: 12px;
+    --text-sm: 13px;
+    --text-base: 14px;
+    --text-md: 16px;
+    --text-lg: 20px;
+    --text-xl: 24px;
+
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --font-main: var(--font-sans);
+    --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', Consolas, Monaco, monospace;
+    --trans-fast: 0.15s ease;
+
+    /* Overlay Layering Scale */
+    --z-drawer: 9000;
+    --z-floating: 9100;
+    --z-floating-top: 9110;
+    --z-popover: 9200;
+    --z-submenu: 9210;
+    --z-modal: 10000;
+    --z-dialog: 10050;
+    --z-toast: 10100;
+    --z-titlebar: 10200;
+    --z-context-menu: 10300;
+  }
+
+  /* Pure Light Mode Polarity — Black Text on Pure White Background */
+  :root[data-theme="light"] {
+    color-scheme: light;
+
+    --bg-base: #ffffff;
+    --bg-sidebar: #fafafa;
+    --bg-nav: #ffffff;
+    --bg-surface: #ffffff;
+    --bg-surface-hover: #f5f5f5;
+    --bg-hover: #f5f5f5;
+    --bg-card: #ffffff;
+    --bg-card-hover: #f5f5f5;
+    --bg-elevated: #ffffff;
+    --bg-input: #fafafa;
+    --bg-code: #fafafa;
+    --bg-active: #f3f3f3;
+    --bg-muted-pill: #f0f0f0;
+
+    --text-main: #000000;
+    --text-primary: #000000;
+    --text-secondary: #262626;
+    --text-muted: #525252;
+    --text-dim: #666666;
+    --text-inverse: #ffffff;
+
+    --border-subtle: #e5e5e5;
+    --border-frost: #d4d4d4;
+    --border-control: #767676;
+    --border-strong: var(--border-control);
+    --border-glow: #000000;
+
+    --btn-primary-bg: #000000;
+    --btn-primary-fg: #ffffff;
+    --btn-primary-hover: #262626;
+    --btn-primary-pressed: #404040;
+    --btn-primary-disabled: rgba(0, 0, 0, 0.3);
+
+    --accent: #000000;
+    --accent-cyan: #000000;
+    --accent-blue: #171717;
+    --accent-magenta: #525252;
+    --accent-gradient: #000000;
+
+    --accent-green: #15803d;
+    --accent-amber: #854d0e;
+    --accent-red: #dc2626;
+
+    --btn-success-bg: #15803d;
+    --btn-success-fg: #ffffff;
+    --btn-warning-bg: #854d0e;
+    --btn-warning-fg: #ffffff;
+    --btn-danger-bg: #dc2626;
+    --btn-danger-fg: #ffffff;
+
+    /* Shared Two-Color Keyboard Focus Tokens (Light Mode) */
+    --focus-ring-color: #000000;
+    --focus-ring-offset-color: #ffffff;
+    --focus-ring-width: 2px;
+    --focus-ring-offset: 2px;
+
+    --status-success: #15803d;
+    --status-success-fg: #15803d;
+    --status-success-bg: rgba(22, 163, 74, 0.1);
+    --status-success-border: rgba(22, 163, 74, 0.35);
+    --status-success-border-strong: rgba(22, 163, 74, 0.6);
+
+    --status-warn: #854d0e;
+    --status-warn-fg: #854d0e;
+    --status-warn-bg: rgba(202, 138, 4, 0.12);
+    --status-warn-border: rgba(202, 138, 4, 0.35);
+    --status-warn-border-strong: rgba(202, 138, 4, 0.6);
+
+    --status-danger: #dc2626;
+    --status-danger-fg: #b91c1c;
+    --status-danger-bg: rgba(220, 38, 38, 0.1);
+    --status-danger-border: rgba(220, 38, 38, 0.35);
+    --status-danger-border-strong: rgba(220, 38, 38, 0.6);
+
+    --status-info: #262626;
+    --status-info-fg: #262626;
+    --status-info-bg: rgba(0, 0, 0, 0.04);
+    --status-info-border: rgba(0, 0, 0, 0.18);
+
+    --window-close-bg: #e81123;
+    --window-close-fg: #ffffff;
+
+    --surface-sunk-light: rgba(0, 0, 0, 0.02);
+    --surface-sunk: rgba(0, 0, 0, 0.04);
+    --surface-sunk-deep: rgba(0, 0, 0, 0.08);
+    --surface-elevated-light: rgba(0, 0, 0, 0.04);
+    --surface-elevated: rgba(0, 0, 0, 0.08);
+    --surface-elevated-strong: rgba(0, 0, 0, 0.14);
+    --surface-elevated-intense: rgba(0, 0, 0, 0.25);
+    --surface-highlight-subtle: rgba(0, 0, 0, 0.03);
+    --surface-highlight: rgba(0, 0, 0, 0.06);
+    --surface-highlight-strong: rgba(0, 0, 0, 0.1);
+    --border-accent-subtle: rgba(0, 0, 0, 0.12);
+    --border-accent-emphasis: rgba(0, 0, 0, 0.35);
+    --text-on-accent-secondary: #e5e5e5;
+    --text-on-accent-tertiary: #a3a3a3;
+
+    --scrollbar-track: #ffffff;
+    --scrollbar-thumb: #d4d4d4;
+    --scrollbar-thumb-hover: #737373;
+    --scrollbar-firefox: #c4c4c4;
+
+    --backdrop-bg: rgba(0, 0, 0, 0.42);
+    --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.04);
+    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.09);
+    --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.18);
+  }
+}

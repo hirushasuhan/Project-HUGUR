@@ -115,7 +115,13 @@ class TestDesktopCommandPaletteStatic(unittest.TestCase):
             self.assertIn(element_id, html)
 
     def test_style_css_defines_command_palette_and_shortcuts_styles(self) -> None:
-        css = (UI_DIR / "style.css").read_text(encoding="utf-8")
+        css_parts = [(UI_DIR / "style.css").read_text(encoding="utf-8")]
+        styles_dir = UI_DIR / "styles"
+        if styles_dir.is_dir():
+            css_parts.extend(
+                p.read_text(encoding="utf-8") for p in sorted(styles_dir.glob("*.css"))
+            )
+        css = "\n".join(css_parts)
         for selector in (
             ".command-palette-card",
             ".command-palette-item.active",
@@ -464,13 +470,9 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
         self.assertNotEqual("collapsed" in sidebar_before, "collapsed" in sidebar_after)
 
         # Ctrl+Shift+D toggles light/dark theme (Ctrl+Shift+L is Developer Logs)
-        is_light_before = "light-theme" in (
-            page.locator("body").get_attribute("class") or ""
-        )
+        is_light_before = page.locator("html").get_attribute("data-theme") == "light"
         page.keyboard.press("Control+Shift+D")
-        is_light_after = "light-theme" in (
-            page.locator("body").get_attribute("class") or ""
-        )
+        is_light_after = page.locator("html").get_attribute("data-theme") == "light"
         self.assertNotEqual(is_light_before, is_light_after)
         self.assertEqual(self.page_errors, [])
 

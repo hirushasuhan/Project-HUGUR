@@ -1,0 +1,9 @@
+{
+  "name": "hugur-ui-stylelint",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Locked Stylelint toolchain for HUGUR Studio CSS design-token governance.",
+  "devDependencies": {
+    "stylelint": "18.2.0"
+  }
+}

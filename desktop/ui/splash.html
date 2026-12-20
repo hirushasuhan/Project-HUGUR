@@ -1,136 +1,16 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Starting HUGUR Studio...</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body {
-      width: 100%;
-      height: 100%;
-      overflow: hidden;
-      background: #000000;
-      color: #e5e5e5;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      user-select: none;
-      -webkit-user-select: none;
-    }
-    .splash-shell {
-      height: 100%;
-      width: 100%;
-      padding: 28px 30px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      background: #000000;
-      border: 1px solid #262626;
-      border-radius: 14px;
-    }
-    .splash-head {
-      display: flex;
-      align-items: center;
-      gap: 14px;
-    }
-    .splash-logo-wrap {
-      width: 52px;
-      height: 52px;
-      border-radius: 12px;
-      background: #0a0a0a;
-      border: 1px solid #262626;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      box-shadow: none;
-      flex-shrink: 0;
-    }
-    .splash-logo-wrap img {
-      width: 34px;
-      height: 34px;
-      object-fit: contain;
-    }
-    .splash-title {
-      font-size: 19px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      color: #ffffff;
-    }
-    .splash-subtitle {
-      font-size: 11px;
-      font-weight: 600;
-      letter-spacing: 0.14em;
-      text-transform: uppercase;
-      color: #737373;
-      margin-top: 3px;
-    }
-    .splash-mid {
-      margin: 14px 0;
-    }
-    .splash-stage {
-      font-size: 13px;
-      color: #d4d4d4;
-      margin-bottom: 10px;
-      min-height: 18px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .progress-track {
-      width: 100%;
-      height: 6px;
-      background: #171717;
-      border-radius: 999px;
-      overflow: hidden;
-      border: 1px solid #6b6b6b;
-    }
-    .progress-fill {
-      height: 100%;
-      width: 18%;
-      border-radius: 999px;
-      background: #ffffff;
-      transition: width 0.28s ease-out;
-      box-shadow: none;
-    }
-    .splash-foot {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding-top: 10px;
-      border-top: 1px solid #171717;
-      font-size: 11px;
-      color: #8c8c8c;
-    }
-    #splash-pct {
-      color: #a3a3a3;
-      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    }
-    .pulse-dot {
-      display: inline-block;
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: #ffffff;
-      margin-right: 7px;
-      vertical-align: middle;
-      animation: pulseGlow 1.3s ease-in-out infinite;
-    }
-    @keyframes pulseGlow {
-      0%, 100% { opacity: 0.35; transform: scale(0.9); }
-      50% { opacity: 1; transform: scale(1.15); }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .pulse-dot {
-        animation: none;
-        opacity: 1;
-        transform: none;
-      }
-      .progress-fill {
-        transition: none;
-      }
-    }
-  </style>
+  <script src="theme_init.js"></script>
+  <link rel="stylesheet" href="style.css?v=20261212" />
+  <link rel="stylesheet" href="styles/tokens.css?v=20261212" />
+  <link rel="stylesheet" href="styles/reset.css?v=20261212" />
+  <link rel="stylesheet" href="styles/layout.css?v=20261212" />
 </head>
-<body>
+<body class="splash-body">
   <main class="splash-shell" data-tauri-drag-region>
     <div class="splash-head" data-tauri-drag-region>
       <div class="splash-logo-wrap">
@@ -144,10 +24,10 @@
 
     <div class="splash-mid">
       <div class="splash-stage" id="splash-stage-text" role="status" aria-live="polite" aria-atomic="true">
-        <span class="pulse-dot" aria-hidden="true"></span><span id="splash-stage-label">Loading AI models, specialist agents, skills & tools...</span>
+        <span class="pulse-dot splash-pulse-dot" aria-hidden="true"></span><span id="splash-stage-label">Loading AI models, specialist agents, skills &amp; tools...</span>
       </div>
       <div class="progress-track" id="splash-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="18" aria-label="HUGUR Studio startup progress">
-        <div class="progress-fill" id="splash-progress-fill"></div>
+        <div class="splash-progress-fill progress-fill" id="splash-progress-fill"></div>
       </div>
     </div>
 

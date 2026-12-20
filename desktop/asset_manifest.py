@@ -12,6 +12,7 @@ UI_FILES: tuple[str, ...] = (
     "index.html",
     "splash.html",
     "splash.js",
+    "theme_init.js",
     "style.css",
     "a11y_live.js",
     "poller.js",

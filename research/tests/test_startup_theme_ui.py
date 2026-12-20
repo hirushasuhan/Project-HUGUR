@@ -1,10 +1,10 @@
 """Focused visual/DOM regression tests for startup shell and dark/light theme states.
 
 Covers PR #111 monochrome harmonization and B1 presentation-only CSP invariants across:
-- desktop/ui/splash.html (monochrome startup shell, external splash.js, zero inline handlers)
-- desktop/ui/index.html (initial data-theme="dark", CSS-variable #startup-resource-overlay)
-- desktop/ui/style.css (dark/light --bg-surface-hover tokens, .learned-skill-pill,
-  .vis-link, .mcp-tier-badge, .chat-interactive-dock / .cid-*)
+- desktop/ui/splash.html & desktop/ui/styles/layout.css (monochrome startup shell, external splash.js/theme_init.js, zero inline handlers)
+- desktop/ui/index.html & desktop/ui/styles/layout.css (initial data-theme="dark", tokenized #startup-resource-overlay)
+- desktop/ui/styles/tokens.css & desktop/ui/styles/components.css (dark/light --bg-surface-hover tokens,
+  .learned-skill-pill, .vis-link, .mcp-tier-badge, .chat-interactive-dock / .cid-*)
 - desktop/ui/openui_theme.css (dark/light HUGUR token binding and --radius-lg radii)
 """
 
@@ -19,7 +19,9 @@ REPO_ROOT = RESEARCH_DIR.parent
 
 SPLASH_HTML = REPO_ROOT / "desktop" / "ui" / "splash.html"
 INDEX_HTML = REPO_ROOT / "desktop" / "ui" / "index.html"
-STYLE_CSS = REPO_ROOT / "desktop" / "ui" / "style.css"
+TOKENS_CSS = REPO_ROOT / "desktop" / "ui" / "styles" / "tokens.css"
+LAYOUT_CSS = REPO_ROOT / "desktop" / "ui" / "styles" / "layout.css"
+COMPONENTS_CSS = REPO_ROOT / "desktop" / "ui" / "styles" / "components.css"
 OPENUI_THEME_CSS = REPO_ROOT / "desktop" / "ui" / "openui_theme.css"
 
 FORBIDDEN_LEGACY_SPLASH_COLORS = (
@@ -93,41 +95,59 @@ def has_inline_script_or_handler(html: str) -> bool:
 
 
 class TestStartupShellMonochromeAndBoundary(unittest.TestCase):
-    """Verify desktop/ui/splash.html monochrome palette and CSP DOM boundary."""
+    """Verify desktop/ui/splash.html & layout.css monochrome palette and CSP DOM boundary."""
 
     def test_splash_html_monochrome_palette_and_dom_structure(self):
         html = SPLASH_HTML.read_text(encoding="utf-8")
+        layout_css = LAYOUT_CSS.read_text(encoding="utf-8")
 
+        self.assertTrue(
+            has_initial_dark_theme_attr(html),
+            'desktop/ui/splash.html must declare data-theme="dark" on <html> for pre-JS theme match',
+        )
         self.assertEqual(
             find_forbidden_tokens(html, FORBIDDEN_LEGACY_SPLASH_COLORS),
             [],
             "desktop/ui/splash.html must not contain legacy slate-navy/cyan/indigo colors",
         )
+        self.assertEqual(
+            find_forbidden_tokens(layout_css, FORBIDDEN_LEGACY_SPLASH_COLORS),
+            [],
+            "desktop/ui/styles/layout.css must not contain legacy slate-navy/cyan/indigo colors",
+        )
 
-        body_rule = extract_css_rule_block(html, "html, body")
-        self.assertIn("background: #000000;", body_rule)
-        self.assertIn("color: #e5e5e5;", body_rule)
+        for required_link in (
+            'href="style.css',
+            'href="styles/tokens.css',
+            'href="styles/reset.css',
+            'href="styles/layout.css',
+        ):
+            self.assertIn(
+                required_link, html, f"splash.html must load modular stylesheet {required_link}"
+            )
 
-        shell_rule = extract_css_rule_block(html, ".splash-shell")
-        self.assertIn("background: #000000;", shell_rule)
-        self.assertIn("border: 1px solid #262626;", shell_rule)
+        body_rule = extract_css_rule_block(layout_css, ".splash-body {")
+        self.assertIn("background: var(--bg-base);", body_rule)
+        self.assertIn("color: var(--text-primary);", body_rule)
 
-        logo_rule = extract_css_rule_block(html, ".splash-logo-wrap")
-        self.assertIn("background: #0a0a0a;", logo_rule)
-        self.assertIn("box-shadow: none;", logo_rule)
+        shell_rule = extract_css_rule_block(layout_css, ".splash-shell {")
+        self.assertIn("background: var(--bg-base);", shell_rule)
+        self.assertIn("border: 1px solid var(--border-subtle);", shell_rule)
 
-        title_rule = extract_css_rule_block(html, ".splash-title")
-        self.assertIn("color: #ffffff;", title_rule)
+        logo_rule = extract_css_rule_block(layout_css, ".splash-logo-wrap {")
+        self.assertIn("background: var(--bg-surface);", logo_rule)
 
-        subtitle_rule = extract_css_rule_block(html, ".splash-subtitle")
-        self.assertIn("color: #737373;", subtitle_rule)
+        title_rule = extract_css_rule_block(layout_css, ".splash-title {")
+        self.assertIn("color: var(--text-primary);", title_rule)
 
-        progress_fill = extract_css_rule_block(html, ".progress-fill")
-        self.assertIn("background: #ffffff;", progress_fill)
-        self.assertIn("box-shadow: none;", progress_fill)
+        subtitle_rule = extract_css_rule_block(layout_css, ".splash-subtitle {")
+        self.assertIn("color: var(--text-muted);", subtitle_rule)
 
-        pulse_dot = extract_css_rule_block(html, ".pulse-dot")
-        self.assertIn("background: #ffffff;", pulse_dot)
+        progress_fill = extract_css_rule_block(layout_css, ".splash-progress-fill {")
+        self.assertIn("background: var(--accent);", progress_fill)
+
+        pulse_dot = extract_css_rule_block(layout_css, ".splash-pulse-dot,")
+        self.assertIn("background: var(--accent);", pulse_dot)
 
         for required_id in (
             'id="splash-logo"',
@@ -142,6 +162,7 @@ class TestStartupShellMonochromeAndBoundary(unittest.TestCase):
 
     def test_splash_html_csp_boundary_no_inline_scripts_or_handlers(self):
         html = SPLASH_HTML.read_text(encoding="utf-8")
+        self.assertIn('<script src="theme_init.js"></script>', html)
         self.assertIn('<script src="splash.js"></script>', html)
         self.assertFalse(
             has_inline_script_or_handler(html),
@@ -154,12 +175,13 @@ class TestIndexStartupOverlayAndThemeBootstrap(unittest.TestCase):
 
     def test_index_html_initial_dark_theme_and_startup_overlay(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
+        layout_css = LAYOUT_CSS.read_text(encoding="utf-8")
 
         self.assertTrue(
             has_initial_dark_theme_attr(html),
             'desktop/ui/index.html must declare data-theme="dark" on <html> for pre-JS theme match',
         )
-        self.assertIn('<body class="dark-theme', html)
+        self.assertIn('<script src="theme_init.js"></script>', html)
 
         overlay_start = html.find('id="startup-resource-overlay"')
         self.assertNotEqual(
@@ -169,9 +191,9 @@ class TestIndexStartupOverlayAndThemeBootstrap(unittest.TestCase):
         )
         overlay_snippet = html[overlay_start : overlay_start + 700]
 
-        self.assertIn("background:var(--bg-base, #000000);", overlay_snippet)
-        self.assertIn("color:var(--text-primary, #ffffff);", overlay_snippet)
-        self.assertIn("color:var(--text-muted, #a3a3a3);", overlay_snippet)
+        self.assertIn('class="startup-resource-overlay"', overlay_snippet)
+        self.assertIn('class="startup-overlay-title"', overlay_snippet)
+        self.assertIn('class="startup-overlay-stage"', overlay_snippet)
         self.assertEqual(
             find_forbidden_tokens(overlay_snippet, ("#070b14", "#e2e8f0", "#94a3b8")),
             [],
@@ -182,60 +204,59 @@ class TestIndexStartupOverlayAndThemeBootstrap(unittest.TestCase):
             "#startup-resource-overlay must not introduce inline scripts or event handlers",
         )
 
+        overlay_rule = extract_css_rule_block(layout_css, ".startup-resource-overlay {")
+        self.assertIn("background: var(--bg-base);", overlay_rule)
+        self.assertIn("color: var(--text-primary);", overlay_rule)
+        title_rule = extract_css_rule_block(layout_css, ".startup-overlay-title {")
+        self.assertIn("color: var(--text-primary);", title_rule)
+        stage_rule = extract_css_rule_block(layout_css, ".startup-overlay-stage {")
+        self.assertIn("color: var(--text-muted);", stage_rule)
+
 
 class TestDarkLightThemeTokensAndComponents(unittest.TestCase):
-    """Verify desktop/ui/style.css and openui_theme.css dark/light monochrome states."""
+    """Verify modular CSS (tokens.css, components.css) and openui_theme.css dark/light monochrome states."""
 
-    def test_style_css_dark_and_light_surface_hover_tokens(self):
-        css = STYLE_CSS.read_text(encoding="utf-8")
+    def test_tokens_css_dark_and_light_surface_hover_tokens(self):
+        css = TOKENS_CSS.read_text(encoding="utf-8")
 
-        dark_block = extract_css_rule_block(
-            css, ':root,\n:root[data-theme="dark"],\nbody.dark-theme'
-        )
-        if not dark_block:
-            dark_block = extract_css_rule_block(css, "body.dark-theme {")
-        self.assertIn("--bg-surface-hover: #121212;", dark_block)
-        self.assertIn("--bg-base:", dark_block)
-        self.assertIn("--text-primary:", dark_block)
+        dark_block = extract_css_rule_block(css, ':root[data-theme="dark"] {')
+        self.assertIn("--bg-surface-hover:", dark_block)
+        self.assertIn("--bg-base: #000000;", dark_block)
+        self.assertIn("--text-primary: #ffffff;", dark_block)
 
-        light_block = extract_css_rule_block(
-            css, ':root[data-theme="light"],\nbody.light-theme'
-        )
-        if not light_block:
-            light_block = extract_css_rule_block(css, "body.light-theme {")
+        light_block = extract_css_rule_block(css, ':root[data-theme="light"] {')
         self.assertIn("--bg-surface-hover: #f5f5f5;", light_block)
-        self.assertIn("--bg-base:", light_block)
-        self.assertIn("--text-primary:", light_block)
+        self.assertIn("--bg-base: #ffffff;", light_block)
+        self.assertIn("--text-primary: #000000;", light_block)
 
-    def test_style_css_monochrome_components_and_semantic_hitl_accents(self):
-        css = STYLE_CSS.read_text(encoding="utf-8")
+    def test_components_css_monochrome_components_and_semantic_hitl_accents(self):
+        css = COMPONENTS_CSS.read_text(encoding="utf-8")
 
         skill_pill = extract_css_rule_block(css, ".learned-skill-pill,")
-        self.assertIn("background: var(--bg-surface-hover);", skill_pill)
+        self.assertIn("background: var(--bg-surface);", skill_pill)
         self.assertNotIn("rgba(59, 130, 246", skill_pill)
 
         vis_link = extract_css_rule_block(css, ".vis-link {")
-        self.assertIn("color: var(--text-primary);", vis_link)
-        self.assertIn("text-decoration-color: var(--border-strong);", vis_link)
+        self.assertIn("color: var(--accent);", vis_link)
         self.assertNotIn("#38bdf8", vis_link.lower())
 
-        mcp_verified = extract_css_rule_block(css, ".mcp-tier-badge.verified")
+        mcp_verified = extract_css_rule_block(css, ".mcp-tier-badge.verified {")
         self.assertIn("color: var(--text-primary);", mcp_verified)
         self.assertNotIn("#38bdf8", mcp_verified.lower())
 
-        mcp_reference = extract_css_rule_block(css, ".mcp-tier-badge.reference")
+        mcp_reference = extract_css_rule_block(css, ".mcp-tier-badge.reference {")
         self.assertIn("color: var(--text-secondary);", mcp_reference)
         self.assertNotIn("#a855f7", mcp_reference.lower())
 
-        mcp_official = extract_css_rule_block(css, ".mcp-tier-badge.official")
+        mcp_official = extract_css_rule_block(css, ".mcp-tier-badge.official {")
         self.assertIn("color: var(--accent-green);", mcp_official)
 
-        mcp_native = extract_css_rule_block(css, ".mcp-tier-badge.native")
+        mcp_native = extract_css_rule_block(css, ".mcp-tier-badge.native {")
         self.assertIn("color: var(--accent-amber);", mcp_native)
 
         dock_start = css.find(".chat-interactive-dock {")
         self.assertNotEqual(
-            dock_start, -1, "Missing .chat-interactive-dock rule in style.css"
+            dock_start, -1, "Missing .chat-interactive-dock rule in components.css"
         )
         dock_end = css.find(".cid-option-num {", dock_start)
         self.assertNotEqual(
@@ -248,35 +269,37 @@ class TestDarkLightThemeTokensAndComponents(unittest.TestCase):
             [],
             ".chat-interactive-dock / .cid-* section must not contain legacy cyan/blue accents",
         )
-        self.assertIn("border-left: 3px solid var(--text-primary);", dock_section)
-        self.assertIn("body.light-theme .chat-interactive-dock", dock_section)
-        self.assertIn("border-left-color: var(--accent-amber);", dock_section)
-        self.assertIn("color: var(--accent-green);", dock_section)
-        self.assertIn("color: var(--accent-red);", dock_section)
+        self.assertIn("border-left: 3px solid var(--accent);", dock_section)
+        self.assertIn('[data-theme="light"] .chat-interactive-dock', dock_section)
+        self.assertIn("border-left-color: var(--status-warn);", dock_section)
+        self.assertIn("color: var(--status-success);", dock_section)
+        self.assertIn("color: var(--status-danger-fg);", dock_section)
 
     def test_openui_theme_css_dark_and_light_token_binding(self):
         css = OPENUI_THEME_CSS.read_text(encoding="utf-8")
 
-        dark_block = extract_css_rule_block(css, "body.dark-theme .hugur-openui-root")
-        light_block = extract_css_rule_block(css, "body.light-theme .hugur-openui-root")
+        self.assertIn(':root[data-theme="dark"] .hugur-openui-root', css)
+        self.assertIn(':root[data-theme="light"] .hugur-openui-root', css)
 
-        for label, block in (("dark", dark_block), ("light", light_block)):
-            self.assertTrue(
-                block, f"Missing OpenUI {label} theme block in openui_theme.css"
+        theme_block = extract_css_rule_block(
+            css, ':root[data-theme="dark"] .hugur-openui-root,'
+        )
+        self.assertTrue(
+            theme_block, "Missing unified OpenUI theme token block in openui_theme.css"
+        )
+        for required_binding in (
+            "--openui-background: var(--bg-base);",
+            "--openui-text-neutral-primary: var(--text-primary);",
+            "--openui-interactive-accent-default: var(--btn-primary-bg);",
+            "--openui-text-success-primary: var(--status-success-fg);",
+            "--openui-text-alert-primary: var(--status-warn-fg);",
+            "--openui-text-danger-primary: var(--status-danger-fg);",
+        ):
+            self.assertIn(
+                required_binding,
+                theme_block,
+                f"OpenUI theme block missing {required_binding}",
             )
-            for required_binding in (
-                "--openui-background: var(--bg-base);",
-                "--openui-text-neutral-primary: var(--text-primary);",
-                "--openui-interactive-accent-default: var(--btn-primary-bg);",
-                "--openui-text-success-primary: var(--accent-green);",
-                "--openui-text-alert-primary: var(--accent-amber);",
-                "--openui-text-danger-primary: var(--accent-red);",
-            ):
-                self.assertIn(
-                    required_binding,
-                    block,
-                    f"OpenUI {label} theme block missing {required_binding}",
-                )
 
         for selector in (
             ".hugur-openui-root .openui-card {",
