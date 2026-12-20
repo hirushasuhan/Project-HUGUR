@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -43,6 +44,11 @@ def _find_chromium_executable() -> str | None:
         if candidate and Path(candidate).is_file():
             return candidate
     return None
+
+
+def _drain_bridge_stream(stream) -> None:
+    for _ in stream:
+        pass
 
 
 def _start_ephemeral_bridge(temp_home: str, token: str) -> tuple[subprocess.Popen, int]:
@@ -87,6 +93,13 @@ def _start_ephemeral_bridge(temp_home: str, token: str) -> tuple[subprocess.Pope
         raise RuntimeError(
             f"bridge_server.py failed to emit PAI_BRIDGE_READY: {stderr_out}"
         )
+    # The bridge logs every browser request. Drain both pipes after the READY
+    # marker so a full browser suite cannot block the server on a full pipe.
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None:
+            threading.Thread(
+                target=_drain_bridge_stream, args=(stream,), daemon=True
+            ).start()
     return proc, port
 
 
