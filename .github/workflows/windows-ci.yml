@@ -215,6 +215,14 @@ jobs:
         run: |
           cargo build --release
 
+      - name: Upload Rust Core Release Binary for Freeze Pin Audit
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-core-release-${{ github.sha }}
+          path: core/target/release/pai-core.exe
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Verify Win32 Sandbox Boundary Probe (Fail-closed gate)
         run: |
           python tools/ci_gate_runner.py sandbox-probe

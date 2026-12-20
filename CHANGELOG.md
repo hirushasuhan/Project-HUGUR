@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.4-beta.3] — 2026-12-20 — Post-beta.2 Integration Candidate
+
+- Carry forward the reviewed security, streaming, desktop, and UI integration waves merged after the immutable `v1.5.4-beta.2` tag.
+- Consolidate the monochrome theme and startup presentation (#93, #111, #120), with browser and startup regression coverage.
+- Extend the Ruff quality gates with PEP 585/604 typing rules (#101) and Python 3.12 standard-library modernization (#270).
+- Keep release signing offline. The beta.3 tag and draft artifacts must be verified separately from the earlier beta.2 draft before publication.
+
 ## [1.5.4-beta.2] — 2026-12-16 — Workspace Boundary and CI Review
 
 - Enforce registered workspace paths at desktop bridge dispatch, with route coverage and rejection tests (PR #258).
