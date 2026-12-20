@@ -24,16 +24,16 @@ import faulthandler
 import os
 import sys
 import unittest
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
 TESTS_DIR = RESEARCH_DIR / "tests"
 
 # Default minimum test floors per gate mode and platform.
-DEFAULT_MIN_TESTS: Dict[str, Dict[str, int]] = {
+DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
     "sandbox-suite": {
         "win32": 1,
         "linux": 1,
@@ -50,7 +50,7 @@ DEFAULT_MIN_TESTS: Dict[str, Dict[str, int]] = {
 
 # Narrowly scoped OS-specific skip allowlists for full-suite mode.
 # Any skip reason not matching an allowlisted substring fails the build.
-FULL_SUITE_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
+FULL_SUITE_ALLOWED_SKIPS: dict[str, tuple[str, ...]] = {
     "win32": (
         "Linux sandbox tests run only on Linux",
         "Linux sandbox unit tests run only on Linux",
@@ -91,7 +91,7 @@ FULL_SUITE_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
 }
 
 # Narrowly scoped skip allowlists for differential mode.
-DIFFERENTIAL_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
+DIFFERENTIAL_ALLOWED_SKIPS: dict[str, tuple[str, ...]] = {
     "win32": (
         "Directory junctions are Windows-specific",
         "Symlinks require privilege on Windows",
@@ -104,19 +104,19 @@ DIFFERENTIAL_ALLOWED_SKIPS: Dict[str, Tuple[str, ...]] = {
 
 # Default suite timeout budgets (seconds) per gate mode.
 # Set --timeout-seconds 0 locally to disable the timeout guard.
-DEFAULT_TIMEOUT_SECONDS: Dict[str, int] = {
+DEFAULT_TIMEOUT_SECONDS: dict[str, int] = {
     "sandbox-suite": 600,
     "full-suite": 1200,
     "differential": 600,
 }
 
-DIFFERENTIAL_MODULES: Tuple[str, ...] = (
+DIFFERENTIAL_MODULES: tuple[str, ...] = (
     "test_bridge_differential",
     "test_ingest_differential",
     "test_updater_differential",
 )
 
-BRIDGE_ENV_KEYS: Tuple[str, ...] = (
+BRIDGE_ENV_KEYS: tuple[str, ...] = (
     "PAI_USE_RUST_CORE",
     "HUGUR_USE_RUST_CORE",
     "PAI_RUST_FALLBACK_PYTHON",
@@ -127,7 +127,7 @@ BRIDGE_ENV_KEYS: Tuple[str, ...] = (
     "HUGUR_REQUIRE_RUST_CORE",
 )
 
-BRIDGE_ATTR_KEYS: Tuple[str, ...] = (
+BRIDGE_ATTR_KEYS: tuple[str, ...] = (
     "PAI_USE_RUST_CORE",
     "HUGUR_USE_RUST_CORE",
     "PAI_RUST_FALLBACK_PYTHON",
@@ -151,9 +151,9 @@ def _get_bridge_module():
         return None
 
 
-def snapshot_bridge_state() -> Dict[str, object]:
+def snapshot_bridge_state() -> dict[str, object]:
     """Captures bridge environment variables, module attributes, and effective mode."""
-    state: Dict[str, object] = {}
+    state: dict[str, object] = {}
     for key in BRIDGE_ENV_KEYS:
         state[f"env.{key}"] = os.environ.get(key)
     mod = _get_bridge_module()
@@ -169,18 +169,18 @@ def snapshot_bridge_state() -> Dict[str, object]:
 
 
 def diff_bridge_state(
-    before: Dict[str, object],
-    after: Dict[str, object],
-) -> List[str]:
+    before: dict[str, object],
+    after: dict[str, object],
+) -> list[str]:
     """Returns human-readable descriptions of any bridge flag drift between snapshots."""
-    diffs: List[str] = []
+    diffs: list[str] = []
     for key in sorted(set(before.keys()) | set(after.keys())):
         if before.get(key) != after.get(key):
             diffs.append(f"{key}: {before.get(key)!r} -> {after.get(key)!r}")
     return diffs
 
 
-def normalize_platform(platform_name: Optional[str] = None) -> str:
+def normalize_platform(platform_name: str | None = None) -> str:
     """Normalizes sys.platform or explicit platform argument to 'win32', 'linux', or raw value."""
     raw = (platform_name or sys.platform).lower()
     if raw == "auto":
@@ -204,9 +204,9 @@ def validate_test_result(
     *,
     gate_label: str,
     min_tests: int,
-    allowed_skips: Optional[Sequence[str]] = None,
+    allowed_skips: Sequence[str] | None = None,
     allow_any_skips: bool = True,
-) -> Tuple[bool, str]:
+) -> tuple[bool, str]:
     """
     Validates a unittest.TestResult against failure/error, test floor, and skip policies.
     Returns (passed, summary_message).
@@ -238,7 +238,7 @@ def validate_test_result(
             )
     else:
         allowlist = tuple(allowed_skips or ())
-        unauthorized: List[str] = []
+        unauthorized: list[str] = []
         for test_case, reason in skipped:
             reason_str = str(reason).strip()
             if not any(allowed in reason_str for allowed in allowlist):
@@ -256,7 +256,7 @@ def validate_test_result(
     )
 
 
-def run_sandbox_probe(platform_name: Optional[str] = None) -> int:
+def run_sandbox_probe(platform_name: str | None = None) -> int:
     """Runs the live OS containment boundary probe and fails closed on any error."""
     plat = normalize_platform(platform_name)
     ensure_research_paths()
@@ -381,11 +381,11 @@ def _suite_timeout_guard(timeout_seconds: int) -> Iterator[None]:
 
 
 def run_sandbox_suite(
-    platform_name: Optional[str] = None,
+    platform_name: str | None = None,
     *,
-    min_tests: Optional[int] = None,
+    min_tests: int | None = None,
     verbosity: int = 2,
-    timeout_seconds: Optional[int] = None,
+    timeout_seconds: int | None = None,
 ) -> int:
     """Runs the platform sandbox adversarial suite enforcing zero skips and non-zero test count."""
     plat = normalize_platform(platform_name)
@@ -444,12 +444,12 @@ def run_sandbox_suite(
 
 
 def run_full_suite(
-    platform_name: Optional[str] = None,
+    platform_name: str | None = None,
     *,
-    min_tests: Optional[int] = None,
-    extra_allowed_skips: Optional[Sequence[str]] = None,
+    min_tests: int | None = None,
+    extra_allowed_skips: Sequence[str] | None = None,
     verbosity: int = 2,
-    timeout_seconds: Optional[int] = None,
+    timeout_seconds: int | None = None,
 ) -> int:
     """Runs full research/tests unittest discovery with minimum test floor and skip allowlist."""
     plat = normalize_platform(platform_name)
@@ -481,8 +481,8 @@ def run_full_suite(
         allowlist.extend(extra_allowed_skips)
 
     orig_cwd = os.getcwd()
-    before_bridge_state: Dict[str, object] = {}
-    after_bridge_state: Dict[str, object] = {}
+    before_bridge_state: dict[str, object] = {}
+    after_bridge_state: dict[str, object] = {}
     try:
         os.chdir(str(RESEARCH_DIR))
         loader = unittest.TestLoader()
@@ -522,12 +522,12 @@ def run_full_suite(
 
 
 def run_differential(
-    platform_name: Optional[str] = None,
+    platform_name: str | None = None,
     *,
-    min_tests: Optional[int] = None,
-    extra_allowed_skips: Optional[Sequence[str]] = None,
+    min_tests: int | None = None,
+    extra_allowed_skips: Sequence[str] | None = None,
     verbosity: int = 2,
-    timeout_seconds: Optional[int] = None,
+    timeout_seconds: int | None = None,
 ) -> int:
     """Runs differential Rust-vs-Python suites for PAI_USE_RUST_CORE=0 and PAI_USE_RUST_CORE=1."""
     plat = normalize_platform(platform_name)
@@ -687,7 +687,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 

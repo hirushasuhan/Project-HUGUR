@@ -14,10 +14,11 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -43,7 +44,7 @@ class _RecordingHandler(bridge_server.PAIBridgeHandler):
     """Minimal PAIBridgeHandler test double that records JSON responses."""
 
     def __init__(self) -> None:
-        self.responses: List[Tuple[int, Dict[str, Any]]] = []
+        self.responses: list[tuple[int, dict[str, Any]]] = []
 
     def _send_json(self, data: Any, status: int = 200) -> None:
         self.responses.append((status, data))
@@ -52,30 +53,29 @@ class _RecordingHandler(bridge_server.PAIBridgeHandler):
 class _FakeMultiAgentTeam:
     """Configurable MultiAgentTeam stub for sync and async dispatch tests."""
 
-    instances: List["_FakeMultiAgentTeam"] = []
-    explore_fn: Optional[
-        Callable[["_FakeMultiAgentTeam", str, Optional[Path]], Dict[str, Any]]
-    ] = None
-    debug_fn: Optional[
-        Callable[
-            ["_FakeMultiAgentTeam", str, Optional[Path], Optional[str]], Dict[str, Any]
-        ]
-    ] = None
+    instances: list["_FakeMultiAgentTeam"] = []
+    explore_fn: (
+        Callable[["_FakeMultiAgentTeam", str, Path | None], dict[str, Any]] | None
+    ) = None
+    debug_fn: (
+        Callable[["_FakeMultiAgentTeam", str, Path | None, str | None], dict[str, Any]]
+        | None
+    ) = None
 
     def __init__(
         self,
-        output_fn: Optional[Callable[[Any], None]] = None,
-        event_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
-        cancel_event: Optional[threading.Event] = None,
+        output_fn: Callable[[Any], None] | None = None,
+        event_callback: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         self.output_fn = output_fn
         self.event_callback = event_callback
         self.cancel_event = cancel_event
-        self.conversation_log: List[_FakeMessage] = []
-        self.calls: List[Tuple[str, Dict[str, Any]]] = []
+        self.conversation_log: list[_FakeMessage] = []
+        self.calls: list[tuple[str, dict[str, Any]]] = []
         self.__class__.instances.append(self)
 
-    def get_office_snapshot(self) -> Dict[str, Any]:
+    def get_office_snapshot(self) -> dict[str, Any]:
         return {
             "active_role": "qa_engineer",
             "current_handoff": "dev->qa",
@@ -83,8 +83,8 @@ class _FakeMultiAgentTeam:
         }
 
     def run_code_exploration(
-        self, query: str, project_dir: Optional[Path] = None
-    ) -> Dict[str, Any]:
+        self, query: str, project_dir: Path | None = None
+    ) -> dict[str, Any]:
         self.calls.append(("explore", {"query": query, "project_dir": project_dir}))
         if self.__class__.explore_fn is not None:
             return self.__class__.explore_fn(self, query, project_dir)
@@ -97,9 +97,9 @@ class _FakeMultiAgentTeam:
     def run_debug_workflow(
         self,
         bug_description: str,
-        project_dir: Optional[Path] = None,
-        test_cmd: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        project_dir: Path | None = None,
+        test_cmd: str | None = None,
+    ) -> dict[str, Any]:
         self.calls.append(
             (
                 "debug",
@@ -253,7 +253,7 @@ class TestBridgeTeamHandlers(unittest.TestCase):
 
     def test_async_explore_lifecycle_events_and_snapshot_fields(self) -> None:
         handler = _RecordingHandler()
-        created_threads: List[threading.Thread] = []
+        created_threads: list[threading.Thread] = []
         real_thread = threading.Thread
 
         def _capture_thread(*args: Any, **kwargs: Any) -> threading.Thread:
@@ -262,8 +262,8 @@ class TestBridgeTeamHandlers(unittest.TestCase):
             return thread
 
         def _explore_impl(
-            team: _FakeMultiAgentTeam, query: str, project_dir: Optional[Path]
-        ) -> Dict[str, Any]:
+            team: _FakeMultiAgentTeam, query: str, project_dir: Path | None
+        ) -> dict[str, Any]:
             assert team.output_fn is not None
             assert team.event_callback is not None
             team.output_fn("scanning files")
@@ -359,7 +359,7 @@ class TestBridgeTeamHandlers(unittest.TestCase):
 
     def test_async_debug_lifecycle_and_snapshot_fields(self) -> None:
         handler = _RecordingHandler()
-        created_threads: List[threading.Thread] = []
+        created_threads: list[threading.Thread] = []
         real_thread = threading.Thread
 
         def _capture_thread(*args: Any, **kwargs: Any) -> threading.Thread:
@@ -407,13 +407,13 @@ class TestBridgeTeamHandlers(unittest.TestCase):
         for mode in ("explore", "debug"):
             with self.subTest(mode=mode):
                 handler = _RecordingHandler()
-                created_threads: List[threading.Thread] = []
+                created_threads: list[threading.Thread] = []
                 real_thread = threading.Thread
 
                 def _capture_thread(
                     *args: Any,
                     _real_thread: Any = real_thread,
-                    _threads: List[threading.Thread] = created_threads,
+                    _threads: list[threading.Thread] = created_threads,
                     **kwargs: Any,
                 ) -> threading.Thread:
                     thread = _real_thread(*args, **kwargs)
@@ -421,8 +421,8 @@ class TestBridgeTeamHandlers(unittest.TestCase):
                     return thread
 
                 def _cancel_explore(
-                    team: _FakeMultiAgentTeam, query: str, project_dir: Optional[Path]
-                ) -> Dict[str, Any]:
+                    team: _FakeMultiAgentTeam, query: str, project_dir: Path | None
+                ) -> dict[str, Any]:
                     assert team.cancel_event is not None
                     team.cancel_event.set()
                     return {"findings": "partial", "citations": [], "scanned_files": []}
@@ -430,9 +430,9 @@ class TestBridgeTeamHandlers(unittest.TestCase):
                 def _cancel_debug(
                     team: _FakeMultiAgentTeam,
                     bug_description: str,
-                    project_dir: Optional[Path],
-                    test_cmd: Optional[str],
-                ) -> Dict[str, Any]:
+                    project_dir: Path | None,
+                    test_cmd: str | None,
+                ) -> dict[str, Any]:
                     assert team.cancel_event is not None
                     team.cancel_event.set()
                     return {"code_updates": {}, "qa_verdict": "ABORTED"}
@@ -468,23 +468,23 @@ class TestBridgeTeamHandlers(unittest.TestCase):
         for mode in ("explore", "debug"):
             with self.subTest(mode=mode):
                 handler = _RecordingHandler()
-                created_threads: List[threading.Thread] = []
+                created_threads: list[threading.Thread] = []
                 real_thread = threading.Thread
 
                 def _capture_thread(
                     *args: Any,
                     _real_thread: Any = real_thread,
-                    _threads: List[threading.Thread] = created_threads,
+                    _threads: list[threading.Thread] = created_threads,
                     **kwargs: Any,
                 ) -> threading.Thread:
                     thread = _real_thread(*args, **kwargs)
                     _threads.append(thread)
                     return thread
 
-                def _fail_explore(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+                def _fail_explore(*args: Any, **kwargs: Any) -> dict[str, Any]:
                     raise RuntimeError("scout boom")
 
-                def _fail_debug(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+                def _fail_debug(*args: Any, **kwargs: Any) -> dict[str, Any]:
                     raise ValueError("debug boom")
 
                 _FakeMultiAgentTeam.explore_fn = _fail_explore
@@ -556,7 +556,7 @@ class _FakePlanMultiAgentTeam(_FakeMultiAgentTeam):
             cancel_event=kwargs.get("cancel_event"),
         )
 
-    def run_collaborative_workflow(self, **kwargs: Any) -> Dict[str, Any]:
+    def run_collaborative_workflow(self, **kwargs: Any) -> dict[str, Any]:
         self.calls.append(("run", kwargs))
         return {
             "plan": "ok",
@@ -566,8 +566,8 @@ class _FakePlanMultiAgentTeam(_FakeMultiAgentTeam):
         }
 
     def run_implementation_planning(
-        self, task_prompt: str, project_dir: Optional[Path] = None
-    ) -> Dict[str, Any]:
+        self, task_prompt: str, project_dir: Path | None = None
+    ) -> dict[str, Any]:
         self.calls.append(
             ("plan", {"task_prompt": task_prompt, "project_dir": project_dir})
         )
@@ -605,10 +605,10 @@ class TestBridgeWorkspaceBoundaryEnforcement(unittest.TestCase):
         self,
         method: str,
         path: str,
-        payload: Optional[Dict[str, Any]] = None,
-    ) -> Tuple[int, Dict[str, Any]]:
+        payload: dict[str, Any] | None = None,
+    ) -> tuple[int, dict[str, Any]]:
         headers = {"X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN}
-        data: Optional[bytes] = None
+        data: bytes | None = None
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"
@@ -628,9 +628,9 @@ class TestBridgeWorkspaceBoundaryEnforcement(unittest.TestCase):
 
     def _patch_multi_agent_full(self):
         class _FakeRoleRegistry:
-            ROLE_TITLES: Dict[str, str] = {}
+            ROLE_TITLES: dict[str, str] = {}
 
-            def __init__(self, model_override: Optional[str] = None) -> None:
+            def __init__(self, model_override: str | None = None) -> None:
                 self.model_override = model_override
 
         fake_mod = types.ModuleType("research.multi_agent")
@@ -1077,8 +1077,8 @@ class TestBridgeWorkspaceBoundaryEnforcement(unittest.TestCase):
         src_path = REPO_ROOT / "desktop" / "bridge_server.py"
         tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))
 
-        discovered_exact: set[Tuple[str, str]] = set()
-        discovered_prefixes: set[Tuple[str, str]] = set()
+        discovered_exact: set[tuple[str, str]] = set()
+        discovered_prefixes: set[tuple[str, str]] = set()
 
         for node in tree.body:
             if not (isinstance(node, ast.ClassDef) and node.name == "PAIBridgeHandler"):
