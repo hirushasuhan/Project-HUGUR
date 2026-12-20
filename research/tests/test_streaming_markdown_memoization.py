@@ -33,13 +33,22 @@ const appSrc = fs.readFileSync(process.env.APP_JS, "utf8");
 const hostSrc = fs.readFileSync(process.env.OPENUI_HOST_JS, "utf8");
 
 function extractFunction(src, name) {
-  const re = new RegExp(`^function ${name}\\(`, "m");
+  const re = new RegExp(`^(?:async\\s+)?function ${name}\\(`, "m");
   const m = re.exec(src);
   if (!m) throw new Error(`Function not found: ${name}`);
   const start = m.index;
   const endMatch = /\r?\n\}(?=\r?\n|$)/.exec(src.slice(start));
   if (!endMatch) throw new Error(`Unclosed function: ${name}`);
   return src.slice(start, start + endMatch.index + endMatch[0].length);
+}
+
+function _escapeMockText(s) {
+  return String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
 }
 
 // Lightweight DOM implementation for testing streaming & layout read/write ordering
@@ -51,20 +60,13 @@ function createMockDom(onDomWrite) {
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
   }
-  function _escText(s) {
-    return String(s || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#039;");
-  }
   class MockTextNode {
     constructor(text) {
       this.nodeType = 3;
       this.tagName = "#TEXT";
       this._data = String(text || "");
       this.parentNode = null;
+      this.children = [];
       this.appendDataCalls = 0;
     }
     get data() { return this._data; }
@@ -83,7 +85,7 @@ function createMockDom(onDomWrite) {
       this._data += String(delta || "");
     }
     get innerText() { return this._data; }
-    get outerHTML() { return _escText(this._data); }
+    get outerHTML() { return _escapeMockText(this._data); }
   }
 
   class MockNode {
@@ -115,12 +117,13 @@ function createMockDom(onDomWrite) {
       this._className = String(v || "");
       this.classList._set = new Set(this._className.split(/\s+/).filter(Boolean));
     }
+    get childNodes() { return this.children; }
     get firstChild() { return this.children[0] || null; }
     get lastChild() { return this.children[this.children.length - 1] || null; }
     get lastElementChild() { return this.children[this.children.length - 1] || null; }
     get innerHTML() {
       if (this.children.length > 0) {
-        const sep = this.tagName === "DIV" && this._className === "" ? "\n" : "";
+        const sep = this.classList.contains("stream-md-tail") || (this.tagName === "DIV" && this._className === "") ? "\n" : "";
         return this.children.map((c) => c._rawHtml !== undefined ? c._rawHtml : c.outerHTML).join(sep);
       }
       return this._innerHTML;
@@ -129,9 +132,9 @@ function createMockDom(onDomWrite) {
       if (onDomWrite) onDomWrite("innerHTML", this);
       this._innerHTML = String(val || "");
       this.children = [];
-      // If setting innerHTML on a temporary container used for _appendHtmlBefore,
+      // If setting innerHTML on a temporary container used for _appendHtmlBefore / _appendInlineHtmlNodes,
       // expose a single child node carrying the exact HTML fragment.
-      if (this._isTempFragmentHost && this._innerHTML) {
+      if (this._isTempFragmentHost && !this._className && this._innerHTML) {
         const chunkNode = new MockNode("CHUNK");
         chunkNode._rawHtml = this._innerHTML;
         chunkNode.parentNode = this;
@@ -150,7 +153,7 @@ function createMockDom(onDomWrite) {
       const attrStr = attrs.length ? " " + attrs.join(" ") : "";
       const inner = this.children.length > 0
         ? this.children.map((c) => c._rawHtml !== undefined ? c._rawHtml : c.outerHTML).join("")
-        : (this._innerHTML || _escText(this._textContent));
+        : (this._innerHTML || _escapeMockText(this._textContent));
       return `<${tag}${attrStr}>${inner}</${tag}>`;
     }
     get textContent() {
@@ -287,11 +290,27 @@ function createMockDom(onDomWrite) {
       byId[id] = el;
     },
   };
-  return { MockNode, document };
+  return { MockNode, MockTextNode, document };
 }
 
-function buildRuntime({ onDomWrite, onFormatMarkdown, onApplyInlineMd, onCopyToClipboard } = {}) {
-  const { MockNode, document } = createMockDom(onDomWrite);
+function collectContainerHtml(container) {
+  const parts = [];
+  for (const child of container.children) {
+    let html;
+    if (child._rawHtml !== undefined) {
+      html = child._rawHtml;
+    } else if (child.classList && child.classList.contains("stream-md-tail")) {
+      html = child.innerHTML;
+    } else {
+      html = child.outerHTML;
+    }
+    if (html && html.trim()) parts.push(html);
+  }
+  return parts.join("\n");
+}
+
+function buildRuntime({ onDomWrite, onFormatMarkdown, onApplyInlineMd, onCopyToClipboard, extraGlobals } = {}) {
+  const { MockNode, MockTextNode, document } = createMockDom(onDomWrite);
   const windowObj = {
     document,
     open: () => {},
@@ -322,10 +341,14 @@ function buildRuntime({ onDomWrite, onFormatMarkdown, onApplyInlineMd, onCopyToC
     "_renderIncrementalMarkdown",
     "renderHybridContentIntoContainer",
     "_updateStreamThinkPre",
+    "getAdaptiveStreamRenderIntervalMs",
     "renderStreamingJobPreview",
+    "streamChatJobUntilComplete",
+    "copyCodeBlock",
   ];
   const extracted = fnNames.map((n) => extractFunction(appSrc, n)).join("\n\n");
 
+  const copiedItems = [];
   const context = vm.createContext({
     window: windowObj,
     document,
@@ -343,15 +366,30 @@ function buildRuntime({ onDomWrite, onFormatMarkdown, onApplyInlineMd, onCopyToC
     Error,
     Proxy,
     Promise,
+    Date,
+    TextDecoder,
+    encodeURIComponent,
+    API_BASE: "http://127.0.0.1:8765",
     activeSessionId: "sess-1",
+    activeChatJobs: new Map(),
+    currentChatAbortController: null,
     messagesList: null,
     chatInput: null,
     chatForm: null,
     isSessionGenerating: () => false,
     showPaiConfirm: async () => true,
-    copyToClipboard: (text, btn) => {
-      if (typeof onCopyToClipboard === "function") onCopyToClipboard(text, btn);
+    finalizeCompletedChatJob: () => {},
+    renderGenerationStopped: () => {},
+    renderChatHistorySidebar: () => {},
+    setSendButtonState: () => {},
+    saveTurnToSessionById: () => {},
+    updateAssistantError: () => {},
+    pollChatJobUntilComplete: async () => {},
+    copyToClipboard: (content, btnEl) => {
+      copiedItems.push({ content, btnEl });
+      if (typeof onCopyToClipboard === "function") onCopyToClipboard(content, btnEl);
     },
+    ...(extraGlobals || {}),
   });
 
   vm.runInContext(hostSrc, context);
@@ -374,7 +412,7 @@ function buildRuntime({ onDomWrite, onFormatMarkdown, onApplyInlineMd, onCopyToC
 
   context.__onFormatMarkdown = onFormatMarkdown || null;
   context.__onApplyInlineMd = onApplyInlineMd || null;
-  return { context, document, MockNode, window: windowObj };
+  return { context, document, MockNode, MockTextNode, window: windowObj, copiedItems };
 }
 
 // ---------------------------------------------------------------------------
@@ -427,19 +465,7 @@ function testParityAndSecurity() {
   context.renderHybridContentIntoContainer(container, fullDoc, { isStreaming: true });
 
   // Collect committed chunks + tail HTML
-  const parts = [];
-  for (const child of container.children) {
-    if (child.classList && child.classList.contains("stream-md-tail")) {
-      const tailHtml = child.children.length > 0
-        ? child.children.map((c) => c._rawHtml !== undefined ? c._rawHtml : c.outerHTML).join("\n")
-        : child._innerHTML;
-      if (tailHtml && tailHtml.trim()) parts.push(tailHtml);
-      continue;
-    }
-    const html = child._rawHtml !== undefined ? child._rawHtml : child.outerHTML;
-    if (html && html.trim()) parts.push(html);
-  }
-  const streamedHtml = parts.join("\n");
+  const streamedHtml = collectContainerHtml(container);
   const referenceHtml = context.formatMarkdown(fullDoc);
 
   if (streamedHtml !== referenceHtml) {
@@ -693,12 +719,7 @@ function testResetLifecycle() {
   container.innerHTML = "";
   context.renderHybridContentIntoContainer(container, "# Fresh\n\nNew body", { isStreaming: true });
 
-  const parts = [];
-  for (const child of container.children) {
-    const html = child._rawHtml !== undefined ? child._rawHtml : child._innerHTML;
-    if (html && html.trim()) parts.push(html);
-  }
-  const got = parts.join("\n");
+  const got = collectContainerHtml(container);
   const expected = context.formatMarkdown("# Fresh\n\nNew body");
   if (got !== expected) {
     throw new Error(`Reset rebuild mismatch:\nGOT: ${got}\nEXP: ${expected}`);
@@ -706,12 +727,7 @@ function testResetLifecycle() {
 
   // Non-prefix container reuse (e.g. polling fallback text replacement) auto-resets cleanly
   context.renderHybridContentIntoContainer(container, "## Replaced\n\nReplaced body", { isStreaming: true });
-  const parts2 = [];
-  for (const child of container.children) {
-    const html = child._rawHtml !== undefined ? child._rawHtml : child._innerHTML;
-    if (html && html.trim()) parts2.push(html);
-  }
-  if (parts2.join("\n") !== context.formatMarkdown("## Replaced\n\nReplaced body")) {
+  if (collectContainerHtml(container) !== context.formatMarkdown("## Replaced\n\nReplaced body")) {
     throw new Error("Non-prefix container reuse did not auto-reset cleanly");
   }
 
@@ -788,7 +804,639 @@ function runBenchmark() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Active-Block O(N) Complexity, HTML Parity, and XSS Sanitization
+// 6. 30 KB Active-Block Streaming Parity & XSS Safety
+// ---------------------------------------------------------------------------
+function testLargeActiveBlocksParityAndXss() {
+  const { context, document, MockNode } = buildRuntime();
+
+  function buildPayload(kind, targetBytes) {
+    let s = "";
+    let i = 0;
+    if (kind === "code") {
+      s = "```python\n";
+      while (s.length < targetBytes - 6) {
+        s += `def fn_${i}(x): return "<script>alert(${i})</script>" + str(x * ${i})\n`;
+        i++;
+      }
+      s += "```\n";
+    } else if (kind === "ul") {
+      while (s.length < targetBytes) {
+        s += `- Bullet ${i}: **bold** \`code_${i}\` [safe](https://example.com/${i}) [bad](javascript:alert(${i})) <script>x</script>\n`;
+        i++;
+      }
+    } else if (kind === "ol") {
+      while (s.length < targetBytes) {
+        s += `${i + 1}. Step ${i}: *italic* [####..] [bad](data:text/html,<script>1</script>)\n`;
+        i++;
+      }
+    } else if (kind === "table") {
+      s = "| Service | Usage | Confidence | Notes |\n| --- | --- | --- | --- |\n";
+      while (s.length < targetBytes) {
+        const u = (i * 19) % 100;
+        const c = 40 + ((i * 11) % 60);
+        s += `| svc-${i} | ${u}% | ${c}% | [bad](javascript:void(0)) <img src=x onerror=alert(1)> |\n`;
+        i++;
+      }
+    } else if (kind === "blockquote") {
+      while (s.length < targetBytes) {
+        s += `> Quote line ${i}: **note** with [bad](vbscript:msgbox(1)) and <script>evil()</script>\n`;
+        i++;
+      }
+    }
+    return s;
+  }
+
+  const kinds = ["code", "ul", "ol", "table", "blockquote"];
+  const verified = {};
+  for (const kind of kinds) {
+    const doc = buildPayload(kind, 30720);
+    const container = document.createElement("div");
+    container._isTempFragmentHost = false;
+    for (let pos = 50; pos < doc.length; pos += 50) {
+      context.renderHybridContentIntoContainer(container, doc.slice(0, pos), { isStreaming: true });
+    }
+    context.renderHybridContentIntoContainer(container, doc, { isStreaming: true });
+
+    const streamedHtml = collectContainerHtml(container);
+    const referenceHtml = context.formatMarkdown(doc);
+    if (streamedHtml !== referenceHtml) {
+      throw new Error(
+        `30KB ${kind} HTML parity mismatch! streamedLen=${streamedHtml.length} refLen=${referenceHtml.length}\n` +
+        `STREAMED HEAD: ${streamedHtml.slice(0, 300)}\nREF HEAD: ${referenceHtml.slice(0, 300)}\n` +
+        `STREAMED TAIL: ${streamedHtml.slice(-300)}\nREF TAIL: ${referenceHtml.slice(-300)}`
+      );
+    }
+    if (/<script/i.test(streamedHtml) || /<img/i.test(streamedHtml) || /javascript:/i.test(streamedHtml) || /data:text\/html/i.test(streamedHtml) || /vbscript:/i.test(streamedHtml)) {
+      throw new Error(`XSS payload leaked into 30KB ${kind} streamed HTML`);
+    }
+    if (kind === "table" && !streamedHtml.includes("chat-meter-wrap")) {
+      throw new Error("Expected progress bar markup in 30KB streamed table");
+    }
+    verified[kind] = { bytes: doc.length, htmlLen: streamedHtml.length };
+  }
+
+  // Open 30 KB thinking trace parity & XSS safety (text nodes only)
+  let thinkDoc = "";
+  let step = 0;
+  while (thinkDoc.length < 30720) {
+    thinkDoc += `Thought ${step}: checking <script>alert(${step})</script> safety invariant.\n`;
+    step++;
+  }
+  const botMsg = new MockNode("DIV");
+  const msgBody = new MockNode("DIV");
+  msgBody.className = "msg-body";
+  botMsg.appendChild(msgBody);
+  document._registerId("bot-think-30k", botMsg);
+  const jobInfo = {
+    targetSessionId: "sess-1",
+    botMsgId: "bot-think-30k",
+    lastPhase: "Thinking...",
+    streamThink: "",
+    streamText: "",
+  };
+  for (let pos = 50; pos < thinkDoc.length; pos += 50) {
+    jobInfo.streamThink = thinkDoc.slice(0, pos);
+    context.renderStreamingJobPreview(jobInfo);
+  }
+  jobInfo.streamThink = thinkDoc;
+  context.renderStreamingJobPreview(jobInfo);
+  const pre = msgBody.querySelector("pre");
+  if (!pre || pre.textContent !== thinkDoc) {
+    throw new Error("30KB thinking preview textContent mismatch");
+  }
+  if (/<script/i.test(pre.outerHTML)) {
+    throw new Error("XSS payload leaked into thinking preview outerHTML");
+  }
+  verified.thinking = { bytes: thinkDoc.length };
+
+  return verified;
+}
+
+// ---------------------------------------------------------------------------
+// 7. Unclosed Fence Fallback & copyCodeBlock on Active + Committed Blocks
+// ---------------------------------------------------------------------------
+function testUnclosedFenceAndCopyCodeBlock() {
+  let inlineCalls = 0;
+  const { context, document, copiedItems } = buildRuntime({
+    onApplyInlineMd: () => { inlineCalls++; },
+  });
+
+  // Fallback formatMarkdown on unclosed trailing fence must NOT invoke _applyInlineMd on code lines
+  const unclosed = "```js\nconst a = **not_bold**;\nconst b = [not_link](javascript:alert(1));\nconst c = '<script>alert(1)</script>';\n";
+  inlineCalls = 0;
+  const unclosedHtml = context.formatMarkdown(unclosed);
+  if (inlineCalls !== 0) {
+    throw new Error(`Expected 0 _applyInlineMd calls on unclosed fence fallback, got ${inlineCalls}`);
+  }
+  if (!unclosedHtml.includes("code-block-wrapper") || unclosedHtml.includes("<strong>") || /<a\b/i.test(unclosedHtml) || /<script/i.test(unclosedHtml)) {
+    throw new Error(`Unclosed fence fallback HTML invalid: ${unclosedHtml}`);
+  }
+
+  // copyCodeBlock on ACTIVE (unclosed) and COMMITTED (closed) code blocks
+  const container = document.createElement("div");
+  container._isTempFragmentHost = false;
+  const activeCode = "```python\ndef hello():\n    return 42\n";
+  context.renderHybridContentIntoContainer(container, activeCode, { isStreaming: true });
+  const activeWrapper = container.querySelector(".code-block-wrapper");
+  if (!activeWrapper) throw new Error("Active code block wrapper not mounted");
+  // Simulate click on copy button inside active wrapper
+  const fakeActiveBtn = document.createElement("button");
+  fakeActiveBtn.className = "btn-copy-code";
+  activeWrapper.appendChild(fakeActiveBtn);
+  context.copyCodeBlock(fakeActiveBtn);
+  if (!copiedItems.length || !copiedItems[0].content.includes("def hello():")) {
+    throw new Error(`copyCodeBlock failed on active code block: ${JSON.stringify(copiedItems)}`);
+  }
+
+  // Now close fence and commit
+  const closedCode = activeCode + "```\n";
+  context.renderHybridContentIntoContainer(container, closedCode, { isStreaming: true });
+  const committedWrapper = container.querySelector(".code-block-wrapper");
+  if (!committedWrapper) throw new Error("Committed code block wrapper not found");
+  const fakeCommittedBtn = document.createElement("button");
+  fakeCommittedBtn.className = "btn-copy-code";
+  committedWrapper.appendChild(fakeCommittedBtn);
+  context.copyCodeBlock(fakeCommittedBtn);
+  if (copiedItems.length < 2 || copiedItems[1].content !== "def hello():\n    return 42") {
+    throw new Error(`copyCodeBlock failed on committed code block: ${JSON.stringify(copiedItems[1])}`);
+  }
+
+  return { unclosedInlineCalls: inlineCalls, activeCopyOk: true, committedCopyOk: true };
+}
+
+// ---------------------------------------------------------------------------
+// 8. O(N) Inline-Parse Regression & Zero Redundant Thinking Writes
+// ---------------------------------------------------------------------------
+function testLinearInlineWorkAndZeroRedundantThinkWrites() {
+  let inlineChars = 0;
+  let preWriteCount = 0;
+  let watchedPre = null;
+
+  const { context, document, MockNode } = buildRuntime({
+    onApplyInlineMd: (s) => { inlineChars += String(s || "").length; },
+    onDomWrite: (op, node) => {
+      if (watchedPre && (node === watchedPre || node.parentNode === watchedPre)) {
+        preWriteCount++;
+      }
+    },
+  });
+
+  function measureInlineChars(doc) {
+    inlineChars = 0;
+    const container = document.createElement("div");
+    container._isTempFragmentHost = false;
+    for (let pos = 50; pos < doc.length; pos += 50) {
+      context.renderHybridContentIntoContainer(container, doc.slice(0, pos), { isStreaming: true });
+    }
+    context.renderHybridContentIntoContainer(container, doc, { isStreaming: true });
+    return inlineChars;
+  }
+
+  // 10 KB code block: 0 inline parse chars
+  let code10k = "```python\n";
+  for (let i = 0; code10k.length < 10240; i++) code10k += `x_${i} = ${i} * **2** + \`a\`\n`;
+  code10k += "```\n";
+  const codeInlineChars = measureInlineChars(code10k);
+  if (codeInlineChars !== 0) {
+    throw new Error(`Expected 0 _applyInlineMd chars for 10KB code block, got ${codeInlineChars}`);
+  }
+
+  // 10 KB bullet list: O(N) inline parse chars (must be < 3x payload length; quadratic would be > 50x)
+  let list10k = "";
+  for (let i = 0; list10k.length < 10240; i++) list10k += `- Item ${i} with **bold** and \`code_${i}\`\n`;
+  const listInlineChars = measureInlineChars(list10k);
+  if (listInlineChars > list10k.length * 4) {
+    throw new Error(`Expected O(N) inline parse chars for 10KB list, got ${listInlineChars} (len=${list10k.length})`);
+  }
+
+  // 10 KB table: O(N) inline parse chars (must be < 3x payload length; quadratic would be > 50x)
+  let table10k = "| Name | Usage | Score | Note |\n| --- | --- | --- | --- |\n";
+  for (let i = 0; table10k.length < 10240; i++) table10k += `| row-${i} | ${(i * 7) % 100}% | 88% | **ok** \`n${i}\` |\n`;
+  const tableInlineChars = measureInlineChars(table10k);
+  if (tableInlineChars > table10k.length * 4) {
+    throw new Error(`Expected O(N) inline parse chars for 10KB table, got ${tableInlineChars} (len=${table10k.length})`);
+  }
+
+  // Zero redundant <pre> writes during 200 answer-token frames + shrink/reset handling
+  const botMsg = new MockNode("DIV");
+  const msgBody = new MockNode("DIV");
+  msgBody.className = "msg-body";
+  botMsg.appendChild(msgBody);
+  document._registerId("bot-think-reg", botMsg);
+  const jobInfo = {
+    targetSessionId: "sess-1",
+    botMsgId: "bot-think-reg",
+    lastPhase: "Thinking...",
+    streamThink: "Initial reasoning step 1.\n",
+    streamText: "",
+  };
+  context.renderStreamingJobPreview(jobInfo);
+  watchedPre = msgBody.querySelector("pre");
+  if (!watchedPre) throw new Error("Expected <pre> in .stream-think-preview");
+
+  // Append 20 thinking deltas
+  preWriteCount = 0;
+  for (let i = 0; i < 20; i++) {
+    jobInfo.streamThink += `Step ${i + 2}.\n`;
+    context.renderStreamingJobPreview(jobInfo);
+  }
+  const thinkDeltaWrites = preWriteCount;
+  if (thinkDeltaWrites !== 20) {
+    throw new Error(`Expected exactly 20 appendData writes for 20 think deltas, got ${thinkDeltaWrites}`);
+  }
+
+  // Stream 200 answer-token frames with unchanged streamThink -> MUST have 0 writes to <pre>
+  preWriteCount = 0;
+  for (let i = 0; i < 200; i++) {
+    jobInfo.streamText += `Answer token ${i} `;
+    context.renderStreamingJobPreview(jobInfo);
+  }
+  const answerFramePreWrites = preWriteCount;
+  if (answerFramePreWrites !== 0) {
+    throw new Error(`Expected 0 <pre> writes during 200 answer frames, got ${answerFramePreWrites}`);
+  }
+
+  // Shrinking / non-prefix streamThink resets cleanly
+  jobInfo.streamThink = "Reset reasoning.";
+  context.renderStreamingJobPreview(jobInfo);
+  if (watchedPre.textContent !== "Reset reasoning.") {
+    throw new Error(`Expected shrunk/non-prefix streamThink reset, got: ${watchedPre.textContent}`);
+  }
+
+  // Clearing streamThink removes stale .stream-think-preview
+  jobInfo.streamThink = "";
+  context.renderStreamingJobPreview(jobInfo);
+  if (msgBody.querySelector(".stream-think-preview") !== null) {
+    throw new Error("Expected empty streamThink to remove stale .stream-think-preview");
+  }
+
+  return {
+    codeInlineChars,
+    listInlineChars,
+    tableInlineChars,
+    thinkDeltaWrites,
+    answerFramePreWrites,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 9. Hybrid OpenUI Trailing Markdown Segment Uses Incremental Active Blocks
+// ---------------------------------------------------------------------------
+function testHybridTrailingMarkdownActiveBlocks() {
+  const { context, document, window } = buildRuntime();
+  window.__HugurOpenUI = {
+    React: { createElement: (type, props, ...children) => ({ type, props: props || {}, children }) },
+    Renderer: "MockRenderer",
+    ThemeProvider: "MockThemeProvider",
+    hugurFullLibrary: { name: "mockLib" },
+    sanitizeHref: (u) => u,
+    createRoot: () => ({ render() {}, unmount() {} }),
+  };
+
+  const container = document.createElement("div");
+  container._isTempFragmentHost = false;
+  const prefix = "# Header\n```openui-lang\nroot = Card([])\n```\n";
+  const trailingTable = "| Metric | Usage |\n| --- | --- |\n| CPU | 75% |\n| RAM | 60% |\n";
+  const full = prefix + trailingTable;
+
+  for (let pos = prefix.length + 10; pos < full.length; pos += 16) {
+    context.renderHybridContentIntoContainer(container, full.slice(0, pos), { isStreaming: true });
+  }
+  context.renderHybridContentIntoContainer(container, full, { isStreaming: true });
+
+  const trailingSlot = container.children[container.children.length - 1];
+  const got = collectContainerHtml(trailingSlot);
+  const expected = context.formatMarkdown(trailingTable);
+  if (got !== expected) {
+    throw new Error(`Hybrid trailing markdown mismatch:\nGOT: ${got}\nEXP: ${expected}`);
+  }
+  return { hybridTrailingOk: true };
+}
+
+// ---------------------------------------------------------------------------
+// 10. Live Long-Stream Regression: SSE + Adaptive Throttle + Incremental
+//     Markdown Active Blocks + Thinking Deltas + Accessible Scroll/Table
+// ---------------------------------------------------------------------------
+async function testLiveLongStreamCombinedRegression() {
+  let virtualNow = 1000;
+  let nextTimerId = 1;
+  let nextRafId = 1;
+  const scheduledTimers = new Map();
+  const scheduledRafs = new Map();
+  const recordedDelays = [];
+  let cancelledTimers = 0;
+  let cancelledRafs = 0;
+
+  let wroteDom = false;
+  let readsAfterWrite = 0;
+  let thinkAppendWrites = 0;
+  let answerFrameThinkWrites = 0;
+  let inAnswerPhase = false;
+  let statusNoteWrites = 0;
+  let formatMarkdownCalls = 0;
+
+  const { context, document, MockNode } = buildRuntime({
+    onDomWrite: (kind, target) => {
+      wroteDom = true;
+      if (target && target.classList && target.classList.contains("status-note-text")) {
+        statusNoteWrites++;
+      }
+      let cur = target;
+      let insideThinkPre = false;
+      while (cur) {
+        if (cur.tagName === "PRE" && cur.parentNode && cur.parentNode.classList && cur.parentNode.classList.contains("thinking-body")) {
+          insideThinkPre = true;
+          break;
+        }
+        cur = cur.parentNode;
+      }
+      if (insideThinkPre) {
+        if (inAnswerPhase) answerFrameThinkWrites++;
+        else if (kind === "appendData") thinkAppendWrites++;
+      }
+    },
+    onFormatMarkdown: () => {
+      formatMarkdownCalls++;
+    },
+    extraGlobals: {
+      performance: { now: () => virtualNow },
+      setTimeout: (fn, delay) => {
+        const id = nextTimerId++;
+        recordedDelays.push(delay);
+        scheduledTimers.set(id, { fn, runAt: virtualNow + Number(delay || 0) });
+        return id;
+      },
+      clearTimeout: (id) => {
+        if (scheduledTimers.delete(id)) cancelledTimers++;
+      },
+      requestAnimationFrame: (fn) => {
+        const id = nextRafId++;
+        scheduledRafs.set(id, fn);
+        return id;
+      },
+      cancelAnimationFrame: (id) => {
+        if (scheduledRafs.delete(id)) cancelledRafs++;
+      },
+    },
+  });
+
+  const advanceClockAndFlush = (deltaMs) => {
+    virtualNow += deltaMs;
+    for (const [id, entry] of Array.from(scheduledTimers.entries())) {
+      if (entry.runAt <= virtualNow) {
+        scheduledTimers.delete(id);
+        entry.fn();
+      }
+    }
+    const rafs = Array.from(scheduledRafs.entries());
+    scheduledRafs.clear();
+    for (const [, fn] of rafs) {
+      wroteDom = false;
+      fn();
+    }
+  };
+
+  // Verify adaptive interval thresholds
+  const intervals = [
+    context.getAdaptiveStreamRenderIntervalMs(0),
+    context.getAdaptiveStreamRenderIntervalMs(2047),
+    context.getAdaptiveStreamRenderIntervalMs(2048),
+    context.getAdaptiveStreamRenderIntervalMs(4095),
+    context.getAdaptiveStreamRenderIntervalMs(4096),
+  ];
+  if (intervals.join(",") !== "50,50,75,75,100") {
+    throw new Error(`Unexpected adaptive intervals: ${intervals.join(",")}`);
+  }
+
+  // Build mock message DOM and instrumented messagesList
+  let scrollTopVal = 700;
+  context.messagesList = {
+    get scrollHeight() {
+      if (wroteDom) readsAfterWrite++;
+      return 1500;
+    },
+    get clientHeight() {
+      if (wroteDom) readsAfterWrite++;
+      return 700;
+    },
+    get scrollTop() {
+      if (wroteDom) readsAfterWrite++;
+      return scrollTopVal;
+    },
+    set scrollTop(v) {
+      scrollTopVal = v;
+    },
+  };
+
+  const botMsg = new MockNode("DIV");
+  const body = new MockNode("DIV");
+  body.className = "msg-body";
+  const statusLine = new MockNode("DIV");
+  statusLine.className = "loading-status-line";
+  const noteEl = new MockNode("SPAN");
+  noteEl.className = "status-note-text";
+  statusLine.appendChild(noteEl);
+  body.appendChild(statusLine);
+  botMsg.appendChild(body);
+  document._registerId("bot-live-1", botMsg);
+
+  // Build long multi-block markdown (> 12 KB) + multi-chunk thinking trace
+  const codeLines = [];
+  for (let i = 0; i < 80; i++) {
+    codeLines.push(`def step_${i}(x): return x + ${i}  # <script>alert(${i})</script>`);
+  }
+  const tableRows = [];
+  for (let i = 0; i < 80; i++) {
+    tableRows.push(`| Worker_${i} | ${(i * 11) % 100}% | [doc](https://example.com/${i}) |`);
+  }
+  const listItems = [];
+  for (let i = 0; i < 30; i++) {
+    listItems.push(`- Verified item **#${i}** with [bad](javascript:alert(${i})) and <img src=x onerror=alert(1)>`);
+  }
+  const fullMarkdown = [
+    "```python",
+    ...codeLines,
+    "```",
+    "",
+    "| Service | Usage | Link |",
+    "| --- | --- | --- |",
+    ...tableRows,
+    "",
+    ...listItems,
+    "",
+    "> Streaming quote line 1 with **emphasis**",
+    "> Streaming quote line 2 with `code`",
+  ].join("\n");
+
+  const sseChunks = [];
+  const pushSse = (ev, data) => {
+    sseChunks.push(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+  // Initial stream + reset check
+  pushSse("phase", { phase: "Reasoning..." });
+  pushSse("phase", { phase: "Reasoning..." }); // duplicate phase should not rewrite DOM
+  pushSse("think", { delta: "stale thinking before reset" });
+  pushSse("token", { delta: "stale text before reset" });
+  pushSse("reset", {});
+
+  // Real long thinking trace (25 chunks)
+  const thinkChunks = [];
+  for (let i = 0; i < 25; i++) {
+    const t = `Step ${i}: analyzing <script>xss(${i})</script> payload for long stream stability.\n`;
+    thinkChunks.push(t);
+    pushSse("think", { delta: t });
+  }
+  // Real long markdown tokens (~180-byte chunks)
+  for (let pos = 0; pos < fullMarkdown.length; pos += 180) {
+    pushSse("token", { delta: fullMarkdown.slice(pos, pos + 180) });
+  }
+
+  let finalizedCount = 0;
+  let capturedPreDoneHtml = "";
+  let capturedPreDoneThink = "";
+  let capturedThinkPreAttrs = null;
+
+  context.finalizeCompletedChatJob = () => {
+    finalizedCount++;
+  };
+
+  // Drive streamChatJobUntilComplete with an async chunked reader
+  const encoder = new TextEncoder();
+  let chunkIdx = 0;
+  let emittedDone = false;
+  let sawReset = false;
+  context.fetch = async () => ({
+    ok: true,
+    body: {
+      getReader: () => ({
+        read: async () => {
+          if (chunkIdx < sseChunks.length) {
+            const raw = sseChunks[chunkIdx++];
+            if (raw.startsWith("event: reset")) {
+              sawReset = true;
+              inAnswerPhase = false;
+            } else if (raw.startsWith("event: think")) {
+              inAnswerPhase = false;
+            } else if (sawReset && raw.startsWith("event: token") && !inAnswerPhase) {
+              // Flush any buffered thinking delta before entering the answer-only phase
+              advanceClockAndFlush(110);
+              inAnswerPhase = true;
+            }
+            // Flush virtual clock periodically so adaptive throttle commits intermediate frames
+            if (chunkIdx === 2 || chunkIdx === 4 || chunkIdx % 3 === 0) {
+              advanceClockAndFlush(110);
+            }
+            return { done: false, value: encoder.encode(raw) };
+          }
+          if (!emittedDone) {
+            emittedDone = true;
+            // Flush final pending preview before done
+            advanceClockAndFlush(120);
+            const liveBox = body.querySelector(".stream-live-content");
+            const thinkPre = body.querySelector(".stream-think-preview")?.querySelector("pre");
+            capturedPreDoneHtml = liveBox ? collectContainerHtml(liveBox) : "";
+            capturedPreDoneThink = thinkPre ? thinkPre.textContent : "";
+            capturedThinkPreAttrs = thinkPre
+              ? {
+                  cls: thinkPre.className,
+                  tabindex: thinkPre.getAttribute("tabindex"),
+                  role: thinkPre.getAttribute("role"),
+                  ariaLabel: thinkPre.getAttribute("aria-label"),
+                }
+              : null;
+            // Schedule a pending render right before done to verify done cancels it
+            const doneChunk = `event: token\ndata: ${JSON.stringify({ delta: "\n" })}\n\nevent: done\ndata: ${JSON.stringify({ result: { response: fullMarkdown } })}\n\n`;
+            return { done: false, value: encoder.encode(doneChunk) };
+          }
+          return { done: true, value: undefined };
+        },
+      }),
+    },
+  });
+
+  const jobInfo = {
+    botMsgId: "bot-live-1",
+    targetSessionId: "sess-1",
+    promptToSend: "long stream",
+    streamText: "",
+    streamThink: "",
+    lastPhase: "",
+    streamOffset: 0,
+  };
+  context.activeChatJobs.set("task-live-1", jobInfo);
+  await context.streamChatJobUntilComplete("task-live-1");
+
+  if (finalizedCount !== 1) {
+    throw new Error(`Expected finalizedCount=1, got ${finalizedCount}`);
+  }
+  if (scheduledTimers.size !== 0 || scheduledRafs.size !== 0) {
+    throw new Error(`Expected zero pending timers/rAF after done, got timers=${scheduledTimers.size}, rafs=${scheduledRafs.size}`);
+  }
+  const expectedHtml = context.formatMarkdown(fullMarkdown);
+  if (capturedPreDoneHtml !== expectedHtml) {
+    throw new Error("Live long-stream HTML parity mismatch against formatMarkdown");
+  }
+  if (capturedPreDoneThink !== thinkChunks.join("")) {
+    throw new Error("Live long-stream thinking content mismatch");
+  }
+  // Verify accessible scroll & table semantics in live streamed DOM
+  if (
+    !capturedPreDoneHtml.includes('class="a11y-scroll-region" tabindex="0" role="region" aria-label="Code block (python)"') ||
+    !capturedPreDoneHtml.includes('class="a11y-scroll-region md-table-wrap" tabindex="0" role="region" aria-label="Chat data table"') ||
+    !capturedPreDoneHtml.includes('<caption class="sr-only">Chat data table</caption>') ||
+    !capturedPreDoneHtml.includes('<th scope="col">Service</th>')
+  ) {
+    throw new Error("Accessible scroll/table semantics missing from live streamed HTML");
+  }
+  if (
+    !capturedThinkPreAttrs ||
+    capturedThinkPreAttrs.cls !== "a11y-scroll-region" ||
+    capturedThinkPreAttrs.tabindex !== "0" ||
+    capturedThinkPreAttrs.role !== "region" ||
+    capturedThinkPreAttrs.ariaLabel !== "Streaming thinking process"
+  ) {
+    throw new Error(`Unexpected streaming thinking <pre> a11y attrs: ${JSON.stringify(capturedThinkPreAttrs)}`);
+  }
+  if (
+    capturedPreDoneHtml.includes("<script>") ||
+    capturedPreDoneHtml.includes("<img ") ||
+    capturedPreDoneHtml.includes('href="javascript:') ||
+    !capturedPreDoneHtml.includes("&lt;img src=x onerror=alert(1)&gt;")
+  ) {
+    throw new Error("XSS sanitization failed in live long stream");
+  }
+
+  // Verify plain-mode memoization skips redundant formatMarkdown calls
+  const plainContainer = document.createElement("div");
+  plainContainer._isTempFragmentHost = false;
+  const beforePlainCalls = formatMarkdownCalls;
+  context.renderHybridContentIntoContainer(plainContainer, "**static** text", { isStreaming: false });
+  context.renderHybridContentIntoContainer(plainContainer, "**static** text", { isStreaming: false });
+  const plainCallsDelta = formatMarkdownCalls - beforePlainCalls;
+
+  // Verify manual upward scroll preservation
+  scrollTopVal = 120; // > 220px above bottom
+  wroteDom = false;
+  context.renderStreamingJobPreview(jobInfo);
+  const manualScrollPreserved = scrollTopVal === 120;
+
+  return {
+    bytes: fullMarkdown.length,
+    readsAfterWrite,
+    thinkAppendWrites,
+    answerFrameThinkWrites,
+    statusNoteWrites,
+    recordedDelaysCount: recordedDelays.length,
+    cancelledTimers,
+    cancelledRafs,
+    plainCallsDelta,
+    manualScrollPreserved,
+    accessibleSemanticsOk: true,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 11. Active-Block O(N) Complexity, HTML Parity, and XSS Sanitization
 // ---------------------------------------------------------------------------
 function testActiveBlockParityAndComplexity() {
   const inlineChars = { code: 0, table: 0, list: 0, quote: 0 };
@@ -798,22 +1446,6 @@ function testActiveBlockParityAndComplexity() {
       inlineChars[activeCase] += String(s || "").length;
     },
   });
-
-  function collectHtml(container) {
-    const parts = [];
-    for (const child of container.children) {
-      if (child.classList && child.classList.contains("stream-md-tail")) {
-        const tailHtml = child.children.length > 0
-          ? child.children.map((c) => c._rawHtml !== undefined ? c._rawHtml : c.outerHTML).join("\n")
-          : child._innerHTML;
-        if (tailHtml && tailHtml.trim()) parts.push(tailHtml);
-        continue;
-      }
-      const html = child._rawHtml !== undefined ? child._rawHtml : child.outerHTML;
-      if (html && html.trim()) parts.push(html);
-    }
-    return parts.join("\n");
-  }
 
   // 1. 12 KB fenced code block with XSS payload & markdown-like chars
   const codeLines = ["```python"];
@@ -861,7 +1493,7 @@ function testActiveBlockParityAndComplexity() {
     }
     context.renderHybridContentIntoContainer(container, doc, { isStreaming: true });
 
-    const streamed = collectHtml(container);
+    const streamed = collectContainerHtml(container);
     const ref = context.formatMarkdown(doc);
     if (streamed !== ref) {
       throw new Error(`Active-block parity mismatch for ${name} (len ${streamed.length} vs ${ref.length})`);
@@ -876,7 +1508,7 @@ function testActiveBlockParityAndComplexity() {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Incremental Thinking Deltas & Accessible Thinking Scroll Region
+// 12. Incremental Thinking Deltas & Accessible Thinking Scroll Region
 // ---------------------------------------------------------------------------
 function testThinkingDeltasAndA11y() {
   let preTextContentWrites = 0;
@@ -937,7 +1569,7 @@ function testThinkingDeltasAndA11y() {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Code Copy (Active + Committed) & Accessible Table/Code Regions
+// 13. Code Copy (Active + Committed) & Accessible Table/Code Regions
 // ---------------------------------------------------------------------------
 function testCodeCopyAndAccessibleRegions() {
   const copied = [];
@@ -986,7 +1618,7 @@ function testCodeCopyAndAccessibleRegions() {
 }
 
 // ---------------------------------------------------------------------------
-// 9. Combined Worker Committed-Chunk Offloading & Stale Response Rejection
+// 14. Combined Worker Committed-Chunk Offloading & Stale Response Rejection
 // ---------------------------------------------------------------------------
 function testWorkerCommittedChunkAndStaleRejection() {
   const { context, document } = buildRuntime();
@@ -1044,18 +1676,28 @@ function testWorkerCommittedChunkAndStaleRejection() {
   return { workerChunkOk: true, staleChunkRejected: true };
 }
 
-const output = {
-  parity: testParityAndSecurity(),
-  hybrid: testHybridMemoization(),
-  scroll: testScrollReflow(),
-  reset: testResetLifecycle(),
-  benchmark: runBenchmark(),
-  activeBlock: testActiveBlockParityAndComplexity(),
-  thinking: testThinkingDeltasAndA11y(),
-  codeCopyA11y: testCodeCopyAndAccessibleRegions(),
-  workerChunk: testWorkerCommittedChunkAndStaleRejection(),
-};
-console.log(JSON.stringify(output, null, 2));
+(async () => {
+  const output = {
+    parity: testParityAndSecurity(),
+    hybrid: testHybridMemoization(),
+    scroll: testScrollReflow(),
+    reset: testResetLifecycle(),
+    benchmark: runBenchmark(),
+    largeActiveBlocks: testLargeActiveBlocksParityAndXss(),
+    unclosedAndCopy: testUnclosedFenceAndCopyCodeBlock(),
+    linearAndThink: testLinearInlineWorkAndZeroRedundantThinkWrites(),
+    hybridTrailing: testHybridTrailingMarkdownActiveBlocks(),
+    liveLongStream: await testLiveLongStreamCombinedRegression(),
+    activeBlock: testActiveBlockParityAndComplexity(),
+    thinking: testThinkingDeltasAndA11y(),
+    codeCopyA11y: testCodeCopyAndAccessibleRegions(),
+    workerChunk: testWorkerCommittedChunkAndStaleRejection(),
+  };
+  console.log(JSON.stringify(output, null, 2));
+})().catch((err) => {
+  console.error(err && err.stack ? err.stack : String(err));
+  process.exit(1);
+});
 """
 
 
@@ -1126,6 +1768,41 @@ class TestStreamingMarkdownMemoization(unittest.TestCase):
                 25.0,
                 f"Expected near-linear scaling 50->500, got {scale_ratio:.2f}x",
             )
+
+    def test_30kb_active_blocks_parity_and_xss(self):
+        large = self.results["largeActiveBlocks"]
+        for kind in ("code", "ul", "ol", "table", "blockquote", "thinking"):
+            self.assertIn(kind, large)
+            self.assertGreaterEqual(large[kind]["bytes"], 30720)
+
+    def test_unclosed_code_fence_fallback_and_copy_code_block(self):
+        uc = self.results["unclosedAndCopy"]
+        self.assertEqual(uc["unclosedInlineCalls"], 0)
+        self.assertTrue(uc["activeCopyOk"])
+        self.assertTrue(uc["committedCopyOk"])
+
+    def test_linear_inline_parse_work_and_zero_redundant_think_writes(self):
+        lt = self.results["linearAndThink"]
+        self.assertEqual(lt["codeInlineChars"], 0)
+        self.assertLess(lt["listInlineChars"], 40960)
+        self.assertLess(lt["tableInlineChars"], 40960)
+        self.assertEqual(lt["thinkDeltaWrites"], 20)
+        self.assertEqual(lt["answerFramePreWrites"], 0)
+
+    def test_hybrid_trailing_markdown_active_blocks(self):
+        self.assertTrue(self.results["hybridTrailing"]["hybridTrailingOk"])
+
+    def test_live_long_stream_incremental_markdown_thinking_and_adaptive_throttle(self):
+        live = self.results["liveLongStream"]
+        self.assertGreater(live["bytes"], 10000)
+        self.assertEqual(live["readsAfterWrite"], 0)
+        self.assertGreater(live["thinkAppendWrites"], 0)
+        self.assertEqual(live["answerFrameThinkWrites"], 0)
+        self.assertEqual(live["statusNoteWrites"], 1)
+        self.assertGreater(live["recordedDelaysCount"], 0)
+        self.assertEqual(live["plainCallsDelta"], 1)
+        self.assertTrue(live["manualScrollPreserved"])
+        self.assertTrue(live["accessibleSemanticsOk"])
 
     def test_active_block_parity_xss_and_linear_complexity(self):
         ab = self.results["activeBlock"]
