@@ -4758,6 +4758,26 @@ def _trigger_ollama_background_boot(timeout: float = 8.0) -> bool:
         return True
 
 
+_OLLAMA_PROBE_CACHE_LOCK = threading.Lock()
+_OLLAMA_PROBE_CACHE_VALUE: Optional[bool] = None
+_OLLAMA_PROBE_CACHE_TS: float = 0.0
+_OLLAMA_PROBE_INFLIGHT: bool = False
+_OLLAMA_PROBE_GENERATION: int = 0
+_OLLAMA_PROBE_TTL_SEC: float = 5.0
+_OLLAMA_PROBE_STALE_MAX_SEC: float = 15.0
+
+
+def _reset_ollama_probe_cache() -> None:
+    """Clear the cached Ollama liveness probe state (used by tests)."""
+    global _OLLAMA_PROBE_CACHE_VALUE, _OLLAMA_PROBE_CACHE_TS
+    global _OLLAMA_PROBE_INFLIGHT, _OLLAMA_PROBE_GENERATION
+    with _OLLAMA_PROBE_CACHE_LOCK:
+        _OLLAMA_PROBE_CACHE_VALUE = None
+        _OLLAMA_PROBE_CACHE_TS = 0.0
+        _OLLAMA_PROBE_INFLIGHT = False
+        _OLLAMA_PROBE_GENERATION += 1
+
+
 def _check_ollama_online(timeout: float = 0.5) -> bool:
     """Fast loopback probe checking whether the local Ollama daemon is responding."""
     try:
@@ -4769,6 +4789,90 @@ def _check_ollama_online(timeout: float = 0.5) -> bool:
     except Exception:
         _log.debug("_check_ollama_online probe failed", exc_info=True)
         return False
+
+
+def _schedule_ollama_probe_refresh(timeout: float = 0.5) -> bool:
+    """Trigger at most one background Ollama liveness probe (single-flight bounded)."""
+    global _OLLAMA_PROBE_INFLIGHT
+    with _OLLAMA_PROBE_CACHE_LOCK:
+        if _OLLAMA_PROBE_INFLIGHT:
+            return False
+        _OLLAMA_PROBE_INFLIGHT = True
+        gen = _OLLAMA_PROBE_GENERATION
+
+    def _probe_worker() -> None:
+        global _OLLAMA_PROBE_CACHE_VALUE, _OLLAMA_PROBE_CACHE_TS
+        global _OLLAMA_PROBE_INFLIGHT
+        online = False
+        try:
+            online = bool(_check_ollama_online(timeout=timeout))
+        except Exception:
+            _log.debug("Background Ollama health probe failed", exc_info=True)
+            online = False
+        finally:
+            with _OLLAMA_PROBE_CACHE_LOCK:
+                if _OLLAMA_PROBE_GENERATION == gen:
+                    _OLLAMA_PROBE_CACHE_VALUE = online
+                    _OLLAMA_PROBE_CACHE_TS = time.monotonic()
+                    _OLLAMA_PROBE_INFLIGHT = False
+
+    thread = threading.Thread(
+        target=_probe_worker,
+        name="hugur-ollama-probe",
+        daemon=True,
+    )
+    try:
+        thread.start()
+    except Exception:
+        with _OLLAMA_PROBE_CACHE_LOCK:
+            if _OLLAMA_PROBE_GENERATION == gen:
+                _OLLAMA_PROBE_INFLIGHT = False
+        _log.debug("Failed to start background Ollama probe thread", exc_info=True)
+        return False
+    return True
+
+
+def _get_ollama_health_state(
+    *, allow_blocking: bool = True, timeout: float = 0.5
+) -> Tuple[bool, str]:
+    """Return ``(ollama_online, probe_state)`` with bounded freshness semantics.
+
+    When ``allow_blocking=True`` (used by direct ``GET /api/status``), runs a live
+    probe and updates the shared cache.
+
+    When ``allow_blocking=False`` (used by SSE snapshots and periodic refreshes),
+    never blocks the SSE handler thread:
+    - ``"pending"``: cold cache, single-flight background probe scheduled, fail-closed ``False``.
+    - ``"fresh"``: cached probe within ``_OLLAMA_PROBE_TTL_SEC``.
+    - ``"stale"``: cached probe within ``_OLLAMA_PROBE_STALE_MAX_SEC``; background refresh scheduled.
+    - ``"expired"``: cached probe older than ``_OLLAMA_PROBE_STALE_MAX_SEC``; fail-closed ``False``,
+      background refresh scheduled.
+    """
+    global _OLLAMA_PROBE_CACHE_VALUE, _OLLAMA_PROBE_CACHE_TS
+    if allow_blocking:
+        online = bool(_check_ollama_online(timeout=timeout))
+        with _OLLAMA_PROBE_CACHE_LOCK:
+            _OLLAMA_PROBE_CACHE_VALUE = online
+            _OLLAMA_PROBE_CACHE_TS = time.monotonic()
+        return online, "fresh"
+
+    now = time.monotonic()
+    with _OLLAMA_PROBE_CACHE_LOCK:
+        cached_val = _OLLAMA_PROBE_CACHE_VALUE
+        cached_ts = _OLLAMA_PROBE_CACHE_TS
+
+    if cached_val is None:
+        _schedule_ollama_probe_refresh(timeout=timeout)
+        return False, "pending"
+
+    age = max(0.0, now - cached_ts)
+    if age < _OLLAMA_PROBE_TTL_SEC:
+        return bool(cached_val), "fresh"
+
+    _schedule_ollama_probe_refresh(timeout=timeout)
+    if age < _OLLAMA_PROBE_STALE_MAX_SEC:
+        return bool(cached_val), "stale"
+    return False, "expired"
 
 
 def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
@@ -16911,9 +17015,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         res["word_count"] = len(words)
         self._send_json(res)
 
-    def _build_status_payload(self) -> Dict[str, Any]:
+    def _build_status_payload(
+        self, *, allow_blocking_ollama_probe: bool = True
+    ) -> Dict[str, Any]:
         p_data = load_projects_data()
-        ollama_online = _check_ollama_online()
+        ollama_online, ollama_probe_state = _get_ollama_health_state(
+            allow_blocking=allow_blocking_ollama_probe
+        )
+        if ollama_probe_state == "pending":
+            engine_status = "checking"
+        else:
+            engine_status = "ready" if ollama_online else "degraded"
         active_m = get_current_model()
         try:
             active_ctx = _get_adaptive_budget(
@@ -16931,7 +17043,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "factcheck_enabled": is_factcheck_enabled(),
             "bridge_ok": True,
             "ollama_online": ollama_online,
-            "engine_status": "ready" if ollama_online else "degraded",
+            "ollama_probe_state": ollama_probe_state,
+            "engine_status": engine_status,
             "vision_ready": is_vision_model_installed(),
             "active_model_vision": is_model_vision_capable(
                 active_m, allow_ollama_probe=False
@@ -17011,7 +17124,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             last_periodic_refresh = time.monotonic()
 
             if not is_background:
-                health_payload = self._build_status_payload()
+                health_payload = self._build_status_payload(
+                    allow_blocking_ollama_probe=False
+                )
                 memory_payload = self._build_memory_status_payload(include_apps=False)
                 office_payload = self._build_team_status_payload()
                 update_payload = _update_manager.get_status()
@@ -17077,7 +17192,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     and (now - last_periodic_refresh) >= _SSE_PERIODIC_REFRESH_SEC
                 ):
                     last_periodic_refresh = now
-                    health_payload = self._build_status_payload()
+                    health_payload = self._build_status_payload(
+                        allow_blocking_ollama_probe=False
+                    )
                     h_json = json.dumps(
                         health_payload, sort_keys=True, ensure_ascii=False
                     )

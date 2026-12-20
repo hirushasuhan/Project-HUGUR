@@ -361,6 +361,8 @@ const BridgeConnectionStore = {
 
     if (!this.bridgeOk) {
       this.state = "offline";
+    } else if (status === "checking" || status === "connecting") {
+      this.state = "connecting";
     } else if (typeof ollamaOnline === "boolean") {
       this.state = ollamaOnline ? "ready" : "degraded";
     } else if (status === "ready" || status === "ok") {
