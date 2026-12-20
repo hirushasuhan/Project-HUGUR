@@ -1013,7 +1013,7 @@
                 <span class="active-badge" id="mcp-servers-count">0 Connected</span>
               </div>
             </div>
-            <p class="text-muted mb-3">Connect local or remote tool servers with safety guardrails and encrypted credentials.</p>
+            <p class="text-muted mb-3">Connect local or remote tool servers with safety guardrails and local Vault credentials.</p>
 
             <!-- Quick 1-Click MCP Registry Presets -->
             <div class="mcp-preset-pills">
@@ -1050,9 +1050,9 @@
                 <!-- Plaintext Secret Warning Banner (shown on paste/lint when raw secrets are found) -->
                 <div class="mcp-secret-warning hidden" id="mcp-secret-warning-banner" role="alert">
                   <div class="mcp-secret-warning-text" id="mcp-secret-warning-text">
-                    Plaintext secret detected in mcp.json. Move it to the encrypted vault before applying.
+                    Plaintext secret detected in mcp.json. Move it to DPAPI Vault before applying.
                   </div>
-                  <button type="button" id="btn-mcp-move-to-vault" class="btn btn-primary btn-xs">Move to Encrypted Vault</button>
+                  <button type="button" id="btn-mcp-move-to-vault" class="btn btn-primary btn-xs">Move to DPAPI Vault</button>
                 </div>
 
                 <!-- Monospace JSON Editor -->
@@ -1126,7 +1126,7 @@
               <div class="tech-details-body">
                 <div><strong>Protocol:</strong> Model Context Protocol (MCP) over local STDIO subprocess or remote Streamable HTTP/SSE.</div>
                 <div><strong>Config storage:</strong> Server definitions are saved in <code>~/.pai/mcp_servers.json</code>.</div>
-                <div><strong>Credential encryption:</strong> Access tokens are encrypted via the OS credential vault (Windows DPAPI) and referenced as <code>${VAULT:&lt;ref&gt;}</code> in JSON.</div>
+                <div><strong>Credential storage:</strong> Access tokens are encrypted at rest via Windows DPAPI on Windows (owner-only <code>0o600</code> local vault on POSIX) and referenced as <code>${VAULT:&lt;ref&gt;}</code> in JSON.</div>
               </div>
             </details>
 
@@ -2143,7 +2143,7 @@
               </h3>
               <span class="mcp-policy-pill live" id="github-token-status">Checking...</span>
             </div>
-            <p class="text-muted text-sm mb-3"><strong>GitHub Developer Integration</strong> — Optional GitHub Personal Access Token (PAT) stored encrypted on this device for creating repos, PRs, pushing branches, and checking Actions CI. Public repos &amp; local Git remotes use your configured Git credentials automatically.</p>
+            <p class="text-muted text-sm mb-3"><strong>GitHub Developer Integration</strong> — Optional GitHub Personal Access Token (PAT) stored encrypted via Windows DPAPI for creating repos, PRs, pushing branches, and checking Actions CI. Public repos &amp; local Git remotes use your configured Git credentials automatically.</p>
             <div class="input-group">
               <label class="hidden-accessible" for="github-token-input">GitHub personal access token</label>
               <input type="password" id="github-token-input" class="input-text" placeholder="Enter GitHub Personal Access Token (ghp_... or github_pat_...) to enable repo/PR creation..." />

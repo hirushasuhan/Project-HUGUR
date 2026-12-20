@@ -17632,7 +17632,7 @@ function renderMcpVerifiedRegistry() {
           if (roEl) roEl.checked = !!item.supports_read_only;
           if (ldEl) ldEl.checked = item.supports_lockdown !== false;
           secEl?.focus();
-          showToast(`Loaded "${item.title}". Enter ${item.secret_env_var || "API token"} above (stored encrypted on this device) and click Save & Connect.`, "info");
+          showToast(`Loaded "${item.title}". Enter ${item.secret_env_var || "API token"} above (encrypted via DPAPI) and click Save & Connect.`, "info");
           return;
         }
         const ok = await showPaiConfirm({
@@ -17640,7 +17640,7 @@ function renderMcpVerifiedRegistry() {
           badge: item.trust_tier || "Verified",
           badgeTone: "info",
           message: `Register "${item.title}" (${item.source}) into HUGUR's capability firewall?`,
-          safety: `Command: ${item.command}${item.supports_lockdown ? " [External Data Approval Active]" : ""}`,
+          safety: `Command: ${item.command}${item.supports_lockdown ? " [Lockdown Guard Active]" : ""}`,
           confirmText: "Approve & Add",
           cancelText: "Cancel",
         });
