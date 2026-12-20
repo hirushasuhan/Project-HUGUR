@@ -11850,7 +11850,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(content)
                 return
-        elif path in ("/style.css", "/openui_theme.css"):
+        elif path in ("/tokens.css", "/style.css", "/openui_theme.css"):
             css_file = ui_dir / path.lstrip("/")
             if css_file.is_file():
                 content = css_file.read_bytes()
@@ -11871,6 +11871,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "/mcp_app_host.js",
             "/openui_host.js",
             "/poller.js",
+            "/theme_init.js",
         ):
             js_file = ui_dir / path.lstrip("/")
             if js_file.is_file():

@@ -688,6 +688,10 @@ body.tauri-native-titlebar .app-container {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+#header-model-select {
+  max-width: 220px;
+  min-width: 96px;
+}
 .nav-control-select:focus,
 .nav-control-select:hover {
   border-color: var(--border-glow);
@@ -772,12 +776,6 @@ select option:checked {
   border-color: var(--border-glow);
   color: var(--text-main);
 }
-.toggle-pill:focus-within {
-  outline: 2px solid var(--text-main);
-  outline-offset: 2px;
-  border-color: var(--border-glow);
-  color: var(--text-main);
-}
 .toggle-pill input {
   position: absolute !important;
   width: 1px !important;
@@ -790,6 +788,20 @@ select option:checked {
   border: 0 !important;
   opacity: 0 !important;
   pointer-events: none !important;
+}
+.toggle-pill:has(input:focus-visible) {
+  border-color: var(--border-glow);
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
+  color: var(--text-main);
+}
+@supports not selector(:has(*)) {
+  .toggle-pill:focus-within {
+    border-color: var(--border-glow);
+    outline: 2px solid var(--text-main);
+    outline-offset: 2px;
+    color: var(--text-main);
+  }
 }
 .toggle-text {
   display: inline-flex;
@@ -1323,7 +1335,7 @@ select option:checked {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 7px 9px;
+  padding: 0 6px 0 0;
   border-radius: var(--radius-sm);
   cursor: default;
   background: transparent;
@@ -1358,17 +1370,20 @@ select option:checked {
   white-space: nowrap;
   flex: 1;
   min-width: 0;
+  padding: 7px 9px;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
 }
 .chat-history-select-btn {
   background: transparent;
   border: none;
-  padding: 0;
   margin: 0;
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
 }
 .chat-history-select-btn:focus-visible {
   outline: 2px solid var(--text-main);
@@ -1402,6 +1417,7 @@ select option:checked {
   min-width: 24px;
   min-height: 24px;
   opacity: 0;
+  pointer-events: none;
   background: transparent;
   border: none;
   color: var(--text-dim);
@@ -1415,12 +1431,15 @@ select option:checked {
 .chat-history-item:focus-within .btn-delete-session,
 .chat-history-item.active .btn-delete-session {
   opacity: 1;
+  pointer-events: auto;
 }
-.btn-delete-session:hover {
+.btn-delete-session:hover,
+.btn-delete-session:focus-visible {
   color: var(--accent-red);
 }
 .btn-delete-session:focus-visible {
   opacity: 1;
+  pointer-events: auto;
   outline: 2px solid var(--text-main);
   outline-offset: 2px;
   color: var(--accent-red);
@@ -3320,10 +3339,6 @@ li code,
   color: var(--text-muted);
   border: 1px solid var(--border-strong);
 }
-.cmd-option.is-active .cmd-tier-pill {
-  color: var(--btn-primary-fg);
-  border-color: currentColor;
-}
 .cmd-tier-pill.pro,
 .cmd-tier-pill.reasoning,
 .cmd-tier-pill.code,
@@ -3959,13 +3974,13 @@ input[type="search"]:focus-visible {
   gap: 8px;
   width: 100%;
   padding: 5px 9px;
-  border: none;
   background: transparent;
-  text-align: left;
+  border: none;
   border-radius: var(--radius-xs);
   font-size: var(--text-xs);
   font-family: var(--font-mono);
   color: var(--text-muted);
+  text-align: left;
   cursor: pointer;
   user-select: none;
   overflow: hidden;
@@ -5616,7 +5631,7 @@ input:checked + .slider:before { transform: translateX(20px); background-color: 
 }
 .image-preview-wrap { width: 100%; max-height: 480px; background: var(--bg-base); display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .generated-chat-image-btn {
-  display: block; width: 100%; padding: 0; margin: 0; border: none; background: transparent; cursor: pointer;
+  display: block; width: 100%; padding: 0; margin: 0; border: none; background: transparent; cursor: pointer; line-height: 0;
 }
 .generated-chat-image-btn:focus-visible {
   outline: 2px solid var(--text-main);
@@ -6644,16 +6659,7 @@ body:has(#floating-download-widget:not(.hidden)) .floating-update-widget { botto
     padding: 0;
     gap: 6px;
   }
-  .custom-model-dropdown {
-    flex: 1 1 auto;
-    min-width: 0;
-    width: 100%;
-  }
-  .custom-model-trigger {
-    width: 100%;
-    max-width: 100%;
-    min-width: 0;
-  }
+  #header-model-select,
   .nav-control-select {
     flex: 1 1 auto;
     width: 100%;
