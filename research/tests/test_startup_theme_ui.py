@@ -123,7 +123,9 @@ class TestStartupShellMonochromeAndBoundary(unittest.TestCase):
             'href="styles/layout.css',
         ):
             self.assertIn(
-                required_link, html, f"splash.html must load modular stylesheet {required_link}"
+                required_link,
+                html,
+                f"splash.html must load modular stylesheet {required_link}",
             )
 
         body_rule = extract_css_rule_block(layout_css, ".splash-body {")
