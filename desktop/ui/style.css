@@ -11427,6 +11427,135 @@ body.light-theme .engine-health-popover {
 }
 
 /* ==========================================================================
+   Unified Cowork Run Composer & Labs Optional Modules (Monochrome Dark/Light)
+   ========================================================================== */
+.cowork-run-composer {
+  display: flex;
+  flex-direction: column;
+}
+
+.run-mode-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.run-mode-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background var(--trans-fast), color var(--trans-fast), border-color var(--trans-fast);
+}
+
+.run-mode-btn:hover {
+  color: var(--text-main);
+  background: var(--bg-card-hover);
+}
+
+.run-mode-btn.active {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  font-weight: 600;
+}
+
+.run-mode-btn:focus-visible,
+.run-advanced-toggle:focus-visible {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
+}
+
+.run-advanced-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.run-advanced-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: border-color var(--trans-fast), color var(--trans-fast), background var(--trans-fast);
+}
+
+.run-advanced-toggle:hover {
+  border-color: var(--border-strong);
+  color: var(--text-main);
+}
+
+.run-advanced-chevron {
+  transition: transform 0.18s ease;
+  flex-shrink: 0;
+}
+
+.run-advanced-toggle[aria-expanded="true"] .run-advanced-chevron {
+  transform: rotate(180deg);
+}
+
+.run-advanced-panel {
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+
+.labs-module-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.labs-module-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.labs-module-info {
+  flex: 1;
+  min-width: 240px;
+}
+
+.labs-module-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+  margin-bottom: 3px;
+}
+
+.labs-module-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
    ConversationDAG: Version Switcher, Footer Actions & Right-Side Branches Drawer
    ========================================================================== */
 
@@ -11573,6 +11702,7 @@ body.light-theme .engine-health-popover {
   flex-direction: column;
   gap: 10px;
 }
+
 .branches-drawer-empty {
   padding: 16px 10px;
   font-family: var(--font-mono);
@@ -13370,7 +13500,6 @@ input.hub-search-input,
   font-family: var(--font-sans);
   font-size: 12px;
 }
-
 /* ==========================================================================
    Clickable Sidebar Status Indicator & Runtime Diagnostics Console
    ========================================================================== */
