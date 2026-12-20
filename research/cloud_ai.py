@@ -27,6 +27,7 @@ import concurrent.futures
 import copy
 import ipaddress
 import json
+import math
 import os
 import re
 import stat
@@ -2156,6 +2157,7 @@ def _execute_single_cloud_request(
     images: Optional[List[str]] = None,
     on_token: Optional[Any] = None,
     abort_fn: Optional[Any] = None,
+    top_p: Optional[float] = None,
 ) -> Tuple[bool, str, int]:
     """Execute raw HTTP request against one candidate provider endpoint."""
     prov = candidate["provider"]
@@ -2199,7 +2201,38 @@ def _execute_single_cloud_request(
         if len(parts) > 1:
             user_content = parts
 
-    effective_max_tokens = max(int(max_tokens or 1), int(min_max_tokens or 1))
+    safe_temp = 0.3
+    if temperature is not None and not isinstance(temperature, bool):
+        try:
+            t_val = float(temperature)
+            if math.isfinite(t_val):
+                safe_temp = round(max(0.0, min(2.0, t_val)), 4)
+        except (TypeError, ValueError, OverflowError):
+            safe_temp = 0.3
+
+    safe_top_p: Optional[float] = None
+    if top_p is not None and not isinstance(top_p, bool):
+        try:
+            p_val = float(top_p)
+            if math.isfinite(p_val) and p_val > 0.0:
+                safe_top_p = round(min(1.0, p_val), 4)
+        except (TypeError, ValueError, OverflowError):
+            safe_top_p = None
+
+    safe_max_tokens = 2048
+    if (
+        max_tokens is not None
+        and not isinstance(max_tokens, bool)
+        and not (isinstance(max_tokens, float) and not math.isfinite(max_tokens))
+    ):
+        try:
+            m_val = int(max_tokens)
+            if m_val > 0:
+                safe_max_tokens = min(m_val, 131072)
+        except (TypeError, ValueError, OverflowError):
+            safe_max_tokens = 2048
+
+    effective_max_tokens = min(131072, max(safe_max_tokens, int(min_max_tokens or 1)))
     use_stream = callable(on_token)
     payload: Dict[str, Any] = {
         "model": model,
@@ -2207,9 +2240,11 @@ def _execute_single_cloud_request(
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_content},
         ],
-        "temperature": temperature,
+        "temperature": safe_temp,
         "max_tokens": effective_max_tokens,
     }
+    if safe_top_p is not None:
+        payload["top_p"] = safe_top_p
     if use_stream:
         payload["stream"] = True
 
@@ -2349,6 +2384,7 @@ def run_model_fusion(
     temperature: float = 0.3,
     max_tokens: int = 2048,
     timeout: float = 45.0,
+    top_p: Optional[float] = None,
 ) -> Tuple[bool, str]:
     """Execute multi-model fusion: concurrently query 2-3 free models and synthesize with a judge model."""
     if not is_internet_enabled():
@@ -2368,6 +2404,7 @@ def run_model_fusion(
             model="auto",
             temperature=temperature,
             max_tokens=max_tokens,
+            top_p=top_p,
         )
 
     panel_candidates = list(unique_provs.values())[:3]
@@ -2375,7 +2412,7 @@ def run_model_fusion(
 
     def _worker(cand):
         ok, res, _ = _execute_single_cloud_request(
-            cand, prompt, system_prompt, temperature, max_tokens, timeout
+            cand, prompt, system_prompt, temperature, max_tokens, timeout, top_p=top_p
         )
         return cand["provider"], cand["model"], ok, res
 
@@ -2413,7 +2450,7 @@ def run_model_fusion(
 
     judge_cand = panel_candidates[0]
     ok_j, judge_text, _ = _execute_single_cloud_request(
-        judge_cand, judge_prompt, system_prompt, 0.2, max_tokens, timeout
+        judge_cand, judge_prompt, system_prompt, 0.2, max_tokens, timeout, top_p=top_p
     )
     if ok_j and judge_text:
         return True, judge_text
@@ -2435,13 +2472,16 @@ def query_cloud_ai(
     on_token: Optional[Any] = None,
     on_reset: Optional[Any] = None,
     abort_fn: Optional[Any] = None,
+    top_p: Optional[float] = None,
 ) -> Tuple[bool, str]:
     """Execute a chat completion with 4D quota management, in-flight leases, and automatic failover."""
     target_model = model or get_active_cloud_model() or "auto"
 
     # Virtual 'fusion' model delegation
     if target_model.lower() == "fusion" and not images:
-        return run_model_fusion(prompt, system_prompt, temperature, max_tokens, timeout)
+        return run_model_fusion(
+            prompt, system_prompt, temperature, max_tokens, timeout, top_p=top_p
+        )
 
     explicit_ep_err = _check_explicit_provider_endpoint_error(
         target_model, requested_prov=provider
@@ -2500,6 +2540,7 @@ def query_cloud_ai(
                 images=images,
                 on_token=_wrapped_on_token if callable(on_token) else None,
                 abort_fn=abort_fn,
+                top_p=top_p,
             )
             if ok:
                 est_toks = len(prompt.split()) + len(resp_text.split())
