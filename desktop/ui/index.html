@@ -2357,13 +2357,16 @@
           </div>
 
           <!-- System Health & Hardware Diagnostics Card -->
-          <div class="glass-card">
-            <div class="flex-between mb-3">
+          <div class="glass-card" id="settings-system-health-card">
+            <div class="flex-between mb-3 settings-health-header">
               <h3 class="card-title flex-center-gap">
                 <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"></path></svg>
-                <span>System Health & Hardware Diagnostics</span>
+                <span>System Health &amp; Hardware Diagnostics</span>
               </h3>
-              <div class="flex-center-gap" style="flex-wrap: wrap;">
+              <div class="flex-center-gap settings-health-actions" style="flex-wrap: wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-export-diagnostics-json" title="Download a redacted JSON diagnostics snapshot">
+                  <span>Export Diagnostics JSON</span>
+                </button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-open-hw-inspector" title="Open live CPU / Commit / VRAM / KV Cache MCP App">
                   <span>Deep Hardware &amp; KV Inspector</span>
                 </button>
@@ -2449,6 +2452,101 @@
                     <span>Optimize RAM / VRAM</span>
                   </button>
                 </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Runtime Logs, Sidecars & Traces Console Card -->
+          <div class="glass-card runtime-diag-card" id="settings-runtime-diagnostics-card">
+            <div class="runtime-diag-title-row">
+              <h3 class="card-title">Runtime Logs, Sidecars &amp; Traces</h3>
+              <span class="runtime-diag-meta" id="diag-log-file-path">~/.pai/logs/bridge.log</span>
+            </div>
+
+            <div class="runtime-diag-header">
+              <div class="runtime-diag-tabs" role="tablist" aria-label="Runtime Diagnostics Views">
+                <button type="button" class="runtime-diag-tab active" role="tab" aria-selected="true" data-diag-tab="logs" id="diag-tab-logs">
+                  Runtime Logs
+                </button>
+                <button type="button" class="runtime-diag-tab" role="tab" aria-selected="false" data-diag-tab="sidecars" id="diag-tab-sidecars">
+                  Sidecars (0)
+                </button>
+                <button type="button" class="runtime-diag-tab" role="tab" aria-selected="false" data-diag-tab="traces" id="diag-tab-traces">
+                  Recent Traces (0)
+                </button>
+              </div>
+
+              <div class="runtime-diag-toolbar">
+                <select id="diag-log-level" class="select-field runtime-diag-select" aria-label="Filter log level">
+                  <option value="">All Levels</option>
+                  <option value="INFO">INFO</option>
+                  <option value="WARN">WARN</option>
+                  <option value="ERROR">ERROR</option>
+                  <option value="DEBUG">DEBUG</option>
+                </select>
+                <input type="search" id="diag-log-search" class="input-field runtime-diag-search" placeholder="Search logs..." aria-label="Search runtime logs" />
+                <label class="runtime-diag-autorefresh" title="Poll /api/logs every 5 seconds while Settings is active">
+                  <input type="checkbox" id="diag-auto-refresh" />
+                  <span>Auto-Refresh (5s)</span>
+                </label>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-diag-refresh">Refresh</button>
+              </div>
+            </div>
+
+            <!-- Sub-tab Panel: Runtime Logs -->
+            <div class="runtime-diag-panel active" id="diag-panel-logs" role="tabpanel" aria-labelledby="diag-tab-logs">
+              <div class="runtime-diag-table-wrap">
+                <table class="runtime-diag-table" aria-label="Runtime Logs">
+                  <thead>
+                    <tr>
+                      <th class="col-time">TIME</th>
+                      <th class="col-level">LEVEL</th>
+                      <th class="col-source">SOURCE</th>
+                      <th class="col-msg">MESSAGE</th>
+                    </tr>
+                  </thead>
+                  <tbody id="diag-logs-tbody">
+                    <tr><td colspan="4" class="runtime-diag-empty">Click Refresh or switch to Settings to load runtime logs.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Sub-tab Panel: Sidecars -->
+            <div class="runtime-diag-panel" id="diag-panel-sidecars" role="tabpanel" aria-labelledby="diag-tab-sidecars">
+              <div class="runtime-diag-table-wrap">
+                <table class="runtime-diag-table" aria-label="Local Sidecars Status">
+                  <thead>
+                    <tr>
+                      <th class="col-source">COMPONENT</th>
+                      <th class="col-level">STATUS</th>
+                      <th class="col-msg">DETAILS</th>
+                    </tr>
+                  </thead>
+                  <tbody id="diag-sidecars-tbody">
+                    <tr><td colspan="3" class="runtime-diag-empty">Loading sidecar status...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Sub-tab Panel: Recent Traces -->
+            <div class="runtime-diag-panel" id="diag-panel-traces" role="tabpanel" aria-labelledby="diag-tab-traces">
+              <div class="runtime-diag-table-wrap">
+                <table class="runtime-diag-table" aria-label="Recent Execution Traces">
+                  <thead>
+                    <tr>
+                      <th class="col-time">TIME</th>
+                      <th class="col-level">STATUS</th>
+                      <th class="col-source">CAPABILITY</th>
+                      <th class="col-source">MODEL</th>
+                      <th class="col-msg">SPAN &amp; DURATION</th>
+                    </tr>
+                  </thead>
+                  <tbody id="diag-traces-tbody">
+                    <tr><td colspan="5" class="runtime-diag-empty">Loading recent traces...</td></tr>
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>
