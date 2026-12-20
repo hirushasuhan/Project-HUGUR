@@ -88,6 +88,10 @@ def _run_app_js_eval(script_body: str) -> dict:
           "_isMdTableRow",
           "_isMdTableSep",
           "_splitTableCells",
+          "_buildCodeBlockHeaderInnerHtml",
+          "_buildCodeBlockHtml",
+          "_buildMdTableHeaderMeta",
+          "_renderMdTableRowCellsHtml",
           "formatMarkdown",
           "renderDeliverableTab",
         ];

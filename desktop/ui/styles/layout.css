@@ -378,11 +378,18 @@
   .system-status {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 8px;
     font-size: var(--text-xs);
     font-family: var(--font-mono);
     color: var(--text-muted);
     padding: 2px 4px;
+  }
+  .status-indicator-main {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
   }
   .status-dot,
   .status-indicator-dot {
@@ -392,14 +399,48 @@
     background: var(--text-dim);
     flex-shrink: 0;
   }
+  .status-dot.connecting {
+    background: var(--text-muted);
+    opacity: 0.75;
+  }
   .status-dot.online {
     background: var(--accent-green);
+  }
+  .status-dot.degraded {
+    background: var(--status-warn);
   }
   .status-dot.offline {
     background: var(--accent-red);
   }
   .status-label {
     color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .status-reconnect-btn {
+    background: transparent;
+    border: none;
+    padding: 0;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: color var(--trans-fast);
+  }
+  .status-reconnect-btn:hover {
+    color: var(--text-main);
+  }
+  .status-reconnect-btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+  .status-reconnect-btn.hidden,
+  .sidebar.collapsed .status-reconnect-btn {
+    display: none;
   }
 
   /* ==========================================================================

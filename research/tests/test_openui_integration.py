@@ -906,6 +906,8 @@ function makeSlot(connected = true) {{
             ("/styles/tokens.css", "text/css"),
             ("/styles/layout.css", "text/css"),
             ("/splash.html", "text/html"),
+            ("/markdown_core.js", "javascript"),
+            ("/markdown_worker.js", "javascript"),
             ("/assets/openui/openui-styles.css", "text/css"),
             ("/assets/openui/openui-bundle.min.js", "javascript"),
         ):
@@ -915,6 +917,14 @@ function makeSlot(connected = true) {{
                 self.assertIn(
                     ctype_sub, resp.headers.get("Content-Type", "").lower(), rel
                 )
+
+        # Verify worker script has no network/host API calls
+        worker_js = (REPO_ROOT / "desktop" / "ui" / "markdown_worker.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('importScripts("markdown_core.js")', worker_js)
+        for forbidden in ("fetch(", "XMLHttpRequest", "WebSocket", "__TAURI__"):
+            self.assertNotIn(forbidden, worker_js)
 
         # Negative control: traversal under /assets/ and /styles/ rejected
         for bad_rel in (
@@ -1215,6 +1225,7 @@ const sandbox = {
   },
   _streamContainerStates: new WeakMap(),
   _hybridSlotStates: new WeakMap(),
+  _streamThinkStates: new WeakMap(),
   _elementsById: new Map(),
   URL,
   TextDecoder,
@@ -1312,8 +1323,13 @@ vm.runInContext(hostSource, sandbox);
 vm.runInContext(extractFunction(appSource, "resetStreamingContainerState"), sandbox);
 vm.runInContext(extractFunction(appSource, "_advanceMarkdownStreamBoundary"), sandbox);
 vm.runInContext(extractFunction(appSource, "_appendHtmlBefore"), sandbox);
+vm.runInContext(extractFunction(appSource, "_trimCodeElementWhitespace"), sandbox);
+vm.runInContext(extractFunction(appSource, "_appendInlineHtmlNodes"), sandbox);
+vm.runInContext(extractFunction(appSource, "_createActiveMarkdownBlock"), sandbox);
+vm.runInContext(extractFunction(appSource, "_updateActiveMarkdownBlock"), sandbox);
 vm.runInContext(extractFunction(appSource, "_renderIncrementalMarkdown"), sandbox);
 vm.runInContext(extractFunction(appSource, "renderHybridContentIntoContainer"), sandbox);
+vm.runInContext(extractFunction(appSource, "_updateStreamThinkPre"), sandbox);
 vm.runInContext(extractFunction(appSource, "getAdaptiveStreamRenderIntervalMs"), sandbox);
 vm.runInContext(extractFunction(appSource, "renderStreamingJobPreview"), sandbox);
 vm.runInContext(extractFunction(appSource, "streamChatJobUntilComplete"), sandbox);

@@ -44,8 +44,51 @@ function extractFunction(src, name) {
 
 // Lightweight DOM implementation for testing streaming & layout read/write ordering
 function createMockDom(onDomWrite) {
+  function _escAttr(s) {
+    return String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  }
+  function _escText(s) {
+    return String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#039;");
+  }
+  class MockTextNode {
+    constructor(text) {
+      this.nodeType = 3;
+      this.tagName = "#TEXT";
+      this._data = String(text || "");
+      this.parentNode = null;
+      this.appendDataCalls = 0;
+    }
+    get data() { return this._data; }
+    set data(v) {
+      if (onDomWrite) onDomWrite("textData", this);
+      this._data = String(v || "");
+    }
+    get textContent() { return this._data; }
+    set textContent(v) {
+      if (onDomWrite) onDomWrite("textContent", this);
+      this._data = String(v || "");
+    }
+    appendData(delta) {
+      if (onDomWrite) onDomWrite("appendData", this);
+      this.appendDataCalls++;
+      this._data += String(delta || "");
+    }
+    get innerText() { return this._data; }
+    get outerHTML() { return _escText(this._data); }
+  }
+
   class MockNode {
     constructor(tagName) {
+      this.nodeType = 1;
       this.tagName = (tagName || "DIV").toUpperCase();
       this.children = [];
       this.parentNode = null;
@@ -66,16 +109,19 @@ function createMockDom(onDomWrite) {
         contains: (c) => this.classList._set.has(c),
       };
     }
+    get childNodes() { return this.children; }
     get className() { return this._className; }
     set className(v) {
       this._className = String(v || "");
       this.classList._set = new Set(this._className.split(/\s+/).filter(Boolean));
     }
     get firstChild() { return this.children[0] || null; }
+    get lastChild() { return this.children[this.children.length - 1] || null; }
     get lastElementChild() { return this.children[this.children.length - 1] || null; }
     get innerHTML() {
       if (this.children.length > 0) {
-        return this.children.map((c) => c._rawHtml !== undefined ? c._rawHtml : c.outerHTML).join("\n");
+        const sep = this.tagName === "DIV" && this._className === "" ? "\n" : "";
+        return this.children.map((c) => c._rawHtml !== undefined ? c._rawHtml : c.outerHTML).join(sep);
       }
       return this._innerHTML;
     }
@@ -94,15 +140,46 @@ function createMockDom(onDomWrite) {
     }
     get outerHTML() {
       if (this._rawHtml !== undefined) return this._rawHtml;
-      return this._innerHTML;
+      const tag = this.tagName.toLowerCase();
+      if (tag === "br") return "<br />";
+      const attrs = [];
+      if (this._className) attrs.push(`class="${_escAttr(this._className)}"`);
+      for (const k of Object.keys(this.attributes)) {
+        attrs.push(`${k}="${_escAttr(this.attributes[k])}"`);
+      }
+      const attrStr = attrs.length ? " " + attrs.join(" ") : "";
+      const inner = this.children.length > 0
+        ? this.children.map((c) => c._rawHtml !== undefined ? c._rawHtml : c.outerHTML).join("")
+        : (this._innerHTML || _escText(this._textContent));
+      return `<${tag}${attrStr}>${inner}</${tag}>`;
     }
-    get textContent() { return this._textContent; }
+    get textContent() {
+      if (this.children.length > 0) {
+        return this.children.map((c) => c.textContent).join("");
+      }
+      return this._textContent;
+    }
     set textContent(v) {
       if (onDomWrite) onDomWrite("textContent", this);
+      this.children = [];
+      this._innerHTML = "";
       this._textContent = String(v || "");
+    }
+    get innerText() {
+      return this.textContent;
     }
     setAttribute(k, v) { this.attributes[k] = String(v); }
     getAttribute(k) { return k in this.attributes ? this.attributes[k] : null; }
+    closest(sel) {
+      const cls = sel.startsWith(".") ? sel.slice(1) : null;
+      let cur = this;
+      while (cur) {
+        if (cls && cur.classList && cur.classList.contains(cls)) return cur;
+        if (!cls && cur.tagName && cur.tagName.toLowerCase() === sel.toLowerCase()) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    }
     appendChild(child) {
       if (onDomWrite) onDomWrite("appendChild", this);
       if (child.tagName === "#FRAGMENT") {
@@ -159,9 +236,10 @@ function createMockDom(onDomWrite) {
     querySelector(sel) {
       const cls = sel.startsWith(".") ? sel.slice(1) : null;
       const walk = (node) => {
+        if (!node.children) return null;
         for (const c of node.children) {
-          if (cls && c.classList.contains(cls)) return c;
-          if (!cls && c.tagName.toLowerCase() === sel.toLowerCase()) return c;
+          if (cls && c.classList && c.classList.contains(cls)) return c;
+          if (!cls && c.tagName && c.tagName.toLowerCase() === sel.toLowerCase()) return c;
           const found = walk(c);
           if (found) return found;
         }
@@ -173,8 +251,9 @@ function createMockDom(onDomWrite) {
       const cls = sel.startsWith(".") ? sel.slice(1) : null;
       const out = [];
       const walk = (node) => {
+        if (!node.children) return;
         for (const c of node.children) {
-          if (cls && c.classList.contains(cls)) out.push(c);
+          if (cls && c.classList && c.classList.contains(cls)) out.push(c);
           walk(c);
         }
       };
@@ -195,6 +274,9 @@ function createMockDom(onDomWrite) {
       if (tag.toLowerCase() === "div") el._isTempFragmentHost = true;
       return el;
     },
+    createTextNode(text) {
+      return new MockTextNode(text);
+    },
     createDocumentFragment() {
       return new MockNode("#FRAGMENT");
     },
@@ -211,7 +293,7 @@ function createMockDom(onDomWrite) {
   return { MockNode, document };
 }
 
-function buildRuntime({ onDomWrite, onFormatMarkdown } = {}) {
+function buildRuntime({ onDomWrite, onFormatMarkdown, onApplyInlineMd, onCopyToClipboard } = {}) {
   const { MockNode, document } = createMockDom(onDomWrite);
   const windowObj = {
     document,
@@ -227,12 +309,22 @@ function buildRuntime({ onDomWrite, onFormatMarkdown } = {}) {
     "_isMdTableRow",
     "_isMdTableSep",
     "_splitTableCells",
+    "_buildCodeBlockHeaderInnerHtml",
+    "_buildCodeBlockHtml",
+    "_buildMdTableHeaderMeta",
+    "_renderMdTableRowCellsHtml",
     "formatMarkdown",
+    "copyCodeBlock",
     "resetStreamingContainerState",
     "_advanceMarkdownStreamBoundary",
     "_appendHtmlBefore",
+    "_trimCodeElementWhitespace",
+    "_appendInlineHtmlNodes",
+    "_createActiveMarkdownBlock",
+    "_updateActiveMarkdownBlock",
     "_renderIncrementalMarkdown",
     "renderHybridContentIntoContainer",
+    "_updateStreamThinkPre",
     "renderStreamingJobPreview",
   ];
   const extracted = fnNames.map((n) => extractFunction(appSrc, n)).join("\n\n");
@@ -260,21 +352,31 @@ function buildRuntime({ onDomWrite, onFormatMarkdown } = {}) {
     chatForm: null,
     isSessionGenerating: () => false,
     showPaiConfirm: async () => true,
+    copyToClipboard: (text, btn) => {
+      if (typeof onCopyToClipboard === "function") onCopyToClipboard(text, btn);
+    },
   });
 
   vm.runInContext(hostSrc, context);
   vm.runInContext(`
     const _streamContainerStates = new WeakMap();
     const _hybridSlotStates = new WeakMap();
+    const _streamThinkStates = new WeakMap();
     ${extracted}
     const _origFormatMarkdown = formatMarkdown;
     formatMarkdown = function(text) {
       if (typeof __onFormatMarkdown === "function") __onFormatMarkdown(text);
       return _origFormatMarkdown(text);
     };
+    const _origApplyInlineMd = _applyInlineMd;
+    _applyInlineMd = function(rawEscaped) {
+      if (typeof __onApplyInlineMd === "function") __onApplyInlineMd(rawEscaped);
+      return _origApplyInlineMd(rawEscaped);
+    };
   `, context);
 
   context.__onFormatMarkdown = onFormatMarkdown || null;
+  context.__onApplyInlineMd = onApplyInlineMd || null;
   return { context, document, MockNode, window: windowObj };
 }
 
@@ -330,7 +432,14 @@ function testParityAndSecurity() {
   // Collect committed chunks + tail HTML
   const parts = [];
   for (const child of container.children) {
-    const html = child._rawHtml !== undefined ? child._rawHtml : child._innerHTML;
+    if (child.classList && child.classList.contains("stream-md-tail")) {
+      const tailHtml = child.children.length > 0
+        ? child.children.map((c) => c._rawHtml !== undefined ? c._rawHtml : c.outerHTML).join("\n")
+        : child._innerHTML;
+      if (tailHtml && tailHtml.trim()) parts.push(tailHtml);
+      continue;
+    }
+    const html = child._rawHtml !== undefined ? child._rawHtml : child.outerHTML;
     if (html && html.trim()) parts.push(html);
   }
   const streamedHtml = parts.join("\n");
@@ -681,12 +790,273 @@ function runBenchmark() {
   return { singleParseMs: Number(singleParseMs.toFixed(3)), frames: results };
 }
 
+// ---------------------------------------------------------------------------
+// 6. Active-Block O(N) Complexity, HTML Parity, and XSS Sanitization
+// ---------------------------------------------------------------------------
+function testActiveBlockParityAndComplexity() {
+  const inlineChars = { code: 0, table: 0, list: 0, quote: 0 };
+  let activeCase = "code";
+  const { context, document } = buildRuntime({
+    onApplyInlineMd: (s) => {
+      inlineChars[activeCase] += String(s || "").length;
+    },
+  });
+
+  function collectHtml(container) {
+    const parts = [];
+    for (const child of container.children) {
+      if (child.classList && child.classList.contains("stream-md-tail")) {
+        const tailHtml = child.children.length > 0
+          ? child.children.map((c) => c._rawHtml !== undefined ? c._rawHtml : c.outerHTML).join("\n")
+          : child._innerHTML;
+        if (tailHtml && tailHtml.trim()) parts.push(tailHtml);
+        continue;
+      }
+      const html = child._rawHtml !== undefined ? child._rawHtml : child.outerHTML;
+      if (html && html.trim()) parts.push(html);
+    }
+    return parts.join("\n");
+  }
+
+  // 1. 12 KB fenced code block with XSS payload & markdown-like chars
+  const codeLines = ["```python"];
+  for (let i = 0; i < 180; i++) {
+    codeLines.push(`def fn_${i}(x): return "**not_bold**" + "<script>alert(${i})</script>"`);
+  }
+  codeLines.push("```");
+  const codeDoc = codeLines.join("\n");
+
+  // 2. 12 KB Markdown table with percentage bars & XSS links
+  const tableLines = ["| Service | Usage | Link |", "| --- | --- | --- |"];
+  for (let i = 0; i < 160; i++) {
+    tableLines.push(`| svc_${i} | ${(i % 95) + 1}% | [bad](javascript:alert(${i})) <img src=x onerror=alert(1)> |`);
+  }
+  const tableDoc = tableLines.join("\n");
+
+  // 3. 12 KB unordered list
+  const listLines = [];
+  for (let i = 0; i < 180; i++) {
+    listLines.push(`- Item **${i}** with \`code_${i}\` and [bad](vbscript:msgbox(${i}))`);
+  }
+  const listDoc = listLines.join("\n");
+
+  // 4. 12 KB blockquote
+  const quoteLines = [];
+  for (let i = 0; i < 180; i++) {
+    quoteLines.push(`> Quote line *${i}* with <script>x(${i})</script>`);
+  }
+  const quoteDoc = quoteLines.join("\n");
+
+  const cases = [
+    ["code", codeDoc],
+    ["table", tableDoc],
+    ["list", listDoc],
+    ["quote", quoteDoc],
+  ];
+
+  const ratios = {};
+  for (const [name, doc] of cases) {
+    activeCase = name;
+    const container = document.createElement("div");
+    container._isTempFragmentHost = false;
+    for (let pos = 64; pos < doc.length; pos += 64) {
+      context.renderHybridContentIntoContainer(container, doc.slice(0, pos), { isStreaming: true });
+    }
+    context.renderHybridContentIntoContainer(container, doc, { isStreaming: true });
+
+    const streamed = collectHtml(container);
+    const ref = context.formatMarkdown(doc);
+    if (streamed !== ref) {
+      throw new Error(`Active-block parity mismatch for ${name} (len ${streamed.length} vs ${ref.length})`);
+    }
+    if (/<script/i.test(streamed) || /javascript:/i.test(streamed) || /vbscript:/i.test(streamed) || /<img/i.test(streamed)) {
+      throw new Error(`XSS payload leaked in active-block ${name}`);
+    }
+    ratios[name] = Number((inlineChars[name] / Math.max(1, doc.length)).toFixed(2));
+  }
+
+  return { parityOk: true, inlineChars, ratios };
+}
+
+// ---------------------------------------------------------------------------
+// 7. Incremental Thinking Deltas & Accessible Thinking Scroll Region
+// ---------------------------------------------------------------------------
+function testThinkingDeltasAndA11y() {
+  let preTextContentWrites = 0;
+  const { context, document, MockNode } = buildRuntime({
+    onDomWrite: (kind, node) => {
+      if (kind === "textContent" && node.tagName === "PRE") {
+        preTextContentWrites++;
+      }
+    },
+  });
+
+  const botMsg = new MockNode("DIV");
+  const msgBody = new MockNode("DIV");
+  msgBody.className = "msg-body";
+  botMsg.appendChild(msgBody);
+  document._registerId("bot-think", botMsg);
+
+  const jobInfo = {
+    targetSessionId: "sess-1",
+    botMsgId: "bot-think",
+    streamThink: "",
+    streamText: "",
+  };
+
+  for (let i = 0; i < 40; i++) {
+    jobInfo.streamThink += `Step ${i}: <script>alert(${i})</script>\n`;
+    context.renderStreamingJobPreview(jobInfo);
+  }
+  const thinkBox = msgBody.querySelector(".stream-think-preview");
+  const pre = thinkBox ? thinkBox.querySelector("pre") : null;
+  if (!pre) throw new Error("Expected .stream-think-preview pre element");
+  const textNode = pre.firstChild;
+  if (!textNode || textNode.appendDataCalls !== 39) {
+    throw new Error(`Expected 39 incremental appendData calls, got ${textNode ? textNode.appendDataCalls : 0}`);
+  }
+  if (pre.getAttribute("role") !== "region" || pre.getAttribute("tabindex") !== "0" || !pre.classList.contains("a11y-scroll-region")) {
+    throw new Error("Streaming thinking <pre> missing accessible scroll region attributes");
+  }
+
+  // Subsequent answer-token frames with unchanged streamThink must perform ZERO writes on thinking <pre>
+  const appendBeforeAnswer = textNode.appendDataCalls;
+  for (let i = 0; i < 10; i++) {
+    jobInfo.streamText += `Token ${i} `;
+    context.renderStreamingJobPreview(jobInfo);
+  }
+  if (textNode.appendDataCalls !== appendBeforeAnswer || preTextContentWrites !== 0) {
+    throw new Error("Thinking <pre> was redundantly mutated during answer-token frames");
+  }
+
+  // Clearing streamThink removes stale .stream-think-preview
+  jobInfo.streamThink = "";
+  context.renderStreamingJobPreview(jobInfo);
+  if (msgBody.querySelector(".stream-think-preview")) {
+    throw new Error("Stale .stream-think-preview was not removed when streamThink cleared");
+  }
+
+  return { appendDataCalls: appendBeforeAnswer, preTextContentWrites, a11yOk: true };
+}
+
+// ---------------------------------------------------------------------------
+// 8. Code Copy (Active + Committed) & Accessible Table/Code Regions
+// ---------------------------------------------------------------------------
+function testCodeCopyAndAccessibleRegions() {
+  const copied = [];
+  const { context, document } = buildRuntime({
+    onCopyToClipboard: (text) => copied.push(text),
+  });
+
+  const container = document.createElement("div");
+  container._isTempFragmentHost = false;
+
+  // Stream an active (unclosed) fenced code block
+  const activeCodeMd = "```python\ndef add(a, b):\n    return a + b\n";
+  context.renderHybridContentIntoContainer(container, activeCodeMd, { isStreaming: true });
+  const tailEl = container.querySelector(".stream-md-tail");
+  const activeWrapper = tailEl ? tailEl.querySelector(".code-block-wrapper") : null;
+  if (!activeWrapper) throw new Error("Expected active .code-block-wrapper during streaming");
+  const activePre = activeWrapper.querySelector("pre");
+  if (!activePre || activePre.getAttribute("role") !== "region" || activePre.getAttribute("tabindex") !== "0") {
+    throw new Error("Active code block <pre> missing accessible scroll region attributes");
+  }
+  const fakeBtnActive = { closest: (sel) => (sel === ".code-block-wrapper" ? activeWrapper : null) };
+  context.copyCodeBlock(fakeBtnActive);
+
+  // Close the fence (committed)
+  const closedCodeMd = activeCodeMd + "```\n\n| Metric | Usage |\n| --- | --- |\n| CPU | 88% |\n";
+  context.renderHybridContentIntoContainer(container, closedCodeMd, { isStreaming: true });
+  const committedWrapper = container.children[0];
+  const fakeBtnCommitted = { closest: (sel) => (sel === ".code-block-wrapper" ? committedWrapper : null) };
+  context.copyCodeBlock(fakeBtnCommitted);
+
+  // Verify accessible active table in tail
+  const tableWrap = tailEl.querySelector(".md-table-wrap");
+  if (!tableWrap || tableWrap.getAttribute("role") !== "region" || tableWrap.getAttribute("tabindex") !== "0" || !tableWrap.classList.contains("a11y-scroll-region")) {
+    throw new Error("Active table wrapper missing accessible scroll region attributes");
+  }
+  const tableHtml = tableWrap.outerHTML;
+  if (!tableHtml.includes('<caption class="sr-only">Chat data table</caption>') || !tableHtml.includes('<th scope="col">')) {
+    throw new Error(`Active table missing accessible caption/scope: ${tableHtml}`);
+  }
+
+  return {
+    activeCopied: copied[0] || "",
+    committedCopied: copied[1] || "",
+    a11yTableOk: true,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 9. Combined Worker Committed-Chunk Offloading & Stale Response Rejection
+// ---------------------------------------------------------------------------
+function testWorkerCommittedChunkAndStaleRejection() {
+  const { context, document } = buildRuntime();
+  const container = document.createElement("div");
+  container._isTempFragmentHost = false;
+
+  const queuedChunks = [];
+  let validFlag = true;
+  const mockWorkerClient = {
+    canUseWorker: () => true,
+    requestChunkParse(taskId, text, cb) {
+      queuedChunks.push({ taskId, text, cb });
+    },
+  };
+
+  const para1 = "First long committed paragraph with **bold** and [bad](javascript:alert(1)). ".repeat(4) + "\n\n";
+  const para2 = "Second active paragraph still streaming";
+  context.renderHybridContentIntoContainer(container, para1 + para2, {
+    isStreaming: true,
+    taskId: "job-chunk-1",
+    workerClient: mockWorkerClient,
+    workerCommitThreshold: 64,
+    isStillValid: () => validFlag,
+  });
+
+  if (queuedChunks.length !== 1) {
+    throw new Error(`Expected 1 committed chunk dispatched to worker, got ${queuedChunks.length}`);
+  }
+  // Deliver worker response while valid -> placeholder replaced before tailEl
+  const chunk1 = queuedChunks.shift();
+  chunk1.cb(context.formatMarkdown(chunk1.text));
+  const pendingAfterDeliver = container.querySelector(".stream-md-committed-pending");
+  if (pendingAfterDeliver) {
+    throw new Error("Committed chunk placeholder was not replaced after worker delivery");
+  }
+
+  // Now commit another chunk, then invalidate (simulate session switch/cancel) BEFORE worker replies
+  const para3 = "Third committed paragraph after second. ".repeat(4) + "\n\n";
+  context.renderHybridContentIntoContainer(container, para1 + para2 + "\n\n" + para3 + "Tail 3", {
+    isStreaming: true,
+    taskId: "job-chunk-1",
+    workerClient: mockWorkerClient,
+    workerCommitThreshold: 64,
+    isStillValid: () => validFlag,
+  });
+  const staleChunk = queuedChunks.pop();
+  validFlag = false;
+  const childCountBeforeStale = container.children.length;
+  staleChunk.cb("<p>STALE_SHOULD_NOT_APPLY</p>");
+  const fullHtmlAfterStale = container.children.map((c) => c._rawHtml || c.outerHTML).join("\n");
+  if (fullHtmlAfterStale.includes("STALE_SHOULD_NOT_APPLY") || container.children.length !== childCountBeforeStale) {
+    throw new Error("Stale worker committed-chunk response mutated DOM after invalidation");
+  }
+
+  return { workerChunkOk: true, staleChunkRejected: true };
+}
+
 const output = {
   parity: testParityAndSecurity(),
   hybrid: testHybridMemoization(),
   scroll: testScrollReflow(),
   reset: testResetLifecycle(),
   benchmark: runBenchmark(),
+  activeBlock: testActiveBlockParityAndComplexity(),
+  thinking: testThinkingDeltasAndA11y(),
+  codeCopyA11y: testCodeCopyAndAccessibleRegions(),
+  workerChunk: testWorkerCommittedChunkAndStaleRejection(),
 };
 console.log(JSON.stringify(output, null, 2));
 """
@@ -759,6 +1129,36 @@ class TestStreamingMarkdownMemoization(unittest.TestCase):
                 25.0,
                 f"Expected near-linear scaling 50->500, got {scale_ratio:.2f}x",
             )
+
+    def test_active_block_parity_xss_and_linear_complexity(self):
+        ab = self.results["activeBlock"]
+        self.assertTrue(ab["parityOk"])
+        # Fenced code block must incur zero _applyInlineMd work
+        self.assertEqual(ab["inlineChars"]["code"], 0)
+        # Table, list, and blockquote inline-parse work must stay O(N) (< 3x payload length)
+        for kind in ("table", "list", "quote"):
+            self.assertLess(
+                ab["ratios"][kind],
+                3.0,
+                f"Active {kind} inline-parse ratio was {ab['ratios'][kind]}x (expected O(N) < 3x)",
+            )
+
+    def test_incremental_thinking_deltas_and_accessible_scroll(self):
+        th = self.results["thinking"]
+        self.assertEqual(th["appendDataCalls"], 39)
+        self.assertEqual(th["preTextContentWrites"], 0)
+        self.assertTrue(th["a11yOk"])
+
+    def test_code_copy_active_and_committed_and_accessible_table(self):
+        cc = self.results["codeCopyA11y"]
+        self.assertIn("def add(a, b):", cc["activeCopied"])
+        self.assertEqual(cc["committedCopied"], "def add(a, b):\n    return a + b")
+        self.assertTrue(cc["a11yTableOk"])
+
+    def test_combined_worker_committed_chunk_and_stale_rejection(self):
+        wc = self.results["workerChunk"]
+        self.assertTrue(wc["workerChunkOk"])
+        self.assertTrue(wc["staleChunkRejected"])
 
 
 if __name__ == "__main__":

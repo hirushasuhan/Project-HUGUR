@@ -1995,6 +1995,7 @@
   .model-storage-info { display: flex; flex-direction: column; gap: 3px; }
   .model-storage-label { font-size: var(--text-2xs); font-family: var(--font-mono); text-transform: uppercase; color: var(--text-dim); letter-spacing: 0.06em; font-weight: 700; }
   .model-storage-path { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-main); overflow-wrap: anywhere; word-break: break-word; }
+  .model-storage-path.is-error { color: var(--status-danger-fg); }
   .model-storage-actions { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 10px; }
   .storage-free-badge {
     font-size: var(--text-xs);
