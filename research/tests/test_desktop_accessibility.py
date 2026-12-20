@@ -205,7 +205,7 @@ class TestDesktopAccessibility(unittest.TestCase):
         self.assertIn("chat-active-mode-chips", self.parsed.elements_by_id)
         self.assertIn("chat-options-badge", self.parsed.elements_by_id)
 
-        # All 9 secondary controls live inside #chat-options-popover while #btn-pc-abort stays outside
+        # All 8 secondary controls live inside #chat-options-popover while #btn-pc-abort stays outside
         popover_match = re.search(
             r'<div id="chat-options-popover"[^>]*>.*?(?=</div>\s*</div>\s*</div>\s*</div>)',
             self.index_html,
@@ -221,7 +221,6 @@ class TestDesktopAccessibility(unittest.TestCase):
             "chk-show-citations",
             "chk-deep-think-mode",
             "chk-chat-council-mode",
-            "toggle-team-mode",
             "chk-pc-control-mode",
             "select-openui-mode",
             "btn-distill-chat-session",
@@ -231,6 +230,7 @@ class TestDesktopAccessibility(unittest.TestCase):
                 popover_html,
                 f"Expected #{control_id} inside #chat-options-popover",
             )
+        self.assertNotIn("toggle-team-mode", self.parsed.elements_by_id)
         self.assertIn("btn-pc-abort", self.parsed.elements_by_id)
         self.assertNotIn('id="btn-pc-abort"', popover_html)
 
@@ -1119,7 +1119,9 @@ vm.runInContext(bundle, ctx);
                         initial_checked = toggle_input.is_checked()
                         page.keyboard.press("Space")
                         # Confirm modal may open when enabling internet; dismiss/close cleanly
-                        modal_confirm = page.locator("#btn-online-consent-confirm")
+                        modal_confirm = page.locator(
+                            "#btn-confirm-online-consent-modal"
+                        )
                         if modal_confirm.is_visible():
                             modal_confirm.click()
                         page.wait_for_timeout(100)

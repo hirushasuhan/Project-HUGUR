@@ -78,10 +78,6 @@
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
           <span>Projects</span>
         </button>
-        <button class="nav-item" data-tab="tools" title="Tools">
-          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>
-          <span>Tools</span>
-        </button>
         <button class="nav-item" data-tab="skills" title="Plugins & MCPs">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
           <span>Plugins & MCPs</span>
@@ -105,21 +101,6 @@
       </nav>
 
       <div class="sidebar-footer">
-        <!-- Live Environment Telemetry Widget -->
-        <div class="sidebar-env-widget" id="sidebar-env-widget">
-          <div class="sidebar-env-top">
-            <span class="env-clock-display" id="env-live-clock">--:--:--</span>
-            <span class="env-location-tag" id="env-location-tag">Live Time</span>
-          </div>
-          <div class="sidebar-env-weather" id="env-weather-container">
-            <span class="env-weather-badge">
-              <span class="env-weather-icon" id="env-weather-icon"></span>
-              <span class="env-weather-temp" id="env-weather-temp">--°C</span>
-            </span>
-            <span class="env-weather-cond" id="env-weather-cond">Syncing telemetry...</span>
-          </div>
-        </div>
-
         <!-- Engine Health Popover (anchored above Engine Ready button) -->
         <div class="engine-health-popover hidden" id="engine-health-popover" role="dialog" aria-label="Engine Health">
           <div class="engine-popover-header">
@@ -497,11 +478,6 @@
                         <label class="chat-opt-row" id="label-chat-council-mode" title="Convene multi-model deliberation council across independent local models for complex reasoning">
                           <span class="chat-opt-label">Model Council</span>
                           <input type="checkbox" id="chk-chat-council-mode" class="chat-opt-checkbox" />
-                          <span class="chat-opt-switch" aria-hidden="true"></span>
-                        </label>
-                        <label class="chat-opt-row team-toggle-pill" title="Toggle Collaborative Multi-Agent Team (PM, Architect, Specialist, QA). Requires active project directory.">
-                          <span class="chat-opt-label">AI Team</span>
-                          <input type="checkbox" id="toggle-team-mode" class="chat-opt-checkbox" />
                           <span class="chat-opt-switch" aria-hidden="true"></span>
                         </label>
                         <label class="chat-opt-row" id="label-pc-control-mode" title="Allow HUGUR AI to inspect Windows UI elements and control mouse/keyboard (moves to top-left corner (0,0) for emergency abort)">
@@ -1562,8 +1538,8 @@
             </div>
           </div>
 
-          <!-- Fine-Tuning Lab (Unsloth 4-bit QLoRA + Secret-Scrubbed ShareGPT + GGUF/Colab Export) -->
-          <div class="glass-card mt-4" id="finetune-lab-card">
+          <!-- Fine-Tuning Lab (Opt-in via Settings -> Labs & Optional Modules) -->
+          <div class="glass-card mt-4 hidden" id="finetune-lab-card">
             <div class="flex-between mb-3">
               <div>
                 <h3 class="card-title flex-center-gap mb-1">
@@ -1739,24 +1715,6 @@
             </form>
           </div>
 
-          <!-- GitHub Integration Token Card -->
-          <div class="glass-card mb-4">
-            <div class="flex-between mb-2">
-              <h3 class="card-title flex-center-gap mb-0">
-                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path></svg>
-                <span>GitHub Developer Integration (Create Repos, PRs, Push &amp; Actions CI)</span>
-              </h3>
-              <span class="mcp-policy-pill live" id="github-token-status">Checking...</span>
-            </div>
-            <p class="text-muted text-sm mb-3">Optional GitHub Personal Access Token (PAT) stored encrypted via Windows DPAPI. Public repos &amp; local Git remotes use your configured Git credentials automatically.</p>
-            <div class="input-group">
-              <label class="hidden-accessible" for="github-token-input">GitHub personal access token</label>
-              <input type="password" id="github-token-input" class="input-text" placeholder="Enter GitHub Personal Access Token (ghp_... or github_pat_...) to enable repo/PR creation..." />
-              <button type="button" id="btn-save-github-token" class="btn btn-primary btn-sm">Save GitHub Token</button>
-              <button type="button" id="btn-clear-github-token" class="btn btn-secondary btn-sm">Clear</button>
-            </div>
-          </div>
-
           <!-- Configured External Models List -->
           <div class="glass-card">
             <div class="flex-between mb-3">
@@ -1769,117 +1727,13 @@
           </div>
         </section>
 
-        <!-- 8. TOOLS HUB VIEW (Web Knowledge + Humanizer & AI Detector) -->
+        <!-- 8. LABS MODULE VIEW: Humanizer & AI Detector (Opt-in via Settings -> Labs) -->
         <section id="view-tools" class="tab-view">
-          <!-- 8A. Tools Hub Card Grid -->
-          <div id="tools-hub-panel">
-            <div class="panel-header">
-              <h1>Tools</h1>
-              <p>Select a specialized workstation utility: live web grounding or meaning-preserving text humanization and AI detection.</p>
-            </div>
-
-            <div class="tools-hub-grid">
-              <button type="button" class="glass-card tool-launcher-card" id="card-tool-web-knowledge" data-tool-card="web-knowledge">
-                <div class="tool-card-top">
-                  <div class="tool-card-icon">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-                  </div>
-                  <span class="tool-card-badge">LIVE WEB</span>
-                </div>
-                <div class="tool-card-body">
-                  <h3>Web Knowledge &amp; Grounding</h3>
-                  <p>Search Wikipedia and real-time internet sources to inspect citations, verify claims, and extract grounded context.</p>
-                </div>
-                <div class="tool-card-footer">
-                  <div class="tool-card-tags">
-                    <span class="tool-tag">Wikipedia</span>
-                    <span class="tool-tag">Web Search</span>
-                    <span class="tool-tag">SSRF Guard</span>
-                  </div>
-                  <span class="tool-card-cta">Open Tool &rarr;</span>
-                </div>
-              </button>
-
-              <button type="button" class="glass-card tool-launcher-card" id="card-tool-humanizer" data-tool-card="humanizer">
-                <div class="tool-card-top">
-                  <div class="tool-card-icon">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
-                  </div>
-                  <span class="tool-card-badge">PYOD + SEMANTIC GUARD</span>
-                </div>
-                <div class="tool-card-body">
-                  <h3>Humanizer &amp; AI Detector</h3>
-                  <p>Detect AI signatures via PyOD outlier math &amp; ZipPy entropy, scrub hidden watermarks, and humanize prose without changing meaning.</p>
-                </div>
-                <div class="tool-card-footer">
-                  <div class="tool-card-tags">
-                    <span class="tool-tag">Turnitin-Safe</span>
-                    <span class="tool-tag">ECOD / COPOD</span>
-                    <span class="tool-tag">Meaning Lock</span>
-                  </div>
-                  <span class="tool-card-cta">Open Tool &rarr;</span>
-                </div>
-              </button>
-            </div>
-          </div>
-
-          <!-- 8B. Tool Subview: Web Knowledge & Grounding Search -->
-          <div id="tool-panel-web-knowledge" class="tool-subview hidden">
+          <!-- Humanizer & AI Detector -->
+          <div id="tool-panel-humanizer" class="tool-subview">
             <div class="tool-subview-header">
               <div class="tool-subview-topbar">
-                <button type="button" class="btn btn-secondary btn-sm btn-tools-back" id="btn-tools-back-search">&larr; All Tools</button>
-              </div>
-              <div class="panel-header mb-0">
-                <h1>Web Knowledge &amp; Grounding Search</h1>
-                <p>Directly search live web encyclopedias and real-time internet intelligence to inspect sources and ground facts.</p>
-              </div>
-            </div>
-
-            <div class="glass-card mb-4">
-              <h3 class="flex-center-gap mb-2">
-                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-                <span>Live Web Intelligence Query</span>
-              </h3>
-              <p class="text-muted text-sm mb-3">Query Wikipedia and real-time internet search results with live citations and ground truth extraction.</p>
-              
-              <div class="input-group mb-3">
-                <label class="hidden-accessible" for="tool-search-query">Web knowledge search query</label>
-                <input type="text" id="tool-search-query" class="input-text" placeholder="e.g. President of Sri Lanka, Latest AI model releases, Python 3.14 features..." />
-                <button id="btn-run-search" class="btn btn-primary">
-                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-                  <span>Search</span>
-                </button>
-              </div>
-
-              <div class="preset-section">
-                <span class="preset-label">Suggested Searches:</span>
-                <div class="preset-pill-row">
-                  <button type="button" class="preset-pill btn-quick-search" data-query="President of Sri Lanka">President of Sri Lanka</button>
-                  <button type="button" class="preset-pill btn-quick-search" data-query="President of United States 2026">US President 2026</button>
-                  <button type="button" class="preset-pill btn-quick-search" data-query="Latest AI breakthroughs and LLM news">AI Breakthroughs</button>
-                  <button type="button" class="preset-pill btn-quick-search" data-query="Python 3.14 new features">Python 3.14</button>
-                  <button type="button" class="preset-pill btn-quick-search" data-query="Ollama local models documentation">Ollama Docs</button>
-                </div>
-              </div>
-            </div>
-
-            <div class="glass-card">
-              <div class="flex-between mb-3">
-                <h3 class="card-title flex-center-gap">
-                  <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-                  <span>Search Findings &amp; Extracted Knowledge</span>
-                </h3>
-                <span class="text-muted text-xs" id="search-status-tag" role="status" aria-live="polite" aria-atomic="true">Ready</span>
-              </div>
-              <div id="search-result-box" class="result-box font-mono-target search-full-result">Enter a search query above or click a suggested topic to explore live internet data.</div>
-            </div>
-          </div>
-
-          <!-- 8C. Tool Subview: Humanizer & AI Detector -->
-          <div id="tool-panel-humanizer" class="tool-subview hidden">
-            <div class="tool-subview-header">
-              <div class="tool-subview-topbar">
-                <button type="button" class="btn btn-secondary btn-sm btn-tools-back" id="btn-tools-back-humanizer">&larr; All Tools</button>
+                <button type="button" class="btn btn-secondary btn-sm btn-tools-back" id="btn-tools-back-humanizer">&larr; Back to Settings</button>
                 <div class="tool-subview-actions">
                   <span id="hm-engine-status-pill" class="hm-engine-pill">Checking engine...</span>
                   <button type="button" id="btn-humanizer-load-sample" class="btn btn-secondary btn-xs">Load AI Sample</button>
@@ -2200,6 +2054,68 @@
               <span class="field-hint hidden" id="lifecycle-notify-disabled-reason" style="margin-top: 4px; display: block; font-size: 11.5px; color: var(--text-muted);"></span>
             </div>
             <div class="field-hint hidden" id="lifecycle-desktop-env-meta" style="font-size: 11.5px; color: var(--text-muted);"></div>
+          </div>
+
+          <!-- Integrations Settings Card (GitHub PAT) -->
+          <div class="glass-card mb-4" id="settings-integrations-card">
+            <div class="flex-between mb-2">
+              <h3 class="card-title flex-center-gap mb-0">
+                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path></svg>
+                <span>Integrations</span>
+              </h3>
+              <span class="mcp-policy-pill live" id="github-token-status">Checking...</span>
+            </div>
+            <p class="text-muted text-sm mb-3"><strong>GitHub Developer Integration</strong> — Optional GitHub Personal Access Token (PAT) stored encrypted via Windows DPAPI for creating repos, PRs, pushing branches, and checking Actions CI. Public repos &amp; local Git remotes use your configured Git credentials automatically.</p>
+            <div class="input-group">
+              <label class="hidden-accessible" for="github-token-input">GitHub personal access token</label>
+              <input type="password" id="github-token-input" class="input-text" placeholder="Enter GitHub Personal Access Token (ghp_... or github_pat_...) to enable repo/PR creation..." />
+              <button type="button" id="btn-save-github-token" class="btn btn-primary btn-sm">Save GitHub Token</button>
+              <button type="button" id="btn-clear-github-token" class="btn btn-secondary btn-sm">Clear</button>
+            </div>
+          </div>
+
+          <!-- Labs & Optional Modules Card -->
+          <div class="glass-card mb-4" id="settings-labs-card">
+            <div class="flex-between mb-2">
+              <h3 class="card-title flex-center-gap mb-0">
+                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6"></path><path d="M10 3v6.5L4.5 19a2 2 0 0 0 1.7 3h11.6a2 2 0 0 0 1.7-3L14 9.5V3"></path><path d="M8.5 14h7"></path></svg>
+                <span>Labs &amp; Optional Modules</span>
+              </h3>
+              <span class="badge badge-subtle">Opt-In Power Utilities</span>
+            </div>
+            <p class="text-muted text-sm mb-3">Enable specialized utilities on demand without cluttering the default workstation navigation. Preferences are saved locally.</p>
+
+            <div class="labs-module-list">
+              <div class="labs-module-item">
+                <div class="labs-module-info">
+                  <div class="labs-module-title">Humanizer &amp; AI Detector</div>
+                  <div class="text-xs text-muted">PyOD outlier detection, ZipPy entropy analysis, grammar/plagiarism checks, and meaning-locked prose rewriting.</div>
+                </div>
+                <div class="labs-module-actions">
+                  <button type="button" id="btn-launch-lab-humanizer" class="btn btn-secondary btn-sm hidden">Open Humanizer &rarr;</button>
+                  <label class="toggle-pill" title="Enable Humanizer & AI Detector module">
+                    <input type="checkbox" id="setting-lab-humanizer" />
+                    <span class="toggle-slider"></span>
+                    <span class="toggle-text">Enabled</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="labs-module-item">
+                <div class="labs-module-info">
+                  <div class="labs-module-title">Local Fine-Tune Lab</div>
+                  <div class="text-xs text-muted">Shows the Unsloth 4-bit QLoRA / GRPO dataset builder and Colab exporter inside Model Manager.</div>
+                </div>
+                <div class="labs-module-actions">
+                  <button type="button" id="btn-launch-lab-finetune" class="btn btn-secondary btn-sm hidden">Open in Model Manager &rarr;</button>
+                  <label class="toggle-pill" title="Show Local Fine-Tune Lab in Model Manager">
+                    <input type="checkbox" id="setting-lab-finetune" />
+                    <span class="toggle-slider"></span>
+                    <span class="toggle-text">Enabled</span>
+                  </label>
+                </div>
+              </div>
+            </div>
           </div>
 
           <!-- Software Updates & Release Channel Settings Card -->
@@ -2714,10 +2630,6 @@
                 <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"></path><path d="M1 20v-6h6"></path><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
                 <span>Refresh</span>
               </button>
-              <button type="button" class="btn btn-primary btn-sm" id="btn-cowork-new-task">
-                <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-                <span>New Task / Sprint</span>
-              </button>
             </div>
           </div>
 
@@ -2743,53 +2655,102 @@
 
           <!-- SUBVIEW 1: Virtual Software Office & Sprints -->
           <div id="cowork-subview-sessions" class="cowork-subview" role="tabpanel" aria-labelledby="cowork-tab-sessions">
-            <!-- Team Sprint Launcher Card -->
-            <div class="glass-card mb-4">
-              <div class="flex-between mb-2">
-                <h3 class="card-title flex-center-gap">
+            <!-- Unified Run Composer Card -->
+            <div class="glass-card cowork-run-composer mb-4" id="cowork-run-composer">
+              <div class="flex-between mb-3">
+                <h3 class="card-title flex-center-gap mb-0">
                   <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-                  <span>Assign Project to Your AI Software Office</span>
+                  <span>Run Agent or Team Sprint</span>
                 </h3>
                 <span class="office-policy-pill" id="office-policy-pill" title="Host RAM/VRAM execution strategy">
                   Sequential RAM-Safe
                 </span>
               </div>
-              <p class="text-muted mb-3">Describe what you want built. The Project Manager takes your brief, delegates work across Scout, Architect, Specialist, Senior Dev, QA, and Debugger desks one-by-one when RAM is tight (or via Cloud fallback), and hands you verified files.</p>
-              
+
+              <!-- 3-Mode Segmented Control -->
+              <div class="run-mode-segmented mb-3" id="cowork-run-mode-group" role="group" aria-label="Execution Mode">
+                <button type="button" class="run-mode-btn active" data-run-mode="team" aria-pressed="true">AI Team Sprint</button>
+                <button type="button" class="run-mode-btn" data-run-mode="solo" aria-pressed="false">Solo Task</button>
+                <button type="button" class="run-mode-btn" data-run-mode="supervisor" aria-pressed="false">Continuous Supervisor</button>
+              </div>
+
               <form id="team-sprint-form" class="team-sprint-form">
                 <div class="form-group mb-3">
-                  <label for="team-task-input" class="form-label">What should the team build or fix?</label>
-                  <input type="text" id="team-task-input" class="input-text" placeholder="e.g. Build an interactive HTML5 Retro Space Shooter game with canvas graphics and sound" required />
+                  <label for="team-task-input" class="form-label">Objective</label>
+                  <input type="text" id="team-task-input" class="input-text font-mono-target" placeholder="Describe what to build, debug, or refactor..." required />
                 </div>
-                <div class="form-group mb-3">
-                  <label for="team-runbook-select" class="form-label">Workflow Runbook (Optional)</label>
-                  <select id="team-runbook-select" class="select-field">
-                    <option value="auto">Auto-Detect Best Workflow</option>
-                    <option value="startup_mvp">NEXUS-Sprint: Startup MVP Build (UX + Rapid Dev + Reality Checker)</option>
-                    <option value="frontend_ui_craft">NEXUS-Micro: Frontend &amp; Web App Craft (UX + UI + Evidence QA)</option>
-                    <option value="backend_architecture">NEXUS-Sprint: Backend &amp; API Architecture (Schema + Security Audit)</option>
-                    <option value="security_hardening">NEXUS-Micro: AI-Code Security Audit &amp; Hardening (CWE Review)</option>
-                    <option value="bug_fix_micro">NEXUS-Micro: Bug Triage &amp; Minimal Root-Cause Fix</option>
-                    <option value="game_simulation">NEXUS-Sprint: Interactive 2D/3D Game &amp; Canvas Simulation</option>
-                    <option value="research_strategy">NEXUS-Micro: Deep Research &amp; Architecture Brief</option>
-                  </select>
-                </div>
-                <div class="flex-between">
-                  <span class="text-muted text-sm" id="team-target-proj-note">Target: Active project directory</span>
-                  <div class="flex-gap-2">
-                    <button type="button" id="btn-team-quick-scout" class="btn btn-secondary btn-sm" title="Run fast read-only codebase exploration">
-                      <span>Scout Codebase</span>
-                    </button>
-                    <button type="button" id="btn-team-quick-debug" class="btn btn-secondary btn-sm" title="Diagnose runtime bugs">
-                      <span>Debug Defect</span>
-                    </button>
-                    <button type="submit" id="btn-run-team" class="btn btn-primary">
-                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
-                      <span>Start Team Sprint</span>
-                    </button>
+
+                <!-- Collapsible Advanced Options -->
+                <div class="run-advanced-wrap mb-3">
+                  <button type="button" class="run-advanced-toggle" id="cowork-advanced-toggle" aria-expanded="false" aria-controls="cowork-advanced-panel">
+                    <span class="font-mono text-xs">Advanced Options (Runbook, Folder, Checklist)</span>
+                    <svg class="run-advanced-chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  </button>
+
+                  <div id="cowork-advanced-panel" class="run-advanced-panel hidden">
+                    <div class="grid-2-cols mb-3">
+                      <div class="form-group mb-0">
+                        <label for="team-runbook-select" class="form-label">Workflow Runbook</label>
+                        <select id="team-runbook-select" class="select-field">
+                          <option value="auto">Auto-Detect Best Workflow</option>
+                          <option value="startup_mvp">NEXUS-Sprint: Startup MVP Build (UX + Rapid Dev + Reality Checker)</option>
+                          <option value="frontend_ui_craft">NEXUS-Micro: Frontend &amp; Web App Craft (UX + UI + Evidence QA)</option>
+                          <option value="backend_architecture">NEXUS-Sprint: Backend &amp; API Architecture (Schema + Security Audit)</option>
+                          <option value="security_hardening">NEXUS-Micro: AI-Code Security Audit &amp; Hardening (CWE Review)</option>
+                          <option value="bug_fix_micro">NEXUS-Micro: Bug Triage &amp; Minimal Root-Cause Fix</option>
+                          <option value="game_simulation">NEXUS-Sprint: Interactive 2D/3D Game &amp; Canvas Simulation</option>
+                          <option value="research_strategy">NEXUS-Micro: Deep Research &amp; Architecture Brief</option>
+                        </select>
+                      </div>
+                      <div class="form-group mb-0">
+                        <label for="cowork-run-model" class="form-label">Execution Model Override</label>
+                        <select id="cowork-run-model" class="select-field font-mono-target">
+                          <option value="">Use Active Workstation Model</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="form-group mb-3">
+                      <label for="cowork-run-folder" class="form-label">Target Workspace Folder</label>
+                      <div style="display: flex; gap: 8px; align-items: center;">
+                        <select id="cowork-run-folder" class="select-field flex-1">
+                          <option value="">Use Active Project Directory</option>
+                        </select>
+                        <button type="button" class="btn btn-secondary btn-sm" id="btn-cowork-browse-folder" title="Browse local directory">
+                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                          </svg>
+                          <span>Browse...</span>
+                        </button>
+                      </div>
+                      <div class="form-hint text-xs text-muted mt-1" id="cowork-run-folder-hint">Defaults to the active project directory in the top bar.</div>
+                    </div>
+
+                    <div class="form-group mb-2">
+                      <label for="cowork-run-checklist" class="form-label">Milestone Checklist (one per line, optional)</label>
+                      <textarea id="cowork-run-checklist" class="textarea-field font-mono text-xs" rows="3" placeholder="Decompose requirements&#10;Execute modifications&#10;Verify test results"></textarea>
+                    </div>
+
+                    <div class="form-group mb-0 hidden" id="cowork-supervisor-team-opt">
+                      <label class="checkbox-container flex-center-gap" style="cursor: pointer;">
+                        <input type="checkbox" id="toggle-ag-team-mode" checked />
+                        <span class="text-xs">Collaborate with AI Team (PM, Architect, Specialist, QA) during Continuous Supervisor loop</span>
+                      </label>
+                    </div>
                   </div>
                 </div>
+
+                <div class="flex-between">
+                  <span class="text-muted text-xs font-mono" id="team-target-proj-note">Target: Active project directory</span>
+                  <button type="submit" id="btn-run-team" class="btn btn-primary">
+                    <span id="btn-run-team-label">Start Run</span>
+                  </button>
+                </div>
               </form>
+
+              <div class="console-box font-mono-target mt-3 hidden" id="antigravity-log">
+                <div class="log-line info">[IDLE] Continuous supervisor telemetry will appear here when started.</div>
+              </div>
             </div>
 
             <!-- Virtual Software Development Office Live Floor -->
@@ -3037,39 +2998,6 @@
               </h3>
               <div id="team-activity-feed" class="activity-feed-box" style="max-height: 280px; overflow-y: auto;">
                 <div class="text-muted feed-placeholder">No active sprint. Start a sprint to observe multi-agent collaboration in real-time.</div>
-              </div>
-            </div>
-
-            <!-- Antigravity Autonomous Supervisor Card -->
-            <div class="glass-card">
-              <h3 class="card-title flex-center-gap">
-                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
-                <span>Antigravity Autonomous Supervisor</span>
-              </h3>
-              <p class="text-muted mb-3">Steer the continuous autonomous agent to scaffold, code, test, style, and preview projects automatically in coordination with the AI Team.</p>
-
-              <div class="task-form-options mb-3 flex-between">
-                <label class="toggle-pill" title="Delegate autonomous steps to 4-role AI Engineering Team">
-                  <input type="checkbox" id="toggle-ag-team-mode" checked />
-                  <span class="toggle-slider"></span>
-                  <span class="toggle-text">
-                    <svg class="pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
-                    Collaborate with AI Team (PM, Architect, Specialist, QA)
-                  </span>
-                </label>
-                <span class="text-muted text-sm font-mono" id="ag-target-workspace-badge">Target: Active Project Workspace</span>
-              </div>
-
-              <div class="form-group mb-3">
-                <label for="antigravity-task-input" class="form-label">Autonomous Objective</label>
-                <div class="task-form">
-                  <input type="text" id="antigravity-task-input" class="input-text" placeholder="e.g. Build an interactive Three.js 3D solar system with orbital physics and controls" />
-                  <button id="btn-run-antigravity" class="btn btn-accent">Run Autonomous Agent</button>
-                </div>
-              </div>
-
-              <div class="console-box font-mono-target" id="antigravity-log">
-                <div class="log-line info">[IDLE] Enter an autonomous objective and click 'Run Autonomous Agent'.</div>
               </div>
             </div>
           </div>
@@ -3599,131 +3527,6 @@
           </button>
         </div>
       </div>
-    </div>
-  </div>
-
-  <!-- New Cowork Task Modal -->
-  <div id="cowork-task-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cowork-task-modal-title">
-    <div class="modal-card" style="max-width: 580px;">
-      <div class="modal-header flex-between pb-3" style="border-bottom: 1px solid var(--border-subtle);">
-        <div style="display: flex; align-items: center; gap: 10px;">
-          <div class="modal-header-icon-badge">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
-              <circle cx="9" cy="7" r="4"></circle>
-              <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
-              <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
-            </svg>
-          </div>
-          <div>
-            <h3 id="cowork-task-modal-title" class="modal-title" style="margin: 0; font-size: 16px; font-weight: 700;">New Cowork Task Session</h3>
-            <p class="text-xs text-muted" style="margin: 2px 0 0 0;">Autonomous multi-step execution with milestone decomposition</p>
-          </div>
-        </div>
-        <button type="button" class="btn-close-modal" id="btn-close-cowork-modal" title="Close" aria-label="Close new cowork task dialog">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-        </button>
-      </div>
-      <form id="cowork-task-modal-form" class="modal-body pt-3">
-        <!-- Quick Template Presets -->
-        <div class="cowork-quick-presets mb-3" style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
-          <span class="text-xs text-muted" style="font-weight: 600;">Presets:</span>
-          <button type="button" class="cowork-preset-pill" data-preset="refactor">Refactor Architecture</button>
-          <button type="button" class="cowork-preset-pill" data-preset="bugfix">Bug Fix & Tests</button>
-          <button type="button" class="cowork-preset-pill" data-preset="feature">Feature Build</button>
-          <button type="button" class="cowork-preset-pill" data-preset="docs">Docs & Specs</button>
-        </div>
-
-        <div class="form-group mb-3">
-          <label for="cowork-modal-title" class="form-label" style="font-weight: 600;">Task Title</label>
-          <input type="text" id="cowork-modal-title" class="input-text" placeholder="e.g. Refactor API Handlers & Verification Suite" required />
-        </div>
-
-        <div class="form-group mb-3">
-          <label for="cowork-modal-goal" class="form-label" style="font-weight: 600;">Objective / Goal</label>
-          <textarea id="cowork-modal-goal" class="textarea-field" rows="3" placeholder="Describe the desired outcome, requirements, and completion criteria..." required></textarea>
-        </div>
-
-        <div class="form-group mb-3">
-          <div class="flex-between mb-1">
-            <label for="cowork-modal-folder" class="form-label mb-0" style="font-weight: 600;">Workspace Folder</label>
-            <span class="text-xs text-muted">Target Codebase</span>
-          </div>
-          <div style="display: flex; gap: 8px; align-items: center;">
-            <select id="cowork-modal-folder" class="select-field flex-1" style="height: 38px;">
-              <option value="">(No specific workspace folder)</option>
-            </select>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-cowork-browse-folder" style="height: 38px; display: inline-flex; align-items: center; gap: 6px; padding: 0 14px; font-weight: 600; white-space: nowrap;" title="Browse local directory">
-              <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-              </svg>
-              <span>Browse...</span>
-            </button>
-          </div>
-          <div class="form-hint text-xs text-muted mt-1" id="cowork-modal-folder-hint" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-            Select an active project or click Browse to choose any folder on your machine.
-          </div>
-        </div>
-
-        <!-- Execution Engine Mode Selection -->
-        <div class="form-group mb-3">
-          <span class="form-label mb-1" id="label-cowork-exec-mode" style="font-weight: 600;">Execution Engine &amp; NEXUS Runbook</span>
-          <div class="cowork-mode-toggle-group mb-2" role="radiogroup" aria-labelledby="label-cowork-exec-mode">
-            <label class="cowork-mode-card">
-              <input type="radio" name="cowork-exec-mode" value="team" checked style="margin-top: 3px;" />
-              <div>
-                <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">AI Team Sprint (Recommended)</div>
-                <div class="text-xs text-muted">7 specialized roles: Scout, Architect, Specialists, QA, and Debugger</div>
-              </div>
-            </label>
-            <label class="cowork-mode-card">
-              <input type="radio" name="cowork-exec-mode" value="solo" style="margin-top: 3px;" />
-              <div>
-                <div style="font-size: 13px; font-weight: 600; color: var(--text-main);">Direct Solo Agent</div>
-                <div class="text-xs text-muted">Linear single-model autonomous task runner</div>
-              </div>
-            </label>
-          </div>
-          <label class="hidden-accessible" for="cowork-modal-runbook">NEXUS workflow runbook</label>
-          <select id="cowork-modal-runbook" class="select-field">
-            <option value="auto">Runbook: Auto-Detect NEXUS Pipeline</option>
-            <option value="startup_mvp">NEXUS-Sprint: Startup MVP Build</option>
-            <option value="frontend_ui_craft">NEXUS-Micro: Frontend &amp; Web App Craft</option>
-            <option value="backend_architecture">NEXUS-Sprint: Backend &amp; API Architecture</option>
-            <option value="security_hardening">NEXUS-Micro: Security Audit &amp; Hardening</option>
-            <option value="bug_fix_micro">NEXUS-Micro: Bug Triage &amp; Minimal Fix</option>
-            <option value="game_simulation">NEXUS-Sprint: 2D/3D Game &amp; Canvas</option>
-            <option value="research_strategy">NEXUS-Micro: Research &amp; Architecture Brief</option>
-          </select>
-          <div class="mt-2">
-            <div class="flex-between mb-1">
-              <label for="cowork-modal-model" class="form-label mb-0" style="font-weight: 600;">Execution Model</label>
-              <span class="text-xs text-muted">Local · Zero-Key · Cloud</span>
-            </div>
-            <select id="cowork-modal-model" class="select-field font-mono-target">
-              <option value="">Use Active Workstation Model</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="form-group mb-4">
-          <div class="flex-between mb-1">
-            <label for="cowork-modal-checklist" class="form-label mb-0" style="font-weight: 600;">Checklist Milestones (one per line, optional)</label>
-            <span class="text-xs text-muted">Progressive Verification</span>
-          </div>
-          <textarea id="cowork-modal-checklist" class="textarea-field font-mono text-xs" rows="3" placeholder="Decompose requirements&#10;Execute modifications&#10;Verify test results"></textarea>
-        </div>
-
-        <div class="modal-actions flex-between pt-2" style="border-top: 1px solid var(--border-subtle, rgba(255,255,255,0.08));">
-          <button type="button" class="btn btn-secondary" id="btn-cancel-cowork-modal">Cancel</button>
-          <button type="submit" class="btn btn-primary" id="btn-submit-cowork-modal" style="display: inline-flex; align-items: center; gap: 8px;">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09zM12 15l-3-3m0 0l8.5-8.5a2.12 2.12 0 1 1 3 3L12 15m-3-3v3h3"></path>
-            </svg>
-            <span>Dispatch Task Session</span>
-          </button>
-        </div>
-      </form>
     </div>
   </div>
 
