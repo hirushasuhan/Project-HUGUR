@@ -2,7 +2,10 @@
 
 import ast
 import inspect
+import json
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -327,13 +330,276 @@ class TestPreflightAndReadiness(unittest.TestCase):
         app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
 
         self.assertEqual(index_html.count('class="starter-prompt-card"'), 4)
-        self.assertIn("btn-open-preflight-diagnostics", index_html)
-        self.assertIn("function renderInlineSetupCard(", app_js)
-        self.assertIn("function activateZeroKeyCloudSetup(", app_js)
-        self.assertIn("btn-inline-download-rec", app_js)
+        self.assertIn('id="zero-key-setup-banner"', index_html)
+        self.assertIn('id="zero-key-banner-hw-row"', index_html)
+        self.assertIn('id="inline-setup-progress"', index_html)
+        self.assertIn('id="btn-inline-cancel-dl"', index_html)
+        self.assertIn('id="btn-open-preflight-modal"', index_html)
+        self.assertNotIn('id="btn-open-preflight-diagnostics"', index_html)
+        self.assertNotIn("function renderInlineSetupCard(", app_js)
+        self.assertIn("async function activateZeroKeyCloudSetup(", app_js)
         self.assertIn("startModelDownload({", app_js)
-        self.assertIn("/api/cloud/save_model", app_js)
         self.assertIn("buildStarterCardsHtml()", app_js)
+
+    def test_negative_control_activate_zero_key_cloud_setup_consent_cancel(self):
+        """activateZeroKeyCloudSetup() must route through Online Mode consent; cancelling leaves internet disabled and no cloud model selected."""
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed in this environment")
+
+        app_js_path = REPO_ROOT / "desktop" / "ui" / "app.js"
+        harness = r"""
+const fs = require('fs');
+const vm = require('vm');
+
+const src = fs.readFileSync(process.argv[1], 'utf8');
+
+function extractBlock(startMarker, endMarker) {
+  const s = src.indexOf(startMarker);
+  if (s === -1) throw new Error('Missing startMarker: ' + startMarker);
+  const e = src.indexOf(endMarker, s);
+  if (e === -1) throw new Error('Missing endMarker: ' + endMarker);
+  return src.slice(s, e);
+}
+
+const consentBlock = extractBlock(
+  'let pendingOnlineConsentMode = null;',
+  'async function applyFactcheckState(val) {'
+);
+const zeroKeyBlock = extractBlock(
+  'let latestPreflightData = null;',
+  'let preflightRequestInFlight = null;'
+);
+
+function makeClassList(initial = []) {
+  const set = new Set(initial);
+  return {
+    add: (...cls) => cls.forEach((c) => set.add(c)),
+    remove: (...cls) => cls.forEach((c) => set.delete(c)),
+    contains: (c) => set.has(c),
+    toggle: (c, force) => {
+      if (force === undefined) {
+        if (set.has(c)) { set.delete(c); return false; }
+        set.add(c); return true;
+      }
+      if (force) set.add(c); else set.delete(c);
+      return Boolean(force);
+    },
+  };
+}
+
+function makeEl(id, initialClasses = []) {
+  const listeners = {};
+  return {
+    id,
+    checked: false,
+    disabled: false,
+    textContent: '',
+    innerHTML: '',
+    value: '',
+    dataset: {},
+    classList: makeClassList(initialClasses),
+    attrs: {},
+    children: [],
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return this.attrs[k]; },
+    appendChild(child) { this.children.push(child); return child; },
+    contains() { return false; },
+    addEventListener(ev, fn) {
+      listeners[ev] = listeners[ev] || [];
+      listeners[ev].push(fn);
+    },
+    async click() {
+      for (const fn of (listeners.click || [])) {
+        await fn({ stopPropagation() {}, preventDefault() {}, target: this });
+      }
+    },
+  };
+}
+
+const elements = {
+  'online-consent-modal': makeEl('online-consent-modal', ['hidden']),
+  'online-consent-title': makeEl('online-consent-title'),
+  'online-consent-lead': makeEl('online-consent-lead'),
+  'btn-cancel-online-consent-modal': makeEl('btn-cancel-online-consent-modal'),
+  'btn-close-online-consent-modal': makeEl('btn-close-online-consent-modal'),
+  'btn-confirm-online-consent-modal': makeEl('btn-confirm-online-consent-modal'),
+  'zero-key-setup-banner': makeEl('zero-key-setup-banner', ['hidden']),
+  'zero-key-banner-title': makeEl('zero-key-banner-title'),
+  'zero-key-banner-subtitle': makeEl('zero-key-banner-subtitle'),
+  'zero-key-banner-hw-row': makeEl('zero-key-banner-hw-row', ['hidden']),
+  'zero-key-banner-hw-text': makeEl('zero-key-banner-hw-text'),
+  'zero-key-banner-rec-sep': makeEl('zero-key-banner-rec-sep', ['hidden']),
+  'zero-key-banner-rec-model': makeEl('zero-key-banner-rec-model', ['hidden']),
+  'zero-key-banner-fit-badge': makeEl('zero-key-banner-fit-badge', ['hidden']),
+  'btn-banner-setup-local': makeEl('btn-banner-setup-local'),
+  'btn-banner-switch-provider': makeEl('btn-banner-switch-provider'),
+  'zero-key-provider-popover': makeEl('zero-key-provider-popover', ['hidden']),
+  'btn-banner-dismiss': makeEl('btn-banner-dismiss'),
+  'btn-inline-cancel-dl': makeEl('btn-inline-cancel-dl'),
+};
+
+const fetchCalls = [];
+const startedDownloads = [];
+const offlinePf = {
+  success: true,
+  ready: false,
+  local_ready: false,
+  hardware: { ram_total_gb: 16, vram_total_gb: 8 },
+  ollama: {
+    installed: true,
+    running: true,
+    platform: 'linux',
+    platform_label: 'Linux',
+    download_url: 'https://ollama.com/download/linux',
+    install_command: 'curl -fsSL https://ollama.com/install.sh | sh',
+    install_hint: 'Install Ollama for Linux.',
+  },
+  models: { count: 0, installed: [], storage: { free_gb: 48 } },
+  recommended_first_model: {
+    tag: 'qwen2.5-coder:7b',
+    name: 'qwen2.5-coder:7b',
+    size: '4.7 GB',
+    desc: 'Hardware-matched coding model',
+    fit_tier: 'full',
+    fit_label: 'Full GPU Fit',
+    fit_reason: 'Full GPU Fit',
+  },
+  zero_key_cloud: {
+    provider: 'pollinations',
+    display_name: 'Pollinations.ai',
+    model_name: 'openai',
+    provider_url: 'https://text.pollinations.ai/openai',
+  },
+  cloud: {
+    internet_enabled: false,
+    configured_count: 0,
+    configured_models: [],
+    zero_key_providers: [{ id: 'kilo', name: 'Kilo Gateway' }, { id: 'pollinations', name: 'Pollinations' }],
+    has_cloud_chat: false,
+  },
+};
+
+const sandbox = {
+  API_BASE: 'http://127.0.0.1:8765',
+  activeModel: 'auto',
+  availableModels: [],
+  headerModelSelect: { value: 'auto' },
+  toggleInternet: makeEl('toggle-internet'),
+  toggleFactcheck: makeEl('toggle-factcheck'),
+  navigator: { onLine: true, platform: 'Linux', userAgent: 'Linux' },
+  localStorage: { _m: {}, getItem(k) { return this._m[k] || null; }, setItem(k, v) { this._m[k] = String(v); } },
+  window: { __configuredCloudModels: [], __cloudProviders: [], addEventListener() {} },
+  document: {
+    getElementById: (id) => elements[id] || null,
+    createElement: (tag) => makeEl(tag),
+    addEventListener() {},
+  },
+  fetch: async (url, opts) => {
+    const u = String(url);
+    fetchCalls.push({ url: u, method: (opts && opts.method) || 'GET' });
+    if (u.includes('/api/system/preflight')) {
+      return { ok: true, json: async () => offlinePf };
+    }
+    return { ok: true, json: async () => ({ success: true }) };
+  },
+  updateComposerPrivacyBar: () => {},
+  applyInternetState: async (val) => {
+    fetchCalls.push({ url: '/api/settings/toggle', value: val });
+    return Boolean(val);
+  },
+  applyFactcheckState: async (val) => {
+    fetchCalls.push({ url: '/api/settings/toggle', feature: 'factcheck', value: val });
+    return Boolean(val);
+  },
+  startModelDownload: (model) => { startedDownloads.push(model); },
+  syncInlineSetupDownloadUI: () => {},
+  loadCloudModels: async () => {},
+  populateModelSelectors: () => {},
+  updateTriggerLabel: () => {},
+  updateChatPlaceholderForActiveModel: () => {},
+  updateVirtualModelsBarActive: () => {},
+  showToast: () => {},
+  showPreflightModal: () => {},
+  pullModel: () => {},
+  console,
+};
+
+vm.createContext(sandbox);
+vm.runInContext(
+  zeroKeyBlock
+  + '\n'
+  + consentBlock
+  + '\ninitOnlineConsentModal();'
+  + '\nsetupZeroKeySetupBanner();'
+  + '\nthis.__setLatestPreflightData = (pf) => { latestPreflightData = pf; };',
+  sandbox
+);
+
+(async () => {
+  sandbox.__setLatestPreflightData(offlinePf);
+  sandbox.updateZeroKeySetupBanner();
+
+  const activatedDirect = await sandbox.activateZeroKeyCloudSetup();
+  const modalOpenedOnDirect = !elements['online-consent-modal'].classList.contains('hidden');
+  const fetchCallsAfterDirect = fetchCalls.slice();
+
+  await elements['btn-cancel-online-consent-modal'].click();
+  const modalClosedAfterCancel = elements['online-consent-modal'].classList.contains('hidden');
+  const fetchCallsAfterCancel = fetchCalls.slice();
+
+  await elements['btn-banner-setup-local'].click();
+
+  console.log(JSON.stringify({
+    activatedDirect,
+    modalOpenedOnDirect,
+    modalClosedAfterCancel,
+    fetchCallsAfterDirect,
+    fetchCallsAfterCancel,
+    toggleInternetChecked: sandbox.toggleInternet.checked,
+    activeModel: sandbox.activeModel,
+    bannerHidden: elements['zero-key-setup-banner'].classList.contains('hidden'),
+    bannerTitle: elements['zero-key-banner-title'].textContent,
+    hwText: elements['zero-key-banner-hw-text'].textContent,
+    recModelText: elements['zero-key-banner-rec-model'].textContent,
+    fitBadgeText: elements['zero-key-banner-fit-badge'].textContent,
+    setupBtnText: elements['btn-banner-setup-local'].textContent,
+    startedDownloads,
+  }));
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        proc = subprocess.run(
+            [node_bin, "-e", harness, str(app_js_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=15,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            msg=f"Node consent-cancel harness failed: {proc.stderr or proc.stdout}",
+        )
+        result = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertFalse(result["activatedDirect"])
+        self.assertTrue(result["modalOpenedOnDirect"])
+        self.assertTrue(result["modalClosedAfterCancel"])
+        self.assertEqual(result["fetchCallsAfterDirect"], [])
+        self.assertEqual(result["fetchCallsAfterCancel"], [])
+        self.assertFalse(result["toggleInternetChecked"])
+        self.assertEqual(result["activeModel"], "auto")
+        self.assertFalse(result["bannerHidden"])
+        self.assertIn("Offline Mode", result["bannerTitle"])
+        self.assertIn("16 GB RAM", result["hwText"])
+        self.assertIn("qwen2.5-coder:7b", result["recModelText"])
+        self.assertEqual(result["fitBadgeText"], "Full GPU Fit")
+        self.assertIn("qwen2.5-coder:7b", result["setupBtnText"])
+        self.assertEqual(len(result["startedDownloads"]), 1)
+        self.assertEqual(result["startedDownloads"][0]["tag"], "qwen2.5-coder:7b")
 
 
 if __name__ == "__main__":

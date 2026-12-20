@@ -14455,78 +14455,18 @@ body.theme-light .sd-safety-warning strong {
 }
 
 /* ==========================================================================
-   Inline First-Run Setup Card & Starter Prompt Grid (Chat Canvas)
+   Inline Onboarding Progress, Fit Badges & Starter Prompt Grid (Chat Canvas)
    ========================================================================== */
-.inline-setup-card {
-  position: relative;
-  width: 100%;
-  max-width: 720px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-frost);
-  border-radius: var(--radius-lg);
-  padding: 20px 22px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  color: var(--text-main);
-}
-
-.inline-setup-dismiss {
-  position: absolute;
-  top: 14px;
-  right: 14px;
-  width: 28px;
-  height: 28px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: color var(--trans-fast), border-color var(--trans-fast), background var(--trans-fast);
-}
-.inline-setup-dismiss:hover {
-  color: var(--text-main);
-  border-color: var(--border-subtle);
-  background: var(--bg-elevated);
-}
-
-.inline-setup-header {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding-right: 32px;
-}
-.inline-setup-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-main);
-  letter-spacing: -0.01em;
-}
 .inline-setup-hw {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
 }
 
-.inline-setup-rec-row {
-  background: var(--bg-base);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  padding: 10px 14px;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--text-secondary);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
 .inline-setup-rec-model {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
   color: var(--text-main);
   font-weight: 600;
 }
@@ -14535,7 +14475,8 @@ body.theme-light .sd-safety-warning strong {
   align-items: center;
   padding: 1px 7px;
   border-radius: var(--radius-xs);
-  font-size: 11px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
   font-weight: 600;
   border: 1px solid var(--border-strong);
   background: var(--bg-elevated);
@@ -14554,53 +14495,6 @@ body.theme-light .sd-safety-warning strong {
   color: var(--text-secondary);
 }
 
-.inline-setup-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: stretch;
-  gap: 10px;
-}
-.inline-setup-btn-primary,
-.inline-setup-btn-secondary {
-  flex: 1 1 220px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 10px 16px;
-  border-radius: var(--radius-md);
-  font-size: 12.5px;
-  font-weight: 600;
-  text-decoration: none;
-  cursor: pointer;
-  transition: background var(--trans-fast), border-color var(--trans-fast), color var(--trans-fast);
-  text-align: center;
-}
-.inline-setup-btn-primary {
-  background: var(--btn-primary-bg);
-  color: var(--btn-primary-fg);
-  border: 1px solid var(--btn-primary-bg);
-}
-.inline-setup-btn-primary:hover:not(:disabled) {
-  background: var(--btn-primary-hover);
-  border-color: var(--btn-primary-hover);
-}
-.inline-setup-btn-secondary {
-  background: var(--bg-base);
-  color: var(--text-main);
-  border: 1px solid var(--border-strong);
-  font-weight: 500;
-}
-.inline-setup-btn-secondary:hover:not(:disabled) {
-  background: var(--bg-elevated);
-  border-color: var(--text-main);
-}
-.inline-setup-btn-primary:disabled,
-.inline-setup-btn-secondary:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
 .inline-setup-progress {
   display: flex;
   flex-direction: column;
@@ -14608,7 +14502,10 @@ body.theme-light .sd-safety-warning strong {
   background: var(--bg-base);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  padding: 12px 14px;
+  padding: 10px 12px;
+}
+.inline-setup-progress.hidden {
+  display: none !important;
 }
 .inline-setup-progress-top {
   display: flex;
@@ -14657,6 +14554,7 @@ body.theme-light .sd-safety-warning strong {
 }
 .inline-setup-cancel-btn {
   padding: 4px 10px;
+  min-height: 24px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: transparent;
@@ -14680,11 +14578,8 @@ body.theme-light .sd-safety-warning strong {
   border-radius: var(--radius-sm);
   padding: 8px 12px;
 }
-
-.inline-setup-privacy {
-  margin: 0;
-  font-size: 11px;
-  color: var(--text-dim);
+.inline-setup-error.hidden {
+  display: none !important;
 }
 
 /* 2x2 Starter Prompt Cards Grid */
@@ -14721,9 +14616,6 @@ body.theme-light .sd-safety-warning strong {
   background: var(--bg-card-hover);
 }
 .starter-prompt-card:focus-visible,
-.inline-setup-dismiss:focus-visible,
-.inline-setup-btn-primary:focus-visible,
-.inline-setup-btn-secondary:focus-visible,
 .inline-setup-cancel-btn:focus-visible {
   outline: 2px solid var(--text-main);
   outline-offset: 2px;
@@ -14749,17 +14641,39 @@ body.theme-light .sd-safety-warning strong {
    ========================================================================== */
 .zero-key-setup-banner {
   margin: 14px 28px 0 28px;
-  padding: 10px 16px;
+  padding: 11px 16px;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
   flex-shrink: 0;
   position: relative;
   z-index: 15;
+}
+
+.zero-key-banner-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.zero-key-banner-hw-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+}
+.zero-key-banner-hw-row.hidden {
+  display: none !important;
+}
+.zero-key-banner-sep {
+  color: var(--text-dim);
+  font-size: 11px;
 }
 
 .zero-key-setup-banner.hidden {
@@ -14932,6 +14846,8 @@ body.theme-light .sd-safety-warning strong {
 @media (max-width: 900px) {
   .zero-key-setup-banner {
     margin: 10px 14px 0 14px;
+  }
+  .zero-key-banner-main {
     flex-direction: column;
     align-items: flex-start;
   }

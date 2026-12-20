@@ -1427,24 +1427,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     62
   );
   let startupPreflight = null;
-  let startupWindowRevealed = false;
-  const maybeShowInlineSetupCard = (pf) => {
-    if (pf && pf.success && pf.models) {
-      latestPreflightData = pf;
-      const mdCount = pf.models.count || 0;
-      const olRunning = Boolean(pf.ollama && pf.ollama.running);
-      if (!preflightDismissed && (mdCount === 0 || !olRunning)) {
-        renderInlineSetupCard(pf);
-      }
-    }
-  };
   const minimalModelTasks = Promise.allSettled([
     ensureChatHistoryReady(),
     checkStartupPreflight(true).then((pf) => {
       startupPreflight = pf;
-      if (startupWindowRevealed) {
-        maybeShowInlineSetupCard(pf);
-      }
     }),
     loadCloudModels(),
   ]).then(async () => {
@@ -1464,9 +1450,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     browserOverlay.style.display = "none";
   }
   await invokeTauri("app_window_ready");
-
-  startupWindowRevealed = true;
-  maybeShowInlineSetupCard(startupPreflight);
 
   // Defer heavy background hydration (projects, storage, team roster, MCP servers, trust state & prompt sync) until after reveal
   setTimeout(() => {
@@ -7514,9 +7497,6 @@ function createNewChatSession(render = true) {
     </div>
     ${typeof buildStarterCardsHtml === "function" ? buildStarterCardsHtml() : ""}
   `;
-  if (typeof maybeAttachPendingInlineSetupCard === "function") {
-    maybeAttachPendingInlineSetupCard();
-  }
 
   if (currentChatTitle) {
     currentChatTitle.textContent = "New Conversation";
@@ -7828,9 +7808,6 @@ function loadSessionMessages(session) {
       </div>
       ${typeof buildStarterCardsHtml === "function" ? buildStarterCardsHtml() : ""}
     `;
-    if (typeof maybeAttachPendingInlineSetupCard === "function") {
-      maybeAttachPendingInlineSetupCard();
-    }
     setSendButtonState("idle");
     updateComposerContextBar(null);
     fetchAndHydrateSessionDag(session.id);
@@ -9158,9 +9135,6 @@ function setupChat() {
         </div>
         ${typeof buildStarterCardsHtml === "function" ? buildStarterCardsHtml() : ""}
       `;
-      if (typeof maybeAttachPendingInlineSetupCard === "function") {
-        maybeAttachPendingInlineSetupCard();
-      }
       chatInput.value = "";
       showToast("Conversation cleared", "info");
       return;
@@ -25245,6 +25219,54 @@ function closeZeroKeyProviderPopover() {
   if (trigger) trigger.setAttribute("aria-expanded", "false");
 }
 
+function formatInlineHardwareSummary(data) {
+  const hw = (data && data.hardware) || {};
+  const parts = [];
+  if (hw.ram_total_gb) {
+    parts.push(`${Math.round(Number(hw.ram_total_gb))} GB RAM`);
+  }
+  if (hw.vram_total_gb && Number(hw.vram_total_gb) > 0) {
+    parts.push(`${Number(hw.vram_total_gb).toFixed(Number(hw.vram_total_gb) % 1 === 0 ? 0 : 1)} GB VRAM`);
+  } else if (Array.isArray(hw.gpus) && hw.gpus.length > 0) {
+    const m = String(hw.gpus[0]).match(/(\d+(?:\.\d+)?)\s*GB\s*VRAM/i);
+    if (m) parts.push(`${m[1]} GB VRAM`);
+  }
+  const freeGb = (data && data.models && data.models.storage && data.models.storage.free_gb)
+    ?? (hw.storage && hw.storage.free_gb);
+  if (freeGb !== undefined && freeGb !== null && Number(freeGb) > 0) {
+    parts.push(`${Math.round(Number(freeGb))} GB Free`);
+  }
+  if (parts.length === 0) {
+    return "";
+  }
+  return `Detected: ${parts.join(" · ")}`;
+}
+
+function resolveZeroKeySetupPreset(presetOrBtn) {
+  if (presetOrBtn && typeof presetOrBtn === "object" && presetOrBtn.model_name && presetOrBtn.provider_url) {
+    return presetOrBtn;
+  }
+  const cloudCfg = latestPreflightData && latestPreflightData.zero_key_cloud;
+  if (cloudCfg && cloudCfg.provider) {
+    const matched = ZERO_KEY_CLOUD_PRESETS.find((p) => p.id === cloudCfg.provider);
+    if (matched) return matched;
+  }
+  return ZERO_KEY_CLOUD_PRESETS[0];
+}
+
+async function activateZeroKeyCloudSetup(presetOrBtn) {
+  const preset = resolveZeroKeySetupPreset(presetOrBtn);
+  if (!isZeroKeyOnlineConsented(latestPreflightData)) {
+    if (typeof openOnlineConsentModalFn === "function") {
+      openOnlineConsentModalFn("zero_key_cloud", preset);
+    } else if (typeof openOnlineConsentModal === "function") {
+      openOnlineConsentModal("zero_key_cloud", preset);
+    }
+    return false;
+  }
+  return await activateZeroKeyPreset(preset, { silent: false });
+}
+
 function updateZeroKeySetupBanner() {
   const banner = document.getElementById("zero-key-setup-banner");
   if (!banner) return;
@@ -25252,6 +25274,11 @@ function updateZeroKeySetupBanner() {
   const subtitleEl = document.getElementById("zero-key-banner-subtitle");
   const setupBtn = document.getElementById("btn-banner-setup-local");
   const switchBtn = document.getElementById("btn-banner-switch-provider");
+  const hwRowEl = document.getElementById("zero-key-banner-hw-row");
+  const hwTextEl = document.getElementById("zero-key-banner-hw-text");
+  const recSepEl = document.getElementById("zero-key-banner-rec-sep");
+  const recModelEl = document.getElementById("zero-key-banner-rec-model");
+  const fitBadgeEl = document.getElementById("zero-key-banner-fit-badge");
 
   const hasLocalModels = Array.isArray(availableModels) && availableModels.length > 0;
   if (hasLocalModels) {
@@ -25261,27 +25288,101 @@ function updateZeroKeySetupBanner() {
     return;
   }
 
-  const isOffline = !isZeroKeyOnlineConsented(latestPreflightData);
+  const sessionDismissed = typeof preflightDismissed !== "undefined" && Boolean(preflightDismissed);
+  const downloadingNow = (typeof isModelDownloading !== "undefined" && Boolean(isModelDownloading))
+    || (typeof isDownloadPaused !== "undefined" && Boolean(isDownloadPaused));
+  if (sessionDismissed && !downloadingNow) {
+    banner.classList.add("hidden");
+    closeZeroKeyProviderPopover();
+    return;
+  }
 
+  const isOffline = !isZeroKeyOnlineConsented(latestPreflightData);
   const osGuidance = getOllamaOsGuidance(latestPreflightData);
+  const olRunning = Boolean(latestPreflightData && latestPreflightData.ollama && latestPreflightData.ollama.running);
+  const olInstalled = Boolean(latestPreflightData && latestPreflightData.ollama && latestPreflightData.ollama.installed);
+  const rec = (latestPreflightData && latestPreflightData.recommended_first_model) || null;
+  const hwSummary = formatInlineHardwareSummary(latestPreflightData);
+
+  if (hwRowEl) {
+    const showHw = Boolean(hwSummary || rec);
+    hwRowEl.classList.toggle("hidden", !showHw);
+    if (hwTextEl) {
+      hwTextEl.textContent = hwSummary;
+      hwTextEl.classList.toggle("hidden", !hwSummary);
+    }
+    if (recSepEl) {
+      recSepEl.classList.toggle("hidden", !(hwSummary && rec));
+    }
+    if (recModelEl) {
+      if (rec) {
+        recModelEl.textContent = `Recommended: ${rec.name || rec.tag} (${rec.size || "Compact"})`;
+        recModelEl.classList.remove("hidden");
+      } else {
+        recModelEl.textContent = "";
+        recModelEl.classList.add("hidden");
+      }
+    }
+    if (fitBadgeEl) {
+      fitBadgeEl.classList.remove("fit-full", "fit-partial", "fit-cpu");
+      if (rec) {
+        const tierClass = rec.fit_tier === "full" ? "fit-full" : (rec.fit_tier === "partial" ? "fit-partial" : "fit-cpu");
+        const fitLabel = rec.fit_label || (rec.fit_tier === "full" ? "Full GPU Fit" : (rec.fit_tier === "partial" ? "Partial GPU Offload" : "CPU Fit"));
+        fitBadgeEl.textContent = fitLabel;
+        fitBadgeEl.classList.add(tierClass);
+        fitBadgeEl.classList.remove("hidden");
+        if (typeof fitBadgeEl.setAttribute === "function") {
+          fitBadgeEl.setAttribute("title", rec.fit_reason || fitLabel);
+        }
+      } else {
+        fitBadgeEl.textContent = "";
+        fitBadgeEl.classList.add("hidden");
+      }
+    }
+  }
 
   if (isOffline) {
     banner.classList.remove("hidden");
     banner.classList.add("is-offline");
-    if (titleEl) {
-      titleEl.textContent = `Offline Mode — Local Ollama Required (${osGuidance.label})`;
-    }
-    if (subtitleEl) {
-      subtitleEl.textContent = `Local-only default is active. Install Ollama for ${osGuidance.label} to chat privately offline, or opt in to Online Mode to use zero-key cloud providers.`;
-    }
-    if (setupBtn) {
-      setupBtn.textContent = `Install Ollama (${osGuidance.label})`;
+    if (olRunning) {
+      if (titleEl) {
+        titleEl.textContent = `Offline Mode — Ready to Download Local AI (${osGuidance.label})`;
+      }
+      if (subtitleEl) {
+        subtitleEl.textContent = "Local-only default is active. Download your hardware-matched model in 1 click for private offline chat, or opt in to Online Mode to use zero-key cloud providers.";
+      }
+      if (setupBtn) {
+        setupBtn.textContent = rec ? `Download ${rec.name || rec.tag} (1-Click)` : "Download Local Model (1-Click)";
+      }
+    } else if (olInstalled) {
+      if (titleEl) {
+        titleEl.textContent = `Offline Mode — Local Ollama Stopped (${osGuidance.label})`;
+      }
+      if (subtitleEl) {
+        subtitleEl.textContent = `Local-only default is active. Ollama is installed on ${osGuidance.label} but not running — start Ollama for private offline chat, or opt in to Online Mode to use zero-key cloud providers.`;
+      }
+      if (setupBtn) {
+        setupBtn.textContent = "Start Ollama Engine";
+      }
+    } else {
+      if (titleEl) {
+        titleEl.textContent = `Offline Mode — Local Ollama Required (${osGuidance.label})`;
+      }
+      if (subtitleEl) {
+        subtitleEl.textContent = `Local-only default is active. Install Ollama for ${osGuidance.label} to chat privately offline, or opt in to Online Mode to use zero-key cloud providers.`;
+      }
+      if (setupBtn) {
+        setupBtn.textContent = `Install Ollama (${osGuidance.label})`;
+      }
     }
     if (switchBtn) {
       switchBtn.textContent = "Enable Online Cloud...";
       switchBtn.classList.remove("hidden");
     }
     closeZeroKeyProviderPopover();
+    if (downloadingNow && typeof syncInlineSetupDownloadUI === "function") {
+      syncInlineSetupDownloadUI(Boolean(typeof isDownloadPaused !== "undefined" && isDownloadPaused));
+    }
     return;
   }
 
@@ -25289,7 +25390,7 @@ function updateZeroKeySetupBanner() {
   try {
     isDismissed = localStorage.getItem(ZERO_KEY_BANNER_DISMISSED_KEY) === "1";
   } catch (_) {}
-  if (isDismissed) {
+  if (isDismissed && !downloadingNow) {
     banner.classList.add("hidden");
     closeZeroKeyProviderPopover();
     return;
@@ -25303,7 +25404,7 @@ function updateZeroKeySetupBanner() {
     && activeModel !== "auto"
     && (configuredCloud.some((cm) => cm.model_name === activeModel && !ZERO_KEY_CLOUD_PRESETS.some((p) => p.id === cm.provider)) || hasCustomPaidKey);
 
-  if (usingCustomNonZeroModel) {
+  if (usingCustomNonZeroModel && !downloadingNow) {
     banner.classList.add("hidden");
     closeZeroKeyProviderPopover();
     return;
@@ -25318,12 +25419,18 @@ function updateZeroKeySetupBanner() {
     subtitleEl.textContent = `No API key or download needed. Prompts route via ${displayPreset.name} (free cloud) until local Ollama is installed.`;
   }
   if (setupBtn) {
-    const olRunning = Boolean(latestPreflightData && latestPreflightData.ollama && latestPreflightData.ollama.running);
-    setupBtn.textContent = olRunning ? "Download Local Model" : "Set Up Local AI";
+    if (olRunning) {
+      setupBtn.textContent = rec ? `Download ${rec.name || rec.tag} (1-Click)` : "Download Local Model";
+    } else {
+      setupBtn.textContent = "Set Up Local AI";
+    }
   }
   if (switchBtn) {
     switchBtn.textContent = "Switch Provider";
     switchBtn.classList.remove("hidden");
+  }
+  if (downloadingNow && typeof syncInlineSetupDownloadUI === "function") {
+    syncInlineSetupDownloadUI(Boolean(typeof isDownloadPaused !== "undefined" && isDownloadPaused));
   }
 }
 
@@ -25332,6 +25439,7 @@ function setupZeroKeySetupBanner() {
   const switchBtn = document.getElementById("btn-banner-switch-provider");
   const popover = document.getElementById("zero-key-provider-popover");
   const dismissBtn = document.getElementById("btn-banner-dismiss");
+  const cancelDlBtn = document.getElementById("btn-inline-cancel-dl");
 
   if (setupBtn) {
     setupBtn.addEventListener("click", async () => {
@@ -25347,8 +25455,27 @@ function setupZeroKeySetupBanner() {
       } catch (_) {}
 
       if (pf && pf.ollama && pf.ollama.running && ((pf.models && pf.models.count) || 0) === 0) {
-        showToast("Downloading llama3.2:3b in the background — you can keep chatting while it installs.", "info", "Local AI Setup");
-        pullModel("llama3.2:3b");
+        const rec = pf.recommended_first_model || {
+          tag: "llama3.2:3b",
+          name: "llama3.2:3b",
+          size: "2.0 GB",
+          desc: "Hardware-matched local AI model.",
+        };
+        const targetTag = rec.tag || rec.name || "llama3.2:3b";
+        if (typeof startModelDownload === "function") {
+          startModelDownload({
+            tag: targetTag,
+            name: rec.name || targetTag,
+            size: rec.size || "2.0 GB",
+            desc: rec.desc || "Hardware-matched local AI model.",
+          });
+          if (typeof syncInlineSetupDownloadUI === "function") {
+            syncInlineSetupDownloadUI(false);
+          }
+        } else {
+          showToast(`Downloading ${targetTag} in the background — you can keep chatting while it installs.`, "info", "Local AI Setup");
+          pullModel(targetTag);
+        }
         return;
       }
 
@@ -25380,9 +25507,7 @@ function setupZeroKeySetupBanner() {
       e.stopPropagation();
       if (!isZeroKeyOnlineConsented(latestPreflightData)) {
         closeZeroKeyProviderPopover();
-        if (typeof openOnlineConsentModalFn === "function") {
-          openOnlineConsentModalFn("zero_key_cloud", ZERO_KEY_CLOUD_PRESETS[0]);
-        }
+        activateZeroKeyCloudSetup(ZERO_KEY_CLOUD_PRESETS[0]);
         return;
       }
       const willOpen = popover.classList.contains("hidden");
@@ -25405,11 +25530,24 @@ function setupZeroKeySetupBanner() {
     });
   }
 
+  if (cancelDlBtn) {
+    cancelDlBtn.addEventListener("click", () => {
+      if (typeof cancelActiveDownload === "function") {
+        cancelActiveDownload();
+      }
+    });
+  }
+
   if (dismissBtn) {
     dismissBtn.addEventListener("click", () => {
-      try {
-        localStorage.setItem(ZERO_KEY_BANNER_DISMISSED_KEY, "1");
-      } catch (_) {}
+      if (typeof preflightDismissed !== "undefined") {
+        preflightDismissed = true;
+      }
+      if (isZeroKeyOnlineConsented(latestPreflightData)) {
+        try {
+          localStorage.setItem(ZERO_KEY_BANNER_DISMISSED_KEY, "1");
+        } catch (_) {}
+      }
       const banner = document.getElementById("zero-key-setup-banner");
       if (banner) banner.classList.add("hidden");
       closeZeroKeyProviderPopover();
@@ -25534,58 +25672,30 @@ if (messagesList) {
 function dismissInlineSetupCard() {
   preflightDismissed = true;
   stopPreflightPolling();
-  document.getElementById("inline-setup-card")?.remove();
-}
-
-function maybeAttachPendingInlineSetupCard() {
-  if (preflightDismissed || !latestPreflightData || !latestPreflightData.success) return;
-  const mdCount = (latestPreflightData.models && latestPreflightData.models.count) || 0;
-  const olRunning = Boolean(latestPreflightData.ollama && latestPreflightData.ollama.running);
-  if (mdCount === 0 || !olRunning) {
-    renderInlineSetupCard(latestPreflightData);
-  }
-}
-
-function formatInlineHardwareSummary(data) {
-  const hw = (data && data.hardware) || {};
-  const parts = [];
-  if (hw.ram_total_gb) {
-    parts.push(`${Math.round(Number(hw.ram_total_gb))} GB RAM`);
-  }
-  if (hw.vram_total_gb && Number(hw.vram_total_gb) > 0) {
-    parts.push(`${Number(hw.vram_total_gb).toFixed(Number(hw.vram_total_gb) % 1 === 0 ? 0 : 1)} GB VRAM`);
-  } else if (Array.isArray(hw.gpus) && hw.gpus.length > 0) {
-    const m = String(hw.gpus[0]).match(/(\d+(?:\.\d+)?)\s*GB\s*VRAM/i);
-    if (m) parts.push(`${m[1]} GB VRAM`);
-  }
-  const freeGb = (data && data.models && data.models.storage && data.models.storage.free_gb)
-    ?? (hw.storage && hw.storage.free_gb);
-  if (freeGb !== undefined && freeGb !== null && Number(freeGb) > 0) {
-    parts.push(`${Math.round(Number(freeGb))} GB Free`);
-  }
-  if (parts.length === 0) {
-    return "Detected: Local workstation hardware";
-  }
-  return `Detected: ${parts.join(" · ")}`;
+  resetInlineSetupDownloadUI("");
+  const banner = document.getElementById("zero-key-setup-banner");
+  if (banner) banner.classList.add("hidden");
+  closeZeroKeyProviderPopover();
 }
 
 function syncInlineSetupDownloadUI(isPaused = false) {
-  const card = document.getElementById("inline-setup-card");
-  if (!card) return;
-  const actionsEl = card.querySelector("#inline-setup-actions");
-  const progressEl = card.querySelector("#inline-setup-progress");
-  const errorEl = card.querySelector("#inline-setup-error");
+  const banner = document.getElementById("zero-key-setup-banner");
+  if (!banner) return;
+  const actionsEl = banner.querySelector("#inline-setup-actions");
+  const progressEl = banner.querySelector("#inline-setup-progress");
+  const errorEl = banner.querySelector("#inline-setup-error");
   if (!progressEl) return;
 
   if (isModelDownloading || isDownloadPaused) {
+    banner.classList.remove("hidden");
     if (actionsEl) actionsEl.classList.add("hidden");
     if (errorEl) errorEl.classList.add("hidden");
     progressEl.classList.remove("hidden");
 
-    const statusEl = card.querySelector("#inline-setup-dl-status");
-    const pctEl = card.querySelector("#inline-setup-dl-pct");
-    const barEl = card.querySelector("#inline-setup-dl-bar");
-    const metaEl = card.querySelector("#inline-setup-dl-meta");
+    const statusEl = banner.querySelector("#inline-setup-dl-status");
+    const pctEl = banner.querySelector("#inline-setup-dl-pct");
+    const barEl = banner.querySelector("#inline-setup-dl-bar");
+    const metaEl = banner.querySelector("#inline-setup-dl-meta");
 
     const tag = activeDownloadingModelTag || "model";
     if (statusEl) {
@@ -25603,11 +25713,11 @@ function syncInlineSetupDownloadUI(isPaused = false) {
 }
 
 function resetInlineSetupDownloadUI(errorMsg = "") {
-  const card = document.getElementById("inline-setup-card");
-  if (!card) return;
-  const actionsEl = card.querySelector("#inline-setup-actions");
-  const progressEl = card.querySelector("#inline-setup-progress");
-  const errorEl = card.querySelector("#inline-setup-error");
+  const banner = document.getElementById("zero-key-setup-banner");
+  if (!banner) return;
+  const actionsEl = banner.querySelector("#inline-setup-actions");
+  const progressEl = banner.querySelector("#inline-setup-progress");
+  const errorEl = banner.querySelector("#inline-setup-error");
   if (progressEl) progressEl.classList.add("hidden");
   if (actionsEl) actionsEl.classList.remove("hidden");
   if (errorEl) {
@@ -25621,247 +25731,6 @@ function resetInlineSetupDownloadUI(errorMsg = "") {
   }
 }
 
-async function activateZeroKeyCloudSetup(btnEl) {
-  const cloudCfg = (latestPreflightData && latestPreflightData.zero_key_cloud) || {
-    provider: "pollinations",
-    display_name: "Pollinations.ai",
-    model_name: "openai",
-    provider_url: "https://text.pollinations.ai/openai/chat/completions",
-    privacy_note: "Zero-key cloud routes via Pollinations.ai (prompts leave device).",
-  };
-
-  const origLabel = btnEl ? btnEl.textContent : "";
-  if (btnEl) {
-    btnEl.disabled = true;
-    btnEl.innerHTML = `<span class="spinner-inline"></span> <span>Activating Zero-Key Cloud...</span>`;
-  }
-
-  try {
-    const saveRes = await fetch(`${API_BASE}/api/cloud/save_model`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model_name: cloudCfg.model_name || "openai",
-        provider_url: cloudCfg.provider_url || "https://text.pollinations.ai/openai/chat/completions",
-        provider: cloudCfg.provider || "pollinations",
-        api_key: "",
-        model_type: "chat",
-      }),
-    });
-    const saveData = await saveRes.json();
-    if (!saveRes.ok || !saveData.success) {
-      throw new Error(saveData.error || "Could not activate zero-key cloud provider.");
-    }
-
-    if (toggleInternet && !toggleInternet.checked) {
-      await applyInternetState(true);
-    }
-
-    await loadCloudModels();
-    const targetModel = (saveData.model && saveData.model.model_name) || cloudCfg.model_name || "openai";
-    await switchModel(targetModel);
-    selectCustomModel(targetModel);
-
-    dismissInlineSetupCard();
-    showToast(
-      `Zero-key cloud chat active via ${cloudCfg.display_name || "Pollinations.ai"} (${targetModel}). Prompts leave your device.`,
-      "success",
-      "Cloud Chat Ready"
-    );
-    chatInput?.focus();
-  } catch (err) {
-    if (btnEl) {
-      btnEl.disabled = false;
-      btnEl.textContent = origLabel || "Start with Free Zero-Key Cloud";
-    }
-    resetInlineSetupDownloadUI(err.message || "Zero-key cloud activation failed.");
-    showToast(`Zero-key cloud activation failed: ${err.message}`, "error");
-  }
-}
-
-function renderInlineSetupCard(data) {
-  if (!messagesList || preflightDismissed || !data || !data.success) return;
-  const mdCount = (data.models && data.models.count) || 0;
-  const olRunning = Boolean(data.ollama && data.ollama.running);
-  const olInstalled = Boolean(data.ollama && data.ollama.installed);
-
-  if (mdCount > 0 && olRunning) {
-    document.getElementById("inline-setup-card")?.remove();
-    return;
-  }
-
-  const existing = document.getElementById("inline-setup-card");
-  if (existing) existing.remove();
-
-  const rec = data.recommended_first_model || {
-    name: "llama3.2:3b",
-    tag: "llama3.2:3b",
-    size: "2.0 GB",
-    desc: "Compact local chat model",
-    fit_tier: "cpu",
-    fit_label: "CPU Fit",
-    fit_reason: "Compact fallback",
-  };
-  const cloudCfg = data.zero_key_cloud || {
-    provider: "pollinations",
-    display_name: "Pollinations.ai",
-    model_name: "openai",
-    provider_url: "https://text.pollinations.ai/openai/chat/completions",
-    privacy_note: "Zero-key cloud routes via Pollinations.ai (prompts leave device).",
-  };
-  const downloadUrl = (data.ollama && data.ollama.download_url) || "https://ollama.com/download/windows";
-  const fitTierClass = rec.fit_tier === "full" ? "fit-full" : (rec.fit_tier === "partial" ? "fit-partial" : "fit-cpu");
-  const fitBadgeText = rec.fit_label || (rec.fit_tier === "full" ? "Full GPU Fit" : (rec.fit_tier === "partial" ? "Partial GPU Offload" : "CPU Fit"));
-  const hwSummary = formatInlineHardwareSummary(data);
-
-  const card = document.createElement("section");
-  card.id = "inline-setup-card";
-  card.className = "inline-setup-card";
-  card.setAttribute("aria-label", "First-run AI engine setup");
-
-  let recRowHtml = "";
-  let actionsHtml = "";
-
-  if (olRunning && mdCount === 0) {
-    recRowHtml = `
-      <div class="inline-setup-rec-row">
-        <span>Recommended for your PC:</span>
-        <span class="inline-setup-rec-model">${escapeHtml(rec.name || rec.tag)} (${escapeHtml(rec.size || "Compact")})</span>
-        <span>&middot;</span>
-        <span class="inline-setup-fit-badge ${fitTierClass}" title="${escapeHtml(rec.fit_reason || fitBadgeText)}">${escapeHtml(fitBadgeText)}</span>
-      </div>
-    `;
-    actionsHtml = `
-      <button type="button" class="inline-setup-btn-primary" id="btn-inline-download-rec">
-        Download &amp; Start Chatting (1-Click)
-      </button>
-      <button type="button" class="inline-setup-btn-secondary" id="btn-inline-zero-key-cloud">
-        Start Instantly with Free Zero-Key Cloud
-      </button>
-    `;
-  } else {
-    const statusLabel = olInstalled
-      ? "Ollama is installed on this PC but currently offline (127.0.0.1:11434)."
-      : "Ollama local engine is not installed yet. Chat right away with zero-key cloud or install Ollama for private local models.";
-    recRowHtml = `
-      <div class="inline-setup-rec-row">
-        <span>${escapeHtml(statusLabel)}</span>
-      </div>
-    `;
-    const secondaryAction = olInstalled
-      ? `
-        <button type="button" class="inline-setup-btn-secondary" id="btn-inline-boot-ollama">
-          Start Ollama Engine
-        </button>
-        <a href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer" class="inline-setup-btn-secondary" id="link-inline-download-ollama">
-          Download Ollama
-        </a>
-      `
-      : `
-        <a href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer" class="inline-setup-btn-secondary" id="link-inline-download-ollama">
-          Download Ollama
-        </a>
-      `;
-    actionsHtml = `
-      <button type="button" class="inline-setup-btn-primary" id="btn-inline-zero-key-cloud">
-        Start with Free Zero-Key Cloud
-      </button>
-      ${secondaryAction}
-    `;
-  }
-
-  card.innerHTML = `
-    <button type="button" class="inline-setup-dismiss" id="btn-dismiss-inline-setup" aria-label="Dismiss setup card" title="Dismiss setup card">
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M6 18L18 6M6 6l12 12" stroke-linecap="round" stroke-linejoin="round"></path></svg>
-    </button>
-    <div class="inline-setup-header">
-      <h2 class="inline-setup-title">Ready to set up your AI engine</h2>
-      <p class="inline-setup-hw">${escapeHtml(hwSummary)}</p>
-    </div>
-    ${recRowHtml}
-    <div class="inline-setup-actions" id="inline-setup-actions">
-      ${actionsHtml}
-    </div>
-    <div class="inline-setup-progress hidden" id="inline-setup-progress" aria-live="polite">
-      <div class="inline-setup-progress-top">
-        <span class="inline-setup-dl-status" id="inline-setup-dl-status">Initializing download...</span>
-        <span class="inline-setup-dl-pct" id="inline-setup-dl-pct">0%</span>
-      </div>
-      <div class="inline-setup-progress-track">
-        <div class="inline-setup-progress-fill" id="inline-setup-dl-bar"></div>
-      </div>
-      <div class="inline-setup-progress-bottom">
-        <span class="inline-setup-dl-meta" id="inline-setup-dl-meta">0 MB / 0 MB</span>
-        <button type="button" class="inline-setup-cancel-btn" id="btn-inline-cancel-dl">Cancel</button>
-      </div>
-    </div>
-    <div class="inline-setup-error hidden" id="inline-setup-error" role="alert"></div>
-    <p class="inline-setup-privacy">${escapeHtml(cloudCfg.privacy_note || "Zero-key cloud routes via Pollinations.ai (prompts leave device).")}</p>
-  `;
-
-  // Insert right before the starter cards grid (or at the top of #messages-list)
-  const starterGrid = messagesList.querySelector(".starter-prompts-grid");
-  if (starterGrid) {
-    messagesList.insertBefore(card, starterGrid);
-  } else {
-    messagesList.prepend(card);
-  }
-
-  card.querySelector("#btn-dismiss-inline-setup")?.addEventListener("click", () => {
-    dismissInlineSetupCard();
-    chatInput?.focus();
-  });
-
-  card.querySelector("#btn-inline-download-rec")?.addEventListener("click", () => {
-    startModelDownload({
-      tag: rec.tag || rec.name || "llama3.2:3b",
-      name: rec.name || rec.tag || "llama3.2:3b",
-      size: rec.size || "2.0 GB",
-      desc: rec.desc || "Hardware-matched local AI model.",
-    });
-    syncInlineSetupDownloadUI(false);
-  });
-
-  card.querySelector("#btn-inline-zero-key-cloud")?.addEventListener("click", (e) => {
-    activateZeroKeyCloudSetup(e.currentTarget);
-  });
-
-  card.querySelector("#btn-inline-boot-ollama")?.addEventListener("click", async (e) => {
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    btn.innerHTML = `<span class="spinner-inline"></span> <span>Starting Ollama...</span>`;
-    try {
-      const updated = await checkStartupPreflight(false);
-      if (updated && updated.success) {
-        renderInlineSetupCard(updated);
-      }
-    } catch (_) {
-      btn.disabled = false;
-      btn.textContent = "Start Ollama Engine";
-    }
-  });
-
-  card.querySelector("#btn-inline-cancel-dl")?.addEventListener("click", () => {
-    cancelActiveDownload();
-  });
-
-  if (isModelDownloading || isDownloadPaused) {
-    syncInlineSetupDownloadUI(isDownloadPaused);
-  }
-}
-
-async function openSystemPreflightDiagnostics() {
-  try {
-    const res = await fetch(`${API_BASE}/api/system/preflight`);
-    const data = await res.json();
-    if (data && data.success) {
-      latestPreflightData = data;
-      showPreflightModal(data, true);
-    }
-  } catch (err) {
-    showToast(`Failed to load system diagnostics: ${err.message}`, "error");
-  }
-}
 // Startup Preflight Check (non-blocking; modal only opens on explicit user request)
 async function checkStartupPreflight(deferModal = true) {
   try {
@@ -25870,11 +25739,6 @@ async function checkStartupPreflight(deferModal = true) {
       latestPreflightData = data;
     }
     if (data.success && data.models) {
-      const mdCount = data.models.count || 0;
-      const olRunning = Boolean(data.ollama && data.ollama.running);
-      if (!deferModal && !preflightDismissed && (mdCount === 0 || !olRunning)) {
-        renderInlineSetupCard(data);
-      }
       availableModels = data.models.installed || [];
       renderInstalledModels(availableModels);
       populateModelSelectors(availableModels);
@@ -26226,10 +26090,6 @@ function setupSettings() {
         showToast("Window will quit HUGUR Studio completely on close", "info", "Exit Mode");
       }
     });
-  });
-
-  document.getElementById("btn-open-preflight-diagnostics")?.addEventListener("click", () => {
-    openSystemPreflightDiagnostics();
   });
 
   document.getElementById("btn-refresh-diagnostics")?.addEventListener("click", () => {

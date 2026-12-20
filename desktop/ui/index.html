@@ -573,22 +573,44 @@
                 <button type="button" class="btn-clear-proj" id="btn-clear-chat-proj" title="Detach project" aria-label="Detach active project"><span aria-hidden="true">&times;</span></button>
               </div>
 
-              <!-- Inline Zero-Key Cloud / Local Setup Banner (above welcome card) -->
+              <!-- Consolidated Inline Onboarding & Zero-Key Cloud / Local AI Setup Banner -->
               <div id="zero-key-setup-banner" class="zero-key-setup-banner hidden" role="status" aria-live="polite">
-                <div class="zero-key-banner-copy">
-                  <div id="zero-key-banner-title" class="zero-key-banner-title">Ready to chat on Zero-Key Cloud (Kilo Gateway)</div>
-                  <div id="zero-key-banner-subtitle" class="zero-key-banner-subtitle">No API key or download needed. Prompts route via Kilo Gateway until local Ollama is installed.</div>
-                </div>
-                <div class="zero-key-banner-actions">
-                  <button type="button" id="btn-banner-setup-local" class="btn btn-primary btn-xs zero-key-btn-primary">Set Up Local AI</button>
-                  <div class="zero-key-provider-wrap">
-                    <button type="button" id="btn-banner-switch-provider" class="btn btn-secondary btn-xs zero-key-btn-secondary" aria-haspopup="menu" aria-expanded="false">Switch Provider</button>
-                    <div id="zero-key-provider-popover" class="zero-key-provider-popover hidden" role="menu" aria-label="Switch Zero-Key Cloud Provider"></div>
+                <div class="zero-key-banner-main">
+                  <div class="zero-key-banner-copy">
+                    <div id="zero-key-banner-title" class="zero-key-banner-title">Ready to chat on Zero-Key Cloud (Kilo Gateway)</div>
+                    <div id="zero-key-banner-subtitle" class="zero-key-banner-subtitle">No API key or download needed. Prompts route via Kilo Gateway until local Ollama is installed.</div>
+                    <div id="zero-key-banner-hw-row" class="zero-key-banner-hw-row hidden">
+                      <span id="zero-key-banner-hw-text" class="inline-setup-hw"></span>
+                      <span id="zero-key-banner-rec-sep" class="zero-key-banner-sep hidden" aria-hidden="true">&middot;</span>
+                      <span id="zero-key-banner-rec-model" class="inline-setup-rec-model hidden"></span>
+                      <span id="zero-key-banner-fit-badge" class="inline-setup-fit-badge hidden"></span>
+                    </div>
                   </div>
-                  <button type="button" id="btn-banner-dismiss" class="zero-key-banner-dismiss" title="Dismiss banner" aria-label="Dismiss setup banner">
-                    <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                  </button>
+                  <div class="zero-key-banner-actions" id="inline-setup-actions">
+                    <button type="button" id="btn-banner-setup-local" class="btn btn-primary btn-xs zero-key-btn-primary">Set Up Local AI</button>
+                    <div class="zero-key-provider-wrap">
+                      <button type="button" id="btn-banner-switch-provider" class="btn btn-secondary btn-xs zero-key-btn-secondary" aria-haspopup="menu" aria-expanded="false">Switch Provider</button>
+                      <div id="zero-key-provider-popover" class="zero-key-provider-popover hidden" role="menu" aria-label="Switch Zero-Key Cloud Provider"></div>
+                    </div>
+                    <button type="button" id="btn-banner-dismiss" class="zero-key-banner-dismiss" title="Dismiss banner" aria-label="Dismiss setup banner">
+                      <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                    </button>
+                  </div>
                 </div>
+                <div class="inline-setup-progress hidden" id="inline-setup-progress" aria-live="polite">
+                  <div class="inline-setup-progress-top">
+                    <span class="inline-setup-dl-status" id="inline-setup-dl-status">Initializing download...</span>
+                    <span class="inline-setup-dl-pct" id="inline-setup-dl-pct">0%</span>
+                  </div>
+                  <div class="inline-setup-progress-track">
+                    <div class="inline-setup-progress-fill" id="inline-setup-dl-bar"></div>
+                  </div>
+                  <div class="inline-setup-progress-bottom">
+                    <span class="inline-setup-dl-meta" id="inline-setup-dl-meta">0 MB / 0 MB</span>
+                    <button type="button" class="inline-setup-cancel-btn" id="btn-inline-cancel-dl">Cancel</button>
+                  </div>
+                </div>
+                <div class="inline-setup-error hidden" id="inline-setup-error" role="alert"></div>
               </div>
 
               <div id="chat-drop-overlay" class="chat-drop-overlay hidden">
@@ -2406,9 +2428,6 @@
                 </button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-open-hw-inspector" title="Open live CPU / Commit / VRAM / KV Cache MCP App">
                   <span>Deep Hardware &amp; KV Inspector</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-open-preflight-diagnostics" title="Run and view full System Environment & Model Preflight diagnostics">
-                  <span>System Preflight</span>
                 </button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-diagnostics">
                   <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
