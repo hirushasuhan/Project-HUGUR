@@ -31,7 +31,6 @@ import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
-from typing import List, Optional
 from unittest.mock import MagicMock, patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -73,9 +72,9 @@ def make_fake_config(file_type: str = "Q4_K_M", model_type: str = "1.5B") -> byt
 
 
 def make_fake_manifest(
-    layer_sizes: List[int],
-    config_digest: Optional[str] = None,
-    license_digest: Optional[str] = None,
+    layer_sizes: list[int],
+    config_digest: str | None = None,
+    license_digest: str | None = None,
 ) -> bytes:
     """Generates synthetic OCI manifest bytes with specified layer sizes and digests."""
     cfg_dig = config_digest or f"sha256:{hashlib.sha256(b'default_cfg').hexdigest()}"

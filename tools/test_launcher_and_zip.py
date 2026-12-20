@@ -25,7 +25,6 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from typing import List, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -56,7 +55,7 @@ if str(RESEARCH_DIR) not in sys.path:
 import ed25519_ref  # noqa: E402
 
 
-def _make_ephemeral_signer(tmp_dir: Path, repo_root: Path) -> Tuple[bytes, Path]:
+def _make_ephemeral_signer(tmp_dir: Path, repo_root: Path) -> tuple[bytes, Path]:
     """Generate an ephemeral Ed25519 test keypair and trust.json for end-to-end verification tests."""
     secret = os.urandom(32)
     pub_hex = ed25519_ref.secret_to_public(secret).hex()
@@ -81,7 +80,7 @@ def _sign_manifest_dir(payload_dir: Path, secret: bytes) -> Path:
     return sig_path
 
 
-def extract_pe_imports(pe_path: Path) -> List[str]:
+def extract_pe_imports(pe_path: Path) -> list[str]:
     """Pure-Python PE import directory parser to audit imported DLLs without external tools."""
     data = pe_path.read_bytes()
     pe_offset = struct.unpack_from("<I", data, 0x3C)[0]
@@ -94,7 +93,7 @@ def extract_pe_imports(pe_path: Path) -> List[str]:
         return []
 
     sec_offset = opt_offset + opt_size
-    sections: List[Tuple[int, int, int, int]] = []
+    sections: list[tuple[int, int, int, int]] = []
     for i in range(num_sections):
         sec = data[sec_offset + i * 40 : sec_offset + (i + 1) * 40]
         vsize, vaddr, rsize, raddr = struct.unpack_from("<IIII", sec, 8)
