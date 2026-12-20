@@ -3062,6 +3062,13 @@ function switchTab(tab) {
   if (tab === "settings") {
     loadSystemCapabilities();
     loadDoctorTelemetry();
+    if (typeof initRuntimeDiagnosticsConsole === "function") {
+      initRuntimeDiagnosticsConsole();
+      refreshRuntimeDiagnostics({ includeCounts: true });
+      syncRuntimeDiagnosticsPolling();
+    }
+  } else if (typeof stopRuntimeDiagnosticsPolling === "function") {
+    stopRuntimeDiagnosticsPolling();
   }
   if (tab === "developer") {
     if (typeof onEnterDeveloperTab === "function") onEnterDeveloperTab();
@@ -24734,6 +24741,405 @@ function applyStoredSettings() {
   }
 }
 
+// Runtime Diagnostics Console & Server Health Heartbeat
+const HUGUR_REPORT_ISSUE_URL = "https://github.com/hirushasuhan/Project-HUGUR/issues/new/choose";
+
+let _diagConsoleInitialized = false;
+let _diagActiveSubTab = "logs";
+let _diagSearchDebounce = null;
+let _diagRequestInFlight = false;
+
+const _diagPoller = createSingleFlightPoller(async () => {
+  const autoChk = document.getElementById("diag-auto-refresh");
+  if (!isSettingsTabActive() || !autoChk || !autoChk.checked) {
+    _diagPoller.stop();
+    return;
+  }
+  await refreshRuntimeDiagnostics({ includeCounts: false });
+}, 5000);
+
+function isSettingsTabActive() {
+  const settingsView = document.getElementById("view-settings");
+  return Boolean(settingsView && settingsView.classList.contains("active"));
+}
+
+function stopRuntimeDiagnosticsPolling() {
+  _diagPoller.stop();
+}
+
+function syncRuntimeDiagnosticsPolling() {
+  const autoChk = document.getElementById("diag-auto-refresh");
+  if (!autoChk || !autoChk.checked || !isSettingsTabActive()) {
+    stopRuntimeDiagnosticsPolling();
+    return;
+  }
+  _diagPoller.start(false);
+}
+
+function _diagCreateCell(text, className) {
+  const td = document.createElement("td");
+  if (className) td.className = className;
+  td.textContent = text == null ? "" : String(text);
+  return td;
+}
+
+function renderRuntimeLogsTable(logs) {
+  const tbody = document.getElementById("diag-logs-tbody");
+  if (!tbody) return;
+  tbody.replaceChildren();
+  const rows = Array.isArray(logs) ? logs : [];
+  if (rows.length === 0) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 4;
+    td.className = "runtime-diag-empty";
+    td.textContent = "No runtime log entries match the current filters.";
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    return;
+  }
+  rows.forEach((entry) => {
+    const tr = document.createElement("tr");
+    const lvl = String(entry.level || "INFO").toUpperCase();
+    const lvlClass =
+      lvl === "ERROR"
+        ? "col-level diag-level-error"
+        : lvl === "WARN"
+        ? "col-level diag-level-warn"
+        : lvl === "DEBUG"
+        ? "col-level diag-level-debug"
+        : "col-level diag-level-info";
+    tr.appendChild(_diagCreateCell(entry.time || entry.ts || "--:--:--", "col-time"));
+    tr.appendChild(_diagCreateCell(lvl, lvlClass));
+    tr.appendChild(_diagCreateCell(entry.source || "bridge", "col-source"));
+    tr.appendChild(_diagCreateCell(entry.message || "", "col-msg"));
+    tbody.appendChild(tr);
+  });
+}
+
+function renderSidecarsTable(data) {
+  const tbody = document.getElementById("diag-sidecars-tbody");
+  const tabBtn = document.getElementById("diag-tab-sidecars");
+  const sidecarRows = [];
+
+  if (data && typeof data === "object") {
+    const llamaAvail = Boolean(data.llama_cpp_available);
+    const llamaRunning = Boolean(data.llama_cpp_running);
+    sidecarRows.push({
+      name: "llama-server",
+      status: llamaRunning ? "RUNNING" : llamaAvail ? "READY" : "NOT INSTALLED",
+      statusClass: llamaRunning ? "diag-status-ok" : llamaAvail ? "diag-level-info" : "diag-level-debug",
+      details: `Binary: ${llamaAvail ? "Installed" : "Missing"} · Installed GGUF models: ${Array.isArray(data.installed_gguf) ? data.installed_gguf.length : 0}`,
+    });
+
+    const sdAvail = Boolean(data.sd_cpp_available);
+    sidecarRows.push({
+      name: "sd-cli",
+      status: sdAvail ? "READY" : "NOT INSTALLED",
+      statusClass: sdAvail ? "diag-status-ok" : "diag-level-debug",
+      details: `Binary: ${sdAvail ? "Installed" : "Missing"} · Local image models: ${Array.isArray(data.installed_local_image) ? data.installed_local_image.length : 0}`,
+    });
+
+    const fit = data.hardware_fit || {};
+    Object.entries(fit).forEach(([modelKey, info]) => {
+      if (!info || typeof info !== "object") return;
+      const canRun = Boolean(info.can_run || info.fits);
+      sidecarRows.push({
+        name: modelKey,
+        status: canRun ? "FIT" : "CONSTRAINED",
+        statusClass: canRun ? "diag-status-ok" : "diag-status-warn",
+        details: info.reason || info.summary || `Est. RAM/VRAM: ${info.required_gb ?? "?"} GB`,
+      });
+    });
+  }
+
+  const activeCount = sidecarRows.filter((r) => r.name === "llama-server" || r.name === "sd-cli").length;
+  if (tabBtn) tabBtn.textContent = `Sidecars (${activeCount})`;
+
+  if (!tbody) return;
+  tbody.replaceChildren();
+  if (sidecarRows.length === 0) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 3;
+    td.className = "runtime-diag-empty";
+    td.textContent = "No sidecar telemetry available.";
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    return;
+  }
+
+  sidecarRows.forEach((row) => {
+    const tr = document.createElement("tr");
+    tr.appendChild(_diagCreateCell(row.name, "col-source"));
+    tr.appendChild(_diagCreateCell(row.status, `col-level ${row.statusClass}`));
+    tr.appendChild(_diagCreateCell(row.details, "col-msg"));
+    tbody.appendChild(tr);
+  });
+}
+
+function renderRecentTracesTable(spans) {
+  const tbody = document.getElementById("diag-traces-tbody");
+  const tabBtn = document.getElementById("diag-tab-traces");
+  const rows = Array.isArray(spans) ? spans : [];
+  if (tabBtn) tabBtn.textContent = `Recent Traces (${rows.length})`;
+  if (!tbody) return;
+  tbody.replaceChildren();
+
+  if (rows.length === 0) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 5;
+    td.className = "runtime-diag-empty";
+    td.textContent = "No recent execution traces recorded yet.";
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    return;
+  }
+
+  rows.forEach((sp) => {
+    const tr = document.createElement("tr");
+    let tsLabel = "--:--:--";
+    if (typeof sp.started_at === "number" && sp.started_at > 0) {
+      const d = new Date(sp.started_at * 1000);
+      tsLabel = d.toTimeString().split(" ")[0];
+    }
+    const status = String(sp.status || "ok").toUpperCase();
+    const statusClass = status === "ERROR" ? "col-level diag-status-err" : "col-level diag-status-ok";
+    const dur = typeof sp.duration_s === "number" ? `${Math.round(sp.duration_s * 1000)}ms` : "--";
+    const spanDesc = `${sp.name || "agent.run"} (${dur})${sp.tool_name ? ` · tool=${sp.tool_name}` : ""}`;
+    tr.appendChild(_diagCreateCell(tsLabel, "col-time"));
+    tr.appendChild(_diagCreateCell(status, statusClass));
+    tr.appendChild(_diagCreateCell(sp.capability_id || sp.span_type || "general", "col-source"));
+    tr.appendChild(_diagCreateCell(sp.model_id || sp.provider || "--", "col-source"));
+    tr.appendChild(_diagCreateCell(spanDesc, "col-msg"));
+    tbody.appendChild(tr);
+  });
+}
+
+async function fetchRuntimeLogs() {
+  const levelSel = document.getElementById("diag-log-level");
+  const searchEl = document.getElementById("diag-log-search");
+  const params = new URLSearchParams();
+  if (levelSel && levelSel.value) params.set("level", levelSel.value);
+  if (searchEl && searchEl.value.trim()) params.set("q", searchEl.value.trim());
+  params.set("limit", "200");
+  const res = await fetch(`${API_BASE}/api/logs?${params.toString()}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  const pathEl = document.getElementById("diag-log-file-path");
+  if (pathEl && data.log_file) pathEl.textContent = data.log_file;
+  renderRuntimeLogsTable(data.logs || []);
+}
+
+async function fetchRuntimeSidecars() {
+  const res = await fetch(`${API_BASE}/api/system/sidecars`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  renderSidecarsTable(data);
+}
+
+async function fetchRuntimeTraces() {
+  const res = await fetch(`${API_BASE}/api/traces/recent`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  renderRecentTracesTable(data.spans || []);
+}
+
+async function refreshRuntimeDiagnostics(options = {}) {
+  if (_diagRequestInFlight) return;
+  _diagRequestInFlight = true;
+  try {
+    const includeCounts = Boolean(options.includeCounts);
+    if (includeCounts) {
+      await Promise.allSettled([fetchRuntimeLogs(), fetchRuntimeSidecars(), fetchRuntimeTraces()]);
+    } else if (_diagActiveSubTab === "sidecars") {
+      await fetchRuntimeSidecars();
+    } else if (_diagActiveSubTab === "traces") {
+      await fetchRuntimeTraces();
+    } else {
+      await fetchRuntimeLogs();
+    }
+  } catch (err) {
+    console.warn("Runtime diagnostics refresh failed:", err);
+  } finally {
+    _diagRequestInFlight = false;
+  }
+}
+
+function switchRuntimeDiagSubTab(subTab) {
+  _diagActiveSubTab = subTab || "logs";
+  document.querySelectorAll(".runtime-diag-tab").forEach((btn) => {
+    const active = btn.getAttribute("data-diag-tab") === _diagActiveSubTab;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  ["logs", "sidecars", "traces"].forEach((key) => {
+    const panel = document.getElementById(`diag-panel-${key}`);
+    if (panel) panel.classList.toggle("active", key === _diagActiveSubTab);
+  });
+  refreshRuntimeDiagnostics({ includeCounts: false });
+}
+
+function buildDiagnosticsPlainTextSummary(exportData) {
+  const doc = (exportData && exportData.doctor) || {};
+  const hw = doc.hardware || {};
+  const ram = doc.ram || {};
+  const sidecars = (exportData && exportData.sidecars) || {};
+  const traces = Array.isArray(exportData && exportData.traces) ? exportData.traces : [];
+  const logs = Array.isArray(exportData && exportData.logs) ? exportData.logs : [];
+  const errCount = logs.filter((l) => String(l.level || "").toUpperCase() === "ERROR").length;
+  const warnCount = logs.filter((l) => String(l.level || "").toUpperCase() === "WARN").length;
+  const recentErrors = logs
+    .filter((l) => String(l.level || "").toUpperCase() === "ERROR")
+    .slice(-3)
+    .map((l) => `  - [${l.time || l.ts || ""}] (${l.source || "bridge"}) ${l.message || ""}`);
+
+  const lines = [
+    "HUGUR Studio Diagnostics Summary (Redacted)",
+    `Exported: ${(exportData && exportData.exported_at) || new Date().toISOString()}`,
+    `Version: ${(exportData && exportData.app_version) || "unknown"}`,
+    `OS: ${hw.os || doc.platform || "unknown"} | Python: ${doc.python_version || "unknown"}`,
+    `CPU: ${hw.cpu || "unknown"}`,
+    `RAM: ${ram.total_gb ?? hw.ram_total_gb ?? "?"} GB Total (${ram.available_gb ?? "?"} GB Free)`,
+    `Active Model: ${doc.active_model || "none"} | Internet: ${doc.internet_enabled ? "ON" : "OFF"}`,
+    `Sidecars: llama-server=${sidecars.llama_cpp_running ? "running" : sidecars.llama_cpp_available ? "ready" : "missing"}, sd-cli=${sidecars.sd_cpp_available ? "ready" : "missing"}`,
+    `Recent Traces: ${traces.length} | Buffered Logs: ${logs.length} (${errCount} ERROR, ${warnCount} WARN)`,
+  ];
+  if (recentErrors.length > 0) {
+    lines.push("Recent Errors:");
+    lines.push(...recentErrors);
+  }
+  return lines.join("\n");
+}
+
+async function copyTextToClipboardSafe(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {}
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch (_) {}
+  document.body.removeChild(ta);
+  return ok;
+}
+
+function initRuntimeDiagnosticsConsole() {
+  if (_diagConsoleInitialized) return;
+  _diagConsoleInitialized = true;
+
+  document.querySelectorAll(".runtime-diag-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchRuntimeDiagSubTab(btn.getAttribute("data-diag-tab") || "logs");
+    });
+  });
+
+  const levelSel = document.getElementById("diag-log-level");
+  if (levelSel) {
+    levelSel.addEventListener("change", () => {
+      if (_diagActiveSubTab !== "logs") {
+        switchRuntimeDiagSubTab("logs");
+      } else {
+        refreshRuntimeDiagnostics({ includeCounts: false });
+      }
+    });
+  }
+
+  const searchEl = document.getElementById("diag-log-search");
+  if (searchEl) {
+    searchEl.addEventListener("input", () => {
+      if (_diagSearchDebounce) clearTimeout(_diagSearchDebounce);
+      _diagSearchDebounce = setTimeout(() => {
+        if (_diagActiveSubTab !== "logs") {
+          switchRuntimeDiagSubTab("logs");
+        } else {
+          refreshRuntimeDiagnostics({ includeCounts: false });
+        }
+      }, 220);
+    });
+  }
+
+  const autoChk = document.getElementById("diag-auto-refresh");
+  if (autoChk) {
+    autoChk.addEventListener("change", () => {
+      syncRuntimeDiagnosticsPolling();
+      if (autoChk.checked && isSettingsTabActive()) {
+        refreshRuntimeDiagnostics({ includeCounts: false });
+      }
+    });
+  }
+
+  const btnDiagRefresh = document.getElementById("btn-diag-refresh");
+  if (btnDiagRefresh) {
+    btnDiagRefresh.addEventListener("click", () => {
+      refreshRuntimeDiagnostics({ includeCounts: true });
+    });
+  }
+
+  const btnExportJson = document.getElementById("btn-export-diagnostics-json");
+  if (btnExportJson) {
+    btnExportJson.addEventListener("click", async () => {
+      btnExportJson.disabled = true;
+      try {
+        const res = await fetch(`${API_BASE}/api/diagnostics/export`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const payload = await res.json();
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `hugur-diagnostics-${stamp}.json`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast("Redacted diagnostics JSON downloaded.", "success", "Diagnostics Exported");
+      } catch (err) {
+        showToast(`Diagnostics export failed: ${err.message}`, "error");
+      } finally {
+        btnExportJson.disabled = false;
+      }
+    });
+  }
+
+  const btnReportIssue = document.getElementById("btn-report-diagnostics-issue");
+  if (btnReportIssue) {
+    btnReportIssue.addEventListener("click", () => {
+      hugurOpenExternalUrl(HUGUR_REPORT_ISSUE_URL);
+    });
+  }
+}
+
+function navigateToSettingsDiagnostics() {
+  switchTab("settings");
+  const card = document.getElementById("settings-runtime-diagnostics-card");
+  if (card && typeof card.scrollIntoView === "function") {
+    requestAnimationFrame(() => {
+      card.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+}
+
+(function bindStatusIndicatorNavigation() {
+  const indicator = document.querySelector(".status-indicator");
+  if (indicator && !indicator._boundDiagNav) {
+    indicator._boundDiagNav = true;
+    indicator.addEventListener("click", navigateToSettingsDiagnostics);
+  }
+})();
+
 // Server Health Heartbeat
 function applyHealthStatusPayload(data) {
   if (!data || typeof data !== "object") return false;
@@ -24789,7 +25195,6 @@ async function checkServerHealth({ manual = false } = {}) {
 // ==========================================================================
 // Engine Health Popover, Developer Log Drawer (SSE) & Diagnostics Exporter
 // ==========================================================================
-const HUGUR_REPORT_ISSUE_URL = "https://github.com/hirushasuhan/Project-HUGUR/issues/new";
 const DEV_LOG_MAX_BUFFER = 2000;
 
 let devLogBuffer = [];

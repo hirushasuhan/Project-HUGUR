@@ -59,6 +59,7 @@ if _log.level == logging.NOTSET:
     _log.setLevel(logging.INFO)
 
 _LOG_RING_BUFFER_MAX = 2000
+_LOG_RING_MAX_ENTRIES = _LOG_RING_BUFFER_MAX
 _LOG_FILE_MAX_BYTES = 5 * 1024 * 1024  # 5 MB per rotating log file
 _LOG_FILE_BACKUP_COUNT = 3
 _MAX_LOG_STREAM_CLIENTS = 8
@@ -333,6 +334,22 @@ class _BridgeLogStore:
     def log_file(self) -> Path:
         return self._log_file
 
+    @property
+    def _log_path(self) -> Path:
+        return self._log_file
+
+    @property
+    def latest_seq(self) -> int:
+        with self._lock:
+            return self._next_id
+
+    def configure_file(self, path: Path) -> None:
+        self.configure_log_file(path)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
     def _is_safe_log_path(self, path: Path) -> bool:
         try:
             # Check is_symlink() without gating on exists() so dangling symlinks are also rejected.
@@ -391,7 +408,9 @@ class _BridgeLogStore:
             self._next_id += 1
             entry: Dict[str, Any] = {
                 "id": self._next_id,
+                "seq": self._next_id,
                 "ts": ts_display,
+                "time": ts_display,
                 "ts_iso": ts_iso,
                 "epoch": round(now, 3),
                 "level": norm_level,
@@ -443,6 +462,7 @@ class _BridgeLogStore:
         q: str = "",
         limit: int = 200,
         after_id: int = 0,
+        since_seq: int = 0,
     ) -> Tuple[List[Dict[str, Any]], int]:
         norm_lvl = (
             _normalize_log_level(level)
@@ -452,6 +472,7 @@ class _BridgeLogStore:
         src_q = (source or "").strip().lower()
         text_q = (q or "").strip().lower()
         capped_limit = max(1, min(int(limit or 200), _LOG_RING_BUFFER_MAX))
+        min_id = max(int(after_id or 0), int(since_seq or 0))
 
         with self._lock:
             snapshot = list(self._entries)
@@ -459,7 +480,7 @@ class _BridgeLogStore:
 
         matched: List[Dict[str, Any]] = []
         for entry in snapshot:
-            if after_id and entry["id"] <= after_id:
+            if min_id and entry["id"] <= min_id:
                 continue
             if norm_lvl and entry["level"] != norm_lvl:
                 continue
@@ -544,6 +565,7 @@ class _BridgeLoggingHandler(logging.Handler):
 
 
 _bridge_log_store = _BridgeLogStore()
+_BRIDGE_LOG_STORE = _bridge_log_store
 _bridge_log_handler = _BridgeLoggingHandler(_bridge_log_store)
 _log.addHandler(_bridge_log_handler)
 
@@ -1600,6 +1622,121 @@ _MAX_PARSE_FILE_BODY = (
 _MAX_DECOMPRESSED_ARCHIVE_BYTES = (
     10 * 1024 * 1024
 )  # 10 MiB limit for zip/docx/xlsx (FINDING-12)
+
+_DIAG_BEARER_RE = re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}")
+_DIAG_AUTH_HEADER_RE = re.compile(
+    r"(?i)\b(X-PAI-Token|X-HUGUR-Token|Authorization)\s*[:=]\s*[^\s,;\"']+"
+)
+_DIAG_SECRET_PREFIX_RE = re.compile(
+    r"\b(?:sk-proj-[A-Za-z0-9_-]{10,}|sk-ant-[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{12,}|"
+    r"gsk_[A-Za-z0-9_-]{12,}|xai-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|"
+    r"ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"hf_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16})\b"
+)
+_DIAG_KV_SECRET_RE = re.compile(
+    r"(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|bridge[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|private[_-]?key)\s*([:=])\s*['\"]?[^\s,;'\"}{\]]{4,}['\"]?"
+)
+_DIAG_GENERIC_HOME_RE = re.compile(
+    r"(?i)(?:[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s\"']+|/Users/[^/\s\"']+|/home/[^/\s\"']+)"
+)
+_DIAG_SENSITIVE_KEYS = frozenset(
+    {
+        "api_key",
+        "api_keys",
+        "apikey",
+        "secret",
+        "secrets",
+        "token",
+        "auth_token",
+        "access_token",
+        "refresh_token",
+        "bridge_token",
+        "pai_bridge_token",
+        "hugur_bridge_token",
+        "password",
+        "passwd",
+        "authorization",
+        "private_key",
+        "chat_history",
+        "messages",
+        "conversations",
+        "input_redacted",
+        "output_redacted",
+    }
+)
+
+
+def _redact_bridge_tokens(text: str) -> str:
+    out = str(text or "")
+    candidates = {
+        PAI_BRIDGE_TOKEN,
+        HUGUR_BRIDGE_TOKEN,
+        os.environ.get("PAI_BRIDGE_TOKEN", ""),
+        os.environ.get("HUGUR_BRIDGE_TOKEN", ""),
+    }
+    for tok in candidates:
+        if tok and len(tok) >= 6 and tok in out:
+            out = out.replace(tok, "[REDACTED_TOKEN]")
+    return out
+
+
+def _redact_home_paths(text: str) -> str:
+    out = str(text or "")
+    try:
+        home_str = str(Path.home())
+        if home_str and len(home_str) > 1:
+            variants = {
+                home_str,
+                home_str.replace("\\", "/"),
+                home_str.replace("/", "\\"),
+            }
+            for v in sorted(variants, key=len, reverse=True):
+                if v and v in out:
+                    out = out.replace(v, "~")
+    except Exception:
+        _log.debug("_redact_home_paths: Path.home() resolution failed", exc_info=True)
+    out = _DIAG_GENERIC_HOME_RE.sub("~", out)
+    return out
+
+
+def _redact_diagnostics_text(text: str) -> str:
+    out = _redact_bridge_tokens(str(text or ""))
+    out = _DIAG_BEARER_RE.sub(r"\1[REDACTED_TOKEN]", out)
+    out = _DIAG_AUTH_HEADER_RE.sub(r"\1: [REDACTED_TOKEN]", out)
+    out = _DIAG_SECRET_PREFIX_RE.sub("[REDACTED_SECRET]", out)
+    out = _DIAG_KV_SECRET_RE.sub(r"\1\2[REDACTED_SECRET]", out)
+    out = _redact_home_paths(out)
+    try:
+        if ingest.scan_secret_content(out) is not None:
+            return "[REDACTED_SECRET]"
+    except Exception:
+        _log.debug("_redact_diagnostics_text: secret scan failed", exc_info=True)
+    return out
+
+
+def _redact_diagnostics_obj(obj: Any, depth: int = 0) -> Any:
+    if depth > 12:
+        return "[MAX_DEPTH]"
+    if obj is None or isinstance(obj, (bool, int, float)):
+        return obj
+    if isinstance(obj, str):
+        return _redact_diagnostics_text(obj)
+    if isinstance(obj, list):
+        return [_redact_diagnostics_obj(item, depth + 1) for item in obj]
+    if isinstance(obj, tuple):
+        return [_redact_diagnostics_obj(item, depth + 1) for item in obj]
+    if isinstance(obj, dict):
+        out: Dict[str, Any] = {}
+        for k, v in obj.items():
+            key_str = str(k)
+            if key_str.strip().lower() in _DIAG_SENSITIVE_KEYS:
+                continue
+            out[_redact_diagnostics_text(key_str)] = _redact_diagnostics_obj(
+                v, depth + 1
+            )
+        return out
+    return _redact_diagnostics_text(str(obj))
+
 
 _ALLOWED_ORIGINS = frozenset(
     {
@@ -3875,6 +4012,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/logs"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/logs/stream"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/diagnostics/bundle"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/diagnostics/export"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/system/memory_status"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/system/runtime_stream"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/models/storage"): _WORKSPACE_FREE_POLICY,
@@ -13372,6 +13510,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_logs_stream(query_params)
         elif path == "/api/diagnostics/bundle":
             self._handle_diagnostics_bundle(query_params)
+        elif path == "/api/diagnostics/export":
+            self._handle_diagnostics_export()
         elif path == "/api/system/memory_status":
             inc_apps = query_params.get("apps", ["0"])[0] == "1"
             st_mem = memory_optimizer.get_memory_optimizer_status(
@@ -18353,6 +18493,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             after_id = int(query_params.get("after_id", ["0"])[0] or 0)
         except (ValueError, TypeError):
             after_id = 0
+        try:
+            since_seq = int(query_params.get("since_seq", ["0"])[0] or 0)
+        except (ValueError, TypeError):
+            since_seq = 0
 
         entries, total = _bridge_log_store.query(
             level=level,
@@ -18360,6 +18504,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             q=q_text,
             limit=limit,
             after_id=after_id,
+            since_seq=since_seq,
         )
         extra_secrets = _collect_known_runtime_secrets()
         safe_entries = [
@@ -18370,10 +18515,66 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             {
                 "success": True,
                 "entries": safe_entries,
+                "logs": safe_entries,
+                "latest_seq": _bridge_log_store.latest_seq,
                 "total_buffered": total,
                 "log_file": "~/.pai/logs/bridge.log",
             }
         )
+
+    def _handle_diagnostics_export(self) -> None:
+        doctor_data = self._collect_doctor_payload()
+        try:
+            sidecars_data = _get_active_sidecar_manager().sidecar_status_summary()
+        except Exception as exc:
+            sidecars_data = {"error": str(exc)}
+        try:
+            raw_spans = _trace_collector.query_recent_spans(limit=60)
+        except Exception:
+            raw_spans = []
+        # Strip any user prompt/output/chat content from exported traces
+        sanitized_traces: List[Dict[str, Any]] = []
+        for sp in raw_spans:
+            if not isinstance(sp, dict):
+                continue
+            sanitized_traces.append(
+                {
+                    "trace_id": sp.get("trace_id", ""),
+                    "span_id": sp.get("span_id", ""),
+                    "parent_span_id": sp.get("parent_span_id"),
+                    "name": sp.get("name", ""),
+                    "span_type": sp.get("span_type", ""),
+                    "capability_id": sp.get("capability_id", ""),
+                    "status": sp.get("status", ""),
+                    "started_at": sp.get("started_at", 0.0),
+                    "duration_s": sp.get("duration_s", 0.0),
+                    "model_id": sp.get("model_id"),
+                    "provider": sp.get("provider"),
+                    "input_tokens": sp.get("input_tokens"),
+                    "output_tokens": sp.get("output_tokens"),
+                    "finish_reason": sp.get("finish_reason"),
+                    "tool_name": sp.get("tool_name"),
+                }
+            )
+
+        recent_logs, total_buffered = _bridge_log_store.query(limit=500)
+        export_payload = {
+            "schema_version": "1.0",
+            "exported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "app_version": PAI_CURRENT_VERSION,
+            "doctor": doctor_data,
+            "sidecars": sidecars_data,
+            "traces": sanitized_traces,
+            "logs": recent_logs,
+            "log_meta": {
+                "exported_count": len(recent_logs),
+                "latest_seq": _bridge_log_store.latest_seq,
+                "total_buffered": total_buffered,
+                "log_file": str(_bridge_log_store.log_file),
+            },
+        }
+        redacted = _redact_diagnostics_obj(export_payload)
+        self._send_json(redacted)
 
     def _handle_logs_stream(self, query_params: Dict[str, List[str]]) -> None:
         sub_q = _bridge_log_store.subscribe()
