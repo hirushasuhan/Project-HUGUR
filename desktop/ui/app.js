@@ -1449,7 +1449,6 @@ function hydrateDeferredStartupCatalogs() {
     loadTeamRoster(),
     TrustStateStore.syncFromServer(),
   ]);
-  initLiveEnvironmentTelemetry();
 }
 
 // ============================================================================
