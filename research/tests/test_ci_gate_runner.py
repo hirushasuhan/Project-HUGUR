@@ -97,6 +97,59 @@ class TestCIGateRunnerValidation(unittest.TestCase):
         self.assertTrue(ok, msg)
         self.assertIn("SUCCESS", msg)
 
+    def test_linux_sandbox_unit_skip_allowed_on_win32_rejected_on_linux(self):
+        res = _make_result(
+            tests_run=950,
+            skipped=[
+                (
+                    "test_sandbox_linux.TestLinuxSandboxUnit",
+                    "Linux sandbox unit tests run only on Linux",
+                )
+            ],
+        )
+        ok_win, msg_win = ci_gate_runner.validate_test_result(
+            res,
+            gate_label="Full test suite (win32)",
+            min_tests=900,
+            allowed_skips=ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS["win32"],
+            allow_any_skips=True,
+        )
+        self.assertTrue(ok_win, msg_win)
+        ok_linux, msg_linux = ci_gate_runner.validate_test_result(
+            res,
+            gate_label="Full test suite (linux)",
+            min_tests=900,
+            allowed_skips=ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS["linux"],
+            allow_any_skips=True,
+        )
+        self.assertFalse(ok_linux)
+        self.assertIn("unauthorized skip", msg_linux)
+
+    def test_allowed_playwright_browser_e2e_skips_pass_on_linux_and_win32(self):
+        for plat in ("linux", "win32"):
+            res = _make_result(
+                tests_run=950,
+                skipped=[
+                    (
+                        "test_desktop_command_palette",
+                        "playwright is not installed in this environment",
+                    ),
+                    (
+                        "test_desktop_command_palette",
+                        "Chromium unavailable for Playwright: missing binary",
+                    ),
+                ],
+            )
+            ok, msg = ci_gate_runner.validate_test_result(
+                res,
+                gate_label=f"Full test suite ({plat})",
+                min_tests=900,
+                allowed_skips=ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS[plat],
+                allow_any_skips=True,
+            )
+            self.assertTrue(ok, msg)
+            self.assertIn("SUCCESS", msg)
+
     def test_win32_allows_linux_integration_platform_skips(self):
         res = _make_result(
             tests_run=1096,
@@ -128,6 +181,31 @@ class TestCIGateRunnerValidation(unittest.TestCase):
         )
         self.assertTrue(ok, msg)
         self.assertIn("SUCCESS", msg)
+
+    def test_full_suite_allows_optional_playwright_skips_on_linux_and_win32(self):
+        for plat in ("linux", "win32"):
+            res = _make_result(
+                tests_run=1096,
+                skipped=[
+                    (
+                        "test_desktop_accessibility.TestDesktopAccessibility.test_browser_keyboard_model_select_sessions_and_file_tree",
+                        "playwright is not installed in this environment",
+                    ),
+                    (
+                        "test_desktop_accessibility.TestDesktopAccessibility.test_browser_keyboard_model_select_sessions_and_file_tree",
+                        "Chromium unavailable for Playwright",
+                    ),
+                ],
+            )
+            ok, msg = ci_gate_runner.validate_test_result(
+                res,
+                gate_label=f"Full test suite ({plat})",
+                min_tests=ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"][plat],
+                allowed_skips=ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS[plat],
+                allow_any_skips=True,
+            )
+            self.assertTrue(ok, f"{plat}: {msg}")
+            self.assertIn("SUCCESS", msg)
 
     def test_sub_floor_test_count_fails(self):
         res = _make_result(tests_run=44)
@@ -238,6 +316,28 @@ class TestCIGateRunnerModes(unittest.TestCase):
                 ["full-suite", "--platform", "linux", "--verbosity", "0"]
             )
         self.assertNotEqual(rc, 0)
+
+    def test_full_suite_allows_playwright_unavailable_skip(self):
+        for platform in ("win32", "linux"):
+            fake_res = _make_result(
+                tests_run=950,
+                skipped=[
+                    ("test_browser", "playwright is not installed in this environment"),
+                    ("test_chromium", "Chromium unavailable for Playwright"),
+                ],
+            )
+            with (
+                mock.patch.object(
+                    unittest.TestLoader, "discover", return_value=unittest.TestSuite()
+                ),
+                mock.patch.object(
+                    unittest.TextTestRunner, "run", return_value=fake_res
+                ),
+            ):
+                rc = ci_gate_runner.main(
+                    ["full-suite", "--platform", platform, "--verbosity", "0"]
+                )
+            self.assertEqual(rc, 0)
 
     def test_full_suite_rejects_sub_floor_with_nonzero_exit(self):
         fake_res = _make_result(tests_run=50)

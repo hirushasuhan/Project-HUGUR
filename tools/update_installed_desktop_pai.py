@@ -199,6 +199,10 @@ def update_pai_installation():
         if ui_assets.is_dir():
             shutil.copytree(ui_assets, dest / "assets", dirs_exist_ok=True)
             shutil.copytree(ui_assets, target_pai / "assets", dirs_exist_ok=True)
+        ui_styles = ui_src / "styles"
+        if ui_styles.is_dir():
+            shutil.copytree(ui_styles, dest / "styles", dirs_exist_ok=True)
+            shutil.copytree(ui_styles, target_pai / "styles", dirs_exist_ok=True)
 
     # 2.1 Sync VERSION file to install root if not already covered by ui_destinations
     v_src = ui_src / "VERSION"

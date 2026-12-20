@@ -71,6 +71,8 @@ FULL_SUITE_ALLOWED_SKIPS: dict[str, tuple[str, ...]] = {
         "Linux root drive check",
         "POSIX live process teardown test",
         "POSIX parent-PID watchdog test",
+        "playwright is not installed in this environment",
+        "Chromium unavailable for Playwright",
         "Playwright browser tests run in Desktop CI (set HUGUR_REQUIRE_BROWSER_TESTS=1 to fail closed)",
     ),
     "linux": (
@@ -82,6 +84,8 @@ FULL_SUITE_ALLOWED_SKIPS: dict[str, tuple[str, ...]] = {
         "Win32 telemetry parity is Windows-specific",
         "Windows %LOCALAPPDATA% official path check requires Windows",
         "Process tree kill test requires Windows taskkill",
+        "playwright is not installed in this environment",
+        "Chromium unavailable for Playwright",
         "Playwright browser tests run in Desktop CI (set HUGUR_REQUIRE_BROWSER_TESTS=1 to fail closed)",
     ),
 }
@@ -374,20 +378,6 @@ def _suite_timeout_guard(timeout_seconds: int) -> Iterator[None]:
     finally:
         if armed:
             faulthandler.cancel_dump_traceback_later()
-
-
-def _run_suite_in_research_dir(
-    suite: unittest.TestSuite,
-    verbosity: int = 2,
-) -> unittest.TestResult:
-    """Runs a unittest.TestSuite with cwd set to research/ and restores cwd afterwards."""
-    orig_cwd = os.getcwd()
-    try:
-        os.chdir(str(RESEARCH_DIR))
-        runner = unittest.TextTestRunner(verbosity=verbosity)
-        return runner.run(suite)
-    finally:
-        os.chdir(orig_cwd)
 
 
 def run_sandbox_suite(

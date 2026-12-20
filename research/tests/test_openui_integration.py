@@ -903,6 +903,11 @@ function makeSlot(connected = true) {{
         for rel, ctype_sub in (
             ("/openui_theme.css", "text/css"),
             ("/openui_host.js", "javascript"),
+            ("/styles/tokens.css", "text/css"),
+            ("/styles/layout.css", "text/css"),
+            ("/splash.html", "text/html"),
+            ("/markdown_core.js", "javascript"),
+            ("/markdown_worker.js", "javascript"),
             ("/assets/openui/openui-styles.css", "text/css"),
             ("/assets/openui/openui-bundle.min.js", "javascript"),
         ):
@@ -913,11 +918,24 @@ function makeSlot(connected = true) {{
                     ctype_sub, resp.headers.get("Content-Type", "").lower(), rel
                 )
 
-        # Negative control: traversal under /assets/ rejected
-        req_bad = urllib.request.Request(f"{self.base_url}/assets/../bridge_server.py")
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            urllib.request.urlopen(req_bad, timeout=5)
-        self.assertIn(ctx.exception.code, (403, 404))
+        # Verify worker script has no network/host API calls
+        worker_js = (REPO_ROOT / "desktop" / "ui" / "markdown_worker.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('importScripts("markdown_core.js")', worker_js)
+        for forbidden in ("fetch(", "XMLHttpRequest", "WebSocket", "__TAURI__"):
+            self.assertNotIn(forbidden, worker_js)
+
+        # Negative control: traversal under /assets/ and /styles/ rejected
+        for bad_rel in (
+            "/assets/../bridge_server.py",
+            "/styles/../app.js",
+            "/styles/../../bridge_server.py",
+        ):
+            req_bad = urllib.request.Request(f"{self.base_url}{bad_rel}")
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_bad, timeout=5)
+            self.assertIn(ctx.exception.code, (403, 404), bad_rel)
 
     def test_local_model_headroom_failover(self) -> None:
         from unittest.mock import patch
@@ -1188,12 +1206,14 @@ class MockElement {
 // 1. Load openui_host.js with mock React/Renderer
 const renderedCalls = [];
 const reactRoots = new Map();
+const docEl = new MockElement("html");
 const bodyEl = new MockElement("body");
 const allOpenUISlots = [];
 
 const sandbox = {
   window: null,
   document: {
+    documentElement: docEl,
     body: bodyEl,
     createElement(tag) { return new MockElement(tag); },
     createDocumentFragment() { return new MockElement("#fragment"); },
@@ -1205,6 +1225,7 @@ const sandbox = {
   },
   _streamContainerStates: new WeakMap(),
   _hybridSlotStates: new WeakMap(),
+  _streamThinkStates: new WeakMap(),
   _elementsById: new Map(),
   URL,
   TextDecoder,
@@ -1245,11 +1266,15 @@ const sandbox = {
   },
   stoppedCalls: 0,
   renderGenerationStopped() { sandbox.stoppedCalls++; },
+  finalizeAbortedChatJob(jobInfo) {
+    sandbox.renderGenerationStopped(jobInfo?.botMsgId, jobInfo?.promptToSend);
+  },
   errorCalls: [],
   updateAssistantError(id, err) { sandbox.errorCalls.push(err); },
   saveTurnToSessionById() {},
   renderChatHistorySidebar() {},
   setSendButtonState() {},
+  syncSendButtonForActiveSession() {},
   pollChatJobUntilComplete: async () => {},
   formatMarkdownCalls: [],
   formatMarkdown(text) {
@@ -1298,8 +1323,13 @@ vm.runInContext(hostSource, sandbox);
 vm.runInContext(extractFunction(appSource, "resetStreamingContainerState"), sandbox);
 vm.runInContext(extractFunction(appSource, "_advanceMarkdownStreamBoundary"), sandbox);
 vm.runInContext(extractFunction(appSource, "_appendHtmlBefore"), sandbox);
+vm.runInContext(extractFunction(appSource, "_trimCodeElementWhitespace"), sandbox);
+vm.runInContext(extractFunction(appSource, "_appendInlineHtmlNodes"), sandbox);
+vm.runInContext(extractFunction(appSource, "_createActiveMarkdownBlock"), sandbox);
+vm.runInContext(extractFunction(appSource, "_updateActiveMarkdownBlock"), sandbox);
 vm.runInContext(extractFunction(appSource, "_renderIncrementalMarkdown"), sandbox);
 vm.runInContext(extractFunction(appSource, "renderHybridContentIntoContainer"), sandbox);
+vm.runInContext(extractFunction(appSource, "_updateStreamThinkPre"), sandbox);
 vm.runInContext(extractFunction(appSource, "getAdaptiveStreamRenderIntervalMs"), sandbox);
 vm.runInContext(extractFunction(appSource, "renderStreamingJobPreview"), sandbox);
 vm.runInContext(extractFunction(appSource, "streamChatJobUntilComplete"), sandbox);
@@ -1337,7 +1367,7 @@ assert.equal(sandbox.formatMarkdownCalls.length, initialFormatCalls + 2);
 
 // Theme switch triggers exactly one re-render, and preserves cached handleAction & toolProvider identity
 const firstRenderProps = renderedCalls[0].props;
-bodyEl.classList.add("light-theme");
+docEl.setAttribute("data-theme", "light");
 sandbox.HugurOpenUIHost.refreshAllThemes();
 assert.equal(uiRoot1.renderCount, 2);
 const secondRenderProps = renderedCalls[1].props;

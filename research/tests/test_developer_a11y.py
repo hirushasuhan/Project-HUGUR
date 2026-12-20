@@ -106,7 +106,12 @@ class TestDeveloperAccessibility(unittest.TestCase):
     def setUp(self) -> None:
         self.index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
         self.app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
-        self.style_css = (UI_DIR / "style.css").read_text(encoding="utf-8")
+        style_parts = [(UI_DIR / "style.css").read_text(encoding="utf-8")]
+        styles_dir = UI_DIR / "styles"
+        if styles_dir.is_dir():
+            for css_file in sorted(styles_dir.glob("*.css")):
+                style_parts.append(css_file.read_text(encoding="utf-8"))
+        self.style_css = "\n".join(style_parts)
         self.parser = _DeveloperMarkupParser()
         self.parser.feed(self.index_html)
 

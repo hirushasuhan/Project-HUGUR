@@ -26,6 +26,32 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  ui-stylelint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'tools/stylelint/package-lock.json'
+
+      - name: Install Stylelint (locked)
+        run: |
+          npm ci --prefix tools/stylelint
+
+      - name: Run Stylelint Design-Token Governance Check
+        run: |
+          ./tools/stylelint/node_modules/.bin/stylelint "desktop/ui/**/*.css"
+
+      - name: Run Stylelint Negative-Control Tests
+        run: |
+          python3 -m unittest tools/test_ui_stylelint_gate.py -v
+
   python-lint:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -139,6 +165,28 @@ jobs:
           python tools/check_threat_model_sync.py \
             --base "$PR_BASE_SHA" \
             --head "$PR_HEAD_SHA"
+
+  codeowners-parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
+
+      - name: Run CODEOWNERS Parity Gate Unit Tests (Negative Controls)
+        run: |
+          python tools/test_check_codeowners_parity.py -v
+
+      - name: Verify CODEOWNERS Security-Boundary Parity
+        run: |
+          python tools/check_codeowners_parity.py
 
   python-research:
     runs-on: windows-latest
@@ -681,7 +729,7 @@ jobs:
     name: ci-gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [python-lint, release-preflight, trust-root-guard, threat-model-sync, python-research, rust-core, linux-portability, packaging-ci]
+    needs: [ui-stylelint, python-lint, release-preflight, trust-root-guard, threat-model-sync, codeowners-parity, python-research, rust-core, linux-portability, packaging-ci]
     if: always()
     steps:
       - name: Verify all required CI jobs succeeded

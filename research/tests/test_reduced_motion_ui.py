@@ -19,10 +19,21 @@ RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 
 STYLE_CSS = REPO_ROOT / "desktop" / "ui" / "style.css"
+STYLES_DIR = REPO_ROOT / "desktop" / "ui" / "styles"
 SPLASH_HTML = REPO_ROOT / "desktop" / "ui" / "splash.html"
 DESKTOP_INDEX_HTML = REPO_ROOT / "desktop" / "ui" / "index.html"
 DESKTOP_APP_JS = REPO_ROOT / "desktop" / "ui" / "app.js"
 WEBSITE_INDEX_HTML = REPO_ROOT / "website" / "index.html"
+
+
+def _read_desktop_css() -> str:
+    """Return combined desktop CSS across style.css and modular styles/*.css."""
+    parts = [STYLE_CSS.read_text(encoding="utf-8")]
+    if STYLES_DIR.is_dir():
+        for css_file in sorted(STYLES_DIR.glob("*.css")):
+            parts.append(css_file.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
 
 REDUCED_MOTION_MEDIA_RE = re.compile(
     r"@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)\s*\{",
@@ -61,16 +72,16 @@ class TestReducedMotionStylesheets(unittest.TestCase):
     """Verify @media (prefers-reduced-motion: reduce) and attribute overrides."""
 
     def test_desktop_style_css_reduced_motion_and_attribute_overrides(self):
-        css = STYLE_CSS.read_text(encoding="utf-8")
-        match = REDUCED_MOTION_MEDIA_RE.search(css)
-        self.assertIsNotNone(
-            match,
-            "desktop/ui/style.css missing @media (prefers-reduced-motion: reduce)",
-        )
-        media_block = _extract_brace_block(css, match.end() - 1)
+        css = _read_desktop_css()
+        matches = list(REDUCED_MOTION_MEDIA_RE.finditer(css))
         self.assertTrue(
-            media_block,
-            "Unbalanced @media (prefers-reduced-motion: reduce) block in style.css",
+            matches,
+            "desktop/ui/style.css (and styles/*.css) missing @media (prefers-reduced-motion: reduce)",
+        )
+        media_block = "\n".join(_extract_brace_block(css, m.end() - 1) for m in matches)
+        self.assertTrue(
+            media_block.strip(),
+            "Unbalanced @media (prefers-reduced-motion: reduce) block in desktop CSS",
         )
 
         required_selectors = [
@@ -109,12 +120,16 @@ class TestReducedMotionStylesheets(unittest.TestCase):
 
     def test_splash_html_reduced_motion_and_aria_hidden(self):
         html = SPLASH_HTML.read_text(encoding="utf-8")
-        match = REDUCED_MOTION_MEDIA_RE.search(html)
+        splash_css = html
+        layout_css = STYLES_DIR / "layout.css"
+        if 'href="styles/layout.css' in html and layout_css.is_file():
+            splash_css = html + "\n" + layout_css.read_text(encoding="utf-8")
+        match = REDUCED_MOTION_MEDIA_RE.search(splash_css)
         self.assertIsNotNone(
             match,
-            "desktop/ui/splash.html missing @media (prefers-reduced-motion: reduce)",
+            "desktop/ui/splash.html (or linked styles/layout.css) missing @media (prefers-reduced-motion: reduce)",
         )
-        media_block = _extract_brace_block(html, match.end() - 1)
+        media_block = _extract_brace_block(splash_css, match.end() - 1)
         self.assertIn(".pulse-dot", media_block)
         self.assertIn("animation: none", media_block)
         self.assertIn(".progress-fill", media_block)
