@@ -3260,13 +3260,13 @@ const SLASH_COMMANDS = [
   { cmd: "/network", desc: "Show network adapters, IPv4, gateway, DNS & link speed", cat: "PC Diagnostics" },
   { cmd: "/battery", desc: "Show battery charge level, AC status & active Windows power plan", cat: "PC Diagnostics" },
   { cmd: "/processes", desc: "Show top running processes by RAM & CPU usage", cat: "PC Diagnostics" },
-  { cmd: "/ps", desc: "Run PowerShell command on host/project (read-only instant, mutating HITL approved)", cat: "Terminal" },
-  { cmd: "/cmd", desc: "Run CMD terminal command (read-only instant, general commands HITL approved)", cat: "Terminal" },
+  { cmd: "/ps", desc: "Run PowerShell command on host/project (read-only instant, changes require your approval)", cat: "Terminal" },
+  { cmd: "/cmd", desc: "Run CMD terminal command (read-only instant, general commands require your approval)", cat: "Terminal" },
   { cmd: "/github status", desc: "Inspect Git branch, modified files, ahead/behind & recent commits", cat: "GitHub" },
-  { cmd: "/github create repo", desc: "Create a new GitHub repository and connect origin remote (HITL confirmed)", cat: "GitHub" },
+  { cmd: "/github create repo", desc: "Create a new GitHub repository and connect origin remote (requires your approval)", cat: "GitHub" },
   { cmd: "/branch", desc: "Create and checkout a new Git branch (e.g. /branch feat/auth)", cat: "GitHub" },
-  { cmd: "/push", desc: "Push current branch commits to GitHub origin (HITL confirmed)", cat: "GitHub" },
-  { cmd: "/pull", desc: "Pull latest commits from GitHub origin (HITL confirmed)", cat: "GitHub" },
+  { cmd: "/push", desc: "Push current branch commits to GitHub origin (requires your approval)", cat: "GitHub" },
+  { cmd: "/pull", desc: "Pull latest commits from GitHub origin (requires your approval)", cat: "GitHub" },
   { cmd: "/ci", desc: "Check GitHub Actions CI/CD workflow runs & local workflow files", cat: "GitHub" },
   { cmd: "/pr", desc: "List or inspect GitHub Pull Requests for current repository", cat: "GitHub" },
   { cmd: "/deps", desc: "Run offline Dependency Doctor audit (requirements.txt, package.json)", cat: "Developer" },
@@ -3466,7 +3466,7 @@ function setupPcControlBar() {
         badge: "Desktop Control",
         badgeTone: "warn",
         message:
-          "HUGUR AI will be allowed to inspect Windows UI elements and control mouse/keyboard on your desktop.",
+          "HUGUR Studio will be allowed to inspect Windows UI elements and control mouse/keyboard on your desktop.",
         safety:
           "Safety: Outbound Send actions always pause for Approve & Send, and moving your mouse to the top-left corner (0,0) triggers an immediate emergency stop.",
         confirmText: "Enable PC Control",
@@ -7435,11 +7435,11 @@ function createNewChatSession(render = true) {
     <div class="message assistant welcome">
       <div class="msg-header">
         <span class="avatar-badge">HUGUR</span>
-        <span class="msg-author">HUGUR AI Assistant</span>
+        <span class="msg-author">HUGUR Studio Assistant</span>
         <span class="msg-time">Just now</span>
       </div>
       <div class="msg-body">
-        <p>Hello! I am your native <strong>HUGUR AI</strong> companion.</p>
+        <p>Hello! I am your native <strong>HUGUR Studio</strong> companion.</p>
         <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
       </div>
     </div>
@@ -7746,11 +7746,11 @@ function loadSessionMessages(session) {
       <div class="message assistant welcome">
         <div class="msg-header">
           <span class="avatar-badge">HUGUR</span>
-          <span class="msg-author">HUGUR AI Assistant</span>
+          <span class="msg-author">HUGUR Studio Assistant</span>
           <span class="msg-time">Just now</span>
         </div>
         <div class="msg-body">
-          <p>Hello! I am your native <strong>HUGUR AI</strong> companion.</p>
+          <p>Hello! I am your native <strong>HUGUR Studio</strong> companion.</p>
           <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
         </div>
       </div>
@@ -9074,7 +9074,7 @@ function setupChat() {
         <div class="message assistant welcome">
           <div class="msg-header">
             <span class="avatar-badge">HUGUR</span>
-            <span class="msg-author">HUGUR AI Assistant</span>
+            <span class="msg-author">HUGUR Studio Assistant</span>
             <span class="msg-time">Just now</span>
           </div>
           <div class="msg-body">
@@ -11884,7 +11884,7 @@ function appendAssistantPlaceholder(id, isTeam = false, options = {}) {
   msg.id = id;
   const title = isTeam ? "Autonomous AI Team (4 Roles)" : "HUGUR Assistant";
   const badge = isTeam ? "TEAM" : "HUGUR";
-  const statusNote = isTeam ? "Reviewing codebase, planning WBS & synthesizing code..." : "Thinking & grounding...";
+  const statusNote = isTeam ? "Reviewing codebase, building task plan & writing code..." : "Thinking & grounding...";
 
   msg.innerHTML = `
     <div class="msg-header">
@@ -15277,7 +15277,7 @@ function renderOfficeControlPanes(data) {
           `);
         });
       }
-      paraEl.innerHTML = rows.length > 0 ? rows.join("") : `<div class="text-xs text-muted">PARA memory stores durable project facts across sessions (~/.pai/virtual_office).</div>`;
+      paraEl.innerHTML = rows.length > 0 ? rows.join("") : `<div class="text-xs text-muted">Team Memory stores durable project facts across sessions in local app data.</div>`;
     }
   }
 }
@@ -15775,10 +15775,10 @@ function bindOfficeControlPlaneEvents() {
     const d = await res.json().catch(() => ({}));
     if (d.success) {
       if (bodyEl) bodyEl.value = "";
-      showToast("Saved sanitized note to PARA org memory.", "success", "PARA Memory");
+      showToast("Saved note to Team Memory.", "success", "Team Memory");
       fetchOfficeControlPlane();
     } else {
-      showToast(d.error || "Could not save PARA memory (secret guard active).", "error");
+      showToast(d.error || "Could not save to Team Memory (secret protection active).", "error");
     }
   });
 }
@@ -16886,7 +16886,7 @@ function renderTeamMessages(messages) {
   if (!messages || messages.length === 0) {
     _renderedFipaRunId = (_lastOfficeState && _lastOfficeState.run_id) || "";
     _renderedFipaMsgIds.clear();
-    teamActivityFeed.innerHTML = `<div class="text-muted feed-placeholder">Sprint completed without FIPA-ACL log.</div>`;
+    teamActivityFeed.innerHTML = `<div class="text-muted feed-placeholder">Sprint completed without agent activity log.</div>`;
     return;
   }
 
@@ -16937,8 +16937,8 @@ function renderTeamMessages(messages) {
 function renderDeliverableTab(tab) {
   if (tab === "plan") {
     let html = renderScrollableCodeRegion(
-      escapeHtml(currentDeliverables.plan || "No WBS plan generated yet."),
-      { label: "WBS plan deliverable" }
+      escapeHtml(currentDeliverables.plan || "No task plan generated yet."),
+      { label: "Task plan deliverable" }
     );
     const crit = currentDeliverables.critical_files || [];
     if (crit.length > 0) {
@@ -17089,7 +17089,7 @@ const MCP_PRESETS = {
     toolsets: "",
     read_only: true,
     lockdown_mode: true,
-    desc: "Remote Streamable HTTP / SSE MCP capability provider"
+    desc: "Remote tool server (HTTP/SSE)"
   },
   context7: {
     name: "context7-docs",
@@ -19270,7 +19270,7 @@ function setupFineTuneLab() {
       title: "Launch Local 4-bit QLoRA Training",
       badge: "Fine-Tune Lab",
       badgeTone: "warn",
-      message: "Start Unsloth QLoRA training inside isolated '~/.pai/finetune_venv'?",
+      message: "Start local fine-tuning inside the isolated local app data environment?",
       safety: "Executes only the curated, generated script in isolated venv with local GPU headroom.",
       confirmText: "Approve & Train",
       cancelText: "Cancel",
@@ -23890,10 +23890,10 @@ function setupHumanizerTool() {
 
     if (ecodEl) ecodEl.textContent = `${m.ecod_score ?? "--"} / ${m.copod_score ?? "--"}`;
     if (knnEl) knnEl.textContent = m.logprob_model
-      ? `Logprob Top-5: ${Math.round((m.logprob_top5_rate || 0) * 100)}% (${m.logprob_model})`
-      : `KNN Margin: ${m.knn_ai_margin ?? "--"}`;
+      ? `Model Predictability Top-5: ${Math.round((m.logprob_top5_rate || 0) * 100)}% (${m.logprob_model})`
+      : `Style Margin: ${m.knn_ai_margin ?? "--"}`;
     if (burstEl) burstEl.textContent = `CV ${m.burstiness_cv ?? "--"}`;
-    if (zippyEl) zippyEl.textContent = `ZipPy: ${m.zippy_entropy ?? "--"} | Tells: ${m.ai_tell_count ?? 0}`;
+    if (zippyEl) zippyEl.textContent = `Pattern Entropy: ${m.zippy_entropy ?? "--"} | Tells: ${m.ai_tell_count ?? 0}`;
 
     const sents = Array.isArray(report?.sentence_analysis) ? report.sentence_analysis : [];
     if (heatmapBox) {
@@ -24287,7 +24287,7 @@ function setupHumanizerTool() {
     }
     if (noteBar) {
       window.HugurA11y?.setStatusBanner?.(noteBar, { isError: false });
-      noteBar.textContent = "Running PyOD stylometry, ZipPy entropy & Ollama log-probability detector...";
+      noteBar.textContent = "Analyzing writing patterns, text entropy & local model predictability...";
     }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 90000);
@@ -24307,7 +24307,7 @@ function setupHumanizerTool() {
         const wm = data.watermark_stats?.total_removed || 0;
         noteBar.textContent = wm > 0
           ? `Warning: ${wm} hidden zero-width/tracking character(s) found in source text.`
-          : "Analyzed with PyOD ECOD/COPOD stylometry + ZipPy compression + Ollama logprobs.";
+          : "Analyzed with statistical pattern scoring, text entropy, and local model predictability.";
       }
       document.querySelector('.humanizer-subtab[data-hm-tab="heatmap"]')?.click();
     } catch (err) {
@@ -27555,8 +27555,8 @@ function openSoftwareUpdateModal() {
   const data = currentCachedUpdate || {};
   const targetVer = data.latest_version || data.target_version || "1.4.3";
   const currVer = data.current_version || window.__pai_active_version || "1.5.0-beta.4";
-  const relName = data.release_name || `HUGUR AI v${targetVer}`;
-  const relNotes = data.release_notes || `### What's New in HUGUR AI v${targetVer}\n\n- Tauri 2.0 Native Auto-Updater & background atomic swap\n- Memory-safe stateless reasoning engine\n- Real-time hardware telemetry and background download progress strip`;
+  const relName = data.release_name || `HUGUR Studio v${targetVer}`;
+  const relNotes = data.release_notes || `### What's New in HUGUR Studio v${targetVer}\n\n- Native desktop auto-updater & background atomic swap\n- Memory-safe stateless reasoning engine\n- Real-time hardware telemetry and background download progress strip`;
   const verifMode = data.verification_mode || (data.is_simulated ? "simulated" : "unverified");
   applyUpdateVerificationUI(verifMode, targetVer, false);
 
@@ -27662,7 +27662,7 @@ async function simulateSoftwareUpdateFlow() {
       const tag = document.getElementById("callout-version-tag");
       const notes = document.getElementById("callout-release-notes");
       if (tag) tag.textContent = `v${data.latest_version || "1.4.3"} Available (${data.release_name || "Preview Build"})`;
-      if (notes) notes.textContent = data.release_notes || "A new verified release is available for HUGUR AI.";
+      if (notes) notes.textContent = data.release_notes || "A new signed release is available for HUGUR Studio.";
     }
 
     openSoftwareUpdateModal();
