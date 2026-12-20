@@ -182,6 +182,73 @@ class TestDesktopAccessibility(unittest.TestCase):
         self.assertNotIn("messages-list", container_ids)
         self.assertIn('"messages-list"', self.app_js)
 
+    def test_chat_options_popover_and_deduplicated_header(self) -> None:
+        # Duplicate strategy bar and engine badge must remain removed
+        self.assertNotIn("virtual-models-bar", self.parsed.elements_by_id)
+        self.assertNotIn("chat-active-engine-badge", self.parsed.elements_by_id)
+
+        # Popover trigger and dialog attributes
+        self.assertIn("btn-chat-options", self.parsed.elements_by_id)
+        trigger_tag, trigger_attrs = self.parsed.elements_by_id["btn-chat-options"]
+        self.assertEqual(trigger_tag, "button")
+        self.assertEqual(trigger_attrs.get("aria-haspopup"), "dialog")
+        self.assertEqual(trigger_attrs.get("aria-expanded"), "false")
+        self.assertEqual(trigger_attrs.get("aria-controls"), "chat-options-popover")
+
+        self.assertIn("chat-options-popover", self.parsed.elements_by_id)
+        popover_tag, popover_attrs = self.parsed.elements_by_id["chat-options-popover"]
+        self.assertEqual(popover_tag, "div")
+        self.assertEqual(popover_attrs.get("role"), "dialog")
+        self.assertTrue(popover_attrs.get("aria-label", "").strip())
+
+        # Active chips container and badge exist
+        self.assertIn("chat-active-mode-chips", self.parsed.elements_by_id)
+        self.assertIn("chat-options-badge", self.parsed.elements_by_id)
+
+        # All 8 secondary controls live inside #chat-options-popover while #btn-pc-abort stays outside
+        popover_match = re.search(
+            r'<div id="chat-options-popover"[^>]*>.*?(?=</div>\s*</div>\s*</div>\s*</div>)',
+            self.index_html,
+            re.S,
+        )
+        self.assertIsNotNone(
+            popover_match, "Could not locate #chat-options-popover markup"
+        )
+        popover_html = popover_match.group(0)
+        for control_id in (
+            "toggle-internet",
+            "toggle-factcheck",
+            "chk-show-citations",
+            "chk-deep-think-mode",
+            "chk-chat-council-mode",
+            "chk-pc-control-mode",
+            "select-openui-mode",
+            "btn-distill-chat-session",
+        ):
+            self.assertIn(
+                f'id="{control_id}"',
+                popover_html,
+                f"Expected #{control_id} inside #chat-options-popover",
+            )
+        self.assertNotIn("toggle-team-mode", self.parsed.elements_by_id)
+        self.assertIn("btn-pc-abort", self.parsed.elements_by_id)
+        self.assertNotIn('id="btn-pc-abort"', popover_html)
+
+        # Fail-closed Local-Only defaults preserved on internet and fact-check toggles
+        _, internet_attrs = self.parsed.elements_by_id["toggle-internet"]
+        _, factcheck_attrs = self.parsed.elements_by_id["toggle-factcheck"]
+        self.assertNotIn("checked", internet_attrs)
+        self.assertNotIn("checked", factcheck_attrs)
+
+        # app.js wires popover lifecycle, safe chip rendering, and slash-command sync
+        for snippet in (
+            "setupChatOptionsPopover()",
+            "function closeChatOptionsPopover(",
+            "function syncChatOptionsUI()",
+            "closeChatOptionsPopover();",
+        ):
+            self.assertIn(snippet, self.app_js)
+
     def test_header_model_select_and_unified_popover_accessibility(self) -> None:
         tag, attrs = self.parsed.elements_by_id["header-model-select"]
         self.assertEqual(tag, "select")
@@ -1237,12 +1304,8 @@ vm.runInContext(bundle, ctx);
         )
         self.assertIn("AriaTabController.syncAriaCurrent(", self.app_js)
 
-        # Virtual strategy presets group and aria-pressed sync
-        self.assertIn("virtual-models-bar", self.parsed.elements_by_id)
-        _, vbar_attrs = self.parsed.elements_by_id["virtual-models-bar"]
-        self.assertEqual(vbar_attrs.get("role"), "group")
-        self.assertEqual(vbar_attrs.get("aria-label"), "AI strategy presets")
-        self.assertIn("AriaTabController.syncAriaPressed(", self.app_js)
+        # AriaTabController exposes syncAriaPressed helper (duplicate #virtual-models-bar removed)
+        self.assertIn("function syncAriaPressed(", self.app_js)
 
         # All four AriaTabController-managed subtab groups have static ARIA tab/tabpanel markup
         tab_groups = [
