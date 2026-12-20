@@ -31,6 +31,7 @@ import time
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 try:
@@ -547,6 +548,258 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
                 )
             finally:
                 conn.close()
+
+    def test_slow_ollama_probe_does_not_block_sse_snapshot_keepalive_or_memory(
+        self,
+    ) -> None:
+        """Negative control: a blocked/slow Ollama loopback probe must never stall SSE
+        snapshot, keepalive, or periodic memory delivery, and must emit truthful
+        pending -> fresh health state once the single-flight probe completes."""
+        probe_started = threading.Event()
+        release_probe = threading.Event()
+        probe_finished = threading.Event()
+        probe_calls = {"n": 0}
+        mem_calls = {"n": 0}
+
+        def _slow_ollama_probe(timeout: float = 0.5) -> bool:
+            probe_calls["n"] += 1
+            probe_started.set()
+            # Deterministic gate: remains blocked well past the SSE read timeout
+            # unless explicitly released after snapshot/keepalive/memory arrive.
+            # If SSE ever waited synchronously on this probe, the test fails
+            # deterministically with TimeoutError.
+            release_probe.wait(timeout=30.0)
+            probe_finished.set()
+            return True
+
+        def _dynamic_mem(*args, **kwargs):
+            mem_calls["n"] += 1
+            avail = 8192.0 if mem_calls["n"] == 1 else 6144.0
+            return {
+                "total_ram_mb": 16384.0,
+                "avail_ram_mb": avail,
+                "memory_load_pct": 50.0,
+                "page_avail_mb": avail,
+                "vram_mb": None,
+                "llama_running": False,
+                "ollama_loaded_models": [],
+                "active_engines": [],
+                "top_external_apps": [],
+            }
+
+        bridge_server._reset_ollama_probe_cache()
+        try:
+            with (
+                mock.patch.object(bridge_server, "_SSE_WAIT_SLICE_SEC", 0.05),
+                mock.patch.object(bridge_server, "_SSE_FG_KEEPALIVE_SEC", 0.15),
+                mock.patch.object(bridge_server, "_SSE_PERIODIC_REFRESH_SEC", 0.25),
+                mock.patch.object(
+                    bridge_server,
+                    "_check_ollama_online",
+                    side_effect=_slow_ollama_probe,
+                ),
+                # Isolate expensive host-dependent non-probe snapshot builders so
+                # this test deterministically exercises only the Ollama probe gate.
+                mock.patch.object(
+                    bridge_server, "is_vision_model_installed", return_value=False
+                ),
+                mock.patch.object(
+                    bridge_server, "is_model_vision_capable", return_value=False
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "_get_adaptive_budget",
+                    return_value=SimpleNamespace(num_ctx=16384),
+                ),
+                mock.patch.object(
+                    PAIBridgeHandler,
+                    "_build_team_status_payload",
+                    return_value={
+                        "success": True,
+                        "status": "idle",
+                        "tickets": {"tickets": []},
+                    },
+                ),
+                mock.patch.object(
+                    _update_manager, "get_status", return_value={"status": "idle"}
+                ),
+                mock.patch.object(
+                    bridge_server._cowork_orchestrator,
+                    "list_tasks",
+                    return_value=[],
+                ),
+                mock.patch.object(
+                    bridge_server.memory_optimizer,
+                    "get_memory_optimizer_status",
+                    side_effect=_dynamic_mem,
+                ),
+            ):
+                conn, resp = self._open_sse(
+                    "/api/events/stream?mode=foreground",
+                    headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+                )
+                try:
+                    self.assertEqual(resp.status, 200)
+                    ev_name, snap = _read_next_sse_event(resp, timeout=5.0)
+                    self.assertEqual(ev_name, "snapshot")
+                    self.assertFalse(
+                        release_probe.is_set(),
+                        "release_probe must still be unset when snapshot arrives",
+                    )
+                    self.assertFalse(
+                        probe_finished.is_set(),
+                        "Initial SSE snapshot must arrive while slow Ollama probe is still blocked",
+                    )
+                    health = snap["health"]
+                    self.assertTrue(health.get("bridge_ok"))
+                    self.assertFalse(health.get("ollama_online"))
+                    self.assertEqual(health.get("ollama_probe_state"), "pending")
+                    self.assertEqual(health.get("engine_status"), "checking")
+                    self.assertEqual(health.get("status"), "ready")
+                    self.assertTrue(
+                        probe_started.wait(timeout=2.0),
+                        "Expected single-flight background Ollama probe to start",
+                    )
+
+                    # While the Ollama probe is STILL blocked (release_probe unset),
+                    # keepalive and periodic memory events must arrive without stalling.
+                    saw_keepalive = False
+                    saw_memory = False
+                    deadline = time.monotonic() + 3.5
+                    ev_cur = "message"
+                    data_lines: list[str] = []
+                    while time.monotonic() < deadline and not (
+                        saw_keepalive and saw_memory
+                    ):
+                        raw = resp.fp.readline()
+                        if not raw:
+                            break
+                        line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                        if line == ": keepalive":
+                            saw_keepalive = True
+                            continue
+                        if line == "":
+                            if data_lines and ev_cur == "memory":
+                                saw_memory = True
+                            ev_cur = "message"
+                            data_lines = []
+                            continue
+                        if line.startswith("event:"):
+                            ev_cur = line[6:].strip()
+                        elif line.startswith("data:"):
+                            data_lines.append(line[5:].strip())
+
+                    self.assertTrue(
+                        saw_keepalive,
+                        "Expected : keepalive comment while Ollama probe is blocked",
+                    )
+                    self.assertTrue(
+                        saw_memory,
+                        "Expected periodic memory event while Ollama probe is blocked",
+                    )
+                    self.assertFalse(
+                        release_probe.is_set(),
+                        "release_probe must remain unset throughout keepalive/memory delivery",
+                    )
+                    self.assertFalse(
+                        probe_finished.is_set(),
+                        "Slow Ollama probe must still be blocked during keepalive/memory delivery",
+                    )
+                    self.assertEqual(
+                        probe_calls["n"],
+                        1,
+                        "Expected single-flight bound (only 1 in-flight Ollama probe)",
+                    )
+
+                    # Release the slow probe and verify truthful transition to ready/fresh.
+                    release_probe.set()
+                    self.assertTrue(
+                        probe_finished.wait(timeout=2.0),
+                        "Expected blocked Ollama probe to finish once released",
+                    )
+                    fresh_health = None
+                    health_deadline = time.monotonic() + 3.5
+                    while time.monotonic() < health_deadline:
+                        ev_next, payload_next = _read_next_sse_event(resp, timeout=3.0)
+                        if ev_next == "health":
+                            fresh_health = payload_next
+                            break
+                    self.assertIsNotNone(
+                        fresh_health,
+                        "Expected health SSE event after background Ollama probe completed",
+                    )
+                    self.assertTrue(fresh_health.get("ollama_online"))
+                    self.assertEqual(fresh_health.get("ollama_probe_state"), "fresh")
+                    self.assertEqual(fresh_health.get("engine_status"), "ready")
+                finally:
+                    release_probe.set()
+                    conn.close()
+        finally:
+            release_probe.set()
+            bridge_server._reset_ollama_probe_cache()
+
+    def test_ollama_probe_cache_freshness_and_fail_closed_expiry_policy(self) -> None:
+        """Verify pending, fresh, stale, and fail-closed expired transitions."""
+        bridge_server._reset_ollama_probe_cache()
+        try:
+            scheduled = {"n": 0}
+
+            def _fake_schedule(timeout: float = 0.5) -> bool:
+                scheduled["n"] += 1
+                return True
+
+            with mock.patch.object(
+                bridge_server,
+                "_schedule_ollama_probe_refresh",
+                side_effect=_fake_schedule,
+            ):
+                # 1. Cold cache -> pending (fail-closed False) + schedules 1 refresh
+                online, state = bridge_server._get_ollama_health_state(
+                    allow_blocking=False
+                )
+                self.assertFalse(online)
+                self.assertEqual(state, "pending")
+                self.assertEqual(scheduled["n"], 1)
+
+                # 2. Fresh cache -> returns cached True without scheduling refresh
+                now = time.monotonic()
+                with bridge_server._OLLAMA_PROBE_CACHE_LOCK:
+                    bridge_server._OLLAMA_PROBE_CACHE_VALUE = True
+                    bridge_server._OLLAMA_PROBE_CACHE_TS = now
+                online, state = bridge_server._get_ollama_health_state(
+                    allow_blocking=False
+                )
+                self.assertTrue(online)
+                self.assertEqual(state, "fresh")
+                self.assertEqual(scheduled["n"], 1)
+
+                # 3. Stale window -> returns cached True with state='stale' + schedules refresh
+                with bridge_server._OLLAMA_PROBE_CACHE_LOCK:
+                    bridge_server._OLLAMA_PROBE_CACHE_TS = (
+                        time.monotonic() - bridge_server._OLLAMA_PROBE_TTL_SEC - 1.0
+                    )
+                online, state = bridge_server._get_ollama_health_state(
+                    allow_blocking=False
+                )
+                self.assertTrue(online)
+                self.assertEqual(state, "stale")
+                self.assertEqual(scheduled["n"], 2)
+
+                # 4. Expired window -> fail-closed False with state='expired' + schedules refresh
+                with bridge_server._OLLAMA_PROBE_CACHE_LOCK:
+                    bridge_server._OLLAMA_PROBE_CACHE_TS = (
+                        time.monotonic()
+                        - bridge_server._OLLAMA_PROBE_STALE_MAX_SEC
+                        - 1.0
+                    )
+                online, state = bridge_server._get_ollama_health_state(
+                    allow_blocking=False
+                )
+                self.assertFalse(online)
+                self.assertEqual(state, "expired")
+                self.assertEqual(scheduled["n"], 3)
+        finally:
+            bridge_server._reset_ollama_probe_cache()
 
 
 class TestFrontendChatJobLifecycleJS(unittest.TestCase):
