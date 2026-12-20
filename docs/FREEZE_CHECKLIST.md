@@ -1,5 +1,15 @@
 # Release N+1 Freeze Checklist & Evaluation Window Guide
 
+## Current v1.5.4-beta.3 Candidate Pins (2026-12-20)
+
+These are the candidate pins for the new beta.3 release. They supersede the older v1.1.0-rc4 values for the current `tools/check_pins.py` and `tools/check_n_plus_1.py` audits. The v1.1.0-rc4 procedure below remains a historical record and must not be used to tag beta.3.
+
+- `core/` tree ID: `73992e8cf06b4cb42bf55184c05a29ae4a5b751a`
+- `research/` tree ID: `2f417c8fb9465e313e94d67762f0a25637fd0a5e`
+- `pai-core.exe` SHA-256: `6b355fc90e8a0fd1106b512d933303637ae80be494e7183a6ca32793ff3f59e8`
+
+The binary hash matches two independent Windows CI release binary artifacts after the deterministic MSVC linker setting ([run 50674849755](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/50674849755), [run 50675465719](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/50675465719)). Recheck the hash against the final beta.3 release build before publishing. Keep the `rel-1` private key offline.
+
 **Document ID:** `docs/FREEZE_CHECKLIST.md`  
 **Purpose:** Defines the exact sequence, verification commands, and operational procedures required to freeze Release Candidate `v1.1.0-rc4` and execute the 14-day N+1 Evaluation Window.  
 **Freeze Definition:** The "Freeze" is formally defined as the exact moment the git tag (e.g. `v1.1.0-rc4`) exists on the specific commit whose `research/` and `core/` tree IDs are recorded. From that moment forward, strictly NO code modifications to `research/` or `core/` may occur.

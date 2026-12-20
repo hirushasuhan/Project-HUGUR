@@ -34,7 +34,6 @@ if str(REPO_ROOT) not in sys.path:
 from packaging.build_payload import (  # noqa: E402
     DEFAULT_PLATFORM,
     DEFAULT_TAG,
-    EXPECTED_CORE_TREE,
     PINNED_PYTHON_VERSION,
     RC1_RESEARCH_TREE,
     SUPPORTED_PLATFORMS,
@@ -58,6 +57,8 @@ from packaging.build_payload import (  # noqa: E402
     verify_extracted_integrity,
     verify_tag_and_trees,
 )
+
+RC1_CORE_TREE = load_release_pins()["tags"][DEFAULT_TAG]["core_tree"]
 
 # Import research modules read-only for ADR-005 updater compatibility verification
 sys.path.insert(0, str(REPO_ROOT / "research"))
@@ -178,7 +179,7 @@ class TestBuildPayloadP1(unittest.TestCase):
         commit, core_tree, res_tree = verify_tag_and_trees(
             self.repo_root, tag=DEFAULT_TAG, expected_research_tree=RC1_RESEARCH_TREE
         )
-        self.assertEqual(core_tree, EXPECTED_CORE_TREE)
+        self.assertEqual(core_tree, RC1_CORE_TREE)
         self.assertEqual(res_tree, RC1_RESEARCH_TREE)
 
         # Hostile input: fake tag
@@ -191,9 +192,9 @@ class TestBuildPayloadP1(unittest.TestCase):
         commit, core_tree, res_tree = verify_tag_and_trees(
             self.repo_root,
             tag=DEFAULT_TAG,
-            expected_core_tree=EXPECTED_CORE_TREE,
+            expected_core_tree=RC1_CORE_TREE,
         )
-        self.assertEqual(core_tree, EXPECTED_CORE_TREE)
+        self.assertEqual(core_tree, RC1_CORE_TREE)
 
         # Hostile input: tampered expected core tree
         tampered_core = "0000000000000000000000000000000000000000"
@@ -366,7 +367,7 @@ class TestBuildPayloadP1(unittest.TestCase):
         self.assertEqual(manifest["platform"], DEFAULT_PLATFORM)
         self.assertEqual(manifest["version"], "1.0.0")
         self.assertTrue(len(manifest["constitution_sha256"]) == 64)
-        self.assertEqual(manifest["trees"]["core"], EXPECTED_CORE_TREE)
+        self.assertEqual(manifest["trees"]["core"], RC1_CORE_TREE)
         self.assertEqual(manifest["trees"]["research"], RC1_RESEARCH_TREE)
 
         files = manifest["files"]
@@ -471,7 +472,7 @@ class TestBuildPayloadP1(unittest.TestCase):
         self.assertEqual(verified.manifest.get("platform"), DEFAULT_PLATFORM)
         self.assertEqual(
             verified.manifest.get("trees"),
-            {"core": EXPECTED_CORE_TREE, "research": RC1_RESEARCH_TREE},
+            {"core": RC1_CORE_TREE, "research": RC1_RESEARCH_TREE},
         )
 
         # Positive control 2: public Updater.verify_release entry point (Finding BL: covers Rust core path).
@@ -490,7 +491,7 @@ class TestBuildPayloadP1(unittest.TestCase):
             self.assertEqual(verified_pub.manifest.get("platform"), DEFAULT_PLATFORM)
             self.assertEqual(
                 verified_pub.manifest.get("trees"),
-                {"core": EXPECTED_CORE_TREE, "research": RC1_RESEARCH_TREE},
+                {"core": RC1_CORE_TREE, "research": RC1_RESEARCH_TREE},
             )
         finally:
             pai_core_bridge.PAI_SHADOW_COMPARE = orig_sc

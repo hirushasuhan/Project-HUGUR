@@ -1,0 +1,5 @@
+# MSVC's PE linker otherwise records the current time in each release binary.
+# Keep the same release core bytes across CI builds so the freeze SHA-256 pin can
+# be checked against the final signed release artifact.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/Brepro"]
