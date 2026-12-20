@@ -2759,13 +2759,25 @@
     border: 1px solid var(--border-subtle);
     text-transform: uppercase;
   }
-  .mcp-tier-badge.official,
-  .mcp-tier-badge.verified,
-  .mcp-tier-badge.reference,
-  .mcp-tier-badge.native {
+  .mcp-tier-badge.official {
+    color: var(--accent-green);
+    border-color: var(--status-success-border);
+    background: var(--status-success-bg);
+  }
+  .mcp-tier-badge.verified {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+    background: var(--bg-card-hover);
+  }
+  .mcp-tier-badge.reference {
     color: var(--text-secondary);
-    border-color: var(--border-subtle);
-    background: var(--bg-elevated);
+    border-color: var(--border-frost);
+    background: var(--bg-surface);
+  }
+  .mcp-tier-badge.native {
+    color: var(--accent-amber);
+    border-color: var(--status-warn-border);
+    background: var(--status-warn-bg);
   }
   .mcp-star-badge {
     font-size: var(--text-2xs);
