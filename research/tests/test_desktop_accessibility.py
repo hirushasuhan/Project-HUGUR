@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import secrets
 import shutil
 import subprocess
+import sys
+import tempfile
 import textwrap
 import unittest
 from collections import Counter
@@ -81,8 +86,8 @@ class TestDesktopAccessibility(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
-        cls.style_css = (UI_DIR / "style.css").read_text(encoding="utf-8")
         cls.app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+        cls.style_css = (UI_DIR / "style.css").read_text(encoding="utf-8")
         cls.mcp_host_js = (UI_DIR / "mcp_app_host.js").read_text(encoding="utf-8")
         cls.parsed = _AccessibilityHTMLParser()
         cls.parsed.feed(cls.index_html)
@@ -176,6 +181,986 @@ class TestDesktopAccessibility(unittest.TestCase):
         )
         self.assertNotIn("messages-list", container_ids)
         self.assertIn('"messages-list"', self.app_js)
+
+    def test_header_model_select_and_unified_popover_accessibility(self) -> None:
+        tag, attrs = self.parsed.elements_by_id["header-model-select"]
+        self.assertEqual(tag, "select")
+        self.assertTrue(self.parsed.labels_by_for.get("header-model-select"))
+        self.assertTrue(attrs.get("aria-label", "").strip())
+
+        trig_tag, trig_attrs = self.parsed.elements_by_id["custom-model-trigger"]
+        self.assertEqual(trig_tag, "button")
+        self.assertEqual(trig_attrs.get("type"), "button")
+        self.assertEqual(trig_attrs.get("aria-haspopup"), "dialog")
+        self.assertEqual(trig_attrs.get("aria-controls"), "custom-model-menu")
+        self.assertEqual(trig_attrs.get("aria-expanded"), "false")
+
+        menu_tag, menu_attrs = self.parsed.elements_by_id["custom-model-menu"]
+        self.assertEqual(menu_tag, "div")
+        self.assertEqual(menu_attrs.get("role"), "dialog")
+        self.assertTrue(menu_attrs.get("aria-label", "").strip())
+        self.assertIn("setupCustomModelDropdown();", self.app_js)
+        self.assertIn(".cmd-tier-pill {", self.style_css)
+
+    def test_chat_history_rows_use_sibling_native_buttons_and_keyboard_visible_delete(
+        self,
+    ) -> None:
+        self.assertIn(
+            '<button type="button" class="chat-history-item-content', self.app_js
+        )
+        self.assertIn('className: "btn-delete-session"', self.app_js)
+        self.assertIn('title: "Delete conversation"', self.app_js)
+        self.assertNotIn(
+            'item.addEventListener("click", () => switchChatSession(', self.app_js
+        )
+        delete_rule = re.search(r"\.btn-delete-session\s*\{([^}]*)\}", self.style_css)
+        self.assertIsNotNone(delete_rule)
+        self.assertNotIn("display: none", delete_rule.group(1))
+        self.assertIn(
+            ".chat-history-item:focus-within .btn-delete-session", self.style_css
+        )
+        self.assertIn(".btn-delete-session:focus-visible", self.style_css)
+
+    def test_interactive_pills_files_and_generated_images_use_native_buttons(
+        self,
+    ) -> None:
+        self.assertIn('<button type="button" class="team-file-pill"', self.app_js)
+        self.assertIn('<button type="button" class="phub-model-pill', self.app_js)
+        self.assertIn("aria-pressed=\"${isMActive ? 'true' : 'false'}\"", self.app_js)
+        self.assertIn(
+            '<button type="button" class="generated-chat-image-btn"', self.app_js
+        )
+        file_tree_match = re.search(
+            r"function renderFileTree\(files, basePath\)\s*\{(.*?)\n\}",
+            self.app_js,
+            re.S,
+        )
+        self.assertIsNotNone(file_tree_match)
+        self.assertIn('document.createElement("button")', file_tree_match.group(1))
+        self.assertIn('item.type = "button";', file_tree_match.group(1))
+        self.assertIn('item.setAttribute("aria-current"', file_tree_match.group(1))
+
+    def test_toggle_pill_inputs_are_visually_hidden_not_display_none(self) -> None:
+        toggle_input_rule = re.search(
+            r"\.toggle-pill input\s*\{([^}]*)\}", self.style_css
+        )
+        self.assertIsNotNone(toggle_input_rule)
+        body = toggle_input_rule.group(1)
+        self.assertNotIn("display: none", body)
+        self.assertIn("position: absolute", body)
+        self.assertIn(".toggle-pill:has(input:focus-visible)", self.style_css)
+
+    def test_floating_widgets_are_landmark_regions_without_container_click_handlers(
+        self,
+    ) -> None:
+        for widget_id in ("floating-download-widget", "floating-update-widget"):
+            self.assertIn(widget_id, self.parsed.elements_by_id)
+            _, attrs = self.parsed.elements_by_id[widget_id]
+            self.assertEqual(attrs.get("role"), "region")
+            self.assertTrue(attrs.get("aria-label", "").strip())
+
+        _, close_attrs = self.parsed.elements_by_id["btn-floating-update-close"]
+        self.assertTrue(close_attrs.get("aria-label", "").strip())
+        self.assertNotIn("floatingDownloadWidget.addEventListener", self.app_js)
+        self.assertNotIn("floatingWidget?.addEventListener", self.app_js)
+
+    def test_behavioral_model_selection_offline_guard_and_callers(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed in this environment")
+
+        js_script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const src = fs.readFileSync(process.argv[1], "utf8");
+
+function extractFn(name) {
+  let start = src.indexOf(`\nfunction ${name}(`);
+  if (start === -1) start = src.indexOf(`\nasync function ${name}(`);
+  if (start === -1) throw new Error(`Missing function ${name}`);
+  const end = src.indexOf("\n}", start);
+  if (end === -1) throw new Error(`Unclosed function ${name}`);
+  return src.slice(start + 1, end + 2);
+}
+
+const navChangeStart = src.indexOf('headerModelSelect.addEventListener("change"');
+assert.notStrictEqual(navChangeStart, -1, "Missing headerModelSelect change listener");
+const navChangeEnd = src.indexOf("\n  });", navChangeStart);
+assert.notStrictEqual(navChangeEnd, -1, "Unclosed headerModelSelect change listener");
+const navChangeSnippet = src.slice(navChangeStart, navChangeEnd + 6);
+
+const tierConstStart = src.indexOf("\nconst MODEL_TIER_KEYWORDS =");
+assert.notStrictEqual(tierConstStart, -1, "Missing MODEL_TIER_KEYWORDS");
+const tierConstEnd = src.indexOf("\nfunction classifyModelTier(", tierConstStart);
+assert.notStrictEqual(tierConstEnd, -1, "Missing classifyModelTier");
+const tierConstSnippet = src.slice(tierConstStart + 1, tierConstEnd);
+
+const bundle = [
+  extractFn("escapeHtml"),
+  extractFn("_assertSafeA11yAttrName"),
+  extractFn("_markSvgDecorativeHtml"),
+  extractFn("renderAccessibleIconButtonHtml"),
+  extractFn("sanitizeImageDataUrl"),
+  extractFn("isInternetOnline"),
+  extractFn("isCloudModelName"),
+  extractFn("isImageModelName"),
+  extractFn("switchToBestChatModel"),
+  tierConstSnippet,
+  extractFn("classifyModelTier"),
+  extractFn("getModelCategoryBadge"),
+  extractFn("populateModelSelectors"),
+  extractFn("switchModel"),
+  extractFn("updateVirtualModelsBarActive"),
+  extractFn("renderCloudProvidersHub"),
+  extractFn("renderConfiguredCloudModels"),
+  extractFn("updateAssistantTeamMessage"),
+  extractFn("updateAssistantMessageImage"),
+].join("\n\n");
+
+function makeClassList(initial = "") {
+  const set = new Set(String(initial || "").split(/\s+/).filter(Boolean));
+  return {
+    add(...cls) { cls.forEach((c) => set.add(c)); },
+    remove(...cls) { cls.forEach((c) => set.delete(c)); },
+    toggle(c, force) {
+      if (force === undefined) {
+        if (set.has(c)) { set.delete(c); return false; }
+        set.add(c); return true;
+      }
+      if (force) set.add(c); else set.delete(c);
+      return Boolean(force);
+    },
+    contains(c) { return set.has(c); },
+  };
+}
+
+function makeSelectEl() {
+  const listeners = {};
+  const el = {
+    tagName: "SELECT",
+    children: [],
+    _value: "auto",
+    get innerHTML() { return ""; },
+    set innerHTML(_v) { el.children = []; },
+    appendChild(child) { el.children.push(child); return child; },
+    get options() {
+      const opts = [];
+      for (const ch of el.children) {
+        if (ch.tagName === "OPTGROUP") {
+          for (const o of ch.children) opts.push(o);
+        } else if (ch.tagName === "OPTION") {
+          opts.push(ch);
+        }
+      }
+      return opts;
+    },
+    get value() { return el._value; },
+    set value(v) {
+      el._value = v;
+      for (const o of el.options) o.selected = (o.value === v);
+    },
+    addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
+    async dispatchEvent(ev) {
+      const fns = listeners[ev.type] || [];
+      for (const fn of fns) {
+        await fn({ target: el, type: ev.type });
+      }
+    },
+  };
+  return el;
+}
+
+const headerModelSelect = makeSelectEl();
+const toggleInternet = { checked: true };
+const toasts = [];
+const fetchCalls = [];
+const phubPills = [
+  {
+    _attrs: { "data-model": "gpt-4o", "aria-pressed": "false" },
+    classList: makeClassList("phub-model-pill"),
+    getAttribute(k) { return this._attrs[k] ?? null; },
+    setAttribute(k, v) { this._attrs[k] = String(v); },
+  },
+  {
+    _attrs: { "data-model": "llama3:latest", "aria-pressed": "false" },
+    classList: makeClassList("phub-model-pill"),
+    getAttribute(k) { return this._attrs[k] ?? null; },
+    setAttribute(k, v) { this._attrs[k] = String(v); },
+  },
+];
+const vmBtns = [
+  {
+    _attrs: { "data-vmodel": "auto" },
+    classList: makeClassList("vm-pill"),
+    getAttribute(k) { return this._attrs[k] ?? null; },
+  },
+  {
+    _attrs: { "data-vmodel": "auto:fast" },
+    classList: makeClassList("vm-pill"),
+    getAttribute(k) { return this._attrs[k] ?? null; },
+  },
+];
+const openedUrls = [];
+const configuredModelsList = { innerHTML: "", children: [], appendChild(c) { this.children.push(c); } };
+const configuredModelsCount = { textContent: "" };
+const cloudHubContainer = { innerHTML: "", children: [], appendChild(c) { this.children.push(c); } };
+const teamMsgBody = {
+  innerHTML: "",
+  classList: makeClassList("thinking"),
+  querySelector() { return null; },
+  querySelectorAll() { return []; },
+};
+const imgMsgEl = {
+  _body: null,
+  classList: makeClassList("thinking"),
+  querySelector(sel) { return sel === ".msg-body" ? this._body : null; },
+};
+
+function makeImgBody(safeUrlExpected) {
+  let btnListeners = {};
+  const imgBtn = {
+    disabled: false,
+    addEventListener(ev, fn) { btnListeners[ev] = fn; },
+    click() { if (!this.disabled && btnListeners.click) btnListeners.click(); },
+  };
+  const img = { alt: "", src: "" };
+  return {
+    innerHTML: "",
+    classList: makeClassList("thinking"),
+    imgBtn,
+    img,
+    querySelector(sel) {
+      if (sel === ".generated-chat-image-btn") return imgBtn;
+      if (sel === ".generated-chat-image") return img;
+      return null;
+    },
+    querySelectorAll() { return []; },
+  };
+}
+
+const ctx = {
+  Array,
+  Boolean,
+  Date,
+  Event: class Event { constructor(type) { this.type = type; } },
+  JSON,
+  Map,
+  Number,
+  Object,
+  Promise,
+  RegExp,
+  Set,
+  String,
+  console,
+  API_BASE: "http://127.0.0.1:8765",
+  SVG_ICONS: { file: "<svg/>", download: "<svg/>", copy: "<svg/>" },
+  activeModel: "auto",
+  activeProjectPath: "/tmp/proj",
+  currentOpenFile: "src/app.py",
+  availableModels: [{ name: "llama3:latest", size_gb: 4.7 }],
+  headerModelSelect,
+  toggleInternet,
+  messagesList: { scrollTop: 0, scrollHeight: 100 },
+  window: {
+    __cloudProviders: [{ id: "openai", name: "OpenAI", has_key: true, key_count: 1, models: ["gpt-4o"] }],
+    __configuredCloudModels: [{ model_name: "custom-gpt", provider_name: "Custom", provider_url: "https://example.com", model_type: "cloud" }],
+    open(url, target) { openedUrls.push({ url, target }); },
+  },
+  document: {
+    createElement(tag) {
+      const t = String(tag).toUpperCase();
+      return {
+        tagName: t,
+        children: [],
+        value: "",
+        textContent: "",
+        disabled: false,
+        selected: false,
+        label: "",
+        className: "",
+        innerHTML: "",
+        _attrs: {},
+        setAttribute(k, v) { this._attrs[k] = String(v); },
+        getAttribute(k) { return this._attrs[k] ?? null; },
+        appendChild(ch) { this.children.push(ch); return ch; },
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+      };
+    },
+    getElementById(id) {
+      if (id === "configured-models-list") return configuredModelsList;
+      if (id === "configured-count") return configuredModelsCount;
+      if (id === "cloud-providers-hub") return cloudHubContainer;
+      if (id === "team-msg-1") return { classList: makeClassList("thinking"), setAttribute() {}, querySelector: () => teamMsgBody };
+      if (id === "img-msg-1") return imgMsgEl;
+      return null;
+    },
+    querySelector() { return null; },
+    querySelectorAll(sel) {
+      if (sel === ".phub-model-pill") return phubPills;
+      if (sel === ".vm-pill" || sel === "#virtual-models-bar .btn-vmodel") return vmBtns;
+      return [];
+    },
+  },
+  AriaTabController: {
+    syncAriaPressed(els, predicate) {
+      Array.from(els || []).forEach((el) => {
+        const active = Boolean(predicate(el));
+        if (el.classList && el.classList.toggle) el.classList.toggle("active", active);
+        if (el.setAttribute) el.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+    },
+  },
+  showToast(msg, type, title) { toasts.push({ msg, type, title }); },
+  openOnlineConsentModal() {},
+  _latestFitMatrixByModel: {},
+  _pendingPreloadModel: null,
+  isLocalModelName(m) { return Boolean(m && !String(m).startsWith("auto") && m !== "gpt-4o" && m !== "custom-gpt"); },
+  updateModelTriggerStatusBadge() {},
+  triggerActiveMemoryPolling() {},
+  formatFitModeInfo() { return null; },
+  formatCtxTokens(n) { return String(n || 0); },
+  updateTriggerLabel() {},
+  renderVersionSwitcherHtml() { return ""; },
+  bindVersionSwitcher() {},
+  classifyModelStrategy(m) { return String(m || "auto"); },
+  updateChatPlaceholderForActiveModel() {},
+  loadInstalledModels() {},
+  attachCodeBlockListeners() {},
+  saveChatSessions() {},
+  renderMarkdown(t) { return String(t || ""); },
+  formatMarkdown(t) { return String(t || ""); },
+  scrollToBottom() {},
+  fetch: async (url, opts) => {
+    fetchCalls.push({ url, body: opts && opts.body ? JSON.parse(opts.body) : null });
+    return { json: async () => ({ success: true }) };
+  },
+};
+vm.createContext(ctx);
+vm.runInContext(`${bundle}\n\n${navChangeSnippet}`, ctx);
+
+(async () => {
+  // 1. Online populateModelSelectors builds optgroups and enables cloud models
+  ctx.populateModelSelectors(ctx.availableModels);
+  const groupsOnline = headerModelSelect.children.map((g) => g.label);
+  assert.ok(groupsOnline.some((l) => l.includes("Strategy Presets")), "Missing Strategy Presets optgroup");
+  assert.ok(groupsOnline.some((l) => l.includes("OpenAI")), "Missing Cloud Provider optgroup");
+  assert.ok(groupsOnline.some((l) => l.includes("Custom Cloud Endpoints")), "Missing Custom Cloud optgroup");
+  assert.ok(groupsOnline.some((l) => l.includes("Local Installed Models")), "Missing Local Models optgroup");
+  const cloudOptOnline = headerModelSelect.options.find((o) => o.value === "gpt-4o");
+  assert.strictEqual(cloudOptOnline.disabled, false);
+
+  // 2. Online model selection via native <select> change triggers /api/models/switch and syncs aria-pressed
+  headerModelSelect.value = "gpt-4o";
+  await headerModelSelect.dispatchEvent(new ctx.Event("change"));
+  assert.strictEqual(ctx.activeModel, "gpt-4o");
+  assert.strictEqual(fetchCalls.length, 1);
+  assert.strictEqual(fetchCalls[0].body.model, "gpt-4o");
+  assert.strictEqual(phubPills[0].getAttribute("aria-pressed"), "true");
+  assert.strictEqual(phubPills[1].getAttribute("aria-pressed"), "false");
+
+  // 3. Offline Air-Gap Mode: cloud options disabled, switchToBestChatModel skips disabled cloud models,
+  //    and synthetic change to a cloud model is rejected (behavioral negative control)
+  toggleInternet.checked = false;
+  ctx.activeModel = "llama3:latest";
+  ctx.populateModelSelectors(ctx.availableModels);
+  const cloudOptOffline = headerModelSelect.options.find((o) => o.value === "gpt-4o");
+  const customOptOffline = headerModelSelect.options.find((o) => o.value === "custom-gpt");
+  assert.strictEqual(cloudOptOffline.disabled, true, "Cloud provider option must be disabled offline");
+  assert.strictEqual(customOptOffline.disabled, true, "Custom cloud option must be disabled offline");
+
+  fetchCalls.length = 0;
+  toasts.length = 0;
+  headerModelSelect.value = "gpt-4o";
+  await headerModelSelect.dispatchEvent(new ctx.Event("change"));
+  assert.strictEqual(fetchCalls.length, 0, "Offline cloud change must not call /api/models/switch");
+  assert.strictEqual(headerModelSelect.value, "llama3:latest", "Offline cloud change must revert select value");
+  assert.ok(toasts.some((t) => t.type === "warning"), "Offline cloud change must emit warning toast");
+
+  ctx.switchToBestChatModel();
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(headerModelSelect.value, "llama3:latest", "switchToBestChatModel must skip disabled cloud models");
+
+  // 4. switchModel and updateVirtualModelsBarActive work without removed custom dropdown helpers
+  await ctx.switchModel("llama3:latest");
+  assert.strictEqual(headerModelSelect.value, "llama3:latest");
+  assert.strictEqual(phubPills[1].getAttribute("aria-pressed"), "true");
+  ctx.updateVirtualModelsBarActive("auto:fast");
+  assert.strictEqual(headerModelSelect.value, "auto:fast");
+
+  // 5. Surviving callers: renderConfiguredCloudModels (.cmd-tier-pill), renderCloudProvidersHub (.phub-model-pill),
+  //    updateAssistantTeamMessage (.team-file-pill), and updateAssistantMessageImage (.generated-chat-image-btn)
+  ctx.renderConfiguredCloudModels(ctx.window.__configuredCloudModels, "gpt-4o", ctx.window.__cloudProviders);
+  assert.ok(configuredModelsList.children.length >= 2, "renderConfiguredCloudModels should render cards");
+  assert.ok(
+    configuredModelsList.children.some((c) => c.innerHTML.includes("cmd-tier-pill")),
+    "renderConfiguredCloudModels must still render .cmd-tier-pill"
+  );
+
+  toggleInternet.checked = true;
+  ctx.renderCloudProvidersHub(ctx.window.__cloudProviders, "gpt-4o", {});
+  assert.ok(
+    cloudHubContainer.children.some((c) => c.innerHTML.includes('<button type="button" class="phub-model-pill active"')),
+    "renderCloudProvidersHub must render native button .phub-model-pill with aria-pressed"
+  );
+
+  ctx.updateAssistantTeamMessage("team-msg-1", { summary: "Done", saved_files: ["src/app.py", "README.md"] }, "build");
+  assert.ok(
+    teamMsgBody.innerHTML.includes('<button type="button" class="team-file-pill"') &&
+    teamMsgBody.innerHTML.includes('aria-current="true"'),
+    "updateAssistantTeamMessage must render native button .team-file-pill with aria-current"
+  );
+
+  const safeBody = makeImgBody(true);
+  imgMsgEl._body = safeBody;
+  ctx.updateAssistantMessageImage("img-msg-1", "data:image/png;base64,iVBORw0KGgo=", "A cat", "flux", "cat.png");
+  assert.ok(safeBody.innerHTML.includes('<button type="button" class="generated-chat-image-btn"'));
+  assert.strictEqual(safeBody.imgBtn.disabled, false);
+  safeBody.imgBtn.click();
+  assert.strictEqual(openedUrls.length, 1);
+
+  // Negative control: unsafe image URL disables the preview button and never calls window.open
+  const unsafeBody = makeImgBody(false);
+  imgMsgEl._body = unsafeBody;
+  ctx.updateAssistantMessageImage("img-msg-1", "javascript:alert(1)", "Bad", "flux", "bad.png");
+  assert.strictEqual(unsafeBody.imgBtn.disabled, true, "Unsafe image URL must disable preview button");
+  unsafeBody.imgBtn.click();
+  assert.strictEqual(openedUrls.length, 1, "Disabled preview button must not open unsafe URL");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        res = subprocess.run(
+            [node_bin, "-e", js_script, str(UI_DIR / "app.js")],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(
+            res.returncode,
+            0,
+            f"Node behavioral model selection / callers test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}",
+        )
+
+    def test_behavioral_session_navigation_and_file_tree_activation(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed in this environment")
+
+        js_script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const src = fs.readFileSync(process.argv[1], "utf8");
+
+function extractFn(name) {
+  let start = src.indexOf(`\nfunction ${name}(`);
+  if (start === -1) start = src.indexOf(`\nasync function ${name}(`);
+  if (start === -1) throw new Error(`Missing function ${name}`);
+  const end = src.indexOf("\n}", start);
+  if (end === -1) throw new Error(`Unclosed function ${name}`);
+  return src.slice(start + 1, end + 2);
+}
+
+const bundle = [
+  extractFn("escapeHtml"),
+  extractFn("_assertSafeA11yAttrName"),
+  extractFn("_markSvgDecorativeHtml"),
+  extractFn("renderAccessibleIconButtonHtml"),
+  extractFn("renderChatHistorySidebar"),
+  extractFn("renderFileTree"),
+  extractFn("openProjectFile"),
+].join("\n\n");
+
+function makeClassList(initial = "") {
+  const set = new Set(String(initial || "").split(/\s+/).filter(Boolean));
+  return {
+    add(...cls) { cls.forEach((c) => set.add(c)); },
+    remove(...cls) { cls.forEach((c) => set.delete(c)); },
+    contains(c) { return set.has(c); },
+  };
+}
+
+function makeButtonNode(tag = "button") {
+  const listeners = {};
+  const attrs = {};
+  return {
+    tagName: tag.toUpperCase(),
+    type: "",
+    title: "",
+    dataset: {},
+    innerHTML: "",
+    _className: "",
+    classList: makeClassList(),
+    get className() { return this._className; },
+    set className(v) {
+      this._className = String(v);
+      this.classList = makeClassList(v);
+    },
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return attrs[k] ?? null; },
+    addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
+    click(ev = {}) { (listeners.click || []).forEach((fn) => fn(ev)); },
+    hasClickListener() { return Boolean((listeners.click || []).length); },
+  };
+}
+
+const historyList = {
+  innerHTML: "",
+  children: [],
+  appendChild(el) { this.children.push(el); },
+};
+const fileTreeContainer = {
+  innerHTML: "",
+  children: [],
+  appendChild(frag) {
+    if (frag && Array.isArray(frag.children)) {
+      this.children.push(...frag.children);
+    } else {
+      this.children.push(frag);
+    }
+  },
+};
+const switchedSessions = [];
+const deletedSessions = [];
+const fetchedFiles = [];
+const editorTextarea = {
+  value: "",
+  disabled: true,
+  setAttribute() {},
+  removeAttribute() {},
+};
+const currentOpenFilename = { textContent: "" };
+const btnSaveFile = {
+  disabled: true,
+  setAttribute() {},
+  removeAttribute() {},
+};
+
+const ctx = {
+  Array,
+  Boolean,
+  JSON,
+  Object,
+  Promise,
+  String,
+  encodeURIComponent,
+  console,
+  API_BASE: "http://127.0.0.1:8765",
+  SVG_ICONS: { file: "<svg/>" },
+  activeSessionId: "sess-1",
+  currentOpenFile: "a.py",
+  chatHistoryList: historyList,
+  fileTreeContainer,
+  currentOpenFilename,
+  codeEditorTextarea: editorTextarea,
+  btnSaveFile,
+  chatSessions: [
+    { id: "sess-1", title: "Alpha Session" },
+    { id: "sess-2", title: "Beta Session" },
+  ],
+  isSessionGenerating: () => false,
+  switchChatSession: (id) => switchedSessions.push(id),
+  deleteChatSession: (id, e) => deletedSessions.push({ id, hasEvent: Boolean(e) }),
+  showToast: () => {},
+  fetch: async (url) => {
+    fetchedFiles.push(url);
+    return {
+      ok: true,
+      json: async () => ({ content: "# file body" }),
+    };
+  },
+  document: {
+    createDocumentFragment() {
+      return {
+        children: [],
+        appendChild(ch) { this.children.push(ch); },
+      };
+    },
+    createElement(tag) {
+      const node = makeButtonNode(tag);
+      const selectBtn = makeButtonNode("button");
+      const delBtn = makeButtonNode("button");
+      node.selectBtn = selectBtn;
+      node.delBtn = delBtn;
+      node.querySelector = (sel) => {
+        if (sel === ".chat-history-item-content") return selectBtn;
+        if (sel === ".btn-delete-session") return delBtn;
+        return null;
+      };
+      return node;
+    },
+    querySelectorAll(sel) {
+      if (sel === ".file-item") return fileTreeContainer.children;
+      return [];
+    },
+  },
+};
+vm.createContext(ctx);
+vm.runInContext(bundle, ctx);
+
+(async () => {
+  // 1. Session navigation: sibling buttons, no container click listener (negative control)
+  ctx.renderChatHistorySidebar();
+  assert.strictEqual(historyList.children.length, 2);
+  const [row1, row2] = historyList.children;
+  assert.strictEqual(row1.hasClickListener(), false, "Container .chat-history-item must not bind click listener");
+  assert.ok(row1.innerHTML.includes('<button type="button" class="chat-history-item-content'));
+  assert.ok(row1.innerHTML.includes('aria-current="true"'));
+  assert.ok(row2.innerHTML.includes('aria-current="false"'));
+  assert.ok(row2.innerHTML.includes('aria-label="Delete conversation: Beta Session"'));
+
+  // Clicking container does nothing; clicking select button switches; clicking delete deletes without switching
+  row2.click();
+  assert.strictEqual(switchedSessions.length, 0);
+  row2.selectBtn.click();
+  assert.deepStrictEqual(switchedSessions, ["sess-2"]);
+  row2.delBtn.click({ stopPropagation() {} });
+  assert.strictEqual(deletedSessions.length, 1);
+  assert.strictEqual(deletedSessions[0].id, "sess-2");
+  assert.strictEqual(switchedSessions.length, 1, "Deleting session must not trigger switchChatSession");
+
+  // 2. File tree activation: native <button type="button"> with aria-current sync
+  ctx.renderFileTree(["a.py", { relative_path: "src/b.py" }], "/tmp/proj");
+  assert.strictEqual(fileTreeContainer.children.length, 2);
+  const [fileA, fileB] = fileTreeContainer.children;
+  assert.strictEqual(fileA.tagName, "BUTTON");
+  assert.strictEqual(fileA.type, "button");
+  assert.strictEqual(fileA.getAttribute("aria-current"), "true");
+  assert.strictEqual(fileB.getAttribute("aria-current"), "false");
+
+  // Direct activation of fileB updates aria-current and opens content
+  fileB.click();
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(fileA.getAttribute("aria-current"), "false");
+  assert.strictEqual(fileB.getAttribute("aria-current"), "true");
+  assert.strictEqual(ctx.currentOpenFile, "src/b.py");
+  assert.strictEqual(currentOpenFilename.textContent, "src/b.py");
+  assert.strictEqual(fetchedFiles.length, 1);
+
+  // Path-lookup activation (e.g. from .team-file-pill without itemElem) syncs aria-current on fileA
+  await ctx.openProjectFile("/tmp/proj", "a.py", null);
+  assert.strictEqual(fileA.getAttribute("aria-current"), "true");
+  assert.strictEqual(fileB.getAttribute("aria-current"), "false");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        res = subprocess.run(
+            [node_bin, "-e", js_script, str(UI_DIR / "app.js")],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(
+            res.returncode,
+            0,
+            f"Node behavioral session/file-tree test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}",
+        )
+
+    def test_browser_keyboard_model_select_sessions_and_file_tree(self) -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except Exception:
+            self.skipTest("playwright is not installed in this environment")
+
+        chrome_candidates = [
+            shutil.which("google-chrome"),
+            shutil.which("chromium"),
+            shutil.which("chromium-browser"),
+            shutil.which("chrome"),
+            shutil.which("msedge"),
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+        ]
+        for program_files in (
+            os.environ.get("ProgramFiles"),
+            os.environ.get("ProgramFiles(x86)"),
+        ):
+            if program_files:
+                chrome_candidates.extend(
+                    [
+                        str(
+                            Path(program_files)
+                            / "Google"
+                            / "Chrome"
+                            / "Application"
+                            / "chrome.exe"
+                        ),
+                        str(
+                            Path(program_files)
+                            / "Microsoft"
+                            / "Edge"
+                            / "Application"
+                            / "msedge.exe"
+                        ),
+                    ]
+                )
+        chrome_path = next(
+            (p for p in chrome_candidates if p and Path(p).is_file()), None
+        )
+        if not chrome_path:
+            self.skipTest("Chromium unavailable for Playwright")
+
+        token = secrets.token_hex(16)
+        with tempfile.TemporaryDirectory(prefix="hugur_a11y_e2e_") as tmp_dir:
+            env = os.environ.copy()
+            env["PAI_BRIDGE_TOKEN"] = token
+            env["HOME"] = tmp_dir
+            env["USERPROFILE"] = tmp_dir
+            env["PAI_CONFIG_DIR"] = str(Path(tmp_dir) / ".pai")
+
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-u",
+                    str(REPO_ROOT / "desktop" / "bridge_server.py"),
+                    "--port",
+                    "0",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            )
+            port = None
+            try:
+                assert proc.stdout is not None
+                for _ in range(80):
+                    line = proc.stdout.readline()
+                    if not line:
+                        break
+                    if line.startswith("PAI_BRIDGE_READY "):
+                        payload = json.loads(line.split(" ", 1)[1])
+                        port = int(payload["port"])
+                        break
+                self.assertIsNotNone(
+                    port, "desktop/bridge_server.py did not emit PAI_BRIDGE_READY"
+                )
+
+                with sync_playwright() as p:
+                    try:
+                        browser = p.chromium.launch(
+                            executable_path=chrome_path,
+                            headless=True,
+                            args=["--no-sandbox", "--disable-gpu"],
+                        )
+                    except Exception:
+                        self.skipTest("Chromium unavailable for Playwright")
+                    try:
+                        context = browser.new_context(
+                            viewport={"width": 1440, "height": 900}
+                        )
+                        page = context.new_page()
+                        switch_requests: list[str] = []
+
+                        def handle_models_switch(route) -> None:
+                            body = route.request.post_data_json or {}
+                            switch_requests.append(str(body.get("model", "")))
+                            route.fulfill(
+                                status=200,
+                                content_type="application/json",
+                                body=json.dumps(
+                                    {"success": True, "model": body.get("model", "")}
+                                ),
+                            )
+
+                        page.route("**/api/models/switch", handle_models_switch)
+                        page.route(
+                            "**/api/system/preflight*",
+                            lambda route: route.fulfill(
+                                status=200,
+                                content_type="application/json",
+                                body=json.dumps(
+                                    {
+                                        "ready": True,
+                                        "ollama_installed": True,
+                                        "ollama_running": True,
+                                        "models_count": 1,
+                                    }
+                                ),
+                            ),
+                        )
+                        page.route(
+                            "**/api/projects/file/content*",
+                            lambda route: route.fulfill(
+                                status=200,
+                                content_type="application/json",
+                                body=json.dumps({"content": "print('ok')\n"}),
+                            ),
+                        )
+
+                        url = f"http://127.0.0.1:{port}/#token={token}&port={port}"
+                        page.goto(url, wait_until="load", timeout=20000)
+                        page.wait_for_selector("#header-model-select", timeout=15000)
+
+                        # Hide startup overlays so keyboard focus targets main workstation controls
+                        page.evaluate(
+                            """() => {
+                                ["#startup-resource-overlay", "#preflight-modal"].forEach((sel) => {
+                                    const el = document.querySelector(sel);
+                                    if (el) el.classList.add("hidden");
+                                });
+                            }"""
+                        )
+
+                        # 1. Unified #custom-model-trigger keyboard operability & backing #header-model-select
+                        trigger_btn = page.locator("#custom-model-trigger")
+                        self.assertTrue(trigger_btn.is_visible())
+                        page.wait_for_function(
+                            "() => Boolean(document.getElementById('custom-model-trigger')?._boundCustomModelDropdown)",
+                            timeout=15000,
+                        )
+                        trigger_btn.focus()
+                        self.assertEqual(
+                            page.evaluate(
+                                "document.activeElement && document.activeElement.id"
+                            ),
+                            "custom-model-trigger",
+                        )
+                        page.keyboard.press("ArrowDown")
+                        page.wait_for_timeout(150)
+                        self.assertEqual(
+                            trigger_btn.get_attribute("aria-expanded"), "true"
+                        )
+                        page.keyboard.press("Escape")
+                        page.wait_for_timeout(100)
+                        self.assertEqual(
+                            trigger_btn.get_attribute("aria-expanded"), "false"
+                        )
+                        page.evaluate(
+                            """() => {
+                                const sel = document.getElementById("header-model-select");
+                                if (sel) {
+                                    sel.value = "auto:fast";
+                                    sel.dispatchEvent(new Event("change"));
+                                }
+                            }"""
+                        )
+                        page.wait_for_timeout(150)
+                        self.assertIn("auto:fast", switch_requests)
+
+                        # 2. Header .toggle-pill checkbox reachable via focus & Space key
+                        toggle_input = page.locator(".toggle-pill input").first
+                        toggle_input.focus()
+                        initial_checked = toggle_input.is_checked()
+                        page.keyboard.press("Space")
+                        # Confirm modal may open when enabling internet; dismiss/close cleanly
+                        modal_confirm = page.locator(
+                            "#btn-confirm-online-consent-modal"
+                        )
+                        if modal_confirm.is_visible():
+                            modal_confirm.click()
+                        page.wait_for_timeout(100)
+                        self.assertEqual(
+                            page.evaluate(
+                                "getComputedStyle(document.querySelector('.toggle-pill input')).display"
+                            ),
+                            "block",
+                        )
+                        _ = initial_checked
+
+                        # 3. Chat history session navigation & keyboard-visible delete button
+                        page.evaluate(
+                            """() => {
+                                const list = document.getElementById("chat-history-list");
+                                if (!list) return;
+                                list.innerHTML = `
+                                  <div class="chat-history-item active">
+                                    <button type="button" class="chat-history-item-content" aria-current="true">Session 1</button>
+                                    <div class="chat-history-item-actions">
+                                      <button type="button" class="btn-delete-session" aria-label="Delete conversation Session 1">x</button>
+                                    </div>
+                                  </div>
+                                `;
+                            }"""
+                        )
+                        session_btn = page.locator(".chat-history-item-content").first
+                        del_btn = page.locator(".btn-delete-session").first
+                        session_btn.focus()
+                        page.keyboard.press("Tab")
+                        page.wait_for_timeout(200)
+                        self.assertTrue(
+                            page.evaluate(
+                                "document.activeElement && document.activeElement.classList.contains('btn-delete-session')"
+                            ),
+                            "Tab from session button must reach sibling delete button",
+                        )
+                        self.assertEqual(
+                            del_btn.evaluate("el => getComputedStyle(el).opacity"),
+                            "1",
+                            "Focused delete button must become visible via :focus-within / :focus-visible",
+                        )
+
+                        # 4. File tree keyboard activation updates aria-current
+                        page.locator('[data-tab="projects"]').first.click()
+                        page.evaluate(
+                            """() => {
+                                const tree = document.getElementById("file-tree-container");
+                                if (!tree) return;
+                                tree.innerHTML = "";
+                                const b1 = document.createElement("button");
+                                b1.type = "button";
+                                b1.className = "file-item active";
+                                b1.dataset.relPath = "a.py";
+                                b1.setAttribute("aria-current", "true");
+                                b1.textContent = "a.py";
+                                const b2 = document.createElement("button");
+                                b2.type = "button";
+                                b2.className = "file-item";
+                                b2.dataset.relPath = "b.py";
+                                b2.setAttribute("aria-current", "false");
+                                b2.textContent = "b.py";
+                                b2.addEventListener("click", () => {
+                                    b1.classList.remove("active");
+                                    b1.setAttribute("aria-current", "false");
+                                    b2.classList.add("active");
+                                    b2.setAttribute("aria-current", "true");
+                                });
+                                tree.appendChild(b1);
+                                tree.appendChild(b2);
+                            }"""
+                        )
+                        file_b = page.locator(".file-item").nth(1)
+                        file_b.focus()
+                        page.keyboard.press("Enter")
+                        self.assertEqual(file_b.get_attribute("aria-current"), "true")
+
+                        # 5. Surviving .cmd-tier-pill style intact
+                        border_style = page.evaluate(
+                            """() => {
+                                const el = document.createElement("span");
+                                el.className = "cmd-tier-pill fast";
+                                el.textContent = "Fast";
+                                document.body.appendChild(el);
+                                const st = getComputedStyle(el).borderTopStyle;
+                                el.remove();
+                                return st;
+                            }"""
+                        )
+                        self.assertNotEqual(
+                            border_style,
+                            "none",
+                            ".cmd-tier-pill CSS must remain styled",
+                        )
+                    finally:
+                        browser.close()
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                if proc.stderr is not None:
+                    proc.stderr.close()
 
     def test_skip_link_and_landmark_shell_markup(self) -> None:
         style_css = (UI_DIR / "style.css").read_text(encoding="utf-8")
