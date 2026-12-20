@@ -31,6 +31,7 @@ import time
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 try:
@@ -556,13 +557,19 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
         pending -> fresh health state once the single-flight probe completes."""
         probe_started = threading.Event()
         release_probe = threading.Event()
+        probe_finished = threading.Event()
         probe_calls = {"n": 0}
         mem_calls = {"n": 0}
 
         def _slow_ollama_probe(timeout: float = 0.5) -> bool:
             probe_calls["n"] += 1
             probe_started.set()
-            release_probe.wait(timeout=5.0)
+            # Deterministic gate: remains blocked well past the SSE read timeout
+            # unless explicitly released after snapshot/keepalive/memory arrive.
+            # If SSE ever waited synchronously on this probe, the test fails
+            # deterministically with TimeoutError.
+            release_probe.wait(timeout=30.0)
+            probe_finished.set()
             return True
 
         def _dynamic_mem(*args, **kwargs):
@@ -591,26 +598,57 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
                     "_check_ollama_online",
                     side_effect=_slow_ollama_probe,
                 ),
+                # Isolate expensive host-dependent non-probe snapshot builders so
+                # this test deterministically exercises only the Ollama probe gate.
+                mock.patch.object(
+                    bridge_server, "is_vision_model_installed", return_value=False
+                ),
+                mock.patch.object(
+                    bridge_server, "is_model_vision_capable", return_value=False
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "_get_adaptive_budget",
+                    return_value=SimpleNamespace(num_ctx=16384),
+                ),
+                mock.patch.object(
+                    PAIBridgeHandler,
+                    "_build_team_status_payload",
+                    return_value={
+                        "success": True,
+                        "status": "idle",
+                        "tickets": {"tickets": []},
+                    },
+                ),
+                mock.patch.object(
+                    _update_manager, "get_status", return_value={"status": "idle"}
+                ),
+                mock.patch.object(
+                    bridge_server._cowork_orchestrator,
+                    "list_tasks",
+                    return_value=[],
+                ),
                 mock.patch.object(
                     bridge_server.memory_optimizer,
                     "get_memory_optimizer_status",
                     side_effect=_dynamic_mem,
                 ),
             ):
-                t0 = time.monotonic()
                 conn, resp = self._open_sse(
                     "/api/events/stream?mode=foreground",
                     headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
                 )
                 try:
                     self.assertEqual(resp.status, 200)
-                    ev_name, snap = _read_next_sse_event(resp, timeout=2.0)
-                    elapsed_snap = time.monotonic() - t0
+                    ev_name, snap = _read_next_sse_event(resp, timeout=5.0)
                     self.assertEqual(ev_name, "snapshot")
-                    self.assertLess(
-                        elapsed_snap,
-                        1.5,
-                        "Initial SSE snapshot must not block on slow Ollama probe",
+                    self.assertFalse(
+                        release_probe.is_set(),
+                        "release_probe must still be unset when snapshot arrives",
+                    )
+                    self.assertFalse(
+                        probe_finished.is_set(),
+                        "Initial SSE snapshot must arrive while slow Ollama probe is still blocked",
                     )
                     health = snap["health"]
                     self.assertTrue(health.get("bridge_ok"))
@@ -619,15 +657,15 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
                     self.assertEqual(health.get("engine_status"), "checking")
                     self.assertEqual(health.get("status"), "ready")
                     self.assertTrue(
-                        probe_started.wait(timeout=1.0),
+                        probe_started.wait(timeout=2.0),
                         "Expected single-flight background Ollama probe to start",
                     )
 
-                    # While the Ollama probe is STILL blocked, keepalive and periodic
-                    # memory events must continue to be delivered without stalling.
+                    # While the Ollama probe is STILL blocked (release_probe unset),
+                    # keepalive and periodic memory events must arrive without stalling.
                     saw_keepalive = False
                     saw_memory = False
-                    deadline = time.monotonic() + 2.5
+                    deadline = time.monotonic() + 3.5
                     ev_cur = "message"
                     data_lines: list[str] = []
                     while time.monotonic() < deadline and not (
@@ -659,6 +697,14 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
                         saw_memory,
                         "Expected periodic memory event while Ollama probe is blocked",
                     )
+                    self.assertFalse(
+                        release_probe.is_set(),
+                        "release_probe must remain unset throughout keepalive/memory delivery",
+                    )
+                    self.assertFalse(
+                        probe_finished.is_set(),
+                        "Slow Ollama probe must still be blocked during keepalive/memory delivery",
+                    )
                     self.assertEqual(
                         probe_calls["n"],
                         1,
@@ -667,10 +713,14 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
 
                     # Release the slow probe and verify truthful transition to ready/fresh.
                     release_probe.set()
+                    self.assertTrue(
+                        probe_finished.wait(timeout=2.0),
+                        "Expected blocked Ollama probe to finish once released",
+                    )
                     fresh_health = None
-                    health_deadline = time.monotonic() + 2.5
+                    health_deadline = time.monotonic() + 3.5
                     while time.monotonic() < health_deadline:
-                        ev_next, payload_next = _read_next_sse_event(resp, timeout=2.0)
+                        ev_next, payload_next = _read_next_sse_event(resp, timeout=3.0)
                         if ev_next == "health":
                             fresh_health = payload_next
                             break
