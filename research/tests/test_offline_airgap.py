@@ -1339,11 +1339,10 @@ class TestDesktopLocalFirstDefaultsAndPersistence(unittest.TestCase):
         self.assertIn("toggleFactcheck.disabled = false;", app_js)
         self.assertIn('lbl.classList.add("is-offline-dependent");', app_js)
 
-        # 4. Inline recovery CTA in Web Search offline banner and Cloud AI view
-        self.assertIn('id="btn-search-enable-online"', app_js)
-        self.assertIn("Enable Online Mode...", app_js)
+        # 4. Inline recovery CTA in Cloud AI view (Web Search subview retired)
         self.assertIn('id="cloud-offline-banner"', index_html)
         self.assertIn('id="btn-cloud-enable-online"', index_html)
+        self.assertIn("Enable Online Mode...", index_html)
         self.assertIn(
             'cloudOfflineBanner.classList.toggle("hidden", Boolean(isOnline));', app_js
         )

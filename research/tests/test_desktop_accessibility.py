@@ -1053,7 +1053,9 @@ vm.runInContext(bundle, ctx);
                         initial_checked = toggle_input.is_checked()
                         page.keyboard.press("Space")
                         # Confirm modal may open when enabling internet; dismiss/close cleanly
-                        modal_confirm = page.locator("#btn-online-consent-confirm")
+                        modal_confirm = page.locator(
+                            "#btn-confirm-online-consent-modal"
+                        )
                         if modal_confirm.is_visible():
                             modal_confirm.click()
                         page.wait_for_timeout(100)
