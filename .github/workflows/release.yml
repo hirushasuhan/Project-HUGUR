@@ -190,11 +190,16 @@ jobs:
       - name: Build Rust Policy Core & Native Launcher Binaries
         working-directory: core
         run: |
-          cargo build --release --bin pai-core --bin hugur-core --bin pai-launcher
+          # Match Windows CI's freeze-pin build graph, including the extension crate.
+          cargo build --release
           if (-not (Test-Path "target\release\pai-launcher.exe")) {
             Write-Error "FATAL: core/target/release/pai-launcher.exe was not produced"
             exit 1
           }
+
+      - name: Verify Release Core Freeze Pins
+        run: |
+          python tools/check_pins.py --require-binary
 
       - name: Download Built Desktop Studio & Win32 Helpers
         uses: actions/download-artifact@v8
