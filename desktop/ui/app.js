@@ -4556,6 +4556,20 @@ const chatHistoryStore = (() => {
     } catch (_) {}
   }
 
+  function cleanupLegacyLocalStorageKeys() {
+    try {
+      localStorage.removeItem(LEGACY_CHAT_SESSIONS_KEY);
+    } catch (err) {
+      reportStorageError("legacy cleanup", err);
+      return false;
+    }
+    if (hasLegacyRecoveryKey()) {
+      return false;
+    }
+    clearLegacyTombstones();
+    return true;
+  }
+
   function filterLegacySessionsWithTombstones(validSessions, tombstones = readLegacyTombstones()) {
     if (tombstones.clearedAll) return [];
     if (tombstones.deletedIds.size === 0) return validSessions;
@@ -4724,11 +4738,8 @@ const chatHistoryStore = (() => {
     }
 
     if (validSessions.length === 0) {
-      try {
-        localStorage.removeItem(LEGACY_CHAT_SESSIONS_KEY);
-      } catch (_) {}
-      clearLegacyTombstones();
-      return { migrated: true };
+      const legacyCleanedUp = cleanupLegacyLocalStorageKeys();
+      return { migrated: true, legacyCleanedUp };
     }
 
     await new Promise((resolve, reject) => {
@@ -4751,14 +4762,10 @@ const chatHistoryStore = (() => {
       }
     });
 
-    // Only remove legacy key and tombstones after migration transaction succeeds
-    try {
-      localStorage.removeItem(LEGACY_CHAT_SESSIONS_KEY);
-    } catch (err) {
-      reportStorageError("legacy cleanup", err);
-    }
-    clearLegacyTombstones();
-    return { migrated: true };
+    // Only remove legacy key after migration transaction succeeds, and only clear
+    // tombstones if legacy-key removal actually succeeded.
+    const legacyCleanedUp = cleanupLegacyLocalStorageKeys();
+    return { migrated: true, legacyCleanedUp };
   }
 
   async function loadAllSessionMeta() {
