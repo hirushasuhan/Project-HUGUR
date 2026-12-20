@@ -573,6 +573,24 @@
                 <button type="button" class="btn-clear-proj" id="btn-clear-chat-proj" title="Detach project" aria-label="Detach active project"><span aria-hidden="true">&times;</span></button>
               </div>
 
+              <!-- Inline Zero-Key Cloud / Local Setup Banner (above welcome card) -->
+              <div id="zero-key-setup-banner" class="zero-key-setup-banner hidden" role="status" aria-live="polite">
+                <div class="zero-key-banner-copy">
+                  <div id="zero-key-banner-title" class="zero-key-banner-title">Ready to chat on Zero-Key Cloud (Kilo Gateway)</div>
+                  <div id="zero-key-banner-subtitle" class="zero-key-banner-subtitle">No API key or download needed. Prompts route via Kilo Gateway until local Ollama is installed.</div>
+                </div>
+                <div class="zero-key-banner-actions">
+                  <button type="button" id="btn-banner-setup-local" class="btn btn-primary btn-xs zero-key-btn-primary">Set Up Local AI</button>
+                  <div class="zero-key-provider-wrap">
+                    <button type="button" id="btn-banner-switch-provider" class="btn btn-secondary btn-xs zero-key-btn-secondary" aria-haspopup="menu" aria-expanded="false">Switch Provider</button>
+                    <div id="zero-key-provider-popover" class="zero-key-provider-popover hidden" role="menu" aria-label="Switch Zero-Key Cloud Provider"></div>
+                  </div>
+                  <button type="button" id="btn-banner-dismiss" class="zero-key-banner-dismiss" title="Dismiss banner" aria-label="Dismiss setup banner">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                  </button>
+                </div>
+              </div>
+
               <div id="chat-drop-overlay" class="chat-drop-overlay hidden">
                 <svg viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
                 <span>Drop images, documents, PDFs, or spreadsheets here to attach</span>
@@ -2362,6 +2380,9 @@
                 <span>System Health &amp; Hardware Diagnostics</span>
               </h3>
               <div class="flex-center-gap settings-health-actions" style="flex-wrap: wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-open-preflight-modal" title="Inspect Python, Ollama, local models, and cloud readiness">
+                  <span>System Preflight</span>
+                </button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-export-diagnostics-json" title="Download a redacted JSON diagnostics snapshot">
                   <span>Export Diagnostics JSON</span>
                 </button>
