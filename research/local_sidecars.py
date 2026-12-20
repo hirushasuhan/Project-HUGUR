@@ -684,6 +684,95 @@ def find_sd_cpp_binary() -> Optional[Path]:
     return _find_pinned_binary(names, "stable-diffusion.cpp")
 
 
+def detect_nvidia_vram_metrics() -> Dict[str, Any]:
+    """Queries nvidia-smi cleanly with short timeout for total, used, and free VRAM (MB)."""
+    empty: Dict[str, Any] = {
+        "vram_total_mb": None,
+        "vram_used_mb": None,
+        "vram_free_mb": None,
+        "vram_used_pct": 0.0,
+    }
+    smi: Optional[Path] = None
+    if sys.platform == "win32":
+        smi_candidates = [
+            Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            / "System32"
+            / "nvidia-smi.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+            / "NVIDIA Corporation"
+            / "NVSMI"
+            / "nvidia-smi.exe",
+        ]
+        smi = next((p for p in smi_candidates if p.is_file()), None)
+    elif sys.platform.startswith("linux"):
+        for cand in hardware_deep_probe._LINUX_NVIDIA_SMI_CANDIDATES:
+            resolved = hardware_deep_probe._resolve_trusted_linux_path(cand)
+            if resolved is not None:
+                smi = resolved
+                break
+    else:
+        return empty
+
+    if smi is None:
+        return empty
+    try:
+        proc = subprocess.run(
+            [
+                str(smi),
+                "--query-gpu=memory.total,memory.used,memory.free",
+                "--format=csv,noheader,nounits",
+            ],
+            shell=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            **no_window_kwargs(),
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            best: Optional[Tuple[int, Optional[int], Optional[int]]] = None
+            for line in proc.stdout.strip().splitlines():
+                parts = [p.strip() for p in line.split(",")]
+                if not parts or not parts[0]:
+                    continue
+                try:
+                    tot_f = float(parts[0])
+                except ValueError:
+                    continue
+                if not (math.isfinite(tot_f) and tot_f > 0):
+                    continue
+                tot = int(tot_f)
+                used: Optional[int] = None
+                free: Optional[int] = None
+                if len(parts) >= 3:
+                    try:
+                        used_f = float(parts[1])
+                        free_f = float(parts[2])
+                        if math.isfinite(used_f) and math.isfinite(free_f):
+                            used = max(0, int(round(used_f)))
+                            free = max(0, int(round(free_f)))
+                    except ValueError:
+                        pass
+                if best is None or tot > best[0]:
+                    best = (tot, used, free)
+            if best is not None:
+                tot, used, free = best
+                pct = (
+                    round(min(100.0, max(0.0, (used / float(tot)) * 100.0)), 1)
+                    if used is not None
+                    else 0.0
+                )
+                return {
+                    "vram_total_mb": tot,
+                    "vram_used_mb": used,
+                    "vram_free_mb": free,
+                    "vram_used_pct": pct,
+                }
+    except Exception:
+        pass
+    return empty
+
+
 def _extract_max_nvidia_vram_stats(
     probe_res: Optional[Dict[str, Any]],
 ) -> Optional[Dict[str, Optional[int]]]:
@@ -1789,6 +1878,7 @@ class SidecarRuntimeManager:
         metrics_out: Optional[Dict[str, Any]] = None,
         model_path: Optional[Path] = None,
         mmproj_path: Optional[Path] = None,
+        top_p: Optional[float] = None,
     ) -> Tuple[bool, str]:
         """Queries loopback llama.cpp via SSE streaming with per-token stall tolerance & 503/500 resilience."""
         endpoint = _validate_loopback_url(self.llama_endpoint) + "/v1/chat/completions"
@@ -1802,10 +1892,56 @@ class SidecarRuntimeManager:
             return False, msg_up
 
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        safe_max_tokens = max(256, min(int(max_tokens), 4096))
+        safe_max_tokens = 2400
+        if (
+            max_tokens is not None
+            and not isinstance(max_tokens, bool)
+            and not (isinstance(max_tokens, float) and not math.isfinite(max_tokens))
+        ):
+            try:
+                m_val = int(max_tokens)
+                if m_val > 0:
+                    safe_max_tokens = max(1, min(m_val, 32768))
+            except (TypeError, ValueError, OverflowError):
+                safe_max_tokens = 2400
+
+        safe_temp = 0.3
+        if temperature is not None and not isinstance(temperature, bool):
+            try:
+                t_val = float(temperature)
+                if math.isfinite(t_val):
+                    safe_temp = round(max(0.0, min(2.0, t_val)), 4)
+            except (TypeError, ValueError, OverflowError):
+                safe_temp = 0.3
+
+        safe_top_p: Optional[float] = None
+        if top_p is not None and not isinstance(top_p, bool):
+            try:
+                p_val = float(top_p)
+                if math.isfinite(p_val) and p_val > 0.0:
+                    safe_top_p = round(min(1.0, p_val), 4)
+            except (TypeError, ValueError, OverflowError):
+                safe_top_p = None
+
+        safe_min_p: Optional[float] = None
+        if min_p is not None and not isinstance(min_p, bool):
+            try:
+                mp_val = float(min_p)
+                if math.isfinite(mp_val) and mp_val > 0.0:
+                    safe_min_p = round(min(1.0, mp_val), 4)
+            except (TypeError, ValueError, OverflowError):
+                safe_min_p = None
+
         cur_prompt = self._clamp_prompt_for_ctx(prompt, max_chars=9200)
         trimmed_on_err = False
-        per_token_timeout = max(20.0, min(float(timeout), 60.0))
+        per_token_timeout = 45.0
+        if timeout is not None and not isinstance(timeout, bool):
+            try:
+                to_val = float(timeout)
+                if math.isfinite(to_val):
+                    per_token_timeout = max(20.0, min(to_val, 60.0))
+            except (TypeError, ValueError, OverflowError):
+                per_token_timeout = 45.0
 
         with self._active_llama_request():
             for attempt in range(4):
@@ -1814,13 +1950,15 @@ class SidecarRuntimeManager:
                 payload: Dict[str, Any] = {
                     "model": model_name,
                     "messages": [{"role": "user", "content": cur_prompt}],
-                    "temperature": float(temperature),
+                    "temperature": safe_temp,
                     "max_tokens": safe_max_tokens,
                     "stream": True,
                     "stream_options": {"include_usage": True},
                 }
-                if min_p and float(min_p) > 0.0:
-                    payload["min_p"] = float(min_p)
+                if safe_top_p is not None:
+                    payload["top_p"] = safe_top_p
+                if safe_min_p is not None:
+                    payload["min_p"] = safe_min_p
                 req = urllib.request.Request(
                     endpoint,
                     data=json.dumps(payload).encode("utf-8"),
