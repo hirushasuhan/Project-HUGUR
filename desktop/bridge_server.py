@@ -3702,6 +3702,9 @@ _RUNTIME_SSE_LOCK = threading.Lock()
 _ACTIVE_RUNTIME_SSE_CLIENTS = 0
 _MAX_RUNTIME_SSE_CLIENTS = 8
 _RUNTIME_SSE_WAIT_SLICE_SEC = 0.5
+_CHAT_SSE_LOCK = threading.Lock()
+_ACTIVE_CHAT_SSE_CLIENTS = 0
+_MAX_CHAT_SSE_CLIENTS = 16
 _MODEL_SWITCH_SEQ_LOCK = threading.Lock()
 _MODEL_SWITCH_SEQ = 0
 
@@ -25808,6 +25811,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _handle_chat_stream(self, task_id: str, offset: int = 0) -> None:
         """Stream chat job events (phase, think, token, done, error, aborted) over SSE."""
+        global _ACTIVE_CHAT_SSE_CLIENTS
         if not task_id:
             self._send_json({"success": False, "error": "task_id required"}, status=400)
             return
@@ -25818,48 +25822,55 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "close")
-        self._send_cors_headers()
-        self.end_headers()
-        self.close_connection = True
+        with _CHAT_SSE_LOCK:
+            if _ACTIVE_CHAT_SSE_CLIENTS >= _MAX_CHAT_SSE_CLIENTS:
+                self._send_json(
+                    {"success": False, "error": "Too many active chat streams"},
+                    status=429,
+                )
+                return
+            _ACTIVE_CHAT_SSE_CLIENTS += 1
 
-        cursor = max(0, int(offset))
-        while True:
-            batch: List[Tuple[int, Dict[str, Any]]] = []
-            terminal = False
-            terminal_ev: Optional[Tuple[str, Dict[str, Any]]] = None
-            with _chat_job_manager.cond:
-                job = _chat_job_manager.jobs.get(task_id)
-                if not job:
+        def _build_terminal_ev(
+            job_obj: Dict[str, Any], status_val: Optional[str]
+        ) -> Tuple[str, Dict[str, Any]]:
+            if status_val == "completed":
+                return ("done", {"result": job_obj.get("result") or {}})
+            if status_val == "aborted":
+                return (
+                    "aborted",
+                    {
+                        "error": job_obj.get("error") or "Task stopped by user",
+                        "partial_text": job_obj.get("partial_text") or "",
+                        "partial_thinking": job_obj.get("partial_thinking") or "",
+                    },
+                )
+            return (
+                "error",
+                {"error": job_obj.get("error") or "Execution failed"},
+            )
+
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self._send_cors_headers()
+            self.end_headers()
+            self.close_connection = True
+
+            cursor = max(0, int(offset))
+            while not getattr(self.server, "_BaseServer__shutdown_request", False):
+                if _is_socket_closed(getattr(self, "connection", None)):
                     break
-                events = job.get("events") or []
-                while cursor < len(events):
-                    batch.append((cursor, events[cursor]))
-                    cursor += 1
-                st = job.get("status")
-                if not batch and st in ("completed", "error", "aborted"):
-                    terminal = True
-                    if st == "completed":
-                        terminal_ev = ("done", {"result": job.get("result") or {}})
-                    elif st == "aborted":
-                        terminal_ev = (
-                            "aborted",
-                            {
-                                "error": job.get("error") or "Task stopped by user",
-                                "partial_text": job.get("partial_text") or "",
-                                "partial_thinking": job.get("partial_thinking") or "",
-                            },
-                        )
-                    else:
-                        terminal_ev = (
-                            "error",
-                            {"error": job.get("error") or "Execution failed"},
-                        )
-                elif not batch:
-                    _chat_job_manager.cond.wait(timeout=15.0)
+                batch: List[Tuple[int, Dict[str, Any]]] = []
+                terminal = False
+                terminal_ev: Optional[Tuple[str, Dict[str, Any]]] = None
+                disconnected = False
+                with _chat_job_manager.cond:
+                    job = _chat_job_manager.jobs.get(task_id)
+                    if not job:
+                        break
                     events = job.get("events") or []
                     while cursor < len(events):
                         batch.append((cursor, events[cursor]))
@@ -25867,47 +25878,71 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     st = job.get("status")
                     if not batch and st in ("completed", "error", "aborted"):
                         terminal = True
-                        if st == "completed":
-                            terminal_ev = ("done", {"result": job.get("result") or {}})
-                        elif st == "aborted":
-                            terminal_ev = (
-                                "aborted",
-                                {
-                                    "error": job.get("error") or "Task stopped by user",
-                                    "partial_text": job.get("partial_text") or "",
-                                    "partial_thinking": job.get("partial_thinking")
-                                    or "",
-                                },
-                            )
-                        else:
-                            terminal_ev = (
-                                "error",
-                                {"error": job.get("error") or "Execution failed"},
-                            )
+                        terminal_ev = _build_terminal_ev(job, st)
+                    elif not batch:
+                        deadline = time.monotonic() + 15.0
+                        while True:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                break
+                            _chat_job_manager.cond.wait(timeout=min(0.25, remaining))
+                            job = _chat_job_manager.jobs.get(task_id)
+                            if not job:
+                                disconnected = True
+                                break
+                            events = job.get("events") or []
+                            while cursor < len(events):
+                                batch.append((cursor, events[cursor]))
+                                cursor += 1
+                            st = job.get("status")
+                            if batch or st in ("completed", "error", "aborted"):
+                                break
+                            if getattr(
+                                self.server, "_BaseServer__shutdown_request", False
+                            ) or _is_socket_closed(getattr(self, "connection", None)):
+                                disconnected = True
+                                break
+                        if (
+                            not disconnected
+                            and not batch
+                            and st in ("completed", "error", "aborted")
+                        ):
+                            terminal = True
+                            terminal_ev = _build_terminal_ev(job, st)
 
-            try:
-                if not batch and not terminal:
-                    self.wfile.write(b": keepalive\n\n")
-                    self.wfile.flush()
-                    continue
+                if disconnected:
+                    break
 
-                for idx, ev in batch:
-                    ev_type = str(ev.get("type") or "message")
-                    ev_data = json.dumps(ev.get("data") or {}, ensure_ascii=False)
-                    frame = f"id: {idx}\nevent: {ev_type}\ndata: {ev_data}\n\n".encode()
-                    self.wfile.write(frame)
-                    self.wfile.flush()
-                    if ev_type in ("done", "error", "aborted"):
+                try:
+                    if not batch and not terminal:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                        continue
+
+                    for idx, ev in batch:
+                        ev_type = str(ev.get("type") or "message")
+                        ev_data = json.dumps(ev.get("data") or {}, ensure_ascii=False)
+                        frame = (
+                            f"id: {idx}\nevent: {ev_type}\ndata: {ev_data}\n\n".encode()
+                        )
+                        self.wfile.write(frame)
+                        self.wfile.flush()
+                        if ev_type in ("done", "error", "aborted"):
+                            return
+
+                    if terminal and terminal_ev is not None:
+                        t_type, t_payload = terminal_ev
+                        frame = f"id: {cursor}\nevent: {t_type}\ndata: {json.dumps(t_payload, ensure_ascii=False)}\n\n".encode()
+                        self.wfile.write(frame)
+                        self.wfile.flush()
                         return
-
-                if terminal and terminal_ev is not None:
-                    t_type, t_payload = terminal_ev
-                    frame = f"id: {cursor}\nevent: {t_type}\ndata: {json.dumps(t_payload, ensure_ascii=False)}\n\n".encode()
-                    self.wfile.write(frame)
-                    self.wfile.flush()
+                except Exception:
                     return
-            except Exception:
-                return
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            return
+        finally:
+            with _CHAT_SSE_LOCK:
+                _ACTIVE_CHAT_SSE_CLIENTS = max(0, _ACTIVE_CHAT_SSE_CLIENTS - 1)
 
     def _handle_chat_submit(self, body: Dict[str, Any]) -> None:
         """Submit a background chat job and return task_id immediately."""

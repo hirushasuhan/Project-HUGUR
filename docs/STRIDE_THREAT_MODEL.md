@@ -527,6 +527,17 @@ Residual: an LLM may still be influenced by untrusted reference text that passes
 
 Residual: any local non-privileged service listening on a standard allowlisted port (`11434`, `3001`, `1234`, `1337`, `8000`, `8080`, `10000`) or a user-trusted custom port can be queried by authenticated Studio requests even in Offline Mode, and discovered model IDs are not semantically validated beyond string trimming.
 
+### T109 — Chat SSE stream worker exhaustion and lingering disconnect threads (B1)
+
+- **Spoofing:** `GET /api/chat/stream` continues to require the per-launch `X-PAI-Token` / `X-HUGUR-Token` and loopback `Host`/`Origin` validation; no new unauthenticated path is introduced.
+- **Tampering:** Existing `task_id` validation (`400`/`404`), `offset` resume semantics, event ordering, and terminal `done`/`error`/`aborted` frame formatting remain unchanged.
+- **Repudiation:** Standard bridge HTTP access logs record `200`/`429` responses; SSE stream lifecycle events are not written to a separate tamper-proof audit log.
+- **Information disclosure:** No new data fields or cross-session reads are exposed; streams remain scoped to the requested `task_id`.
+- **Denial of service:** `_handle_chat_stream` now enforces `_MAX_CHAT_SSE_CLIENTS = 16` under `_CHAT_SSE_LOCK` (returning HTTP `429` JSON on overflow), releases slots in `finally` even on header write errors or mid-stream job removal, and replaces the 15-second blocking condition wait with `0.25s` slices checking server shutdown and `_is_socket_closed` (`select.select` + `MSG_PEEK`). Verified by negative-control tests in `research/tests/test_chat_job_isolation.py`.
+- **Elevation of privilege:** No new capability or privilege boundary is granted.
+
+Residual: an authenticated local process holding the bridge token can still hold up to 16 live chat SSE connections open simultaneously until they disconnect or complete.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
