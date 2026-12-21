@@ -8727,7 +8727,7 @@ if ($initPath -and [System.IO.Directory]::Exists($initPath)) {
 $res = $f.ShowDialog($top)
 $top.Dispose()
 if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.FileName) {
-    [System.IO.File]::WriteAllText($targetOut, $f.FileName, [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText($targetOut, $f.FileName, (New-Object System.Text.UTF8Encoding($false)))
     exit 0
 } else {
     exit 2
@@ -8759,7 +8759,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.FileName) {
                     exc_info=True,
                 )
             if proc.returncode == 0 and os.path.isfile(out_txt):
-                selected = Path(out_txt).read_text(encoding="utf-8").strip()
+                selected = Path(out_txt).read_text(encoding="utf-8-sig").strip()
                 try:
                     os.remove(out_txt)
                 except Exception:
