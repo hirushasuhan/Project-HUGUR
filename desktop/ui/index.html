@@ -3973,11 +3973,11 @@
             <circle cx="11" cy="11" r="7.5"></circle>
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
-          <input type="text" id="command-palette-input" class="command-palette-input" placeholder="Search chats, models, commands..." autocomplete="off" spellcheck="false" aria-label="Search chats, models, tabs, and commands" />
+          <input type="text" id="command-palette-input" class="command-palette-input" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="command-palette-list" placeholder="Search chats, models, commands..." autocomplete="off" spellcheck="false" aria-label="Search chats, models, tabs, and commands" />
         </div>
         <kbd class="command-palette-kbd">Esc</kbd>
       </div>
-      <div id="command-palette-list" class="command-palette-list" role="listbox" aria-label="Command palette results"></div>
+      <div id="command-palette-list" class="command-palette-list" role="listbox" tabindex="-1" aria-label="Command palette results"></div>
       <div class="command-palette-footer">
         <div class="command-palette-footer-hints">
           <span><strong>Up/Down</strong> Navigate</span>
