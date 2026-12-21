@@ -587,6 +587,357 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
                         "One or more desktop verification jobs failed.", proc.stdout
                     )
 
+    def test_desktop_ci_concurrency_cancels_prs_and_preserves_protected_branches(
+        self,
+    ) -> None:
+        m = re.search(
+            r"^concurrency:\s*\n(?P<body>(?:  .*\n)+)",
+            self.workflow_text,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(
+            m, "Top-level concurrency block missing from desktop-ci.yml"
+        )
+        body = m.group("body")
+        self.assertIn("github.event.pull_request.number || github.ref", body)
+        self.assertIn(
+            "cancel-in-progress: ${{ github.event_name == 'pull_request' }}", body
+        )
+
+    def test_changes_job_invokes_path_filter_helper_with_timeout(self) -> None:
+        changes_block = extract_job_block(self.workflow_text, "changes")
+        self.assertIn("timeout-minutes: 10", changes_block)
+        self.assertIn(
+            "python3 tools/detect_desktop_ci_changes.py --require-github-output",
+            changes_block,
+        )
+        self.assertIn("EVENT_NAME: ${{ github.event_name }}", changes_block)
+        self.assertIn(
+            "PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}", changes_block
+        )
+        self.assertIn("PUSH_BEFORE_SHA: ${{ github.event.before }}", changes_block)
+
+
+class TestDesktopCiPathFilter(unittest.TestCase):
+    """Tests for tools/detect_desktop_ci_changes.py manifest & AST path filtering."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        tools_dir = str(REPO_ROOT / "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import detect_desktop_ci_changes as helper
+
+        cls.helper = helper
+        cls.rules = helper.build_desktop_dependency_rules(REPO_ROOT)
+
+    def test_audited_shared_dependencies_trigger_desktop_ci(self) -> None:
+        audited_paths = (
+            # All 12 RESEARCH_DATA_FILES from desktop/asset_manifest.py & release_artifacts.json
+            "research/trust.json",
+            "research/model_profiles.json",
+            "research/catalog.json",
+            "research/openui_spec.json",
+            "research/agency_agents_catalog.json",
+            "research/ecc_skills_catalog.json",
+            "research/ecc_commands_catalog.json",
+            "research/conformance/tier_policy_vectors.json",
+            "research/conformance/url_policy_vectors.json",
+            "research/conformance/ingest_vectors.json",
+            "research/conformance/verify_loop_vectors.json",
+            "research/conformance/ed25519_vectors.json",
+            # All 12 direct research/*.py imports from desktop/**/*.py
+            "research/antigravity_driver.py",
+            "research/apply_pending_update.py",
+            "research/ast_guard.py",
+            "research/cloud_ai.py",
+            "research/ingest.py",
+            "research/multi_agent.py",
+            "research/net_guard.py",
+            "research/pai_setup.py",
+            "research/quota_engine.py",
+            "research/service_manager.py",
+            "research/subprocess_win32.py",
+            "research/updater.py",
+            # Lazy-loaded research/*.py modules from desktop/bridge_server.py
+            "research/mcp_client.py",
+            "research/auto_memory.py",
+            "research/context_engine.py",
+            "research/plugin_manager.py",
+            "research/skill_learner.py",
+            "research/stylometry.py",
+            "research/hardware_telemetry.py",
+            "research/local_rag.py",
+            # Explicit shared desktop/release/core dependencies
+            "desktop/bridge_server.py",
+            "desktop/ui/app.js",
+            ".github/workflows/desktop-ci.yml",
+            ".github/workflows/desktop-build-reusable.yml",
+            "core/src/tier.rs",
+            "core/Cargo.toml",
+            "VERSION",
+            "packaging/release_artifacts.json",
+            "docs/CONSTITUTION.md",
+            "tools/package_release.py",
+            "tools/verify_release_archive.py",
+            "tools/check_release_version.py",
+            "tools/detect_desktop_ci_changes.py",
+            # Desktop CI browser/UI test harnesses
+            "research/tests/test_desktop_dag_reconciliation.py",
+            "tests/test_desktop_modal_a11y.py",
+            "tests/test_desktop_context_menu_a11y.py",
+            "tools/test_header_model_memory_popover_js.js",
+        )
+        for path in audited_paths:
+            with self.subTest(path=path):
+                reason = self.helper.match_path(path, self.rules)
+                self.assertIsNotNone(
+                    reason,
+                    f"Shared dependency {path!r} must trigger Desktop CI",
+                )
+
+    def test_simulated_historical_prs_trigger_desktop_ci(self) -> None:
+        scenarios = (
+            ("PR #254 (cloud_ai)", ["research/cloud_ai.py"]),
+            (
+                "PR #247 (net_guard + cloud_ai)",
+                ["research/net_guard.py", "research/cloud_ai.py"],
+            ),
+            (
+                "PR #273 (lazy bridge modules)",
+                [
+                    "research/auto_memory.py",
+                    "research/context_engine.py",
+                    "research/plugin_manager.py",
+                    "research/skill_learner.py",
+                    "research/stylometry.py",
+                ],
+            ),
+            ("PR #276 (mcp_client)", ["research/mcp_client.py"]),
+            (
+                "PR #283 (core + hardware_telemetry)",
+                ["core/src/tier.rs", "research/hardware_telemetry.py"],
+            ),
+        )
+        for label, files in scenarios:
+            with self.subTest(scenario=label):
+                res = self.helper.evaluate_changed_files(files, rules=self.rules)
+                self.assertTrue(res.desktop, f"{label} must set desktop=True")
+                self.assertFalse(res.fail_open, f"{label} should match cleanly")
+                self.assertEqual(len(res.matches), len(files))
+
+    def test_unrelated_files_return_desktop_false(self) -> None:
+        unrelated_files = (
+            "README.md",
+            "CONTRIBUTING.md",
+            "docs/ARCHITECTURE.md",
+            "docs/ROADMAP.md",
+            "hardware/README.md",
+            "research/benchmark.py",
+        )
+        for path in unrelated_files:
+            with self.subTest(path=path):
+                res = self.helper.evaluate_changed_files([path], rules=self.rules)
+                self.assertFalse(
+                    res.desktop,
+                    f"Unrelated path {path!r} should not trigger Desktop CI (matches={res.matches})",
+                )
+                self.assertFalse(res.fail_open)
+
+    def test_path_normalization_windows_and_dot_slash(self) -> None:
+        variants = (
+            r"research\cloud_ai.py",
+            "./research/net_guard.py",
+            r".\docs\CONSTITUTION.md",
+            "././VERSION",
+            r"core\src\main.rs",
+        )
+        for path in variants:
+            with self.subTest(path=path):
+                reason = self.helper.match_path(path, self.rules)
+                self.assertIsNotNone(reason, f"Normalized path {path!r} must match")
+
+    def _create_synthetic_repo(self, base: Path) -> None:
+        (base / "desktop").mkdir(parents=True, exist_ok=True)
+        (base / "packaging").mkdir(parents=True, exist_ok=True)
+        (base / "research").mkdir(parents=True, exist_ok=True)
+        (base / "desktop" / "asset_manifest.py").write_text(
+            'RESEARCH_DATA_FILES: tuple[str, ...] = ("custom_catalog.json",)\n',
+            encoding="utf-8",
+        )
+        (base / "packaging" / "release_artifacts.json").write_text(
+            json.dumps(
+                {
+                    "format": 1,
+                    "research_data_files": ["extra_catalog.json"],
+                    "required_paths": {
+                        "runtime_metadata": ["docs/CONSTITUTION.md"],
+                        "research_data": ["research/custom_catalog.json"],
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        (base / "desktop" / "bridge_server.py").write_text(
+            textwrap.dedent(
+                """\
+                import nonexistent_third_party
+                import research.brand_new_module
+                _lazy = _LazyModuleProxy("brand_new_lazy")
+                """
+            ),
+            encoding="utf-8",
+        )
+        (base / "research" / "brand_new_module.py").write_text(
+            "import brand_new_helper\nimport another_external_pkg\n",
+            encoding="utf-8",
+        )
+        (base / "research" / "brand_new_lazy.py").write_text(
+            "VALUE = 1\n", encoding="utf-8"
+        )
+        (base / "research" / "brand_new_helper.py").write_text(
+            "HELPER = True\n", encoding="utf-8"
+        )
+
+    def test_dynamic_discovery_picks_up_new_manifest_and_ast_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._create_synthetic_repo(root)
+
+            for expected_match in (
+                "research/custom_catalog.json",
+                "research/extra_catalog.json",
+                "research/brand_new_module.py",
+                "research/brand_new_lazy.py",
+                "research/brand_new_helper.py",
+            ):
+                with self.subTest(expected_match=expected_match):
+                    res = self.helper.evaluate_changed_files(
+                        [expected_match], repo_root=root
+                    )
+                    self.assertTrue(res.desktop)
+                    self.assertFalse(res.fail_open)
+                    self.assertEqual(len(res.matches), 1)
+
+            unrelated = self.helper.evaluate_changed_files(
+                ["README.md"], repo_root=root
+            )
+            self.assertFalse(unrelated.desktop)
+            self.assertFalse(unrelated.fail_open)
+
+    def test_fail_open_on_manifest_and_ast_parse_errors(self) -> None:
+        error_cases = (
+            (
+                "asset_manifest_syntax_error",
+                lambda r: (r / "desktop" / "asset_manifest.py").write_text(
+                    "RESEARCH_DATA_FILES = (\n", encoding="utf-8"
+                ),
+            ),
+            (
+                "release_artifacts_invalid_json",
+                lambda r: (r / "packaging" / "release_artifacts.json").write_text(
+                    "{not valid json", encoding="utf-8"
+                ),
+            ),
+            (
+                "release_artifacts_missing",
+                lambda r: (r / "packaging" / "release_artifacts.json").unlink(),
+            ),
+            (
+                "desktop_py_syntax_error",
+                lambda r: (r / "desktop" / "bridge_server.py").write_text(
+                    "def broken(:\n", encoding="utf-8"
+                ),
+            ),
+        )
+        for label, corrupt_fn in error_cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    self._create_synthetic_repo(root)
+                    corrupt_fn(root)
+                    res = self.helper.evaluate_changed_files(
+                        ["README.md"], repo_root=root
+                    )
+                    self.assertTrue(
+                        res.desktop,
+                        f"{label} must fail open with desktop=True",
+                    )
+                    self.assertTrue(res.fail_open)
+
+    def test_cli_github_output_and_fail_open_events(self) -> None:
+        script_path = REPO_ROOT / "tools" / "detect_desktop_ci_changes.py"
+        cli_cases = (
+            (
+                "workflow_dispatch_no_base",
+                {"EVENT_NAME": "workflow_dispatch"},
+                ["--require-github-output"],
+                "desktop=true",
+            ),
+            (
+                "pr_missing_base_sha",
+                {"EVENT_NAME": "pull_request", "PR_BASE_SHA": ""},
+                ["--require-github-output"],
+                "desktop=true",
+            ),
+            (
+                "push_zero_sha",
+                {"EVENT_NAME": "push", "PUSH_BEFORE_SHA": "0" * 40},
+                ["--require-github-output"],
+                "desktop=true",
+            ),
+            (
+                "git_diff_invalid_base",
+                {
+                    "EVENT_NAME": "pull_request",
+                    "PR_BASE_SHA": "deadbeef" * 5,
+                },
+                ["--require-github-output"],
+                "desktop=true",
+            ),
+            (
+                "unrelated_changed_file_false",
+                {},
+                ["--changed-file", "README.md", "--require-github-output"],
+                "desktop=false",
+            ),
+            (
+                "shared_dependency_changed_file_true",
+                {},
+                ["--changed-file", "research/cloud_ai.py", "--require-github-output"],
+                "desktop=true",
+            ),
+        )
+        for label, extra_env, extra_args, expected_line in cli_cases:
+            with self.subTest(case=label):
+                with tempfile.NamedTemporaryFile(
+                    "w+", encoding="utf-8", delete=False
+                ) as tmp:
+                    gh_out = Path(tmp.name)
+                try:
+                    env = dict(os.environ)
+                    env["GITHUB_OUTPUT"] = str(gh_out)
+                    for key in ("EVENT_NAME", "PR_BASE_SHA", "PUSH_BEFORE_SHA"):
+                        env.pop(key, None)
+                    env.update(extra_env)
+                    proc = subprocess.run(
+                        [sys.executable, str(script_path), *extra_args],
+                        cwd=str(REPO_ROOT),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(
+                        proc.returncode,
+                        0,
+                        f"{label} exited {proc.returncode}: stderr={proc.stderr!r}",
+                    )
+                    output_text = gh_out.read_text(encoding="utf-8").strip()
+                    self.assertEqual(output_text, expected_line)
+                finally:
+                    gh_out.unlink(missing_ok=True)
+
 
 class TestMasterRulesetAndDocs(unittest.TestCase):
     def test_ruleset_json_configuration(self) -> None:
