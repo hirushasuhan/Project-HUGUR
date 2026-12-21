@@ -2732,8 +2732,8 @@
                   <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
                   <span>Run Agent or Team Sprint</span>
                 </h3>
-                <span class="office-policy-pill" id="office-policy-pill" title="Host RAM/VRAM execution strategy">
-                  Sequential RAM-Safe
+                <span class="office-policy-pill" id="office-policy-pill" title="Runs one local specialist at a time to protect host memory">
+                  One-at-a-Time (Memory-Safe)
                 </span>
               </div>
 
@@ -2763,13 +2763,13 @@
                         <label for="team-runbook-select" class="form-label">Workflow Runbook</label>
                         <select id="team-runbook-select" class="select-field">
                           <option value="auto">Auto-Detect Best Workflow</option>
-                          <option value="startup_mvp">NEXUS-Sprint: Startup MVP Build (UX + Rapid Dev + Reality Checker)</option>
-                          <option value="frontend_ui_craft">NEXUS-Micro: Frontend &amp; Web App Craft (UX + UI + Evidence QA)</option>
-                          <option value="backend_architecture">NEXUS-Sprint: Backend &amp; API Architecture (Schema + Security Audit)</option>
-                          <option value="security_hardening">NEXUS-Micro: AI-Code Security Audit &amp; Hardening (CWE Review)</option>
-                          <option value="bug_fix_micro">NEXUS-Micro: Bug Triage &amp; Minimal Root-Cause Fix</option>
-                          <option value="game_simulation">NEXUS-Sprint: Interactive 2D/3D Game &amp; Canvas Simulation</option>
-                          <option value="research_strategy">NEXUS-Micro: Deep Research &amp; Architecture Brief</option>
+                          <option value="startup_mvp">Startup MVP Build (UX + Rapid Dev + Reality Checker)</option>
+                          <option value="frontend_ui_craft">Frontend &amp; Web App Craft (UX + UI + Evidence QA)</option>
+                          <option value="backend_architecture">Backend &amp; API Architecture (Schema + Security Audit)</option>
+                          <option value="security_hardening">AI-Code Security Audit &amp; Hardening (CWE Review)</option>
+                          <option value="bug_fix_micro">Bug Triage &amp; Minimal Root-Cause Fix</option>
+                          <option value="game_simulation">Interactive 2D/3D Game &amp; Canvas Simulation</option>
+                          <option value="research_strategy">Deep Research &amp; Architecture Brief</option>
                         </select>
                       </div>
                       <div class="form-group mb-0">
@@ -2929,7 +2929,7 @@
                     </div>
                   </div>
                   <div class="flex-center-gap">
-                    <button type="button" class="btn btn-secondary btn-xs" id="btn-office-toggle-pause" title="Pause or resume this desk (Paperclip lifecycle hold)">Pause Desk</button>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-office-toggle-pause" title="Pause or resume this specialist desk">Pause Desk</button>
                     <span class="office-role-status-pill" id="office-insp-status">WAITING</span>
                     <span class="font-mono text-xs" id="office-insp-pct">0%</span>
                   </div>
@@ -2988,7 +2988,7 @@
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-add-ticket">+ Add Ticket</button>
                 </div>
                 <div id="office-ticket-board" class="office-list-stack">
-                  <div class="text-xs text-muted">Start a sprint or add a ticket above to track HUG-* ownership and blockers.</div>
+                  <div class="text-xs text-muted">Start a sprint or add a ticket above to track ownership and blockers.</div>
                 </div>
               </div>
 
