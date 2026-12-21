@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import array
 import base64
 import json
+import math
 import socket
+import sqlite3
+import struct
 import sys
 import tempfile
 import threading
+import types
 import unittest
 import urllib.error
 import urllib.request
@@ -17,8 +22,13 @@ from pathlib import Path
 from unittest import mock
 
 import _bootstrap  # noqa: F401
+import local_rag
 from local_rag import (
     LocalRAGStore,
+    _cosine_similarity,
+    _dot_product_fallback,
+    _pack_vector,
+    _unpack_vector_array,
     chunk_document_text,
     sanitize_and_envelope_passages,
 )
@@ -251,6 +261,530 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
         self.assertGreaterEqual(len(chunks), 4)
         self.assertEqual(chunks[0].heading, "Intro")
         self.assertTrue(any(c.heading == "Deep Dive" for c in chunks))
+
+    def test_embed_fn_none_skips_embedding_scan_and_uses_single_connection(self):
+        """When embed_fn is None or query is empty, retrieve() skips embedding scans and uses 1 connection."""
+        col = self.store.create_collection("GateCheck")
+
+        def mock_embed(texts: list[str]):
+            return [[0.5, 0.5, 0.5, 0.5] for _ in texts], "nomic-embed-text"
+
+        self.store.index_document(
+            filename="gate.md",
+            text="# Gate\nSQLite FTS5 fallback should never read c.embedding when embed_fn is None.",
+            collection_id=col["id"],
+            embed_fn=mock_embed,
+        )
+
+        traced_sql: list[str] = []
+        connect_count = 0
+        orig_connect = self.store._connect
+
+        def traced_connect():
+            nonlocal connect_count
+            connect_count += 1
+            conn = orig_connect()
+            conn.set_trace_callback(traced_sql.append)
+            return conn
+
+        with mock.patch.object(self.store, "_connect", side_effect=traced_connect):
+            res = self.store.retrieve(
+                query="SQLite FTS5 fallback",
+                collection_ids=[col["id"]],
+                top_k=3,
+                embed_fn=None,
+            )
+
+        self.assertEqual(res["retrieval_mode"], "fts5_bm25")
+        self.assertEqual(len(res["passages"]), 1)
+        self.assertEqual(connect_count, 1)
+        self.assertFalse(
+            any("embedding" in sql.lower() for sql in traced_sql),
+            f"Expected zero embedding SQL queries when embed_fn=None, saw: {traced_sql}",
+        )
+
+        # Empty/whitespace query with callable embed_fn also skips embedding scan and embed_fn
+        traced_sql.clear()
+        connect_count = 0
+        embed_spy = mock.Mock(side_effect=mock_embed)
+        with mock.patch.object(self.store, "_connect", side_effect=traced_connect):
+            res_empty = self.store.retrieve(
+                query="   ",
+                collection_ids=[col["id"]],
+                top_k=3,
+                embed_fn=embed_spy,
+            )
+
+        self.assertEqual(res_empty["retrieval_mode"], "fts5_bm25")
+        self.assertEqual(connect_count, 1)
+        embed_spy.assert_not_called()
+        self.assertFalse(
+            any("embedding" in sql.lower() for sql in traced_sql),
+            f"Expected zero embedding SQL queries for blank query, saw: {traced_sql}",
+        )
+
+    def test_vector_retrieve_reuses_single_connection_and_calls_embed_fn_outside_lock(
+        self,
+    ):
+        """Vector path uses one SQLite connection and invokes embed_fn without holding self._lock."""
+        col = self.store.create_collection("ConnReuse")
+
+        def mock_embed(texts: list[str]):
+            return [[0.8, 0.2, 0.0, 0.0] for _ in texts], "nomic-embed-text"
+
+        self.store.index_document(
+            filename="reuse.md",
+            text="# Reuse\nSingle connection reuse keeps SQLite overhead minimal.",
+            collection_id=col["id"],
+            embed_fn=mock_embed,
+        )
+
+        lock_available_during_embed: list[bool] = []
+
+        def lock_checking_embed(texts: list[str]):
+            acquired = [False]
+
+            def probe():
+                got = self.store._lock.acquire(blocking=False)
+                acquired[0] = got
+                if got:
+                    self.store._lock.release()
+
+            t = threading.Thread(target=probe)
+            t.start()
+            t.join(timeout=5.0)
+            lock_available_during_embed.append(acquired[0])
+            return mock_embed(texts)
+
+        connect_count = 0
+        orig_connect = self.store._connect
+
+        def counting_connect():
+            nonlocal connect_count
+            connect_count += 1
+            return orig_connect()
+
+        with mock.patch.object(self.store, "_connect", side_effect=counting_connect):
+            res = self.store.retrieve(
+                query="single connection reuse",
+                collection_ids=[col["id"]],
+                top_k=2,
+                embed_fn=lock_checking_embed,
+            )
+
+        self.assertEqual(res["retrieval_mode"], "vector")
+        self.assertEqual(connect_count, 1)
+        self.assertEqual(lock_available_during_embed, [True])
+
+        # Collection with no embeddings must skip embed_fn via LIMIT 1 existence check
+        col_no_emb = self.store.create_collection("NoEmbeddings")
+        self.store.index_document(
+            filename="plain.md",
+            text="# Plain\nNo vector embeddings stored for this document.",
+            collection_id=col_no_emb["id"],
+            embed_fn=None,
+        )
+        embed_spy = mock.Mock(side_effect=mock_embed)
+        connect_count = 0
+        with mock.patch.object(self.store, "_connect", side_effect=counting_connect):
+            res_no_emb = self.store.retrieve(
+                query="vector embeddings stored",
+                collection_ids=[col_no_emb["id"]],
+                top_k=2,
+                embed_fn=embed_spy,
+            )
+        self.assertEqual(res_no_emb["retrieval_mode"], "fts5_bm25")
+        self.assertEqual(connect_count, 1)
+        embed_spy.assert_not_called()
+
+    def test_legacy_db_migration_and_exact_score_parity_with_zero_stored_norm(self):
+        """Legacy rag.db without embedding_norm migrates cleanly and matches stored-norm top-K scores."""
+        legacy_path = Path(self._tmpdir.name) / "legacy" / "rag.db"
+        legacy_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # Build a legacy SQLite DB lacking the embedding_norm column
+        conn = sqlite3.connect(str(legacy_path))
+        conn.executescript(
+            """
+            CREATE TABLE collections (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                description TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            CREATE TABLE documents (
+                id TEXT PRIMARY KEY,
+                collection_id TEXT REFERENCES collections(id) ON DELETE CASCADE,
+                session_id TEXT NOT NULL DEFAULT '',
+                filename TEXT NOT NULL,
+                file_type TEXT NOT NULL DEFAULT 'txt',
+                content_hash TEXT NOT NULL,
+                char_count INTEGER NOT NULL DEFAULT 0,
+                chunk_count INTEGER NOT NULL DEFAULT 0,
+                embedding_model TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            CREATE TABLE chunks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                chunk_index INTEGER NOT NULL,
+                heading TEXT NOT NULL DEFAULT '',
+                text TEXT NOT NULL,
+                char_start INTEGER NOT NULL DEFAULT 0,
+                char_end INTEGER NOT NULL DEFAULT 0,
+                token_est INTEGER NOT NULL DEFAULT 1,
+                embedding BLOB,
+                embedding_dim INTEGER NOT NULL DEFAULT 0,
+                embedding_model TEXT NOT NULL DEFAULT ''
+            );
+            CREATE VIRTUAL TABLE chunks_fts USING fts5(
+                text, heading, content='chunks', content_rowid='id', tokenize='porter unicode61'
+            );
+            CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN
+                INSERT INTO chunks_fts(rowid, text, heading) VALUES (new.id, new.text, new.heading);
+            END;
+            """
+        )
+        conn.execute(
+            "INSERT INTO collections(id, name, description, created_at, updated_at) VALUES (?, ?, '', 1.0, 1.0)",
+            ("col_leg", "Legacy"),
+        )
+        conn.execute(
+            """
+            INSERT INTO documents(
+                id, collection_id, session_id, filename, file_type, content_hash,
+                char_count, chunk_count, embedding_model, created_at, updated_at
+            ) VALUES ('doc_leg', 'col_leg', '', 'spec.md', 'md', 'abc', 300, 4, 'nomic-embed-text', 1.0, 1.0)
+            """
+        )
+        # Include two identical vectors to verify (-norm_score, chunk_index) tie-breaking
+        chunk_specs = [
+            (
+                1,
+                "Alpha",
+                "SPIFFE certificate rotation every 6 hours.",
+                [0.9, 0.1, 0.0, 0.0],
+            ),
+            (2, "TieA", "General service mesh telemetry notes.", [0.6, 0.6, 0.0, 0.0]),
+            (
+                3,
+                "TieB",
+                "Additional service mesh telemetry notes.",
+                [0.6, 0.6, 0.0, 0.0],
+            ),
+            (4, "Other", "Unrelated billing invoice details.", [0.0, 0.0, 1.0, 0.0]),
+        ]
+        for cidx, heading, text, vec in chunk_specs:
+            conn.execute(
+                """
+                INSERT INTO chunks(
+                    doc_id, chunk_index, heading, text, char_start, char_end,
+                    token_est, embedding, embedding_dim, embedding_model
+                ) VALUES ('doc_leg', ?, ?, ?, 0, ?, 10, ?, 4, 'nomic-embed-text')
+                """,
+                (cidx, heading, text, len(text), _pack_vector(vec)),
+            )
+        conn.commit()
+        conn.close()
+
+        # Opening LocalRAGStore must migrate legacy schema via ALTER TABLE
+        legacy_store = LocalRAGStore(db_path=legacy_path)
+        conn_check = sqlite3.connect(str(legacy_path))
+        col_names = {
+            row[1] for row in conn_check.execute("PRAGMA table_info(chunks)").fetchall()
+        }
+        stored_norms = [
+            row[0]
+            for row in conn_check.execute(
+                "SELECT embedding_norm FROM chunks ORDER BY chunk_index ASC"
+            ).fetchall()
+        ]
+        conn_check.close()
+        self.assertIn("embedding_norm", col_names)
+        self.assertEqual(stored_norms, [0.0, 0.0, 0.0, 0.0])
+
+        # Build a fresh store with populated embedding_norm values for identical chunks
+        fresh_path = Path(self._tmpdir.name) / "fresh" / "rag.db"
+        fresh_store = LocalRAGStore(db_path=fresh_path)
+        conn_f = sqlite3.connect(str(fresh_path))
+        conn_f.execute(
+            "INSERT INTO collections(id, name, description, created_at, updated_at) VALUES ('col_leg', 'Legacy', '', 1.0, 1.0)"
+        )
+        conn_f.execute(
+            """
+            INSERT INTO documents(
+                id, collection_id, session_id, filename, file_type, content_hash,
+                char_count, chunk_count, embedding_model, created_at, updated_at
+            ) VALUES ('doc_leg', 'col_leg', '', 'spec.md', 'md', 'abc', 300, 4, 'nomic-embed-text', 1.0, 1.0)
+            """
+        )
+        for cidx, heading, text, vec in chunk_specs:
+            norm = math.sqrt(sum(v * v for v in vec))
+            conn_f.execute(
+                """
+                INSERT INTO chunks(
+                    doc_id, chunk_index, heading, text, char_start, char_end,
+                    token_est, embedding, embedding_dim, embedding_norm, embedding_model
+                ) VALUES ('doc_leg', ?, ?, ?, 0, ?, 10, ?, 4, ?, 'nomic-embed-text')
+                """,
+                (cidx, heading, text, len(text), _pack_vector(vec), norm),
+            )
+        conn_f.commit()
+        conn_f.close()
+
+        query_vec = [0.85, 0.25, 0.0, 0.0]
+
+        def q_embed(texts: list[str]):
+            return [query_vec], ""
+
+        res_legacy = legacy_store.retrieve(
+            query="SPIFFE certificate",
+            collection_ids=["col_leg"],
+            top_k=3,
+            embed_fn=q_embed,
+        )
+        res_fresh = fresh_store.retrieve(
+            query="SPIFFE certificate",
+            collection_ids=["col_leg"],
+            top_k=3,
+            embed_fn=q_embed,
+        )
+
+        self.assertEqual(res_legacy["retrieval_mode"], "vector")
+        self.assertEqual(res_legacy["embedding_model"], "nomic-embed-text")
+        self.assertEqual(res_legacy, res_fresh)
+        self.assertEqual([p["chunk_index"] for p in res_legacy["passages"]], [1, 2, 3])
+
+    def test_zero_norm_dimension_mismatch_and_corrupt_blob_skipped_safely(self):
+        """Zero-norm vectors, dimension mismatches, NaN values, and corrupt BLOBs are skipped without raising."""
+        col = self.store.create_collection("CorruptEdgeCases")
+        doc = self.store.index_document(
+            filename="valid.md",
+            text="# Valid\nHealthy chunk with a valid 4-dim vector.",
+            collection_id=col["id"],
+            embed_fn=lambda texts: ([[0.9, 0.1, 0.0, 0.0] for _ in texts], "embed-v1"),
+        )
+
+        # Inject malformed / edge-case chunk rows directly into SQLite
+        conn = sqlite3.connect(str(self.db_path))
+        bad_rows = [
+            # Zero-norm vector
+            (
+                doc["id"],
+                2,
+                "ZeroNorm",
+                "Zero vector chunk",
+                0,
+                17,
+                4,
+                _pack_vector([0.0, 0.0, 0.0, 0.0]),
+                4,
+                0.0,
+                "embed-v1",
+            ),
+            # Corrupt BLOB length (3 bytes instead of 16)
+            (
+                doc["id"],
+                3,
+                "CorruptLen",
+                "Truncated blob chunk",
+                0,
+                20,
+                5,
+                b"\x01\x02\x03",
+                4,
+                1.0,
+                "embed-v1",
+            ),
+            # Dimension mismatch (dim=2 while query is dim=4)
+            (
+                doc["id"],
+                4,
+                "WrongDim",
+                "Mismatched dim chunk",
+                0,
+                20,
+                5,
+                _pack_vector([1.0, 0.0]),
+                2,
+                1.0,
+                "embed-v1",
+            ),
+            # NaN element inside BLOB
+            (
+                doc["id"],
+                5,
+                "NaNVec",
+                "NaN vector chunk",
+                0,
+                16,
+                4,
+                struct.pack("<4f", float("nan"), 1.0, 0.0, 0.0),
+                4,
+                1.0,
+                "embed-v1",
+            ),
+        ]
+        conn.executemany(
+            """
+            INSERT INTO chunks(
+                doc_id, chunk_index, heading, text, char_start, char_end,
+                token_est, embedding, embedding_dim, embedding_norm, embedding_model
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            bad_rows,
+        )
+        conn.commit()
+        conn.close()
+
+        res = self.store.retrieve(
+            query="healthy chunk",
+            collection_ids=[col["id"]],
+            top_k=5,
+            embed_fn=lambda texts: ([[0.9, 0.1, 0.0, 0.0]], "embed-v1"),
+        )
+        self.assertEqual(res["retrieval_mode"], "vector")
+        self.assertEqual(len(res["passages"]), 1)
+        self.assertEqual(res["passages"][0]["chunk_index"], 1)
+
+        # Zero-norm query vector falls back cleanly to FTS5 without raising
+        res_zero_q = self.store.retrieve(
+            query="healthy chunk",
+            collection_ids=[col["id"]],
+            top_k=3,
+            embed_fn=lambda texts: ([[0.0, 0.0, 0.0, 0.0]], "embed-v1"),
+        )
+        self.assertEqual(res_zero_q["retrieval_mode"], "fts5_bm25")
+        self.assertTrue(res_zero_q["passages"])
+
+    def test_stdlib_and_optional_numpy_vector_scoring_parity(self):
+        """Stdlib array/sumprod path, <3.12 fallback, and optional numpy path produce identical top-K results."""
+        col = self.store.create_collection("ParityCol")
+        vecs_by_key = {
+            "alpha": [0.95, 0.12, -0.05, 0.30, 0.11, -0.22],
+            "beta": [0.10, 0.92, 0.15, -0.08, 0.05, 0.44],
+            "gamma": [0.65, 0.45, 0.25, 0.15, -0.10, 0.05],
+        }
+
+        def embed_fn(texts: list[str]):
+            out = []
+            for t in texts:
+                low = t.lower()
+                if "alpha" in low:
+                    out.append(vecs_by_key["alpha"])
+                elif "beta" in low:
+                    out.append(vecs_by_key["beta"])
+                else:
+                    out.append(vecs_by_key["gamma"])
+            return out, "parity-embed"
+
+        for name, body in (
+            ("alpha.md", "# Alpha\nAlpha consensus quorum protocol details."),
+            ("beta.md", "# Beta\nBeta storage compaction details."),
+            ("gamma.md", "# Gamma\nGamma hybrid telemetry details."),
+        ):
+            self.store.index_document(
+                filename=name,
+                text=body,
+                collection_id=col["id"],
+                embed_fn=embed_fn,
+            )
+
+        q_vec = [0.88, 0.22, 0.01, 0.27, 0.09, -0.18]
+        q_embed = lambda texts: ([q_vec], "parity-embed")  # noqa: E731
+
+        # 1. Pure stdlib path (_np = None)
+        with mock.patch.object(local_rag, "_np", None):
+            res_stdlib = self.store.retrieve(
+                query="Alpha consensus",
+                collection_ids=[col["id"]],
+                top_k=3,
+                embed_fn=q_embed,
+            )
+
+        # 2. Python < 3.12 fallback dot-product parity
+        self.assertAlmostEqual(
+            _dot_product_fallback(q_vec, vecs_by_key["alpha"]),
+            local_rag._dot_product(q_vec, vecs_by_key["alpha"]),
+            places=12,
+        )
+        self.assertAlmostEqual(
+            _cosine_similarity(q_vec, vecs_by_key["alpha"]),
+            (
+                _dot_product_fallback(q_vec, vecs_by_key["alpha"])
+                / (
+                    math.sqrt(_dot_product_fallback(q_vec, q_vec))
+                    * math.sqrt(
+                        _dot_product_fallback(
+                            vecs_by_key["alpha"], vecs_by_key["alpha"]
+                        )
+                    )
+                )
+            ),
+            places=12,
+        )
+
+        # 3. Optional numpy fast path (uses real numpy if installed, otherwise faithful stub)
+        np_candidate = local_rag._np
+        if np_candidate is None:
+
+            class _FakeNdArray(list):
+                def __truediv__(self, scalar: float):
+                    return _FakeNdArray([x / scalar for x in self])
+
+                def astype(self, _dtype, copy: bool = False):
+                    return _FakeNdArray(self)
+
+            fake_linalg = types.SimpleNamespace(
+                norm=lambda arr: math.sqrt(sum(float(x) * float(x) for x in arr))
+            )
+
+            def _fake_frombuffer(blob, dtype="<f4"):
+                arr = array.array("f")
+                arr.frombytes(blob)
+                if sys.byteorder == "big":
+                    arr.byteswap()
+                return _FakeNdArray(arr)
+
+            np_candidate = types.SimpleNamespace(
+                float32="f4",
+                float64="f8",
+                dtype=lambda spec: spec,
+                asarray=lambda seq, dtype=None: _FakeNdArray(float(x) for x in seq),
+                frombuffer=_fake_frombuffer,
+                dot=lambda a, b: sum(float(x) * float(y) for x, y in zip(a, b)),
+                linalg=fake_linalg,
+            )
+
+        with mock.patch.object(local_rag, "_np", np_candidate):
+            res_numpy = self.store.retrieve(
+                query="Alpha consensus",
+                collection_ids=[col["id"]],
+                top_k=3,
+                embed_fn=q_embed,
+            )
+
+        self.assertEqual(res_stdlib["retrieval_mode"], "vector")
+        self.assertEqual(res_numpy["retrieval_mode"], "vector")
+        self.assertEqual(
+            [p["chunk_id"] for p in res_stdlib["passages"]],
+            [p["chunk_id"] for p in res_numpy["passages"]],
+        )
+        for p_std, p_np in zip(res_stdlib["passages"], res_numpy["passages"]):
+            self.assertAlmostEqual(p_std["score"], p_np["score"], places=4)
+
+    def test_big_endian_array_byteswap_roundtrip(self):
+        """Big-endian hosts byteswap array('f') to preserve little-endian float32 wire format."""
+        sample = [1.25, -0.5, 3.5, 0.0]
+        with mock.patch.object(local_rag, "_IS_BIG_ENDIAN", True):
+            swapped_blob = _pack_vector(sample)
+            unpacked = _unpack_vector_array(swapped_blob, len(sample) * 4)
+        self.assertIsNotNone(unpacked)
+        assert unpacked is not None
+        for expected, actual in zip(sample, unpacked):
+            self.assertAlmostEqual(expected, actual, places=6)
 
 
 class TestBridgeRAGHttpAndPipeline(unittest.TestCase):
