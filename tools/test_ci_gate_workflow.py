@@ -1013,9 +1013,12 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         )
 
         changes_block = extract_job_block(desktop_text, "changes")
-        self.assertIn('"tools/ci_gate_runner.py"', changes_block)
-        self.assertIn('"tools/playwright_test_helper.py"', changes_block)
-        self.assertIn("is_playwright_test_file", changes_block)
+        self.assertIn("tools/detect_desktop_ci_changes.py", changes_block)
+        filter_text = (REPO_ROOT / "tools" / "detect_desktop_ci_changes.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('"tools/ci_gate_runner.py"', filter_text)
+        self.assertIn('"tools/playwright_test_helper.py"', filter_text)
 
     def test_drift_audit_workflow_is_scheduled_and_read_only(self) -> None:
         self.assertTrue(
