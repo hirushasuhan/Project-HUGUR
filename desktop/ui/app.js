@@ -5981,6 +5981,119 @@ function initChatParamsInspector() {
 }
 
 // ==========================================================================
+// Unified Right-Side Drawer Coordinator & Modal-Aware Escape Helper
+// ==========================================================================
+function hasOpenModalForDrawerEscape() {
+  const candidates = document.querySelectorAll('.modal-backdrop, [role="dialog"][aria-modal="true"]');
+  for (let i = 0; i < candidates.length; i += 1) {
+    const el = candidates[i];
+    if (!el || el.id === "security-verification-drawer" || el.id === "branches-drawer" || el.id === "documents-drawer") {
+      continue;
+    }
+    if (el.classList.contains("hidden") || el.hasAttribute("hidden")) continue;
+    if (el.style && el.style.display === "none") continue;
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      const cs = window.getComputedStyle(el);
+      if (cs && (cs.display === "none" || cs.visibility === "hidden")) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+const RightDrawerCoordinator = {
+  _drawers: new Map(),
+
+  register(id, descriptor) {
+    if (!id || !descriptor || typeof descriptor.close !== "function") return;
+    this._drawers.set(String(id), {
+      isOpen: typeof descriptor.isOpen === "function" ? descriptor.isOpen : () => false,
+      close: descriptor.close,
+    });
+  },
+
+  beforeOpen(openingId) {
+    const target = String(openingId || "");
+    this._drawers.forEach((entry, id) => {
+      if (id === target) return;
+      try {
+        if (entry.isOpen()) {
+          entry.close({ restoreFocus: false });
+        }
+      } catch (_) {}
+    });
+  },
+};
+
+if (typeof window !== "undefined") {
+  window.RightDrawerCoordinator = RightDrawerCoordinator;
+}
+
+RightDrawerCoordinator.register("security", {
+  isOpen: () => {
+    const el = document.getElementById("security-verification-drawer");
+    return Boolean(el && !el.classList.contains("collapsed"));
+  },
+  close: (opts = {}) => {
+    if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.setDrawerOpen === "function") {
+      TrustStateStore.setDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
+    }
+  },
+});
+
+RightDrawerCoordinator.register("branches", {
+  isOpen: () => {
+    const el = document.getElementById("branches-drawer");
+    return Boolean(el && !el.classList.contains("collapsed"));
+  },
+  close: (opts = {}) => {
+    if (typeof toggleBranchesDrawer === "function") {
+      toggleBranchesDrawer(false, { restoreFocus: opts.restoreFocus !== false });
+    }
+  },
+});
+
+RightDrawerCoordinator.register("documents", {
+  isOpen: () => {
+    const el = document.getElementById("documents-drawer");
+    return Boolean(el && !el.classList.contains("collapsed"));
+  },
+  close: (opts = {}) => {
+    if (typeof setDocumentsDrawerOpen === "function") {
+      setDocumentsDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
+    }
+  },
+});
+
+RightDrawerCoordinator.register("vram", {
+  isOpen: () => {
+    const el = document.getElementById("vram-inspector-drawer");
+    return Boolean(el && !el.classList.contains("hidden"));
+  },
+  close: (opts = {}) => {
+    if (typeof setVramInspectorDrawerOpen === "function") {
+      setVramInspectorDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
+    }
+  },
+});
+
+RightDrawerCoordinator.register("mcp-app", {
+  isOpen: () => {
+    const el = document.getElementById("hugur-mcp-app-drawer");
+    return Boolean(el && el.style && el.style.display && el.style.display !== "none");
+  },
+  close: (opts = {}) => {
+    if (
+      typeof window !== "undefined" &&
+      window.HugurMcpAppHost &&
+      typeof window.HugurMcpAppHost.closePane === "function"
+    ) {
+      window.HugurMcpAppHost.closePane({ restoreFocus: opts.restoreFocus !== false });
+    }
+  },
+});
+
+// ==========================================================================
 // Local SQLite RAG: Documents & Collections Drawer Controller
 // ==========================================================================
 function setDocumentsDrawerOpen(isOpen, options = {}) {
@@ -5989,11 +6102,14 @@ function setDocumentsDrawerOpen(isOpen, options = {}) {
   if (!drawer) return;
   const open = !!isOpen;
   if (open) {
-    if (typeof toggleBranchesDrawer === "function") {
-      toggleBranchesDrawer(false);
+    if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+      RightDrawerCoordinator.beforeOpen("documents");
+    } else if (typeof toggleBranchesDrawer === "function") {
+      toggleBranchesDrawer(false, { restoreFocus: false });
     }
     drawer.classList.remove("collapsed");
     drawer.removeAttribute("inert");
+    drawer.inert = false;
     drawer.setAttribute("aria-hidden", "false");
     if (btn) btn.setAttribute("aria-expanded", "true");
     fetchRagCollections();
@@ -6001,9 +6117,10 @@ function setDocumentsDrawerOpen(isOpen, options = {}) {
     const hadFocusInside = drawer.contains(document.activeElement);
     drawer.classList.add("collapsed");
     drawer.setAttribute("inert", "");
+    drawer.inert = true;
     drawer.setAttribute("aria-hidden", "true");
     if (btn) btn.setAttribute("aria-expanded", "false");
-    if ((options.restoreFocus || hadFocusInside) && btn) {
+    if (options.restoreFocus !== false && (options.restoreFocus || hadFocusInside) && btn) {
       btn.focus();
     }
   }
@@ -6302,9 +6419,14 @@ function initDocumentsDrawer() {
   if (!document.documentElement.dataset.documentsDrawerEscBound) {
     document.documentElement.dataset.documentsDrawerEscBound = "1";
     document.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented) return;
       const drawer = document.getElementById("documents-drawer");
       if (!drawer || drawer.classList.contains("collapsed")) return;
+      const hasOpenModal = typeof hasOpenModalForDrawerEscape === "function"
+        ? hasOpenModalForDrawerEscape()
+        : Boolean(document.querySelector('.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)'));
+      if (hasOpenModal) return;
+      e.preventDefault();
       setDocumentsDrawerOpen(false, { restoreFocus: true });
     });
   }
@@ -7763,7 +7885,7 @@ function resetActiveDagState(sessionId = null) {
   renderBranchesDrawer();
 }
 
-function toggleBranchesDrawer(forceOpen) {
+function toggleBranchesDrawer(forceOpen, options = {}) {
   const drawer = document.getElementById("branches-drawer");
   const btn = document.getElementById("btn-toggle-branches-drawer");
   if (!drawer) return;
@@ -7772,8 +7894,21 @@ function toggleBranchesDrawer(forceOpen) {
     : drawer.classList.contains("collapsed");
   const focusWasInsideDrawer = !shouldOpen && drawer.contains(document.activeElement);
 
+  if (shouldOpen) {
+    if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+      RightDrawerCoordinator.beforeOpen("branches");
+    } else if (typeof setDocumentsDrawerOpen === "function") {
+      setDocumentsDrawerOpen(false, { restoreFocus: false });
+    }
+  }
+
   drawer.classList.toggle("collapsed", !shouldOpen);
   drawer.inert = !shouldOpen;
+  if (shouldOpen) {
+    drawer.removeAttribute("inert");
+  } else {
+    drawer.setAttribute("inert", "");
+  }
   drawer.setAttribute("aria-hidden", shouldOpen ? "false" : "true");
 
   if (btn) {
@@ -7782,9 +7917,6 @@ function toggleBranchesDrawer(forceOpen) {
   }
 
   if (shouldOpen) {
-    if (typeof setDocumentsDrawerOpen === "function") {
-      setDocumentsDrawerOpen(false);
-    }
     // Ensure visibility: hidden removal is applied before focusing a descendant.
     void drawer.offsetWidth;
     const focusTarget =
@@ -7794,7 +7926,7 @@ function toggleBranchesDrawer(forceOpen) {
     if (focusTarget && typeof focusTarget.focus === "function") {
       focusTarget.focus();
     }
-  } else if (focusWasInsideDrawer && btn && typeof btn.focus === "function") {
+  } else if (options.restoreFocus !== false && (options.restoreFocus || focusWasInsideDrawer) && btn && typeof btn.focus === "function") {
     btn.focus();
   }
 }
@@ -7813,7 +7945,7 @@ function initBranchesDrawer() {
   }
   if (btnClose && !btnClose.dataset.bound) {
     btnClose.dataset.bound = "1";
-    btnClose.addEventListener("click", () => toggleBranchesDrawer(false));
+    btnClose.addEventListener("click", () => toggleBranchesDrawer(false, { restoreFocus: true }));
   }
   if (!document.documentElement.dataset.branchesDrawerEscBound) {
     document.documentElement.dataset.branchesDrawerEscBound = "1";
@@ -7821,16 +7953,12 @@ function initBranchesDrawer() {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       const drawer = document.getElementById("branches-drawer");
       if (!drawer || drawer.classList.contains("collapsed")) return;
-      const hasOpenModal = Boolean(
-        document.querySelector('.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)')
-      );
+      const hasOpenModal = typeof hasOpenModalForDrawerEscape === "function"
+        ? hasOpenModalForDrawerEscape()
+        : Boolean(document.querySelector('.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)'));
       if (hasOpenModal) return;
       e.preventDefault();
-      toggleBranchesDrawer(false);
-      const toggleBtn = document.getElementById("btn-toggle-branches-drawer");
-      if (toggleBtn && document.activeElement !== toggleBtn && typeof toggleBtn.focus === "function") {
-        toggleBtn.focus();
-      }
+      toggleBranchesDrawer(false, { restoreFocus: true });
     });
   }
   renderBranchesDrawer();
@@ -15362,25 +15490,53 @@ const TrustStateStore = {
   },
 
   setDrawerOpen(open, opts = {}) {
-    this.drawerOpen = !!open;
-    if (opts.highlightActionId) this.highlightedActionId = opts.highlightActionId;
-    if (opts.highlightMcpServer) this.highlightedMcpServer = opts.highlightMcpServer;
+    const nextOpen = !!open;
     const drawer = document.getElementById("security-verification-drawer");
     const toggleBtn = document.getElementById("security-drawer-toggle");
+    const hadFocusInside = Boolean(!nextOpen && drawer && drawer.contains(document.activeElement));
+
+    if (nextOpen && typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+      RightDrawerCoordinator.beforeOpen("security");
+    }
+
+    this.drawerOpen = nextOpen;
+    if (opts.highlightActionId) this.highlightedActionId = opts.highlightActionId;
+    if (opts.highlightMcpServer) this.highlightedMcpServer = opts.highlightMcpServer;
+
     if (drawer) {
       drawer.classList.toggle("collapsed", !this.drawerOpen);
+      drawer.inert = !this.drawerOpen;
+      if (this.drawerOpen) {
+        drawer.removeAttribute("inert");
+      } else {
+        drawer.setAttribute("inert", "");
+      }
+      drawer.setAttribute("aria-hidden", this.drawerOpen ? "false" : "true");
     }
     if (toggleBtn) {
       toggleBtn.classList.toggle("active", this.drawerOpen);
       toggleBtn.setAttribute("aria-expanded", String(this.drawerOpen));
     }
     this.renderDrawer();
-    if (this.drawerOpen && opts.highlightMcpServer) {
-      const mcpSec = document.getElementById("sd-mcp-section");
-      if (mcpSec) mcpSec.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    } else if (this.drawerOpen && opts.highlightActionId) {
-      const pendSec = document.getElementById("sd-pending-section");
-      if (pendSec) pendSec.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (this.drawerOpen) {
+      if (opts.highlightMcpServer) {
+        const mcpSec = document.getElementById("sd-mcp-section");
+        if (mcpSec) mcpSec.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } else if (opts.highlightActionId) {
+        const pendSec = document.getElementById("sd-pending-section");
+        if (pendSec) pendSec.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+      if (opts.focus !== false && drawer) {
+        void drawer.offsetWidth;
+        const focusTarget =
+          document.getElementById("btn-close-security-drawer") ||
+          drawer.querySelector("button:not([disabled]), [tabindex]:not([tabindex='-1'])");
+        if (focusTarget && typeof focusTarget.focus === "function") {
+          focusTarget.focus();
+        }
+      }
+    } else if (opts.restoreFocus !== false && (opts.restoreFocus || hadFocusInside) && toggleBtn && typeof toggleBtn.focus === "function") {
+      toggleBtn.focus();
     }
   },
 
@@ -15583,9 +15739,13 @@ const TrustStateStore = {
   },
 
   async toggleMcpPolicy(serverName, patch) {
-    const srv = this.mcpServers.find((s) => s.name === serverName);
+    const studioList = typeof _mcpStudioServers !== "undefined" && Array.isArray(_mcpStudioServers) ? _mcpStudioServers : [];
+    const srv =
+      (Array.isArray(this.mcpServers) ? this.mcpServers.find((s) => s.name === serverName) : null) ||
+      studioList.find((s) => s.name === serverName);
     if (!srv) return;
-    const nextEnabled = "enabled" in patch ? !!patch.enabled : !!srv.enabled;
+    const currentEnabled = srv.enabled !== false;
+    const nextEnabled = "enabled" in patch ? !!patch.enabled : currentEnabled;
     const nextReadOnly = "read_only" in patch ? !!patch.read_only : !!srv.read_only;
     const nextLockdown = "lockdown_mode" in patch ? !!patch.lockdown_mode : !!srv.lockdown_mode;
 
@@ -15617,6 +15777,7 @@ const TrustStateStore = {
     });
     if (!ok) {
       this.renderMcpPolicyMatrix();
+      if (typeof renderMcpInspector === "function") renderMcpInspector();
       return;
     }
 
@@ -15640,10 +15801,12 @@ const TrustStateStore = {
       } else {
         showToast(`Failed to update MCP policy: ${data.error || "Forbidden"}`, "error");
         this.renderMcpPolicyMatrix();
+        if (typeof renderMcpInspector === "function") renderMcpInspector();
       }
     } catch (err) {
       showToast(`Failed to update MCP policy: ${err.message}`, "error");
       this.renderMcpPolicyMatrix();
+      if (typeof renderMcpInspector === "function") renderMcpInspector();
     }
   },
 
@@ -15773,64 +15936,110 @@ const TrustStateStore = {
   },
 
   renderMcpPolicyMatrix() {
-    const tbody = document.getElementById("sd-mcp-matrix-body");
-    if (!tbody) return;
-    tbody.innerHTML = "";
+    const listEl = document.getElementById("sd-mcp-matrix-body");
+    if (!listEl) return;
+    listEl.innerHTML = "";
     const servers = Array.isArray(this.mcpServers) ? this.mcpServers : [];
     if (servers.length === 0) {
-      const tr = document.createElement("tr");
-      const td = document.createElement("td");
-      td.colSpan = 4;
-      td.className = "sd-mcp-empty";
-      td.textContent = "No MCP servers configured.";
-      tr.appendChild(td);
-      tbody.appendChild(tr);
+      const empty = document.createElement("div");
+      empty.className = "sd-mcp-empty";
+      empty.textContent = "No MCP servers configured.";
+      listEl.appendChild(empty);
       return;
     }
 
     servers.forEach((srv) => {
-      const tr = document.createElement("tr");
-      tr.setAttribute("data-mcp-server", srv.name || "");
+      const serverName = srv.name || "unnamed";
+      const item = document.createElement("div");
+      item.className = "sd-mcp-summary-item";
+      item.setAttribute("role", "listitem");
+      item.setAttribute("data-mcp-server", serverName);
       if (this.highlightedMcpServer && this.highlightedMcpServer === srv.name) {
-        tr.classList.add("sd-mcp-row-highlight");
+        item.classList.add("sd-mcp-row-highlight");
       }
 
-      const nameTd = document.createElement("td");
-      nameTd.className = "sd-mcp-server-name";
-      nameTd.textContent = srv.name || "unnamed";
-      nameTd.title = srv.name || "";
-      tr.appendChild(nameTd);
+      const row = document.createElement("div");
+      row.className = "sd-mcp-summary-row";
 
-      const cols = [
-        { key: "enabled", checked: !!srv.enabled, label: `Enable ${srv.name}` },
-        { key: "read_only", checked: !!srv.read_only, label: `Read-Only ${srv.name}` },
-        { key: "lockdown_mode", checked: !!srv.lockdown_mode, label: `Lockdown ${srv.name}` },
-      ];
-      cols.forEach((col) => {
-        const td = document.createElement("td");
-        td.className = "sd-col-center";
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "sd-switch";
-        btn.setAttribute("role", "switch");
-        btn.setAttribute("aria-checked", String(col.checked));
-        btn.setAttribute("aria-label", col.label);
-        btn.setAttribute("data-server", srv.name || "");
-        btn.setAttribute("data-flag", col.key);
-        const knob = document.createElement("span");
-        knob.className = "sd-switch-knob";
-        btn.appendChild(knob);
-        btn.addEventListener("click", () => {
-          this.toggleMcpPolicy(srv.name, { [col.key]: !col.checked });
-        });
-        td.appendChild(btn);
-        tr.appendChild(td);
+      const nameEl = document.createElement("span");
+      nameEl.className = "sd-mcp-server-name";
+      nameEl.textContent = serverName;
+      nameEl.title = serverName;
+      row.appendChild(nameEl);
+
+      const badgesEl = document.createElement("div");
+      badgesEl.className = "sd-mcp-summary-badges";
+
+      const isEnabled = srv.enabled !== false;
+      const enabledBadge = document.createElement("span");
+      enabledBadge.className = `sd-mcp-badge ${isEnabled ? "is-enabled" : "is-disabled"}`;
+      enabledBadge.textContent = isEnabled ? "Enabled" : "Disabled";
+      badgesEl.appendChild(enabledBadge);
+
+      if (srv.read_only) {
+        const roBadge = document.createElement("span");
+        roBadge.className = "sd-mcp-badge is-readonly";
+        roBadge.textContent = "Read-Only";
+        badgesEl.appendChild(roBadge);
+      }
+
+      if (srv.lockdown_mode) {
+        const ldBadge = document.createElement("span");
+        ldBadge.className = "sd-mcp-badge is-lockdown";
+        ldBadge.textContent = "Lockdown";
+        badgesEl.appendChild(ldBadge);
+      }
+
+      row.appendChild(badgesEl);
+      item.appendChild(row);
+
+      const manageBtn = document.createElement("button");
+      manageBtn.type = "button";
+      manageBtn.className = "sd-mcp-manage-btn";
+      manageBtn.setAttribute("data-server", serverName);
+      manageBtn.setAttribute("aria-label", `Manage ${serverName} in MCP Studio`);
+      manageBtn.textContent = "Manage in MCP Studio";
+      manageBtn.addEventListener("click", () => {
+        if (typeof openMcpServerInStudio === "function") {
+          openMcpServerInStudio(serverName);
+        }
       });
+      item.appendChild(manageBtn);
 
-      tbody.appendChild(tr);
+      listEl.appendChild(item);
     });
   },
 };
+
+function openMcpServerInStudio(serverName) {
+  const targetName = String(serverName || "").trim();
+  if (targetName && typeof _mcpSelectedServerName !== "undefined") {
+    _mcpSelectedServerName = targetName;
+  }
+  if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.setDrawerOpen === "function") {
+    TrustStateStore.setDrawerOpen(false, { restoreFocus: false });
+  }
+  if (typeof switchTab === "function") {
+    switchTab("skills");
+  }
+  if (typeof renderMcpInspector === "function") {
+    renderMcpInspector();
+  }
+  const splitEl = document.getElementById("mcp-studio-split");
+  if (splitEl && typeof splitEl.scrollIntoView === "function") {
+    splitEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  const focusTarget =
+    (targetName
+      ? Array.from(document.querySelectorAll("#mcp-inspector-server-strip .mcp-server-pill")).find(
+          (el) => el.dataset && el.dataset.server === targetName
+        )
+      : null) ||
+    document.querySelector('#mcp-inspector-server-badges [role="switch"]');
+  if (focusTarget && typeof focusTarget.focus === "function") {
+    focusTarget.focus();
+  }
+}
 
 function renderUpdateVerificationUI(updateData) {
   if (!updateData) return;
@@ -15920,11 +16129,25 @@ function initSecurityDrawer() {
     });
   }
   if (closeBtn) {
-    closeBtn.addEventListener("click", () => TrustStateStore.setDrawerOpen(false));
+    closeBtn.addEventListener("click", () => TrustStateStore.setDrawerOpen(false, { restoreFocus: true }));
   }
 
-  // Collapse cleanly on <= 1280px viewports by default; open on wide screens if pending actions exist
-  TrustStateStore.setDrawerOpen(false);
+  if (!document.documentElement.dataset.securityDrawerEscBound) {
+    document.documentElement.dataset.securityDrawerEscBound = "1";
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (!TrustStateStore.drawerOpen) return;
+      const hasOpenModal = typeof hasOpenModalForDrawerEscape === "function"
+        ? hasOpenModalForDrawerEscape()
+        : Boolean(document.querySelector('.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)'));
+      if (hasOpenModal) return;
+      e.preventDefault();
+      TrustStateStore.setDrawerOpen(false, { restoreFocus: true });
+    });
+  }
+
+  // Collapse cleanly on initial load without stealing focus
+  TrustStateStore.setDrawerOpen(false, { restoreFocus: false });
 }
 
 let _paiModalActiveClose = null;
@@ -19768,112 +19991,17 @@ function getInspectorServerList() {
 
 function wireMcpPolicyToggles(containerEl, selectedSrv) {
   if (!containerEl || !selectedSrv) return;
-  const toggle = containerEl.querySelector(".mcp-toggle-input");
-  if (toggle) {
-    const submitMcpPolicyToggle = async (inputEl, prevVal, nextFlags, modalOpts, successMsg) => {
-      const ok = await showPaiConfirm(modalOpts);
-      if (!ok) {
-        inputEl.checked = prevVal;
-        return;
+  const switches = containerEl.querySelectorAll('button[role="switch"][data-flag]');
+  switches.forEach((switchBtn) => {
+    switchBtn.addEventListener("click", () => {
+      const flag = switchBtn.getAttribute("data-flag");
+      if (!flag) return;
+      const currentVal = switchBtn.getAttribute("aria-checked") === "true";
+      if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.toggleMcpPolicy === "function") {
+        TrustStateStore.toggleMcpPolicy(selectedSrv.name, { [flag]: !currentVal });
       }
-      try {
-        const res = await fetch(`${API_BASE}/api/mcp/toggle`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: selectedSrv.name,
-            enabled: nextFlags.enabled,
-            read_only: nextFlags.read_only,
-            lockdown_mode: nextFlags.lockdown_mode,
-            confirm: true,
-          }),
-        });
-        const d = await res.json();
-        if (d.success) {
-          showToast(successMsg, "info");
-          loadMcpServers(false);
-          if (typeof TrustStateStore !== "undefined") {
-            TrustStateStore.syncFromServer();
-          }
-        } else {
-          inputEl.checked = prevVal;
-          showToast(`Failed to update MCP policy: ${d.error || "Forbidden"}`, "error");
-        }
-      } catch (err) {
-        inputEl.checked = prevVal;
-        showToast(`Failed to update MCP policy: ${err.message}`, "error");
-      }
-    };
-
-    toggle.addEventListener("change", async (e) => {
-      const val = e.target.checked;
-      await submitMcpPolicyToggle(
-        toggle,
-        !val,
-        { enabled: val, read_only: !!selectedSrv.read_only, lockdown_mode: !!selectedSrv.lockdown_mode },
-        {
-          title: val ? "Enable MCP Server" : "Disable MCP Server",
-          badge: "MCP Server",
-          badgeTone: val ? "info" : "warn",
-          message: `${val ? "Enable" : "Disable"} MCP Server "${selectedSrv.name}"?`,
-          safety: val
-            ? "Enabling this server allows HUGUR to connect and discover its tools."
-            : "Disabling this server disconnects it from the active MCP hub.",
-          confirmText: val ? "Enable Server" : "Disable Server",
-          cancelText: "Cancel",
-        },
-        `MCP Server "${selectedSrv.name}" ${val ? "enabled" : "disabled"}`
-      );
     });
-
-    const readOnlyToggle = containerEl.querySelector(".mcp-readonly-toggle");
-    if (readOnlyToggle) {
-      readOnlyToggle.addEventListener("change", async (e) => {
-        const val = e.target.checked;
-        await submitMcpPolicyToggle(
-          readOnlyToggle,
-          !val,
-          { enabled: selectedSrv.enabled !== false, read_only: val, lockdown_mode: !!selectedSrv.lockdown_mode },
-          {
-            title: val ? "Enable MCP Read-Only Mode" : "Disable MCP Read-Only Mode",
-            badge: "MCP Policy",
-            badgeTone: val ? "info" : "warn",
-            message: `${val ? "Enable" : "Disable"} read-only policy for "${selectedSrv.name}"?`,
-            safety: val
-              ? "Read-only mode blocks mutating tool calls on this MCP server."
-              : "Disabling read-only mode permits mutating tool calls from this MCP server (subject to ToolFirewall confirmation).",
-            confirmText: val ? "Enable Read-Only" : "Allow Mutations",
-            cancelText: "Cancel",
-          },
-          `MCP Server "${selectedSrv.name}" read-only mode ${val ? "enabled" : "disabled"}`
-        );
-      });
-    }
-
-    const lockdownToggle = containerEl.querySelector(".mcp-lockdown-toggle");
-    if (lockdownToggle) {
-      lockdownToggle.addEventListener("change", async (e) => {
-        const val = e.target.checked;
-        await submitMcpPolicyToggle(
-          lockdownToggle,
-          !val,
-          { enabled: selectedSrv.enabled !== false, read_only: !!selectedSrv.read_only, lockdown_mode: val },
-          {
-            title: val ? "Enable MCP Lockdown Mode" : "Disable MCP Lockdown Mode",
-            badge: "MCP Policy",
-            badgeTone: "warn",
-            message: `${val ? "Enable" : "Disable"} lockdown mode for "${selectedSrv.name}"?`,
-            safety: val
-              ? "Lockdown mode restricts this MCP server to tightly audited, low-privilege operations."
-              : "Disabling lockdown mode relaxes strict containment guards for this MCP server.",
-            confirmText: val ? "Enable Lockdown" : "Disable Lockdown",
-            cancelText: "Cancel",
-          },
-          `MCP Server "${selectedSrv.name}" lockdown mode ${val ? "enabled" : "disabled"}`
-        );
-      });
-    }
-  }
+  });
 }
 
 function renderMcpInspector() {
@@ -20033,20 +20161,23 @@ function renderMcpInspector() {
       mcpInspectorServerBar.classList.remove("hidden");
       const isSaved = _mcpStudioServers.some((s) => s.name === selectedSrv.name);
       const transLabel = (selectedSrv.transport === "sse" || selectedSrv.transport === "http" || selectedSrv.transport === "streamable_http") ? "HTTP/SSE" : "STDIO";
+      const isEnabled = selectedSrv.enabled !== false;
+      const isReadOnly = !!selectedSrv.read_only;
+      const isLockdown = !!selectedSrv.lockdown_mode;
       const policyControlsHtml = isSaved
         ? `
-          <label class="mcp-policy-toggle-label enable-toggle${selectedSrv.enabled !== false ? " is-active" : ""}" title="Enable or disable this MCP server">
-            <input type="checkbox" class="mcp-policy-toggle-input mcp-toggle-input" data-name="${escapeHtml(selectedSrv.name)}" ${selectedSrv.enabled !== false ? "checked" : ""} />
-            <span>ENABLED</span>
-          </label>
-          <label class="mcp-policy-toggle-label readonly-toggle${selectedSrv.read_only ? " is-active" : ""}" title="Restrict this MCP server to read-only operations">
-            <input type="checkbox" class="mcp-policy-toggle-input mcp-readonly-toggle" data-name="${escapeHtml(selectedSrv.name)}" ${selectedSrv.read_only ? "checked" : ""} />
-            <span>READ-ONLY</span>
-          </label>
-          <label class="mcp-policy-toggle-label lockdown-toggle${selectedSrv.lockdown_mode ? " is-active" : ""}" title="Enable strict lockdown mode for this MCP server">
-            <input type="checkbox" class="mcp-policy-toggle-input mcp-lockdown-toggle" data-name="${escapeHtml(selectedSrv.name)}" ${selectedSrv.lockdown_mode ? "checked" : ""} />
-            <span>LOCKDOWN</span>
-          </label>
+          <div class="mcp-policy-toggle-label enable-toggle${isEnabled ? " is-active" : ""}" title="Enable or disable this MCP server">
+            <span>Enabled</span>
+            <button type="button" role="switch" aria-checked="${String(isEnabled)}" aria-label="Enable ${escapeHtml(selectedSrv.name)}" class="sd-switch mcp-policy-toggle-input mcp-toggle-input" data-name="${escapeHtml(selectedSrv.name)}" data-server="${escapeHtml(selectedSrv.name)}" data-flag="enabled"><span class="sd-switch-knob"></span></button>
+          </div>
+          <div class="mcp-policy-toggle-label readonly-toggle${isReadOnly ? " is-active" : ""}" title="Restrict this MCP server to read-only operations">
+            <span>Read-Only</span>
+            <button type="button" role="switch" aria-checked="${String(isReadOnly)}" aria-label="Read-Only ${escapeHtml(selectedSrv.name)}" class="sd-switch mcp-policy-toggle-input mcp-readonly-toggle" data-name="${escapeHtml(selectedSrv.name)}" data-server="${escapeHtml(selectedSrv.name)}" data-flag="read_only"><span class="sd-switch-knob"></span></button>
+          </div>
+          <div class="mcp-policy-toggle-label lockdown-toggle${isLockdown ? " is-active" : ""}" title="Enable strict lockdown mode for this MCP server">
+            <span>Lockdown</span>
+            <button type="button" role="switch" aria-checked="${String(isLockdown)}" aria-label="Lockdown ${escapeHtml(selectedSrv.name)}" class="sd-switch mcp-policy-toggle-input mcp-lockdown-toggle" data-name="${escapeHtml(selectedSrv.name)}" data-server="${escapeHtml(selectedSrv.name)}" data-flag="lockdown_mode"><span class="sd-switch-knob"></span></button>
+          </div>
         `
         : [
             selectedSrv.read_only ? `<span class="mcp-policy-pill readonly">READ-ONLY</span>` : "",
@@ -20055,19 +20186,12 @@ function renderMcpInspector() {
       const badges = [
         `<span class="transport-badge">${escapeHtml(transLabel)}</span>`,
         policyControlsHtml,
-        isSaved ? `<button type="button" class="btn btn-secondary btn-xs btn-mcp-open-policy" data-name="${escapeHtml(selectedSrv.name)}" title="Edit Enabled, Read-Only, and Lockdown flags in Security Drawer">Policy Matrix</button>` : "",
         selectedSrv.has_vault_secret ? `<span class="mcp-policy-pill vault" title="${escapeHtml(_mcpVaultStorageMeta.storage_summary)}">LOCAL VAULT</span>` : "",
       ].filter(Boolean).join(" ");
       mcpInspectorServerBadges.innerHTML = badges;
 
       if (isSaved) {
         wireMcpPolicyToggles(mcpInspectorServerBadges, selectedSrv);
-        const btnPolicy = mcpInspectorServerBadges.querySelector(".btn-mcp-open-policy");
-        if (btnPolicy && typeof TrustStateStore !== "undefined") {
-          btnPolicy.addEventListener("click", () => {
-            TrustStateStore.openDrawer({ highlightMcpServer: selectedSrv.name });
-          });
-        }
       }
 
       if (btnMcpInspectorConnect) {
@@ -29498,21 +29622,50 @@ async function startDeveloperLogStream() {
   }
 }
 
+let devLogPreviousFocus = null;
+
 function openDeveloperLogDrawer() {
   const drawer = document.getElementById("developer-log-drawer");
   if (!drawer) return;
+  if (!devLogDrawerOpen) {
+    const active = document.activeElement;
+    devLogPreviousFocus =
+      active && active instanceof HTMLElement && !drawer.contains(active)
+        ? active
+        : null;
+  }
   devLogDrawerOpen = true;
   drawer.classList.remove("hidden");
+  drawer.removeAttribute("inert");
+  drawer.inert = false;
+  drawer.setAttribute("aria-hidden", "false");
   renderDevLogDrawerBody(true);
   startDeveloperLogStream();
+  const focusTarget =
+    document.getElementById("log-search-input") ||
+    document.getElementById("log-close-btn");
+  if (focusTarget && typeof focusTarget.focus === "function") {
+    focusTarget.focus();
+  }
 }
 
-function closeDeveloperLogDrawer() {
+function closeDeveloperLogDrawer(options = {}) {
   const drawer = document.getElementById("developer-log-drawer");
+  const hadFocusInside = Boolean(drawer && drawer.contains(document.activeElement));
   devLogDrawerOpen = false;
   stopDeveloperLogStream();
   if (drawer) {
     drawer.classList.add("hidden");
+    drawer.setAttribute("inert", "");
+    drawer.inert = true;
+    drawer.setAttribute("aria-hidden", "true");
+  }
+  const restoreTarget =
+    (devLogPreviousFocus && devLogPreviousFocus.isConnected ? devLogPreviousFocus : null) ||
+    document.getElementById("engine-ready-btn");
+  devLogPreviousFocus = null;
+  if (options.restoreFocus !== false && (options.restoreFocus || hadFocusInside) && restoreTarget && typeof restoreTarget.focus === "function") {
+    restoreTarget.focus();
   }
 }
 
@@ -29631,18 +29784,33 @@ function setupDeveloperLogsAndHealth() {
   }
 
   document.getElementById("log-close-btn")?.addEventListener("click", () => {
-    closeDeveloperLogDrawer();
+    closeDeveloperLogDrawer({ restoreFocus: true });
   });
 
-  // Global keyboard shortcut: Ctrl+Shift+L (Cmd+Shift+L on macOS) & Escape for popover
+  // Global keyboard shortcut: Ctrl+Shift+L (Cmd+Shift+L on macOS) & Escape for popover / log drawer
   document.addEventListener("keydown", (e) => {
     if (shouldBlockGlobalShortcutForModal(e)) return;
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && String(e.key || "").toLowerCase() === "l") {
       e.preventDefault();
       closePopover();
       toggleDeveloperLogDrawer();
-    } else if (e.key === "Escape" && popover && !popover.classList.contains("hidden")) {
-      closePopover();
+    } else if (e.key === "Escape" && !e.defaultPrevented) {
+      if (popover && !popover.classList.contains("hidden")) {
+        e.preventDefault();
+        closePopover();
+        if (engineBtn && typeof engineBtn.focus === "function") {
+          engineBtn.focus();
+        }
+        return;
+      }
+      if (devLogDrawerOpen) {
+        const hasOpenModal = typeof hasOpenModalForDrawerEscape === "function"
+          ? hasOpenModalForDrawerEscape()
+          : Boolean(document.querySelector('.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)'));
+        if (hasOpenModal) return;
+        e.preventDefault();
+        closeDeveloperLogDrawer({ restoreFocus: true });
+      }
     }
   });
 }
@@ -32142,16 +32310,31 @@ function updateRuntimeStreamBadge(mode) {
   }
 }
 
-function setVramInspectorDrawerOpen(isOpen) {
+function setVramInspectorDrawerOpen(isOpen, options = {}) {
   const drawer = document.getElementById("vram-inspector-drawer");
   const toggleBtn = document.getElementById("btn-vram-inspector-toggle");
   if (!drawer) return;
-  drawer.classList.toggle("hidden", !isOpen);
+  const open = Boolean(isOpen);
+  const hadFocusInside = Boolean(!open && drawer.contains(document.activeElement));
+  if (open && typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+    RightDrawerCoordinator.beforeOpen("vram");
+  }
+  drawer.classList.toggle("hidden", !open);
+  drawer.inert = !open;
+  if (open) {
+    drawer.removeAttribute("inert");
+  } else {
+    drawer.setAttribute("inert", "");
+  }
+  drawer.setAttribute("aria-hidden", open ? "false" : "true");
   if (toggleBtn) {
-    toggleBtn.setAttribute("aria-expanded", String(Boolean(isOpen)));
+    toggleBtn.setAttribute("aria-expanded", String(open));
+  }
+  if (!open && options.restoreFocus !== false && (options.restoreFocus || hadFocusInside) && toggleBtn && typeof toggleBtn.focus === "function") {
+    toggleBtn.focus();
   }
   try {
-    localStorage.setItem("hugur_vram_drawer_open", isOpen ? "1" : "0");
+    localStorage.setItem("hugur_vram_drawer_open", open ? "1" : "0");
   } catch (_) {}
 }
 
@@ -35185,6 +35368,16 @@ function hasOpenOverlayForEscape() {
   if (isElementVisibleOverlay(document.getElementById("engine-health-popover"))) return true;
   if (isElementVisibleOverlay(document.getElementById("desktop-context-menu"))) return true;
   if (isElementVisibleOverlay(document.getElementById("clarification-dock"))) return true;
+  const secDrawer = document.getElementById("security-verification-drawer");
+  if (secDrawer && !secDrawer.classList.contains("collapsed")) return true;
+  const brDrawer = document.getElementById("branches-drawer");
+  if (brDrawer && !brDrawer.classList.contains("collapsed")) return true;
+  const docDrawer = document.getElementById("documents-drawer");
+  if (docDrawer && !docDrawer.classList.contains("collapsed")) return true;
+  if (isElementVisibleOverlay(document.getElementById("vram-inspector-drawer"))) return true;
+  if (isElementVisibleOverlay(document.getElementById("developer-log-drawer"))) return true;
+  const mcpAppDrawer = document.getElementById("hugur-mcp-app-drawer");
+  if (mcpAppDrawer && mcpAppDrawer.style && mcpAppDrawer.style.display && mcpAppDrawer.style.display !== "none") return true;
   if (window.innerWidth <= 900 && chatHistorySidebar && !chatHistorySidebar.classList.contains("collapsed")) return true;
   if (document.querySelector(".edit-msg-textarea")) return true;
   return false;

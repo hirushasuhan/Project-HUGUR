@@ -1929,30 +1929,44 @@ function closeServer(server) {
         self.assertIn("const MAX_VISIBLE_TOASTS = 3;", app_js)
         self.assertIn("function evictToastEntry(entry)", app_js)
 
+        wire_match = re.search(
+            r"function wireMcpPolicyToggles\(containerEl, selectedSrv\) \{.*?\n\}",
+            app_js,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(
+            wire_match,
+            "Expected wireMcpPolicyToggles in desktop/ui/app.js",
+        )
+        wire_block = wire_match.group(0)
+        self.assertIn('button[role="switch"][data-flag]', wire_block)
+        self.assertIn("TrustStateStore.toggleMcpPolicy(", wire_block)
+        self.assertNotIn("/api/mcp/toggle", wire_block)
+
         mcp_fn_match = re.search(
-            r"const submitMcpPolicyToggle = async \(.*?\n    \};\s*\n\s*toggle\.addEventListener\(\"change\", async \(e\) => \{.*?\n    \}\);",
+            r"async toggleMcpPolicy\(serverName, patch\) \{.*?\n  \},",
             app_js,
             re.DOTALL,
         )
         self.assertIsNotNone(
             mcp_fn_match,
-            "Expected submitMcpPolicyToggle and toggle change listener in renderMcpServers",
+            "Expected TrustStateStore.toggleMcpPolicy in desktop/ui/app.js",
         )
         mcp_block = mcp_fn_match.group(0)
-        self.assertIn("const ok = await showPaiConfirm(modalOpts);", mcp_block)
+        self.assertIn("const ok = await showPaiConfirm({", mcp_block)
+        self.assertIn("securityScoped: true,", mcp_block)
+        self.assertIn("if (!ok) {", mcp_block)
+        self.assertIn("confirm: true,", mcp_block)
         self.assertNotIn("if (modalOpts)", mcp_block)
-        self.assertIn(
-            'title: val ? "Enable MCP Server" : "Disable MCP Server"', mcp_block
-        )
-        self.assertNotRegex(mcp_block, r"submitMcpPolicyToggle\([^;]*?,\s*null\s*,")
+        self.assertNotRegex(mcp_block, r"showPaiConfirm\(\s*null\s*\)")
 
         # Static negative control: replacing confirmation options with null must be caught
         bad_mcp_block = re.sub(
-            r"\{\s*title: val \? \"Enable MCP Server\"[\s\S]*?cancelText: \"Cancel\",\s*\}",
-            "null",
+            r"showPaiConfirm\(\{[\s\S]*?securityScoped:\s*true,\s*\}\)",
+            "showPaiConfirm(null)",
             mcp_block,
         )
-        self.assertRegex(bad_mcp_block, r"submitMcpPolicyToggle\([^;]*?,\s*null\s*,")
+        self.assertRegex(bad_mcp_block, r"showPaiConfirm\(\s*null\s*\)")
 
         # Behavioral JS test + behavioral negative control when Node is available
         node_bin = shutil.which("node")

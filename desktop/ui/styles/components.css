@@ -2513,7 +2513,8 @@
   .mcp-policy-toggle-label {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
+    min-height: 26px;
     padding: 3px 8px;
     border-radius: var(--radius-xs);
     border: 1px solid var(--border-strong);
@@ -2522,7 +2523,6 @@
     font-family: var(--font-mono);
     font-weight: 600;
     color: var(--text-muted);
-    cursor: pointer;
     user-select: none;
     transition: border-color 0.15s ease, color 0.15s ease;
   }
@@ -2535,9 +2535,7 @@
     border-color: var(--accent-amber);
   }
   .mcp-policy-toggle-input {
-    accent-color: var(--text-main);
-    cursor: pointer;
-    margin: 0;
+    flex-shrink: 0;
   }
 
 

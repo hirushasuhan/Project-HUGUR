@@ -581,6 +581,17 @@ Residual: confirmation callbacks that previously matched `req.tool == "Launch-To
 Residual: users on non-ANSI keyboard layouts where `/` requires `Shift` rely on physical `e.code === "Slash"` without `Shift`, the Command Palette (`Ctrl+K`), or `/help` to open `#shortcuts-help-modal`.
 
 
+### T110 — Desktop Right-Side Drawer Collision, Focus-Trap/Escape Gaps & Duplicate MCP Policy Mutation Surfaces (B1)
+
+- **Spoofing:** Duplicate MCP policy toggle controls with divergent labels and confirmation wording across `#security-verification-drawer` and MCP Studio could mislead operators about which policy state (`enabled`, `read_only`, `lockdown_mode`) is active. `#security-verification-drawer` now renders a read-only `MCP POLICY SUMMARY` with a per-server `Manage in MCP Studio` navigation button, leaving MCP Studio as the single interactive `role="switch"` editing surface.
+- **Tampering:** All MCP policy mutations from MCP Studio route through `TrustStateStore.toggleMcpPolicy()` using the single `securityScoped` confirmation modal (`showPaiConfirm`) and preserve the backend `POST /api/mcp/toggle` payload (`name`, `enabled`, `read_only`, `lockdown_mode`, `confirm: true`). Server-side `confirm: true` validation remains enforced in `desktop/bridge_server.py`.
+- **Repudiation:** Policy change confirmations and toast notifications use one consistent wording and flow; cancelling the confirmation modal issues zero `/api/mcp/toggle` requests and leaves `aria-checked` state unchanged (verified by negative control in `tests/test_desktop_drawer_coordination_and_mcp_policy.py`).
+- **Information disclosure:** No new data egress or bridge routes are introduced. Read-only MCP policy summary items render server names via `textContent` (no `innerHTML` interpolation of server names).
+- **Denial of service:** Uncoordinated right-side drawers previously stacked 640–648px on wide viewports and overlapped below 1320px, obscuring controls and trapping keyboard users without `Escape` dismissal or `inert` containment. `RightDrawerCoordinator` enforces mutual exclusion across `#security-verification-drawer`, `#branches-drawer`, `#documents-drawer`, `#vram-inspector-drawer`, and `#hugur-mcp-app-drawer`, aligns `<=1320px` overlay rules on `--z-drawer`, synchronizes `aria-hidden`/`inert`, and binds modal-aware `Escape` dismissal and focus restoration across `#security-verification-drawer` and `#developer-log-drawer`.
+- **Elevation of privilege:** Modal-aware `Escape` guards (`hasOpenModalForDrawerEscape()`) ensure pressing `Escape` dismisses active `.modal-backdrop` / `[role="dialog"][aria-modal="true"]` security confirmation dialogs before closing any underlying drawer, preventing accidental bypass or dismissal confusion.
+
+Residual: `confirm: true` on `POST /api/mcp/toggle` remains a caller-supplied UI interlock rather than a separate server-side cryptographic HITL token for callers that already hold `X-PAI-Token`; keyboard focus management for non-modal docked drawers intentionally does not trap `Tab` inside `#security-verification-drawer` so operators can still navigate Chat while the drawer is docked.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:

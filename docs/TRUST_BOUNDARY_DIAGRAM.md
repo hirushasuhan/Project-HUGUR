@@ -223,6 +223,8 @@ At B1, the Attachment Inspector Dock (`desktop/ui/app.js`, `desktop/ui/index.htm
 
 At B1/B7, `ChatJobManager.cancel_job()` and `POST /api/chat/{stop,abort}` guard terminal (`completed`, `error`) and finalizing (`turn_persisted`) jobs before setting per-task abort events or mutating job state, returning `aborted: false` for rejected task-scoped stops and serializing completion disk writes via `claim_turn_persistence()` so late or racing cancellation requests do not overwrite terminal status/errors or duplicate persisted session turns (`T122`).
 
+At B1, all desktop right-side drawers (`#security-verification-drawer`, `#branches-drawer`, `#documents-drawer`, `#vram-inspector-drawer`, and `#hugur-mcp-app-drawer`) are now coordinated under `RightDrawerCoordinator` with aligned `<=1320px` `--z-drawer` overlay rules, modal-aware `Escape` dismissal, `aria-hidden`/`inert` synchronization, and focus restoration (including `#developer-log-drawer`), while `#security-verification-drawer` renders a read-only MCP Policy Summary linked to MCP Studio's single `role="switch"` / `TrustStateStore.toggleMcpPolicy()` `securityScoped` confirmation flow (`T110`).
+
 ## 3. Trust Boundary Inventory
 
 At B1, the bare `?` global shortcut was removed; Keyboard Shortcuts remains available through Ctrl+/ without stealing focus from non-editable controls (T124).
