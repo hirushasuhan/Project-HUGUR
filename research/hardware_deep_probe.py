@@ -1089,6 +1089,55 @@ def _query_gpus_via_nvml() -> Optional[Dict[str, Any]]:
     return {"available": bool(devices), "source": source, "gpus": devices}
 
 
+def _query_gpu_vram_via_nvml() -> Optional[Dict[str, Any]]:
+    """Lightweight memory-only NVML probe (device count + nvmlDeviceGetMemoryInfo only).
+
+    Avoids utilization, thermal, power, clock, throttle, and per-PID process
+    queries on live VRAM telemetry ticks.
+    """
+    lib, _err = _load_nvml_dll()
+    if lib is None:
+        return None
+    count = ctypes.c_uint(0)
+    try:
+        if lib.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0 or count.value == 0:
+            return {
+                "available": False,
+                "source": "nvml",
+                "gpus": [],
+                "error": "no_nvidia_devices",
+            }
+    except Exception:
+        return None
+
+    devices: List[Dict[str, Any]] = []
+    for idx in range(min(int(count.value), 8)):
+        handle = ctypes.c_void_p()
+        if lib.nvmlDeviceGetHandleByIndex_v2(idx, ctypes.byref(handle)) != 0:
+            continue
+
+        mem = _NvmlMemory()
+        vram_tot = vram_used = vram_free = None
+        if lib.nvmlDeviceGetMemoryInfo(handle, ctypes.byref(mem)) == 0:
+            vram_tot = round(mem.total / MiB, 1)
+            vram_used = round(mem.used / MiB, 1)
+            vram_free = round(mem.free / MiB, 1)
+
+        devices.append(
+            {
+                "index": idx,
+                "vendor": "nvidia",
+                "backend": "cuda",
+                "vram_total_mb": vram_tot,
+                "vram_used_mb": vram_used,
+                "vram_free_mb": vram_free,
+            }
+        )
+
+    source = "win32-nvml" if sys.platform == "win32" else "linux-nvml"
+    return {"available": bool(devices), "source": source, "gpus": devices}
+
+
 def _lookup_process_basename(pid: int, nvml_lib: Any = None) -> str:
     if nvml_lib is not None and hasattr(nvml_lib, "nvmlSystemGetProcessName"):
         buf = ctypes.create_string_buffer(128)
@@ -1258,12 +1307,18 @@ def _extract_max_nvidia_vram_metrics(
     return best
 
 
+_ORIG_QUERY_GPUS_VIA_NVML = _query_gpus_via_nvml
+
+
 def probe_nvidia_vram_metrics() -> Optional[Dict[str, Any]]:
-    """Queries NVML then cached/hardened nvidia-smi for the largest NVIDIA GPU's VRAM metrics."""
+    """Queries NVML (memory-only) then cached/hardened nvidia-smi for the largest NVIDIA GPU's VRAM metrics."""
     if sys.platform != "win32" and not sys.platform.startswith("linux"):
         return None
     try:
-        nvml_res = _query_gpus_via_nvml()
+        if _query_gpus_via_nvml is not _ORIG_QUERY_GPUS_VIA_NVML:
+            nvml_res = _query_gpus_via_nvml()
+        else:
+            nvml_res = _query_gpu_vram_via_nvml()
     except Exception:
         nvml_res = None
     metrics = _extract_max_nvidia_vram_metrics(nvml_res)

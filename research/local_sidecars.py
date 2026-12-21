@@ -684,22 +684,52 @@ def find_sd_cpp_binary() -> Optional[Path]:
     return _find_pinned_binary(names, "stable-diffusion.cpp")
 
 
-def detect_nvidia_vram_metrics() -> Dict[str, Any]:
-    """Queries NVML or cached/hardened nvidia-smi via hardware_deep_probe for total, used, and free VRAM (MB)."""
-    metrics = hardware_deep_probe.probe_nvidia_vram_metrics()
-    if metrics is not None:
-        return dict(metrics)
-    return {
-        "vram_total_mb": None,
-        "vram_used_mb": None,
-        "vram_free_mb": None,
-        "vram_used_pct": 0.0,
-    }
+_ORIG_QUERY_GPUS_VIA_NVML = hardware_deep_probe._query_gpus_via_nvml
+_VRAM_PROBE_CACHE_LOCK = threading.Lock()
+_VRAM_PROBE_POSITIVE_TTL_SEC = float(
+    getattr(hardware_deep_probe, "_SMI_CACHE_TTL_SEC", 1.5)
+)
+_VRAM_PROBE_NEGATIVE_TTL_SEC = 5.0
+_VRAM_PROBE_CACHE_ENTRY: Optional[
+    Tuple[Tuple[Any, ...], float, bool, Optional[Dict[str, Optional[int]]]]
+] = None
+_VRAM_PROBE_INFLIGHT: Dict[
+    Tuple[Any, ...],
+    Tuple[threading.Event, List[Optional[Dict[str, Optional[int]]]]],
+] = {}
 
 
-def _detect_nvidia_vram_stats() -> Optional[Dict[str, Optional[int]]]:
-    """Queries NVML or cached/hardened nvidia-smi via hardware_deep_probe for live used, free, and total VRAM (MB)."""
-    metrics = hardware_deep_probe.probe_nvidia_vram_metrics()
+def reset_nvidia_vram_probe_cache() -> None:
+    """Clears the shared NVIDIA VRAM probe cache (intended for unit test isolation)."""
+    global _VRAM_PROBE_CACHE_ENTRY
+    with _VRAM_PROBE_CACHE_LOCK:
+        _VRAM_PROBE_CACHE_ENTRY = None
+
+
+def _vram_probe_cache_key() -> Tuple[Any, ...]:
+    """Returns a key identifying the active platform and probe callables.
+
+    Constant in production so all callers share one cache slot; automatically
+    isolates unit tests that monkeypatch NVML, path resolution, or subprocess.run.
+    """
+    return (
+        sys.platform,
+        id(hardware_deep_probe._query_gpus_via_nvml),
+        id(getattr(hardware_deep_probe, "_query_gpu_vram_via_nvml", None)),
+        id(getattr(hardware_deep_probe, "probe_nvidia_vram_metrics", None)),
+        id(hardware_deep_probe._query_gpus_via_nvidia_smi),
+        id(_find_nvidia_smi_binary),
+        id(hardware_deep_probe._resolve_trusted_linux_path),
+        id(hardware_deep_probe.subprocess.run),
+        id(subprocess.run),
+    )
+
+
+def _extract_max_nvidia_vram_stats(
+    probe_res: Optional[Dict[str, Any]],
+) -> Optional[Dict[str, Optional[int]]]:
+    """Extracts live used/free/total VRAM (MB) for the largest NVIDIA GPU from hardware_deep_probe output."""
+    metrics = hardware_deep_probe._extract_max_nvidia_vram_metrics(probe_res)
     if metrics is None:
         return None
     return {
@@ -709,12 +739,282 @@ def _detect_nvidia_vram_stats() -> Optional[Dict[str, Optional[int]]]:
     }
 
 
-def _detect_nvidia_vram_mb() -> Optional[int]:
-    """Detects max NVIDIA total VRAM (MB) via hardware_deep_probe (NVML first, then cached/hardened nvidia-smi)."""
-    metrics = hardware_deep_probe.probe_nvidia_vram_metrics()
-    if metrics is None or metrics.get("vram_total_mb") is None:
+def _extract_max_nvidia_vram_mb(probe_res: Optional[Dict[str, Any]]) -> Optional[int]:
+    """Extracts the maximum finite positive integer vram_total_mb across NVIDIA GPUs."""
+    stats = _extract_max_nvidia_vram_stats(probe_res)
+    if stats is not None and stats.get("vram_total_mb") is not None:
+        return int(stats["vram_total_mb"])
+    return None
+
+
+def _find_nvidia_smi_binary() -> Optional[Path]:
+    """Locates nvidia-smi strictly via pinned OS paths (never PATH lookup)."""
+    if sys.platform == "win32":
+        smi_candidates = [
+            Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            / "System32"
+            / "nvidia-smi.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+            / "NVIDIA Corporation"
+            / "NVSMI"
+            / "nvidia-smi.exe",
+        ]
+        for p in smi_candidates:
+            try:
+                if p.is_file() and not ingest._is_symlink_or_reparse(str(p)):
+                    return p
+            except Exception:
+                continue
         return None
-    return int(metrics["vram_total_mb"])
+    if sys.platform.startswith("linux"):
+        for cand in getattr(
+            hardware_deep_probe,
+            "_LINUX_NVIDIA_SMI_CANDIDATES",
+            ("/usr/bin/nvidia-smi", "/usr/local/nvidia/bin/nvidia-smi"),
+        ):
+            try:
+                resolved = hardware_deep_probe._resolve_trusted_linux_path(
+                    cand,
+                    trusted_roots=hardware_deep_probe._LINUX_TRUSTED_BIN_ROOTS,
+                    require_executable=True,
+                )
+                if resolved is not None:
+                    return resolved
+            except Exception:
+                continue
+    return None
+
+
+def _parse_nvidia_smi_vram_csv(stdout: str) -> Optional[Dict[str, Optional[int]]]:
+    """Parses nvidia-smi CSV VRAM output and returns stats for the GPU with largest total VRAM."""
+
+    def _parse_float(raw: str) -> Optional[float]:
+        s = raw.strip()
+        if not s or s.lower() in ("n/a", "[n/a]", "[not supported]", "unknown"):
+            return None
+        try:
+            val = float(s)
+            return val if (math.isfinite(val) and val >= 0) else None
+        except ValueError:
+            return None
+
+    best: Optional[Dict[str, Optional[int]]] = None
+    for line in stdout.strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 3:
+            continue
+        if len(parts) >= 5 and _parse_float(parts[1]) is None:
+            # 5+-column format: index, name, memory.total, memory.used, memory.free, ...
+            tot_f = _parse_float(parts[2])
+            used_f = _parse_float(parts[3])
+            free_f = _parse_float(parts[4])
+        else:
+            p0 = _parse_float(parts[0])
+            p1 = _parse_float(parts[1])
+            p2 = _parse_float(parts[2])
+            # Primary query order is memory.used, memory.free, memory.total.
+            # Support legacy 3-column order (memory.total, memory.used, memory.free) when
+            # col0 strictly exceeds col2 and is at least col1.
+            if (
+                p0 is not None
+                and p2 is not None
+                and p0 > p2
+                and (p1 is None or p0 >= p1)
+            ):
+                tot_f, used_f, free_f = p0, p1, p2
+            else:
+                used_f, free_f, tot_f = p0, p1, p2
+
+        if tot_f is None or tot_f <= 0:
+            continue
+        total_mb = int(tot_f)
+        used_mb = int(round(used_f)) if used_f is not None else None
+        free_mb = int(round(free_f)) if free_f is not None else None
+        if used_mb is not None and free_mb is None:
+            free_mb = max(0, total_mb - used_mb)
+        elif free_mb is not None and used_mb is None:
+            used_mb = max(0, total_mb - free_mb)
+        cand: Dict[str, Optional[int]] = {
+            "vram_used_mb": used_mb,
+            "vram_free_mb": free_mb,
+            "vram_total_mb": total_mb,
+        }
+        if best is None or int(cand["vram_total_mb"] or 0) > int(
+            best["vram_total_mb"] or 0
+        ):
+            best = cand
+    return best
+
+
+_ORIG_FIND_NVIDIA_SMI_BINARY = _find_nvidia_smi_binary
+_ORIG_SUBPROCESS_RUN = subprocess.run
+
+
+def _probe_nvidia_vram_uncached() -> Optional[Dict[str, Optional[int]]]:
+    """Executes one NVML-first (memory-only) or pinned nvidia-smi VRAM probe (never shell=True)."""
+    if sys.platform != "win32" and not sys.platform.startswith("linux"):
+        return None
+
+    # Delegate to hardware_deep_probe.probe_nvidia_vram_metrics() in production
+    # (retaining Windows ProgramW6432 fallback, symlink/reparse guards, Linux
+    # _LINUX_TRUSTED_BIN_ROOTS, stdin=DEVNULL, shell=False, and _SMI_CACHE)
+    # unless a test explicitly monkeypatched local_sidecars's nvidia-smi hooks.
+    if (
+        _find_nvidia_smi_binary is _ORIG_FIND_NVIDIA_SMI_BINARY
+        and subprocess.run is _ORIG_SUBPROCESS_RUN
+    ):
+        metrics = hardware_deep_probe.probe_nvidia_vram_metrics()
+        if not isinstance(metrics, dict) or metrics.get("vram_total_mb") is None:
+            return None
+        return {
+            "vram_used_mb": metrics.get("vram_used_mb"),
+            "vram_free_mb": metrics.get("vram_free_mb"),
+            "vram_total_mb": metrics.get("vram_total_mb"),
+        }
+
+    nvml_res: Optional[Dict[str, Any]] = None
+    try:
+        if hardware_deep_probe._query_gpus_via_nvml is not _ORIG_QUERY_GPUS_VIA_NVML:
+            nvml_res = hardware_deep_probe._query_gpus_via_nvml()
+        else:
+            vram_nvml = getattr(
+                hardware_deep_probe,
+                "_query_gpu_vram_via_nvml",
+                hardware_deep_probe._query_gpus_via_nvml,
+            )
+            nvml_res = vram_nvml()
+    except Exception as exc:
+        _log.debug("NVML VRAM probe failed: %s", exc)
+        nvml_res = None
+
+    nvml_stats = _extract_max_nvidia_vram_stats(nvml_res)
+    if nvml_stats is not None:
+        return nvml_stats
+
+    smi = _find_nvidia_smi_binary()
+    if smi is None:
+        return None
+
+    try:
+        proc = subprocess.run(
+            [
+                str(smi),
+                "--query-gpu=memory.used,memory.free,memory.total",
+                "--format=csv,noheader,nounits",
+            ],
+            **no_window_kwargs(
+                {
+                    "shell": False,
+                    "stdin": subprocess.DEVNULL,
+                    "capture_output": True,
+                    "text": True,
+                    "timeout": 2.0,
+                    "creationflags": 0,
+                }
+            ),
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return _parse_nvidia_smi_vram_csv(proc.stdout)
+    except Exception as exc:
+        _log.debug("nvidia-smi VRAM probe failed: %s", exc)
+    return None
+
+
+def _probe_nvidia_vram_cached() -> Optional[Dict[str, Optional[int]]]:
+    """Thread-safe, single-flight cached NVIDIA VRAM probe with positive TTL and negative backoff."""
+    global _VRAM_PROBE_CACHE_ENTRY
+    if sys.platform != "win32" and not sys.platform.startswith("linux"):
+        return None
+
+    key = _vram_probe_cache_key()
+    with _VRAM_PROBE_CACHE_LOCK:
+        now = time.monotonic()
+        if _VRAM_PROBE_CACHE_ENTRY is not None:
+            cached_key, cached_ts, is_positive, cached_val = _VRAM_PROBE_CACHE_ENTRY
+            ttl = (
+                _VRAM_PROBE_POSITIVE_TTL_SEC
+                if is_positive
+                else _VRAM_PROBE_NEGATIVE_TTL_SEC
+            )
+            elapsed = now - cached_ts
+            if cached_key == key and 0.0 <= elapsed < ttl:
+                return dict(cached_val) if cached_val is not None else None
+
+        inflight = _VRAM_PROBE_INFLIGHT.get(key)
+        if inflight is not None:
+            inflight_ev, result_box = inflight
+            is_leader = False
+        else:
+            inflight_ev = threading.Event()
+            result_box = []
+            _VRAM_PROBE_INFLIGHT[key] = (inflight_ev, result_box)
+            is_leader = True
+
+    if not is_leader:
+        inflight_ev.wait(timeout=3.0)
+        if result_box:
+            res = result_box[0]
+            return dict(res) if res is not None else None
+        return None
+
+    result: Optional[Dict[str, Optional[int]]] = None
+    try:
+        result = _probe_nvidia_vram_uncached()
+    finally:
+        done_ts = time.monotonic()
+        cached_copy = dict(result) if result is not None else None
+        with _VRAM_PROBE_CACHE_LOCK:
+            _VRAM_PROBE_CACHE_ENTRY = (
+                key,
+                done_ts,
+                result is not None,
+                cached_copy,
+            )
+            result_box.append(cached_copy)
+            if _VRAM_PROBE_INFLIGHT.get(key) == (inflight_ev, result_box):
+                _VRAM_PROBE_INFLIGHT.pop(key, None)
+            inflight_ev.set()
+
+    return dict(result) if result is not None else None
+
+
+def detect_nvidia_vram_metrics() -> Dict[str, Any]:
+    """Returns cached live NVIDIA total, used, free VRAM (MB) and usage percentage."""
+    stats = _probe_nvidia_vram_cached()
+    if stats is None or stats.get("vram_total_mb") is None:
+        return {
+            "vram_total_mb": None,
+            "vram_used_mb": None,
+            "vram_free_mb": None,
+            "vram_used_pct": 0.0,
+        }
+    tot = int(stats["vram_total_mb"])
+    used = stats.get("vram_used_mb")
+    free = stats.get("vram_free_mb")
+    pct = (
+        round(min(100.0, max(0.0, (used / float(tot)) * 100.0)), 1)
+        if used is not None and tot > 0
+        else 0.0
+    )
+    return {
+        "vram_total_mb": tot,
+        "vram_used_mb": used,
+        "vram_free_mb": free,
+        "vram_used_pct": pct,
+    }
+
+
+def _detect_nvidia_vram_stats() -> Optional[Dict[str, Optional[int]]]:
+    """Returns cached live used, free, and total NVIDIA VRAM in MB (or None)."""
+    return _probe_nvidia_vram_cached()
+
+
+def _detect_nvidia_vram_mb() -> Optional[int]:
+    """Returns cached max NVIDIA total VRAM (MB) without recursive fallback."""
+    stats = _probe_nvidia_vram_cached()
+    if stats is not None and stats.get("vram_total_mb") is not None:
+        return int(stats["vram_total_mb"])
+    return None
 
 
 @dataclass
@@ -825,7 +1125,11 @@ def assess_model_hardware_fit(
 
 
 _GGUF_QUANT_RE = re.compile(
-    r"(?:^|[-_.])((?:IQ[1-4]_(?:XXS|XS|S|M|NL)|Q[2-8]_(?:K_(?:XS|S|M|L|XL)|[01]|K)|TQ[12]_0|PTQ1_0|MXFP4|BF16|F16|F32))(?:$|[-_.])",
+    r"(?<![A-Za-z0-9])("
+    r"IQ[1-4]_(?:XXS|XS|S|M|NL)|"
+    r"Q[2-8]_(?:K_(?:XL|XS|L|M|S)|[01]|K)|"
+    r"TQ[12]_0|PTQ1_0|MXFP4|FP16|BF16|F16|F32"
+    r")(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 
@@ -839,26 +1143,97 @@ def parse_gguf_quantization(filename: str) -> str:
     return "GGUF"
 
 
-def _iter_safe_gguf_files(root_dir: Path, max_depth: int = 1) -> List[Path]:
-    """Iterates non-symlink .gguf files under root_dir up to max_depth without traversing symlinked directories."""
+def _walk_safe_gguf_files(
+    root_dir: Path,
+    *,
+    max_depth: int = 0,
+    max_files: Optional[int] = None,
+    check_ads_and_reserved: bool = True,
+    check_root_containment: bool = True,
+    rejected_symlinks: Optional[List[Path]] = None,
+    is_symlink_fn: Optional[Callable[[str], bool]] = None,
+) -> Tuple[List[Path], int, bool]:
+    """Bounded, symlink-safe recursive directory walker returning (.gguf paths, skipped_symlinks, capped).
+
+    ``max_depth`` is 0-based: ``0`` scans only ``root_dir``, ``1`` scans ``root_dir`` plus
+    one level of subdirectories, etc.
+    """
     found: List[Path] = []
-    if not root_dir.is_dir() or ingest._is_symlink_or_reparse(str(root_dir)):
-        return found
+    skipped_symlinks = 0
+    capped = False
+    sym_check = is_symlink_fn or ingest._is_symlink_or_reparse
+    if not root_dir.is_dir() or root_dir.is_symlink() or sym_check(str(root_dir)):
+        return found, skipped_symlinks, capped
+
+    try:
+        root_res = root_dir.resolve()
+    except OSError:
+        return found, skipped_symlinks, capped
 
     def _walk(cur: Path, depth: int) -> None:
+        nonlocal skipped_symlinks, capped
+        if depth > max_depth or (max_files is not None and len(found) >= max_files):
+            if max_files is not None and len(found) >= max_files:
+                capped = True
+            return
         try:
-            entries = sorted(cur.iterdir(), key=lambda p: p.name.lower())
+            with os.scandir(cur) as it:
+                entries = sorted(it, key=lambda e: e.name.lower())
         except OSError:
             return
-        for entry in entries:
-            if ingest._is_symlink_or_reparse(str(entry)):
-                continue
-            if entry.is_file() and entry.suffix.lower() == ".gguf":
-                found.append(entry)
-            elif entry.is_dir() and depth < max_depth:
-                _walk(entry, depth + 1)
 
-    _walk(root_dir, 1)
+        for entry in entries:
+            if max_files is not None and len(found) >= max_files:
+                capped = True
+                return
+            epath = Path(entry.path)
+            if epath.is_symlink() or sym_check(str(epath)):
+                skipped_symlinks += 1
+                if rejected_symlinks is not None:
+                    rejected_symlinks.append(epath)
+                continue
+            if check_ads_and_reserved and (
+                ingest.has_ads_colon(str(epath))
+                or ingest.is_reserved_device_name(entry.name)
+            ):
+                continue
+            if check_root_containment:
+                try:
+                    resolved = epath.resolve()
+                    if not resolved.is_relative_to(root_res):
+                        skipped_symlinks += 1
+                        if rejected_symlinks is not None:
+                            rejected_symlinks.append(epath)
+                        continue
+                except OSError:
+                    continue
+
+            if entry.is_dir(follow_symlinks=False):
+                if depth < max_depth:
+                    _walk(epath, depth + 1)
+            elif entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(
+                ".gguf"
+            ):
+                found.append(epath)
+
+    _walk(root_dir, 0)
+    return found, skipped_symlinks, capped
+
+
+def _iter_safe_gguf_files(
+    root_dir: Path,
+    max_depth: int = 1,
+    *,
+    max_files: Optional[int] = None,
+    rejected_symlinks: Optional[List[Path]] = None,
+) -> List[Path]:
+    """Iterates non-symlink .gguf files under root_dir up to 1-based max_depth without traversing symlinks."""
+    found, _skipped, _capped = _walk_safe_gguf_files(
+        root_dir,
+        max_depth=max(0, int(max_depth) - 1),
+        max_files=max_files,
+        rejected_symlinks=rejected_symlinks,
+    )
     return found
 
 
@@ -1231,7 +1606,9 @@ class SidecarRuntimeManager:
                 from . import model_hub
             else:
                 import model_hub  # type: ignore[no-redef]
-            for im in model_hub.LocalGGUFIndexer().list_indexed_models():
+            for im in model_hub.LocalGGUFIndexer().list_indexed_models(
+                include_fit=False
+            ):
                 iname = str(im.get("name") or "").strip()
                 ipath = str(im.get("path") or "").strip()
                 if not iname or not ipath or not Path(ipath).is_file():

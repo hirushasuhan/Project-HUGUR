@@ -13,8 +13,10 @@ RESEARCH_DIR = Path(__file__).resolve().parent.parent
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
+import automation as auto_mod  # noqa: E402
 import desktop_control as dc_mod  # noqa: E402
 import windows_mcp_server as wmcp  # noqa: E402
+from capabilities import Risk, ToolRequest  # noqa: E402
 from mcp_stdio_server import DEFAULT_MCP_PROTOCOL_VERSION, run_jsonrpc_stdio_loop  # noqa: E402
 
 
@@ -47,24 +49,231 @@ class TestWindowsMCPServer(unittest.TestCase):
         ctrl = dc_mod.DesktopController(confirm=None, binary_path=Path(__file__))
         srv = wmcp.WindowsMCPServer(controller=ctrl)
 
-        for tool, args in [
+        tool_calls = [
             ("Click-Tool", {"x": 200, "y": 200}),
             ("Type-Tool", {"text": "hello"}),
             ("Shortcut-Tool", {"keys": "ctrl+c"}),
             ("Launch-Tool", {"app": "notepad"}),
-        ]:
-            resp = srv.handle_request(
+            ("Clipboard-Tool", {"text": "secret"}),
+        ]
+        with (
+            patch.object(auto_mod, "_launch_app") as mock_launch,
+            patch.object(auto_mod, "copy_to_clipboard") as mock_clip,
+        ):
+            for tool, args in tool_calls:
+                resp = srv.handle_request(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": tool, "arguments": args},
+                    }
+                )
+                self.assertTrue(
+                    resp["result"]["isError"],
+                    f"Expected ToolBroker error for {tool} without confirmation",
+                )
+            mock_launch.assert_not_called()
+            mock_clip.assert_not_called()
+
+        self.assertEqual(len(ctrl.broker.audit), len(tool_calls))
+        self.assertTrue(all(not entry.allowed for entry in ctrl.broker.audit))
+        self.assertEqual(
+            [entry.tool for entry in ctrl.broker.audit[-2:]],
+            ["desktop_launch_app", "desktop_clipboard_copy"],
+        )
+        self.assertTrue(ctrl.broker.verify_audit_chain())
+
+    def test_launch_and_clipboard_pass_typed_risk_and_record_audit_entries(
+        self,
+    ) -> None:
+        seen_requests: list[ToolRequest] = []
+        decisions = iter([True, False, True, False])
+
+        def confirm(req: ToolRequest) -> bool:
+            seen_requests.append(req)
+            # Confirm callbacks can read Risk enum attributes (e.g. .name)
+            _ = req.risk.name
+            return next(decisions)
+
+        ctrl = dc_mod.DesktopController(
+            confirm=confirm, binary_path=Path(__file__), max_calls=2
+        )
+        srv = wmcp.WindowsMCPServer(controller=ctrl)
+
+        with (
+            patch.object(
+                auto_mod, "_launch_app", return_value=(True, "Launched Notepad.")
+            ) as mock_launch,
+            patch.object(auto_mod, "copy_to_clipboard", return_value=True) as mock_clip,
+        ):
+            launch_ok = srv.handle_request(
                 {
                     "jsonrpc": "2.0",
-                    "id": 3,
+                    "id": 30,
                     "method": "tools/call",
-                    "params": {"name": tool, "arguments": args},
+                    "params": {"name": "Launch-Tool", "arguments": {"app": "NotePad"}},
                 }
             )
-            self.assertTrue(
-                resp["result"]["isError"],
-                f"Expected ToolBroker error for {tool} without confirmation",
+            launch_denied = srv.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 31,
+                    "method": "tools/call",
+                    "params": {"name": "Launch-Tool", "arguments": {"app": "calc"}},
+                }
             )
+            clip_ok = srv.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 32,
+                    "method": "tools/call",
+                    "params": {"name": "Clipboard-Tool", "arguments": {"text": "abc"}},
+                }
+            )
+            clip_denied = srv.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 33,
+                    "method": "tools/call",
+                    "params": {"name": "Clipboard-Tool", "arguments": {"text": "xyz"}},
+                }
+            )
+
+        self.assertFalse(launch_ok["result"]["isError"])
+        self.assertEqual(launch_ok["result"]["content"][0]["text"], "Launched Notepad.")
+        self.assertTrue(launch_denied["result"]["isError"])
+        mock_launch.assert_called_once_with("notepad")
+
+        self.assertFalse(clip_ok["result"]["isError"])
+        self.assertEqual(
+            clip_ok["result"]["content"][0]["text"], "Copied to clipboard."
+        )
+        self.assertTrue(clip_denied["result"]["isError"])
+        mock_clip.assert_called_once_with("abc")
+
+        self.assertEqual(len(seen_requests), 4)
+        self.assertEqual(seen_requests[0].tool, "desktop_launch_app")
+        self.assertIsInstance(seen_requests[0].risk, Risk)
+        self.assertEqual(seen_requests[0].risk, Risk.DESTRUCTIVE)
+        self.assertEqual(seen_requests[0].risk.name, "DESTRUCTIVE")
+        self.assertEqual(seen_requests[2].tool, "desktop_clipboard_copy")
+        self.assertIsInstance(seen_requests[2].risk, Risk)
+        self.assertEqual(seen_requests[2].risk, Risk.WRITE)
+        self.assertEqual(seen_requests[2].risk.name, "WRITE")
+
+        self.assertEqual(len(ctrl.broker.audit), 4)
+        self.assertEqual(
+            [(e.tool, e.allowed) for e in ctrl.broker.audit],
+            [
+                ("desktop_launch_app", True),
+                ("desktop_launch_app", False),
+                ("desktop_clipboard_copy", True),
+                ("desktop_clipboard_copy", False),
+            ],
+        )
+        self.assertTrue(ctrl.broker.verify_audit_chain())
+
+    def test_launch_and_clipboard_catch_callback_exceptions_and_enforce_budget_and_abort(
+        self,
+    ) -> None:
+        def exploding_confirm(req: ToolRequest) -> bool:
+            _ = req.risk.name
+            raise RuntimeError("confirm UI crashed")
+
+        ctrl = dc_mod.DesktopController(
+            confirm=exploding_confirm, binary_path=Path(__file__)
+        )
+        srv = wmcp.WindowsMCPServer(controller=ctrl)
+
+        with (
+            patch.object(auto_mod, "_launch_app") as mock_launch,
+            patch.object(auto_mod, "copy_to_clipboard") as mock_clip,
+        ):
+            launch_resp = srv.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 40,
+                    "method": "tools/call",
+                    "params": {"name": "Launch-Tool", "arguments": {"app": "notepad"}},
+                }
+            )
+            clip_resp = srv.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 41,
+                    "method": "tools/call",
+                    "params": {"name": "Clipboard-Tool", "arguments": {"text": "abc"}},
+                }
+            )
+            mock_launch.assert_not_called()
+            mock_clip.assert_not_called()
+
+        self.assertTrue(launch_resp["result"]["isError"])
+        self.assertTrue(clip_resp["result"]["isError"])
+        self.assertEqual(len(ctrl.broker.audit), 2)
+        self.assertTrue(all(not e.allowed for e in ctrl.broker.audit))
+        self.assertTrue(ctrl.broker.verify_audit_chain())
+
+        # Grant budget enforcement (max_calls=1)
+        budget_ctrl = dc_mod.DesktopController(
+            confirm=lambda _r: True, binary_path=Path(__file__), max_calls=1
+        )
+        budget_srv = wmcp.WindowsMCPServer(controller=budget_ctrl)
+        with patch.object(
+            auto_mod, "_launch_app", return_value=(True, "Launched Notepad.")
+        ):
+            first = budget_srv.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 42,
+                    "method": "tools/call",
+                    "params": {"name": "Launch-Tool", "arguments": {"app": "notepad"}},
+                }
+            )
+            second = budget_srv.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 43,
+                    "method": "tools/call",
+                    "params": {"name": "Launch-Tool", "arguments": {"app": "notepad"}},
+                }
+            )
+        self.assertFalse(first["result"]["isError"])
+        self.assertTrue(second["result"]["isError"])
+        self.assertIn("budget", second["result"]["content"][0]["text"].lower())
+        self.assertTrue(budget_ctrl.broker.verify_audit_chain())
+
+        # Abort event failsafe
+        abort_ctrl = dc_mod.DesktopController(
+            confirm=lambda _r: True, binary_path=Path(__file__)
+        )
+        abort_ctrl.abort_event.set()
+        abort_srv = wmcp.WindowsMCPServer(controller=abort_ctrl)
+        with (
+            patch.object(auto_mod, "_launch_app") as mock_launch,
+            patch.object(auto_mod, "copy_to_clipboard") as mock_clip,
+        ):
+            aborted_launch = abort_srv.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 44,
+                    "method": "tools/call",
+                    "params": {"name": "Launch-Tool", "arguments": {"app": "notepad"}},
+                }
+            )
+            aborted_clip = abort_srv.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 45,
+                    "method": "tools/call",
+                    "params": {"name": "Clipboard-Tool", "arguments": {"text": "abc"}},
+                }
+            )
+            mock_launch.assert_not_called()
+            mock_clip.assert_not_called()
+        self.assertTrue(aborted_launch["result"]["isError"])
+        self.assertTrue(aborted_clip["result"]["isError"])
 
     def test_confirmed_tool_calls_dispatch_cleanly(self) -> None:
         ctrl = dc_mod.DesktopController(
