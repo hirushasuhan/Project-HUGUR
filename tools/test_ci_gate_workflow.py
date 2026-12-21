@@ -818,6 +818,10 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         self.assertIn("workflow_dispatch:", drift_text)
         self.assertIn("contents: read", drift_text)
         self.assertIn("RULESET_AUDIT_TOKEN", drift_text)
+        self.assertIn(
+            "--live-rulesets-file .github/rulesets/master-ci-gate.json", drift_text
+        )
+        self.assertIn("if: github.event_name != 'pull_request'", drift_text)
 
     def test_documentation_lists_ci_gates_and_all_four_jobs(self) -> None:
         for path in (CONTRIBUTING_PATH, DOD_PATH, FREEZE_PATH, PR_TEMPLATE_PATH):

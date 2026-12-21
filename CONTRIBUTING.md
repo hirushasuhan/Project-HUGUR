@@ -124,7 +124,7 @@ The repository tracks its protected-branch specification in `.github/rulesets/ma
   - Preview: `python tools/apply_ruleset.py --repo hirushasuhan/Project-HUGUR --remove-legacy-protection`
   - Apply & remove legacy `master` protection: `python tools/apply_ruleset.py --repo hirushasuhan/Project-HUGUR --apply --remove-legacy-protection`
   - Verify live parity: `python tools/check_ruleset_drift.py --repo hirushasuhan/Project-HUGUR --spec .github/rulesets/master-ci-gate.json --token-env RULESET_AUDIT_TOKEN`
-- **Continuous read-only drift audit:** `.github/workflows/ruleset-drift-audit.yml` runs on pushes to `master` and `build-stage`, pull requests modifying `.github/rulesets/**` or `tools/check_ruleset_drift.py`, a daily schedule, and `workflow_dispatch` using `tools/check_ruleset_drift.py` and a minimal read-only `RULESET_AUDIT_TOKEN` repository secret (`Administration: Read-only` only, never mutating live settings) to detect any ruleset divergence or active legacy `branches/master/protection`.
+- **Continuous read-only drift audit:** `.github/workflows/ruleset-drift-audit.yml` runs unit tests and offline spec validation on pull requests modifying `.github/rulesets/**` or ruleset tooling, and runs fail-closed live GitHub parity audits on pushes to `master` and `build-stage`, a daily schedule, and `workflow_dispatch` using `tools/check_ruleset_drift.py` and a minimal read-only `RULESET_AUDIT_TOKEN` repository secret (`Administration: Read-only` only, never mutating live settings) to detect any ruleset divergence or active legacy `branches/master/protection`.
 
 ---
 

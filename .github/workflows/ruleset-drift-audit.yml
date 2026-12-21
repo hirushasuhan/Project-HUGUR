@@ -35,7 +35,17 @@ jobs:
       - name: Run Ruleset Drift Auditor Unit Tests
         run: python tools/test_check_ruleset_drift.py -v
 
+      - name: Validate Ruleset Spec Offline
+        run: |
+          python tools/check_ruleset_drift.py \
+            --spec .github/rulesets/master-ci-gate.json \
+            --live-rulesets-file .github/rulesets/master-ci-gate.json
+
       - name: Verify Live GitHub Rulesets Match .github/rulesets/master-ci-gate.json
+        # Live API parity runs fail-closed on push (master/build-stage), schedule, and
+        # workflow_dispatch. On pull_request, secrets are unavailable on forks/pre-provisioned
+        # repos and unmerged spec edits are not yet applied to live GitHub settings.
+        if: github.event_name != 'pull_request'
         env:
           # Minimal fine-grained PAT or GitHub App token with Administration: Read-only only.
           # Never mutates live rulesets.
