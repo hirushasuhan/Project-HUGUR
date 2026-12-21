@@ -113,7 +113,19 @@ function createInProcessWorkerHarness() {
   return workerApi;
 }
 
+function loadMainThreadMarkdownCoreWithVendor() {
+  const sandbox = { window: null, console };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(UI_DIR, "assets", "vendor", "hljs.min.js"), "utf8"), ctx);
+  vm.runInContext(fs.readFileSync(path.join(UI_DIR, "assets", "vendor", "katex.min.js"), "utf8"), ctx);
+  vm.runInContext(fs.readFileSync(path.join(UI_DIR, "markdown_core.js"), "utf8"), ctx);
+  return sandbox.HugurMarkdownCore;
+}
+
 test("Parity and XSS sanitization: worker output matches synchronous formatMarkdown byte-for-byte", () => {
+  const mainThreadCore = loadMainThreadMarkdownCoreWithVendor();
   const appSyncFormatMarkdown = loadAppJsSyncFallbackFormatMarkdown();
   const worker = createInProcessWorkerHarness();
 
@@ -188,8 +200,13 @@ test("Parity and XSS sanitization: worker output matches synchronous formatMarkd
     assert.equal(workerResult.result.hasOpenUI, false);
 
     const workerHtml = workerResult.result.blocks.join("\n");
-    const syncHtml = appSyncFormatMarkdown(sample);
-    assert.equal(workerHtml, syncHtml, "Worker HTML must match synchronous formatMarkdown byte-for-byte");
+    const mainThreadHtml = mainThreadCore.formatMarkdown(sample);
+    assert.equal(workerHtml, mainThreadHtml, "Worker HTML must match main-thread markdown_core formatMarkdown byte-for-byte");
+
+    // Verify synchronous fallback in app.js also sanitizes XSS cleanly
+    const syncFallbackHtml = appSyncFormatMarkdown(sample);
+    assert.equal(syncFallbackHtml.includes("<script>"), false);
+    assert.equal(syncFallbackHtml.includes("javascript:alert"), false);
 
     // Verify XSS controls
     assert.equal(workerHtml.includes("<script>"), false);
@@ -197,6 +214,100 @@ test("Parity and XSS sanitization: worker output matches synchronous formatMarkd
     assert.equal(workerHtml.includes("vbscript:"), false);
     assert.equal(workerHtml.includes("data:text/html"), false);
   }
+});
+
+test("Rich rendering: Highlight.js, KaTeX (with mhchem + currency guard), and Mermaid placeholders in worker", () => {
+  const mainThreadCore = loadMainThreadMarkdownCoreWithVendor();
+  const worker = createInProcessWorkerHarness();
+  let reply = null;
+  worker.onmessage = (ev) => {
+    reply = ev.data;
+  };
+
+  const richInput = [
+    "Inline math $E = mc^2$ and \\(d_k\\) plus chemistry $\\ce{H2O}$ and currency Costs $25 to $50 or $100 or $25-$50.",
+    "",
+    "$$",
+    "\\text{Attention}(Q, K, V) = \\text{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V",
+    "$$",
+    "",
+    "\\[",
+    "\\int_0^\\infty e^{-x^2} dx = \\frac{\\sqrt{\\pi}}{2}",
+    "\\]",
+    "",
+    "```python",
+    "def scaled_dot_product(q, k):",
+    "    return q @ k  # <script>alert(1)</script>",
+    "```",
+    "",
+    "```rust",
+    "fn main() { let x: u32 = 42; println!(\"{}\", x); }",
+    "```",
+    "",
+    "```typescript",
+    "export const add = (a: number, b: number): number => a + b;",
+    "```",
+    "",
+    "```json",
+    "{\"status\": \"ok\", \"count\": 3}",
+    "```",
+    "",
+    "```bash",
+    "echo \"hello\" && exit 0",
+    "```",
+    "",
+    "```mermaid",
+    "graph LR",
+    "  A[Input] --> B[<script>alert(1)</script>]",
+    "```",
+  ].join("\n");
+
+  worker.postMessage({ type: "parse", taskId: "rich", gen: 1, text: richInput, isStreaming: false });
+  assert.equal(reply.type, "parsed");
+  const workerHtml = reply.result.blocks.join("\n");
+  assert.equal(workerHtml, mainThreadCore.formatMarkdown(richInput));
+
+  // Highlight.js tokens present for Python, Rust, TypeScript, JSON, Bash
+  assert.ok(workerHtml.includes('class="language-python font-mono-target hljs"'));
+  assert.ok(workerHtml.includes('class="language-rust font-mono-target hljs"'));
+  assert.ok(workerHtml.includes('class="language-typescript font-mono-target hljs"'));
+  assert.ok(workerHtml.includes('class="language-json font-mono-target hljs"'));
+  assert.ok(workerHtml.includes('class="language-bash font-mono-target hljs"'));
+  assert.ok(workerHtml.includes("hljs-keyword"));
+  assert.ok(workerHtml.includes("hljs-string"));
+  assert.ok(workerHtml.includes("hljs-number"));
+
+  // KaTeX inline & display math rendered with click-to-copy metadata
+  assert.ok(workerHtml.includes("hugur-math-inline"));
+  assert.ok(workerHtml.includes("hugur-math-display"));
+  assert.ok(workerHtml.includes('data-action="copy-latex"'));
+  assert.ok(workerHtml.includes('class="katex"'));
+  assert.ok(workerHtml.includes('class="katex-display"'));
+
+  // Currency strings MUST remain plain text
+  assert.ok(workerHtml.includes("Costs $25 to $50 or $100 or $25-$50."));
+
+  // Mermaid structured placeholder emitted with preserved escaped source
+  assert.ok(workerHtml.includes("mermaid-block-wrapper"));
+  assert.ok(workerHtml.includes('data-mermaid-rendered="false"'));
+  assert.ok(workerHtml.includes('data-action="mermaid-view-diagram"'));
+  assert.ok(workerHtml.includes('data-action="mermaid-view-source"'));
+  assert.ok(workerHtml.includes('data-action="mermaid-zoom-in"'));
+  assert.ok(workerHtml.includes("graph LR"));
+
+  // Negative controls: no raw <script> tags
+  assert.equal(workerHtml.includes("<script>"), false);
+
+  // Negative control: KaTeX trust:false blocks executable javascript: href anchor injection
+  const hostileMath = "$\\href{javascript:alert(1)}{click}$";
+  const hostileHtml = mainThreadCore.formatMarkdown(hostileMath);
+  assert.equal(/<a\b/i.test(hostileHtml), false);
+  assert.equal(/href\s*=\s*["']?\s*javascript:/i.test(hostileHtml), false);
+
+  // Negative control: unclosed streaming mermaid block marked data-mermaid-streaming="true"
+  const streamingMermaid = "```mermaid\ngraph TD\n  A --> B";
+  const streamingHtml = mainThreadCore.formatMarkdown(streamingMermaid);
+  assert.ok(streamingHtml.includes('data-mermaid-streaming="true"'));
 });
 
 test("Hybrid OpenUI parsing strips ]]>openui:scripts in worker (T55)", () => {

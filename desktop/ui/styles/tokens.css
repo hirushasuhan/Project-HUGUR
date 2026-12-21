@@ -120,6 +120,20 @@
     --scrollbar-thumb-hover: #525252;
     --scrollbar-firefox: #333333;
 
+    /* High-Contrast Syntax Highlighting Tokens (Dark Mode on #060606) */
+    --syntax-comment: #8b949e;
+    --syntax-keyword: #93c5fd;
+    --syntax-string: #6ee7b7;
+    --syntax-number: #fbbf24;
+    --syntax-title: #ffffff;
+    --syntax-attr: #c4b5fd;
+    --syntax-type: #7dd3fc;
+    --syntax-builtin: #fda4af;
+    --syntax-operator: #e5e5e5;
+    --syntax-meta: #a5b4fc;
+    --syntax-addition: #4ade80;
+    --syntax-deletion: #f87171;
+
     /* Elevation & Backdrops */
     --backdrop-bg: rgba(0, 0, 0, 0.72);
     --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.24);
@@ -266,6 +280,20 @@
     --scrollbar-thumb: #d4d4d4;
     --scrollbar-thumb-hover: #737373;
     --scrollbar-firefox: #c4c4c4;
+
+    /* High-Contrast Syntax Highlighting Tokens (Light Mode on #fafafa) */
+    --syntax-comment: #57606a;
+    --syntax-keyword: #0550ae;
+    --syntax-string: #116329;
+    --syntax-number: #9a3412;
+    --syntax-title: #000000;
+    --syntax-attr: #6e40c9;
+    --syntax-type: #0369a1;
+    --syntax-builtin: #be123c;
+    --syntax-operator: #262626;
+    --syntax-meta: #4338ca;
+    --syntax-addition: #15803d;
+    --syntax-deletion: #b91c1c;
 
     --backdrop-bg: rgba(0, 0, 0, 0.42);
     --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.04);

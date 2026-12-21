@@ -1562,6 +1562,206 @@
     color: var(--text-main);
   }
 
+  /* Highlight.js Syntax Token Mapping */
+  .code-block-wrapper code.hljs {
+    display: block;
+    background: transparent;
+    color: var(--text-main);
+  }
+  .hljs-comment,
+  .hljs-quote {
+    color: var(--syntax-comment);
+    font-style: italic;
+  }
+  .hljs-keyword,
+  .hljs-selector-tag,
+  .hljs-literal,
+  .hljs-section,
+  .hljs-link {
+    color: var(--syntax-keyword);
+  }
+  .hljs-string,
+  .hljs-regexp,
+  .hljs-template-tag,
+  .hljs-template-variable {
+    color: var(--syntax-string);
+  }
+  .hljs-number,
+  .hljs-symbol,
+  .hljs-bullet {
+    color: var(--syntax-number);
+  }
+  .hljs-title,
+  .hljs-title\.function_,
+  .hljs-title\.class_,
+  .hljs-name {
+    color: var(--syntax-title);
+    font-weight: 600;
+  }
+  .hljs-attr,
+  .hljs-attribute,
+  .hljs-property,
+  .hljs-variable {
+    color: var(--syntax-attr);
+  }
+  .hljs-type,
+  .hljs-class,
+  .hljs-params {
+    color: var(--syntax-type);
+  }
+  .hljs-built_in,
+  .hljs-selector-class,
+  .hljs-selector-id {
+    color: var(--syntax-builtin);
+  }
+  .hljs-operator,
+  .hljs-punctuation {
+    color: var(--syntax-operator);
+  }
+  .hljs-meta,
+  .hljs-doctag {
+    color: var(--syntax-meta);
+  }
+  .hljs-addition {
+    color: var(--syntax-addition);
+  }
+  .hljs-deletion {
+    color: var(--syntax-deletion);
+  }
+
+  /* KaTeX Inline & Display Math Containers */
+  .hugur-math {
+    cursor: pointer;
+    border-radius: var(--radius-xs);
+    transition: background-color var(--trans-fast), border-color var(--trans-fast);
+  }
+  .hugur-math-inline {
+    display: inline-block;
+    padding: 0 4px;
+    border: 1px solid transparent;
+    vertical-align: middle;
+  }
+  .hugur-math-inline:hover,
+  .hugur-math-inline:focus-visible {
+    background: var(--bg-elevated);
+    border-color: var(--border-frost);
+  }
+  .hugur-math-display {
+    display: block;
+    margin: 12px 0;
+    padding: 14px 18px;
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    text-align: center;
+    overflow-x: auto;
+    color: var(--text-main);
+  }
+  .hugur-math-display:hover,
+  .hugur-math-display:focus-visible {
+    border-color: var(--border-frost);
+    background: var(--bg-surface);
+  }
+  .hugur-math-display .katex-display {
+    margin: 0;
+  }
+
+  /* Inline Mermaid Diagram Card & Controls */
+  .mermaid-block-header {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .mermaid-header-left,
+  .mermaid-header-controls,
+  .mermaid-zoom-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .mermaid-view-toggle {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    background: var(--bg-base);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-xs);
+    gap: 2px;
+  }
+  .mermaid-toggle-btn,
+  .mermaid-zoom-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    min-height: 24px;
+    padding: 2px 8px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs);
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    cursor: pointer;
+    transition: background-color var(--trans-fast), color var(--trans-fast), border-color var(--trans-fast);
+  }
+  .mermaid-toggle-btn:hover,
+  .mermaid-zoom-btn:hover {
+    color: var(--text-main);
+    background: var(--bg-surface-hover);
+  }
+  .mermaid-toggle-btn.active {
+    background: var(--bg-active);
+    color: var(--text-main);
+    border-color: var(--border-frost);
+    font-weight: 600;
+  }
+  .mermaid-zoom-reset {
+    min-width: 44px;
+    padding: 2px 6px;
+  }
+  .mermaid-header-divider {
+    width: 1px;
+    height: 16px;
+    background: var(--border-subtle);
+    margin: 0 2px;
+  }
+  .mermaid-diagram-view {
+    padding: 16px;
+    overflow-x: auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg-code);
+  }
+  .mermaid-diagram-view.hidden,
+  .mermaid-source-view.hidden,
+  .mermaid-error-banner.hidden {
+    display: none;
+  }
+  .mermaid-render-target {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 48px;
+  }
+  .mermaid-render-target svg {
+    max-width: 100%;
+    height: auto;
+    transition: transform var(--trans-fast);
+  }
+  .mermaid-error-banner {
+    padding: 8px 12px;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--status-warn-fg);
+    background: var(--status-warn-bg);
+    border-bottom: 1px solid var(--status-warn-border);
+  }
+  .deep-tree-accordion .mermaid-block-wrapper {
+    margin: 4px 0 0;
+  }
+
   /* Thinking / Reasoning Accordions */
   .thinking-box,
   .reasoning-container {
