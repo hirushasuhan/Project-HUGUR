@@ -393,7 +393,18 @@ Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIA
 - **Denial of service:** Missing module or a shadowed old updater helper crashes the bridge before readiness; unlisted bytecode cache files cause later signed-slot verification rejection. `test_missing_attachment_vault_blocks_release` is the failing packaging negative control; an installed-slot startup smoke test checks runtime import resolution.
 - **Elevation of privilege:** No new privilege grant; preserve signed manifest verification and do not patch an installed signed slot in place.
 
-Residual: the published beta.4 archive remains affected. The corrected package needs a new tag, signed manifest, installed-slot startup, and post-launch signature verification before publication.
+Residual: the published beta.4 archive remains affected. Beta.5 has a separately signed tag; its installed-slot bridge startup and post-launch signature verification passed.
+
+### T108 — Signed desktop Rust handshake vector completeness (B8 / B2)
+
+- **Spoofing:** The signed manifest identifies shipped files but a valid release can still omit runtime inputs; the installed bridge must verify the Rust binary's compiled vector hash against the same signed vector files.
+- **Tampering:** The release inventory requires all five conformance JSON files, and the signed manifest records their bytes. The local installed-desktop sync accepts contained nested JSON paths and rejects traversal/drive paths. `test_missing_conformance_vector_blocks_release` removes one file and expects packaging to fail.
+- **Repudiation:** Record the installed-slot `compute_repo_vectors_hash()` and Rust handshake result; CI success in the source checkout does not establish installed-slot parity.
+- **Information disclosure:** This omission does not grant a new data egress path; it changes which policy implementation handles local requests.
+- **Denial of service:** A strict Rust-required mode rejects the installed beta.5 core; default mode silently falls back to Python. Packaging all five files restores the handshake input set.
+- **Elevation of privilege:** No new privilege is granted. The Python fallback has its existing boundary scope, and Rust parity claims must not be made for beta.5 installed slots.
+
+Residual: beta.5 remains published with this limitation. Verify the next signed release in an extracted installed-like slot with the packaged Rust binary before publication.
 
 ## 4. Feature-Change Sync Protocol
 

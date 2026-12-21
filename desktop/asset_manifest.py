@@ -44,6 +44,11 @@ RESEARCH_DATA_FILES: tuple[str, ...] = (
     "agency_agents_catalog.json",
     "ecc_skills_catalog.json",
     "ecc_commands_catalog.json",
+    "conformance/tier_policy_vectors.json",
+    "conformance/url_policy_vectors.json",
+    "conformance/ingest_vectors.json",
+    "conformance/verify_loop_vectors.json",
+    "conformance/ed25519_vectors.json",
 )
 
 # Forwarding shims in research/ that must never overwrite canonical root desktop modules

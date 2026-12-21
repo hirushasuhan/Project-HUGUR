@@ -7,7 +7,12 @@
     "openui_spec.json",
     "agency_agents_catalog.json",
     "ecc_skills_catalog.json",
-    "ecc_commands_catalog.json"
+    "ecc_commands_catalog.json",
+    "conformance/tier_policy_vectors.json",
+    "conformance/url_policy_vectors.json",
+    "conformance/ingest_vectors.json",
+    "conformance/verify_loop_vectors.json",
+    "conformance/ed25519_vectors.json"
   ],
   "required_paths": {
     "desktop_binaries": [
@@ -41,7 +46,12 @@
       "research/openui_spec.json",
       "research/agency_agents_catalog.json",
       "research/ecc_skills_catalog.json",
-      "research/ecc_commands_catalog.json"
+      "research/ecc_commands_catalog.json",
+      "research/conformance/tier_policy_vectors.json",
+      "research/conformance/url_policy_vectors.json",
+      "research/conformance/ingest_vectors.json",
+      "research/conformance/verify_loop_vectors.json",
+      "research/conformance/ed25519_vectors.json"
     ],
     "runtime_metadata": [
       "manifest.json",

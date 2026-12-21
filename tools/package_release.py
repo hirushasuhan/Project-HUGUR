@@ -422,7 +422,9 @@ def package_release(
             raise FileNotFoundError(
                 f"Required research data file missing or empty: {src_data}"
             )
-        shutil.copy2(src_data, research_dst / data_name)
+        dest_data = research_dst / data_name
+        dest_data.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_data, dest_data)
 
     const_src = repo_root / "docs" / "CONSTITUTION.md"
     if not const_src.is_file() or const_src.stat().st_size == 0:

@@ -49,9 +49,11 @@ def _load_research_data_files(repo_root: Path) -> tuple[str, ...]:
                         if (
                             isinstance(item, str)
                             and item.endswith(".json")
-                            and "/" not in item
                             and "\\" not in item
-                            and ".." not in item
+                            and ":" not in item
+                            and all(
+                                part not in ("", ".", "..") for part in item.split("/")
+                            )
                             and item not in validated
                         ):
                             validated.append(item)
