@@ -225,6 +225,8 @@ At B1/B7, `ChatJobManager.cancel_job()` and `POST /api/chat/{stop,abort}` guard 
 
 ## 3. Trust Boundary Inventory
 
+At B1, the bare `?` global shortcut was removed; Keyboard Shortcuts remains available through Ctrl+/ without stealing focus from non-editable controls (T124).
+
 At B1, the MCP inspector and Model Hub use semantic controls, keyboard navigation, and text-only rendering for untrusted names (T114, T115). Native MCP App renderers and OpenUI slots keep generated content within the existing host boundary (T116); the removed inline terminal permission dock no longer supplies a second permission surface (T123). The remaining risk is that an authenticated local client can still submit misleading labels or content, so the bridge and ToolBroker remain the enforcement points.
 
 At B1/B7, local RAG retrieval is deferred until routing is chosen and retrieved text remains untrusted prompt context (T117). At B6, Windows MCP launch and clipboard requests pass through ToolBroker grants and risk checks (T118). At B1, desktop launcher version comparison and executable discovery are checked before starting the local bridge (T119). At B1/B2/B7, inline model discovery bounds `/models` responses and validates configured loopback endpoints (T120). At B1, chat SSE streams have a bounded client count and release slots after disconnect (T121). The GGUF offline negative control permits background Ollama loopback health probes while rejecting external model-search egress (T85/T86).

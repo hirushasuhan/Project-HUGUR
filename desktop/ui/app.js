@@ -30974,6 +30974,12 @@ function setupDesktopContextMenu() {
   window.addEventListener("keydown", (e) => {
     if (shouldBlockGlobalShortcutForModal(e)) return;
     const modKey = e.ctrlKey || e.metaKey;
+    const target = e.target;
+    const isEditableTarget = Boolean(
+      target &&
+        (target.isContentEditable ||
+          target.closest?.("input, textarea, select, [contenteditable='true']"))
+    );
 
     // 1. Toggle Light / Dark Mode: Ctrl + Shift + D (Ctrl + Shift + L is dedicated to Developer Logs)
     if (modKey && e.shiftKey && !e.altKey && (e.key === "D" || e.key === "d")) {
