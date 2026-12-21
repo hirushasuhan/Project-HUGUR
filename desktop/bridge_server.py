@@ -6018,16 +6018,7 @@ def is_vision_model_installed() -> bool:
     return False
 
 
-_EMBEDDING_MODEL_TOKENS = (
-    "nomic-embed",
-    "mxbai-embed",
-    "all-minilm",
-    "bge-",
-    "snowflake-arctic-embed",
-    "qwen3-embedding",
-    "granite-embedding",
-    "embed",
-)
+_EMBEDDING_MODEL_TOKENS = _LazySymbolProxy(memory_optimizer, "EMBEDDING_MODEL_TOKENS")
 
 
 def get_rag_char_budget(override: Any = None) -> int:
@@ -6103,6 +6094,54 @@ def get_local_rag_embedding_status() -> Dict[str, Any]:
     }
 
 
+def _prepare_local_rag_batch_embed_fn(
+    model_name: Optional[str] = None,
+) -> Optional[Any]:
+    """Hoist embedding model discovery and Ollama preflight once per indexed document."""
+    emb_model = (model_name or "").strip() or detect_local_embedding_model()
+    if not emb_model:
+        return None
+    active_sc = _get_active_sidecar_manager()
+    if _is_gguf_sidecar_model(emb_model, active_sc):
+
+        def _embed_gguf_batch(
+            batch_texts: List[str],
+        ) -> Tuple[Optional[List[List[float]]], str]:
+            if not batch_texts:
+                return None, ""
+            ok, res = active_sc.query_llama_cpp_embeddings(
+                model_name=emb_model,
+                inputs=batch_texts,
+                timeout=60.0,
+            )
+            if ok and isinstance(res, dict) and isinstance(res.get("embeddings"), list):
+                return res["embeddings"], emb_model
+            return None, ""
+
+        return _embed_gguf_batch
+
+    ok_pre, _ = _preflight_local_ollama_embeddings(emb_model, active_sc)
+    if not ok_pre:
+        return None
+
+    def _embed_ollama_batch(
+        batch_texts: List[str],
+    ) -> Tuple[Optional[List[List[float]]], str]:
+        if not batch_texts:
+            return None, ""
+        ok, res = _execute_local_ollama_embeddings(
+            emb_model,
+            batch_texts,
+            timeout=60.0,
+            skip_preflight=True,
+        )
+        if ok and isinstance(res, dict) and isinstance(res.get("embeddings"), list):
+            return res["embeddings"], emb_model
+        return None, ""
+
+    return _embed_ollama_batch
+
+
 def _compute_local_rag_embeddings(
     texts: List[str], model_name: Optional[str] = None
 ) -> Tuple[Optional[List[List[float]]], str]:
@@ -6116,6 +6155,9 @@ def _compute_local_rag_embeddings(
     if ok and isinstance(res, dict) and isinstance(res.get("embeddings"), list):
         return res["embeddings"], emb_model
     return None, ""
+
+
+_compute_local_rag_embeddings.prepare_batch = _prepare_local_rag_batch_embed_fn  # type: ignore[attr-defined]
 
 
 _LOCAL_MODELS_CACHE_LOCK = threading.Lock()
@@ -10455,6 +10497,7 @@ def _execute_local_ollama_query(
             sidecar_mgr=active_sc,
             target_model=model_name,
             include_post_telemetry=False,
+            preserve_embedding_models=True,
         )
         ollama_online = bool(
             isinstance(prep_res, dict) and prep_res.get("ollama_online")
@@ -10950,6 +10993,7 @@ def _execute_local_ollama_chat(
             sidecar_mgr=active_sc,
             target_model=model_name,
             include_post_telemetry=False,
+            preserve_embedding_models=True,
         )
         ollama_online = bool(
             isinstance(prep_res, dict) and prep_res.get("ollama_online")
@@ -11200,23 +11244,11 @@ def _execute_local_ollama_chat(
     }
 
 
-def _execute_local_ollama_embeddings(
+def _preflight_local_ollama_embeddings(
     model_name: str,
-    inputs: List[str],
-    dimensions: Optional[int] = None,
-    timeout: float = 120.0,
+    active_sc: Any,
 ) -> Tuple[bool, Dict[str, Any]]:
-    """Generate embeddings via Ollama /api/embed (with /api/embeddings 404 fallback) or llama-server."""
-    active_sc = _get_active_sidecar_manager()
-    if _is_gguf_sidecar_model(model_name, active_sc):
-        return active_sc.query_llama_cpp_embeddings(
-            model_name=model_name,
-            inputs=inputs,
-            dimensions=dimensions,
-            timeout=timeout,
-        )
-
-    # Pre-inference memory swapper & runtime admission gate before loading Ollama embedding model
+    """Run memory preparation (co-resident for embedding models), admission check, and daemon ensure."""
     ollama_online = False
     try:
         prep_res = memory_optimizer.prepare_memory_for_engine(
@@ -11224,6 +11256,9 @@ def _execute_local_ollama_embeddings(
             sidecar_mgr=active_sc,
             target_model=model_name,
             include_post_telemetry=False,
+            allow_embedding_coresidency=memory_optimizer.is_embedding_model_name(
+                model_name
+            ),
         )
         ollama_online = bool(
             isinstance(prep_res, dict) and prep_res.get("ollama_online")
@@ -11239,6 +11274,31 @@ def _execute_local_ollama_embeddings(
         return False, {"error": adm["reason"], "status": 503}
     if not ollama_online:
         ensure_ollama_server(timeout=8.0)
+    return True, {}
+
+
+def _execute_local_ollama_embeddings(
+    model_name: str,
+    inputs: List[str],
+    dimensions: Optional[int] = None,
+    timeout: float = 120.0,
+    skip_preflight: bool = False,
+) -> Tuple[bool, Dict[str, Any]]:
+    """Generate embeddings via Ollama /api/embed (with /api/embeddings 404 fallback) or llama-server."""
+    if not skip_preflight:
+        active_sc = _get_active_sidecar_manager()
+        if _is_gguf_sidecar_model(model_name, active_sc):
+            return active_sc.query_llama_cpp_embeddings(
+                model_name=model_name,
+                inputs=inputs,
+                dimensions=dimensions,
+                timeout=timeout,
+            )
+
+        # Pre-inference memory swapper & runtime admission gate before loading Ollama embedding model
+        ok_pre, pre_err = _preflight_local_ollama_embeddings(model_name, active_sc)
+        if not ok_pre:
+            return False, pre_err
 
     embed_url = "http://127.0.0.1:11434/api/embed"
     payload: Dict[str, Any] = {

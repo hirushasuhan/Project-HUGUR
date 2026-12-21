@@ -813,26 +813,34 @@ class LocalRAGStore:
         embed_model_used = ""
         if callable(embed_fn):
             try:
-                batch_vectors: List[List[float]] = []
-                batch_size = 16
-                ok_all = True
-                for i in range(0, len(drafts), batch_size):
-                    batch_texts = [d.text for d in drafts[i : i + batch_size]]
-                    vecs, model_used = embed_fn(batch_texts)
-                    if (
-                        vecs is None
-                        or not isinstance(vecs, list)
-                        or len(vecs) != len(batch_texts)
-                    ):
-                        ok_all = False
-                        break
-                    batch_vectors.extend(vecs)
-                    if model_used:
-                        embed_model_used = model_used
-                if ok_all and len(batch_vectors) == len(drafts):
-                    vectors = batch_vectors
-                else:
-                    embed_model_used = ""
+                batch_embed_fn: Optional[EmbedFn] = embed_fn
+                fn_dict = getattr(embed_fn, "__dict__", None)
+                prepare_batch = (
+                    fn_dict.get("prepare_batch") if isinstance(fn_dict, dict) else None
+                )
+                if callable(prepare_batch):
+                    batch_embed_fn = prepare_batch()
+                if callable(batch_embed_fn):
+                    batch_vectors: List[List[float]] = []
+                    batch_size = 16
+                    ok_all = True
+                    for i in range(0, len(drafts), batch_size):
+                        batch_texts = [d.text for d in drafts[i : i + batch_size]]
+                        vecs, model_used = batch_embed_fn(batch_texts)
+                        if (
+                            vecs is None
+                            or not isinstance(vecs, list)
+                            or len(vecs) != len(batch_texts)
+                        ):
+                            ok_all = False
+                            break
+                        batch_vectors.extend(vecs)
+                        if model_used:
+                            embed_model_used = model_used
+                    if ok_all and len(batch_vectors) == len(drafts):
+                        vectors = batch_vectors
+                    else:
+                        embed_model_used = ""
             except Exception:
                 _log.debug(
                     "local_rag.index_document: embedding failed, falling back to FTS5 BM25",
