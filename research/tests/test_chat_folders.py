@@ -28,6 +28,10 @@ RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 APP_JS_PATH = REPO_ROOT / "desktop" / "ui" / "app.js"
 BRIDGE_SCRIPT = REPO_ROOT / "desktop" / "bridge_server.py"
+PLAYWRIGHT_SKIP_REASON = (
+    "Playwright browser tests run in Desktop CI "
+    "(set HUGUR_REQUIRE_BROWSER_TESTS=1 to fail closed)"
+)
 
 _NODE_FOLDERS_HARNESS = r"""
 const fs = require("fs");
@@ -575,7 +579,7 @@ class TestChatFoldersBrowserE2E(unittest.TestCase):
         except ImportError:
             if os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS") == "1":
                 self.fail("Playwright is required when HUGUR_REQUIRE_BROWSER_TESTS=1")
-            self.skipTest("playwright not installed in this python interpreter")
+            self.skipTest(PLAYWRIGHT_SKIP_REASON)
 
         chrome_path = "/usr/bin/google-chrome"
         launch_kwargs = {
