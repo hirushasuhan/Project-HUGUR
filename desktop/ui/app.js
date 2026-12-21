@@ -840,9 +840,6 @@ const btnNewChat = document.getElementById("btn-new-chat");
 const chatHistorySearchInput = document.getElementById("chat-history-search");
 const btnClearChatSearch = document.getElementById("btn-clear-chat-search");
 const chatHistoryList = document.getElementById("chat-history-list");
-const btnImportChatHistory = document.getElementById("btn-import-chat-history");
-const chatImportFileInput = document.getElementById("chat-import-file-input");
-const chatHistoryDropBanner = document.getElementById("chat-history-drop-banner");
 const btnExportAllHistory = document.getElementById("btn-export-all-history");
 const btnClearAllHistory = document.getElementById("btn-clear-all-history");
 const btnToggleChatHistory = document.getElementById("btn-toggle-chat-history");
@@ -9126,8 +9123,9 @@ function closeChatImportModal() {
   chatImportState.requiresSizeConfirm = false;
   chatImportState.errorMessage = "";
   chatImportState.isCommitting = false;
-  if (chatImportFileInput) {
-    chatImportFileInput.value = "";
+  const fileInput = document.getElementById("chat-import-file-input");
+  if (fileInput) {
+    fileInput.value = "";
   }
 }
 
@@ -9534,27 +9532,34 @@ function initChatImportUi() {
   const btnChangeFile = document.getElementById("btn-chat-import-change-file");
   const btnParseLarge = document.getElementById("btn-chat-import-parse-large");
   const conflictGroup = document.getElementById("chat-import-conflict-group");
+  const importBtn = document.getElementById("btn-import-chat-history");
+  const fileInput = document.getElementById("chat-import-file-input");
+  const dropBanner = document.getElementById("chat-history-drop-banner");
+  const sidebar =
+    typeof chatHistorySidebar !== "undefined"
+      ? chatHistorySidebar
+      : document.getElementById("chat-history-sidebar");
 
-  if (btnImportChatHistory && chatImportFileInput) {
-    btnImportChatHistory.addEventListener("click", () => {
+  if (importBtn && fileInput) {
+    importBtn.addEventListener("click", () => {
       if (typeof closeAllChatExportMenus === "function") {
         closeAllChatExportMenus();
       }
-      chatImportFileInput.value = "";
-      chatImportFileInput.click();
+      fileInput.value = "";
+      fileInput.click();
     });
   }
 
-  if (btnChangeFile && chatImportFileInput) {
+  if (btnChangeFile && fileInput) {
     btnChangeFile.addEventListener("click", () => {
-      chatImportFileInput.value = "";
-      chatImportFileInput.click();
+      fileInput.value = "";
+      fileInput.click();
     });
   }
 
-  if (chatImportFileInput) {
-    chatImportFileInput.addEventListener("change", () => {
-      const file = chatImportFileInput.files && chatImportFileInput.files[0];
+  if (fileInput) {
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files && fileInput.files[0];
       if (file) {
         handleChatImportFileSelected(file);
       }
@@ -9588,28 +9593,28 @@ function initChatImportUi() {
   }
 
   // Sidebar .json drag-and-drop support
-  if (chatHistorySidebar) {
+  if (sidebar) {
     let dragDepth = 0;
     const setDragState = (active) => {
-      chatHistorySidebar.classList.toggle("is-drag-over", active);
-      chatHistoryDropBanner?.classList.toggle("hidden", !active);
+      sidebar.classList.toggle("is-drag-over", active);
+      dropBanner?.classList.toggle("hidden", !active);
     };
-    chatHistorySidebar.addEventListener("dragenter", (e) => {
+    sidebar.addEventListener("dragenter", (e) => {
       if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
       e.preventDefault();
       dragDepth += 1;
       setDragState(true);
     });
-    chatHistorySidebar.addEventListener("dragover", (e) => {
+    sidebar.addEventListener("dragover", (e) => {
       if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = "copy";
     });
-    chatHistorySidebar.addEventListener("dragleave", (e) => {
+    sidebar.addEventListener("dragleave", (e) => {
       if (dragDepth > 0) dragDepth -= 1;
       if (dragDepth === 0) setDragState(false);
     });
-    chatHistorySidebar.addEventListener("drop", (e) => {
+    sidebar.addEventListener("drop", (e) => {
       e.preventDefault();
       e.stopPropagation();
       dragDepth = 0;
