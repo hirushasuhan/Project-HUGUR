@@ -20123,26 +20123,6 @@ const hwFitCache = {
   inFlight: null,
 };
 
-function formatFitModeInfo(fitMode) {
-  const raw = String(fitMode || "").toUpperCase();
-  if (raw === "GPU_FULL") {
-    return { label: "GPU Full", cssClass: "fit-gpu-full" };
-  }
-  if (raw === "LOW_HEADROOM_WARN") {
-    return { label: "Low Headroom", cssClass: "fit-low-headroom" };
-  }
-  if (raw === "INVALID_GGUF") {
-    return { label: "Invalid GGUF", cssClass: "fit-low-headroom" };
-  }
-  if (raw === "HYBRID_GPU_RAM_OFFLOAD") {
-    return { label: "Hybrid Split", cssClass: "fit-hybrid" };
-  }
-  if (raw === "CPU_RAM_ONLY") {
-    return { label: "CPU Only", cssClass: "fit-hybrid" };
-  }
-  return { label: "Checking Fit", cssClass: "fit-hybrid" };
-}
-
 function formatCtxTokens(ctxSize) {
   const n = Number(ctxSize || 0);
   if (!Number.isFinite(n) || n <= 0) return "? ctx";
@@ -26427,60 +26407,6 @@ function switchRuntimeDiagSubTab(subTab) {
   refreshRuntimeDiagnostics({ includeCounts: false });
 }
 
-function buildDiagnosticsPlainTextSummary(exportData) {
-  const doc = (exportData && exportData.doctor) || {};
-  const hw = doc.hardware || {};
-  const ram = doc.ram || {};
-  const sidecars = (exportData && exportData.sidecars) || {};
-  const traces = Array.isArray(exportData && exportData.traces) ? exportData.traces : [];
-  const logs = Array.isArray(exportData && exportData.logs) ? exportData.logs : [];
-  const errCount = logs.filter((l) => String(l.level || "").toUpperCase() === "ERROR").length;
-  const warnCount = logs.filter((l) => String(l.level || "").toUpperCase() === "WARN").length;
-  const recentErrors = logs
-    .filter((l) => String(l.level || "").toUpperCase() === "ERROR")
-    .slice(-3)
-    .map((l) => `  - [${l.time || l.ts || ""}] (${l.source || "bridge"}) ${l.message || ""}`);
-
-  const lines = [
-    "HUGUR Studio Diagnostics Summary (Redacted)",
-    `Exported: ${(exportData && exportData.exported_at) || new Date().toISOString()}`,
-    `Version: ${(exportData && exportData.app_version) || "unknown"}`,
-    `OS: ${hw.os || doc.platform || "unknown"} | Python: ${doc.python_version || "unknown"}`,
-    `CPU: ${hw.cpu || "unknown"}`,
-    `RAM: ${ram.total_gb ?? hw.ram_total_gb ?? "?"} GB Total (${ram.available_gb ?? "?"} GB Free)`,
-    `Active Model: ${doc.active_model || "none"} | Internet: ${doc.internet_enabled ? "ON" : "OFF"}`,
-    `Sidecars: llama-server=${sidecars.llama_cpp_running ? "running" : sidecars.llama_cpp_available ? "ready" : "missing"}, sd-cli=${sidecars.sd_cpp_available ? "ready" : "missing"}`,
-    `Recent Traces: ${traces.length} | Buffered Logs: ${logs.length} (${errCount} ERROR, ${warnCount} WARN)`,
-  ];
-  if (recentErrors.length > 0) {
-    lines.push("Recent Errors:");
-    lines.push(...recentErrors);
-  }
-  return lines.join("\n");
-}
-
-async function copyTextToClipboardSafe(text) {
-  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch (_) {}
-  }
-  const ta = document.createElement("textarea");
-  ta.value = text;
-  ta.setAttribute("readonly", "");
-  ta.style.position = "fixed";
-  ta.style.opacity = "0";
-  document.body.appendChild(ta);
-  ta.select();
-  let ok = false;
-  try {
-    ok = document.execCommand("copy");
-  } catch (_) {}
-  document.body.removeChild(ta);
-  return ok;
-}
-
 function initRuntimeDiagnosticsConsole() {
   if (_diagConsoleInitialized) return;
   _diagConsoleInitialized = true;
@@ -29997,38 +29923,6 @@ function _getRuntimeResidencySignature(snap) {
     .sort()
     .join(",");
   return `${String(snap.state || "IDLE").toUpperCase()}|${snap.active_model || ""}|${resParts}`;
-}
-
-function updateModelTriggerStatusBadge() {
-  const badge = document.getElementById("cmd-model-status-badge");
-  if (!badge) return;
-  const current = (typeof activeModel !== "undefined" && activeModel)
-    ? activeModel
-    : (typeof headerModelSelect !== "undefined" && headerModelSelect ? headerModelSelect.value : "");
-  if (!_isLocalRuntimeModelName(current)) {
-    badge.classList.add("hidden");
-    badge.classList.remove("is-loaded", "is-loading", "is-standby");
-    return;
-  }
-  const snap = _lastRuntimeSnapshot || {};
-  const state = String(snap.state || "IDLE").toUpperCase();
-  const isLoading = state === "LOADING" && _rtModelNamesMatch(snap.active_model || "", current);
-  const isLoaded = Boolean(_getResidentEngineForModel(current, snap));
-
-  badge.classList.remove("hidden", "is-loaded", "is-loading", "is-standby");
-  if (isLoading) {
-    badge.textContent = "Loading";
-    badge.classList.add("is-loading");
-    badge.title = `Warming ${current} weights into memory...`;
-  } else if (isLoaded) {
-    badge.textContent = "Loaded";
-    badge.classList.add("is-loaded");
-    badge.title = `${current} is resident in GPU/RAM memory`;
-  } else {
-    badge.textContent = "Standby";
-    badge.classList.add("is-standby");
-    badge.title = `${current} is installed on disk (not loaded in VRAM)`;
-  }
 }
 
 function renderRuntimeTelemetry(data) {
