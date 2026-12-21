@@ -670,6 +670,44 @@ class TestPaiSetupP3(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 verify_authenticode_publisher(Path(self.tmp_dir) / "nonexistent.exe")
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows PowerShell is required")
+    def test_09b_authenticode_ignores_injected_module_path(self) -> None:
+        """An inherited module path must not select an unrelated Security module."""
+        fake_bin = Path(self.tmp_dir) / "ollama.exe"
+        fake_bin.write_bytes(b"MZ_TEST_ONLY")
+        injected = str(Path(self.tmp_dir) / "untrusted-modules")
+        trusted = (
+            Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            / "System32"
+            / "WindowsPowerShell"
+            / "v1.0"
+        )
+
+        with patch.dict(os.environ, {"PSModulePath": injected}):
+            with patch("pai_setup.subprocess.run") as run_mock:
+                run_mock.return_value = subprocess.CompletedProcess([], 0, "", "")
+                self.assertTrue(verify_authenticode_publisher(fake_bin))
+                cmd = run_mock.call_args.args[0]
+                child_env = run_mock.call_args.kwargs["env"]
+                self.assertEqual(cmd[0], str(trusted / "powershell.exe"))
+                self.assertEqual(child_env["PSModulePath"], str(trusted / "Modules"))
+                self.assertEqual(
+                    child_env["PAI_SECURITY_MODULE"],
+                    str(
+                        trusted
+                        / "Modules"
+                        / "Microsoft.PowerShell.Security"
+                        / "Microsoft.PowerShell.Security.psd1"
+                    ),
+                )
+                self.assertNotIn(injected, child_env["PSModulePath"])
+
+                run_mock.return_value = subprocess.CompletedProcess([], 4, "", "")
+                with self.assertRaisesRegex(
+                    OllamaVerificationError, "verifier could not initialize"
+                ):
+                    verify_authenticode_publisher(fake_bin)
+
     # -------------------------------------------------------------------------
     # Finding CH: Loopback and Proxy Bypass
     # -------------------------------------------------------------------------
