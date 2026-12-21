@@ -1000,10 +1000,11 @@ def search_models(
     hw_snapshot: Optional[Dict[str, Any]] = None,
     internet_enabled_fn: Optional[Callable[[], bool]] = None,
     allow_private: bool = False,
+    force_refresh: bool = False,
 ) -> Dict[str, Any]:
     """Unified multi-registry model search with caching, offline fallback, and hardware fit filtering."""
     reg = (registry or "all").strip().lower()
-    if reg not in ("all", "huggingface", "ollama"):
+    if reg not in ("all", "huggingface", "ollama", "curated"):
         reg = "all"
     cap = (capability or "all").strip().lower()
     if cap in ("general chat", "chat"):
@@ -1024,12 +1025,29 @@ def search_models(
     cache = _load_hub_cache()
     cache_key = f"hf:{query.strip().lower()}:{limit}"
 
+    if reg == "curated":
+        q_low = (query or "").strip().lower()
+        for item in _search_ollama_catalog(query):
+            entry = dict(item)
+            entry["curated"] = True
+            results.append(entry)
+        for m in CURATED_HF_FALLBACK_CATALOG:
+            if (
+                not q_low
+                or q_low
+                in f"{m['id']} {m.get('name', '')} {m.get('desc', '')} {' '.join(m.get('capabilities', []))}".lower()
+            ):
+                entry = dict(m, default_runtime="llama.cpp", curated=True)
+                results.append(entry)
+        source_notes.append("curated_catalog")
+
     if reg in ("all", "huggingface"):
         hf_items: Optional[List[Dict[str, Any]]] = None
         cached_entry = cache.get("searches", {}).get(cache_key)
         now = time.time()
         if (
-            isinstance(cached_entry, dict)
+            not force_refresh
+            and isinstance(cached_entry, dict)
             and (now - float(cached_entry.get("ts", 0))) < HUB_CACHE_TTL_SECONDS
         ):
             hf_items = cached_entry.get("items")

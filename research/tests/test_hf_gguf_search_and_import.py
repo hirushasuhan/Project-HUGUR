@@ -595,7 +595,7 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
                 self.assertTrue(bad_obj.get("error"))
             self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), initial_cfg)
 
-            # 3. action='register' + runtime='llamacpp' links root in desktop_config.json
+            # 3. action='register' + runtime='llamacpp' links root in gguf_index.json (LocalGGUFIndexer)
             st_reg, raw_reg = self._req(
                 "POST",
                 "/api/models/import_gguf",
@@ -610,13 +610,12 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             self.assertTrue(reg_obj["success"])
             self.assertEqual(reg_obj["action"], "link_root")
             self.assertEqual(reg_obj["runtime"], "llamacpp")
-            self.assertEqual(
-                reg_obj["persistence"], "desktop_config.external_gguf_roots"
-            )
+            self.assertEqual(reg_obj["persistence"], "gguf_index.watch_folders")
             self.assertEqual(len(reg_obj["imported"]), 1)
             self.assertEqual(len(reg_obj["registered"]), 1)
             self.assertEqual(len(reg_obj["roots"]), 1)
             cfg_after_llamacpp = self.cfg_path.read_text(encoding="utf-8")
+            self.assertEqual(cfg_after_llamacpp, initial_cfg)
 
             # 4. action='register' + runtime='ollama' registers via Ollama /api/create without mutating desktop_config.json
             ollama_calls: list[dict] = []
@@ -755,24 +754,20 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
         model_file = _write_minimal_valid_gguf(
             ext_dir / "qwen2.5-7b-q4_k_m.gguf", arch="qwen2", ctx=32768
         )
-        self.cfg_path.write_text(
-            json.dumps(
-                {
-                    "models_path": str(self.managed_storage),
-                    "external_gguf_roots": [str(ext_dir.resolve())],
-                },
-                indent=2,
-            ),
-            encoding="utf-8",
+        index_file = self.tmp_path / "gguf_index.json"
+        isolated_indexer = bridge_server._model_hub_mod.LocalGGUFIndexer(
+            index_path=index_file
         )
-        initial_cfg = self.cfg_path.read_text(encoding="utf-8")
+        add_res = isolated_indexer.add_watch_folder(
+            str(ext_dir.resolve()), scan_now=True
+        )
+        self.assertTrue(add_res["success"])
+        initial_index = index_file.read_text(encoding="utf-8")
 
         with (
+            patch.object(bridge_server, "_gguf_indexer", isolated_indexer),
             patch.object(
-                bridge_server, "get_pai_config_path", return_value=self.cfg_path
-            ),
-            patch.object(
-                bridge_server, "save_external_gguf_roots", return_value=False
+                isolated_indexer, "_save_state", side_effect=OSError("disk full")
             ) as mock_save,
             patch.object(
                 bridge_server, "invalidate_local_models_cache"
@@ -794,7 +789,7 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             mock_invalidate.assert_not_called()
             mock_stop.assert_not_called()
 
-        self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), initial_cfg)
+        self.assertEqual(index_file.read_text(encoding="utf-8"), initial_index)
 
     def test_save_external_gguf_roots_uses_atomic_write_and_preserves_settings_on_failure(
         self,
