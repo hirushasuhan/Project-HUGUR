@@ -54,7 +54,7 @@ from http.server import (
     ThreadingHTTPServer,
 )
 from pathlib import Path
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 # Imported bridge modules live inside signed release slots. Bytecode caches
 # would create unlisted files there and make later release verification fail.
@@ -5847,10 +5847,59 @@ _CLOUD_VISION_MODEL_PATTERNS = (
 
 _KNOWN_VISION_MODEL_TOKENS = _LOCAL_VISION_MODEL_PATTERNS + _CLOUD_VISION_MODEL_PATTERNS
 
-_OLLAMA_VISION_CAP_CACHE: Dict[str, Tuple[bool, float]] = {}
+_OLLAMA_VISION_CACHE_LOCK = threading.Lock()
+_OLLAMA_VISION_CAP_CACHE: Dict[str, Tuple[Optional[bool], float, float]] = {}
 _OLLAMA_VISION_CACHE = _OLLAMA_VISION_CAP_CACHE
 _OLLAMA_VISION_CACHE_TTL = 300.0
 _OLLAMA_VISION_CACHE_TTL_SEC = _OLLAMA_VISION_CACHE_TTL
+_OLLAMA_VISION_NEGATIVE_TTL = 15.0
+_OLLAMA_VISION_INFLIGHT: Dict[str, threading.Event] = {}
+_OLLAMA_VISION_GENERATION: int = 0
+_OLLAMA_VISION_PROBE_MAX_WORKERS = 6
+
+
+def _invalidate_ollama_vision_cache() -> None:
+    """Clear cached Ollama vision capability entries and bump generation to prevent stale inflight writes."""
+    global _OLLAMA_VISION_GENERATION
+    with _OLLAMA_VISION_CACHE_LOCK:
+        _OLLAMA_VISION_CAP_CACHE.clear()
+        _OLLAMA_VISION_GENERATION += 1
+
+
+def _is_ollama_owned_local_model(
+    model: Optional[Dict[str, Any]] = None,
+    *,
+    runtime: Optional[str] = None,
+    model_type: Optional[str] = None,
+) -> bool:
+    """Return True if a local model entry is owned by Ollama (not llama.cpp or stable-diffusion.cpp)."""
+    meta = model if isinstance(model, dict) else {}
+    raw_type = model_type if model_type is not None else meta.get("model_type")
+    mt = str(raw_type or "").strip().lower()
+    if mt == "image":
+        return False
+    raw_runtime = runtime if runtime is not None else meta.get("runtime")
+    rt = str(raw_runtime or "").strip().lower()
+    if rt and rt != "ollama":
+        return False
+    return True
+
+
+def _get_cached_ollama_vision_unlocked(
+    cache_key: str, now: float
+) -> Tuple[bool, Optional[bool]]:
+    """Read a non-expired entry from _OLLAMA_VISION_CAP_CACHE while holding _OLLAMA_VISION_CACHE_LOCK."""
+    cached = _OLLAMA_VISION_CAP_CACHE.get(cache_key)
+    if cached is None:
+        return False, None
+    if len(cached) >= 3:
+        val, ts, ttl = cached[0], cached[1], cached[2]
+    else:
+        val, ts = cached[0], cached[1]
+        ttl = _OLLAMA_VISION_CACHE_TTL
+    if (now - ts) < ttl:
+        return True, val
+    return False, None
 
 
 def _is_image_gen_model_name(model_name: str) -> bool:
@@ -5871,17 +5920,81 @@ def _is_known_vision_model_name(model_name: str) -> bool:
     return any(tok in name for tok in _KNOWN_VISION_MODEL_TOKENS)
 
 
+def _parse_ollama_show_vision_capability(info: Any) -> Optional[bool]:
+    """Parse an Ollama /api/show JSON payload into True/False vision support, or None if invalid."""
+    if not isinstance(info, dict):
+        return None
+
+    # 1. Modern Ollama exposes explicit capabilities list, e.g. ["completion", "vision"]
+    caps = info.get("capabilities")
+    if isinstance(caps, list):
+        if any(str(c).strip().lower() == "vision" for c in caps):
+            return True
+
+    # 2. Check projector_info or model_info keys for vision tower / clip metadata
+    if info.get("projector_info"):
+        return True
+    model_info = info.get("model_info")
+    if isinstance(model_info, dict):
+        has_vis = any(
+            (
+                ".vision." in str(k).lower()
+                or str(k).lower().startswith("vision.")
+                or "vision" in str(k).lower()
+                or "projector" in str(k).lower()
+                or "mmproj" in str(k).lower()
+            )
+            for k in model_info.keys()
+        )
+        if has_vis:
+            return True
+
+    # 3. Check details.families for clip / mllama / vision markers
+    details = info.get("details")
+    if isinstance(details, dict):
+        fams = details.get("families") or []
+        if isinstance(fams, list):
+            for fam in fams:
+                fl = str(fam).strip().lower()
+                if (
+                    fl in ("clip", "mllama", "qwen2vl", "gemma3", "vision")
+                    or "vision" in fl
+                    or fl.endswith("vl")
+                ):
+                    return True
+
+    return False
+
+
 def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optional[bool]:
-    """Dynamically inspect an Ollama model via ``POST /api/show`` for vision capabilities."""
+    """Dynamically inspect an Ollama model via ``POST /api/show`` with thread-safe negative caching and single-flight coalescing."""
     clean = str(model_name or "").strip()
     if not clean:
         return None
     cache_key = clean.lower()
-    now = time.time()
-    cached = _OLLAMA_VISION_CAP_CACHE.get(cache_key)
-    if cached and (now - cached[1]) < _OLLAMA_VISION_CACHE_TTL:
-        return cached[0]
 
+    while True:
+        wait_event: Optional[threading.Event] = None
+        with _OLLAMA_VISION_CACHE_LOCK:
+            hit, cached_val = _get_cached_ollama_vision_unlocked(
+                cache_key, time.monotonic()
+            )
+            if hit:
+                return cached_val
+            existing = _OLLAMA_VISION_INFLIGHT.get(cache_key)
+            if existing is not None:
+                wait_event = existing
+            else:
+                inflight_event = threading.Event()
+                _OLLAMA_VISION_INFLIGHT[cache_key] = inflight_event
+                probe_gen = _OLLAMA_VISION_GENERATION
+                break
+        if wait_event is not None:
+            wait_event.wait()
+
+    result_val: Optional[bool] = None
+    cache_ttl: float = _OLLAMA_VISION_NEGATIVE_TTL
+    should_cache = False
     try:
         payload = json.dumps({"name": clean}).encode("utf-8")
         req = urllib.request.Request(
@@ -5895,57 +6008,103 @@ def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optiona
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             info = json.loads(resp.read().decode("utf-8"))
-        if not isinstance(info, dict):
-            return None
-
-        # 1. Modern Ollama exposes explicit capabilities list, e.g. ["completion", "vision"]
-        caps = info.get("capabilities")
-        if isinstance(caps, list):
-            has_vis = any(str(c).strip().lower() == "vision" for c in caps)
-            if has_vis:
-                _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
-                return True
-
-        # 2. Check projector_info or model_info keys for vision tower / clip metadata
-        if info.get("projector_info"):
-            _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
-            return True
-        model_info = info.get("model_info")
-        if isinstance(model_info, dict):
-            has_vis = any(
-                (
-                    ".vision." in str(k).lower()
-                    or str(k).lower().startswith("vision.")
-                    or "vision" in str(k).lower()
-                    or "projector" in str(k).lower()
-                    or "mmproj" in str(k).lower()
-                )
-                for k in model_info.keys()
-            )
-            if has_vis:
-                _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
-                return True
-
-        # 3. Check details.families for clip / mllama / vision markers
-        details = info.get("details")
-        if isinstance(details, dict):
-            fams = details.get("families") or []
-            if isinstance(fams, list):
-                for fam in fams:
-                    fl = str(fam).strip().lower()
-                    if (
-                        fl in ("clip", "mllama", "qwen2vl", "gemma3", "vision")
-                        or "vision" in fl
-                        or fl.endswith("vl")
-                    ):
-                        _OLLAMA_VISION_CAP_CACHE[cache_key] = (True, now)
-                        return True
-
-        _OLLAMA_VISION_CAP_CACHE[cache_key] = (False, now)
-        return False
+        parsed = _parse_ollama_show_vision_capability(info)
+        if parsed is not None:
+            result_val = parsed
+            cache_ttl = _OLLAMA_VISION_CACHE_TTL
+        else:
+            result_val = None
+            cache_ttl = _OLLAMA_VISION_NEGATIVE_TTL
+        should_cache = True
+    except urllib.error.HTTPError as exc:
+        _log.debug(
+            "_probe_ollama_model_vision HTTP %s for %s", exc.code, clean, exc_info=True
+        )
+        result_val = None
+        cache_ttl = (
+            _OLLAMA_VISION_CACHE_TTL if exc.code == 404 else _OLLAMA_VISION_NEGATIVE_TTL
+        )
+        should_cache = True
     except Exception:
         _log.debug("_probe_ollama_model_vision failed for %s", clean, exc_info=True)
-        return None
+        result_val = None
+        cache_ttl = _OLLAMA_VISION_NEGATIVE_TTL
+        should_cache = True
+    finally:
+        with _OLLAMA_VISION_CACHE_LOCK:
+            if should_cache and _OLLAMA_VISION_GENERATION == probe_gen:
+                _OLLAMA_VISION_CAP_CACHE[cache_key] = (
+                    result_val,
+                    time.monotonic(),
+                    cache_ttl,
+                )
+            if _OLLAMA_VISION_INFLIGHT.get(cache_key) is inflight_event:
+                del _OLLAMA_VISION_INFLIGHT[cache_key]
+            inflight_event.set()
+
+    return result_val
+
+
+def _prefetch_ollama_vision_capabilities(
+    models: Iterable[Dict[str, Any]],
+    *,
+    allow_ollama_probe: bool = True,
+    max_workers: int = _OLLAMA_VISION_PROBE_MAX_WORKERS,
+) -> None:
+    """Concurrently prefetch uncached Ollama-owned model vision capabilities using a bounded thread pool."""
+    if not allow_ollama_probe:
+        return
+    to_probe: List[str] = []
+    seen: set[str] = set()
+    now = time.monotonic()
+    with _OLLAMA_VISION_CACHE_LOCK:
+        for m in models:
+            if not isinstance(m, dict):
+                continue
+            clean = str(m.get("name") or "").strip()
+            if not clean:
+                continue
+            low = clean.lower()
+            if low in seen or _is_image_gen_model_name(low):
+                continue
+            if not _is_ollama_owned_local_model(m):
+                continue
+            if is_cloud_model(clean):
+                continue
+            hit, _ = _get_cached_ollama_vision_unlocked(low, now)
+            if hit:
+                continue
+            seen.add(low)
+            to_probe.append(clean)
+
+    if not to_probe:
+        return
+    if len(to_probe) == 1:
+        _probe_ollama_model_vision(to_probe[0])
+        return
+
+    import concurrent.futures
+
+    worker_count = max(
+        1,
+        min(
+            int(max_workers or _OLLAMA_VISION_PROBE_MAX_WORKERS),
+            _OLLAMA_VISION_PROBE_MAX_WORKERS,
+            len(to_probe),
+        ),
+    )
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=worker_count, thread_name_prefix="ollama-vision-probe"
+    ) as pool:
+        futures = [pool.submit(_probe_ollama_model_vision, name) for name in to_probe]
+        for fut in futures:
+            try:
+                fut.result()
+            except Exception:
+                _log.debug(
+                    "_prefetch_ollama_vision_capabilities worker suppressed exception",
+                    exc_info=True,
+                )
 
 
 def _query_ollama_model_vision_capability(
@@ -5956,19 +6115,53 @@ def _query_ollama_model_vision_capability(
 
 
 def is_model_vision_capable(
-    model_name: str, *, allow_ollama_probe: bool = True
+    model_name: str,
+    *,
+    allow_ollama_probe: bool = True,
+    runtime: Optional[str] = None,
+    model_type: Optional[str] = None,
+    mmproj_path: Optional[str] = None,
+    model_meta: Optional[Dict[str, Any]] = None,
 ) -> bool:
-    """Return True if ``model_name`` supports multimodal vision via dynamic Ollama inspection or expanded registry."""
+    """Return True if ``model_name`` supports multimodal vision via local metadata, Ollama inspection, or pattern registry."""
     clean = str(model_name or "").strip()
     low = clean.lower()
+    meta = model_meta if isinstance(model_meta, dict) else {}
+    effective_type = (
+        str((model_type if model_type is not None else meta.get("model_type")) or "")
+        .strip()
+        .lower()
+    )
+    if effective_type == "image":
+        return False
     if not low or _is_image_gen_model_name(low):
         return False
-    if allow_ollama_probe and not is_cloud_model(clean):
+
+    effective_runtime = (
+        str((runtime if runtime is not None else meta.get("runtime")) or "")
+        .strip()
+        .lower()
+    )
+    effective_mmproj = str(
+        (mmproj_path if mmproj_path is not None else meta.get("mmproj_path")) or ""
+    ).strip()
+
+    # Non-Ollama local runtimes (e.g., llama.cpp GGUF) resolve vision locally without contacting Ollama.
+    if effective_runtime and effective_runtime != "ollama":
+        if effective_runtime == "llama.cpp" and effective_mmproj:
+            return True
+        if low.startswith("gemma3:1b") or low.startswith("gemma-3:1b"):
+            return False
+        return any(tok in low for tok in _LOCAL_VISION_MODEL_PATTERNS)
+
+    if is_cloud_model(clean):
+        return any(tok in low for tok in _CLOUD_VISION_MODEL_PATTERNS)
+
+    if allow_ollama_probe:
         probed = _probe_ollama_model_vision(clean)
         if probed is not None:
             return probed
-    if is_cloud_model(clean):
-        return any(tok in low for tok in _CLOUD_VISION_MODEL_PATTERNS)
+
     # Exclude text-only small gemma3:1b (Google's 1B text-only variant) unless Ollama reports vision
     if low.startswith("gemma3:1b") or low.startswith("gemma-3:1b"):
         return False
@@ -5977,9 +6170,51 @@ def is_model_vision_capable(
     )
 
 
-def model_supports_vision(model_name: str, probe_ollama: bool = True) -> bool:
+def model_supports_vision(
+    model_name: str,
+    probe_ollama: bool = True,
+    *,
+    runtime: Optional[str] = None,
+    model_type: Optional[str] = None,
+    mmproj_path: Optional[str] = None,
+    model_meta: Optional[Dict[str, Any]] = None,
+) -> bool:
     """Return True if a local or cloud model supports multimodal image inputs."""
-    return is_model_vision_capable(model_name, allow_ollama_probe=probe_ollama)
+    return is_model_vision_capable(
+        model_name,
+        allow_ollama_probe=probe_ollama,
+        runtime=runtime,
+        model_type=model_type,
+        mmproj_path=mmproj_path,
+        model_meta=model_meta,
+    )
+
+
+def _has_cloud_vision_model_available() -> bool:
+    """Return True when internet is enabled and a configured or keyed cloud model supports vision."""
+    if not is_internet_enabled():
+        return False
+    try:
+        for cm in list_available_cloud_models():
+            if not cm.get("has_key"):
+                continue
+            cm_name = cm.get("id") or cm.get("model") or cm.get("name") or ""
+            if is_model_vision_capable(cm_name, allow_ollama_probe=False):
+                return True
+    except Exception as exc:
+        append_log(f"[Vision] Cloud model vision capability probe skipped: {exc}")
+    try:
+        cfg = load_cloud_config()
+        for cm in cfg.get("configured_models", []):
+            cm_name = cm.get("model_name") or cm.get("name") or ""
+            if is_model_vision_capable(cm_name, allow_ollama_probe=False):
+                return True
+    except Exception:
+        _log.debug(
+            "_has_cloud_vision_model_available configured_models check suppressed exception",
+            exc_info=True,
+        )
+    return False
 
 
 def is_vision_model_installed() -> bool:
@@ -5988,34 +6223,17 @@ def is_vision_model_installed() -> bool:
     for m in models:
         if m.get("supports_vision") is True:
             return True
+
+    _prefetch_ollama_vision_capabilities(models, allow_ollama_probe=ollama_online)
+    for m in models:
         name = m.get("name", "")
-        if is_model_vision_capable(name, allow_ollama_probe=ollama_online):
+        if is_model_vision_capable(
+            name, allow_ollama_probe=ollama_online, model_meta=m
+        ):
             return True
 
     # Also allow image uploads when internet is enabled and a cloud vision model is configured
-    if is_internet_enabled():
-        try:
-            for cm in list_available_cloud_models():
-                if not cm.get("has_key"):
-                    continue
-                cm_name = cm.get("id") or cm.get("model") or cm.get("name") or ""
-                if is_model_vision_capable(cm_name, allow_ollama_probe=False):
-                    return True
-        except Exception as exc:
-            append_log(f"[Vision] Cloud model vision capability probe skipped: {exc}")
-        try:
-            cfg = load_cloud_config()
-            for cm in cfg.get("configured_models", []):
-                cm_name = cm.get("model_name") or cm.get("name") or ""
-                if is_model_vision_capable(cm_name, allow_ollama_probe=False):
-                    return True
-        except Exception:
-            _log.debug(
-                "is_vision_model_installed configured_models check suppressed exception",
-                exc_info=True,
-            )
-
-    return False
+    return _has_cloud_vision_model_available()
 
 
 _EMBEDDING_MODEL_TOKENS = _LazySymbolProxy(memory_optimizer, "EMBEDDING_MODEL_TOKENS")
@@ -6176,6 +6394,7 @@ def invalidate_local_models_cache() -> None:
         _LOCAL_MODELS_CACHE = None
         _LOCAL_MODELS_CACHE_TS = 0.0
         _LOCAL_MODELS_GENERATION += 1
+    _invalidate_ollama_vision_cache()
 
 
 def _materialize_local_models(models: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -6206,7 +6425,6 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                 "size_gb": size_gb,
                 "modified_at": m.get("modified_at", ""),
                 "is_active": False,
-                "supports_vision": model_supports_vision(name, probe_ollama=True),
             }
         ollama_online = True
     except Exception:
@@ -6282,9 +6500,6 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
                                 "size_gb": size_gb,
                                 "modified_at": m_time,
                                 "is_active": False,
-                                "supports_vision": model_supports_vision(
-                                    full_name, probe_ollama=ollama_online
-                                ),
                             }
                     except Exception:
                         _log.debug(
@@ -6295,6 +6510,17 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
             _log.debug(
                 "get_all_installed_local_models (line 1686) suppressed exception",
                 exc_info=True,
+            )
+
+    if models_dict:
+        _prefetch_ollama_vision_capabilities(
+            models_dict.values(), allow_ollama_probe=ollama_online
+        )
+        for entry in models_dict.values():
+            entry["supports_vision"] = is_model_vision_capable(
+                entry["name"],
+                allow_ollama_probe=ollama_online,
+                model_meta=entry,
             )
 
     # 3. Merge locally installed image synthesis models (stable-diffusion.cpp GGUF/safetensors + free presets)
@@ -10244,10 +10470,15 @@ def get_system_preflight() -> Dict[str, Any]:
     model_count = len(models_list)
 
     # 3. Recommended models catalog & vision capability metadata
+    _prefetch_ollama_vision_capabilities(models_list, allow_ollama_probe=ollama_online)
     for m in models_list:
         m["supports_vision"] = is_model_vision_capable(
-            m.get("name", ""), allow_ollama_probe=ollama_online
+            m.get("name", ""), allow_ollama_probe=ollama_online, model_meta=m
         )
+    vision_ready = (
+        any(m.get("supports_vision") for m in models_list)
+        or _has_cloud_vision_model_available()
+    )
     installed_names = {m["name"].lower() for m in models_list}
     recommended_models = load_recommended_catalog(installed_names)
     active_m = get_current_model()
@@ -10335,7 +10566,7 @@ def get_system_preflight() -> Dict[str, Any]:
             "installed": models_list,
             "recommended": recommended_models,
             "active_model": active_m,
-            "vision_ready": is_vision_model_installed(),
+            "vision_ready": vision_ready,
             "active_context_window": active_ctx,
             "storage_path": storage_path,
             "storage": storage_info,
@@ -19413,9 +19644,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _handle_get_models(self) -> None:
         local_models, ollama_online = get_all_installed_local_models()
+        _prefetch_ollama_vision_capabilities(
+            local_models, allow_ollama_probe=ollama_online
+        )
         for m in local_models:
             m["supports_vision"] = is_model_vision_capable(
-                m.get("name", ""), allow_ollama_probe=ollama_online
+                m.get("name", ""), allow_ollama_probe=ollama_online, model_meta=m
             )
         # Return only cloud models that have active API keys configured
         cloud_models = [cm for cm in list_available_cloud_models() if cm.get("has_key")]
