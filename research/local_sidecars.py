@@ -1088,7 +1088,11 @@ def assess_model_hardware_fit(
 
 
 _GGUF_QUANT_RE = re.compile(
-    r"(?:^|[-_.])((?:IQ[1-4]_(?:XXS|XS|S|M|NL)|Q[2-8]_(?:K_(?:XS|S|M|L|XL)|[01]|K)|TQ[12]_0|PTQ1_0|MXFP4|BF16|F16|F32))(?:$|[-_.])",
+    r"(?<![A-Za-z0-9])("
+    r"IQ[1-4]_(?:XXS|XS|S|M|NL)|"
+    r"Q[2-8]_(?:K_(?:XL|XS|L|M|S)|[01]|K)|"
+    r"TQ[12]_0|PTQ1_0|MXFP4|FP16|BF16|F16|F32"
+    r")(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 
@@ -1102,26 +1106,97 @@ def parse_gguf_quantization(filename: str) -> str:
     return "GGUF"
 
 
-def _iter_safe_gguf_files(root_dir: Path, max_depth: int = 1) -> List[Path]:
-    """Iterates non-symlink .gguf files under root_dir up to max_depth without traversing symlinked directories."""
+def _walk_safe_gguf_files(
+    root_dir: Path,
+    *,
+    max_depth: int = 0,
+    max_files: Optional[int] = None,
+    check_ads_and_reserved: bool = True,
+    check_root_containment: bool = True,
+    rejected_symlinks: Optional[List[Path]] = None,
+    is_symlink_fn: Optional[Callable[[str], bool]] = None,
+) -> Tuple[List[Path], int, bool]:
+    """Bounded, symlink-safe recursive directory walker returning (.gguf paths, skipped_symlinks, capped).
+
+    ``max_depth`` is 0-based: ``0`` scans only ``root_dir``, ``1`` scans ``root_dir`` plus
+    one level of subdirectories, etc.
+    """
     found: List[Path] = []
-    if not root_dir.is_dir() or ingest._is_symlink_or_reparse(str(root_dir)):
-        return found
+    skipped_symlinks = 0
+    capped = False
+    sym_check = is_symlink_fn or ingest._is_symlink_or_reparse
+    if not root_dir.is_dir() or root_dir.is_symlink() or sym_check(str(root_dir)):
+        return found, skipped_symlinks, capped
+
+    try:
+        root_res = root_dir.resolve()
+    except OSError:
+        return found, skipped_symlinks, capped
 
     def _walk(cur: Path, depth: int) -> None:
+        nonlocal skipped_symlinks, capped
+        if depth > max_depth or (max_files is not None and len(found) >= max_files):
+            if max_files is not None and len(found) >= max_files:
+                capped = True
+            return
         try:
-            entries = sorted(cur.iterdir(), key=lambda p: p.name.lower())
+            with os.scandir(cur) as it:
+                entries = sorted(it, key=lambda e: e.name.lower())
         except OSError:
             return
-        for entry in entries:
-            if ingest._is_symlink_or_reparse(str(entry)):
-                continue
-            if entry.is_file() and entry.suffix.lower() == ".gguf":
-                found.append(entry)
-            elif entry.is_dir() and depth < max_depth:
-                _walk(entry, depth + 1)
 
-    _walk(root_dir, 1)
+        for entry in entries:
+            if max_files is not None and len(found) >= max_files:
+                capped = True
+                return
+            epath = Path(entry.path)
+            if epath.is_symlink() or sym_check(str(epath)):
+                skipped_symlinks += 1
+                if rejected_symlinks is not None:
+                    rejected_symlinks.append(epath)
+                continue
+            if check_ads_and_reserved and (
+                ingest.has_ads_colon(str(epath))
+                or ingest.is_reserved_device_name(entry.name)
+            ):
+                continue
+            if check_root_containment:
+                try:
+                    resolved = epath.resolve()
+                    if not resolved.is_relative_to(root_res):
+                        skipped_symlinks += 1
+                        if rejected_symlinks is not None:
+                            rejected_symlinks.append(epath)
+                        continue
+                except OSError:
+                    continue
+
+            if entry.is_dir(follow_symlinks=False):
+                if depth < max_depth:
+                    _walk(epath, depth + 1)
+            elif entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(
+                ".gguf"
+            ):
+                found.append(epath)
+
+    _walk(root_dir, 0)
+    return found, skipped_symlinks, capped
+
+
+def _iter_safe_gguf_files(
+    root_dir: Path,
+    max_depth: int = 1,
+    *,
+    max_files: Optional[int] = None,
+    rejected_symlinks: Optional[List[Path]] = None,
+) -> List[Path]:
+    """Iterates non-symlink .gguf files under root_dir up to 1-based max_depth without traversing symlinks."""
+    found, _skipped, _capped = _walk_safe_gguf_files(
+        root_dir,
+        max_depth=max(0, int(max_depth) - 1),
+        max_files=max_files,
+        rejected_symlinks=rejected_symlinks,
+    )
     return found
 
 

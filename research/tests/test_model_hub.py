@@ -226,6 +226,80 @@ class TestModelHubSearchAndSecurity(unittest.TestCase):
         self.assertEqual(len(mmprojs), 1)
         self.assertEqual(mmprojs[0]["filename"], "mmproj-Qwen2.5-VL-72B-f16.gguf")
 
+    def test_quantization_parsing_unified_and_no_duplicate_regex(self) -> None:
+        self.assertFalse(hasattr(model_hub, "QUANT_RE"))
+        cases = {
+            "model-Q4_K_M.gguf": "Q4_K_M",
+            "model-IQ4_XS.gguf": "IQ4_XS",
+            "model-FP16.gguf": "FP16",
+            "model-Q2_0.gguf": "Q2_0",
+            "model-TQ1_0.gguf": "TQ1_0",
+            "model-TQ2_0.gguf": "TQ2_0",
+            "model-MXFP4.gguf": "MXFP4",
+            "model-PTQ1_0.gguf": "PTQ1_0",
+            "model-bf16.gguf": "BF16",
+            "plain-model.gguf": "GGUF",
+        }
+        for fname, expected in cases.items():
+            self.assertEqual(local_sidecars.parse_gguf_quantization(fname), expected)
+            self.assertEqual(model_hub._extract_quant_from_filename(fname), expected)
+
+    def test_infer_param_label_checks_tags_and_default(self) -> None:
+        self.assertEqual(model_hub._infer_param_label("org/Qwen-7B-GGUF"), "7B")
+        self.assertEqual(
+            model_hub._infer_param_label(
+                "org/custom-gguf", tags=["gguf", "14b"], default=""
+            ),
+            "14B",
+        )
+        self.assertEqual(
+            model_hub._infer_param_label("org/custom-gguf", tags=["gguf"], default=""),
+            "",
+        )
+        self.assertEqual(model_hub._infer_param_label("org/custom-gguf"), "—")
+
+    def test_shared_gguf_walker_enforces_depth_caps_and_symlink_tracking(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "root"
+            (root / "sub1" / "sub2").mkdir(parents=True)
+            f0 = root / "a-Q4_K_M.gguf"
+            f1 = root / "sub1" / "b-Q4_K_M.gguf"
+            f2 = root / "sub1" / "sub2" / "c-Q4_K_M.gguf"
+            for f in (f0, f1, f2):
+                f.write_bytes(_make_minimal_gguf_bytes())
+
+            outside = Path(td) / "outside.gguf"
+            outside.write_bytes(_make_minimal_gguf_bytes())
+            sym = root / "sym.gguf"
+            sym_created = False
+            try:
+                os.symlink(outside, sym)
+                sym_created = True
+            except OSError:
+                pass
+
+            rejected_syms: list[Path] = []
+            found, skipped, capped = local_sidecars._walk_safe_gguf_files(
+                root,
+                max_depth=1,
+                max_files=1,
+                rejected_symlinks=rejected_syms,
+            )
+            self.assertEqual(len(found), 1)
+            self.assertTrue(capped)
+            if sym_created:
+                found_all, skipped_all, capped_all = (
+                    local_sidecars._walk_safe_gguf_files(
+                        root,
+                        max_depth=1,
+                        rejected_symlinks=rejected_syms,
+                    )
+                )
+                self.assertEqual(len(found_all), 2)
+                self.assertFalse(capped_all)
+                self.assertGreaterEqual(skipped_all, 1)
+                self.assertIn(sym, rejected_syms)
+
 
 class TestLocalGGUFIndexer(unittest.TestCase):
     def test_nested_indexing_incremental_skip_shards_mmproj_and_non_destructive_unlink(
