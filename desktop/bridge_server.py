@@ -3598,7 +3598,10 @@ def _wake_runtime_lifecycle_waiters() -> None:
             with cond:
                 cond.notify_all()
     except Exception:
-        pass
+        _log.debug(
+            "_wake_runtime_lifecycle_waiters: failed to wake lifecycle waiters",
+            exc_info=True,
+        )
 
 
 class RuntimeTelemetryBroadcaster:
@@ -3867,13 +3870,19 @@ def _shutdown_runtime_telemetry_resources() -> None:
     try:
         _runtime_telemetry_broadcaster.shutdown(wait_timeout=1.0)
     except Exception:
-        pass
+        _log.debug(
+            "_shutdown_runtime_telemetry_resources: failed to shut down broadcaster",
+            exc_info=True,
+        )
     try:
         shutdown_fn = getattr(memory_optimizer, "shutdown_default_probe_pool", None)
         if callable(shutdown_fn):
             shutdown_fn(wait=False)
     except Exception:
-        pass
+        _log.debug(
+            "_shutdown_runtime_telemetry_resources: failed to shut down probe pool",
+            exc_info=True,
+        )
 
 
 atexit.register(_shutdown_runtime_telemetry_resources)
