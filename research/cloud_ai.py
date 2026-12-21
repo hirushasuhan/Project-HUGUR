@@ -3339,8 +3339,11 @@ def test_provider_connection(
     explicit_model = (model_name or "").strip()
     if req_type == "image" or _is_openai_image_endpoint(ep):
         return _probe_image_or_models_endpoint(ep, k, disp, allow_private=allow_private)
-    if prov == "custom" and not is_canonical_endpoint and not explicit_model and (
-        raw_url or not effective_meta.get("default_model")
+    if (
+        prov == "custom"
+        and not is_canonical_endpoint
+        and not explicit_model
+        and (raw_url or not effective_meta.get("default_model"))
     ):
         return _probe_image_or_models_endpoint(ep, k, disp, allow_private=allow_private)
 
