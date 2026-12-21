@@ -3282,6 +3282,7 @@ let _scanExternalWorkspaceSkills = false;
 const KEYBOARD_SHORTCUTS = [
   { keys: "Ctrl+K", desc: "Open or close Command Palette (search chats, models, tabs, commands)", category: "Navigation & Workspace" },
   { keys: "Ctrl+N", desc: "Start a new chat conversation", category: "Navigation & Workspace" },
+  { keys: "Ctrl+Shift+N", desc: "Create a new chat folder", category: "Navigation & Workspace" },
   { keys: "Ctrl+/", desc: "Open or close Keyboard Shortcuts help (? outside inputs)", category: "Navigation & Workspace" },
   { keys: "Ctrl+B", desc: "Toggle collapsible left sidebar rail", category: "Navigation & Workspace" },
   { keys: "Ctrl+Shift+D", desc: "Toggle Dark / Light monochrome theme", category: "Navigation & Workspace" },
@@ -4964,6 +4965,9 @@ function getActiveSessionObj() {
 
 function getActiveSessionInferenceParams() {
   const session = getActiveSessionObj();
+  if (typeof resolveSessionInferenceParams === "function") {
+    return resolveSessionInferenceParams(session, typeof chatFolders !== "undefined" ? chatFolders : []);
+  }
   return normalizeChatInferenceParams(session ? session.inferenceParams : null);
 }
 
@@ -5523,15 +5527,24 @@ function initDocumentsDrawer() {
 // ==========================================================================
 
 const CHAT_DB_NAME = "hugur_chat_db";
-const CHAT_DB_VERSION = 1;
+const CHAT_DB_VERSION = 2;
 const CHAT_STORE_META = "session_meta";
 const CHAT_STORE_MESSAGES = "session_messages";
+const CHAT_STORE_FOLDERS = "folders";
+const MAX_FOLDER_DEPTH = 5;
 const LEGACY_CHAT_SESSIONS_KEY = "pai_chat_sessions";
 const LEGACY_TOMBSTONES_KEY = "pai_chat_legacy_tombstones";
 const ACTIVE_CHAT_SESSION_KEY = "pai_active_chat_session_id";
 const FALLBACK_ACTIVE_SESSION_KEY = "pai_active_chat_session_fallback";
 const CHAT_SAVE_DEBOUNCE_MS = 250;
 
+let chatFolders = [];
+let editingFolderId = null;
+let activeFolderSettingsId = null;
+let activeFolderMenu = null;
+let activeFolderMenuAnchor = null;
+let activeFolderMenuRow = null;
+let activeDragPayload = null;
 let chatHistoryReadyPromise = null;
 let chatHistoryLifecycleBound = false;
 
@@ -5541,6 +5554,7 @@ const chatHistoryStore = (() => {
   let fallbackMode = false;
   const memoryMeta = new Map();
   const memoryMessages = new Map();
+  const memoryFolders = new Map();
   const dirtySessionIds = new Set();
   let debounceTimer = null;
   let pendingFlushPromise = Promise.resolve();
@@ -5668,6 +5682,10 @@ const chatHistoryStore = (() => {
   }
 
   function toMetaRecord(session) {
+    const folderId =
+      session && typeof session.folderId === "string" && session.folderId.trim()
+        ? session.folderId.trim()
+        : null;
     const meta = {
       id: session.id,
       title: session.title || "New Conversation",
@@ -5675,6 +5693,7 @@ const chatHistoryStore = (() => {
       updatedAt: session.updatedAt || session.createdAt || new Date().toISOString(),
       pinned: Boolean(session.pinned),
       titleEdited: Boolean(session.titleEdited),
+      folderId,
     };
     if (session && session.inferenceParams && typeof session.inferenceParams === "object") {
       meta.inferenceParams =
@@ -5683,6 +5702,54 @@ const chatHistoryStore = (() => {
           : { ...session.inferenceParams };
     }
     return meta;
+  }
+
+  function toFolderRecord(folder) {
+    const nowIso = new Date().toISOString();
+    const rawName = folder && typeof folder.name === "string" ? folder.name.trim().slice(0, 80) : "";
+    const parentId =
+      folder && typeof folder.parentId === "string" && folder.parentId.trim()
+        ? folder.parentId.trim()
+        : null;
+    const rawOrder = folder && Number.isFinite(Number(folder.sortOrder)) ? Number(folder.sortOrder) : 0;
+    const rawInf =
+      folder && folder.defaultInferenceParams && typeof folder.defaultInferenceParams === "object"
+        ? (typeof normalizeChatInferenceParams === "function"
+            ? normalizeChatInferenceParams(folder.defaultInferenceParams)
+            : { ...folder.defaultInferenceParams })
+        : null;
+    const rawRag = Array.isArray(folder && folder.defaultRagCollectionIds)
+      ? Array.from(
+          new Set(
+            folder.defaultRagCollectionIds
+              .filter((cid) => typeof cid === "string" && cid.trim().length > 0)
+              .map((cid) => cid.trim())
+          )
+        )
+      : [];
+    return {
+      id: folder.id,
+      name: rawName || "New Folder",
+      parentId,
+      isExpanded: folder && typeof folder.isExpanded === "boolean" ? folder.isExpanded : true,
+      sortOrder: rawOrder,
+      createdAt: (folder && folder.createdAt) || nowIso,
+      updatedAt: (folder && folder.updatedAt) || (folder && folder.createdAt) || nowIso,
+      defaultInferenceParams: rawInf,
+      defaultRagCollectionIds: rawRag,
+    };
+  }
+
+  function sortFolders(folders) {
+    return folders.sort((a, b) => {
+      const oa = Number.isFinite(Number(a.sortOrder)) ? Number(a.sortOrder) : 0;
+      const ob = Number.isFinite(Number(b.sortOrder)) ? Number(b.sortOrder) : 0;
+      if (oa !== ob) return oa - ob;
+      const ca = Date.parse(a.createdAt || 0) || 0;
+      const cb = Date.parse(b.createdAt || 0) || 0;
+      if (ca !== cb) return ca - cb;
+      return String(a.name || "").localeCompare(String(b.name || ""));
+    });
   }
 
   function sortSessionMetas(metas) {
@@ -5738,6 +5805,9 @@ const chatHistoryStore = (() => {
           }
           if (!db.objectStoreNames.contains(CHAT_STORE_MESSAGES)) {
             db.createObjectStore(CHAT_STORE_MESSAGES, { keyPath: "sessionId" });
+          }
+          if (!db.objectStoreNames.contains(CHAT_STORE_FOLDERS)) {
+            db.createObjectStore(CHAT_STORE_FOLDERS, { keyPath: "id" });
           }
         };
         req.onsuccess = (event) => {
@@ -6137,10 +6207,96 @@ const chatHistoryStore = (() => {
     return clearOp;
   }
 
+  async function loadAllFolders() {
+    const db = await openDb();
+    if (!db || !db.objectStoreNames.contains(CHAT_STORE_FOLDERS)) {
+      return sortFolders(Array.from(memoryFolders.values()).map(toFolderRecord));
+    }
+    const rawFolders = await new Promise((resolve, reject) => {
+      try {
+        const tx = db.transaction([CHAT_STORE_FOLDERS], "readonly");
+        const store = tx.objectStore(CHAT_STORE_FOLDERS);
+        const req = store.getAll();
+        req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+        req.onerror = () => reject(req.error || new Error("Failed to read folders"));
+      } catch (err) {
+        reject(err);
+      }
+    });
+    return sortFolders(rawFolders.filter((f) => f && typeof f.id === "string" && f.id).map(toFolderRecord));
+  }
+
+  async function saveFolder(folder) {
+    if (!folder || typeof folder.id !== "string" || !folder.id) return;
+    const rec = toFolderRecord(folder);
+    memoryFolders.set(rec.id, rec);
+    const db = await openDb();
+    if (!db || !db.objectStoreNames.contains(CHAT_STORE_FOLDERS)) return;
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction([CHAT_STORE_FOLDERS], "readwrite");
+        tx.objectStore(CHAT_STORE_FOLDERS).put(rec);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error("Failed to save folder"));
+        tx.onabort = () => reject(tx.error || new Error("Folder save transaction aborted"));
+      });
+    } catch (err) {
+      reportStorageError("folder save", err);
+    }
+  }
+
+  async function saveFolders(foldersToSave) {
+    if (!Array.isArray(foldersToSave) || foldersToSave.length === 0) return;
+    const recs = foldersToSave
+      .filter((f) => f && typeof f.id === "string" && f.id)
+      .map(toFolderRecord);
+    for (const rec of recs) {
+      memoryFolders.set(rec.id, rec);
+    }
+    const db = await openDb();
+    if (!db || !db.objectStoreNames.contains(CHAT_STORE_FOLDERS)) return;
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction([CHAT_STORE_FOLDERS], "readwrite");
+        const store = tx.objectStore(CHAT_STORE_FOLDERS);
+        for (const rec of recs) {
+          store.put(rec);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error("Failed to save folders"));
+        tx.onabort = () => reject(tx.error || new Error("Folders save transaction aborted"));
+      });
+    } catch (err) {
+      reportStorageError("folder save", err);
+    }
+  }
+
+  async function deleteFolder(folderId) {
+    if (!folderId) return;
+    memoryFolders.delete(folderId);
+    const db = await openDb();
+    if (!db || !db.objectStoreNames.contains(CHAT_STORE_FOLDERS)) return;
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction([CHAT_STORE_FOLDERS], "readwrite");
+        tx.objectStore(CHAT_STORE_FOLDERS).delete(folderId);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error("Failed to delete folder"));
+        tx.onabort = () => reject(tx.error || new Error("Folder delete transaction aborted"));
+      });
+    } catch (err) {
+      reportStorageError("folder delete", err);
+    }
+  }
+
   return {
     openDb,
     loadAllSessionMeta,
     loadSessionMessagesById,
+    loadAllFolders,
+    saveFolder,
+    saveFolders,
+    deleteFolder,
     markDirty,
     flushDirty,
     deleteSession,
@@ -6339,6 +6495,8 @@ function initChatHistory() {
   document.addEventListener("click", (e) => {
     if (typeof activeRowExportMenu !== "undefined" && activeRowExportMenu && !activeRowExportMenu.contains(e.target)) {
       closeAllChatExportMenus();
+    } else if (typeof activeFolderMenu !== "undefined" && activeFolderMenu && !activeFolderMenu.contains(e.target)) {
+      closeAllChatExportMenus();
     } else if (
       typeof chatHeaderExportMenu !== "undefined" &&
       chatHeaderExportMenu &&
@@ -6362,7 +6520,7 @@ function initChatHistory() {
       closeAllChatExportMenus();
       return;
     }
-    if (typeof editingSessionId !== "undefined" && editingSessionId) {
+    if ((typeof editingSessionId !== "undefined" && editingSessionId) || (typeof editingFolderId !== "undefined" && editingFolderId)) {
       return;
     }
     if (window.innerWidth > 900 || !chatHistorySidebar || chatHistorySidebar.classList.contains("collapsed")) return;
@@ -6387,6 +6545,21 @@ function initChatHistory() {
       setChatHistoryCollapsed(true);
     }
   });
+
+  const btnNewFolder = document.getElementById("btn-new-folder");
+  btnNewFolder?.addEventListener("click", async () => {
+    await ensureChatHistoryReady();
+    if (typeof createChatFolder === "function") {
+      await createChatFolder({ startRename: true });
+    }
+  });
+
+  if (typeof initFolderSettingsDrawer === "function") {
+    initFolderSettingsDrawer();
+  }
+  if (typeof bindChatHistoryTreeKeyboardNav === "function") {
+    bindChatHistoryTreeKeyboardNav();
+  }
 
   btnClearAllHistory?.addEventListener("click", async () => {
     await ensureChatHistoryReady();
@@ -6416,13 +6589,21 @@ function initChatHistory() {
 
   chatHistoryReadyPromise = (async () => {
     try {
-      chatSessions = await chatHistoryStore.loadAllSessionMeta();
+      const [loadedSessions, loadedFolders] = await Promise.all([
+        chatHistoryStore.loadAllSessionMeta(),
+        typeof chatHistoryStore.loadAllFolders === "function"
+          ? chatHistoryStore.loadAllFolders().catch(() => [])
+          : Promise.resolve([]),
+      ]);
+      chatSessions = loadedSessions;
+      chatFolders = Array.isArray(loadedFolders) ? loadedFolders : [];
     } catch (e) {
       console.warn("Could not read stored chat sessions:", e);
       if (typeof showToast === "function") {
         showToast("Could not load saved chat history", "error");
       }
       chatSessions = [];
+      chatFolders = [];
     }
 
     const savedActiveId = localStorage.getItem(ACTIVE_CHAT_SESSION_KEY);
@@ -7403,6 +7584,7 @@ function createNewChatSession(render = true) {
     updatedAt: new Date().toISOString(),
     pinned: false,
     titleEdited: false,
+    folderId: null,
     messages: [],
     _messagesLoaded: true,
     inferenceParams:
@@ -8515,18 +8697,75 @@ function formatSessionAsJson(session) {
     updatedAt: session.updatedAt || null,
     pinned: Boolean(session.pinned),
     titleEdited: Boolean(session.titleEdited),
+    folderId:
+      session && typeof session.folderId === "string" && session.folderId.trim()
+        ? session.folderId.trim()
+        : null,
     exportedAt: new Date().toISOString(),
     messages: Array.isArray(session.messages) ? session.messages : []
   };
   return JSON.stringify(payload, null, 2);
 }
 
-function formatAllSessionsAsJson(sessions) {
+function formatAllSessionsAsJson(sessions, folders) {
+  const sessionList = Array.isArray(sessions)
+    ? sessions.map((s) => ({
+        ...s,
+        folderId:
+          s && typeof s.folderId === "string" && s.folderId.trim()
+            ? s.folderId.trim()
+            : null,
+      }))
+    : [];
+  const folderList = Array.isArray(folders)
+    ? folders
+    : (typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : []);
   const payload = {
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
-    sessionCount: Array.isArray(sessions) ? sessions.length : 0,
-    sessions: Array.isArray(sessions) ? sessions : []
+    folderCount: folderList.length,
+    sessionCount: sessionList.length,
+    folders: folderList,
+    sessions: sessionList
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+function formatFolderAsJson(folder, allFolders, allSessions) {
+  const folderList = Array.isArray(allFolders)
+    ? allFolders
+    : (typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : []);
+  const sessionList = Array.isArray(allSessions)
+    ? allSessions
+    : (typeof chatSessions !== "undefined" && Array.isArray(chatSessions) ? chatSessions : []);
+  const targetId = folder && folder.id ? folder.id : null;
+  const subtreeIds = new Set();
+  if (targetId) {
+    subtreeIds.add(targetId);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const f of folderList) {
+        if (f && f.id && !subtreeIds.has(f.id) && f.parentId && subtreeIds.has(f.parentId)) {
+          subtreeIds.add(f.id);
+          added = true;
+        }
+      }
+    }
+  }
+  const exportedFolders = folderList.filter((f) => f && subtreeIds.has(f.id));
+  const exportedSessions = sessionList
+    .filter((s) => s && s.folderId && subtreeIds.has(s.folderId))
+    .map((s) => ({ ...s, folderId: s.folderId || null }));
+  const payload = {
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    exportedFolderId: targetId,
+    exportedFolderName: (folder && folder.name) || "Folder",
+    folderCount: exportedFolders.length,
+    sessionCount: exportedSessions.length,
+    folders: exportedFolders,
+    sessions: exportedSessions,
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -8572,14 +8811,1067 @@ async function exportAllChatSessions() {
   await Promise.all(chatSessions.map((s) => ensureSessionMessagesLoaded(s)));
   const dateTag = new Date().toISOString().slice(0, 10);
   const filename = sanitizeExportFilename(`hugur-chats-backup-${dateTag}`, "hugur-chats-backup") + ".json";
-  const jsonText = formatAllSessionsAsJson(chatSessions);
+  const foldersArg = typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
+  const jsonText = formatAllSessionsAsJson(chatSessions, foldersArg);
   triggerBlobDownload(jsonText, filename, "application/json;charset=utf-8");
   showToast(`Exported ${chatSessions.length} saved conversation${chatSessions.length === 1 ? "" : "s"} as JSON`, "success");
+}
+
+async function exportChatFolder(folderId) {
+  await ensureChatHistoryReady();
+  const foldersArr = typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
+  const folder = foldersArr.find((f) => f && f.id === folderId);
+  if (!folder) {
+    showToast("Folder not found.", "info");
+    return;
+  }
+  const subtreeIds = collectDescendantFolderIds(folderId, foldersArr);
+  subtreeIds.add(folderId);
+  const targetSessions = chatSessions.filter((s) => s && s.folderId && subtreeIds.has(s.folderId));
+  await Promise.all(targetSessions.map((s) => ensureSessionMessagesLoaded(s)));
+  const baseName = sanitizeExportFilename(`${folder.name || "folder"}-folder`, "hugur-folder");
+  const jsonText = formatFolderAsJson(folder, foldersArr, chatSessions);
+  triggerBlobDownload(jsonText, `${baseName}.json`, "application/json;charset=utf-8");
+  showToast(
+    `Exported folder "${folder.name}" (${targetSessions.length} chat${targetSessions.length === 1 ? "" : "s"}) as JSON`,
+    "success"
+  );
+}
+
+// ==========================================================================
+// Nested Chat Folders Engine (Tree Helpers, CRUD, Inheritance, Menus & Drawer)
+// ==========================================================================
+
+function getFolderById(folderId, folders) {
+  const list = Array.isArray(folders)
+    ? folders
+    : (typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : []);
+  if (!folderId) return null;
+  return list.find((f) => f && f.id === folderId) || null;
+}
+
+function getFolderDepth(folderId, folders) {
+  const list = Array.isArray(folders)
+    ? folders
+    : (typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : []);
+  const byId = new Map(list.filter((f) => f && f.id).map((f) => [f.id, f]));
+  let depth = 0;
+  let cur = byId.get(folderId);
+  const visited = new Set();
+  while (cur && !visited.has(cur.id)) {
+    visited.add(cur.id);
+    depth += 1;
+    cur = cur.parentId ? byId.get(cur.parentId) : null;
+  }
+  return depth;
+}
+
+function collectDescendantFolderIds(folderId, folders) {
+  const list = Array.isArray(folders)
+    ? folders
+    : (typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : []);
+  const descendants = new Set();
+  if (!folderId) return descendants;
+  let added = true;
+  while (added) {
+    added = false;
+    for (const f of list) {
+      if (!f || !f.id || f.id === folderId || descendants.has(f.id)) continue;
+      if (f.parentId === folderId || (f.parentId && descendants.has(f.parentId))) {
+        descendants.add(f.id);
+        added = true;
+      }
+    }
+  }
+  return descendants;
+}
+
+function getFolderSubtreeHeight(folderId, folders) {
+  const list = Array.isArray(folders)
+    ? folders
+    : (typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : []);
+  const childrenByParent = new Map();
+  for (const f of list) {
+    if (!f || !f.id) continue;
+    const pid = f.parentId || null;
+    if (!childrenByParent.has(pid)) childrenByParent.set(pid, []);
+    childrenByParent.get(pid).push(f.id);
+  }
+  const visited = new Set();
+  function walk(id) {
+    if (!id || visited.has(id)) return 0;
+    visited.add(id);
+    const kids = childrenByParent.get(id) || [];
+    let maxChild = 0;
+    for (const kid of kids) {
+      const h = walk(kid);
+      if (h > maxChild) maxChild = h;
+    }
+    return 1 + maxChild;
+  }
+  return walk(folderId);
+}
+
+function canMoveFolderToParent(folderId, targetParentId, folders) {
+  const list = Array.isArray(folders)
+    ? folders
+    : (typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : []);
+  const maxDepth = typeof MAX_FOLDER_DEPTH === "number" ? MAX_FOLDER_DEPTH : 5;
+  if (!folderId) return { ok: false, reason: "Missing folder ID" };
+  const folder = getFolderById(folderId, list);
+  if (!folder) return { ok: false, reason: "Folder not found" };
+  const normalizedTarget = targetParentId && String(targetParentId).trim() ? String(targetParentId).trim() : null;
+  if (normalizedTarget === folderId) {
+    return { ok: false, reason: "Cannot move a folder into itself" };
+  }
+  if (normalizedTarget) {
+    if (!getFolderById(normalizedTarget, list)) {
+      return { ok: false, reason: "Target folder not found" };
+    }
+    const descendants = collectDescendantFolderIds(folderId, list);
+    if (descendants.has(normalizedTarget)) {
+      return { ok: false, reason: "Cannot move a folder into its own subfolder" };
+    }
+  }
+  const targetDepth = normalizedTarget ? getFolderDepth(normalizedTarget, list) : 0;
+  const subtreeHeight = getFolderSubtreeHeight(folderId, list);
+  if (targetDepth + subtreeHeight > maxDepth) {
+    return { ok: false, reason: `Maximum folder nesting depth is ${maxDepth} levels` };
+  }
+  return { ok: true, reason: "" };
+}
+
+function hasFolderConfiguredDefaults(folder) {
+  if (!folder || typeof folder !== "object") return false;
+  const hasRag = Array.isArray(folder.defaultRagCollectionIds) && folder.defaultRagCollectionIds.length > 0;
+  if (hasRag) return true;
+  if (folder.defaultInferenceParams && typeof folder.defaultInferenceParams === "object") {
+    if (typeof hasActiveInferenceOverrides === "function") {
+      return hasActiveInferenceOverrides(folder.defaultInferenceParams);
+    }
+    return Boolean(folder.defaultInferenceParams.custom_system_prompt);
+  }
+  return false;
+}
+
+function getEffectiveFolderDefaults(folderId, folders) {
+  const list = Array.isArray(folders)
+    ? folders
+    : (typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : []);
+  const baseDefaults =
+    typeof DEFAULT_CHAT_INFERENCE_PARAMS === "object"
+      ? { ...DEFAULT_CHAT_INFERENCE_PARAMS }
+      : { temperature: 0.3, top_p: 0.9, max_tokens: null, num_ctx: null, custom_system_prompt: "" };
+  const byId = new Map(list.filter((f) => f && f.id).map((f) => [f.id, f]));
+  const chain = [];
+  const visited = new Set();
+  let cur = folderId ? byId.get(folderId) : null;
+  while (cur && !visited.has(cur.id)) {
+    visited.add(cur.id);
+    chain.unshift(cur);
+    cur = cur.parentId ? byId.get(cur.parentId) : null;
+  }
+  let mergedParams = { ...baseDefaults };
+  let mergedRag = [];
+  for (const f of chain) {
+    if (f.defaultInferenceParams && typeof f.defaultInferenceParams === "object") {
+      const norm =
+        typeof normalizeChatInferenceParams === "function"
+          ? normalizeChatInferenceParams(f.defaultInferenceParams)
+          : { ...baseDefaults, ...f.defaultInferenceParams };
+      if (Math.abs(norm.temperature - baseDefaults.temperature) > 1e-6) {
+        mergedParams.temperature = norm.temperature;
+      }
+      if (Math.abs(norm.top_p - baseDefaults.top_p) > 1e-6) {
+        mergedParams.top_p = norm.top_p;
+      }
+      if (norm.max_tokens !== null) {
+        mergedParams.max_tokens = norm.max_tokens;
+      }
+      if (norm.num_ctx !== null) {
+        mergedParams.num_ctx = norm.num_ctx;
+      }
+      if (typeof norm.custom_system_prompt === "string" && norm.custom_system_prompt.trim().length > 0) {
+        mergedParams.custom_system_prompt = norm.custom_system_prompt;
+      }
+    }
+    if (Array.isArray(f.defaultRagCollectionIds) && f.defaultRagCollectionIds.length > 0) {
+      mergedRag = Array.from(new Set([...mergedRag, ...f.defaultRagCollectionIds]));
+    }
+  }
+  return {
+    defaultInferenceParams:
+      typeof normalizeChatInferenceParams === "function"
+        ? normalizeChatInferenceParams(mergedParams)
+        : mergedParams,
+    defaultRagCollectionIds: mergedRag,
+  };
+}
+
+function resolveSessionInferenceParams(session, folders) {
+  const baseDefaults =
+    typeof DEFAULT_CHAT_INFERENCE_PARAMS === "object"
+      ? DEFAULT_CHAT_INFERENCE_PARAMS
+      : { temperature: 0.3, top_p: 0.9, max_tokens: null, num_ctx: null, custom_system_prompt: "" };
+  const normalize =
+    typeof normalizeChatInferenceParams === "function"
+      ? normalizeChatInferenceParams
+      : (raw) => ({ ...baseDefaults, ...(raw || {}) });
+  if (!session) return normalize(null);
+  if (session.inferenceParams && typeof session.inferenceParams === "object") {
+    return normalize(session.inferenceParams);
+  }
+  if (session.folderId) {
+    const eff = getEffectiveFolderDefaults(session.folderId, folders);
+    return normalize(eff.defaultInferenceParams);
+  }
+  return normalize(null);
+}
+
+async function createChatFolder(options = {}) {
+  await ensureChatHistoryReady();
+  const parentId = options && options.parentId ? String(options.parentId).trim() : null;
+  const maxDepth = typeof MAX_FOLDER_DEPTH === "number" ? MAX_FOLDER_DEPTH : 5;
+  if (parentId) {
+    const parent = getFolderById(parentId);
+    if (!parent) {
+      if (typeof showToast === "function") showToast("Parent folder not found.", "error");
+      return null;
+    }
+    const parentDepth = getFolderDepth(parentId);
+    if (parentDepth >= maxDepth) {
+      if (typeof showToast === "function") {
+        showToast(`Maximum folder nesting depth is ${maxDepth} levels.`, "warning");
+      }
+      return null;
+    }
+    if (!parent.isExpanded) {
+      parent.isExpanded = true;
+      parent.updatedAt = new Date().toISOString();
+      await chatHistoryStore.saveFolder(parent);
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const siblings = chatFolders.filter((f) => (f.parentId || null) === (parentId || null));
+  const nextSortOrder = siblings.reduce((max, f) => Math.max(max, Number(f.sortOrder) || 0), -1) + 1;
+  const rawName = options && typeof options.name === "string" ? options.name.trim().slice(0, 80) : "";
+  const folder = {
+    id: "folder_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
+    name: rawName || "New Folder",
+    parentId,
+    isExpanded: true,
+    sortOrder: nextSortOrder,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    defaultInferenceParams:
+      options && options.defaultInferenceParams && typeof options.defaultInferenceParams === "object"
+        ? (typeof normalizeChatInferenceParams === "function"
+            ? normalizeChatInferenceParams(options.defaultInferenceParams)
+            : { ...options.defaultInferenceParams })
+        : null,
+    defaultRagCollectionIds: Array.isArray(options && options.defaultRagCollectionIds)
+      ? Array.from(new Set(options.defaultRagCollectionIds.filter((x) => typeof x === "string" && x.trim())))
+      : [],
+  };
+
+  chatFolders.push(folder);
+  await chatHistoryStore.saveFolder(folder);
+  if (options && options.startRename) {
+    editingFolderId = folder.id;
+    editingSessionId = null;
+  }
+  renderChatHistorySidebar();
+  if (options && options.startRename) {
+    const input = chatHistoryList?.querySelector(".chat-folder-rename-input");
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }
+  return folder;
+}
+
+async function renameChatFolder(folderId, rawName) {
+  const folder = getFolderById(folderId);
+  if (!folder) return false;
+  const trimmed = String(rawName || "").trim().slice(0, 80);
+  if (!trimmed) return false;
+  folder.name = trimmed;
+  folder.updatedAt = new Date().toISOString();
+  await chatHistoryStore.saveFolder(folder);
+  if (activeFolderSettingsId === folderId) {
+    const titleEl = document.getElementById("folder-settings-title");
+    const nameInput = document.getElementById("folder-settings-name");
+    if (titleEl) titleEl.textContent = `Folder Settings: ${folder.name}`;
+    if (nameInput && document.activeElement !== nameInput) nameInput.value = folder.name;
+  }
+  renderChatHistorySidebar();
+  return true;
+}
+
+function startFolderInlineRename(folderId) {
+  closeAllChatExportMenus();
+  const folder = getFolderById(folderId);
+  if (!folder) return;
+  editingSessionId = null;
+  editingFolderId = folderId;
+  renderChatHistorySidebar();
+  const input = chatHistoryList?.querySelector(".chat-folder-rename-input");
+  if (input) {
+    input.focus();
+    input.select();
+  }
+}
+
+async function toggleFolderExpanded(folderId, forceState) {
+  const folder = getFolderById(folderId);
+  if (!folder) return;
+  folder.isExpanded = typeof forceState === "boolean" ? forceState : !Boolean(folder.isExpanded);
+  folder.updatedAt = new Date().toISOString();
+  await chatHistoryStore.saveFolder(folder);
+  renderChatHistorySidebar();
+}
+
+async function moveFolderToParent(folderId, targetParentId) {
+  const check = canMoveFolderToParent(folderId, targetParentId);
+  if (!check.ok) {
+    if (typeof showToast === "function") showToast(check.reason, "warning");
+    return false;
+  }
+  const folder = getFolderById(folderId);
+  const normalizedTarget = targetParentId && String(targetParentId).trim() ? String(targetParentId).trim() : null;
+  if ((folder.parentId || null) === normalizedTarget) return true;
+  folder.parentId = normalizedTarget;
+  folder.updatedAt = new Date().toISOString();
+  const toSave = [folder];
+  if (normalizedTarget) {
+    const parent = getFolderById(normalizedTarget);
+    if (parent && !parent.isExpanded) {
+      parent.isExpanded = true;
+      parent.updatedAt = folder.updatedAt;
+      toSave.push(parent);
+    }
+  }
+  await chatHistoryStore.saveFolders(toSave);
+  renderChatHistorySidebar();
+  if (typeof showToast === "function") {
+    const targetLabel = normalizedTarget ? (getFolderById(normalizedTarget)?.name || "folder") : "top level";
+    showToast(`Moved "${folder.name}" to ${targetLabel}`, "info");
+  }
+  return true;
+}
+
+async function moveChatSessionToFolder(sessionId, targetFolderId) {
+  await ensureChatHistoryReady();
+  const session = chatSessions.find((s) => s && s.id === sessionId);
+  if (!session) return false;
+  const normalizedTarget = targetFolderId && String(targetFolderId).trim() ? String(targetFolderId).trim() : null;
+  if (normalizedTarget && !getFolderById(normalizedTarget)) {
+    if (typeof showToast === "function") showToast("Target folder not found.", "error");
+    return false;
+  }
+  if ((session.folderId || null) === normalizedTarget) return true;
+  session.folderId = normalizedTarget;
+  session.updatedAt = new Date().toISOString();
+  saveChatSessions(session.id, { immediate: true });
+  if (normalizedTarget) {
+    const folder = getFolderById(normalizedTarget);
+    if (folder && !folder.isExpanded) {
+      folder.isExpanded = true;
+      folder.updatedAt = session.updatedAt;
+      await chatHistoryStore.saveFolder(folder);
+    }
+  }
+  renderChatHistorySidebar();
+  if (typeof showToast === "function") {
+    const destName = normalizedTarget ? (getFolderById(normalizedTarget)?.name || "folder") : "Saved Chats";
+    showToast(`Moved "${session.title || "Conversation"}" to ${destName}`, "info");
+  }
+  return true;
+}
+
+async function deleteChatFolder(folderId, options = {}) {
+  await ensureChatHistoryReady();
+  const folder = getFolderById(folderId);
+  if (!folder) return false;
+  closeAllChatExportMenus();
+
+  const directSessions = chatSessions.filter((s) => s && s.folderId === folderId);
+  const directSubfolders = chatFolders.filter((f) => f && f.parentId === folderId);
+  const targetParentId = folder.parentId && getFolderById(folder.parentId) ? folder.parentId : null;
+  const destLabel = targetParentId ? `parent folder "${getFolderById(targetParentId)?.name}"` : "Saved Chats";
+
+  if (!options.skipConfirm && typeof showPaiConfirm === "function") {
+    const parts = [];
+    if (directSessions.length > 0) {
+      parts.push(`${directSessions.length} chat${directSessions.length === 1 ? "" : "s"}`);
+    }
+    if (directSubfolders.length > 0) {
+      parts.push(`${directSubfolders.length} subfolder${directSubfolders.length === 1 ? "" : "s"}`);
+    }
+    const detail =
+      parts.length > 0
+        ? `This folder contains ${parts.join(" and ")}. They will be safely moved to ${destLabel}.`
+        : "This empty folder will be removed.";
+    const ok = await showPaiConfirm({
+      title: `Delete Folder "${folder.name}"`,
+      badge: "Folder",
+      badgeTone: "neutral",
+      message: detail,
+      confirmText: parts.length > 0 ? `Move to ${targetParentId ? "Parent" : "Saved Chats"} & Delete` : "Delete Folder",
+      cancelText: "Cancel",
+      danger: true,
+    });
+    if (!ok) return false;
+  }
+
+  const nowIso = new Date().toISOString();
+  for (const s of directSessions) {
+    s.folderId = targetParentId;
+    s.updatedAt = nowIso;
+    saveChatSessions(s.id, { immediate: true });
+  }
+  const reparentedFolders = [];
+  for (const sub of directSubfolders) {
+    sub.parentId = targetParentId;
+    sub.updatedAt = nowIso;
+    reparentedFolders.push(sub);
+  }
+  if (reparentedFolders.length > 0) {
+    await chatHistoryStore.saveFolders(reparentedFolders);
+  }
+  chatFolders = chatFolders.filter((f) => f && f.id !== folderId);
+  await chatHistoryStore.deleteFolder(folderId);
+  if (editingFolderId === folderId) {
+    editingFolderId = null;
+  }
+  if (activeFolderSettingsId === folderId && typeof closeFolderSettingsDrawer === "function") {
+    closeFolderSettingsDrawer();
+  }
+  renderChatHistorySidebar();
+  if (typeof showToast === "function") {
+    const movedMsg = directSessions.length > 0 ? ` (${directSessions.length} chat${directSessions.length === 1 ? "" : "s"} moved to ${destLabel})` : "";
+    showToast(`Deleted folder "${folder.name}"${movedMsg}`, "info");
+  }
+  return true;
+}
+
+function createNewChatSessionInFolder(folderId, render = true) {
+  const folder = getFolderById(folderId);
+  createNewChatSession(false);
+  const newSession = chatSessions.find((s) => s.id === activeSessionId) || chatSessions[0] || null;
+  if (!newSession) return null;
+  if (folder) {
+    newSession.folderId = folder.id;
+    const defaults = getEffectiveFolderDefaults(folder.id);
+    if (defaults && defaults.defaultInferenceParams) {
+      newSession.inferenceParams =
+        typeof normalizeChatInferenceParams === "function"
+          ? normalizeChatInferenceParams(defaults.defaultInferenceParams)
+          : { ...defaults.defaultInferenceParams };
+    }
+    if (defaults && Array.isArray(defaults.defaultRagCollectionIds) && defaults.defaultRagCollectionIds.length > 0) {
+      if (typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds)) {
+        activeRagCollectionIds = [...defaults.defaultRagCollectionIds];
+        if (typeof saveActiveRagCollections === "function") saveActiveRagCollections();
+        if (typeof renderRagCollectionsList === "function") renderRagCollectionsList();
+        if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
+      }
+    }
+    if (!folder.isExpanded) {
+      folder.isExpanded = true;
+      folder.updatedAt = new Date().toISOString();
+      chatHistoryStore.saveFolder(folder);
+    }
+    saveChatSessions(newSession.id, { immediate: true });
+    if (typeof syncParamsInspectorFromSession === "function") {
+      syncParamsInspectorFromSession(newSession);
+    }
+  }
+  if (render) {
+    renderChatHistorySidebar();
+  }
+  return newSession;
+}
+
+function closeAllFolderMenus() {
+  if (activeFolderMenu) {
+    activeFolderMenu.remove();
+    activeFolderMenu = null;
+  }
+  if (activeFolderMenuAnchor) {
+    activeFolderMenuAnchor.setAttribute("aria-expanded", "false");
+    activeFolderMenuAnchor = null;
+  }
+  if (activeFolderMenuRow) {
+    activeFolderMenuRow.classList.remove("menu-open");
+    activeFolderMenuRow = null;
+  }
+}
+
+function positionFloatingFolderMenu(menu, triggerBtn) {
+  const rect = triggerBtn.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  let left = rect.left;
+  let top = rect.bottom + 4;
+  if (left + menuRect.width > window.innerWidth - 8) {
+    left = Math.max(8, window.innerWidth - menuRect.width - 8);
+  }
+  if (top + menuRect.height > window.innerHeight - 8) {
+    top = Math.max(8, rect.top - menuRect.height - 4);
+  }
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+}
+
+function bindFloatingFolderMenuKeys(menu, triggerBtn) {
+  menu.addEventListener("keydown", (e) => {
+    const items = Array.from(menu.querySelectorAll(".chat-folder-menu-item:not([disabled])"));
+    if (!items.length) return;
+    const idx = items.indexOf(document.activeElement);
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeAllFolderMenus();
+      triggerBtn?.focus();
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[(idx + 1) % items.length].focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(idx - 1 + items.length) % items.length].focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0].focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1].focus();
+    }
+  });
+}
+
+function buildFlattenedFolderOptions(folders) {
+  const list = Array.isArray(folders) ? folders : [];
+  const validIds = new Set(list.filter((f) => f && f.id).map((f) => f.id));
+  const out = [];
+  const visited = new Set();
+  function walk(parentId, level) {
+    const kids = list.filter((f) => {
+      if (!f || !f.id || visited.has(f.id)) return false;
+      const pid = f.parentId && validIds.has(f.parentId) ? f.parentId : null;
+      return pid === parentId;
+    });
+    for (const f of kids) {
+      visited.add(f.id);
+      out.push({ folder: f, level });
+      walk(f.id, level + 1);
+    }
+  }
+  walk(null, 0);
+  return out;
+}
+
+function openMoveToFolderMenu(sessionId, triggerBtn, rowEl) {
+  const wasSame = activeFolderMenuAnchor === triggerBtn && activeFolderMenu;
+  closeAllChatExportMenus();
+  if (wasSame) return;
+
+  const session = chatSessions.find((s) => s && s.id === sessionId);
+  if (!session) return;
+
+  const menu = document.createElement("div");
+  menu.className = "chat-folder-menu chat-move-folder-menu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", "Move conversation to folder");
+
+  const currentFolderId = session.folderId || null;
+  const flattened = buildFlattenedFolderOptions(chatFolders);
+
+  const rootBtn = document.createElement("button");
+  rootBtn.type = "button";
+  rootBtn.className = "chat-folder-menu-item";
+  rootBtn.setAttribute("role", "menuitemradio");
+  rootBtn.setAttribute("aria-checked", currentFolderId === null ? "true" : "false");
+  rootBtn.dataset.targetFolderId = "";
+  rootBtn.innerHTML = `<span class="chat-folder-menu-label">Saved Chats (Ungrouped)</span>${currentFolderId === null ? `<span class="chat-folder-menu-check" aria-hidden="true">&#10003;</span>` : ""}`;
+  menu.appendChild(rootBtn);
+
+  if (flattened.length > 0) {
+    const div = document.createElement("div");
+    div.className = "chat-folder-menu-divider";
+    menu.appendChild(div);
+
+    for (const entry of flattened) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chat-folder-menu-item";
+      btn.setAttribute("role", "menuitemradio");
+      const isSelected = currentFolderId === entry.folder.id;
+      btn.setAttribute("aria-checked", isSelected ? "true" : "false");
+      btn.dataset.targetFolderId = entry.folder.id;
+      const pad = entry.level * 12;
+      btn.style.paddingLeft = `${8 + pad}px`;
+      btn.innerHTML = `<span class="chat-folder-menu-label">${escapeHtml(entry.folder.name)}</span>${isSelected ? `<span class="chat-folder-menu-check" aria-hidden="true">&#10003;</span>` : ""}`;
+      menu.appendChild(btn);
+    }
+  }
+
+  const div2 = document.createElement("div");
+  div2.className = "chat-folder-menu-divider";
+  menu.appendChild(div2);
+
+  const createBtn = document.createElement("button");
+  createBtn.type = "button";
+  createBtn.className = "chat-folder-menu-item";
+  createBtn.setAttribute("role", "menuitem");
+  createBtn.dataset.action = "create-and-move";
+  createBtn.innerHTML = `<span class="chat-folder-menu-label">+ New Folder &amp; Move Here</span>`;
+  menu.appendChild(createBtn);
+
+  document.body.appendChild(menu);
+  positionFloatingFolderMenu(menu, triggerBtn);
+
+  activeFolderMenu = menu;
+  activeFolderMenuAnchor = triggerBtn;
+  activeFolderMenuRow = rowEl;
+  rowEl.classList.add("menu-open");
+  triggerBtn.setAttribute("aria-expanded", "true");
+
+  menu.addEventListener("click", async (e) => {
+    const itemBtn = e.target.closest(".chat-folder-menu-item");
+    if (!itemBtn) return;
+    e.stopPropagation();
+    const action = itemBtn.dataset.action || "";
+    const targetId = itemBtn.dataset.targetFolderId || "";
+    closeAllFolderMenus();
+    if (action === "create-and-move") {
+      const created = await createChatFolder({ startRename: false });
+      if (created) {
+        await moveChatSessionToFolder(sessionId, created.id);
+        startFolderInlineRename(created.id);
+      }
+      return;
+    }
+    await moveChatSessionToFolder(sessionId, targetId || null);
+  });
+  bindFloatingFolderMenuKeys(menu, triggerBtn);
+  menu.querySelector(".chat-folder-menu-item")?.focus();
+}
+
+function openFolderActionsMenu(folderId, triggerBtn, rowEl) {
+  const wasSame = activeFolderMenuAnchor === triggerBtn && activeFolderMenu;
+  closeAllChatExportMenus();
+  if (wasSame) return;
+
+  const folder = getFolderById(folderId);
+  if (!folder) return;
+  const depth = getFolderDepth(folderId);
+  const maxDepth = typeof MAX_FOLDER_DEPTH === "number" ? MAX_FOLDER_DEPTH : 5;
+  const canNest = depth < maxDepth;
+
+  const menu = document.createElement("div");
+  menu.className = "chat-folder-menu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", `Actions for folder ${folder.name}`);
+  menu.innerHTML = `
+    <button type="button" class="chat-folder-menu-item" role="menuitem" data-folder-action="new-chat">
+      <span class="chat-folder-menu-label">New Chat in Folder</span>
+    </button>
+    <button type="button" class="chat-folder-menu-item" role="menuitem" data-folder-action="new-subfolder"${canNest ? "" : " disabled"}>
+      <span class="chat-folder-menu-label">${canNest ? "New Subfolder" : `Max Depth (${maxDepth} Levels)`}</span>
+    </button>
+    <button type="button" class="chat-folder-menu-item" role="menuitem" data-folder-action="settings">
+      <span class="chat-folder-menu-label">Folder Settings...</span>
+    </button>
+    <button type="button" class="chat-folder-menu-item" role="menuitem" data-folder-action="rename">
+      <span class="chat-folder-menu-label">Rename Folder</span>
+    </button>
+    <button type="button" class="chat-folder-menu-item" role="menuitem" data-folder-action="export">
+      <span class="chat-folder-menu-label">Export Folder (.json)</span>
+    </button>
+    <div class="chat-folder-menu-divider"></div>
+    <button type="button" class="chat-folder-menu-item danger" role="menuitem" data-folder-action="delete">
+      <span class="chat-folder-menu-label">Delete Folder...</span>
+    </button>
+  `;
+
+  document.body.appendChild(menu);
+  positionFloatingFolderMenu(menu, triggerBtn);
+
+  activeFolderMenu = menu;
+  activeFolderMenuAnchor = triggerBtn;
+  activeFolderMenuRow = rowEl;
+  rowEl.classList.add("menu-open");
+  triggerBtn.setAttribute("aria-expanded", "true");
+
+  menu.addEventListener("click", async (e) => {
+    const itemBtn = e.target.closest(".chat-folder-menu-item");
+    if (!itemBtn || itemBtn.disabled) return;
+    e.stopPropagation();
+    const act = itemBtn.dataset.folderAction;
+    closeAllFolderMenus();
+    if (act === "new-chat") {
+      createNewChatSessionInFolder(folderId);
+    } else if (act === "new-subfolder") {
+      await createChatFolder({ parentId: folderId, startRename: true });
+    } else if (act === "settings") {
+      openFolderSettingsDrawer(folderId);
+    } else if (act === "rename") {
+      startFolderInlineRename(folderId);
+    } else if (act === "export") {
+      await exportChatFolder(folderId);
+    } else if (act === "delete") {
+      await deleteChatFolder(folderId);
+    }
+  });
+  bindFloatingFolderMenuKeys(menu, triggerBtn);
+  menu.querySelector(".chat-folder-menu-item:not([disabled])")?.focus();
+}
+
+// ==========================================================================
+// Folder Settings Slide-Over Drawer
+// ==========================================================================
+
+let folderSettingsDrawerBound = false;
+
+function renderFolderSettingsRagList(selectedIds) {
+  const listEl = document.getElementById("folder-settings-rag-list");
+  if (!listEl) return;
+  const selectedSet = new Set(Array.isArray(selectedIds) ? selectedIds : []);
+  const cols = typeof ragCollections !== "undefined" && Array.isArray(ragCollections) ? ragCollections : [];
+  listEl.innerHTML = "";
+  if (cols.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "folder-settings-rag-empty";
+    empty.textContent = "No saved RAG collections available (offline or none created yet).";
+    listEl.appendChild(empty);
+    return;
+  }
+  for (const col of cols) {
+    if (!col || !col.id) continue;
+    const label = document.createElement("label");
+    label.className = "folder-settings-rag-item";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.value = col.id;
+    cb.checked = selectedSet.has(col.id);
+    const span = document.createElement("span");
+    span.textContent = col.name || col.id;
+    label.appendChild(cb);
+    label.appendChild(span);
+    listEl.appendChild(label);
+  }
+}
+
+function syncFolderSettingsFormFromParams(params) {
+  const p =
+    typeof normalizeChatInferenceParams === "function"
+      ? normalizeChatInferenceParams(params)
+      : { temperature: 0.3, top_p: 0.9, max_tokens: null, num_ctx: null, custom_system_prompt: "" };
+  const sysEl = document.getElementById("folder-settings-system-prompt");
+  const tempEl = document.getElementById("folder-settings-temperature");
+  const tempValEl = document.getElementById("folder-settings-temperature-val");
+  const topPEl = document.getElementById("folder-settings-top-p");
+  const topPValEl = document.getElementById("folder-settings-top-p-val");
+  const maxTokEl = document.getElementById("folder-settings-max-tokens");
+  const maxTokAutoBtn = document.getElementById("btn-folder-settings-max-tokens-auto");
+  const ctxEl = document.getElementById("folder-settings-num-ctx");
+
+  if (sysEl) sysEl.value = p.custom_system_prompt || "";
+  if (tempEl) tempEl.value = p.temperature.toFixed(2);
+  if (tempValEl) tempValEl.textContent = p.temperature.toFixed(2);
+  if (topPEl) topPEl.value = p.top_p.toFixed(2);
+  if (topPValEl) topPValEl.textContent = p.top_p.toFixed(2);
+  if (maxTokEl) maxTokEl.value = p.max_tokens !== null ? String(p.max_tokens) : "";
+  if (maxTokAutoBtn) maxTokAutoBtn.classList.toggle("active", p.max_tokens === null);
+  if (ctxEl) ctxEl.value = p.num_ctx !== null ? String(p.num_ctx) : "";
+}
+
+function openFolderSettingsDrawer(folderId) {
+  const folder = getFolderById(folderId);
+  const drawer = document.getElementById("folder-settings-drawer");
+  if (!folder || !drawer) return;
+
+  // Close competing right-side drawers cleanly
+  const paramsDrawer = document.getElementById("chat-params-inspector");
+  if (paramsDrawer && !paramsDrawer.classList.contains("collapsed")) {
+    paramsDrawer.classList.add("collapsed");
+    paramsDrawer.setAttribute("aria-hidden", "true");
+  }
+  if (typeof toggleBranchesDrawer === "function") toggleBranchesDrawer(false);
+  if (typeof toggleDocumentsDrawer === "function") toggleDocumentsDrawer(false);
+
+  activeFolderSettingsId = folder.id;
+  const titleEl = document.getElementById("folder-settings-title");
+  const nameEl = document.getElementById("folder-settings-name");
+  if (titleEl) titleEl.textContent = `Folder Settings: ${folder.name}`;
+  if (nameEl) nameEl.value = folder.name || "";
+
+  syncFolderSettingsFormFromParams(folder.defaultInferenceParams || null);
+  renderFolderSettingsRagList(folder.defaultRagCollectionIds || []);
+
+  if (typeof fetchRagCollections === "function" && (!Array.isArray(ragCollections) || ragCollections.length === 0)) {
+    fetchRagCollections().then(() => {
+      if (activeFolderSettingsId === folder.id) {
+        const current = getFolderById(folder.id);
+        renderFolderSettingsRagList(current ? current.defaultRagCollectionIds : []);
+      }
+    }).catch(() => {});
+  }
+
+  drawer.classList.remove("collapsed");
+  drawer.removeAttribute("inert");
+  drawer.setAttribute("aria-hidden", "false");
+  renderChatHistorySidebar();
+  nameEl?.focus();
+}
+
+function closeFolderSettingsDrawer() {
+  const drawer = document.getElementById("folder-settings-drawer");
+  activeFolderSettingsId = null;
+  if (drawer) {
+    drawer.classList.add("collapsed");
+    drawer.setAttribute("aria-hidden", "true");
+    drawer.setAttribute("inert", "");
+  }
+  renderChatHistorySidebar();
+}
+
+async function saveFolderSettingsFromDrawer() {
+  if (!activeFolderSettingsId) return false;
+  const folder = getFolderById(activeFolderSettingsId);
+  if (!folder) {
+    closeFolderSettingsDrawer();
+    return false;
+  }
+
+  const nameEl = document.getElementById("folder-settings-name");
+  const sysEl = document.getElementById("folder-settings-system-prompt");
+  const tempEl = document.getElementById("folder-settings-temperature");
+  const topPEl = document.getElementById("folder-settings-top-p");
+  const maxTokEl = document.getElementById("folder-settings-max-tokens");
+  const ctxEl = document.getElementById("folder-settings-num-ctx");
+  const ragListEl = document.getElementById("folder-settings-rag-list");
+
+  const nextName = (nameEl?.value || "").trim().slice(0, 80);
+  if (nextName) {
+    folder.name = nextName;
+  }
+
+  const rawParams = {
+    custom_system_prompt: sysEl ? sysEl.value : "",
+    temperature: tempEl ? Number(tempEl.value) : 0.3,
+    top_p: topPEl ? Number(topPEl.value) : 0.9,
+    max_tokens: maxTokEl && maxTokEl.value.trim() ? parseInt(maxTokEl.value, 10) : null,
+    num_ctx: ctxEl && ctxEl.value ? parseInt(ctxEl.value, 10) : null,
+  };
+  const normalized =
+    typeof normalizeChatInferenceParams === "function"
+      ? normalizeChatInferenceParams(rawParams)
+      : rawParams;
+  const hasInf =
+    typeof hasActiveInferenceOverrides === "function"
+      ? hasActiveInferenceOverrides(normalized)
+      : Boolean(normalized.custom_system_prompt);
+  folder.defaultInferenceParams = hasInf ? normalized : null;
+
+  if (ragListEl) {
+    const checked = Array.from(ragListEl.querySelectorAll('input[type="checkbox"]:checked'))
+      .map((cb) => cb.value)
+      .filter((v) => typeof v === "string" && v.trim().length > 0);
+    folder.defaultRagCollectionIds = Array.from(new Set(checked));
+  }
+
+  folder.updatedAt = new Date().toISOString();
+  await chatHistoryStore.saveFolder(folder);
+  closeFolderSettingsDrawer();
+  if (typeof showToast === "function") {
+    showToast(`Saved defaults for "${folder.name}"`, "success");
+  }
+  return true;
+}
+
+function initFolderSettingsDrawer() {
+  if (folderSettingsDrawerBound) return;
+  const drawer = document.getElementById("folder-settings-drawer");
+  if (!drawer) return;
+  folderSettingsDrawerBound = true;
+
+  const btnClose = document.getElementById("btn-close-folder-settings");
+  const btnCancel = document.getElementById("btn-cancel-folder-settings");
+  const btnSave = document.getElementById("btn-save-folder-settings");
+  const btnReset = document.getElementById("btn-reset-folder-defaults");
+  const tempEl = document.getElementById("folder-settings-temperature");
+  const tempValEl = document.getElementById("folder-settings-temperature-val");
+  const topPEl = document.getElementById("folder-settings-top-p");
+  const topPValEl = document.getElementById("folder-settings-top-p-val");
+  const maxTokEl = document.getElementById("folder-settings-max-tokens");
+  const maxTokAutoBtn = document.getElementById("btn-folder-settings-max-tokens-auto");
+
+  btnClose?.addEventListener("click", () => closeFolderSettingsDrawer());
+  btnCancel?.addEventListener("click", () => closeFolderSettingsDrawer());
+  btnSave?.addEventListener("click", () => saveFolderSettingsFromDrawer());
+  btnReset?.addEventListener("click", () => {
+    syncFolderSettingsFormFromParams(null);
+  });
+
+  tempEl?.addEventListener("input", () => {
+    if (tempValEl) tempValEl.textContent = Number(tempEl.value).toFixed(2);
+  });
+  topPEl?.addEventListener("input", () => {
+    if (topPValEl) topPValEl.textContent = Number(topPEl.value).toFixed(2);
+  });
+  maxTokEl?.addEventListener("input", () => {
+    if (maxTokAutoBtn) maxTokAutoBtn.classList.toggle("active", !maxTokEl.value.trim());
+  });
+  maxTokAutoBtn?.addEventListener("click", () => {
+    if (maxTokEl) maxTokEl.value = "";
+    maxTokAutoBtn.classList.add("active");
+  });
+
+  drawer.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeFolderSettingsDrawer();
+    }
+  });
+}
+
+// ==========================================================================
+// Drag-and-Drop & Tree Keyboard Navigation Helpers
+// ==========================================================================
+
+function readDragPayloadFromEvent(e) {
+  if (activeDragPayload && activeDragPayload.type && activeDragPayload.id) {
+    return activeDragPayload;
+  }
+  try {
+    const raw = e?.dataTransfer?.getData("application/x-hugur-tree-item") || e?.dataTransfer?.getData("text/plain") || "";
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && (parsed.type === "chat" || parsed.type === "folder") && typeof parsed.id === "string") {
+        return parsed;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+function attachDropTargetHandlers(el, targetFolderId) {
+  if (!el) return;
+  el.addEventListener("dragover", (e) => {
+    const payload = readDragPayloadFromEvent(e);
+    if (!payload) return;
+    if (payload.type === "folder") {
+      const check = canMoveFolderToParent(payload.id, targetFolderId);
+      if (!check.ok) {
+        el.classList.remove("drag-over");
+        el.classList.add("drag-invalid");
+        return;
+      }
+    }
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    el.classList.remove("drag-invalid");
+    el.classList.add("drag-over");
+  });
+  el.addEventListener("dragleave", (e) => {
+    if (!el.contains(e.relatedTarget)) {
+      el.classList.remove("drag-over", "drag-invalid");
+    }
+  });
+  el.addEventListener("drop", async (e) => {
+    el.classList.remove("drag-over", "drag-invalid");
+    const payload = readDragPayloadFromEvent(e);
+    if (!payload) return;
+    e.preventDefault();
+    e.stopPropagation();
+    activeDragPayload = null;
+    if (payload.type === "chat") {
+      await moveChatSessionToFolder(payload.id, targetFolderId);
+    } else if (payload.type === "folder") {
+      await moveFolderToParent(payload.id, targetFolderId);
+    }
+  });
+}
+
+let chatHistoryTreeKeyNavBound = false;
+
+function bindChatHistoryTreeKeyboardNav() {
+  if (chatHistoryTreeKeyNavBound || !chatHistoryList) return;
+  chatHistoryTreeKeyNavBound = true;
+
+  chatHistoryList.addEventListener("keydown", (e) => {
+    const target = e.target;
+    if (!target || target.tagName === "INPUT" || target.tagName === "TEXTAREA") return;
+    const focusableBtn = target.closest('[data-tree-focusable="true"]');
+    if (!focusableBtn) return;
+
+    const allFocusable = Array.from(chatHistoryList.querySelectorAll('[data-tree-focusable="true"]'));
+    const idx = allFocusable.indexOf(focusableBtn);
+    if (idx === -1) return;
+
+    const nodeType = focusableBtn.dataset.treeType || "";
+    const nodeId = focusableBtn.dataset.treeId || "";
+    const parentFolderId = focusableBtn.dataset.parentFolderId || "";
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      const next = allFocusable[Math.min(allFocusable.length - 1, idx + 1)];
+      next?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      const prev = allFocusable[Math.max(0, idx - 1)];
+      prev?.focus();
+    } else if (e.key === "ArrowRight" && nodeType === "folder") {
+      e.preventDefault();
+      const folder = getFolderById(nodeId);
+      if (folder && !folder.isExpanded) {
+        toggleFolderExpanded(nodeId, true).then(() => {
+          const refreshed = chatHistoryList.querySelector(`[data-tree-type="folder"][data-tree-id="${CSS.escape(nodeId)}"]`);
+          refreshed?.focus();
+        });
+      } else {
+        const next = allFocusable[idx + 1];
+        if (next && next.dataset.parentFolderId === nodeId) {
+          next.focus();
+        }
+      }
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      if (nodeType === "folder") {
+        const folder = getFolderById(nodeId);
+        if (folder && folder.isExpanded) {
+          toggleFolderExpanded(nodeId, false).then(() => {
+            const refreshed = chatHistoryList.querySelector(`[data-tree-type="folder"][data-tree-id="${CSS.escape(nodeId)}"]`);
+            refreshed?.focus();
+          });
+          return;
+        }
+      }
+      if (parentFolderId) {
+        const parentBtn = chatHistoryList.querySelector(`[data-tree-type="folder"][data-tree-id="${CSS.escape(parentFolderId)}"]`);
+        parentBtn?.focus();
+      }
+    } else if (e.key === "F2") {
+      e.preventDefault();
+      if (nodeType === "folder") {
+        startFolderInlineRename(nodeId);
+      } else if (nodeType === "chat") {
+        startSidebarRename(nodeId);
+      }
+    } else if (e.key === "Escape") {
+      closeAllChatExportMenus();
+    }
+  });
 }
 
 function hasOpenChatExportMenu() {
   return Boolean(
     activeRowExportMenu ||
+    activeFolderMenu ||
     (chatHeaderExportMenu && !chatHeaderExportMenu.classList.contains("hidden"))
   );
 }
@@ -8599,6 +9891,7 @@ function closeAllChatExportMenus() {
     trigger?.setAttribute("aria-expanded", "false");
     activeRowExportRow = null;
   }
+  closeAllFolderMenus();
 }
 
 function handleExportMenuKeydown(e, menuEl, triggerEl) {
@@ -8677,6 +9970,7 @@ function createChatHistoryItemElement(session) {
   const item = document.createElement("div");
   item.className = `chat-history-item${isActive ? " active" : ""}${isPinned ? " pinned" : ""}${isEditing ? " editing" : ""}`;
   item.dataset.sessionId = session.id;
+  item.dataset.folderId = session.folderId || "";
   item.title = session.title || "Conversation";
 
   if (isEditing) {
@@ -8729,14 +10023,31 @@ function createChatHistoryItemElement(session) {
     return item;
   }
 
+  item.draggable = true;
+  item.addEventListener("dragstart", (e) => {
+    const payload = { type: "chat", id: session.id };
+    activeDragPayload = payload;
+    item.classList.add("dragging");
+    try {
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("application/x-hugur-tree-item", JSON.stringify(payload));
+      e.dataTransfer.setData("text/plain", JSON.stringify(payload));
+    } catch (_) {}
+  });
+  item.addEventListener("dragend", () => {
+    activeDragPayload = null;
+    item.classList.remove("dragging");
+  });
+
   const sessionTitle = session.title || "New Conversation";
   const leadingIcon = isPinned
     ? `<svg class="chat-history-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg>`
     : `<svg class="chat-history-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>`;
 
   const safeTitle = escapeHtml(session.title || "New Conversation");
+  const safeParentAttr = escapeHtml(session.folderId || "");
   item.innerHTML = `
-    <button type="button" class="chat-history-item-content chat-history-select-btn" title="${safeTitle}" aria-current="${isActive ? "true" : "false"}">
+    <button type="button" class="chat-history-item-content chat-history-select-btn" data-tree-focusable="true" data-tree-type="chat" data-tree-id="${escapeHtml(session.id)}" data-parent-folder-id="${safeParentAttr}" title="${safeTitle}" aria-current="${isActive ? "true" : "false"}">
       ${leadingIcon}
       <span class="chat-history-item-title">${safeTitle}</span>
     </button>
@@ -8747,6 +10058,13 @@ function createChatHistoryItemElement(session) {
           <svg viewBox="0 0 24 24" width="12" height="12" fill="${isPinned ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M12 17v5"></path>
             <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path>
+          </svg>
+        </button>
+        <button type="button" class="btn-session-action btn-move-session" title="Move to Folder" aria-label="Move conversation to folder" aria-haspopup="menu" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+            <polyline points="12 11 15 14 12 17"></polyline>
+            <line x1="9" y1="14" x2="15" y2="14"></line>
           </svg>
         </button>
         <button type="button" class="btn-session-action btn-rename-session" title="Rename conversation" aria-label="Rename conversation">
@@ -8801,6 +10119,12 @@ function createChatHistoryItemElement(session) {
   const btnPin = item.querySelector(".btn-pin-session");
   btnPin?.addEventListener("click", (e) => togglePinChatSession(session.id, e));
 
+  const btnMove = item.querySelector(".btn-move-session");
+  btnMove?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openMoveToFolderMenu(session.id, btnMove, item);
+  });
+
   const btnRename = item.querySelector(".btn-rename-session");
   btnRename?.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -8819,21 +10143,250 @@ function createChatHistoryItemElement(session) {
   return item;
 }
 
+function createChatFolderNodeElement(folder, depth, ctx) {
+  const {
+    childrenByParent,
+    sessionsByFolder,
+    countByFolder,
+    isSearching,
+    expandedSearchIds,
+    renderRow,
+  } = ctx;
+
+  const node = document.createElement("div");
+  node.className = "chat-folder-node";
+  node.dataset.folderId = folder.id;
+  node.dataset.depth = String(depth);
+
+  const isEditing = typeof editingFolderId !== "undefined" && editingFolderId === folder.id;
+  const isExpanded = isSearching ? expandedSearchIds.has(folder.id) : Boolean(folder.isExpanded);
+  const isSettingsOpen = typeof activeFolderSettingsId !== "undefined" && activeFolderSettingsId === folder.id;
+  const chatCount = countByFolder.get(folder.id) || 0;
+  const hasDefaults = hasFolderConfiguredDefaults(folder);
+
+  const row = document.createElement("div");
+  row.className = `chat-folder-row${isExpanded ? " expanded" : ""}${isEditing ? " editing" : ""}${isSettingsOpen ? " settings-open" : ""}`;
+  row.dataset.folderId = folder.id;
+
+  if (isEditing) {
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "chat-history-rename-input chat-folder-rename-input";
+    input.value = folder.name || "New Folder";
+    input.setAttribute("aria-label", "Rename folder");
+    input.maxLength = 80;
+
+    let finished = false;
+    const commit = () => {
+      if (finished) return;
+      finished = true;
+      const next = input.value.trim();
+      const prev = folder.name || "New Folder";
+      editingFolderId = null;
+      if (next && next !== prev) {
+        renameChatFolder(folder.id, next);
+      } else {
+        renderChatHistorySidebar();
+      }
+    };
+    const cancel = () => {
+      if (finished) return;
+      finished = true;
+      editingFolderId = null;
+      renderChatHistorySidebar();
+    };
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        commit();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        cancel();
+      }
+    });
+    input.addEventListener("blur", () => commit());
+    row.appendChild(input);
+    node.appendChild(row);
+    return node;
+  }
+
+  row.draggable = true;
+  row.addEventListener("dragstart", (e) => {
+    const payload = { type: "folder", id: folder.id };
+    activeDragPayload = payload;
+    row.classList.add("dragging");
+    try {
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("application/x-hugur-tree-item", JSON.stringify(payload));
+      e.dataTransfer.setData("text/plain", JSON.stringify(payload));
+    } catch (_) {}
+  });
+  row.addEventListener("dragend", () => {
+    activeDragPayload = null;
+    row.classList.remove("dragging");
+  });
+  attachDropTargetHandlers(row, folder.id);
+
+  const safeName = escapeHtml(folder.name || "New Folder");
+  const safeId = escapeHtml(folder.id);
+  const safeParent = escapeHtml(folder.parentId || "");
+  row.innerHTML = `
+    <button type="button" class="chat-folder-select-btn" data-tree-focusable="true" data-tree-type="folder" data-tree-id="${safeId}" data-parent-folder-id="${safeParent}" aria-expanded="${isExpanded ? "true" : "false"}" title="${safeName}">
+      <svg class="chat-folder-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <polyline points="9 18 15 12 9 6"></polyline>
+      </svg>
+      <svg class="chat-folder-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+        <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+      </svg>
+      <span class="chat-folder-name">${safeName}</span>
+      ${hasDefaults ? `<span class="chat-folder-defaults-dot" title="Folder has custom prompt or RAG defaults" aria-hidden="true"></span>` : ""}
+      <span class="chat-folder-count" aria-label="${chatCount} chats">${chatCount}</span>
+    </button>
+    <div class="chat-folder-actions">
+      <button type="button" class="btn-folder-action btn-folder-new-chat" title="New Chat in ${safeName}" aria-label="New Chat in ${safeName}">
+        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <line x1="12" y1="5" x2="12" y2="19"></line>
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+        </svg>
+      </button>
+      <button type="button" class="btn-folder-action btn-folder-settings" title="Folder Settings: ${safeName}" aria-label="Folder Settings: ${safeName}">
+        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <line x1="4" y1="21" x2="4" y2="14"></line>
+          <line x1="4" y1="10" x2="4" y2="3"></line>
+          <line x1="12" y1="21" x2="12" y2="12"></line>
+          <line x1="12" y1="8" x2="12" y2="3"></line>
+          <line x1="20" y1="21" x2="20" y2="16"></line>
+          <line x1="20" y1="12" x2="20" y2="3"></line>
+          <line x1="1" y1="14" x2="7" y2="14"></line>
+          <line x1="9" y1="8" x2="15" y2="8"></line>
+          <line x1="17" y1="16" x2="23" y2="16"></line>
+        </svg>
+      </button>
+      <button type="button" class="btn-folder-action btn-folder-more" title="More folder actions" aria-label="More actions for ${safeName}" aria-haspopup="menu" aria-expanded="false">
+        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="1"></circle>
+          <circle cx="19" cy="12" r="1"></circle>
+          <circle cx="5" cy="12" r="1"></circle>
+        </svg>
+      </button>
+    </div>
+  `;
+
+  const selectBtn = row.querySelector(".chat-folder-select-btn");
+  selectBtn?.addEventListener("click", () => {
+    toggleFolderExpanded(folder.id);
+  });
+  selectBtn?.addEventListener("dblclick", (e) => {
+    e.stopPropagation();
+    startFolderInlineRename(folder.id);
+  });
+
+  const btnNewChatInFolder = row.querySelector(".btn-folder-new-chat");
+  btnNewChatInFolder?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    createNewChatSessionInFolder(folder.id);
+  });
+
+  const btnSettings = row.querySelector(".btn-folder-settings");
+  btnSettings?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openFolderSettingsDrawer(folder.id);
+  });
+
+  const btnMore = row.querySelector(".btn-folder-more");
+  btnMore?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openFolderActionsMenu(folder.id, btnMore, row);
+  });
+
+  node.appendChild(row);
+
+  if (isExpanded) {
+    const childFolders = childrenByParent.get(folder.id) || [];
+    const folderSessions = sessionsByFolder.get(folder.id) || [];
+    const childrenContainer = document.createElement("div");
+    childrenContainer.className = "chat-folder-children";
+    childrenContainer.setAttribute("role", "group");
+
+    for (const sub of childFolders) {
+      childrenContainer.appendChild(createChatFolderNodeElement(sub, depth + 1, ctx));
+    }
+    for (const sess of folderSessions) {
+      childrenContainer.appendChild(renderRow(sess));
+    }
+    if (childFolders.length === 0 && folderSessions.length === 0) {
+      const emptyEl = document.createElement("div");
+      emptyEl.className = "chat-folder-empty";
+      emptyEl.textContent = "Empty folder";
+      childrenContainer.appendChild(emptyEl);
+    }
+    node.appendChild(childrenContainer);
+  }
+
+  return node;
+}
+
 function renderChatHistorySidebar() {
   if (!chatHistoryList) return;
   if (typeof closeAllChatExportMenus === "function") closeAllChatExportMenus();
   chatHistoryList.innerHTML = "";
 
-  if (!chatSessions || chatSessions.length === 0) {
+  const foldersList =
+    typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
+  const sessionsList = Array.isArray(chatSessions) ? chatSessions : [];
+
+  if (sessionsList.length === 0 && foldersList.length === 0) {
     chatHistoryList.innerHTML = `<div class="chat-history-empty" style="padding: 16px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;">No saved conversations</div>`;
     return;
   }
 
-  const query = typeof chatHistorySearchQuery === "string" ? chatHistorySearchQuery : "";
+  const query = typeof chatHistorySearchQuery === "string" ? chatHistorySearchQuery.trim() : "";
+  const isSearching = query.length > 0;
+  const queryLower = query.toLowerCase();
+
   const filtered = typeof matchesChatSearch === "function"
-    ? chatSessions.filter(s => matchesChatSearch(s, query))
-    : chatSessions.slice();
-  if (filtered.length === 0) {
+    ? sessionsList.filter((s) => matchesChatSearch(s, query))
+    : sessionsList.slice();
+
+  const validFolderIds = new Set(foldersList.filter((f) => f && f.id).map((f) => f.id));
+  const folderById = new Map(foldersList.filter((f) => f && f.id).map((f) => [f.id, f]));
+
+  const visibleFolderIds = new Set();
+  const expandedSearchIds = new Set();
+
+  if (isSearching) {
+    for (const s of filtered) {
+      if (s && s.folderId && validFolderIds.has(s.folderId)) {
+        let cur = folderById.get(s.folderId);
+        const seen = new Set();
+        while (cur && !seen.has(cur.id)) {
+          seen.add(cur.id);
+          visibleFolderIds.add(cur.id);
+          expandedSearchIds.add(cur.id);
+          cur = cur.parentId && validFolderIds.has(cur.parentId) ? folderById.get(cur.parentId) : null;
+        }
+      }
+    }
+    for (const f of foldersList) {
+      if (f && typeof f.name === "string" && f.name.toLowerCase().includes(queryLower)) {
+        let cur = f;
+        const seen = new Set();
+        while (cur && !seen.has(cur.id)) {
+          seen.add(cur.id);
+          visibleFolderIds.add(cur.id);
+          if (cur.id !== f.id) expandedSearchIds.add(cur.id);
+          cur = cur.parentId && validFolderIds.has(cur.parentId) ? folderById.get(cur.parentId) : null;
+        }
+      }
+    }
+  } else {
+    for (const id of validFolderIds) visibleFolderIds.add(id);
+  }
+
+  if (filtered.length === 0 && visibleFolderIds.size === 0) {
     chatHistoryList.innerHTML = `<div class="chat-history-empty" style="padding: 16px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;">No matching conversations</div>`;
     return;
   }
@@ -8872,8 +10425,9 @@ function renderChatHistorySidebar() {
         return item;
       };
 
-  const pinnedSessions = filtered.filter(s => Boolean(s.pinned)).sort(sortFn);
-  const unpinnedSessions = filtered.filter(s => !Boolean(s.pinned)).sort(sortFn);
+  // 1. PINNED section (always visible at top regardless of assigned folderId)
+  const pinnedSessions = filtered.filter((s) => Boolean(s.pinned)).sort(sortFn);
+  const unpinnedSessions = filtered.filter((s) => !Boolean(s.pinned)).sort(sortFn);
 
   if (pinnedSessions.length > 0) {
     const pinnedHeader = document.createElement("div");
@@ -8882,23 +10436,121 @@ function renderChatHistorySidebar() {
     pinnedHeader.textContent = "Pinned";
     chatHistoryList.appendChild(pinnedHeader);
 
-    pinnedSessions.forEach(session => {
+    pinnedSessions.forEach((session) => {
       chatHistoryList.appendChild(renderRow(session));
     });
   }
 
-  if (unpinnedSessions.length > 0) {
-    if (pinnedSessions.length > 0) {
+  // 2. FOLDERS tree section
+  const visibleFolders = foldersList.filter((f) => f && visibleFolderIds.has(f.id));
+  if (visibleFolders.length > 0) {
+    const childrenByParent = new Map();
+    for (const f of visibleFolders) {
+      const pid = f.parentId && visibleFolderIds.has(f.parentId) ? f.parentId : null;
+      if (!childrenByParent.has(pid)) childrenByParent.set(pid, []);
+      childrenByParent.get(pid).push(f);
+    }
+
+    const sessionsByFolder = new Map();
+    for (const s of unpinnedSessions) {
+      if (s.folderId && visibleFolderIds.has(s.folderId)) {
+        if (!sessionsByFolder.has(s.folderId)) sessionsByFolder.set(s.folderId, []);
+        sessionsByFolder.get(s.folderId).push(s);
+      }
+    }
+
+    // Count all matching sessions (including pinned) assigned to each folder subtree
+    const directAllByFolder = new Map();
+    for (const s of filtered) {
+      if (s.folderId && validFolderIds.has(s.folderId)) {
+        directAllByFolder.set(s.folderId, (directAllByFolder.get(s.folderId) || 0) + 1);
+      }
+    }
+    const countByFolder = new Map();
+    function computeSubtreeCount(fid, visited = new Set()) {
+      if (countByFolder.has(fid)) return countByFolder.get(fid);
+      if (visited.has(fid)) return 0;
+      visited.add(fid);
+      let total = directAllByFolder.get(fid) || 0;
+      const kids = childrenByParent.get(fid) || [];
+      for (const kid of kids) {
+        total += computeSubtreeCount(kid.id, visited);
+      }
+      countByFolder.set(fid, total);
+      return total;
+    }
+    for (const f of visibleFolders) computeSubtreeCount(f.id);
+
+    const foldersHeader = document.createElement("div");
+    foldersHeader.className = "chat-history-group-header chat-history-drop-zone";
+    foldersHeader.dataset.group = "folders";
+    foldersHeader.textContent = "Folders";
+    if (typeof attachDropTargetHandlers === "function") {
+      attachDropTargetHandlers(foldersHeader, null);
+    }
+    chatHistoryList.appendChild(foldersHeader);
+
+    const rootFolders = childrenByParent.get(null) || [];
+    const ctx = {
+      childrenByParent,
+      sessionsByFolder,
+      countByFolder,
+      isSearching,
+      expandedSearchIds,
+      renderRow,
+    };
+    if (typeof createChatFolderNodeElement === "function") {
+      for (const rootFolder of rootFolders) {
+        chatHistoryList.appendChild(createChatFolderNodeElement(rootFolder, 1, ctx));
+      }
+    }
+  }
+
+  // 3. SAVED CHATS section (ungrouped unpinned sessions + drop zone to unfile)
+  const ungroupedSessions = unpinnedSessions.filter(
+    (s) => !s.folderId || !validFolderIds.has(s.folderId)
+  );
+
+  if (ungroupedSessions.length > 0 || visibleFolders.length > 0) {
+    if (pinnedSessions.length > 0 || visibleFolders.length > 0) {
       const savedHeader = document.createElement("div");
-      savedHeader.className = "chat-history-group-header";
+      savedHeader.className = "chat-history-group-header chat-history-drop-zone";
       savedHeader.dataset.group = "saved";
       savedHeader.textContent = "Saved Chats";
+      if (typeof attachDropTargetHandlers === "function") {
+        attachDropTargetHandlers(savedHeader, null);
+      }
       chatHistoryList.appendChild(savedHeader);
     }
 
-    unpinnedSessions.forEach(session => {
-      chatHistoryList.appendChild(renderRow(session));
-    });
+    if (visibleFolders.length > 0 && typeof document.createElement === "function") {
+      const savedDropWrap = document.createElement("div");
+      if (typeof savedDropWrap.appendChild === "function") {
+        savedDropWrap.className = "chat-history-drop-zone";
+        savedDropWrap.dataset.dropZone = "saved";
+        if (typeof attachDropTargetHandlers === "function") {
+          attachDropTargetHandlers(savedDropWrap, null);
+        }
+        ungroupedSessions.forEach((session) => {
+          savedDropWrap.appendChild(renderRow(session));
+        });
+        if (ungroupedSessions.length === 0 && !isSearching) {
+          const hint = document.createElement("div");
+          hint.className = "chat-folder-empty";
+          hint.textContent = "Drop chats here to unfile";
+          savedDropWrap.appendChild(hint);
+        }
+        chatHistoryList.appendChild(savedDropWrap);
+      } else {
+        ungroupedSessions.forEach((session) => {
+          chatHistoryList.appendChild(renderRow(session));
+        });
+      }
+    } else {
+      ungroupedSessions.forEach((session) => {
+        chatHistoryList.appendChild(renderRow(session));
+      });
+    }
   }
 }
 
@@ -29249,6 +30901,18 @@ function setupDesktopContextMenu() {
       closeShortcutsHelpModal();
       switchTab("chat");
       createNewChatSession();
+      return;
+    }
+
+    // 2c. New Chat Folder: Ctrl + Shift + N / Cmd + Shift + N
+    if (modKey && e.shiftKey && !e.altKey && (e.key === "n" || e.key === "N")) {
+      e.preventDefault();
+      closeCommandPalette();
+      closeShortcutsHelpModal();
+      switchTab("chat");
+      if (typeof createChatFolder === "function") {
+        createChatFolder({ startRename: true });
+      }
       return;
     }
 

@@ -137,16 +137,43 @@
     outline-offset: 2px;
   }
   .btn-new-chat {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
-    padding: 8px 12px;
+    gap: 6px;
+    padding: 8px 10px;
     font-size: var(--text-xs);
     font-weight: 600;
     border-radius: var(--radius-sm);
     cursor: pointer;
+  }
+  .btn-new-folder {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    min-width: 28px;
+    min-height: 28px;
+    flex-shrink: 0;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-muted);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    padding: 0;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  }
+  .btn-new-folder:hover {
+    background: var(--bg-card-hover);
+    border-color: var(--border-glow);
+    color: var(--text-main);
+  }
+  .btn-new-folder:focus-visible {
+    outline: 2px solid var(--text-main);
+    outline-offset: 2px;
   }
   .chat-history-title-row {
     display: flex;
@@ -311,7 +338,7 @@
   .chat-history-item:hover .chat-history-row-buttons,
   .chat-history-item:focus-within .chat-history-row-buttons,
   .chat-history-item.menu-open .chat-history-row-buttons {
-    max-width: 112px;
+    max-width: 136px;
     opacity: 1;
     pointer-events: auto;
   }
@@ -524,6 +551,369 @@
     border-left: none;
     opacity: 0;
     pointer-events: none;
+  }
+
+  /* Nested Chat Folders Tree & Drag-and-Drop */
+  .chat-history-drop-zone {
+    border-radius: var(--radius-sm);
+    transition: background 0.12s ease, border-color 0.12s ease;
+    border: 1px solid transparent;
+  }
+  .chat-history-drop-zone.drag-over {
+    background: var(--bg-card-hover);
+    border-color: var(--border-glow);
+  }
+  .chat-folder-node {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .chat-folder-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 0 4px 0 0;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    color: var(--text-muted);
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+    user-select: none;
+    min-width: 0;
+  }
+  .chat-folder-row:hover,
+  .chat-folder-row:focus-within,
+  .chat-folder-row.menu-open,
+  .chat-folder-row.settings-open {
+    background: var(--bg-card-hover);
+    color: var(--text-main);
+  }
+  .chat-folder-row.editing {
+    padding: 3px 4px;
+    background: transparent;
+  }
+  .chat-folder-row.dragging,
+  .chat-history-item.dragging {
+    opacity: 0.45;
+  }
+  .chat-folder-row.drag-over {
+    background: var(--bg-elevated);
+    border-color: var(--text-main);
+    color: var(--text-main);
+  }
+  .chat-folder-row.drag-invalid {
+    border-color: var(--border-subtle);
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .chat-folder-select-btn {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex: 1;
+    min-width: 0;
+    padding: 6px 6px;
+    background: transparent;
+    border: none;
+    color: inherit;
+    font: inherit;
+    font-size: var(--text-xs);
+    text-align: left;
+    cursor: pointer;
+    border-radius: var(--radius-sm);
+  }
+  .chat-folder-select-btn:focus-visible {
+    outline: 2px solid var(--text-main);
+    outline-offset: -1px;
+  }
+  .chat-folder-chevron {
+    width: 11px;
+    height: 11px;
+    flex-shrink: 0;
+    color: var(--text-dim);
+    transition: transform 0.14s ease;
+  }
+  .chat-folder-row.expanded .chat-folder-chevron {
+    transform: rotate(90deg);
+  }
+  .chat-folder-icon {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+    color: var(--text-dim);
+  }
+  .chat-folder-row:hover .chat-folder-icon,
+  .chat-folder-row.expanded .chat-folder-icon {
+    color: var(--text-main);
+  }
+  .chat-folder-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+    min-width: 0;
+  }
+  .chat-folder-count {
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    color: var(--text-dim);
+    flex-shrink: 0;
+    margin-left: 2px;
+  }
+  .chat-folder-defaults-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    flex-shrink: 0;
+  }
+  .chat-folder-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    max-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+    flex-shrink: 0;
+    transition: max-width 0.14s ease, opacity 0.12s ease;
+  }
+  .chat-folder-row:hover .chat-folder-actions,
+  .chat-folder-row:focus-within .chat-folder-actions,
+  .chat-folder-row.menu-open .chat-folder-actions,
+  .chat-folder-row.settings-open .chat-folder-actions {
+    max-width: 78px;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .btn-folder-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    min-width: 24px;
+    min-height: 24px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+    padding: 0;
+    border-radius: var(--radius-xs);
+    flex-shrink: 0;
+    transition: color 0.12s ease, background 0.12s ease;
+  }
+  .btn-folder-action:hover {
+    color: var(--text-main);
+    background: var(--bg-elevated);
+  }
+  .btn-folder-action:focus-visible {
+    outline: 2px solid var(--text-main);
+    outline-offset: -1px;
+    color: var(--text-main);
+    background: var(--bg-elevated);
+  }
+  .chat-folder-children {
+    margin-left: 11px;
+    padding-left: 8px;
+    border-left: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-top: 2px;
+    margin-bottom: 2px;
+  }
+  .chat-folder-empty {
+    font-size: var(--text-2xs);
+    color: var(--text-dim);
+    padding: 4px 8px;
+    font-style: italic;
+  }
+
+  /* Folder & Move-to-Folder Floating Menus */
+  .chat-folder-menu {
+    position: fixed;
+    z-index: 1200;
+    min-width: 184px;
+    max-width: 240px;
+    max-height: 280px;
+    overflow-y: auto;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-control);
+    border-radius: var(--radius-sm);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .chat-folder-menu-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 8px;
+    background: transparent;
+    border: none;
+    border-radius: var(--radius-xs);
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    text-align: left;
+    cursor: pointer;
+    min-height: 28px;
+  }
+  .chat-folder-menu-item:hover,
+  .chat-folder-menu-item:focus-visible {
+    background: var(--bg-card-hover);
+    color: var(--text-main);
+  }
+  .chat-folder-menu-item:focus-visible {
+    outline: 2px solid var(--text-main);
+    outline-offset: -1px;
+  }
+  .chat-folder-menu-item.danger {
+    color: var(--text-muted);
+  }
+  .chat-folder-menu-item.danger:hover {
+    color: var(--text-main);
+    background: var(--bg-active);
+  }
+  .chat-folder-menu-item[disabled] {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .chat-folder-menu-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .chat-folder-menu-check {
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    color: var(--text-main);
+    flex-shrink: 0;
+  }
+  .chat-folder-menu-divider {
+    height: 1px;
+    background: var(--border-subtle);
+    margin: 3px 4px;
+  }
+
+  /* Collapsible Right-Side Folder Settings Drawer */
+  .folder-settings-drawer {
+    width: 316px;
+    min-width: 316px;
+    max-width: 316px;
+    height: 100%;
+    background: var(--bg-surface);
+    border-left: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    flex-shrink: 0;
+    transition: width 0.2s ease, min-width 0.2s ease, max-width 0.2s ease, opacity 0.18s ease;
+    z-index: 12;
+  }
+  .folder-settings-drawer.collapsed {
+    width: 0;
+    min-width: 0;
+    max-width: 0;
+    border-left: none;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .folder-settings-header {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .folder-settings-title {
+    font-size: var(--text-xs);
+    font-weight: 600;
+    color: var(--text-main);
+    letter-spacing: -0.01em;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .folder-settings-body {
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    overflow-y: auto;
+    flex: 1;
+    min-height: 0;
+  }
+  .folder-settings-input {
+    width: 100%;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 7px 10px;
+    font-size: var(--text-xs);
+    color: var(--text-main);
+    box-sizing: border-box;
+  }
+  .folder-settings-input:focus {
+    border-color: var(--border-glow);
+  }
+  .folder-settings-reset-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .folder-settings-rag-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    max-height: 160px;
+    overflow-y: auto;
+  }
+  .folder-settings-rag-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+  }
+  .folder-settings-rag-item input[type="checkbox"] {
+    accent-color: var(--text-main);
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    flex-shrink: 0;
+  }
+  .folder-settings-rag-empty {
+    font-size: var(--text-xs);
+    color: var(--text-dim);
+  }
+  .folder-settings-footer {
+    padding: 12px 16px;
+    border-top: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    flex-shrink: 0;
   }
   .params-inspector-header {
     padding: 12px 16px;
