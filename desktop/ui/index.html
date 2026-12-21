@@ -108,7 +108,7 @@
 
       <div class="sidebar-footer">
         <!-- Engine Health Popover (anchored above Engine Ready button) -->
-        <div class="engine-health-popover hidden" id="engine-health-popover" role="dialog" aria-label="Engine Health">
+        <div class="engine-health-popover hidden" id="engine-health-popover" role="dialog" aria-label="Engine Health" aria-hidden="true" inert>
           <div class="engine-popover-header">
             <span class="engine-popover-title">Engine Health</span>
             <span class="engine-popover-badge online" id="popover-health-badge">
@@ -192,7 +192,7 @@
                   </span>
                   <svg class="cmd-chevron" aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
                 </button>
-                <div class="custom-model-menu is-unified-popover hidden" id="custom-model-menu" role="dialog" aria-label="Model selector and memory readiness" hidden>
+                <div class="custom-model-menu is-unified-popover hidden" id="custom-model-menu" role="dialog" aria-label="Model selector and memory readiness" aria-hidden="true" hidden inert>
                   <div class="cmd-popover-col cmd-popover-models-col" id="cmd-models-col" role="menu" aria-label="AI Model and Strategy Selector"></div>
                   <div class="cmd-popover-col cmd-popover-memory-col" id="cmd-memory-col">
                     <div class="cmd-memory-top">
@@ -215,7 +215,7 @@
                         <span class="cmd-mem-engines-label">Resident Engines:</span>
                         <span class="cmd-mem-engines-val" id="popover-mem-engines-val">Idle (none resident)</span>
                       </div>
-                      <div id="mem-pop-engines-list" class="mem-pop-engines-list"></div>
+                      <div id="mem-pop-engines-list" class="mem-pop-engines-list" tabindex="0" role="region" aria-label="Resident local engines"></div>
                       <div class="cmd-mem-apps-wrap hidden" id="popover-mem-apps-wrap">
                         <div class="cmd-mem-apps-label">Top Memory Apps:</div>
                         <div class="cmd-mem-apps-list" id="popover-mem-apps-list"></div>
@@ -279,7 +279,7 @@
               <span class="pulse-indicator" id="header-update-pulse"></span>
               <span id="header-update-text">HUGUR Update (0%)</span>
             </button>
-            <button type="button" id="btn-theme-mode-toggle" class="theme-toggle-btn" title="Toggle Light / Dark Workstation Mode (Ctrl+Shift+L)">
+            <button type="button" id="btn-theme-mode-toggle" class="theme-toggle-btn" title="Toggle Light / Dark Workstation Mode (Ctrl+Shift+D)">
               <svg class="theme-icon icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
               <svg class="theme-icon icon-sun hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
               <span id="theme-mode-text" class="theme-mode-text">Dark</span>
@@ -311,7 +311,7 @@
             <span id="rt-load-progress-text" class="rt-progress-text">0%</span>
           </div>
 
-          <button type="button" id="rt-vram-gauge-btn" class="rt-vram-gauge-btn" title="Click to toggle VRAM &amp; Engine Inspector drawer">
+          <button type="button" id="rt-vram-gauge-btn" class="rt-vram-gauge-btn" aria-expanded="false" aria-controls="vram-inspector-drawer" title="Click to toggle VRAM &amp; Engine Inspector drawer">
             <span class="rt-vram-track" aria-hidden="true">
               <span id="rt-vram-fill" class="rt-vram-fill" style="width: 0%;"></span>
             </span>
@@ -434,7 +434,7 @@
                   <span>Docs (<span id="documents-active-count-badge">0</span>)</span>
                 </button>
                 <div class="chat-header-actions flex-center-gap">
-                  <button type="button" id="btn-toggle-params-inspector" class="btn-msg-action btn-toggle-params" aria-pressed="false" aria-controls="chat-params-inspector" title="Toggle per-chat Inference Parameters Inspector">
+                  <button type="button" id="btn-toggle-params-inspector" class="btn-msg-action btn-toggle-params" aria-expanded="false" aria-controls="chat-params-inspector" title="Toggle per-chat Inference Parameters Inspector">
                     <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
                     <span>Params</span>
                     <span class="params-active-dot hidden" id="params-active-dot" aria-hidden="true"></span>
@@ -450,7 +450,7 @@
                       <span class="chat-options-badge hidden" id="chat-options-badge">0</span>
                     </button>
 
-                    <div id="chat-options-popover" class="chat-options-popover hidden" role="dialog" aria-label="Chat Options">
+                    <div id="chat-options-popover" class="chat-options-popover hidden" role="dialog" aria-label="Chat Options" aria-hidden="true" inert>
                       <!-- Group 1: Grounding -->
                       <div class="chat-options-section">
                         <div class="chat-options-section-title">Grounding</div>
@@ -550,8 +550,8 @@
                   <div class="zero-key-banner-actions" id="inline-setup-actions">
                     <button type="button" id="btn-banner-setup-local" class="btn btn-primary btn-xs zero-key-btn-primary">Set Up Local AI</button>
                     <div class="zero-key-provider-wrap">
-                      <button type="button" id="btn-banner-switch-provider" class="btn btn-secondary btn-xs zero-key-btn-secondary" aria-haspopup="menu" aria-expanded="false">Switch Provider</button>
-                      <div id="zero-key-provider-popover" class="zero-key-provider-popover hidden" role="menu" aria-label="Switch Zero-Key Cloud Provider"></div>
+                      <button type="button" id="btn-banner-switch-provider" class="btn btn-secondary btn-xs zero-key-btn-secondary" aria-haspopup="menu" aria-expanded="false" aria-controls="zero-key-provider-popover">Switch Provider</button>
+                      <div id="zero-key-provider-popover" class="zero-key-provider-popover hidden" role="menu" aria-label="Switch Zero-Key Cloud Provider" aria-hidden="true" inert></div>
                     </div>
                     <button type="button" id="btn-banner-dismiss" class="zero-key-banner-dismiss" title="Dismiss banner" aria-label="Dismiss setup banner">
                       <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
@@ -712,7 +712,7 @@
                 <div class="composer-context-track" role="progressbar" aria-label="Context window usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="composer-context-track">
                   <div id="composer-context-fill" class="composer-context-fill" style="width: 0%;"></div>
                 </div>
-                <div id="composer-context-popover" class="composer-context-popover hidden" role="region" aria-label="Context window breakdown">
+                <div id="composer-context-popover" class="composer-context-popover hidden" role="region" aria-label="Context window breakdown" aria-hidden="true" tabindex="-1" inert>
                   <div class="composer-context-popover-header">
                     <span class="composer-context-popover-title">Context Window Breakdown</span>
                     <span id="composer-context-popover-meta" class="composer-context-popover-meta"></span>
@@ -750,7 +750,7 @@
                 </div><!-- /.chat-main-column -->
 
                 <!-- Collapsible Right-Side Inference Parameters Inspector -->
-                <aside id="chat-params-inspector" class="chat-params-inspector collapsed" aria-label="Inference Parameters" aria-hidden="true">
+                <aside id="chat-params-inspector" class="chat-params-inspector collapsed" aria-label="Inference Parameters" aria-hidden="true" inert>
                   <div class="params-inspector-header">
                     <h2 class="params-inspector-title">Inference Parameters</h2>
                     <div class="params-inspector-header-actions">
@@ -784,7 +784,7 @@
                       <label class="params-label" for="chat-param-max-tokens">Max Tokens</label>
                       <div class="params-inline-controls">
                         <input type="number" id="chat-param-max-tokens" class="params-number-input" min="1" max="131072" step="64" placeholder="Auto" />
-                        <button type="button" id="btn-chat-param-max-tokens-auto" class="btn-params-auto active" title="Use adaptive Auto max tokens">Auto</button>
+                        <button type="button" id="btn-chat-param-max-tokens-auto" class="btn-params-auto active" aria-pressed="true" title="Use adaptive Auto max tokens">Auto</button>
                       </div>
                     </div>
 
@@ -2839,7 +2839,7 @@
                       <div class="office-progress-fill" id="office-overall-bar-fill" style="width: 0%;"></div>
                     </div>
                   </div>
-                  <button type="button" class="btn btn-secondary btn-xs" id="btn-office-hire-agent" title="Hire a new specialist onto the Org Chart">+ Hire Specialist</button>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-office-hire-agent" aria-expanded="false" aria-controls="office-hire-drawer" title="Hire a new specialist onto the Org Chart">+ Hire Specialist</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-office-preview-web" title="Open live web preview or index.html in browser">Preview Web App</button>
                   <button type="button" class="btn btn-secondary btn-xs hidden" id="btn-office-cancel-run" title="Stop active sprint">Stop</button>
                 </div>
@@ -2859,7 +2859,7 @@
               </div>
 
               <!-- Inline Hire Specialist Drawer (Collapsed by default) -->
-              <div class="office-hire-drawer hidden" id="office-hire-drawer">
+              <div class="office-hire-drawer hidden" id="office-hire-drawer" aria-hidden="true" inert>
                 <div class="office-hire-catalog" id="office-hire-catalog">
                   <div class="office-hire-catalog-toolbar">
                     <input type="text" id="hire-catalog-search" class="input-text" aria-label="Search specialist catalog roles" placeholder="Search 165 catalog roles (e.g. security, frontend, @ai-generated-code-auditor)..." autocomplete="off" />
@@ -3163,7 +3163,7 @@
 
       </main>
       <!-- Persistent Collapsible Right-Side Security & Verification Drawer -->
-      <aside id="security-verification-drawer" class="security-drawer collapsed" aria-label="Security &amp; Verification Drawer">
+      <aside id="security-verification-drawer" class="security-drawer collapsed" aria-label="Security &amp; Verification Drawer" aria-hidden="true" inert>
         <div class="sd-header">
           <div class="sd-header-title">
             <svg class="sd-shield-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -3223,10 +3223,10 @@
               <table class="sd-mcp-table" aria-label="MCP Policy Matrix">
                 <thead>
                   <tr>
-                    <th>SERVER</th>
-                    <th class="sd-col-center">ENABLED</th>
-                    <th class="sd-col-center">READ-ONLY</th>
-                    <th class="sd-col-center">LOCKDOWN</th>
+                    <th scope="col">SERVER</th>
+                    <th scope="col" class="sd-col-center">ENABLED</th>
+                    <th scope="col" class="sd-col-center">READ-ONLY</th>
+                    <th scope="col" class="sd-col-center">LOCKDOWN</th>
                   </tr>
                 </thead>
                 <tbody id="sd-mcp-matrix-body">
@@ -3241,8 +3241,8 @@
       </aside>
 
       <!-- Collapsible Right-Side VRAM & Engine Inspector Drawer -->
-      <aside id="vram-inspector-drawer" class="vram-inspector-drawer hidden" aria-label="VRAM and Engine Inspector">
-        <div class="vram-drawer-scroll">
+      <aside id="vram-inspector-drawer" class="vram-inspector-drawer hidden" aria-label="VRAM and Engine Inspector" aria-hidden="true" inert>
+        <div class="vram-drawer-scroll" tabindex="0" role="region" aria-label="VRAM and engine details">
           <div class="vram-drawer-header">
             <h2 class="vram-drawer-title">VRAM &amp; Engine Inspector</h2>
             <button type="button" id="btn-vram-inspector-close" class="vram-drawer-close" title="Collapse Inspector" aria-label="Collapse Inspector">
@@ -3290,7 +3290,7 @@
       </div>
 
       <!-- Global Collapsible Bottom Developer Log Drawer -->
-      <section class="developer-log-drawer hidden" id="developer-log-drawer" aria-label="Developer Logs Drawer">
+      <section class="developer-log-drawer hidden" id="developer-log-drawer" aria-label="Developer Logs Drawer" aria-hidden="true" inert>
         <div class="log-drawer-toolbar">
           <div class="log-drawer-toolbar-left">
             <div class="log-drawer-title-group">
@@ -3298,15 +3298,15 @@
               <span class="log-drawer-title" id="log-drawer-title">Developer Logs · Live</span>
             </div>
             <div class="log-filter-group" role="group" aria-label="Log Level Filters">
-              <button type="button" class="log-filter-btn active" data-log-filter="ALL">ALL</button>
-              <button type="button" class="log-filter-btn" data-log-filter="INFO">INFO</button>
-              <button type="button" class="log-filter-btn warn" data-log-filter="WARN">WARN</button>
-              <button type="button" class="log-filter-btn error" data-log-filter="ERROR">ERROR</button>
+              <button type="button" class="log-filter-btn active" data-log-filter="ALL" aria-pressed="true">ALL</button>
+              <button type="button" class="log-filter-btn" data-log-filter="INFO" aria-pressed="false">INFO</button>
+              <button type="button" class="log-filter-btn warn" data-log-filter="WARN" aria-pressed="false">WARN</button>
+              <button type="button" class="log-filter-btn error" data-log-filter="ERROR" aria-pressed="false">ERROR</button>
             </div>
             <input type="text" class="log-search-input" id="log-search-input" placeholder="Filter logs..." aria-label="Filter logs" />
           </div>
           <div class="log-drawer-toolbar-right">
-            <button type="button" class="log-toolbar-btn" id="log-pause-btn" title="Toggle live auto-scroll">Pause</button>
+            <button type="button" class="log-toolbar-btn" id="log-pause-btn" aria-pressed="false" title="Toggle live auto-scroll">Pause</button>
             <button type="button" class="log-toolbar-btn" id="log-copy-btn" title="Copy visible logs to clipboard">Copy Logs</button>
             <button type="button" class="log-toolbar-btn" id="log-clear-btn" title="Clear log display">Clear</button>
             <button type="button" class="log-toolbar-close" id="log-close-btn" title="Close Developer Logs" aria-label="Close Developer Logs">
@@ -3314,7 +3314,7 @@
             </button>
           </div>
         </div>
-        <div class="log-stream-body" id="log-stream-body" role="log" aria-live="polite">
+        <div class="log-stream-body" id="log-stream-body" role="log" aria-live="polite" tabindex="0" aria-label="Developer log stream">
           <div class="log-empty-state">Connecting to live bridge log stream...</div>
         </div>
       </section>

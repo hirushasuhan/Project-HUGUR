@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T106`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T109`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -405,6 +405,15 @@ Residual: the published beta.4 archive remains affected. Beta.5 has a separately
 - **Elevation of privilege:** No new privilege is granted. The Python fallback has its existing boundary scope, and Rust parity claims must not be made for beta.5 installed slots.
 
 Residual: beta.5 remains published with this limitation. Verify the beta.6 candidate in an extracted installed-like slot with the packaged Rust binary before publication.
+
+### T109 — Shared `DisclosureOverlayController`, non-modal drawer/popover `inert` & Escape focus boundaries (B1)
+
+- **Spoofing:** Collapsed non-modal drawers or popovers that expose focusable descendants under `aria-hidden="true"` or leave stale `aria-expanded` / `aria-pressed` states could mislead assistive-technology users into activating hidden controls or misreading security/toggle states. `DisclosureOverlayController` in `desktop/ui/app.js` enforces synchronized `inert` and `aria-hidden` attributes on all ten non-modal surfaces, synchronizes `aria-expanded` / `aria-controls` across all triggers, syncs `aria-pressed` via `AriaTabController.syncAriaPressed`, and routes `#sd-pending-list` approval additions through `desktop/ui/a11y_live.js` (`textContent`-only).
+- **Tampering:** Uncoordinated Escape or outside-click listeners across non-modal popovers could interfere with higher-priority confirmation or consent modal dialogs (e.g., `#online-consent-modal`, `#pai-dialog-modal`). `DisclosureOverlayController` yields Escape handling whenever any `.modal-backdrop`, `#chat-interactive-dock`, `#hugur-mcp-app-drawer`, or `#desktop-context-menu` is active, and restricts outside-click dismissal to transient popovers while keeping docked drawers non-blocking.
+- **Repudiation:** Client-side focus transitions and drawer toggles are local UI state and are not written to a tamper-proof audit log; security approval decisions themselves remain auditable on the bridge server.
+- **Information disclosure:** No new network routes, storage sinks, or credential access paths are introduced; `#sd-pending-list` live announcements render strictly via `textContent` under `script-src 'self'` CSP.
+- **Denial of service:** Removing or hiding focused controls during dynamic re-renders (`renderResidentModelsList`, `#btn-header-eject-model`, `selectHireCatalogAgent`, `syncChatOptionsUI`) could strand keyboard focus on `document.body` and disrupt keyboard workflows. `DisclosureOverlayController.recoverFocus` deterministically moves focus to a visible neighbor or container fallback; `#zero-key-provider-popover` delegates keyboard navigation to `window.HugurKeyboardMenu.createCompositeMenuController`; scrollable regions (`#log-stream-body`, `#mem-pop-engines-list`, `.vram-drawer-scroll`) are keyboard-focusable (`tabindex="0"`). Verified by `tests/test_desktop_disclosure_overlay_a11y.py` (including failing negative controls for missing `inert` and unrecovered `document.body` focus drops).
+- **Elevation of privilege:** No new privilege boundary or backend capability is granted; modal confirmation gates (`showPaiConfirm`, `#online-consent-modal`) remain strictly higher priority than non-modal disclosure surfaces. Residual: browser-level `inert` enforcement relies on modern Chromium/WebView2 support, and dynamically injected third-party content outside registered panels is not automatically enrolled in `DisclosureOverlayController`.
 
 ## 4. Feature-Change Sync Protocol
 

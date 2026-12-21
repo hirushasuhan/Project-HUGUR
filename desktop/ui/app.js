@@ -4647,8 +4647,8 @@ function renderChatAttachmentsTray() {
 
       const modeToggleHtml = showModeToggle ? `
         <div class="aid-mode-toggle" role="group" aria-label="Context fit mode for ${escapeHtml(att.name)}">
-          <button type="button" class="aid-mode-btn ${isAutoChunk ? "active" : ""}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="auto_chunk">Auto-Chunk</button>
-          <button type="button" class="aid-mode-btn ${!isAutoChunk ? "active" : ""}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="inline">Inline</button>
+          <button type="button" class="aid-mode-btn ${isAutoChunk ? "active" : ""}" aria-pressed="${isAutoChunk ? "true" : "false"}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="auto_chunk">Auto-Chunk</button>
+          <button type="button" class="aid-mode-btn ${!isAutoChunk ? "active" : ""}" aria-pressed="${!isAutoChunk ? "true" : "false"}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="inline">Inline</button>
         </div>
       ` : "";
 
@@ -4712,6 +4712,13 @@ function renderChatAttachmentsTray() {
   }
 
   chatAttachmentsTray.innerHTML = dockHtml + colHtml;
+
+  if (typeof AriaTabController !== "undefined" && typeof AriaTabController.syncAriaPressed === "function") {
+    chatAttachmentsTray.querySelectorAll(".aid-mode-toggle").forEach((group) => {
+      const modeBtns = group.querySelectorAll(".aid-mode-btn");
+      AriaTabController.syncAriaPressed(modeBtns, (btn) => btn.classList.contains("active"));
+    });
+  }
 
   if (atts.length > 0 && typeof hydrateAttachmentThumbnailsInContainer === "function") {
     hydrateAttachmentThumbnailsInContainer(chatAttachmentsTray, atts);
@@ -4996,7 +5003,14 @@ function syncParamsInspectorFromSession(session) {
   if (topPSlider) topPSlider.value = p.top_p.toFixed(2);
   if (topPVal) topPVal.textContent = p.top_p.toFixed(2);
   if (maxTokInput) maxTokInput.value = p.max_tokens !== null ? String(p.max_tokens) : "";
-  if (maxTokAutoBtn) maxTokAutoBtn.classList.toggle("active", p.max_tokens === null);
+  if (maxTokAutoBtn) {
+    if (typeof AriaTabController !== "undefined" && typeof AriaTabController.syncAriaPressed === "function") {
+      AriaTabController.syncAriaPressed([maxTokAutoBtn], () => p.max_tokens === null);
+    } else {
+      maxTokAutoBtn.classList.toggle("active", p.max_tokens === null);
+      maxTokAutoBtn.setAttribute("aria-pressed", p.max_tokens === null ? "true" : "false");
+    }
+  }
   if (ctxSelect) {
     const valStr = p.num_ctx !== null ? String(p.num_ctx) : "";
     if (valStr && !Array.from(ctxSelect.options).some(o => o.value === valStr)) {
@@ -5022,15 +5036,30 @@ function persistActiveSessionInferenceParams(partialUpdate) {
   return merged;
 }
 
-function setParamsInspectorOpen(isOpen) {
+function setParamsInspectorOpen(isOpen, opts = {}) {
   const inspector = document.getElementById("chat-params-inspector");
   const toggleBtn = document.getElementById("btn-toggle-params-inspector");
   if (!inspector) return;
-  inspector.classList.toggle("collapsed", !isOpen);
-  inspector.setAttribute("aria-hidden", String(!isOpen));
+  const open = Boolean(isOpen);
+  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("chat-params-inspector")) {
+    if (open) {
+      DisclosureOverlayController.open("chat-params-inspector", opts);
+    } else {
+      DisclosureOverlayController.close("chat-params-inspector", opts);
+    }
+    return;
+  }
+  inspector.classList.toggle("collapsed", !open);
+  inspector.setAttribute("aria-hidden", String(!open));
+  try { inspector.inert = !open; } catch (_) {}
+  if (open) {
+    inspector.removeAttribute("inert");
+  } else {
+    inspector.setAttribute("inert", "");
+  }
   if (toggleBtn) {
-    toggleBtn.setAttribute("aria-pressed", String(isOpen));
-    toggleBtn.classList.toggle("active", isOpen);
+    toggleBtn.setAttribute("aria-expanded", String(open));
+    toggleBtn.classList.toggle("active", open);
   }
 }
 
@@ -5048,17 +5077,29 @@ function initChatParamsInspector() {
   const maxTokAutoBtn = document.getElementById("btn-chat-param-max-tokens-auto");
   const ctxSelect = document.getElementById("chat-param-num-ctx");
 
+  if (typeof DisclosureOverlayController !== "undefined") {
+    DisclosureOverlayController.register("chat-params-inspector", {
+      panel: "#chat-params-inspector",
+      triggers: ["#btn-toggle-params-inspector"],
+      hiddenClass: "collapsed",
+      activeClassOnTrigger: "active",
+      initialFocus: "#chat-param-system-prompt",
+      closeOnOutsideClick: false,
+      closeOnEscape: true,
+    });
+  }
+
   // Always start collapsed by default for a clean chat workspace
-  setParamsInspectorOpen(false);
+  setParamsInspectorOpen(false, { restoreFocus: false });
   syncParamsInspectorFromSession(getActiveSessionObj());
 
   toggleBtn?.addEventListener("click", () => {
     const isCollapsed = inspector?.classList.contains("collapsed");
-    setParamsInspectorOpen(Boolean(isCollapsed));
+    setParamsInspectorOpen(Boolean(isCollapsed), { trigger: toggleBtn });
   });
 
   closeBtn?.addEventListener("click", () => {
-    setParamsInspectorOpen(false);
+    setParamsInspectorOpen(false, { restoreFocus: true });
   });
 
   sysInput?.addEventListener("input", () => {
@@ -5075,11 +5116,21 @@ function initChatParamsInspector() {
     if (topPVal) topPVal.textContent = next.top_p.toFixed(2);
   });
 
+  const syncMaxTokensAutoPressed = (isAuto) => {
+    if (!maxTokAutoBtn) return;
+    if (typeof AriaTabController !== "undefined" && typeof AriaTabController.syncAriaPressed === "function") {
+      AriaTabController.syncAriaPressed([maxTokAutoBtn], () => Boolean(isAuto));
+    } else {
+      maxTokAutoBtn.classList.toggle("active", Boolean(isAuto));
+      maxTokAutoBtn.setAttribute("aria-pressed", isAuto ? "true" : "false");
+    }
+  };
+
   const handleMaxTokensUpdate = (strictClean = false) => {
     const raw = (maxTokInput?.value || "").trim();
     if (!raw) {
       persistActiveSessionInferenceParams({ max_tokens: null });
-      maxTokAutoBtn?.classList.add("active");
+      syncMaxTokensAutoPressed(true);
       return;
     }
     const parsed = parseInt(raw, 10);
@@ -5089,11 +5140,11 @@ function initChatParamsInspector() {
       if (strictClean && maxTokInput && String(clamped) !== raw) {
         maxTokInput.value = String(clamped);
       }
-      maxTokAutoBtn?.classList.remove("active");
+      syncMaxTokensAutoPressed(false);
     } else if (strictClean) {
       if (maxTokInput) maxTokInput.value = "";
       persistActiveSessionInferenceParams({ max_tokens: null });
-      maxTokAutoBtn?.classList.add("active");
+      syncMaxTokensAutoPressed(true);
     }
   };
 
@@ -5103,7 +5154,7 @@ function initChatParamsInspector() {
   maxTokAutoBtn?.addEventListener("click", () => {
     if (maxTokInput) maxTokInput.value = "";
     persistActiveSessionInferenceParams({ max_tokens: null });
-    maxTokAutoBtn.classList.add("active");
+    syncMaxTokensAutoPressed(true);
   });
 
   ctxSelect?.addEventListener("change", () => {
@@ -12286,14 +12337,29 @@ function formatContextSectionLabel(rawKey) {
   return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
 }
 
-function setComposerContextPopoverOpen(open) {
+function setComposerContextPopoverOpen(open, opts) {
   const bar = document.getElementById("composer-context-bar");
   const popover = document.getElementById("composer-context-popover");
   const btnSummary = document.getElementById("btn-composer-context-summary");
   const btnToggle = document.getElementById("btn-composer-context-breakdown");
   if (!bar || !popover) return;
   const shouldOpen = !!open;
+  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("composer-context-popover")) {
+    if (shouldOpen) {
+      DisclosureOverlayController.open("composer-context-popover", opts || {});
+    } else {
+      DisclosureOverlayController.close("composer-context-popover", opts || {});
+    }
+    return;
+  }
   popover.classList.toggle("hidden", !shouldOpen);
+  popover.setAttribute("aria-hidden", String(!shouldOpen));
+  try { popover.inert = !shouldOpen; } catch (_) {}
+  if (shouldOpen) {
+    if (typeof popover.removeAttribute === "function") popover.removeAttribute("inert");
+  } else {
+    popover.setAttribute("inert", "");
+  }
   bar.classList.toggle("popover-open", shouldOpen);
   if (btnSummary) btnSummary.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
   if (btnToggle) btnToggle.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
@@ -12307,28 +12373,33 @@ function initComposerContextBarEvents() {
   if (!bar) return;
   composerContextBarEventsBound = true;
 
+  if (typeof DisclosureOverlayController !== "undefined") {
+    DisclosureOverlayController.register("composer-context-popover", {
+      panel: "#composer-context-popover",
+      triggers: ["#btn-composer-context-summary", "#btn-composer-context-breakdown"],
+      hiddenClass: "hidden",
+      closeOnOutsideClick: true,
+      outsideClickContainer: "#composer-context-bar",
+      closeOnEscape: true,
+      onOpen: () => {
+        const b = document.getElementById("composer-context-bar");
+        if (b) b.classList.add("popover-open");
+      },
+      onClose: () => {
+        const b = document.getElementById("composer-context-bar");
+        if (b) b.classList.remove("popover-open");
+      },
+    });
+  }
+
   const toggleHandler = (e) => {
     e.stopPropagation();
     const popover = document.getElementById("composer-context-popover");
     if (!popover) return;
-    setComposerContextPopoverOpen(popover.classList.contains("hidden"));
+    setComposerContextPopoverOpen(popover.classList.contains("hidden"), { trigger: e.currentTarget });
   };
   if (btnSummary) btnSummary.addEventListener("click", toggleHandler);
   if (btnToggle) btnToggle.addEventListener("click", toggleHandler);
-
-  document.addEventListener("click", (e) => {
-    const popover = document.getElementById("composer-context-popover");
-    if (!popover || popover.classList.contains("hidden")) return;
-    if (!bar.contains(e.target)) {
-      setComposerContextPopoverOpen(false);
-    }
-  });
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      setComposerContextPopoverOpen(false);
-    }
-  });
 }
 
 function updateComposerContextBar(ctxTelemetry) {
@@ -12338,14 +12409,14 @@ function updateComposerContextBar(ctxTelemetry) {
 
   if (!ctxTelemetry || typeof ctxTelemetry !== "object") {
     bar.classList.add("hidden");
-    setComposerContextPopoverOpen(false);
+    setComposerContextPopoverOpen(false, { restoreFocus: false });
     return;
   }
 
   const numCtx = Number(ctxTelemetry.num_ctx);
   if (!Number.isFinite(numCtx) || numCtx <= 0) {
     bar.classList.add("hidden");
-    setComposerContextPopoverOpen(false);
+    setComposerContextPopoverOpen(false, { restoreFocus: false });
     return;
   }
 
@@ -13796,6 +13867,7 @@ const TrustStateStore = {
   highlightedActionId: null,
   highlightedMcpServer: null,
   _initialized: false,
+  _announcedPendingIds: new Set(),
 
   isPending(actionId) {
     return this.pendingActions.has(String(actionId || ""));
@@ -13805,18 +13877,71 @@ const TrustStateStore = {
     return this.resolvedActions.get(String(actionId || "")) || null;
   },
 
+  announcePendingApprovals(pendingArr) {
+    const list = Array.isArray(pendingArr) ? pendingArr : [];
+    const activeIds = new Set(list.map((item) => String(item && item.action_id ? item.action_id : "")));
+    for (const prevId of Array.from(this._announcedPendingIds)) {
+      if (!activeIds.has(prevId)) {
+        this._announcedPendingIds.delete(prevId);
+      }
+    }
+    const newlyAdded = [];
+    for (const item of list) {
+      const id = String(item && item.action_id ? item.action_id : "");
+      if (!id || this._announcedPendingIds.has(id)) continue;
+      this._announcedPendingIds.add(id);
+      newlyAdded.push(item);
+    }
+    if (newlyAdded.length === 0) return;
+    if (typeof window !== "undefined" && window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+      if (newlyAdded.length === 1) {
+        const item = newlyAdded[0];
+        const spec = item.spec || {};
+        const label = spec.command || item.step_description || item.app || "Action requires approval";
+        window.HugurA11y.announceStatus(
+          `Security approval pending: ${label}. ${list.length} pending in Security Drawer.`
+        );
+      } else {
+        window.HugurA11y.announceStatus(
+          `${newlyAdded.length} new security approvals pending. ${list.length} total in Security Drawer.`
+        );
+      }
+    }
+  },
+
   setDrawerOpen(open, opts = {}) {
     this.drawerOpen = !!open;
     if (opts.highlightActionId) this.highlightedActionId = opts.highlightActionId;
     if (opts.highlightMcpServer) this.highlightedMcpServer = opts.highlightMcpServer;
     const drawer = document.getElementById("security-verification-drawer");
     const toggleBtn = document.getElementById("security-drawer-toggle");
-    if (drawer) {
-      drawer.classList.toggle("collapsed", !this.drawerOpen);
-    }
-    if (toggleBtn) {
-      toggleBtn.classList.toggle("active", this.drawerOpen);
-      toggleBtn.setAttribute("aria-expanded", String(this.drawerOpen));
+    if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("security-verification-drawer")) {
+      if (this.drawerOpen) {
+        DisclosureOverlayController.open("security-verification-drawer", {
+          trigger: opts.trigger,
+          focus: opts.focus !== false,
+        });
+      } else {
+        DisclosureOverlayController.close("security-verification-drawer", {
+          restoreFocus: opts.restoreFocus !== false,
+          _fromTrustStore: true,
+        });
+      }
+    } else {
+      if (drawer) {
+        drawer.classList.toggle("collapsed", !this.drawerOpen);
+        drawer.setAttribute("aria-hidden", String(!this.drawerOpen));
+        try { drawer.inert = !this.drawerOpen; } catch (_) {}
+        if (this.drawerOpen) {
+          drawer.removeAttribute("inert");
+        } else {
+          drawer.setAttribute("inert", "");
+        }
+      }
+      if (toggleBtn) {
+        toggleBtn.classList.toggle("active", this.drawerOpen);
+        toggleBtn.setAttribute("aria-expanded", String(this.drawerOpen));
+      }
     }
     this.renderDrawer();
     if (this.drawerOpen && opts.highlightMcpServer) {
@@ -14192,6 +14317,8 @@ const TrustStateStore = {
       }
     }
 
+    this.announcePendingApprovals(pendingArr);
+
     if (sdResolvedWrap && sdResolvedList) {
       const recent = this.recentResolved.slice(0, 6);
       sdResolvedWrap.classList.toggle("hidden", recent.length === 0);
@@ -14355,20 +14482,38 @@ function initSecurityDrawer() {
   updateResponsiveMode();
   window.addEventListener("resize", updateResponsiveMode);
 
+  if (typeof DisclosureOverlayController !== "undefined") {
+    DisclosureOverlayController.register("security-verification-drawer", {
+      panel: "#security-verification-drawer",
+      triggers: ["#security-drawer-toggle"],
+      hiddenClass: "collapsed",
+      activeClassOnTrigger: "active",
+      initialFocus: "#btn-close-security-drawer",
+      closeOnOutsideClick: false,
+      closeOnEscape: true,
+      onClose: (_panel, opts) => {
+        TrustStateStore.drawerOpen = false;
+        if (!opts || !opts._fromTrustStore) {
+          TrustStateStore.renderDrawer();
+        }
+      },
+    });
+  }
+
   if (toggleBtn) {
     toggleBtn.addEventListener("click", () => {
-      TrustStateStore.toggleDrawer();
+      TrustStateStore.setDrawerOpen(!TrustStateStore.drawerOpen, { trigger: toggleBtn });
       if (TrustStateStore.drawerOpen) {
         TrustStateStore.syncFromServer();
       }
     });
   }
   if (closeBtn) {
-    closeBtn.addEventListener("click", () => TrustStateStore.setDrawerOpen(false));
+    closeBtn.addEventListener("click", () => TrustStateStore.setDrawerOpen(false, { restoreFocus: true }));
   }
 
   // Collapse cleanly on <= 1280px viewports by default; open on wide screens if pending actions exist
-  TrustStateStore.setDrawerOpen(false);
+  TrustStateStore.setDrawerOpen(false, { restoreFocus: false });
 }
 
 let _paiModalActiveClose = null;
@@ -15541,6 +15686,12 @@ function clearHireCatalogSelection(clearInputs = false) {
 
 function selectHireCatalogAgent(ag) {
   if (!ag) return;
+  const listEl = document.getElementById("hire-catalog-results");
+  const prevItems = listEl ? Array.from(listEl.querySelectorAll(".office-hire-catalog-item")) : [];
+  const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+  const hadFocusInList = Boolean(listEl && activeEl && listEl.contains(activeEl));
+  const prevIndex = hadFocusInList ? prevItems.indexOf(activeEl) : -1;
+
   _selectedHireCatalogAgent = ag;
   const payload = buildCatalogHirePayload(ag, document.getElementById("hire-reports-to")?.value || "project_manager");
   const titleEl = document.getElementById("hire-role-title");
@@ -15556,6 +15707,17 @@ function selectHireCatalogAgent(ag) {
   if (metaEl) metaEl.textContent = `Selected @${handle} (fields editable)`;
   if (clearBtn) clearBtn.classList.remove("hidden");
   renderHireCatalogResults();
+
+  if (hadFocusInList && typeof DisclosureOverlayController !== "undefined") {
+    DisclosureOverlayController.recoverFocus({
+      container: listEl,
+      preferred: () => listEl?.querySelector(".office-hire-catalog-item.selected"),
+      itemSelector: ".office-hire-catalog-item",
+      previousIndex: prevIndex >= 0 ? prevIndex : 0,
+      fallbacks: ["#hire-role-title", "#hire-catalog-search", "#btn-office-hire-agent"],
+      force: true,
+    });
+  }
 }
 
 function renderHireCatalogResults() {
@@ -15613,7 +15775,30 @@ function bindOfficeControlPlaneEvents() {
   document.getElementById("btn-refresh-office-ctrl")?.addEventListener("click", () => fetchOfficeControlPlane());
 
   const hireDrawer = document.getElementById("office-hire-drawer");
-  document.getElementById("btn-office-hire-agent")?.addEventListener("click", () => {
+  const hireToggleBtn = document.getElementById("btn-office-hire-agent");
+  if (typeof DisclosureOverlayController !== "undefined") {
+    DisclosureOverlayController.register("office-hire-drawer", {
+      panel: "#office-hire-drawer",
+      triggers: ["#btn-office-hire-agent"],
+      hiddenClass: "hidden",
+      initialFocus: "#hire-catalog-search",
+      closeOnOutsideClick: false,
+      closeOnEscape: true,
+      onOpen: () => {
+        loadAgencyCatalog().then(() => {
+          renderHireCatalogDivisionOptions();
+          renderHireCatalogResults();
+        });
+        renderHireCatalogDivisionOptions();
+        renderHireCatalogResults();
+      },
+    });
+  }
+  hireToggleBtn?.addEventListener("click", () => {
+    if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("office-hire-drawer")) {
+      DisclosureOverlayController.toggle("office-hire-drawer", { trigger: hireToggleBtn });
+      return;
+    }
     const isOpening = hireDrawer ? hireDrawer.classList.contains("hidden") : false;
     hireDrawer?.classList.toggle("hidden");
     if (isOpening) {
@@ -15627,7 +15812,11 @@ function bindOfficeControlPlaneEvents() {
     }
   });
   document.getElementById("btn-cancel-hire-agent")?.addEventListener("click", () => {
-    hireDrawer?.classList.add("hidden");
+    if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("office-hire-drawer")) {
+      DisclosureOverlayController.close("office-hire-drawer", { restoreFocus: true });
+    } else {
+      hireDrawer?.classList.add("hidden");
+    }
   });
   document.getElementById("hire-catalog-search")?.addEventListener("input", () => {
     renderHireCatalogResults();
@@ -15675,7 +15864,11 @@ function bindOfficeControlPlaneEvents() {
       const d = await res.json().catch(() => ({}));
       if (d.success) {
         if (d.org_chart) syncOfficeRosterSelectors(d.org_chart);
-        hireDrawer?.classList.add("hidden");
+        if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("office-hire-drawer")) {
+          DisclosureOverlayController.close("office-hire-drawer", { restoreFocus: true });
+        } else {
+          hireDrawer?.classList.add("hidden");
+        }
         clearHireCatalogSelection(true);
         showToast(`Added ${title} to the Office Org Chart.`, "success", "Specialist Hired");
         await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
@@ -21439,6 +21632,26 @@ function setupCustomModelDropdown() {
     });
   }
 
+  if (typeof DisclosureOverlayController !== "undefined") {
+    DisclosureOverlayController.register("custom-model-menu", {
+      panel: "#custom-model-menu",
+      triggers: ["#custom-model-trigger"],
+      hiddenClass: "hidden",
+      useHiddenAttr: true,
+      activeClassOnTrigger: "is-open",
+      closeOnOutsideClick: true,
+      closeOnEscape: true,
+      onClose: (menuEl) => {
+        if (!menuEl) return;
+        menuEl.querySelectorAll(".cmd-provider-item.is-open, .cmd-provider-item.is-hovered").forEach((item) => {
+          item.classList.remove("is-open");
+          item.classList.remove("is-hovered");
+          setProviderSubmenuExpanded(item, false);
+        });
+      },
+    });
+  }
+
   menu.addEventListener("focusout", (e) => {
     if (isMenuClosed()) return;
     const nextFocus = e.relatedTarget;
@@ -21447,19 +21660,6 @@ function setupCustomModelDropdown() {
     }
     if (nextFocus) {
       closeCustomModelMenu({ restoreFocus: false });
-    }
-  });
-
-  document.addEventListener("click", (e) => {
-    if (!isMenuClosed() && !menu.contains(e.target) && !trigger.contains(e.target)) {
-      closeCustomModelMenu({ restoreFocus: false });
-    }
-  });
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !isMenuClosed()) {
-      e.preventDefault();
-      closeCustomModelMenu({ restoreFocus: true });
     }
   });
 }
@@ -21508,10 +21708,20 @@ function openCustomModelMenu(options = {}) {
   const menu = document.getElementById("custom-model-menu");
   if (!menu || !trigger) return;
   positionUnifiedPopover();
-  menu.classList.remove("hidden");
-  menu.removeAttribute("hidden");
-  trigger.classList.add("is-open");
-  trigger.setAttribute("aria-expanded", "true");
+  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("custom-model-menu")) {
+    DisclosureOverlayController.open("custom-model-menu", {
+      trigger,
+      focus: !customModelMenuController && options.focusMode !== "none",
+    });
+  } else {
+    menu.classList.remove("hidden");
+    menu.removeAttribute("hidden");
+    menu.setAttribute("aria-hidden", "false");
+    try { menu.inert = false; } catch (_) {}
+    menu.removeAttribute("inert");
+    trigger.classList.add("is-open");
+    trigger.setAttribute("aria-expanded", "true");
+  }
   if (customModelMenuController) {
     customModelMenuController.syncRovingTabindex();
     const focusMode = options.focusMode || "initial";
@@ -21539,9 +21749,18 @@ function closeCustomModelMenu(options = {}) {
   const trigger = document.getElementById("custom-model-trigger");
   const menu = document.getElementById("custom-model-menu");
   if (!menu || !trigger) return;
+  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("custom-model-menu")) {
+    DisclosureOverlayController.close("custom-model-menu", {
+      restoreFocus: Boolean(options && options.restoreFocus),
+    });
+    return;
+  }
   const wasOpen = !menu.classList.contains("hidden") && !menu.hasAttribute("hidden");
   menu.classList.add("hidden");
   menu.setAttribute("hidden", "");
+  menu.setAttribute("aria-hidden", "true");
+  try { menu.inert = true; } catch (_) {}
+  menu.setAttribute("inert", "");
   trigger.classList.remove("is-open");
   trigger.setAttribute("aria-expanded", "false");
   menu.querySelectorAll(".cmd-provider-item.is-open, .cmd-provider-item.is-hovered").forEach((item) => {
@@ -23103,8 +23322,15 @@ function closeChatOptionsPopover({ restoreFocus = false } = {}) {
   const popover = document.getElementById("chat-options-popover");
   const trigger = document.getElementById("btn-chat-options");
   if (!popover || !trigger) return;
+  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("chat-options-popover")) {
+    DisclosureOverlayController.close("chat-options-popover", { restoreFocus });
+    return;
+  }
   const wasOpen = !popover.classList.contains("hidden");
   popover.classList.add("hidden");
+  popover.setAttribute("aria-hidden", "true");
+  try { popover.inert = true; } catch (_) {}
+  popover.setAttribute("inert", "");
   trigger.classList.remove("is-open");
   trigger.setAttribute("aria-expanded", "false");
   if (wasOpen && restoreFocus) {
@@ -23125,6 +23351,11 @@ function syncChatOptionsUI() {
   });
 
   if (chipsContainer) {
+    const prevRemoveBtns = Array.from(chipsContainer.querySelectorAll(".chat-mode-chip-remove"));
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    const hadFocusInChips = Boolean(activeEl && chipsContainer.contains(activeEl));
+    const prevIdx = hadFocusInChips ? prevRemoveBtns.indexOf(activeEl) : -1;
+
     chipsContainer.textContent = "";
     activeModes.forEach((mode) => {
       const chip = document.createElement("span");
@@ -23150,6 +23381,16 @@ function syncChatOptionsUI() {
       chip.appendChild(removeBtn);
       chipsContainer.appendChild(chip);
     });
+
+    if (hadFocusInChips && typeof DisclosureOverlayController !== "undefined") {
+      DisclosureOverlayController.recoverFocus({
+        container: chipsContainer,
+        itemSelector: ".chat-mode-chip-remove",
+        previousIndex: prevIdx >= 0 ? prevIdx : 0,
+        fallbacks: ["#btn-chat-options", "#chat-input"],
+        force: true,
+      });
+    }
   }
 
   if (badge) {
@@ -23159,31 +23400,33 @@ function syncChatOptionsUI() {
 }
 
 function setupChatOptionsPopover() {
-  const wrapper = document.getElementById("chat-options-wrapper");
   const trigger = document.getElementById("btn-chat-options");
   const popover = document.getElementById("chat-options-popover");
 
   if (trigger && popover) {
+    if (typeof DisclosureOverlayController !== "undefined") {
+      DisclosureOverlayController.register("chat-options-popover", {
+        panel: "#chat-options-popover",
+        triggers: ["#btn-chat-options"],
+        hiddenClass: "hidden",
+        activeClassOnTrigger: "is-open",
+        initialFocus: "#toggle-internet",
+        closeOnOutsideClick: true,
+        outsideClickContainer: "#chat-options-wrapper",
+        closeOnEscape: true,
+      });
+    }
+
     trigger.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("chat-options-popover")) {
+        DisclosureOverlayController.toggle("chat-options-popover", { trigger });
+        return;
+      }
       const willOpen = popover.classList.contains("hidden");
       popover.classList.toggle("hidden", !willOpen);
       trigger.classList.toggle("is-open", willOpen);
       trigger.setAttribute("aria-expanded", String(willOpen));
-    });
-
-    document.addEventListener("click", (e) => {
-      if (popover.classList.contains("hidden")) return;
-      if (wrapper && !wrapper.contains(e.target)) {
-        closeChatOptionsPopover();
-      }
-    });
-
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !popover.classList.contains("hidden")) {
-        e.preventDefault();
-        closeChatOptionsPopover({ restoreFocus: true });
-      }
     });
   }
 
@@ -25130,6 +25373,8 @@ async function ensureZeroKeyFallbackOnStartup(pf) {
   await activateZeroKeyPreset(defaultPreset, { silent: true });
 }
 
+let zeroKeyProviderMenuController = null;
+
 function renderZeroKeyProviderPopover() {
   const popover = document.getElementById("zero-key-provider-popover");
   if (!popover) return;
@@ -25142,6 +25387,7 @@ function renderZeroKeyProviderPopover() {
     const isAct = Boolean(activePreset && activePreset.id === preset.id);
     btn.className = `zero-key-provider-option${isAct ? " is-active" : ""}`;
     btn.setAttribute("role", "menuitem");
+    btn.setAttribute("tabindex", "-1");
     btn.dataset.providerId = preset.id;
 
     const nameSpan = document.createElement("span");
@@ -25153,7 +25399,7 @@ function renderZeroKeyProviderPopover() {
     btn.appendChild(nameSpan);
     btn.appendChild(metaSpan);
     btn.addEventListener("click", async () => {
-      closeZeroKeyProviderPopover();
+      closeZeroKeyProviderPopover({ restoreFocus: true });
       await activateZeroKeyPreset(preset, { silent: false });
     });
     popover.appendChild(btn);
@@ -25161,24 +25407,71 @@ function renderZeroKeyProviderPopover() {
 
   const divider = document.createElement("div");
   divider.className = "zero-key-provider-divider";
+  divider.setAttribute("role", "separator");
   popover.appendChild(divider);
 
   const manageBtn = document.createElement("button");
   manageBtn.type = "button";
   manageBtn.className = "zero-key-provider-option";
   manageBtn.setAttribute("role", "menuitem");
+  manageBtn.setAttribute("tabindex", "-1");
   manageBtn.textContent = "Configure Custom Cloud Keys...";
   manageBtn.addEventListener("click", () => {
-    closeZeroKeyProviderPopover();
+    closeZeroKeyProviderPopover({ restoreFocus: false });
     if (typeof switchTab === "function") switchTab("cloud");
   });
   popover.appendChild(manageBtn);
+
+  if (zeroKeyProviderMenuController && typeof zeroKeyProviderMenuController.syncRovingTabindex === "function") {
+    zeroKeyProviderMenuController.syncRovingTabindex();
+  }
 }
 
-function closeZeroKeyProviderPopover() {
+function openZeroKeyProviderPopover(options = {}) {
   const popover = document.getElementById("zero-key-provider-popover");
   const trigger = document.getElementById("btn-banner-switch-provider");
-  if (popover) popover.classList.add("hidden");
+  if (!popover || !trigger) return;
+  renderZeroKeyProviderPopover();
+  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("zero-key-provider-popover")) {
+    DisclosureOverlayController.open("zero-key-provider-popover", {
+      trigger,
+      focus: !zeroKeyProviderMenuController,
+    });
+  } else {
+    popover.classList.remove("hidden");
+    popover.setAttribute("aria-hidden", "false");
+    try { popover.inert = false; } catch (_) {}
+    popover.removeAttribute("inert");
+    trigger.setAttribute("aria-expanded", "true");
+  }
+  if (zeroKeyProviderMenuController) {
+    zeroKeyProviderMenuController.syncRovingTabindex();
+    const focusMode = options.focusMode || "first";
+    if (focusMode === "last") {
+      zeroKeyProviderMenuController.focusLastItem();
+    } else if (focusMode === "initial") {
+      zeroKeyProviderMenuController.focusInitialItem();
+    } else if (focusMode !== "none") {
+      zeroKeyProviderMenuController.focusFirstItem();
+    }
+  }
+}
+
+function closeZeroKeyProviderPopover(options = {}) {
+  const popover = document.getElementById("zero-key-provider-popover");
+  const trigger = document.getElementById("btn-banner-switch-provider");
+  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("zero-key-provider-popover")) {
+    DisclosureOverlayController.close("zero-key-provider-popover", {
+      restoreFocus: Boolean(options && options.restoreFocus),
+    });
+    return;
+  }
+  if (popover) {
+    popover.classList.add("hidden");
+    popover.setAttribute("aria-hidden", "true");
+    try { popover.inert = true; } catch (_) {}
+    popover.setAttribute("inert", "");
+  }
   if (trigger) trigger.setAttribute("aria-expanded", "false");
 }
 
@@ -25466,30 +25759,55 @@ function setupZeroKeySetupBanner() {
   }
 
   if (switchBtn && popover) {
+    if (typeof DisclosureOverlayController !== "undefined") {
+      DisclosureOverlayController.register("zero-key-provider-popover", {
+        panel: "#zero-key-provider-popover",
+        triggers: ["#btn-banner-switch-provider"],
+        hiddenClass: "hidden",
+        initialFocus: '[role="menuitem"]',
+        closeOnOutsideClick: true,
+        closeOnEscape: true,
+      });
+    }
+
+    if (
+      typeof window !== "undefined" &&
+      window.HugurKeyboardMenu &&
+      typeof window.HugurKeyboardMenu.createCompositeMenuController === "function"
+    ) {
+      zeroKeyProviderMenuController = window.HugurKeyboardMenu.createCompositeMenuController({
+        trigger: switchBtn,
+        menu: popover,
+        itemSelector: '[role="menuitem"]',
+        isOpen: () => !popover.classList.contains("hidden"),
+        closeOnTab: true,
+        onOpenMenu: ({ focusMode } = {}) => {
+          if (!isZeroKeyOnlineConsented(latestPreflightData)) {
+            closeZeroKeyProviderPopover({ restoreFocus: false });
+            activateZeroKeyCloudSetup(ZERO_KEY_CLOUD_PRESETS[0]);
+            return;
+          }
+          openZeroKeyProviderPopover({ focusMode: focusMode || "first" });
+        },
+        onCloseMenu: ({ restoreFocus = false } = {}) => {
+          closeZeroKeyProviderPopover({ restoreFocus });
+        },
+      });
+    }
+
     switchBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       if (!isZeroKeyOnlineConsented(latestPreflightData)) {
-        closeZeroKeyProviderPopover();
+        closeZeroKeyProviderPopover({ restoreFocus: false });
         activateZeroKeyCloudSetup(ZERO_KEY_CLOUD_PRESETS[0]);
         return;
       }
       const willOpen = popover.classList.contains("hidden");
       if (willOpen) {
-        renderZeroKeyProviderPopover();
-        popover.classList.remove("hidden");
-        switchBtn.setAttribute("aria-expanded", "true");
+        openZeroKeyProviderPopover({ focusMode: "first" });
       } else {
-        closeZeroKeyProviderPopover();
+        closeZeroKeyProviderPopover({ restoreFocus: true });
       }
-    });
-
-    document.addEventListener("click", (e) => {
-      if (!popover.classList.contains("hidden") && !popover.contains(e.target) && e.target !== switchBtn) {
-        closeZeroKeyProviderPopover();
-      }
-    });
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") closeZeroKeyProviderPopover();
     });
   }
 
@@ -27029,29 +27347,46 @@ async function startDeveloperLogStream() {
   }
 }
 
-function openDeveloperLogDrawer() {
+function openDeveloperLogDrawer(opts = {}) {
   const drawer = document.getElementById("developer-log-drawer");
   if (!drawer) return;
   devLogDrawerOpen = true;
-  drawer.classList.remove("hidden");
+  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("developer-log-drawer")) {
+    DisclosureOverlayController.open("developer-log-drawer", opts);
+  } else {
+    drawer.classList.remove("hidden");
+    drawer.setAttribute("aria-hidden", "false");
+    try { drawer.inert = false; } catch (_) {}
+    drawer.removeAttribute("inert");
+  }
   renderDevLogDrawerBody(true);
   startDeveloperLogStream();
 }
 
-function closeDeveloperLogDrawer() {
+function closeDeveloperLogDrawer(opts = {}) {
   const drawer = document.getElementById("developer-log-drawer");
   devLogDrawerOpen = false;
   stopDeveloperLogStream();
+  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("developer-log-drawer")) {
+    DisclosureOverlayController.close("developer-log-drawer", {
+      restoreFocus: opts.restoreFocus !== false,
+      _fromDevLogClose: true,
+    });
+    return;
+  }
   if (drawer) {
     drawer.classList.add("hidden");
+    drawer.setAttribute("aria-hidden", "true");
+    try { drawer.inert = true; } catch (_) {}
+    drawer.setAttribute("inert", "");
   }
 }
 
-function toggleDeveloperLogDrawer() {
+function toggleDeveloperLogDrawer(opts = {}) {
   if (devLogDrawerOpen) {
-    closeDeveloperLogDrawer();
+    closeDeveloperLogDrawer(opts);
   } else {
-    openDeveloperLogDrawer();
+    openDeveloperLogDrawer(opts);
   }
 }
 
@@ -27059,7 +27394,42 @@ function setupDeveloperLogsAndHealth() {
   const engineBtn = document.getElementById("engine-ready-btn");
   const popover = document.getElementById("engine-health-popover");
 
-  const closePopover = () => {
+  if (typeof DisclosureOverlayController !== "undefined") {
+    DisclosureOverlayController.register("engine-health-popover", {
+      panel: "#engine-health-popover",
+      triggers: ["#engine-ready-btn"],
+      hiddenClass: "hidden",
+      initialFocus: "#popover-view-logs-btn",
+      closeOnOutsideClick: true,
+      closeOnEscape: true,
+      onOpen: () => {
+        refreshRuntimeDiagnosticsSummary();
+      },
+    });
+    DisclosureOverlayController.register("developer-log-drawer", {
+      panel: "#developer-log-drawer",
+      triggers: [],
+      hiddenClass: "hidden",
+      initialFocus: "#log-search-input",
+      restoreFocusFallback: "#engine-ready-btn",
+      closeOnOutsideClick: false,
+      closeOnEscape: true,
+      onClose: (_panel, opts) => {
+        devLogDrawerOpen = false;
+        if (!opts || !opts._fromDevLogClose) {
+          stopDeveloperLogStream();
+        }
+      },
+    });
+  }
+
+  const closePopover = (opts = {}) => {
+    if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("engine-health-popover")) {
+      DisclosureOverlayController.close("engine-health-popover", {
+        restoreFocus: Boolean(opts.restoreFocus),
+      });
+      return;
+    }
     if (popover) popover.classList.add("hidden");
     if (engineBtn) engineBtn.setAttribute("aria-expanded", "false");
   };
@@ -27067,6 +27437,10 @@ function setupDeveloperLogsAndHealth() {
   if (engineBtn && popover) {
     engineBtn.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("engine-health-popover")) {
+        DisclosureOverlayController.toggle("engine-health-popover", { trigger: engineBtn });
+        return;
+      }
       const willOpen = popover.classList.contains("hidden");
       popover.classList.toggle("hidden", !willOpen);
       engineBtn.setAttribute("aria-expanded", String(willOpen));
@@ -27074,35 +27448,44 @@ function setupDeveloperLogsAndHealth() {
         refreshRuntimeDiagnosticsSummary();
       }
     });
-
-    document.addEventListener("click", (e) => {
-      if (!popover.classList.contains("hidden") && !popover.contains(e.target) && !engineBtn.contains(e.target)) {
-        closePopover();
-      }
-    });
   }
 
   document.getElementById("popover-view-logs-btn")?.addEventListener("click", () => {
-    closePopover();
-    openDeveloperLogDrawer();
+    closePopover({ restoreFocus: false });
+    openDeveloperLogDrawer({ trigger: engineBtn });
   });
 
   document.getElementById("popover-export-diagnostics-btn")?.addEventListener("click", () => {
-    closePopover();
+    closePopover({ restoreFocus: true });
     exportDiagnosticsBundle();
   });
 
   document.getElementById("popover-report-issue-btn")?.addEventListener("click", () => {
-    closePopover();
+    closePopover({ restoreFocus: true });
     openReportIssuePage();
   });
 
   // Developer Log Drawer controls
   const filterBtns = document.querySelectorAll(".log-filter-btn");
+  const syncFilterPressed = () => {
+    if (typeof AriaTabController !== "undefined" && typeof AriaTabController.syncAriaPressed === "function") {
+      AriaTabController.syncAriaPressed(
+        filterBtns,
+        (b) => (b.getAttribute("data-log-filter") || "ALL").toUpperCase() === devLogActiveLevel
+      );
+    } else {
+      filterBtns.forEach((b) => {
+        const active = (b.getAttribute("data-log-filter") || "ALL").toUpperCase() === devLogActiveLevel;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+    }
+  };
+  syncFilterPressed();
   filterBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
       devLogActiveLevel = (btn.getAttribute("data-log-filter") || "ALL").toUpperCase();
-      filterBtns.forEach((b) => b.classList.toggle("active", b === btn));
+      syncFilterPressed();
       renderDevLogDrawerBody(true);
     });
   });
@@ -27117,10 +27500,19 @@ function setupDeveloperLogsAndHealth() {
 
   const pauseBtn = document.getElementById("log-pause-btn");
   if (pauseBtn) {
+    const syncPausePressed = () => {
+      if (typeof AriaTabController !== "undefined" && typeof AriaTabController.syncAriaPressed === "function") {
+        AriaTabController.syncAriaPressed([pauseBtn], () => Boolean(devLogPaused));
+      } else {
+        pauseBtn.classList.toggle("active", Boolean(devLogPaused));
+        pauseBtn.setAttribute("aria-pressed", devLogPaused ? "true" : "false");
+      }
+    };
+    syncPausePressed();
     pauseBtn.addEventListener("click", () => {
       devLogPaused = !devLogPaused;
       pauseBtn.textContent = devLogPaused ? "Resume" : "Pause";
-      pauseBtn.classList.toggle("active", devLogPaused);
+      syncPausePressed();
       _setDevLogLiveIndicator(devLogPaused ? "paused" : "live");
       if (!devLogPaused) {
         renderDevLogDrawerBody(true);
@@ -27165,14 +27557,12 @@ function setupDeveloperLogsAndHealth() {
     closeDeveloperLogDrawer();
   });
 
-  // Global keyboard shortcut: Ctrl+Shift+L (Cmd+Shift+L on macOS) & Escape for popover
+  // Global keyboard shortcut: Ctrl+Shift+L (Cmd+Shift+L on macOS)
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && String(e.key || "").toLowerCase() === "l") {
       e.preventDefault();
-      closePopover();
+      closePopover({ restoreFocus: false });
       toggleDeveloperLogDrawer();
-    } else if (e.key === "Escape" && popover && !popover.classList.contains("hidden")) {
-      closePopover();
     }
   });
 }
@@ -29909,16 +30299,36 @@ function updateRuntimeStreamBadge(mode) {
   }
 }
 
-function setVramInspectorDrawerOpen(isOpen) {
+function setVramInspectorDrawerOpen(isOpen, opts = {}) {
   const drawer = document.getElementById("vram-inspector-drawer");
   const toggleBtn = document.getElementById("btn-vram-inspector-toggle");
+  const gaugeBtn = document.getElementById("rt-vram-gauge-btn");
   if (!drawer) return;
-  drawer.classList.toggle("hidden", !isOpen);
-  if (toggleBtn) {
-    toggleBtn.setAttribute("aria-expanded", String(Boolean(isOpen)));
+  const open = Boolean(isOpen);
+  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("vram-inspector-drawer")) {
+    if (open) {
+      DisclosureOverlayController.open("vram-inspector-drawer", opts);
+    } else {
+      DisclosureOverlayController.close("vram-inspector-drawer", opts);
+    }
+  } else {
+    drawer.classList.toggle("hidden", !open);
+    drawer.setAttribute("aria-hidden", String(!open));
+    try { drawer.inert = !open; } catch (_) {}
+    if (open) {
+      drawer.removeAttribute("inert");
+    } else {
+      drawer.setAttribute("inert", "");
+    }
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", String(open));
+    }
+    if (gaugeBtn) {
+      gaugeBtn.setAttribute("aria-expanded", String(open));
+    }
   }
   try {
-    localStorage.setItem("hugur_vram_drawer_open", isOpen ? "1" : "0");
+    localStorage.setItem("hugur_vram_drawer_open", open ? "1" : "0");
   } catch (_) {}
 }
 
@@ -30758,11 +31168,17 @@ function applyMemoryStatusPayload(data) {
   const ejectBtn = document.getElementById("btn-header-eject-model");
   const anyResident = hasAnyResidentLocalModel(data);
   if (ejectBtn) {
+    const wasFocused = typeof document !== "undefined" && document.activeElement === ejectBtn;
     ejectBtn.classList.toggle("hidden", !anyResident);
     if (anyResident) {
       const loadedNames = getNormalizedLoadedModels(data).map((m) => m.name);
       if (data.llama_running) loadedNames.push("llama.cpp");
       ejectBtn.title = `Unload resident model(s): ${loadedNames.join(", ")}`;
+    } else if (wasFocused && typeof DisclosureOverlayController !== "undefined") {
+      DisclosureOverlayController.recoverFocus({
+        fallbacks: ["#custom-model-trigger", "#chat-input"],
+        force: true,
+      });
     }
   }
 
@@ -30935,6 +31351,11 @@ function renderResidentModelsList(data) {
   }
 
   if (listEl) {
+    const prevBtns = Array.from(listEl.querySelectorAll(".mem-pop-eject-btn"));
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    const hadFocusInList = Boolean(activeEl && listEl.contains(activeEl));
+    const prevIdx = hadFocusInList ? prevBtns.indexOf(activeEl) : -1;
+
     listEl.textContent = "";
     for (const item of resident) {
       const eng = String(item.engine || "ollama").toLowerCase();
@@ -30991,6 +31412,16 @@ function renderResidentModelsList(data) {
       row.appendChild(btn);
       listEl.appendChild(row);
     }
+
+    if (hadFocusInList && typeof DisclosureOverlayController !== "undefined") {
+      DisclosureOverlayController.recoverFocus({
+        container: listEl,
+        itemSelector: ".mem-pop-eject-btn:not([disabled])",
+        previousIndex: prevIdx >= 0 ? prevIdx : 0,
+        fallbacks: ["#btn-popover-optimize-mem", "#popover-hw-profile", "#custom-model-trigger"],
+        force: true,
+      });
+    }
   }
 
   if (ejectAllBtn) {
@@ -31002,6 +31433,18 @@ async function ejectResidentModel({ model = "", engine = "ollama", ejectAll = fa
   if (_memEjectInFlight) return;
   _memEjectInFlight = true;
   const ejectAllBtn = document.getElementById("btn-eject-all-models");
+  const headerEjectBtn = document.getElementById("btn-header-eject-model");
+  const listEl = document.getElementById("mem-pop-engines-list");
+  const activeBefore = typeof document !== "undefined" ? document.activeElement : null;
+  const triggerWasHeaderEject = Boolean(
+    triggerBtn === headerEjectBtn || activeBefore === headerEjectBtn
+  );
+  const prevListBtns = listEl ? Array.from(listEl.querySelectorAll(".mem-pop-eject-btn")) : [];
+  const triggerListIdx = triggerBtn ? prevListBtns.indexOf(triggerBtn) : (activeBefore ? prevListBtns.indexOf(activeBefore) : -1);
+  const triggerHadFocus = Boolean(
+    triggerBtn && (activeBefore === triggerBtn || (listEl && activeBefore && listEl.contains(activeBefore)))
+  ) || Boolean(ejectAll && activeBefore === ejectAllBtn) || triggerWasHeaderEject;
+
   const triggerLabelEl = triggerBtn ? (triggerBtn.querySelector("span") || triggerBtn) : null;
   const prevLabel = triggerLabelEl ? triggerLabelEl.textContent : "";
 
@@ -31056,6 +31499,21 @@ async function ejectResidentModel({ model = "", engine = "ollama", ejectAll = fa
     }
     if (_latestMemoryStatus) {
       renderResidentModelsList(_latestMemoryStatus);
+    }
+    if (triggerHadFocus && typeof DisclosureOverlayController !== "undefined") {
+      if (triggerWasHeaderEject && headerEjectBtn && headerEjectBtn.classList.contains("hidden")) {
+        DisclosureOverlayController.recoverFocus({
+          fallbacks: ["#custom-model-trigger", "#chat-input"],
+          force: true,
+        });
+      } else {
+        DisclosureOverlayController.recoverFocus({
+          container: listEl,
+          itemSelector: ".mem-pop-eject-btn:not([disabled])",
+          previousIndex: triggerListIdx >= 0 ? triggerListIdx : 0,
+          fallbacks: ["#btn-popover-optimize-mem", "#popover-hw-profile", "#custom-model-trigger", "#chat-input"],
+        });
+      }
     }
     triggerActiveMemoryPolling(false);
   }
@@ -31258,9 +31716,27 @@ function setupMemoryOptimizer() {
   const btnEvictAll = document.getElementById("btn-vram-evict-all");
   const drawer = document.getElementById("vram-inspector-drawer");
 
-  const toggleDrawer = () => {
+  if (typeof DisclosureOverlayController !== "undefined") {
+    DisclosureOverlayController.register("vram-inspector-drawer", {
+      panel: "#vram-inspector-drawer",
+      triggers: ["#btn-vram-inspector-toggle", "#rt-vram-gauge-btn"],
+      hiddenClass: "hidden",
+      initialFocus: "#btn-vram-inspector-close",
+      closeOnOutsideClick: false,
+      closeOnEscape: true,
+      onClose: () => {
+        try {
+          localStorage.setItem("hugur_vram_drawer_open", "0");
+        } catch (_) {}
+      },
+    });
+  }
+
+  const toggleDrawer = (e) => {
     if (!drawer || typeof setVramInspectorDrawerOpen !== "function") return;
-    setVramInspectorDrawerOpen(drawer.classList.contains("hidden"));
+    setVramInspectorDrawerOpen(drawer.classList.contains("hidden"), {
+      trigger: e && e.currentTarget ? e.currentTarget : undefined,
+    });
   };
 
   if (btnVramToggle) btnVramToggle.addEventListener("click", toggleDrawer);
@@ -31268,7 +31744,7 @@ function setupMemoryOptimizer() {
   if (btnVramClose) {
     btnVramClose.addEventListener("click", () => {
       if (typeof setVramInspectorDrawerOpen === "function") {
-        setVramInspectorDrawerOpen(false);
+        setVramInspectorDrawerOpen(false, { restoreFocus: true });
       }
     });
   }
@@ -31298,7 +31774,7 @@ function setupMemoryOptimizer() {
       && localStorage.getItem("hugur_vram_drawer_open") === "1"
       && typeof setVramInspectorDrawerOpen === "function"
     ) {
-      setVramInspectorDrawerOpen(true);
+      setVramInspectorDrawerOpen(true, { focus: false });
     }
   } catch (_) {}
 
@@ -32052,6 +32528,408 @@ function renderHubQueue(jobs) {
   });
 }
 
+/**
+ * Shared DisclosureOverlayController for non-modal drawers and popovers
+ * (WCAG 2.2 SC 2.1.1, 2.4.3, 4.1.2).
+ * Synchronizes inert + aria-hidden, multi-trigger aria-expanded/aria-controls,
+ * initial focus movement, topmost Escape dismissal (yielding to active modals),
+ * optional outside-click dismissal, and focus recovery across list re-renders.
+ */
+const DisclosureOverlayController = (() => {
+  const FOCUSABLE_SELECTOR = [
+    "a[href]",
+    "area[href]",
+    "button:not([disabled])",
+    'input:not([disabled]):not([type="hidden"])',
+    "select:not([disabled])",
+    "textarea:not([disabled])",
+    '[contenteditable]:not([contenteditable="false"])',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(", ");
+
+  const registry = new Map(); // id -> entry
+  const openStack = []; // [id, ...] (topmost at end)
+  let globalListenersBound = false;
+
+  function resolveEl(ref) {
+    if (!ref) return null;
+    if (typeof ref === "function") {
+      try { return ref(); } catch (_) { return null; }
+    }
+    if (typeof ref === "string") {
+      if (typeof document === "undefined") return null;
+      if (ref.startsWith("#") && !/[\s.\[\]:>+~]/.test(ref.slice(1))) {
+        return document.getElementById(ref.slice(1));
+      }
+      return document.querySelector(ref);
+    }
+    return ref;
+  }
+
+  function resolveTriggers(entry) {
+    if (!entry || !Array.isArray(entry.triggers)) return [];
+    const out = [];
+    for (const ref of entry.triggers) {
+      const el = resolveEl(ref);
+      if (el && !out.includes(el)) out.push(el);
+    }
+    return out;
+  }
+
+  function isElementFocusable(el) {
+    if (!el || !el.isConnected) return false;
+    if (el.disabled) return false;
+    if (el.hasAttribute("hidden") || el.classList.contains("hidden")) return false;
+    if (el.closest && (el.closest(".hidden") || el.closest("[hidden]") || el.closest("[inert]"))) return false;
+    if (el.getAttribute && el.getAttribute("aria-hidden") === "true") return false;
+    if (el.style && (el.style.display === "none" || el.style.visibility === "hidden")) return false;
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      const cs = window.getComputedStyle(el);
+      if (cs && (cs.display === "none" || cs.visibility === "hidden")) return false;
+    }
+    return true;
+  }
+
+  function getFocusableIn(container) {
+    if (!container || typeof container.querySelectorAll !== "function") return [];
+    return Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter(isElementFocusable);
+  }
+
+  function hasHigherPriorityModal() {
+    if (typeof document === "undefined") return false;
+    const candidates = document.querySelectorAll(
+      ".modal-backdrop, #chat-interactive-dock, #hugur-mcp-app-drawer, #desktop-context-menu"
+    );
+    for (const el of candidates) {
+      if (!el || !el.isConnected) continue;
+      if (el.classList.contains("hidden") || el.hasAttribute("hidden")) continue;
+      if (el.style && el.style.display === "none") continue;
+      if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+        const cs = window.getComputedStyle(el);
+        if (cs && cs.display === "none") continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function applyPanelState(entry, open) {
+    const panel = resolveEl(entry.panel);
+    if (!panel) return null;
+    const hiddenClass = entry.hiddenClass || "hidden";
+    panel.classList.toggle(hiddenClass, !open);
+    if (entry.useHiddenAttr) {
+      if (open) {
+        panel.removeAttribute("hidden");
+      } else {
+        panel.setAttribute("hidden", "");
+      }
+    }
+    panel.setAttribute("aria-hidden", open ? "false" : "true");
+    try { panel.inert = !open; } catch (_) {}
+    if (open) {
+      panel.removeAttribute("inert");
+    } else {
+      panel.setAttribute("inert", "");
+    }
+
+    const triggers = resolveTriggers(entry);
+    for (const trig of triggers) {
+      trig.setAttribute("aria-expanded", open ? "true" : "false");
+      if (panel.id && !trig.getAttribute("aria-controls")) {
+        trig.setAttribute("aria-controls", panel.id);
+      }
+      if (entry.activeClassOnTrigger) {
+        trig.classList.toggle(entry.activeClassOnTrigger, open);
+      }
+    }
+    return panel;
+  }
+
+  function isPanelOpen(entry) {
+    const panel = resolveEl(entry.panel);
+    if (!panel) return false;
+    const hiddenClass = entry.hiddenClass || "hidden";
+    if (panel.classList.contains(hiddenClass)) return false;
+    if (entry.useHiddenAttr && panel.hasAttribute("hidden")) return false;
+    return true;
+  }
+
+  function focusPanel(entry, panel, opts) {
+    if (!panel) return;
+    let target = null;
+    if (typeof entry.initialFocus === "function") {
+      try { target = entry.initialFocus(panel, opts); } catch (_) { target = null; }
+    } else if (typeof entry.initialFocus === "string") {
+      target = panel.querySelector(entry.initialFocus) || resolveEl(entry.initialFocus);
+    } else if (entry.initialFocus) {
+      target = entry.initialFocus;
+    }
+    if (!target || !isElementFocusable(target)) {
+      const focusables = getFocusableIn(panel);
+      target = focusables.length > 0 ? focusables[0] : null;
+    }
+    if (!target) {
+      if (!panel.hasAttribute("tabindex")) {
+        panel.setAttribute("tabindex", "-1");
+      }
+      target = panel;
+    }
+    if (target && typeof target.focus === "function") {
+      try { target.focus(); } catch (_) {}
+    }
+  }
+
+  function restoreTriggerFocus(entry) {
+    const candidates = [
+      entry.lastTrigger,
+      resolveEl(entry.restoreFocusFallback),
+      ...resolveTriggers(entry),
+    ];
+    for (const cand of candidates) {
+      if (cand && isElementFocusable(cand) && typeof cand.focus === "function") {
+        try {
+          cand.focus();
+          return cand;
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
+
+  function removeFromStack(id) {
+    const idx = openStack.indexOf(id);
+    if (idx !== -1) openStack.splice(idx, 1);
+  }
+
+  function pushToStack(id) {
+    removeFromStack(id);
+    openStack.push(id);
+  }
+
+  function bindGlobalListeners() {
+    if (globalListenersBound || typeof document === "undefined") return;
+    globalListenersBound = true;
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (hasHigherPriorityModal()) return;
+      // Prune any overlays closed externally
+      for (let i = openStack.length - 1; i >= 0; i--) {
+        const entry = registry.get(openStack[i]);
+        if (!entry || !isPanelOpen(entry)) {
+          openStack.splice(i, 1);
+        }
+      }
+      for (let i = openStack.length - 1; i >= 0; i--) {
+        const id = openStack[i];
+        const entry = registry.get(id);
+        if (entry && entry.closeOnEscape !== false && isPanelOpen(entry)) {
+          e.preventDefault();
+          e.stopPropagation();
+          close(id, { restoreFocus: true, reason: "escape" });
+          return;
+        }
+      }
+    });
+
+    document.addEventListener("click", (e) => {
+      if (hasHigherPriorityModal()) return;
+      const target = e.target;
+      for (const id of Array.from(openStack)) {
+        const entry = registry.get(id);
+        if (!entry || !entry.closeOnOutsideClick) continue;
+        if (!isPanelOpen(entry)) {
+          removeFromStack(id);
+          continue;
+        }
+        const panel = resolveEl(entry.panel);
+        const triggers = resolveTriggers(entry);
+        const container = resolveEl(entry.outsideClickContainer);
+        if (panel && panel.contains(target)) continue;
+        if (container && container.contains(target)) continue;
+        if (triggers.some((t) => t === target || (t.contains && t.contains(target)))) continue;
+        close(id, { restoreFocus: false, reason: "outside-click" });
+      }
+    });
+  }
+
+  function register(id, config = {}) {
+    if (!id) return null;
+    bindGlobalListeners();
+    const entry = {
+      id,
+      panel: config.panel || `#${id}`,
+      triggers: Array.isArray(config.triggers) ? config.triggers : [],
+      hiddenClass: config.hiddenClass || "hidden",
+      useHiddenAttr: Boolean(config.useHiddenAttr),
+      activeClassOnTrigger: config.activeClassOnTrigger || "",
+      initialFocus: config.initialFocus || null,
+      restoreFocusFallback: config.restoreFocusFallback || null,
+      closeOnOutsideClick: Boolean(config.closeOnOutsideClick),
+      outsideClickContainer: config.outsideClickContainer || null,
+      closeOnEscape: config.closeOnEscape !== false,
+      onOpen: typeof config.onOpen === "function" ? config.onOpen : null,
+      onClose: typeof config.onClose === "function" ? config.onClose : null,
+      lastTrigger: null,
+    };
+    registry.set(id, entry);
+    // Synchronize initial DOM state without moving focus
+    const currentlyOpen = isPanelOpen(entry);
+    applyPanelState(entry, currentlyOpen);
+    if (currentlyOpen) {
+      pushToStack(id);
+    }
+    return entry;
+  }
+
+  function has(id) {
+    return registry.has(id);
+  }
+
+  function open(id, opts = {}) {
+    const entry = registry.get(id);
+    if (!entry) return false;
+    const panel = resolveEl(entry.panel);
+    if (!panel) return false;
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const explicitTrigger = resolveEl(opts.trigger);
+    if (explicitTrigger) {
+      entry.lastTrigger = explicitTrigger;
+    } else if (active && active !== document.body && !panel.contains(active)) {
+      entry.lastTrigger = active;
+    } else {
+      const triggers = resolveTriggers(entry);
+      if (triggers.length > 0) entry.lastTrigger = triggers[0];
+    }
+
+    applyPanelState(entry, true);
+    pushToStack(id);
+    if (entry.onOpen) {
+      try { entry.onOpen(panel, opts); } catch (_) {}
+    }
+    if (opts.focus !== false) {
+      focusPanel(entry, panel, opts);
+    }
+    return true;
+  }
+
+  function close(id, opts = {}) {
+    const entry = registry.get(id);
+    if (!entry) return false;
+    const wasOpen = isPanelOpen(entry);
+    const panel = applyPanelState(entry, false);
+    removeFromStack(id);
+    if (entry.onClose) {
+      try { entry.onClose(panel, opts); } catch (_) {}
+    }
+    const shouldRestore = opts.restoreFocus !== false;
+    if (wasOpen && shouldRestore) {
+      restoreTriggerFocus(entry);
+    }
+    return wasOpen;
+  }
+
+  function toggle(id, opts = {}) {
+    const entry = registry.get(id);
+    if (!entry) return false;
+    if (isPanelOpen(entry)) {
+      return close(id, opts);
+    }
+    return open(id, opts);
+  }
+
+  function isOpen(id) {
+    const entry = registry.get(id);
+    return entry ? isPanelOpen(entry) : false;
+  }
+
+  function hasOpenOverlay() {
+    for (let i = openStack.length - 1; i >= 0; i--) {
+      const entry = registry.get(openStack[i]);
+      if (entry && isPanelOpen(entry)) return true;
+    }
+    return false;
+  }
+
+  function getOpenStack() {
+    return openStack.filter((id) => {
+      const entry = registry.get(id);
+      return Boolean(entry && isPanelOpen(entry));
+    });
+  }
+
+  function closeTopmost(opts = {}) {
+    const active = getOpenStack();
+    if (active.length === 0) return false;
+    return close(active[active.length - 1], opts);
+  }
+
+  function recoverFocus(opts = {}) {
+    if (typeof document === "undefined") return null;
+    const active = document.activeElement;
+    const needsRecovery = Boolean(opts.force) ||
+      !active ||
+      active === document.body ||
+      active === document.documentElement ||
+      !isElementFocusable(active);
+    if (!needsRecovery) return active;
+
+    const preferred = resolveEl(opts.preferred);
+    if (preferred && isElementFocusable(preferred) && typeof preferred.focus === "function") {
+      try {
+        preferred.focus();
+        return preferred;
+      } catch (_) {}
+    }
+
+    const container = resolveEl(opts.container);
+    if (container && opts.itemSelector && typeof container.querySelectorAll === "function") {
+      const items = Array.from(container.querySelectorAll(opts.itemSelector)).filter(isElementFocusable);
+      if (items.length > 0) {
+        const rawIdx = typeof opts.previousIndex === "number" && opts.previousIndex >= 0 ? opts.previousIndex : 0;
+        const target = items[Math.min(rawIdx, items.length - 1)];
+        if (target && typeof target.focus === "function") {
+          try {
+            target.focus();
+            return target;
+          } catch (_) {}
+        }
+      }
+    }
+
+    const fallbacks = Array.isArray(opts.fallbacks) ? opts.fallbacks : [];
+    for (const fb of fallbacks) {
+      const el = resolveEl(fb);
+      if (el && isElementFocusable(el) && typeof el.focus === "function") {
+        try {
+          el.focus();
+          return el;
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
+
+  const api = {
+    register,
+    has,
+    open,
+    close,
+    toggle,
+    isOpen,
+    hasOpenOverlay,
+    getOpenStack,
+    closeTopmost,
+    recoverFocus,
+  };
+
+  if (typeof window !== "undefined") {
+    window.DisclosureOverlayController = api;
+  }
+  return api;
+})();
+
 let _modalA11yInitialized = false;
 
 function setupModalAccessibilityController() {
@@ -32566,6 +33444,7 @@ function isElementVisibleOverlay(el) {
 function hasOpenOverlayForEscape() {
   const openModals = Array.from(document.querySelectorAll(".modal-backdrop")).some(isElementVisibleOverlay);
   if (openModals) return true;
+  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.hasOpenOverlay()) return true;
   if (isElementVisibleOverlay(slashCommandsPopup)) return true;
   if (isElementVisibleOverlay(mentionAgentsPopup)) return true;
   if (isElementVisibleOverlay(document.getElementById("custom-model-menu"))) return true;
