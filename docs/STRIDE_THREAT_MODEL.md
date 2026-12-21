@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T128`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T129`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -647,6 +647,18 @@ Verified by `tests/test_artifact_preview_drawer.py` (negative controls for `wind
 - **Elevation of privilege:** No new Tauri commands, CSP relaxations, or inline event handlers are added; delegated listeners and `script-src 'self'` CSP remain enforced.
 
 Residual: initial row/card creation still builds escaped markup via `escapeHtml` under `script-src 'self'` CSP, and screen-reader utterance scheduling varies by OS/AT client.
+
+### T129 — Virtual Office & Agency Directory in-place DOM reconciliation and ARIA live-region semantics (B1)
+
+- **Spoofing:** No new identity or authentication boundary; Virtual Office and Agency Directory updates remain gated behind the existing `B1` loopback bridge token and `Origin`/`Host` checks.
+- **Tampering:** In-place patch helpers (`patchOfficeTicketRow`, `patchOfficeRoutineRow`, `patchAgencyDirectoryCard`, `_syncOfficeProgressBar`, `_syncOfficeStatusBanner`) update dynamic ticket, routine, agency, and status fields strictly via `textContent` and `setAttribute`, while `HugurA11y` writes announcements via `textContent`-only live regions; hostile HTML payloads are tested by negative controls in `tools/test_virtual_office_a11y_js.js`.
+- **Repudiation:** Sprint failure/cancellation (`#office-overall-status`) and budget hold (`#office-budget-status`) escalations switch to `role="alert"` / `aria-live="assertive"` and announce via `HugurA11y.announceAlert`, while baton handoffs announce via throttled `HugurA11y.announceStatus` without double-speaking.
+- **Information disclosure:** No new HTTP routes, storage channels, or outbound egress paths are introduced; announcements reflect only state already visible in the active Virtual Office view.
+- **Denial of service:** Keyed in-place reconciliation prevents live SSE ticks and hire actions from detaching focused controls or ejecting keyboard focus to `document.body`, and `HugurA11y.announceStatus` trailing-edge throttling prevents rapid baton bursts from flooding screen readers; failing negative controls in `tools/test_virtual_office_a11y_js.js` verify that `replaceWith` or `grid.innerHTML = ""` regressions are caught.
+- **Elevation of privilege:** No new Tauri commands, CSP relaxations, or inline event handlers are added; delegated listeners and `script-src 'self'` CSP remain enforced.
+
+Residual: initial row/card creation still builds escaped markup via `escapeHtml` under `script-src 'self'` CSP, and screen-reader utterance scheduling varies by OS/AT client.
+
 
 ## 4. Feature-Change Sync Protocol
 
