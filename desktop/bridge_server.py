@@ -592,9 +592,13 @@ RESEARCH_DIR = (
 )
 REPO_ROOT = CURR_DIR.parent
 
-for p in [str(CURR_DIR), str(RESEARCH_DIR), str(REPO_ROOT), str(CURR_DIR / "research")]:
-    if p not in sys.path:
-        sys.path.insert(0, p)
+# The active release slot must win over legacy flat-install and research shims.
+for p in reversed(
+    [str(CURR_DIR), str(RESEARCH_DIR), str(REPO_ROOT), str(CURR_DIR / "research")]
+):
+    if p in sys.path:
+        sys.path.remove(p)
+    sys.path.insert(0, p)
 
 # Guard against None stdio when running under pythonw.exe on Windows
 if sys.stdout is None:
@@ -11416,74 +11420,24 @@ GITHUB_REPO_OWNER = "hirushasuhan"
 GITHUB_REPO_NAME = "Project-HUGUR"
 
 
-try:
-    from desktop.apply_pending_update import (
-        _MAX_UNCOMPRESSED_ZIP_BYTES as _MAX_UPDATE_ZIP_BYTES,
-    )
-    from desktop.apply_pending_update import (
-        _STRICT_SEMVER_RE as _STRICT_SEMVER_RE,
-    )
-    from desktop.apply_pending_update import (
-        _extract_zip_bounded as _extract_update_zip_bounded,
-    )
-    from desktop.apply_pending_update import (
-        _find_trust_root as _apu_find_trust_root,
-    )
-    from desktop.apply_pending_update import (
-        _is_valid_semver as _apu_is_valid_semver,
-    )
-    from desktop.apply_pending_update import (
-        _parse_semver as _parse_semver_tuple,
-    )
-    from desktop.apply_pending_update import (
-        _read_legacy_version as _apu_read_legacy_version,
-    )
-    from desktop.apply_pending_update import (
-        _semver_sort_key,
-    )
-    from desktop.apply_pending_update import (
-        _validate_zip_safety as _apu_validate_zip_safety,
-    )
-    from desktop.apply_pending_update import (
-        get_pai_install_dir as _apu_get_pai_install_dir,
-    )
-    from desktop.apply_pending_update import (
-        resolve_active_release_dir as _apu_resolve_active_release_dir,
-    )
-except ImportError:
-    from apply_pending_update import (
-        _MAX_UNCOMPRESSED_ZIP_BYTES as _MAX_UPDATE_ZIP_BYTES,
-    )
-    from apply_pending_update import (
-        _STRICT_SEMVER_RE as _STRICT_SEMVER_RE,
-    )
-    from apply_pending_update import (
-        _extract_zip_bounded as _extract_update_zip_bounded,
-    )
-    from apply_pending_update import (
-        _find_trust_root as _apu_find_trust_root,
-    )
-    from apply_pending_update import (
-        _is_valid_semver as _apu_is_valid_semver,
-    )
-    from apply_pending_update import (
-        _parse_semver as _parse_semver_tuple,
-    )
-    from apply_pending_update import (
-        _read_legacy_version as _apu_read_legacy_version,
-    )
-    from apply_pending_update import (
-        _semver_sort_key,
-    )
-    from apply_pending_update import (
-        _validate_zip_safety as _apu_validate_zip_safety,
-    )
-    from apply_pending_update import (
-        get_pai_install_dir as _apu_get_pai_install_dir,
-    )
-    from apply_pending_update import (
-        resolve_active_release_dir as _apu_resolve_active_release_dir,
-    )
+# Release slots ship the updater helper flat. Prefer that exact slot module over
+# an older desktop package in the legacy install root.
+if (CURR_DIR / "research").is_dir():
+    import apply_pending_update as _apu
+else:
+    from desktop import apply_pending_update as _apu
+
+_MAX_UPDATE_ZIP_BYTES = _apu._MAX_UNCOMPRESSED_ZIP_BYTES
+_STRICT_SEMVER_RE = _apu._STRICT_SEMVER_RE
+_extract_update_zip_bounded = _apu._extract_zip_bounded
+_apu_find_trust_root = _apu._find_trust_root
+_apu_is_valid_semver = _apu._is_valid_semver
+_parse_semver_tuple = _apu._parse_semver
+_apu_read_legacy_version = _apu._read_legacy_version
+_semver_sort_key = _apu._semver_sort_key
+_apu_validate_zip_safety = _apu._validate_zip_safety
+_apu_get_pai_install_dir = _apu.get_pai_install_dir
+_apu_resolve_active_release_dir = _apu.resolve_active_release_dir
 
 
 def _strip_v_prefix(tag: str) -> str:

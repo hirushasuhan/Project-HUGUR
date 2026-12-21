@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-20)**
+> **Living Security Analysis (synced 2026-12-21)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -383,6 +383,17 @@ Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIA
 | **P2** | T27, T31 | Delegated `bridge_server.py` Ollama management to `research.service_manager.OllamaServiceManager` (prohibiting PATH lookup and enforcing Authenticode verification); bounded background workers with `_agent_executor = ThreadPoolExecutor(max_workers=4)`; capped request bodies at 16 MiB; enforced chunked streaming archive decompression caps (10 MiB cumulative for `.docx`/`.xlsx` in `bridge_server.py`, 250 MiB cumulative for update `.zip` extraction in `apply_pending_update.py`) so spoofed ZIP `file_size` headers cannot bypass limits; sanitized model folder names against path traversal and reserved device names; enforced model name validation (returning HTTP 400 on `/api/models/delete`) and resolved `is_relative_to` + non-symlink containment across `delete_local_model` manifest, blob, folder, and sidecar deletions; replaced `%TEMP%` C# compilation with precompiled folder picker. | `desktop/bridge_server.py`, `desktop/apply_pending_update.py`, `research/service_manager.py` | `research/tests/test_desktop_security.py`, `research/tests/test_model_lifecycle.py` |
 
 ---
+
+### T107 — Signed desktop bridge module completeness (B8 / B1)
+
+- **Spoofing:** No new identity path; release signature still authenticates the included manifest, but does not prove that required files were listed.
+- **Tampering:** A packaging omission can produce an internally consistent signed ZIP. `packaging/release_artifacts.json` now requires `attachment_vault.py` before signing.
+- **Repudiation:** Record exact installed-slot startup and release-archive results; a successful updater state file alone is insufficient evidence that the bridge started.
+- **Information disclosure:** No new data egress from this omission; attachment data remains under the existing B7 rules.
+- **Denial of service:** Missing module or a shadowed old updater helper crashes the bridge before readiness, making internet and other API controls unavailable. `test_missing_attachment_vault_blocks_release` is the failing packaging negative control; an installed-slot startup smoke test checks runtime import resolution.
+- **Elevation of privilege:** No new privilege grant; preserve signed manifest verification and do not patch an installed signed slot in place.
+
+Residual: the published beta.4 archive remains affected. The corrected package needs a new tag, signed manifest, and installed-slot startup verification before publication.
 
 ## 4. Feature-Change Sync Protocol
 

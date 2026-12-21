@@ -1,14 +1,14 @@
 # Release N+1 Freeze Checklist & Evaluation Window Guide
 
-## Current v1.5.4-beta.4 Candidate Pins (2026-12-21)
+## Current v1.5.4-beta.5 Candidate Pins (2026-12-21)
 
-These are the candidate pins for the new beta.4 release. They supersede the older v1.1.0-rc4 values for the current `tools/check_pins.py` and `tools/check_n_plus_1.py` audits. The v1.1.0-rc4 procedure below remains a historical record and must not be used to tag beta.4.
+These are the candidate pins for the new beta.5 release. They supersede the older v1.1.0-rc4 values for the current `tools/check_pins.py` and `tools/check_n_plus_1.py` audits. The v1.1.0-rc4 procedure below remains a historical record and must not be used to tag beta.5.
 
 - `core/` tree ID: `73992e8cf06b4cb42bf55184c05a29ae4a5b751a`
 - `research/` tree ID: `2f417c8fb9465e313e94d67762f0a25637fd0a5e`
 - `pai-core.exe` SHA-256: `6b355fc90e8a0fd1106b512d933303637ae80be494e7183a6ca32793ff3f59e8`
 
-The binary hash matches independent Windows CI artifacts, including [run 50681063510](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/50681063510). The beta.3 draft release build produced a different `pai-core.exe` SHA-256 (`fb86a731fb57b130da9755bc11fe04cd5dff8cc7e4565970d4b7da4c8f827a6a`) because its Cargo build command differed from Windows CI. Keep beta.3 unpublished. The beta.4 release workflow must pass `tools/check_pins.py --require-binary` after building and before packaging. Recheck the final archive hash and keep the `rel-1` private key offline.
+The binary hash matches independent Windows CI artifacts, including [run 50681063510](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/50681063510). The beta.3 draft release build produced a different `pai-core.exe` SHA-256 (`fb86a731fb57b130da9755bc11fe04cd5dff8cc7e4565970d4b7da4c8f827a6a`) because its Cargo build command differed from Windows CI. Keep beta.3 unpublished. Beta.4 passed the binary pin but omitted `attachment_vault.py` from its signed payload; do not edit that signed slot in place. The beta.5 release workflow must pass `tools/check_pins.py --require-binary`, include `attachment_vault.py`, and pass installed-slot bridge readiness before publication. Recheck the final archive hash and keep the `rel-1` private key offline.
 
 **Document ID:** `docs/FREEZE_CHECKLIST.md`  
 **Purpose:** Defines the exact sequence, verification commands, and operational procedures required to freeze Release Candidate `v1.1.0-rc4` and execute the 14-day N+1 Evaluation Window.  

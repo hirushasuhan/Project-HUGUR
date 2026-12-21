@@ -65,6 +65,7 @@ def _create_fake_repo(root: Path) -> None:
 
     # Desktop python scripts
     for fname in (
+        "attachment_vault.py",
         "bridge_server.py",
         "apply_pending_update.py",
         "desktop_launcher.py",
@@ -189,6 +190,21 @@ class TestSharedArtifactManifest(unittest.TestCase):
 
 
 class TestPackageReleaseFailClosed(unittest.TestCase):
+    def test_missing_attachment_vault_blocks_release(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_repo = Path(td) / "repo"
+            out_dir = Path(td) / "dist"
+            _create_fake_repo(fake_repo)
+            (fake_repo / "desktop" / "attachment_vault.py").unlink()
+            with patch(
+                "packaging.build_launcher.build_launcher",
+                side_effect=_fake_build_launcher,
+            ):
+                with self.assertRaisesRegex(FileNotFoundError, "attachment_vault.py"):
+                    pkg_mod.package_release(
+                        "1.5.2", "stable", out_dir, repo_root=fake_repo
+                    )
+
     def test_complete_package_succeeds_and_passes_verifier(self):
         with tempfile.TemporaryDirectory() as td:
             fake_repo = Path(td) / "repo"

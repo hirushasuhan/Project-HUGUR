@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.5.4-beta.5] — 2026-12-21 — Desktop Bridge Packaging Recovery Candidate
+
+- Package `attachment_vault.py` as a required desktop bridge module. Beta.4's signed slot omitted it, causing bridge startup to fail and UI requests such as Internet settings to show `Failed to fetch`.
+- Keep the core/research freeze pins and offline release signing process. Verify the installed release slot starts the bridge before publishing this candidate.
+
 ## [1.5.4-beta.4] — 2026-12-21 — Release Pin Gate Candidate
 
 - Carry forward the beta.3 code at a new tag. The beta.3 draft remains unpublished because its release ZIP contained a `pai-core.exe` hash that did not match the freeze pin.

@@ -362,7 +362,7 @@ fn resolve_active_version() -> String {
             }
         }
     }
-    "1.5.4-beta.4".to_string()
+    "1.5.4-beta.5".to_string()
 }
 
 #[tauri::command]
