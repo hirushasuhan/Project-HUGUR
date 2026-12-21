@@ -819,6 +819,18 @@ window.createBoundedPoller = createBoundedPoller;
 // State
 let currentTab = "chat";
 let activeModel = "llama3.2:3b";
+let compareMode = false;
+let compareModels = (() => {
+  try {
+    const raw = localStorage.getItem("hugur_compare_models");
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((m) => typeof m === "string" && m.trim()).slice(0, 4) : [];
+  } catch (_) {
+    return [];
+  }
+})();
+const COMPARE_MIN_MODELS = 2;
+const COMPARE_MAX_MODELS = 4;
 let activeProjectPath = "";
 let activeProjectName = "";
 let currentOpenFile = "";
@@ -2015,6 +2027,7 @@ async function applyChatJobLifecycleEvent(payload) {
     }
     return;
   }
+  if (jobInfo.isCompareChild) return;
 
   if (status === "completed") {
     if (jobInfo._finalizing) return;
@@ -5981,6 +5994,119 @@ function initChatParamsInspector() {
 }
 
 // ==========================================================================
+// Unified Right-Side Drawer Coordinator & Modal-Aware Escape Helper
+// ==========================================================================
+function hasOpenModalForDrawerEscape() {
+  const candidates = document.querySelectorAll('.modal-backdrop, [role="dialog"][aria-modal="true"]');
+  for (let i = 0; i < candidates.length; i += 1) {
+    const el = candidates[i];
+    if (!el || el.id === "security-verification-drawer" || el.id === "branches-drawer" || el.id === "documents-drawer") {
+      continue;
+    }
+    if (el.classList.contains("hidden") || el.hasAttribute("hidden")) continue;
+    if (el.style && el.style.display === "none") continue;
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      const cs = window.getComputedStyle(el);
+      if (cs && (cs.display === "none" || cs.visibility === "hidden")) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+const RightDrawerCoordinator = {
+  _drawers: new Map(),
+
+  register(id, descriptor) {
+    if (!id || !descriptor || typeof descriptor.close !== "function") return;
+    this._drawers.set(String(id), {
+      isOpen: typeof descriptor.isOpen === "function" ? descriptor.isOpen : () => false,
+      close: descriptor.close,
+    });
+  },
+
+  beforeOpen(openingId) {
+    const target = String(openingId || "");
+    this._drawers.forEach((entry, id) => {
+      if (id === target) return;
+      try {
+        if (entry.isOpen()) {
+          entry.close({ restoreFocus: false });
+        }
+      } catch (_) {}
+    });
+  },
+};
+
+if (typeof window !== "undefined") {
+  window.RightDrawerCoordinator = RightDrawerCoordinator;
+}
+
+RightDrawerCoordinator.register("security", {
+  isOpen: () => {
+    const el = document.getElementById("security-verification-drawer");
+    return Boolean(el && !el.classList.contains("collapsed"));
+  },
+  close: (opts = {}) => {
+    if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.setDrawerOpen === "function") {
+      TrustStateStore.setDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
+    }
+  },
+});
+
+RightDrawerCoordinator.register("branches", {
+  isOpen: () => {
+    const el = document.getElementById("branches-drawer");
+    return Boolean(el && !el.classList.contains("collapsed"));
+  },
+  close: (opts = {}) => {
+    if (typeof toggleBranchesDrawer === "function") {
+      toggleBranchesDrawer(false, { restoreFocus: opts.restoreFocus !== false });
+    }
+  },
+});
+
+RightDrawerCoordinator.register("documents", {
+  isOpen: () => {
+    const el = document.getElementById("documents-drawer");
+    return Boolean(el && !el.classList.contains("collapsed"));
+  },
+  close: (opts = {}) => {
+    if (typeof setDocumentsDrawerOpen === "function") {
+      setDocumentsDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
+    }
+  },
+});
+
+RightDrawerCoordinator.register("vram", {
+  isOpen: () => {
+    const el = document.getElementById("vram-inspector-drawer");
+    return Boolean(el && !el.classList.contains("hidden"));
+  },
+  close: (opts = {}) => {
+    if (typeof setVramInspectorDrawerOpen === "function") {
+      setVramInspectorDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
+    }
+  },
+});
+
+RightDrawerCoordinator.register("mcp-app", {
+  isOpen: () => {
+    const el = document.getElementById("hugur-mcp-app-drawer");
+    return Boolean(el && el.style && el.style.display && el.style.display !== "none");
+  },
+  close: (opts = {}) => {
+    if (
+      typeof window !== "undefined" &&
+      window.HugurMcpAppHost &&
+      typeof window.HugurMcpAppHost.closePane === "function"
+    ) {
+      window.HugurMcpAppHost.closePane({ restoreFocus: opts.restoreFocus !== false });
+    }
+  },
+});
+
+// ==========================================================================
 // Local SQLite RAG: Documents & Collections Drawer Controller
 // ==========================================================================
 function setDocumentsDrawerOpen(isOpen, options = {}) {
@@ -5989,11 +6115,17 @@ function setDocumentsDrawerOpen(isOpen, options = {}) {
   if (!drawer) return;
   const open = !!isOpen;
   if (open) {
-    if (typeof toggleBranchesDrawer === "function") {
-      toggleBranchesDrawer(false);
+    if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+      RightDrawerCoordinator.beforeOpen("documents");
+    } else if (typeof toggleBranchesDrawer === "function") {
+      toggleBranchesDrawer(false, { restoreFocus: false });
+    }
+    if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.closeDrawer === "function") {
+      window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: false });
     }
     drawer.classList.remove("collapsed");
     drawer.removeAttribute("inert");
+    drawer.inert = false;
     drawer.setAttribute("aria-hidden", "false");
     if (btn) btn.setAttribute("aria-expanded", "true");
     fetchRagCollections();
@@ -6001,9 +6133,10 @@ function setDocumentsDrawerOpen(isOpen, options = {}) {
     const hadFocusInside = drawer.contains(document.activeElement);
     drawer.classList.add("collapsed");
     drawer.setAttribute("inert", "");
+    drawer.inert = true;
     drawer.setAttribute("aria-hidden", "true");
     if (btn) btn.setAttribute("aria-expanded", "false");
-    if ((options.restoreFocus || hadFocusInside) && btn) {
+    if (options.restoreFocus !== false && (options.restoreFocus || hadFocusInside) && btn) {
       btn.focus();
     }
   }
@@ -6302,9 +6435,14 @@ function initDocumentsDrawer() {
   if (!document.documentElement.dataset.documentsDrawerEscBound) {
     document.documentElement.dataset.documentsDrawerEscBound = "1";
     document.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented) return;
       const drawer = document.getElementById("documents-drawer");
       if (!drawer || drawer.classList.contains("collapsed")) return;
+      const hasOpenModal = typeof hasOpenModalForDrawerEscape === "function"
+        ? hasOpenModalForDrawerEscape()
+        : Boolean(document.querySelector('.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)'));
+      if (hasOpenModal) return;
+      e.preventDefault();
       setDocumentsDrawerOpen(false, { restoreFocus: true });
     });
   }
@@ -7699,6 +7837,9 @@ function initChatHistory() {
 
   initBranchesDrawer();
   initDocumentsDrawer();
+  if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.init === "function") {
+    window.HugurArtifactPreviewHost.init();
+  }
 
   chatHistoryReadyPromise = (async () => {
     try {
@@ -7763,7 +7904,7 @@ function resetActiveDagState(sessionId = null) {
   renderBranchesDrawer();
 }
 
-function toggleBranchesDrawer(forceOpen) {
+function toggleBranchesDrawer(forceOpen, options = {}) {
   const drawer = document.getElementById("branches-drawer");
   const btn = document.getElementById("btn-toggle-branches-drawer");
   if (!drawer) return;
@@ -7772,8 +7913,21 @@ function toggleBranchesDrawer(forceOpen) {
     : drawer.classList.contains("collapsed");
   const focusWasInsideDrawer = !shouldOpen && drawer.contains(document.activeElement);
 
+  if (shouldOpen) {
+    if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+      RightDrawerCoordinator.beforeOpen("branches");
+    } else if (typeof setDocumentsDrawerOpen === "function") {
+      setDocumentsDrawerOpen(false, { restoreFocus: false });
+    }
+  }
+
   drawer.classList.toggle("collapsed", !shouldOpen);
   drawer.inert = !shouldOpen;
+  if (shouldOpen) {
+    drawer.removeAttribute("inert");
+  } else {
+    drawer.setAttribute("inert", "");
+  }
   drawer.setAttribute("aria-hidden", shouldOpen ? "false" : "true");
 
   if (btn) {
@@ -7785,6 +7939,9 @@ function toggleBranchesDrawer(forceOpen) {
     if (typeof setDocumentsDrawerOpen === "function") {
       setDocumentsDrawerOpen(false);
     }
+    if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.closeDrawer === "function") {
+      window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: false });
+    }
     // Ensure visibility: hidden removal is applied before focusing a descendant.
     void drawer.offsetWidth;
     const focusTarget =
@@ -7794,7 +7951,7 @@ function toggleBranchesDrawer(forceOpen) {
     if (focusTarget && typeof focusTarget.focus === "function") {
       focusTarget.focus();
     }
-  } else if (focusWasInsideDrawer && btn && typeof btn.focus === "function") {
+  } else if (options.restoreFocus !== false && (options.restoreFocus || focusWasInsideDrawer) && btn && typeof btn.focus === "function") {
     btn.focus();
   }
 }
@@ -7813,7 +7970,7 @@ function initBranchesDrawer() {
   }
   if (btnClose && !btnClose.dataset.bound) {
     btnClose.dataset.bound = "1";
-    btnClose.addEventListener("click", () => toggleBranchesDrawer(false));
+    btnClose.addEventListener("click", () => toggleBranchesDrawer(false, { restoreFocus: true }));
   }
   if (!document.documentElement.dataset.branchesDrawerEscBound) {
     document.documentElement.dataset.branchesDrawerEscBound = "1";
@@ -7821,16 +7978,12 @@ function initBranchesDrawer() {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       const drawer = document.getElementById("branches-drawer");
       if (!drawer || drawer.classList.contains("collapsed")) return;
-      const hasOpenModal = Boolean(
-        document.querySelector('.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)')
-      );
+      const hasOpenModal = typeof hasOpenModalForDrawerEscape === "function"
+        ? hasOpenModalForDrawerEscape()
+        : Boolean(document.querySelector('.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)'));
       if (hasOpenModal) return;
       e.preventDefault();
-      toggleBranchesDrawer(false);
-      const toggleBtn = document.getElementById("btn-toggle-branches-drawer");
-      if (toggleBtn && document.activeElement !== toggleBtn && typeof toggleBtn.focus === "function") {
-        toggleBtn.focus();
-      }
+      toggleBranchesDrawer(false, { restoreFocus: true });
     });
   }
   renderBranchesDrawer();
@@ -8141,7 +8294,11 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
   const ongoingJob = Array.from(activeChatJobs.values()).find((j) => j.targetSessionId === sessionId);
   if (ongoingJob) return;
 
-  const hasBackendTurns = activeDagState.activePath.length > 0 || Object.keys(dagData.turns || {}).length > 0;
+  const hasBackendTurns =
+    activeDagState.activePath.length > 0 ||
+    Boolean(dagData.has_turns) ||
+    Number(dagData.turn_count || 0) > 0 ||
+    Object.keys(dagData.turns || {}).length > 0;
   const session = chatSessions.find((s) => s.id === sessionId);
   if (!hasBackendTurns && session && Array.isArray(session.messages) && session.messages.length > 0 && !options.forceEmpty) {
     // Keep localStorage fallback if backend has no persisted turns yet
@@ -8230,6 +8387,18 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
     const elTurnId = el.getAttribute("data-turn-id") || "";
     if (elTurnId && node.turn_id && elTurnId !== node.turn_id) break;
 
+    const compareSibsForCheck = getCompareSiblingsForDagNode(node, dagData.turns);
+    const isCompareNode = compareSibsForCheck.length >= 2;
+    const isCompareEl = el.classList.contains("compare-turn-message");
+    if (isCompareNode !== isCompareEl) break;
+    if (isCompareNode) {
+      const mergedCheck = getMergedCouncilSiblingForDagNode(node, dagData.turns);
+      const expectedCompareSig = `${node.compare_group_id || ""}|${node.turn_id || ""}|${compareSibsForCheck.map((s) => s.turn_id).join(",")}|${mergedCheck ? mergedCheck.turn_id : ""}`;
+      if ((el.getAttribute("data-compare-sig") || "") !== expectedCompareSig) break;
+      prefixLen++;
+      continue;
+    }
+
     const nodeContent = String(node.content || "");
     const elContent = elRole === "user"
       ? (el.getAttribute("data-raw-prompt") ?? "")
@@ -8288,6 +8457,20 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
           skipScroll: true,
         });
       } else if (node.role === "assistant") {
+        const compareSibs = getCompareSiblingsForDagNode(node, dagData.turns);
+        if (compareSibs.length >= 2) {
+          const mergedCouncilNode = getMergedCouncilSiblingForDagNode(node, dagData.turns);
+          const compareEl = renderHydratedCompareTurnCard({
+            activeNode: node,
+            siblings: compareSibs,
+            mergedCouncilNode,
+            userPrompt: lastUserPrompt || localMeta.userPrompt || "",
+            sessionId,
+            metaByTurnId,
+          });
+          frag.appendChild(compareEl);
+          continue;
+        }
         const botId = "dag-msg-" + (node.turn_id || Math.random().toString(36).substring(2, 8));
         const botEl = appendAssistantPlaceholder(botId, !!localMeta.is_team, {
           container: frag,
@@ -8624,17 +8807,6 @@ function regenerateAssistantMessage(msgEl, promptForRetry, opts = {}) {
     return;
   }
 
-  // Compute ancestor history before this user turn from activeDagState
-  let historyBeforeUser = [];
-  if (Array.isArray(activeDagState.activePath) && activeDagState.activePath.length > 0) {
-    const userIdx = activeDagState.activePath.findIndex((t) => t.turn_id === parentUserTurnId);
-    if (userIdx > 0) {
-      historyBeforeUser = activeDagState.activePath
-        .slice(0, userIdx)
-        .map((t) => ({ role: t.role, content: t.content || "" }));
-    }
-  }
-
   // Visually clear this assistant message and any downstream messages for the new sibling reply
   const canUnmount = !!(window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function");
   let cur = msgEl;
@@ -8664,7 +8836,6 @@ function regenerateAssistantMessage(msgEl, promptForRetry, opts = {}) {
     hasExplicitParent: true,
     topicId: activeDagState.activeTopicId || "",
     regenerate: true,
-    historyOverride: historyBeforeUser,
   });
 }
 
@@ -9034,6 +9205,9 @@ function loadSessionMessages(session) {
 
   if (activeDagState.sessionId !== session.id) {
     resetActiveDagState(session.id);
+  }
+  if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.setActiveSession === "function") {
+    window.HugurArtifactPreviewHost.setActiveSession(session.id, session.messages || []);
   }
 
   const ongoingJob = Array.from(activeChatJobs.values()).find(j => j.targetSessionId === session.id);
@@ -9491,6 +9665,8 @@ async function reconcileBackendChatJobs() {
     for (const job of jobsOldestFirst) {
       if (!job || !job.task_id || !job.session_id) continue;
       const taskId = job.task_id;
+      const existingJob = typeof activeChatJobs !== "undefined" ? activeChatJobs.get(taskId) : null;
+      if (job.compare_group_id || (existingJob && existingJob.isCompareChild)) continue;
       const sessionId = job.session_id;
       const promptText = String(job.prompt || (job.user_record && job.user_record.text) || "").trim();
       const userRecord = job.user_record || {
@@ -10853,6 +11029,16 @@ function setupChat() {
     saveChatSessions(currentSession.id);
     renderChatHistorySidebar();
 
+    if (compareMode && !isTeam) {
+      if (compareModels.length < COMPARE_MIN_MODELS) {
+        showToast("Select 2 to 4 models in the model picker to compare.", "warning", "Compare Mode");
+        if (typeof openCustomModelMenu === "function") openCustomModelMenu({ focusMode: "initial" });
+        return;
+      }
+      await dispatchCompareChatRequest(promptToSend, sentAttachments, userMsgRecord);
+      return;
+    }
+
     const botMsgId = "msg-" + Date.now();
     appendAssistantPlaceholder(botMsgId, isTeam);
 
@@ -10972,32 +11158,46 @@ function finalizeAbortedChatJob(jobInfo, payload = {}) {
 }
 
 function stopCurrentChatGeneration() {
-  const activeJob = getActiveJobForSession(activeSessionId);
-  if (!activeJob) {
+  const sessionJobs = Array.from(activeChatJobs.values()).filter(
+    (j) => j.targetSessionId === activeSessionId
+  );
+  if (sessionJobs.length === 0) {
     syncSendButtonForActiveSession();
     return;
   }
 
-  try {
-    activeJob.abortController?.abort();
-  } catch (_) {}
-
-  if (!activeJob.isPendingSubmit) {
+  let stoppedCompare = false;
+  sessionJobs.forEach((activeJob) => {
+    if (activeJob.isCompareChild) {
+      stoppedCompare = true;
+      stopCompareColumnJob(activeJob.taskId, { silentToast: true });
+      return;
+    }
     try {
-      if (activeJob.isSyncFallback) {
-        fetch(`${API_BASE}/api/chat/abort`, { method: "POST" }).catch(() => {});
-      } else if (activeJob.taskId) {
-        fetch(`${API_BASE}/api/chat/stop`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ task_id: activeJob.taskId }),
-        }).catch(() => {});
-      }
+      activeJob.abortController?.abort();
     } catch (_) {}
-  }
 
-  finalizeAbortedChatJob(activeJob);
-  showToast("Generation stopped for this conversation", "info");
+    if (!activeJob.isPendingSubmit) {
+      try {
+        if (activeJob.isSyncFallback) {
+          fetch(`${API_BASE}/api/chat/abort`, { method: "POST" }).catch(() => {});
+        } else if (activeJob.taskId) {
+          fetch(`${API_BASE}/api/chat/stop`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ task_id: activeJob.taskId }),
+          }).catch(() => {});
+        }
+      } catch (_) {}
+    }
+
+    finalizeAbortedChatJob(activeJob);
+  });
+
+  showToast(
+    stoppedCompare ? "Stopped all active compare generations" : "Generation stopped for this conversation",
+    "info"
+  );
 }
 
 function continueFromPartialResponse(partialText, originalPrompt = "") {
@@ -11105,6 +11305,22 @@ function renderGenerationStopped(id, userPrompt = "", opts = {}) {
 // Unified Chat Request Dispatcher (With Background Daemon & Bounded Poller)
 // -----------------------------------------------------------------------------
 const activeChatJobs = new Map();
+const MAX_FALLBACK_CHAT_HISTORY_MESSAGES = 20;
+
+function hasPersistedBackendDagContext(targetSessionId, dagOptions = {}) {
+  if (dagOptions && (dagOptions.hasExplicitParent || dagOptions.topicId)) {
+    return true;
+  }
+  if (!targetSessionId || typeof activeDagState !== "object" || !activeDagState) {
+    return false;
+  }
+  if (activeDagState.sessionId !== targetSessionId) {
+    return false;
+  }
+  const hasActivePath = Array.isArray(activeDagState.activePath) && activeDagState.activePath.length > 0;
+  const hasBranches = Array.isArray(activeDagState.branches) && activeDagState.branches.length > 0;
+  return hasActivePath || hasBranches;
+}
 
 async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, userMsgRecord, isTeam, options = {}) {
   const opts = (options && typeof options === "object") ? options : {};
@@ -11151,27 +11367,34 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
   const isCouncil = (chkCouncilMode && chkCouncilMode.checked) || trimmedLower.startsWith("/council");
   const isPcControl = !!(chkPcControlMode && chkPcControlMode.checked);
 
-  // Build reliable history strictly before the target turn (or explicit DAG ancestor history),
-  // excluding error records and inactive versions
+  const omitClientHistory = hasPersistedBackendDagContext(targetSessionId, dagOptions);
+
+  // Build bounded fallback history strictly before the target turn only when the backend
+  // does not already have persisted DAG state or explicit DAG selectors for this session.
   let effectiveHistory = [];
-  if (isRegenerate && Array.isArray(regenContext.effectiveHistory)) {
-    effectiveHistory = regenContext.effectiveHistory;
-  } else if (Array.isArray(dagOptions.historyOverride)) {
-    effectiveHistory = [...dagOptions.historyOverride];
-  } else {
-    try {
-      const activeSesObj = chatSessions.find(s => s.id === targetSessionId);
-      if (activeSesObj && Array.isArray(activeSesObj.messages) && activeSesObj.messages.length > 0) {
-        const userIdx = userMsgRecord ? activeSesObj.messages.lastIndexOf(userMsgRecord) : -1;
-        effectiveHistory = buildCleanHistoryFromMessages(
-          activeSesObj.messages,
-          userIdx >= 0 ? userIdx : activeSesObj.messages.length
-        );
-      } else if (Array.isArray(chatHistory)) {
-        effectiveHistory = chatHistory.filter(m => m && (m.role === "user" || (m.role === "assistant" && !/^(?:Error:|Server connection error:)/i.test(String(m.content || "").trim()))));
+  if (!omitClientHistory) {
+    if (isRegenerate && Array.isArray(regenContext.effectiveHistory)) {
+      effectiveHistory = regenContext.effectiveHistory;
+    } else if (Array.isArray(dagOptions.historyOverride)) {
+      effectiveHistory = [...dagOptions.historyOverride];
+    } else {
+      try {
+        const activeSesObj = chatSessions.find(s => s.id === targetSessionId);
+        if (activeSesObj && Array.isArray(activeSesObj.messages) && activeSesObj.messages.length > 0) {
+          const userIdx = userMsgRecord ? activeSesObj.messages.lastIndexOf(userMsgRecord) : -1;
+          effectiveHistory = buildCleanHistoryFromMessages(
+            activeSesObj.messages,
+            userIdx >= 0 ? userIdx : activeSesObj.messages.length
+          );
+        } else if (Array.isArray(chatHistory)) {
+          effectiveHistory = chatHistory.filter(m => m && (m.role === "user" || (m.role === "assistant" && !/^(?:Error:|Server connection error:)/i.test(String(m.content || "").trim()))));
+        }
+      } catch (_) {
+        effectiveHistory = [];
       }
-    } catch (_) {
-      effectiveHistory = [];
+    }
+    if (effectiveHistory.length > MAX_FALLBACK_CHAT_HISTORY_MESSAGES) {
+      effectiveHistory = effectiveHistory.slice(-MAX_FALLBACK_CHAT_HISTORY_MESSAGES);
     }
   }
 
@@ -11191,7 +11414,6 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
     const payload = {
       prompt: promptToSend,
       model: activeModel,
-      history: effectiveHistory,
       session_id: targetSessionId,
       project_path: activeProjectPath,
       is_team_mode: isTeam || trimmedLower.startsWith("/swarm"),
@@ -11209,6 +11431,9 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       response_format: activeInfParams.response_format,
       collection_ids: [...activeRagCollectionIds],
     };
+    if (!omitClientHistory) {
+      payload.history = effectiveHistory;
+    }
     if (dagOptions.hasExplicitParent) {
       payload.parent_turn_id = dagOptions.parentTurnId ?? null;
     }
@@ -11219,20 +11444,61 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       payload.regenerate = true;
     }
 
+    const serializedPayload = JSON.stringify(payload);
     let isAsync = false;
     let taskId = null;
+    let submitRejectedError = null;
     try {
       const submitRes = await fetch(`${API_BASE}/api/chat/submit`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: jobAbortController.signal,
-        body: JSON.stringify(payload)
+        body: serializedPayload
       });
       if (submitRes.ok) {
         const submitData = await submitRes.json();
         if (submitData.success && submitData.task_id) {
           isAsync = true;
           taskId = submitData.task_id;
+        }
+      } else {
+        const status = Number(submitRes.status || 0);
+        const shouldFallbackToSync =
+          status === 404 ||
+          status === 405 ||
+          status === 501 ||
+          status >= 500;
+        if (!shouldFallbackToSync) {
+          let errText = `Request rejected (HTTP ${status || "error"})`;
+          try {
+            const rawText = typeof submitRes.text === "function"
+              ? await submitRes.text()
+              : "";
+            if (rawText) {
+              try {
+                const errData = JSON.parse(rawText);
+                if (errData && typeof errData.error === "string" && errData.error.trim()) {
+                  errText = errData.error.trim();
+                } else if (errData && typeof errData.message === "string" && errData.message.trim()) {
+                  errText = errData.message.trim();
+                } else {
+                  errText = rawText.trim();
+                }
+              } catch (_) {
+                if (rawText.trim()) errText = rawText.trim();
+              }
+            } else if (typeof submitRes.json === "function") {
+              const errData = await submitRes.json();
+              if (errData && typeof errData.error === "string" && errData.error.trim()) {
+                errText = errData.error.trim();
+              } else if (errData && typeof errData.message === "string" && errData.message.trim()) {
+                errText = errData.message.trim();
+              }
+            }
+          } catch (_) {
+            // Keep default HTTP status message
+          }
+          submitRejectedError = errText;
         }
       }
     } catch (e) {
@@ -11241,6 +11507,21 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         return;
       }
       console.warn("Async submit failed, falling back to synchronous chat:", e);
+    }
+
+    if (submitRejectedError !== null) {
+      pendingJobInfo.isPendingSubmit = false;
+      activeChatJobs.delete(pendingKey);
+      const errorRecord = createErrorAssistantRecord(submitRejectedError, promptToSend, regenContext?.targetMsgId || "");
+      const storedErr = saveTurnToSessionById(targetSessionId, userMsgRecord, errorRecord, saveOpts);
+      const activeSes = chatSessions.find(s => s.id === targetSessionId);
+      if (activeSes && activeSessionId === targetSessionId) {
+        rebuildChatHistoryFromSession(activeSes);
+      }
+      if (activeSessionId === targetSessionId) {
+        updateAssistantError(botMsgId, submitRejectedError, promptToSend, { sessionMsgRef: storedErr, preserveScroll: isRegenerate });
+      }
+      return;
     }
 
     if (isAsync && taskId) {
@@ -11270,7 +11551,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: jobAbortController.signal,
-      body: JSON.stringify(payload),
+      body: serializedPayload,
     });
 
     const data = await res.json();
@@ -11632,6 +11913,7 @@ function _createActiveMarkdownBlock(tailText) {
     wrapper.appendChild(preEl);
     return {
       type: "code",
+      rawLang,
       rootEl: wrapper,
       codeEl,
       previewNode: null,
@@ -11768,6 +12050,10 @@ function _updateActiveMarkdownBlock(active, tailText, tailEl) {
         _trimCodeElementWhitespace(active.codeEl);
         active.consumedPos += closeRel + 3;
         active.closed = true;
+        if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.onStreamingCodeBlockClosed === "function") {
+          const nextRoot = window.HugurRichRender.onStreamingCodeBlockClosed(active.rootEl, active.codeEl, active.rawLang);
+          if (nextRoot) active.rootEl = nextRoot;
+        }
       } else {
         const lastNl = tailText.lastIndexOf("\n");
         if (lastNl >= active.consumedPos) {
@@ -12019,6 +12305,9 @@ function _renderIncrementalMarkdown(containerEl, raw, opts = {}) {
       state.activeBlock = null;
       state.tailEl.innerHTML = "";
       state.lastTailText = "";
+      if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.hydrateContainer === "function") {
+        window.HugurRichRender.hydrateContainer(containerEl);
+      }
     } else if (newlyCommitted.trim()) {
       const workerClient = opts && opts.workerClient ? opts.workerClient : null;
       const workerThreshold =
@@ -12044,12 +12333,18 @@ function _renderIncrementalMarkdown(containerEl, raw, opts = {}) {
           if (placeholder.parentNode === containerEl) {
             containerEl.removeChild(placeholder);
           }
+          if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.hydrateContainer === "function") {
+            window.HugurRichRender.hydrateContainer(containerEl);
+          }
           if (typeof _scrollMessagesListIfSticky === "function") {
             _scrollMessagesListIfSticky();
           }
         });
       } else {
         _appendHtmlBefore(containerEl, formatMarkdown(newlyCommitted), state.tailEl);
+        if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.hydrateContainer === "function") {
+          window.HugurRichRender.hydrateContainer(containerEl);
+        }
       }
     }
   }
@@ -12141,6 +12436,9 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
       containerEl.innerHTML = formatMarkdown(raw);
       containerEl._hugurLastMode = "plain";
       containerEl._hugurLastMdRaw = raw;
+      if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.hydrateContainer === "function") {
+        window.HugurRichRender.hydrateContainer(containerEl);
+      }
     }
     return false;
   }
@@ -12278,6 +12576,9 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
       } else {
         resetStreamingContainerState(slot);
         slot.innerHTML = Array.isArray(seg.blocks) ? seg.blocks.join("\n") : formatMarkdown(seg.content);
+        if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.hydrateContainer === "function") {
+          window.HugurRichRender.hydrateContainer(slot);
+        }
       }
       _hybridSlotStates.set(slot, {
         type: "markdown",
@@ -12586,6 +12887,19 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
       });
       if (res.is_team && activeProjectPath) {
         loadProjectFiles(activeProjectPath);
+      }
+    }
+    if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.registerAssistantMessage === "function") {
+      const completedText =
+        (storedRecord && typeof storedRecord.text === "string" && storedRecord.text) ||
+        (assistantMsgRecord && typeof assistantMsgRecord.text === "string" && assistantMsgRecord.text) ||
+        "";
+      if (completedText) {
+        window.HugurArtifactPreviewHost.registerAssistantMessage(completedText, {
+          sessionId: jobInfo.targetSessionId,
+          messageId: (storedRecord && storedRecord.id) || jobInfo.botMsgId || "",
+          autoOpen: true,
+        });
       }
     }
     syncSendButtonForActiveSession();
@@ -13427,7 +13741,6 @@ function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = []) {
     parentTurnId,
     hasExplicitParent: true,
     topicId: activeDagState.activeTopicId || "",
-    historyOverride: ancestorHistory,
   });
 }
 
@@ -14066,14 +14379,22 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     const budgetInfo = extra.context_budget
       ? ` · ctx ${extra.context_budget.num_ctx} (${extra.context_budget.tier || "BALANCED"})`
       : "";
+    const thoughtGraphSource = extra.thought_graph_mermaid.trim();
+    const thoughtGraphBody = (
+      typeof window !== "undefined" &&
+      window.HugurMarkdownCore &&
+      typeof window.HugurMarkdownCore._buildMermaidBlockHtml === "function"
+    )
+      ? window.HugurMarkdownCore._buildMermaidBlockHtml(thoughtGraphSource, true)
+      : `<pre>${escapeHtml(thoughtGraphSource)}</pre>`;
     html = `
       <details class="thinking-accordion deep-tree-accordion mb-2">
         <summary class="thinking-summary">
-          <svg class="thinking-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="2.5"></circle><circle cx="6" cy="18" r="2.5"></circle><circle cx="18" cy="18" r="2.5"></circle><line x1="11" y1="7.3" x2="7" y2="15.7"></line><line x1="13" y1="7.3" x2="17" y2="15.7"></line></svg>
+          <svg class="thinking-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="5" r="2.5"></circle><circle cx="6" cy="18" r="2.5"></circle><circle cx="18" cy="18" r="2.5"></circle><line x1="11" y1="7.3" x2="7" y2="15.7"></line><line x1="13" y1="7.3" x2="17" y2="15.7"></line></svg>
           <span>Deep Thought Graph${escapeHtml(budgetInfo)}</span>
         </summary>
         <div class="thinking-body">
-          <pre>${escapeHtml(extra.thought_graph_mermaid.trim())}</pre>
+          ${thoughtGraphBody}
         </div>
       </details>
     ` + html;
@@ -14396,6 +14717,10 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
   `;
 
   body.innerHTML = html;
+
+  if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.hydrateContainer === "function") {
+    window.HugurRichRender.hydrateContainer(body);
+  }
 
   if (extra && extra.context_telemetry && typeof extra.context_telemetry === "object") {
     updateComposerContextBar(extra.context_telemetry);
@@ -15362,25 +15687,53 @@ const TrustStateStore = {
   },
 
   setDrawerOpen(open, opts = {}) {
-    this.drawerOpen = !!open;
-    if (opts.highlightActionId) this.highlightedActionId = opts.highlightActionId;
-    if (opts.highlightMcpServer) this.highlightedMcpServer = opts.highlightMcpServer;
+    const nextOpen = !!open;
     const drawer = document.getElementById("security-verification-drawer");
     const toggleBtn = document.getElementById("security-drawer-toggle");
+    const hadFocusInside = Boolean(!nextOpen && drawer && drawer.contains(document.activeElement));
+
+    if (nextOpen && typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+      RightDrawerCoordinator.beforeOpen("security");
+    }
+
+    this.drawerOpen = nextOpen;
+    if (opts.highlightActionId) this.highlightedActionId = opts.highlightActionId;
+    if (opts.highlightMcpServer) this.highlightedMcpServer = opts.highlightMcpServer;
+
     if (drawer) {
       drawer.classList.toggle("collapsed", !this.drawerOpen);
+      drawer.inert = !this.drawerOpen;
+      if (this.drawerOpen) {
+        drawer.removeAttribute("inert");
+      } else {
+        drawer.setAttribute("inert", "");
+      }
+      drawer.setAttribute("aria-hidden", this.drawerOpen ? "false" : "true");
     }
     if (toggleBtn) {
       toggleBtn.classList.toggle("active", this.drawerOpen);
       toggleBtn.setAttribute("aria-expanded", String(this.drawerOpen));
     }
     this.renderDrawer();
-    if (this.drawerOpen && opts.highlightMcpServer) {
-      const mcpSec = document.getElementById("sd-mcp-section");
-      if (mcpSec) mcpSec.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    } else if (this.drawerOpen && opts.highlightActionId) {
-      const pendSec = document.getElementById("sd-pending-section");
-      if (pendSec) pendSec.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (this.drawerOpen) {
+      if (opts.highlightMcpServer) {
+        const mcpSec = document.getElementById("sd-mcp-section");
+        if (mcpSec) mcpSec.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } else if (opts.highlightActionId) {
+        const pendSec = document.getElementById("sd-pending-section");
+        if (pendSec) pendSec.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+      if (opts.focus !== false && drawer) {
+        void drawer.offsetWidth;
+        const focusTarget =
+          document.getElementById("btn-close-security-drawer") ||
+          drawer.querySelector("button:not([disabled]), [tabindex]:not([tabindex='-1'])");
+        if (focusTarget && typeof focusTarget.focus === "function") {
+          focusTarget.focus();
+        }
+      }
+    } else if (opts.restoreFocus !== false && (opts.restoreFocus || hadFocusInside) && toggleBtn && typeof toggleBtn.focus === "function") {
+      toggleBtn.focus();
     }
   },
 
@@ -15583,9 +15936,13 @@ const TrustStateStore = {
   },
 
   async toggleMcpPolicy(serverName, patch) {
-    const srv = this.mcpServers.find((s) => s.name === serverName);
+    const studioList = typeof _mcpStudioServers !== "undefined" && Array.isArray(_mcpStudioServers) ? _mcpStudioServers : [];
+    const srv =
+      (Array.isArray(this.mcpServers) ? this.mcpServers.find((s) => s.name === serverName) : null) ||
+      studioList.find((s) => s.name === serverName);
     if (!srv) return;
-    const nextEnabled = "enabled" in patch ? !!patch.enabled : !!srv.enabled;
+    const currentEnabled = srv.enabled !== false;
+    const nextEnabled = "enabled" in patch ? !!patch.enabled : currentEnabled;
     const nextReadOnly = "read_only" in patch ? !!patch.read_only : !!srv.read_only;
     const nextLockdown = "lockdown_mode" in patch ? !!patch.lockdown_mode : !!srv.lockdown_mode;
 
@@ -15617,6 +15974,7 @@ const TrustStateStore = {
     });
     if (!ok) {
       this.renderMcpPolicyMatrix();
+      if (typeof renderMcpInspector === "function") renderMcpInspector();
       return;
     }
 
@@ -15640,10 +15998,12 @@ const TrustStateStore = {
       } else {
         showToast(`Failed to update MCP policy: ${data.error || "Forbidden"}`, "error");
         this.renderMcpPolicyMatrix();
+        if (typeof renderMcpInspector === "function") renderMcpInspector();
       }
     } catch (err) {
       showToast(`Failed to update MCP policy: ${err.message}`, "error");
       this.renderMcpPolicyMatrix();
+      if (typeof renderMcpInspector === "function") renderMcpInspector();
     }
   },
 
@@ -15773,64 +16133,110 @@ const TrustStateStore = {
   },
 
   renderMcpPolicyMatrix() {
-    const tbody = document.getElementById("sd-mcp-matrix-body");
-    if (!tbody) return;
-    tbody.innerHTML = "";
+    const listEl = document.getElementById("sd-mcp-matrix-body");
+    if (!listEl) return;
+    listEl.innerHTML = "";
     const servers = Array.isArray(this.mcpServers) ? this.mcpServers : [];
     if (servers.length === 0) {
-      const tr = document.createElement("tr");
-      const td = document.createElement("td");
-      td.colSpan = 4;
-      td.className = "sd-mcp-empty";
-      td.textContent = "No MCP servers configured.";
-      tr.appendChild(td);
-      tbody.appendChild(tr);
+      const empty = document.createElement("div");
+      empty.className = "sd-mcp-empty";
+      empty.textContent = "No MCP servers configured.";
+      listEl.appendChild(empty);
       return;
     }
 
     servers.forEach((srv) => {
-      const tr = document.createElement("tr");
-      tr.setAttribute("data-mcp-server", srv.name || "");
+      const serverName = srv.name || "unnamed";
+      const item = document.createElement("div");
+      item.className = "sd-mcp-summary-item";
+      item.setAttribute("role", "listitem");
+      item.setAttribute("data-mcp-server", serverName);
       if (this.highlightedMcpServer && this.highlightedMcpServer === srv.name) {
-        tr.classList.add("sd-mcp-row-highlight");
+        item.classList.add("sd-mcp-row-highlight");
       }
 
-      const nameTd = document.createElement("td");
-      nameTd.className = "sd-mcp-server-name";
-      nameTd.textContent = srv.name || "unnamed";
-      nameTd.title = srv.name || "";
-      tr.appendChild(nameTd);
+      const row = document.createElement("div");
+      row.className = "sd-mcp-summary-row";
 
-      const cols = [
-        { key: "enabled", checked: !!srv.enabled, label: `Enable ${srv.name}` },
-        { key: "read_only", checked: !!srv.read_only, label: `Read-Only ${srv.name}` },
-        { key: "lockdown_mode", checked: !!srv.lockdown_mode, label: `Lockdown ${srv.name}` },
-      ];
-      cols.forEach((col) => {
-        const td = document.createElement("td");
-        td.className = "sd-col-center";
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "sd-switch";
-        btn.setAttribute("role", "switch");
-        btn.setAttribute("aria-checked", String(col.checked));
-        btn.setAttribute("aria-label", col.label);
-        btn.setAttribute("data-server", srv.name || "");
-        btn.setAttribute("data-flag", col.key);
-        const knob = document.createElement("span");
-        knob.className = "sd-switch-knob";
-        btn.appendChild(knob);
-        btn.addEventListener("click", () => {
-          this.toggleMcpPolicy(srv.name, { [col.key]: !col.checked });
-        });
-        td.appendChild(btn);
-        tr.appendChild(td);
+      const nameEl = document.createElement("span");
+      nameEl.className = "sd-mcp-server-name";
+      nameEl.textContent = serverName;
+      nameEl.title = serverName;
+      row.appendChild(nameEl);
+
+      const badgesEl = document.createElement("div");
+      badgesEl.className = "sd-mcp-summary-badges";
+
+      const isEnabled = srv.enabled !== false;
+      const enabledBadge = document.createElement("span");
+      enabledBadge.className = `sd-mcp-badge ${isEnabled ? "is-enabled" : "is-disabled"}`;
+      enabledBadge.textContent = isEnabled ? "Enabled" : "Disabled";
+      badgesEl.appendChild(enabledBadge);
+
+      if (srv.read_only) {
+        const roBadge = document.createElement("span");
+        roBadge.className = "sd-mcp-badge is-readonly";
+        roBadge.textContent = "Read-Only";
+        badgesEl.appendChild(roBadge);
+      }
+
+      if (srv.lockdown_mode) {
+        const ldBadge = document.createElement("span");
+        ldBadge.className = "sd-mcp-badge is-lockdown";
+        ldBadge.textContent = "Lockdown";
+        badgesEl.appendChild(ldBadge);
+      }
+
+      row.appendChild(badgesEl);
+      item.appendChild(row);
+
+      const manageBtn = document.createElement("button");
+      manageBtn.type = "button";
+      manageBtn.className = "sd-mcp-manage-btn";
+      manageBtn.setAttribute("data-server", serverName);
+      manageBtn.setAttribute("aria-label", `Manage ${serverName} in MCP Studio`);
+      manageBtn.textContent = "Manage in MCP Studio";
+      manageBtn.addEventListener("click", () => {
+        if (typeof openMcpServerInStudio === "function") {
+          openMcpServerInStudio(serverName);
+        }
       });
+      item.appendChild(manageBtn);
 
-      tbody.appendChild(tr);
+      listEl.appendChild(item);
     });
   },
 };
+
+function openMcpServerInStudio(serverName) {
+  const targetName = String(serverName || "").trim();
+  if (targetName && typeof _mcpSelectedServerName !== "undefined") {
+    _mcpSelectedServerName = targetName;
+  }
+  if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.setDrawerOpen === "function") {
+    TrustStateStore.setDrawerOpen(false, { restoreFocus: false });
+  }
+  if (typeof switchTab === "function") {
+    switchTab("skills");
+  }
+  if (typeof renderMcpInspector === "function") {
+    renderMcpInspector();
+  }
+  const splitEl = document.getElementById("mcp-studio-split");
+  if (splitEl && typeof splitEl.scrollIntoView === "function") {
+    splitEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  const focusTarget =
+    (targetName
+      ? Array.from(document.querySelectorAll("#mcp-inspector-server-strip .mcp-server-pill")).find(
+          (el) => el.dataset && el.dataset.server === targetName
+        )
+      : null) ||
+    document.querySelector('#mcp-inspector-server-badges [role="switch"]');
+  if (focusTarget && typeof focusTarget.focus === "function") {
+    focusTarget.focus();
+  }
+}
 
 function renderUpdateVerificationUI(updateData) {
   if (!updateData) return;
@@ -15920,11 +16326,25 @@ function initSecurityDrawer() {
     });
   }
   if (closeBtn) {
-    closeBtn.addEventListener("click", () => TrustStateStore.setDrawerOpen(false));
+    closeBtn.addEventListener("click", () => TrustStateStore.setDrawerOpen(false, { restoreFocus: true }));
   }
 
-  // Collapse cleanly on <= 1280px viewports by default; open on wide screens if pending actions exist
-  TrustStateStore.setDrawerOpen(false);
+  if (!document.documentElement.dataset.securityDrawerEscBound) {
+    document.documentElement.dataset.securityDrawerEscBound = "1";
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (!TrustStateStore.drawerOpen) return;
+      const hasOpenModal = typeof hasOpenModalForDrawerEscape === "function"
+        ? hasOpenModalForDrawerEscape()
+        : Boolean(document.querySelector('.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)'));
+      if (hasOpenModal) return;
+      e.preventDefault();
+      TrustStateStore.setDrawerOpen(false, { restoreFocus: true });
+    });
+  }
+
+  // Collapse cleanly on initial load without stealing focus
+  TrustStateStore.setDrawerOpen(false, { restoreFocus: false });
 }
 
 let _paiModalActiveClose = null;
@@ -16724,15 +17144,38 @@ function ensureOfficeControlPaneListeners() {
   }
 }
 
+function _focusAdjacentOfficeControl(container, preferredIdx, selector, fallbackIds) {
+  if (container && typeof container.querySelectorAll === "function") {
+    const controls = Array.from(container.querySelectorAll(selector)).filter((el) => !el.disabled);
+    if (controls.length > 0) {
+      const idx = Math.max(0, Math.min(Number(preferredIdx) || 0, controls.length - 1));
+      if (typeof controls[idx].focus === "function") {
+        controls[idx].focus();
+        return controls[idx];
+      }
+    }
+  }
+  if (Array.isArray(fallbackIds)) {
+    for (let i = 0; i < fallbackIds.length; i += 1) {
+      const fb = document.getElementById(fallbackIds[i]);
+      if (fb && !fb.disabled && typeof fb.focus === "function") {
+        fb.focus();
+        return fb;
+      }
+    }
+  }
+  return null;
+}
+
 function buildOfficeTicketRowHtml(tk) {
   const st = String(tk.status || "todo");
   const blockers = Array.isArray(tk.blocked_by) && tk.blocked_by.length > 0
-    ? `<span class="office-skill-chip">blocked by: ${escapeHtml(tk.blocked_by.join(", "))}</span>`
+    ? `<span class="office-skill-chip" data-ticket-field="blockers">blocked by: ${escapeHtml(tk.blocked_by.join(", "))}</span>`
     : "";
   const ownerName = tk.checked_out_by || tk.checkout_owner || "";
   const ownerTag = ownerName
-    ? `<span class="office-skill-chip">lock: ${escapeHtml(ownerName)}</span>`
-    : `<span class="text-xs text-muted">${escapeHtml(tk.assignee_role || "")}</span>`;
+    ? `<span class="office-skill-chip" data-ticket-field="owner">lock: ${escapeHtml(ownerName)}</span>`
+    : `<span class="text-xs text-muted" data-ticket-field="owner">${escapeHtml(tk.assignee_role || "")}</span>`;
   const runBtn = st !== "done"
     ? `<button type="button" class="btn btn-secondary btn-xs" data-run-ticket="${escapeHtml(tk.ticket_id)}" data-ticket-title="${escapeHtml(tk.title || "")}">Run</button>`
     : "";
@@ -16741,13 +17184,173 @@ function buildOfficeTicketRowHtml(tk) {
       <div class="office-ticket-main">
         <span class="office-ticket-id">${escapeHtml(tk.ticket_id)}</span>
         <span class="office-ticket-status ${escapeHtml(st)}">${escapeHtml(st)}</span>
-        <span class="truncate" title="${escapeHtml(tk.title || "")}">${escapeHtml(tk.title || "")}</span>
+        <span class="truncate" data-ticket-field="title" title="${escapeHtml(tk.title || "")}">${escapeHtml(tk.title || "")}</span>
         ${ownerTag}
         ${blockers}
       </div>
-      <div class="flex-center-gap">${runBtn}</div>
+      <div class="flex-center-gap" data-ticket-field="actions">${runBtn}</div>
     </div>
   `;
+}
+
+function patchOfficeTicketRow(rowEl, tk) {
+  const tid = String(tk.ticket_id || "");
+  const st = String(tk.status || "todo");
+  const title = String(tk.title || "");
+  const ownerName = tk.checked_out_by || tk.checkout_owner || "";
+  const blockersList = Array.isArray(tk.blocked_by) && tk.blocked_by.length > 0 ? tk.blocked_by : [];
+  let removedFocusedRunBtn = false;
+
+  if (rowEl.getAttribute("data-ticket-id") !== tid) {
+    rowEl.setAttribute("data-ticket-id", tid);
+  }
+  const mainEl = rowEl.querySelector(".office-ticket-main");
+  if (mainEl) {
+    const idEl = mainEl.querySelector(".office-ticket-id");
+    if (idEl && idEl.textContent !== tid) idEl.textContent = tid;
+
+    const statusEl = mainEl.querySelector(".office-ticket-status");
+    if (statusEl) {
+      const nextStatusCls = `office-ticket-status ${st}`;
+      if (statusEl.className !== nextStatusCls) statusEl.className = nextStatusCls;
+      if (statusEl.textContent !== st) statusEl.textContent = st;
+    }
+
+    const titleEl = mainEl.querySelector('[data-ticket-field="title"]') || mainEl.querySelector(".truncate");
+    if (titleEl) {
+      if (titleEl.textContent !== title) titleEl.textContent = title;
+      if (titleEl.title !== title) titleEl.title = title;
+    }
+
+    let ownerEl = mainEl.querySelector('[data-ticket-field="owner"]');
+    if (!ownerEl) {
+      ownerEl = document.createElement("span");
+      ownerEl.setAttribute("data-ticket-field", "owner");
+      mainEl.appendChild(ownerEl);
+    }
+    const nextOwnerCls = ownerName ? "office-skill-chip" : "text-xs text-muted";
+    const nextOwnerTxt = ownerName ? `lock: ${ownerName}` : String(tk.assignee_role || "");
+    if (ownerEl.className !== nextOwnerCls) ownerEl.className = nextOwnerCls;
+    if (ownerEl.textContent !== nextOwnerTxt) ownerEl.textContent = nextOwnerTxt;
+
+    let blockersEl = mainEl.querySelector('[data-ticket-field="blockers"]');
+    if (blockersList.length > 0) {
+      const nextBlockersTxt = `blocked by: ${blockersList.join(", ")}`;
+      if (!blockersEl) {
+        blockersEl = document.createElement("span");
+        blockersEl.className = "office-skill-chip";
+        blockersEl.setAttribute("data-ticket-field", "blockers");
+        mainEl.appendChild(blockersEl);
+      }
+      if (blockersEl.textContent !== nextBlockersTxt) blockersEl.textContent = nextBlockersTxt;
+    } else if (blockersEl) {
+      blockersEl.remove();
+    }
+  }
+
+  const actionsEl = rowEl.querySelector('[data-ticket-field="actions"]') || rowEl.querySelector(".flex-center-gap");
+  if (actionsEl) {
+    let runBtn = actionsEl.querySelector("[data-run-ticket]");
+    if (st !== "done") {
+      if (!runBtn) {
+        runBtn = document.createElement("button");
+        runBtn.type = "button";
+        runBtn.className = "btn btn-secondary btn-xs";
+        runBtn.textContent = "Run";
+        actionsEl.appendChild(runBtn);
+      }
+      if (runBtn.getAttribute("data-run-ticket") !== tid) runBtn.setAttribute("data-run-ticket", tid);
+      if (runBtn.getAttribute("data-ticket-title") !== title) runBtn.setAttribute("data-ticket-title", title);
+    } else if (runBtn) {
+      if (typeof document !== "undefined" && document.activeElement === runBtn) {
+        removedFocusedRunBtn = true;
+      }
+      runBtn.remove();
+    }
+  }
+
+  return { removedFocusedRunBtn };
+}
+
+function buildOfficeRoutineRowHtml(rt) {
+  const rid = String(rt.id || "");
+  const st = String(rt.status || "active");
+  const gateTag = (rt.activity_gated || rt.require_workspace_activity)
+    ? `<span class="office-skill-chip" data-routine-field="gate">activity-gated</span>`
+    : "";
+  return `
+    <div class="office-ticket-row" data-routine-id="${escapeHtml(rid)}">
+      <div class="office-ticket-main">
+        <span class="office-ticket-id">${escapeHtml(rid)}</span>
+        <span class="office-ticket-status ${st === "active" ? "done" : "blocked"}">${escapeHtml(st)}</span>
+        <span data-routine-field="title">${escapeHtml(rt.title || "")}</span>
+        <span class="text-xs text-muted" data-routine-field="meta">${escapeHtml(rt.assignee_role || "")} · ${escapeHtml(rt.cadence || "daily")}</span>
+        ${gateTag}
+      </div>
+      <div class="flex-center-gap">
+        <button type="button" class="btn btn-secondary btn-xs" data-check-routine="${escapeHtml(rid)}">Check</button>
+        <button type="button" class="btn btn-secondary btn-xs" data-toggle-routine="${escapeHtml(rid)}">${st === "active" ? "Pause" : "Activate"}</button>
+      </div>
+    </div>
+  `;
+}
+
+function patchOfficeRoutineRow(rowEl, rt) {
+  const rid = String(rt.id || "");
+  const st = String(rt.status || "active");
+  const title = String(rt.title || "");
+  const metaText = `${rt.assignee_role || ""} · ${rt.cadence || "daily"}`;
+  const isGated = Boolean(rt.activity_gated || rt.require_workspace_activity);
+
+  if (rowEl.getAttribute("data-routine-id") !== rid) {
+    rowEl.setAttribute("data-routine-id", rid);
+  }
+  const mainEl = rowEl.querySelector(".office-ticket-main");
+  if (mainEl) {
+    const idEl = mainEl.querySelector(".office-ticket-id");
+    if (idEl && idEl.textContent !== rid) idEl.textContent = rid;
+
+    const statusEl = mainEl.querySelector(".office-ticket-status");
+    if (statusEl) {
+      const nextStatusCls = `office-ticket-status ${st === "active" ? "done" : "blocked"}`;
+      if (statusEl.className !== nextStatusCls) statusEl.className = nextStatusCls;
+      if (statusEl.textContent !== st) statusEl.textContent = st;
+    }
+
+    const titleEl = mainEl.querySelector('[data-routine-field="title"]');
+    if (titleEl && titleEl.textContent !== title) titleEl.textContent = title;
+
+    const metaEl = mainEl.querySelector('[data-routine-field="meta"]');
+    if (metaEl && metaEl.textContent !== metaText) metaEl.textContent = metaText;
+
+    let gateEl = mainEl.querySelector('[data-routine-field="gate"]');
+    if (isGated) {
+      if (!gateEl) {
+        gateEl = document.createElement("span");
+        gateEl.className = "office-skill-chip";
+        gateEl.setAttribute("data-routine-field", "gate");
+        gateEl.textContent = "activity-gated";
+        mainEl.appendChild(gateEl);
+      }
+    } else if (gateEl) {
+      gateEl.remove();
+    }
+  }
+
+  const checkBtn = rowEl.querySelector("[data-check-routine]");
+  if (checkBtn && checkBtn.getAttribute("data-check-routine") !== rid) {
+    checkBtn.setAttribute("data-check-routine", rid);
+  }
+  const toggleBtn = rowEl.querySelector("[data-toggle-routine]");
+  if (toggleBtn) {
+    if (toggleBtn.getAttribute("data-toggle-routine") !== rid) {
+      toggleBtn.setAttribute("data-toggle-routine", rid);
+    }
+    const nextToggleLabel = st === "active" ? "Pause" : "Activate";
+    if (toggleBtn.textContent !== nextToggleLabel) {
+      toggleBtn.textContent = nextToggleLabel;
+    }
+  }
 }
 
 function renderOfficeControlPanes(data) {
@@ -16772,8 +17375,17 @@ function renderOfficeControlPanes(data) {
     ].join("|")).join("\n");
     if (ticketsSig !== _lastRenderedTicketsSig || boardEl.childElementCount === 0) {
       _lastRenderedTicketsSig = ticketsSig;
+      const focusedTicketCtrl = (typeof document !== "undefined" && document.activeElement && boardEl.contains(document.activeElement))
+        ? document.activeElement
+        : null;
+      const focusedTicketRow = focusedTicketCtrl && focusedTicketCtrl.closest ? focusedTicketCtrl.closest("[data-ticket-id]") : null;
+      const focusedTicketIdx = focusedTicketRow ? Array.from(boardEl.children).indexOf(focusedTicketRow) : 0;
+
       if (tickets.length === 0) {
         boardEl.innerHTML = `<div class="text-xs text-muted">Start a sprint or add a ticket above to track ownership and blockers.</div>`;
+        if (focusedTicketCtrl) {
+          _focusAdjacentOfficeControl(boardEl, 0, "[data-run-ticket]", ["btn-add-ticket", "office-ctrl-tab-tickets"]);
+        }
       } else {
         const existingById = new Map();
         Array.from(boardEl.children).forEach((child) => {
@@ -16782,6 +17394,7 @@ function renderOfficeControlPanes(data) {
           else child.remove();
         });
         const seenIds = new Set();
+        let lostFocusedRunBtn = false;
         tickets.forEach((tk, idx) => {
           const tid = String(tk.ticket_id || idx);
           seenIds.add(tid);
@@ -16803,14 +17416,9 @@ function renderOfficeControlPanes(data) {
               boardEl.appendChild(rowEl);
             }
           } else if (rowEl.dataset.ticketSig !== rowSig) {
-            const tmp = document.createElement("div");
-            tmp.innerHTML = buildOfficeTicketRowHtml(tk).trim();
-            const nextEl = tmp.firstElementChild;
-            if (nextEl) {
-              nextEl.dataset.ticketSig = rowSig;
-              rowEl.replaceWith(nextEl);
-              rowEl = nextEl;
-            }
+            const patchRes = patchOfficeTicketRow(rowEl, tk);
+            if (patchRes.removedFocusedRunBtn) lostFocusedRunBtn = true;
+            rowEl.dataset.ticketSig = rowSig;
           }
           if (rowEl && boardEl.children[idx] !== rowEl) {
             boardEl.insertBefore(rowEl, boardEl.children[idx] || null);
@@ -16819,6 +17427,13 @@ function renderOfficeControlPanes(data) {
         existingById.forEach((el, tid) => {
           if (!seenIds.has(tid)) el.remove();
         });
+        if (focusedTicketCtrl) {
+          if (lostFocusedRunBtn || !focusedTicketCtrl.isConnected || focusedTicketCtrl.disabled) {
+            _focusAdjacentOfficeControl(boardEl, focusedTicketIdx, "[data-run-ticket]", ["btn-add-ticket", "office-ctrl-tab-tickets"]);
+          } else if (document.activeElement !== focusedTicketCtrl && typeof focusedTicketCtrl.focus === "function") {
+            focusedTicketCtrl.focus();
+          }
+        }
       }
     }
   }
@@ -16836,28 +17451,63 @@ function renderOfficeControlPanes(data) {
     ].join("|")).join("\n");
     if (routinesSig !== _lastRenderedRoutinesSig || routinesEl.childElementCount === 0) {
       _lastRenderedRoutinesSig = routinesSig;
+      const focusedRoutineCtrl = (typeof document !== "undefined" && document.activeElement && routinesEl.contains(document.activeElement))
+        ? document.activeElement
+        : null;
+      const focusedRoutineRow = focusedRoutineCtrl && focusedRoutineCtrl.closest ? focusedRoutineCtrl.closest("[data-routine-id]") : null;
+      const focusedRoutineIdx = focusedRoutineRow ? Array.from(routinesEl.children).indexOf(focusedRoutineRow) : 0;
+
       if (routines.length === 0) {
         routinesEl.innerHTML = `<div class="text-xs text-muted">No scheduled routines yet. Routines gate automatically on workspace activity.</div>`;
+        if (focusedRoutineCtrl) {
+          _focusAdjacentOfficeControl(routinesEl, 0, "[data-toggle-routine], [data-check-routine]", ["btn-add-routine", "office-ctrl-tab-routines"]);
+        }
       } else {
-        routinesEl.innerHTML = routines.map((rt) => {
-          const st = String(rt.status || "active");
-          const gateTag = (rt.activity_gated || rt.require_workspace_activity) ? `<span class="office-skill-chip">activity-gated</span>` : "";
-          return `
-            <div class="office-ticket-row" data-routine-id="${escapeHtml(rt.id)}">
-              <div class="office-ticket-main">
-                <span class="office-ticket-id">${escapeHtml(rt.id)}</span>
-                <span class="office-ticket-status ${st === "active" ? "done" : "blocked"}">${escapeHtml(st)}</span>
-                <span>${escapeHtml(rt.title || "")}</span>
-                <span class="text-xs text-muted">${escapeHtml(rt.assignee_role || "")} · ${escapeHtml(rt.cadence || "daily")}</span>
-                ${gateTag}
-              </div>
-              <div class="flex-center-gap">
-                <button type="button" class="btn btn-secondary btn-xs" data-check-routine="${escapeHtml(rt.id)}">Check</button>
-                <button type="button" class="btn btn-secondary btn-xs" data-toggle-routine="${escapeHtml(rt.id)}">${st === "active" ? "Pause" : "Activate"}</button>
-              </div>
-            </div>
-          `;
-        }).join("");
+        const existingById = new Map();
+        Array.from(routinesEl.children).forEach((child) => {
+          const rid = child.getAttribute && child.getAttribute("data-routine-id");
+          if (rid) existingById.set(rid, child);
+          else child.remove();
+        });
+        const seenIds = new Set();
+        routines.forEach((rt, idx) => {
+          const rid = String(rt.id || idx);
+          seenIds.add(rid);
+          const rowSig = [
+            rid,
+            rt.status || "active",
+            rt.title || "",
+            rt.assignee_role || "",
+            rt.cadence || "daily",
+            (rt.activity_gated || rt.require_workspace_activity) ? "1" : "0",
+          ].join("|");
+          let rowEl = existingById.get(rid);
+          if (!rowEl) {
+            const tmp = document.createElement("div");
+            tmp.innerHTML = buildOfficeRoutineRowHtml(rt).trim();
+            rowEl = tmp.firstElementChild;
+            if (rowEl) {
+              rowEl.dataset.routineSig = rowSig;
+              routinesEl.appendChild(rowEl);
+            }
+          } else if (rowEl.dataset.routineSig !== rowSig) {
+            patchOfficeRoutineRow(rowEl, rt);
+            rowEl.dataset.routineSig = rowSig;
+          }
+          if (rowEl && routinesEl.children[idx] !== rowEl) {
+            routinesEl.insertBefore(rowEl, routinesEl.children[idx] || null);
+          }
+        });
+        existingById.forEach((el, rid) => {
+          if (!seenIds.has(rid)) el.remove();
+        });
+        if (focusedRoutineCtrl) {
+          if (!focusedRoutineCtrl.isConnected || focusedRoutineCtrl.disabled) {
+            _focusAdjacentOfficeControl(routinesEl, focusedRoutineIdx, "[data-toggle-routine], [data-check-routine]", ["btn-add-routine", "office-ctrl-tab-routines"]);
+          } else if (document.activeElement !== focusedRoutineCtrl && typeof focusedRoutineCtrl.focus === "function") {
+            focusedRoutineCtrl.focus();
+          }
+        }
       }
     }
   }
@@ -17155,10 +17805,45 @@ function renderHireCatalogDivisionOptions() {
   divSelect.value = hasPrev ? currentVal : "all";
 }
 
+function getHireCatalogAgentKey(ag) {
+  if (!ag) return "";
+  return String(ag.id || ag.short_alias || "");
+}
+
+function setOfficeHireDrawerOpen(open, options = {}) {
+  const hireDrawer = document.getElementById("office-hire-drawer");
+  const triggerBtn = document.getElementById("btn-office-hire-agent");
+  if (!hireDrawer) return;
+  const isOpen = Boolean(open);
+  hireDrawer.classList.toggle("hidden", !isOpen);
+  if (triggerBtn) {
+    triggerBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+  }
+  if (isOpen) {
+    loadAgencyCatalog().then(() => {
+      renderHireCatalogDivisionOptions();
+      renderHireCatalogResults();
+    });
+    renderHireCatalogDivisionOptions();
+    renderHireCatalogResults();
+    if (options.focusSearch !== false) {
+      document.getElementById("hire-catalog-search")?.focus();
+    }
+  } else if (options.restoreFocus !== false && triggerBtn && triggerBtn.isConnected) {
+    triggerBtn.focus();
+  }
+}
+
 function clearHireCatalogSelection(clearInputs = false) {
+  const activeEl = document.activeElement;
+  const clearBtn = document.getElementById("btn-clear-hire-catalog");
+  const listEl = document.getElementById("hire-catalog-results");
+  const shouldFocusSearch = Boolean(
+    activeEl && (activeEl === clearBtn || (listEl && listEl.contains(activeEl)))
+  );
+
   _selectedHireCatalogAgent = null;
   const metaEl = document.getElementById("hire-catalog-meta");
-  const clearBtn = document.getElementById("btn-clear-hire-catalog");
   if (metaEl) metaEl.textContent = "Pick a catalog role or enter a custom specialist below";
   if (clearBtn) clearBtn.classList.add("hidden");
   if (clearInputs) {
@@ -17170,6 +17855,12 @@ function clearHireCatalogSelection(clearInputs = false) {
     if (skillsEl) skillsEl.value = "";
   }
   renderHireCatalogResults();
+  if (shouldFocusSearch) {
+    const searchEl = document.getElementById("hire-catalog-search");
+    if (searchEl && !searchEl.closest(".hidden")) {
+      searchEl.focus();
+    }
+  }
 }
 
 function selectHireCatalogAgent(ag) {
@@ -17191,33 +17882,74 @@ function selectHireCatalogAgent(ag) {
   renderHireCatalogResults();
 }
 
-function renderHireCatalogResults() {
+function renderHireCatalogResults(options = {}) {
   const listEl = document.getElementById("hire-catalog-results");
+  const emptyEl = document.getElementById("hire-catalog-empty");
   if (!listEl) return;
+
+  const activeEl = document.activeElement;
+  const hadFocusInList = Boolean(activeEl && listEl.contains(activeEl));
+  const focusedKey = hadFocusInList ? activeEl.getAttribute("data-agent-key") || "" : "";
+
   if (!agencyCatalogLoaded && agencyCatalog.length === 0) {
-    listEl.innerHTML = `<div class="text-xs text-muted p-2">Loading specialist catalog...</div>`;
+    listEl.innerHTML = "";
+    listEl.classList.add("hidden");
+    if (emptyEl) {
+      emptyEl.textContent = "Loading specialist catalog...";
+      emptyEl.classList.remove("hidden");
+    }
     return;
   }
+
   const searchEl = document.getElementById("hire-catalog-search");
   const divEl = document.getElementById("hire-catalog-division");
   const q = searchEl ? searchEl.value : "";
   const div = divEl ? divEl.value : "all";
   const matches = getFilteredAgencyAgents(q, div, 60);
+
   if (matches.length === 0) {
-    listEl.innerHTML = `<div class="text-xs text-muted p-2">No matching catalog roles. You can still enter a custom specialist below.</div>`;
+    listEl.innerHTML = "";
+    listEl.classList.add("hidden");
+    const emptyMsg = "No matching catalog roles. You can still enter a custom specialist below.";
+    if (emptyEl) {
+      emptyEl.textContent = emptyMsg;
+      emptyEl.classList.remove("hidden");
+    }
+    if (options.announce) {
+      window.HugurA11y?.announceStatus?.(`0 matching catalog roles. ${emptyMsg}`);
+    }
     return;
   }
-  const selectedId = _selectedHireCatalogAgent ? String(_selectedHireCatalogAgent.id || _selectedHireCatalogAgent.short_alias || "") : "";
+
+  if (emptyEl) emptyEl.classList.add("hidden");
+  listEl.classList.remove("hidden");
+
+  const selectedId = getHireCatalogAgentKey(_selectedHireCatalogAgent);
+  const matchKeys = matches.map((ag) => getHireCatalogAgentKey(ag));
+  let tabTargetKey = "";
+  if (hadFocusInList && focusedKey && matchKeys.includes(focusedKey)) {
+    tabTargetKey = focusedKey;
+  } else if (selectedId && matchKeys.includes(selectedId)) {
+    tabTargetKey = selectedId;
+  } else if (matchKeys.length > 0) {
+    tabTargetKey = matchKeys[0];
+  }
+
   listEl.innerHTML = "";
-  matches.forEach((ag) => {
+  let focusRestoreBtn = null;
+  matches.forEach((ag, idx) => {
+    const key = matchKeys[idx];
     const handle = ag.short_alias || ag.id;
     const isSelected = Boolean(selectedId && (ag.id === selectedId || ag.short_alias === selectedId));
+    const isTabTarget = key ? key === tabTargetKey : idx === 0;
     const staffed = isCatalogAgentStaffed(ag);
     const item = document.createElement("button");
     item.type = "button";
     item.className = `office-hire-catalog-item${isSelected ? " selected" : ""}`;
     item.setAttribute("role", "option");
     item.setAttribute("aria-selected", isSelected ? "true" : "false");
+    item.setAttribute("data-agent-key", key);
+    item.tabIndex = isTabTarget ? 0 : -1;
     item.innerHTML = `
       <div class="office-hire-catalog-item-head">
         <span class="office-hire-catalog-item-name">${escapeHtml(ag.name || handle)}</span>
@@ -17228,7 +17960,22 @@ function renderHireCatalogResults() {
     `;
     item.addEventListener("click", () => selectHireCatalogAgent(ag));
     listEl.appendChild(item);
+    if (hadFocusInList && isTabTarget) {
+      focusRestoreBtn = item;
+    }
   });
+
+  if (focusRestoreBtn && !listEl.closest(".hidden")) {
+    focusRestoreBtn.focus({ preventScroll: true });
+  }
+
+  if (options.announce) {
+    const countLabel =
+      matches.length === 1
+        ? "1 catalog role shown"
+        : `${matches.length} catalog roles shown`;
+    window.HugurA11y?.announceStatus?.(countLabel);
+  }
 }
 
 function bindOfficeControlPlaneEvents() {
@@ -17248,25 +17995,46 @@ function bindOfficeControlPlaneEvents() {
   const hireDrawer = document.getElementById("office-hire-drawer");
   document.getElementById("btn-office-hire-agent")?.addEventListener("click", () => {
     const isOpening = hireDrawer ? hireDrawer.classList.contains("hidden") : false;
-    hireDrawer?.classList.toggle("hidden");
-    if (isOpening) {
-      loadAgencyCatalog().then(() => {
-        renderHireCatalogDivisionOptions();
-        renderHireCatalogResults();
-      });
-      renderHireCatalogDivisionOptions();
-      renderHireCatalogResults();
-      document.getElementById("hire-catalog-search")?.focus();
-    }
+    setOfficeHireDrawerOpen(isOpening, { restoreFocus: !isOpening });
   });
   document.getElementById("btn-cancel-hire-agent")?.addEventListener("click", () => {
-    hireDrawer?.classList.add("hidden");
+    setOfficeHireDrawerOpen(false, { restoreFocus: true });
+  });
+  hireDrawer?.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setOfficeHireDrawerOpen(false, { restoreFocus: true });
+    }
+  });
+  document.getElementById("hire-catalog-results")?.addEventListener("keydown", (e) => {
+    const navKeys = ["ArrowDown", "ArrowUp", "Home", "End"];
+    if (!navKeys.includes(e.key)) return;
+    const listEl = e.currentTarget;
+    const options = Array.from(listEl.querySelectorAll('[role="option"]'));
+    if (options.length === 0) return;
+    const currentIdx = options.indexOf(document.activeElement);
+    let nextIdx = currentIdx;
+    if (e.key === "ArrowDown") {
+      nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % options.length;
+    } else if (e.key === "ArrowUp") {
+      nextIdx = currentIdx < 0 ? options.length - 1 : (currentIdx - 1 + options.length) % options.length;
+    } else if (e.key === "Home") {
+      nextIdx = 0;
+    } else if (e.key === "End") {
+      nextIdx = options.length - 1;
+    }
+    e.preventDefault();
+    options.forEach((opt, idx) => {
+      opt.tabIndex = idx === nextIdx ? 0 : -1;
+    });
+    options[nextIdx].focus();
   });
   document.getElementById("hire-catalog-search")?.addEventListener("input", () => {
-    renderHireCatalogResults();
+    renderHireCatalogResults({ announce: true });
   });
   document.getElementById("hire-catalog-division")?.addEventListener("change", () => {
-    renderHireCatalogResults();
+    renderHireCatalogResults({ announce: true });
   });
   document.getElementById("btn-clear-hire-catalog")?.addEventListener("click", () => {
     clearHireCatalogSelection(true);
@@ -17308,8 +18076,8 @@ function bindOfficeControlPlaneEvents() {
       const d = await res.json().catch(() => ({}));
       if (d.success) {
         if (d.org_chart) syncOfficeRosterSelectors(d.org_chart);
-        hireDrawer?.classList.add("hidden");
         clearHireCatalogSelection(true);
+        setOfficeHireDrawerOpen(false, { restoreFocus: true });
         showToast(`Added ${title} to the Office Org Chart.`, "success", "Specialist Hired");
         await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
       } else {
@@ -17519,6 +18287,46 @@ function getOfficeRoleIconSvg(roleId) {
   return SVG_ICONS.qa || "";
 }
 
+function _syncOfficeProgressBar(trackEl, opts) {
+  if (!trackEl || typeof trackEl.setAttribute !== "function") return;
+  const a11y = typeof window !== "undefined" ? window.HugurA11y : null;
+  if (a11y && typeof a11y.setProgressBar === "function") {
+    a11y.setProgressBar(trackEl, opts);
+    return;
+  }
+  const options = opts && typeof opts === "object" ? opts : {};
+  const min = typeof options.min === "number" && Number.isFinite(options.min) ? options.min : 0;
+  const max = typeof options.max === "number" && Number.isFinite(options.max) ? options.max : 100;
+  const rawVal = typeof options.value === "number" ? options.value : Number(options.value);
+  const clamped = Number.isFinite(rawVal) ? Math.max(min, Math.min(max, Math.round(rawVal))) : min;
+  trackEl.setAttribute("role", "progressbar");
+  trackEl.setAttribute("aria-valuemin", String(min));
+  trackEl.setAttribute("aria-valuemax", String(max));
+  trackEl.setAttribute("aria-valuenow", String(clamped));
+  if (options.valueText !== undefined) {
+    const vt = String(options.valueText || "").replace(/\s+/g, " ").trim();
+    if (vt) trackEl.setAttribute("aria-valuetext", vt);
+    else if (typeof trackEl.removeAttribute === "function") trackEl.removeAttribute("aria-valuetext");
+  }
+  if (options.label) {
+    trackEl.setAttribute("aria-label", String(options.label).replace(/\s+/g, " ").trim());
+  }
+}
+
+function _syncOfficeStatusBanner(el, opts) {
+  if (!el || typeof el.setAttribute !== "function") return;
+  const a11y = typeof window !== "undefined" ? window.HugurA11y : null;
+  if (a11y && typeof a11y.setStatusBanner === "function") {
+    a11y.setStatusBanner(el, opts);
+    return;
+  }
+  const options = opts && typeof opts === "object" ? opts : {};
+  const isError = Boolean(options.isError);
+  el.setAttribute("role", isError ? "alert" : "status");
+  el.setAttribute("aria-live", isError ? "assertive" : "polite");
+  el.setAttribute("aria-atomic", "true");
+}
+
 function buildOfficeDeskCardHtml(roleId, roleData, isSelected, isActiveBaton) {
   const meta = OFFICE_ROLE_UI[roleId] || {
     badge: (roleData && roleData.badge) || "SPEC",
@@ -17551,6 +18359,7 @@ function buildOfficeDeskCardHtml(roleId, roleData, isSelected, isActiveBaton) {
   const pct = Math.max(0, Math.min(100, Number((roleData && roleData.progress_pct) || 0)));
   const taskLine = (roleData && roleData.current_task) || "Ready at desk";
   const usedModel = (roleData && (roleData.actual_model_used || roleData.assigned_model)) || "auto";
+  const displayName = (roleData && roleData.title && roleData.custom) ? roleData.title : meta.shortTitle;
   const workingDots = rawStatus === "WORKING" ? `<span class="office-working-dots"></span>` : "";
   const batonMark = isActiveBaton ? " &bull; Baton" : "";
   const activeTicket = roleData && roleData.active_ticket
@@ -17562,13 +18371,13 @@ function buildOfficeDeskCardHtml(roleId, roleData, isSelected, isActiveBaton) {
       <div class="office-desk-top">
         <div class="office-desk-identity">
           <div class="office-desk-avatar">${getOfficeRoleIconSvg(roleId)}</div>
-          <div class="office-desk-name">${escapeHtml(roleData && roleData.title && roleData.custom ? roleData.title : meta.shortTitle)}</div>
+          <div class="office-desk-name">${escapeHtml(displayName)}</div>
         </div>
         <div class="flex-center-gap">${activeTicket}<span class="office-desk-led" title="${escapeHtml(statusText)}"></span></div>
       </div>
       <div class="office-desk-task">${escapeHtml(taskLine)}</div>
       <div class="office-desk-meter">
-        <div class="office-desk-bar"><div class="office-desk-bar-fill" style="width: ${pct}%;"></div></div>
+        <div class="office-desk-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${escapeHtml(displayName)} progress" aria-valuetext="${pct}% — ${escapeHtml(statusText)}"><div class="office-desk-bar-fill" style="width: ${pct}%;"></div></div>
         <span class="office-desk-pct">${pct}%</span>
       </div>
       <div class="office-desk-footer">
@@ -17710,7 +18519,10 @@ function renderOfficeRoleInspector(state) {
     }
   }
   const nextStatus = String(r.status || "WAITING").toUpperCase();
-  if (statusEl && statusEl.textContent !== nextStatus) statusEl.textContent = nextStatus;
+  if (statusEl) {
+    if (statusEl.textContent !== nextStatus) statusEl.textContent = nextStatus;
+    _syncOfficeStatusBanner(statusEl, { isError: nextStatus === "ERROR" });
+  }
   const nextPct = `${Number(r.progress_pct || 0)}%`;
   if (pctEl && pctEl.textContent !== nextPct) pctEl.textContent = nextPct;
   const nextAction = r.current_task || "Ready at workstation.";
@@ -17844,6 +18656,14 @@ function patchOfficeDeskCardInContainer(container, roleId, roleData, isSelected,
     if (taskEl && taskEl.textContent !== taskLine) taskEl.textContent = taskLine;
     const fillEl = card.querySelector(".office-desk-bar-fill");
     if (fillEl) fillEl.style.width = `${pct}%`;
+    const barTrackEl = card.querySelector(".office-desk-bar");
+    _syncOfficeProgressBar(barTrackEl, {
+      value: pct,
+      min: 0,
+      max: 100,
+      label: `${displayName} progress`,
+      valueText: `${pct}% — ${statusText}`,
+    });
     const pctEl = card.querySelector(".office-desk-pct");
     if (pctEl) pctEl.textContent = `${pct}%`;
     const modelEl = card.querySelector(".office-desk-model");
@@ -17898,21 +18718,37 @@ function renderVirtualOfficeStage(state, opts = {}) {
     _selectedOfficeRole = activeRole;
   }
 
+  const isSprintError = statusUpper === "FAILED" || statusUpper === "CANCELLED";
   const badgeEl = document.getElementById("office-overall-status");
   if (badgeEl) {
-    if (badgeEl.textContent !== statusUpper) badgeEl.textContent = statusUpper;
-    const nextCls = `office-live-badge${statusUpper === "RUNNING" ? " running" : (statusUpper === "COMPLETED" ? " completed" : ((statusUpper === "FAILED" || statusUpper === "CANCELLED") ? " failed" : ""))}`;
+    const prevStatus = badgeEl.textContent;
+    const statusChanged = prevStatus !== statusUpper;
+    if (statusChanged) badgeEl.textContent = statusUpper;
+    const nextCls = `office-live-badge${statusUpper === "RUNNING" ? " running" : (statusUpper === "COMPLETED" ? " completed" : (isSprintError ? " failed" : ""))}`;
     if (badgeEl.className !== nextCls) badgeEl.className = nextCls;
+    _syncOfficeStatusBanner(badgeEl, {
+      isError: isSprintError,
+      announce: isSprintError && statusChanged,
+      message: state.error ? `Sprint ${statusUpper.toLowerCase()}: ${state.error}` : `Sprint ${statusUpper.toLowerCase()}.`,
+    });
   }
 
   const pct = Math.max(0, Math.min(100, Number(state.overall_progress_pct || 0)));
   const pctEl = document.getElementById("office-overall-pct");
   const barEl = document.getElementById("office-overall-bar-fill");
+  const overallTrackEl = document.getElementById("office-overall-progress-track") || (barEl && barEl.parentElement);
   if (pctEl && pctEl.textContent !== `${pct}%`) pctEl.textContent = `${pct}%`;
   if (barEl) {
     barEl.style.width = `${pct}%`;
     barEl.classList.toggle("running", isRunning);
   }
+  _syncOfficeProgressBar(overallTrackEl, {
+    value: pct,
+    min: 0,
+    max: 100,
+    label: "Overall sprint completion",
+    valueText: `${pct}% (${statusUpper})`,
+  });
 
   const cancelBtn = document.getElementById("btn-office-cancel-run");
   if (cancelBtn) {
@@ -17940,10 +18776,16 @@ function renderVirtualOfficeStage(state, opts = {}) {
       nextBaton = `Currently with ${activeMeta}: ${rTask}`;
     } else if (statusUpper === "COMPLETED") {
       nextBaton = "All assigned engineering steps finished & synced.";
-    } else if (statusUpper === "FAILED" || statusUpper === "CANCELLED") {
+    } else if (isSprintError) {
       nextBaton = state.error ? `Stopped: ${state.error}` : `Sprint ${statusUpper.toLowerCase()}.`;
     }
-    if (batonEl.textContent !== nextBaton) batonEl.textContent = nextBaton;
+    if (batonEl.textContent !== nextBaton) {
+      batonEl.textContent = nextBaton;
+      const a11y = typeof window !== "undefined" ? window.HugurA11y : null;
+      if (!isSprintError && (isRunning || statusUpper === "COMPLETED") && a11y && typeof a11y.announceStatus === "function") {
+        a11y.announceStatus(nextBaton);
+      }
+    }
   }
 
   const orgChartSnap = (state.office_control && state.office_control.org_chart) || state.org_chart ||
@@ -18027,15 +18869,31 @@ function renderVirtualOfficeStage(state, opts = {}) {
       bFillEl.style.width = `${util}%`;
       bFillEl.className = `office-budget-fill ${isHold ? "exceeded" : (isWarn ? "warning" : "")}`;
     }
+    const budgetTrackEl = document.getElementById("office-budget-progress-track") || (bFillEl && bFillEl.parentElement);
+    _syncOfficeProgressBar(budgetTrackEl, {
+      value: util,
+      min: 0,
+      max: 100,
+      label: "Sprint budget utilization",
+      valueText: nextBudText,
+    });
     if (bPillEl) {
-      bPillEl.textContent = isHold ? "HOLD (100%)" : (isWarn ? "WARN (80%+)" : "OK");
-      bPillEl.className = `office-budget-pill ${isHold ? "exceeded" : (isWarn ? "warning" : "")}`;
+      const prevPillText = bPillEl.textContent;
+      const nextPillText = isHold ? "HOLD (100%)" : (isWarn ? "WARN (80%+)" : "OK");
+      if (prevPillText !== nextPillText) bPillEl.textContent = nextPillText;
+      const nextPillCls = `office-budget-pill ${isHold ? "exceeded" : (isWarn ? "warning" : "")}`;
+      if (bPillEl.className !== nextPillCls) bPillEl.className = nextPillCls;
+      _syncOfficeStatusBanner(bPillEl, {
+        isError: isHold,
+        announce: isHold && prevPillText !== nextPillText,
+        message: `Sprint budget hold reached: ${nextBudText}`,
+      });
     }
   }
   renderOfficeControlPanes({
-    tickets: state.tickets || {},
-    routines: (state.office_control || {}).routines,
-    para_memory: (state.office_control || {}).para || (state.office_control || {}).para_memory,
+    tickets: state.tickets || (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.tickets) || {},
+    routines: (state.office_control || {}).routines || (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.routines),
+    para_memory: (state.office_control || {}).para || (state.office_control || {}).para_memory || (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.para_memory),
   });
 
   renderOfficeRoleInspector(state);
@@ -19151,26 +20009,67 @@ function renderAgencyDivisionOptions() {
   }
 }
 
-function renderAgencyDirectory() {
-  const grid = document.getElementById("agency-catalog-grid");
-  if (!grid) return;
-  const searchEl = document.getElementById("agency-search-input");
-  const divEl = document.getElementById("agency-division-filter");
-  const q = searchEl ? searchEl.value : "";
-  const div = divEl ? divEl.value : "all";
-  const matches = getFilteredAgencyAgents(q, div, 90);
-  grid.innerHTML = "";
-  if (matches.length === 0) {
-    grid.innerHTML = `<div class="text-muted p-3">No matching specialist agents found.</div>`;
-    return;
+function patchAgencyDirectoryCard(card, ag) {
+  const agId = String(ag.id || ag.short_alias || "");
+  const handle = ag.short_alias || ag.id;
+  const staffed = isCatalogAgentStaffed(ag);
+  card._agencyData = ag;
+  if (card.getAttribute("data-agency-id") !== agId) {
+    card.setAttribute("data-agency-id", agId);
   }
-  const frag = document.createDocumentFragment();
-  matches.forEach((ag) => {
-    const handle = ag.short_alias || ag.id;
-    const staffed = isCatalogAgentStaffed(ag);
-    const card = document.createElement("div");
-    card.className = "skill-card agency-role-card";
-    card.innerHTML = `
+  const nameEl = card.querySelector(".skill-name");
+  const nextName = String(ag.name || "");
+  if (nameEl && nameEl.textContent !== nextName) nameEl.textContent = nextName;
+
+  const catEl = card.querySelector(".skill-cat");
+  const nextCat = `@${handle} \u2022 ${ag.division || ""}`;
+  if (catEl && catEl.textContent !== nextCat) catEl.textContent = nextCat;
+
+  const usageEl = card.querySelector(".skill-usage-badge");
+  const nextUsage = String(ag.nexus_role || "specialist");
+  if (usageEl && usageEl.textContent !== nextUsage) usageEl.textContent = nextUsage;
+
+  const badgeGroup = usageEl && usageEl.parentElement;
+  if (badgeGroup) {
+    let staffedEl = badgeGroup.querySelector(".office-staffed-badge");
+    if (staffed) {
+      if (!staffedEl) {
+        staffedEl = document.createElement("span");
+        staffedEl.className = "office-staffed-badge";
+        staffedEl.textContent = "Staffed";
+        badgeGroup.insertBefore(staffedEl, usageEl);
+      }
+    } else if (staffedEl) {
+      staffedEl.remove();
+    }
+  }
+
+  const descEl = card.querySelector(".skill-desc");
+  const nextDesc = String(ag.description || "");
+  if (descEl && descEl.textContent !== nextDesc) descEl.textContent = nextDesc;
+
+  const hireBtn = card.querySelector(".btn-hire-agency-office");
+  if (hireBtn) {
+    const hireFocused = typeof document !== "undefined" && document.activeElement === hireBtn;
+    const nextLabel = staffed ? "Staffed in Office" : "Hire to Office";
+    if (hireBtn.textContent !== nextLabel) hireBtn.textContent = nextLabel;
+    if (Boolean(hireBtn.disabled) !== staffed) hireBtn.disabled = staffed;
+    if (staffed && hireFocused) {
+      const chatBtn = card.querySelector(".btn-use-agency-chat");
+      if (chatBtn && typeof chatBtn.focus === "function") chatBtn.focus();
+    }
+  }
+}
+
+function createAgencyDirectoryCard(ag) {
+  const agId = String(ag.id || ag.short_alias || "");
+  const handle = ag.short_alias || ag.id;
+  const staffed = isCatalogAgentStaffed(ag);
+  const card = document.createElement("div");
+  card.className = "skill-card agency-role-card";
+  card.setAttribute("data-agency-id", agId);
+  card._agencyData = ag;
+  card.innerHTML = `
       <div class="skill-header">
         <div class="skill-identity">
           <div class="skill-title-group">
@@ -19190,73 +20089,174 @@ function renderAgencyDirectory() {
         <button type="button" class="btn btn-secondary btn-sm btn-hire-agency-office" ${staffed ? "disabled" : ""}>${staffed ? "Staffed in Office" : "Hire to Office"}</button>
       </div>
     `;
-    card.querySelector(".btn-use-agency-chat").addEventListener("click", () => {
-      switchTab("chat");
-      if (chatInput) {
-        const existing = chatInput.value.trim();
-        chatInput.value = existing ? `${existing} @${handle} ` : `@${handle} `;
-        chatInput.focus();
-        chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
-      }
-      showToast(`Inserted @${handle} into Chat. Add your prompt or mention additional agents.`, "info");
-    });
-    card.querySelector(".btn-activate-agency-skill").addEventListener("click", async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true;
-      try {
-        const res = await fetch(`${API_BASE}/api/agents/activate`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: ag.id, enabled: true }),
-        });
-        const d = await res.json();
-        if (d.success) {
-          showToast(d.message || `Activated @${handle}`, "success", "Agency Skill Saved");
-          btn.textContent = "Activated";
-          invalidateSkillsCache();
-        } else {
-          showToast(d.error || "Failed to activate agent", "error");
-          btn.disabled = false;
-        }
-      } catch (err) {
-        showToast(`Failed to activate: ${err.message}`, "error");
+  card.querySelector(".btn-use-agency-chat").addEventListener("click", () => {
+    const cur = card._agencyData || ag;
+    const curHandle = cur.short_alias || cur.id;
+    switchTab("chat");
+    if (chatInput) {
+      const existing = chatInput.value.trim();
+      chatInput.value = existing ? `${existing} @${curHandle} ` : `@${curHandle} `;
+      chatInput.focus();
+      chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+    }
+    showToast(`Inserted @${curHandle} into Chat. Add your prompt or mention additional agents.`, "info");
+  });
+  card.querySelector(".btn-activate-agency-skill").addEventListener("click", async (e) => {
+    const cur = card._agencyData || ag;
+    const curHandle = cur.short_alias || cur.id;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await fetch(`${API_BASE}/api/agents/activate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: cur.id, enabled: true }),
+      });
+      const d = await res.json();
+      if (d.success) {
+        showToast(d.message || `Activated @${curHandle}`, "success", "Agency Skill Saved");
+        btn.textContent = "Activated";
+        invalidateSkillsCache();
+      } else {
+        showToast(d.error || "Failed to activate agent", "error");
         btn.disabled = false;
       }
-    });
-    card.querySelector(".btn-hire-agency-office").addEventListener("click", async (e) => {
-      const btn = e.currentTarget;
-      if (btn.disabled) return;
-      btn.disabled = true;
-      btn.textContent = "Hiring...";
-      const payload = buildCatalogHirePayload(ag, "project_manager");
-      try {
-        const res = await fetch(`${API_BASE}/api/team/hire`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        const d = await res.json().catch(() => ({}));
-        if (d.success) {
-          if (d.org_chart) syncOfficeRosterSelectors(d.org_chart);
-          showToast(`Added ${payload.title} to the Virtual Software Office.`, "success", "Specialist Hired");
-          btn.textContent = "Staffed in Office";
-          btn.disabled = true;
-          renderAgencyDirectory();
-          await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
-        } else {
-          showToast(d.error || "Failed to hire specialist into office.", "error");
-          btn.disabled = false;
-          btn.textContent = "Hire to Office";
+    } catch (err) {
+      showToast(`Failed to activate: ${err.message}`, "error");
+      btn.disabled = false;
+    }
+  });
+  card.querySelector(".btn-hire-agency-office").addEventListener("click", async (e) => {
+    const cur = card._agencyData || ag;
+    const btn = e.currentTarget;
+    if (btn.disabled) return;
+    const hadFocus = typeof document !== "undefined" && document.activeElement === btn;
+    btn.disabled = true;
+    btn.textContent = "Hiring...";
+    const payload = buildCatalogHirePayload(cur, "project_manager");
+    try {
+      const res = await fetch(`${API_BASE}/api/team/hire`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (d.success) {
+        if (d.org_chart) syncOfficeRosterSelectors(d.org_chart);
+        showToast(`Added ${payload.title} to the Virtual Software Office.`, "success", "Specialist Hired");
+        btn.textContent = "Staffed in Office";
+        btn.disabled = true;
+        renderAgencyDirectory();
+        if (
+          hadFocus ||
+          (typeof document !== "undefined" && (document.activeElement === btn || document.activeElement === document.body))
+        ) {
+          const chatBtn = card.querySelector(".btn-use-agency-chat");
+          if (chatBtn && chatBtn.isConnected && typeof chatBtn.focus === "function") {
+            chatBtn.focus();
+          }
         }
-      } catch (err) {
-        showToast(`Failed to hire specialist: ${err.message}`, "error");
+        await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
+      } else {
+        showToast(d.error || "Failed to hire specialist into office.", "error");
         btn.disabled = false;
         btn.textContent = "Hire to Office";
+        if (hadFocus && typeof btn.focus === "function") btn.focus();
       }
-    });
-    frag.appendChild(card);
+    } catch (err) {
+      showToast(`Failed to hire specialist: ${err.message}`, "error");
+      btn.disabled = false;
+      btn.textContent = "Hire to Office";
+      if (hadFocus && typeof btn.focus === "function") btn.focus();
+    }
   });
-  grid.appendChild(frag);
+  return card;
+}
+
+function renderAgencyDirectory() {
+  const grid = document.getElementById("agency-catalog-grid");
+  if (!grid) return;
+  const searchEl = document.getElementById("agency-search-input");
+  const divEl = document.getElementById("agency-division-filter");
+  const q = searchEl ? searchEl.value : "";
+  const div = divEl ? divEl.value : "all";
+  const matches = getFilteredAgencyAgents(q, div, 90);
+
+  const focusedEl = (typeof document !== "undefined" && document.activeElement && grid.contains(document.activeElement))
+    ? document.activeElement
+    : null;
+  const focusedCard = focusedEl && focusedEl.closest ? focusedEl.closest(".agency-role-card[data-agency-id]") : null;
+  const focusedCardIdx = focusedCard ? Array.from(grid.children).indexOf(focusedCard) : 0;
+
+  if (matches.length === 0) {
+    let emptyEl = grid.querySelector('[data-agency-empty="1"]');
+    Array.from(grid.children).forEach((child) => {
+      if (child !== emptyEl) child.remove();
+    });
+    if (!emptyEl) {
+      emptyEl = document.createElement("div");
+      emptyEl.className = "text-muted p-3";
+      emptyEl.setAttribute("data-agency-empty", "1");
+      emptyEl.textContent = "No matching specialist agents found.";
+      grid.appendChild(emptyEl);
+    }
+    if (focusedEl) {
+      _focusAdjacentOfficeControl(null, 0, "", ["agency-search-input", "agency-division-filter"]);
+    }
+    return;
+  }
+
+  const existingById = new Map();
+  Array.from(grid.children).forEach((child) => {
+    const aid = child.getAttribute && child.getAttribute("data-agency-id");
+    if (aid) existingById.set(aid, child);
+    else child.remove();
+  });
+
+  const seenIds = new Set();
+  const frag = document.createDocumentFragment();
+  const orderedCards = [];
+  matches.forEach((ag, idx) => {
+    const agId = String(ag.id || ag.short_alias || idx);
+    seenIds.add(agId);
+    let card = existingById.get(agId);
+    if (!card) {
+      card = createAgencyDirectoryCard(ag);
+      frag.appendChild(card);
+    } else {
+      patchAgencyDirectoryCard(card, ag);
+    }
+    orderedCards.push(card);
+  });
+
+  existingById.forEach((el, aid) => {
+    if (!seenIds.has(aid)) el.remove();
+  });
+
+  if (frag.children && frag.children.length > 0) {
+    grid.appendChild(frag);
+  }
+
+  orderedCards.forEach((card, idx) => {
+    if (grid.children[idx] !== card) {
+      grid.insertBefore(card, grid.children[idx] || null);
+    }
+  });
+
+  if (focusedEl) {
+    if (!focusedEl.isConnected || focusedEl.disabled) {
+      if (focusedCard && focusedCard.isConnected) {
+        const sameCardChat = focusedCard.querySelector(".btn-use-agency-chat");
+        if (sameCardChat && !sameCardChat.disabled && typeof sameCardChat.focus === "function") {
+          sameCardChat.focus();
+          return;
+        }
+      }
+      _focusAdjacentOfficeControl(grid, focusedCardIdx, ".btn-use-agency-chat", ["agency-search-input", "agency-division-filter"]);
+    } else if (document.activeElement !== focusedEl && typeof focusedEl.focus === "function") {
+      focusedEl.focus();
+    }
+  }
 }
 
 let mcpVerifiedCatalog = [];
@@ -19768,112 +20768,17 @@ function getInspectorServerList() {
 
 function wireMcpPolicyToggles(containerEl, selectedSrv) {
   if (!containerEl || !selectedSrv) return;
-  const toggle = containerEl.querySelector(".mcp-toggle-input");
-  if (toggle) {
-    const submitMcpPolicyToggle = async (inputEl, prevVal, nextFlags, modalOpts, successMsg) => {
-      const ok = await showPaiConfirm(modalOpts);
-      if (!ok) {
-        inputEl.checked = prevVal;
-        return;
+  const switches = containerEl.querySelectorAll('button[role="switch"][data-flag]');
+  switches.forEach((switchBtn) => {
+    switchBtn.addEventListener("click", () => {
+      const flag = switchBtn.getAttribute("data-flag");
+      if (!flag) return;
+      const currentVal = switchBtn.getAttribute("aria-checked") === "true";
+      if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.toggleMcpPolicy === "function") {
+        TrustStateStore.toggleMcpPolicy(selectedSrv.name, { [flag]: !currentVal });
       }
-      try {
-        const res = await fetch(`${API_BASE}/api/mcp/toggle`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: selectedSrv.name,
-            enabled: nextFlags.enabled,
-            read_only: nextFlags.read_only,
-            lockdown_mode: nextFlags.lockdown_mode,
-            confirm: true,
-          }),
-        });
-        const d = await res.json();
-        if (d.success) {
-          showToast(successMsg, "info");
-          loadMcpServers(false);
-          if (typeof TrustStateStore !== "undefined") {
-            TrustStateStore.syncFromServer();
-          }
-        } else {
-          inputEl.checked = prevVal;
-          showToast(`Failed to update MCP policy: ${d.error || "Forbidden"}`, "error");
-        }
-      } catch (err) {
-        inputEl.checked = prevVal;
-        showToast(`Failed to update MCP policy: ${err.message}`, "error");
-      }
-    };
-
-    toggle.addEventListener("change", async (e) => {
-      const val = e.target.checked;
-      await submitMcpPolicyToggle(
-        toggle,
-        !val,
-        { enabled: val, read_only: !!selectedSrv.read_only, lockdown_mode: !!selectedSrv.lockdown_mode },
-        {
-          title: val ? "Enable MCP Server" : "Disable MCP Server",
-          badge: "MCP Server",
-          badgeTone: val ? "info" : "warn",
-          message: `${val ? "Enable" : "Disable"} MCP Server "${selectedSrv.name}"?`,
-          safety: val
-            ? "Enabling this server allows HUGUR to connect and discover its tools."
-            : "Disabling this server disconnects it from the active MCP hub.",
-          confirmText: val ? "Enable Server" : "Disable Server",
-          cancelText: "Cancel",
-        },
-        `MCP Server "${selectedSrv.name}" ${val ? "enabled" : "disabled"}`
-      );
     });
-
-    const readOnlyToggle = containerEl.querySelector(".mcp-readonly-toggle");
-    if (readOnlyToggle) {
-      readOnlyToggle.addEventListener("change", async (e) => {
-        const val = e.target.checked;
-        await submitMcpPolicyToggle(
-          readOnlyToggle,
-          !val,
-          { enabled: selectedSrv.enabled !== false, read_only: val, lockdown_mode: !!selectedSrv.lockdown_mode },
-          {
-            title: val ? "Enable MCP Read-Only Mode" : "Disable MCP Read-Only Mode",
-            badge: "MCP Policy",
-            badgeTone: val ? "info" : "warn",
-            message: `${val ? "Enable" : "Disable"} read-only policy for "${selectedSrv.name}"?`,
-            safety: val
-              ? "Read-only mode blocks mutating tool calls on this MCP server."
-              : "Disabling read-only mode permits mutating tool calls from this MCP server (subject to ToolFirewall confirmation).",
-            confirmText: val ? "Enable Read-Only" : "Allow Mutations",
-            cancelText: "Cancel",
-          },
-          `MCP Server "${selectedSrv.name}" read-only mode ${val ? "enabled" : "disabled"}`
-        );
-      });
-    }
-
-    const lockdownToggle = containerEl.querySelector(".mcp-lockdown-toggle");
-    if (lockdownToggle) {
-      lockdownToggle.addEventListener("change", async (e) => {
-        const val = e.target.checked;
-        await submitMcpPolicyToggle(
-          lockdownToggle,
-          !val,
-          { enabled: selectedSrv.enabled !== false, read_only: !!selectedSrv.read_only, lockdown_mode: val },
-          {
-            title: val ? "Enable MCP Lockdown Mode" : "Disable MCP Lockdown Mode",
-            badge: "MCP Policy",
-            badgeTone: "warn",
-            message: `${val ? "Enable" : "Disable"} lockdown mode for "${selectedSrv.name}"?`,
-            safety: val
-              ? "Lockdown mode restricts this MCP server to tightly audited, low-privilege operations."
-              : "Disabling lockdown mode relaxes strict containment guards for this MCP server.",
-            confirmText: val ? "Enable Lockdown" : "Disable Lockdown",
-            cancelText: "Cancel",
-          },
-          `MCP Server "${selectedSrv.name}" lockdown mode ${val ? "enabled" : "disabled"}`
-        );
-      });
-    }
-  }
+  });
 }
 
 function renderMcpInspector() {
@@ -20033,20 +20938,23 @@ function renderMcpInspector() {
       mcpInspectorServerBar.classList.remove("hidden");
       const isSaved = _mcpStudioServers.some((s) => s.name === selectedSrv.name);
       const transLabel = (selectedSrv.transport === "sse" || selectedSrv.transport === "http" || selectedSrv.transport === "streamable_http") ? "HTTP/SSE" : "STDIO";
+      const isEnabled = selectedSrv.enabled !== false;
+      const isReadOnly = !!selectedSrv.read_only;
+      const isLockdown = !!selectedSrv.lockdown_mode;
       const policyControlsHtml = isSaved
         ? `
-          <label class="mcp-policy-toggle-label enable-toggle${selectedSrv.enabled !== false ? " is-active" : ""}" title="Enable or disable this MCP server">
-            <input type="checkbox" class="mcp-policy-toggle-input mcp-toggle-input" data-name="${escapeHtml(selectedSrv.name)}" ${selectedSrv.enabled !== false ? "checked" : ""} />
-            <span>ENABLED</span>
-          </label>
-          <label class="mcp-policy-toggle-label readonly-toggle${selectedSrv.read_only ? " is-active" : ""}" title="Restrict this MCP server to read-only operations">
-            <input type="checkbox" class="mcp-policy-toggle-input mcp-readonly-toggle" data-name="${escapeHtml(selectedSrv.name)}" ${selectedSrv.read_only ? "checked" : ""} />
-            <span>READ-ONLY</span>
-          </label>
-          <label class="mcp-policy-toggle-label lockdown-toggle${selectedSrv.lockdown_mode ? " is-active" : ""}" title="Enable strict lockdown mode for this MCP server">
-            <input type="checkbox" class="mcp-policy-toggle-input mcp-lockdown-toggle" data-name="${escapeHtml(selectedSrv.name)}" ${selectedSrv.lockdown_mode ? "checked" : ""} />
-            <span>LOCKDOWN</span>
-          </label>
+          <div class="mcp-policy-toggle-label enable-toggle${isEnabled ? " is-active" : ""}" title="Enable or disable this MCP server">
+            <span>Enabled</span>
+            <button type="button" role="switch" aria-checked="${String(isEnabled)}" aria-label="Enable ${escapeHtml(selectedSrv.name)}" class="sd-switch mcp-policy-toggle-input mcp-toggle-input" data-name="${escapeHtml(selectedSrv.name)}" data-server="${escapeHtml(selectedSrv.name)}" data-flag="enabled"><span class="sd-switch-knob"></span></button>
+          </div>
+          <div class="mcp-policy-toggle-label readonly-toggle${isReadOnly ? " is-active" : ""}" title="Restrict this MCP server to read-only operations">
+            <span>Read-Only</span>
+            <button type="button" role="switch" aria-checked="${String(isReadOnly)}" aria-label="Read-Only ${escapeHtml(selectedSrv.name)}" class="sd-switch mcp-policy-toggle-input mcp-readonly-toggle" data-name="${escapeHtml(selectedSrv.name)}" data-server="${escapeHtml(selectedSrv.name)}" data-flag="read_only"><span class="sd-switch-knob"></span></button>
+          </div>
+          <div class="mcp-policy-toggle-label lockdown-toggle${isLockdown ? " is-active" : ""}" title="Enable strict lockdown mode for this MCP server">
+            <span>Lockdown</span>
+            <button type="button" role="switch" aria-checked="${String(isLockdown)}" aria-label="Lockdown ${escapeHtml(selectedSrv.name)}" class="sd-switch mcp-policy-toggle-input mcp-lockdown-toggle" data-name="${escapeHtml(selectedSrv.name)}" data-server="${escapeHtml(selectedSrv.name)}" data-flag="lockdown_mode"><span class="sd-switch-knob"></span></button>
+          </div>
         `
         : [
             selectedSrv.read_only ? `<span class="mcp-policy-pill readonly">READ-ONLY</span>` : "",
@@ -20055,19 +20963,12 @@ function renderMcpInspector() {
       const badges = [
         `<span class="transport-badge">${escapeHtml(transLabel)}</span>`,
         policyControlsHtml,
-        isSaved ? `<button type="button" class="btn btn-secondary btn-xs btn-mcp-open-policy" data-name="${escapeHtml(selectedSrv.name)}" title="Edit Enabled, Read-Only, and Lockdown flags in Security Drawer">Policy Matrix</button>` : "",
         selectedSrv.has_vault_secret ? `<span class="mcp-policy-pill vault" title="${escapeHtml(_mcpVaultStorageMeta.storage_summary)}">LOCAL VAULT</span>` : "",
       ].filter(Boolean).join(" ");
       mcpInspectorServerBadges.innerHTML = badges;
 
       if (isSaved) {
         wireMcpPolicyToggles(mcpInspectorServerBadges, selectedSrv);
-        const btnPolicy = mcpInspectorServerBadges.querySelector(".btn-mcp-open-policy");
-        if (btnPolicy && typeof TrustStateStore !== "undefined") {
-          btnPolicy.addEventListener("click", () => {
-            TrustStateStore.openDrawer({ highlightMcpServer: selectedSrv.name });
-          });
-        }
       }
 
       if (btnMcpInspectorConnect) {
@@ -23491,9 +24392,19 @@ function activateCustomModelOption(optEl) {
     return;
   }
   const val = optEl.getAttribute("data-value");
-  if (val) {
-    selectCustomModel(val, { restoreFocus: true });
+  if (!val) return;
+  if (typeof compareMode !== "undefined" && compareMode) {
+    const virtualSet = new Set(["auto", "auto:fast", "auto:smart", "fusion"]);
+    if (virtualSet.has(val.toLowerCase())) {
+      showToast("Select 2 to 4 concrete local or cloud models for side-by-side comparison.", "info", "Compare Mode");
+      return;
+    }
+    if (typeof toggleCompareModelSelection === "function") {
+      toggleCompareModelSelection(val);
+    }
+    return;
   }
+  selectCustomModel(val, { restoreFocus: true });
 }
 
 function setupCustomModelDropdown() {
@@ -23558,6 +24469,10 @@ function setupCustomModelDropdown() {
       closeCustomModelMenu({ restoreFocus: true });
     }
   });
+
+  if (typeof setupCompareModeToggle === "function") {
+    setupCompareModeToggle();
+  }
 
   if (!customModelMenuController) {
     trigger.addEventListener("keydown", (e) => {
@@ -23997,14 +24912,20 @@ function populateModelSelectors(models) {
         }
         grpProv.appendChild(opt);
 
+        const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
+        const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
         const optTitle = isOffline ? "Offline Mode: Cloud model disabled" : mName;
+        const isCmpChecked = isCompareActive && activeCompareModels.includes(mName);
+        const optRole = isCompareActive ? "menuitemcheckbox" : "menuitemradio";
+        const optAriaChecked = isCompareActive ? (isCmpChecked ? "true" : "false") : (isAct ? "true" : "false");
         subItemsHtml += `
-          <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" role="menuitemradio" aria-checked="${isAct ? 'true' : 'false'}" ${isOffline ? 'aria-disabled="true"' : ''} tabindex="-1" data-value="${escapeHtml(mName)}" title="${escapeHtml(optTitle)}">
+          <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''} ${isCmpChecked ? 'is-compare-checked' : ''}" role="${optRole}" aria-checked="${optAriaChecked}" ${isOffline ? 'aria-disabled="true"' : ''} tabindex="-1" data-value="${escapeHtml(mName)}" title="${escapeHtml(optTitle)}">
             <div class="cmd-opt-main">
+              ${isCompareActive ? `<span class="cmd-compare-checkbox" aria-hidden="true">${isCmpChecked ? '✓' : ''}</span>` : ''}
               <span class="cmd-opt-name">${escapeHtml(mName)}</span>
               <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}${isOffline ? ' (Offline)' : ''}</span>
             </div>
-            ${isAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
+            ${(!isCompareActive && isAct) ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
           </div>
         `;
       });
@@ -24066,14 +24987,20 @@ function populateModelSelectors(models) {
       }
       grpCloud.appendChild(opt);
 
+      const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
+      const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
       const customOptTitle = isOffline ? "Offline Mode: Custom endpoint disabled" : cm.model_name;
+      const isCmpChecked = isCompareActive && activeCompareModels.includes(cm.model_name);
+      const optRole = isCompareActive ? "menuitemcheckbox" : "menuitemradio";
+      const optAriaChecked = isCompareActive ? (isCmpChecked ? "true" : "false") : (isAct ? "true" : "false");
       customSubHtml += `
-        <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" role="menuitemradio" aria-checked="${isAct ? 'true' : 'false'}" ${isOffline ? 'aria-disabled="true"' : ''} tabindex="-1" data-value="${escapeHtml(cm.model_name)}" title="${escapeHtml(customOptTitle)}">
+        <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''} ${isCmpChecked ? 'is-compare-checked' : ''}" role="${optRole}" aria-checked="${optAriaChecked}" ${isOffline ? 'aria-disabled="true"' : ''} tabindex="-1" data-value="${escapeHtml(cm.model_name)}" title="${escapeHtml(customOptTitle)}">
           <div class="cmd-opt-main">
+            ${isCompareActive ? `<span class="cmd-compare-checkbox" aria-hidden="true">${isCmpChecked ? '✓' : ''}</span>` : ''}
             <span class="cmd-opt-name">${escapeHtml(cm.model_name)}</span>
             <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}${isOffline ? ' (Offline)' : ''}</span>
           </div>
-          ${isAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
+          ${(!isCompareActive && isAct) ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
         </div>
       `;
     });
@@ -24138,12 +25065,18 @@ function populateModelSelectors(models) {
         ? `<span class="cmd-fit-badge ${fitFmt.cssClass}" title="${escapeHtml(fitInfo.advisory || fitFmt.label)}">${escapeHtml(fitFmt.label)}</span>`
         : `<span class="cmd-fit-badge">${escapeHtml(badge.label)}</span>`;
 
+      const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
+      const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
+      const isCmpChecked = isCompareActive && activeCompareModels.includes(m.name);
+      const localRole = isCompareActive ? "menuitemcheckbox" : "menuitemradio";
+      const localAriaChecked = isCompareActive ? (isCmpChecked ? "true" : "false") : (isAct ? "true" : "false");
       localHtml += `
-        <div class="cmd-option is-local-model ${isAct ? 'is-active' : ''}" role="menuitemradio" aria-checked="${isAct ? 'true' : 'false'}" tabindex="-1" data-value="${escapeHtml(m.name)}">
+        <div class="cmd-option is-local-model ${isAct ? 'is-active' : ''} ${isCmpChecked ? 'is-compare-checked' : ''}" role="${localRole}" aria-checked="${localAriaChecked}" tabindex="-1" data-value="${escapeHtml(m.name)}">
           <div class="cmd-local-left">
-            <span class="cmd-local-check-slot">
-              ${isAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
-            </span>
+            ${isCompareActive
+              ? `<span class="cmd-compare-checkbox" aria-hidden="true">${isCmpChecked ? '✓' : ''}</span>`
+              : `<span class="cmd-local-check-slot">${isAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}</span>`
+            }
             <div class="cmd-local-meta">
               <span class="cmd-opt-name">${escapeHtml(m.name)}</span>
               <span class="cmd-opt-sub">${escapeHtml(subMeta)}</span>
@@ -24162,6 +25095,20 @@ function populateModelSelectors(models) {
   // Assemble left column of unified popover (Local Models first, then Routing Strategies & Cloud Providers)
   if (modelsColEl) {
     let fullMenuHtml = "";
+    const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
+    const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
+    const maxCompareModels = typeof COMPARE_MAX_MODELS !== "undefined" ? COMPARE_MAX_MODELS : 4;
+    if (isCompareActive) {
+      fullMenuHtml += `
+        <div class="cmd-compare-banner" id="cmd-compare-banner">
+          <span class="cmd-compare-banner-title">Compare (${activeCompareModels.length}/${maxCompareModels})</span>
+          <div class="cmd-compare-banner-actions">
+            <button type="button" class="cmd-compare-banner-btn" id="cmd-compare-clear-btn">Clear</button>
+            <button type="button" class="cmd-compare-banner-btn is-primary" id="cmd-compare-done-btn">Done</button>
+          </div>
+        </div>
+      `;
+    }
     if (localHtml) {
       fullMenuHtml += `${localHtml}<div class="cmd-divider" role="separator"></div>`;
     }
@@ -24188,6 +25135,28 @@ function populateModelSelectors(models) {
       </div>
     `;
     modelsColEl.innerHTML = fullMenuHtml;
+
+    const cmpClearBtn = modelsColEl.querySelector("#cmd-compare-clear-btn");
+    if (cmpClearBtn) {
+      cmpClearBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (typeof compareModels !== "undefined") {
+          compareModels = [];
+        }
+        try { localStorage.setItem("hugur_compare_models", "[]"); } catch (_) {}
+        if (typeof syncCompareModeUi === "function") {
+          syncCompareModeUi();
+        }
+        populateModelSelectors(availableModels);
+      });
+    }
+    const cmpDoneBtn = modelsColEl.querySelector("#cmd-compare-done-btn");
+    if (cmpDoneBtn) {
+      cmpDoneBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeCustomModelMenu({ restoreFocus: true });
+      });
+    }
 
     const footerOptBtn = modelsColEl.querySelector("#cmd-footer-optimize-btn");
     if (footerOptBtn) {
@@ -28432,6 +29401,10 @@ function setColorMode(mode, save = true) {
 
   invokeTauri("set_window_theme", { dark: effectiveMode !== "light" });
 
+  if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.rehydrateForTheme === "function") {
+    window.HugurRichRender.rehydrateForTheme(document);
+  }
+
   if (save) {
     localStorage.setItem("pai_color_mode", mode);
   }
@@ -29498,21 +30471,50 @@ async function startDeveloperLogStream() {
   }
 }
 
+let devLogPreviousFocus = null;
+
 function openDeveloperLogDrawer() {
   const drawer = document.getElementById("developer-log-drawer");
   if (!drawer) return;
+  if (!devLogDrawerOpen) {
+    const active = document.activeElement;
+    devLogPreviousFocus =
+      active && active instanceof HTMLElement && !drawer.contains(active)
+        ? active
+        : null;
+  }
   devLogDrawerOpen = true;
   drawer.classList.remove("hidden");
+  drawer.removeAttribute("inert");
+  drawer.inert = false;
+  drawer.setAttribute("aria-hidden", "false");
   renderDevLogDrawerBody(true);
   startDeveloperLogStream();
+  const focusTarget =
+    document.getElementById("log-search-input") ||
+    document.getElementById("log-close-btn");
+  if (focusTarget && typeof focusTarget.focus === "function") {
+    focusTarget.focus();
+  }
 }
 
-function closeDeveloperLogDrawer() {
+function closeDeveloperLogDrawer(options = {}) {
   const drawer = document.getElementById("developer-log-drawer");
+  const hadFocusInside = Boolean(drawer && drawer.contains(document.activeElement));
   devLogDrawerOpen = false;
   stopDeveloperLogStream();
   if (drawer) {
     drawer.classList.add("hidden");
+    drawer.setAttribute("inert", "");
+    drawer.inert = true;
+    drawer.setAttribute("aria-hidden", "true");
+  }
+  const restoreTarget =
+    (devLogPreviousFocus && devLogPreviousFocus.isConnected ? devLogPreviousFocus : null) ||
+    document.getElementById("engine-ready-btn");
+  devLogPreviousFocus = null;
+  if (options.restoreFocus !== false && (options.restoreFocus || hadFocusInside) && restoreTarget && typeof restoreTarget.focus === "function") {
+    restoreTarget.focus();
   }
 }
 
@@ -29631,18 +30633,33 @@ function setupDeveloperLogsAndHealth() {
   }
 
   document.getElementById("log-close-btn")?.addEventListener("click", () => {
-    closeDeveloperLogDrawer();
+    closeDeveloperLogDrawer({ restoreFocus: true });
   });
 
-  // Global keyboard shortcut: Ctrl+Shift+L (Cmd+Shift+L on macOS) & Escape for popover
+  // Global keyboard shortcut: Ctrl+Shift+L (Cmd+Shift+L on macOS) & Escape for popover / log drawer
   document.addEventListener("keydown", (e) => {
     if (shouldBlockGlobalShortcutForModal(e)) return;
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && String(e.key || "").toLowerCase() === "l") {
       e.preventDefault();
       closePopover();
       toggleDeveloperLogDrawer();
-    } else if (e.key === "Escape" && popover && !popover.classList.contains("hidden")) {
-      closePopover();
+    } else if (e.key === "Escape" && !e.defaultPrevented) {
+      if (popover && !popover.classList.contains("hidden")) {
+        e.preventDefault();
+        closePopover();
+        if (engineBtn && typeof engineBtn.focus === "function") {
+          engineBtn.focus();
+        }
+        return;
+      }
+      if (devLogDrawerOpen) {
+        const hasOpenModal = typeof hasOpenModalForDrawerEscape === "function"
+          ? hasOpenModalForDrawerEscape()
+          : Boolean(document.querySelector('.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)'));
+        if (hasOpenModal) return;
+        e.preventDefault();
+        closeDeveloperLogDrawer({ restoreFocus: true });
+      }
     }
   });
 }
@@ -30991,7 +32008,7 @@ function onCopySuccess(btnEl) {
 function copyCodeBlock(btn) {
   const wrapper = btn.closest(".code-block-wrapper");
   const codeEl = wrapper ? wrapper.querySelector("code") : null;
-  const text = codeEl ? codeEl.innerText : "";
+  const text = codeEl ? (codeEl.textContent || codeEl.innerText || "") : "";
   if (!text) return;
   copyToClipboard(text, btn);
 }
@@ -30999,6 +32016,14 @@ function copyCodeBlock(btn) {
 // Delegated click handler for dynamic UI controls under strict script-src 'self' CSP
 document.addEventListener("click", (e) => {
   if (!e.target || typeof e.target.closest !== "function") return;
+
+  const previewBtn = e.target.closest(".btn-preview-code, [data-action='preview-code-block']");
+  if (previewBtn) {
+    if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.openFromCodeBlockButton === "function") {
+      window.HugurArtifactPreviewHost.openFromCodeBlockButton(previewBtn);
+    }
+    return;
+  }
 
   const copyBtn = e.target.closest(".btn-copy-code, [data-action='copy-code-block']");
   if (copyBtn) {
@@ -31028,6 +32053,15 @@ document.addEventListener("click", (e) => {
     if (att) {
       openAttachmentPreviewModal(att);
     }
+    return;
+  }
+
+  if (
+    typeof window !== "undefined" &&
+    window.HugurRichRender &&
+    typeof window.HugurRichRender.handleActionClick === "function" &&
+    window.HugurRichRender.handleActionClick(e.target, copyToClipboard)
+  ) {
     return;
   }
 
@@ -32142,16 +33176,31 @@ function updateRuntimeStreamBadge(mode) {
   }
 }
 
-function setVramInspectorDrawerOpen(isOpen) {
+function setVramInspectorDrawerOpen(isOpen, options = {}) {
   const drawer = document.getElementById("vram-inspector-drawer");
   const toggleBtn = document.getElementById("btn-vram-inspector-toggle");
   if (!drawer) return;
-  drawer.classList.toggle("hidden", !isOpen);
+  const open = Boolean(isOpen);
+  const hadFocusInside = Boolean(!open && drawer.contains(document.activeElement));
+  if (open && typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+    RightDrawerCoordinator.beforeOpen("vram");
+  }
+  drawer.classList.toggle("hidden", !open);
+  drawer.inert = !open;
+  if (open) {
+    drawer.removeAttribute("inert");
+  } else {
+    drawer.setAttribute("inert", "");
+  }
+  drawer.setAttribute("aria-hidden", open ? "false" : "true");
   if (toggleBtn) {
-    toggleBtn.setAttribute("aria-expanded", String(Boolean(isOpen)));
+    toggleBtn.setAttribute("aria-expanded", String(open));
+  }
+  if (!open && options.restoreFocus !== false && (options.restoreFocus || hadFocusInside) && toggleBtn && typeof toggleBtn.focus === "function") {
+    toggleBtn.focus();
   }
   try {
-    localStorage.setItem("hugur_vram_drawer_open", isOpen ? "1" : "0");
+    localStorage.setItem("hugur_vram_drawer_open", open ? "1" : "0");
   } catch (_) {}
 }
 
@@ -32994,7 +34043,19 @@ function updateUnifiedHeaderTrigger() {
   const warnEl = document.getElementById("cmd-trigger-warn");
   const barFill = document.getElementById("header-vram-bar-fill");
 
-  const displayName = _activeTriggerLabel || activeModel || "Auto (Balanced Routing)";
+  let displayName = _activeTriggerLabel || activeModel || "Auto (Balanced Routing)";
+  const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
+  const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
+  if (isCompareActive) {
+    if (activeCompareModels.length >= 2) {
+      const head = activeCompareModels.slice(0, 2).join(" + ");
+      displayName = activeCompareModels.length > 2 ? `${head} (+${activeCompareModels.length - 2})` : head;
+    } else if (activeCompareModels.length === 1) {
+      displayName = `${activeCompareModels[0]} + pick 1 more`;
+    } else {
+      displayName = "Select 2–4 models...";
+    }
+  }
   if (lblEl) {
     lblEl.textContent = displayName;
     lblEl.setAttribute("title", displayName);
@@ -35346,6 +36407,16 @@ function hasOpenOverlayForEscape() {
   if (isElementVisibleOverlay(document.getElementById("engine-health-popover"))) return true;
   if (isElementVisibleOverlay(document.getElementById("desktop-context-menu"))) return true;
   if (isElementVisibleOverlay(document.getElementById("clarification-dock"))) return true;
+  const secDrawer = document.getElementById("security-verification-drawer");
+  if (secDrawer && !secDrawer.classList.contains("collapsed")) return true;
+  const brDrawer = document.getElementById("branches-drawer");
+  if (brDrawer && !brDrawer.classList.contains("collapsed")) return true;
+  const docDrawer = document.getElementById("documents-drawer");
+  if (docDrawer && !docDrawer.classList.contains("collapsed")) return true;
+  if (isElementVisibleOverlay(document.getElementById("vram-inspector-drawer"))) return true;
+  if (isElementVisibleOverlay(document.getElementById("developer-log-drawer"))) return true;
+  const mcpAppDrawer = document.getElementById("hugur-mcp-app-drawer");
+  if (mcpAppDrawer && mcpAppDrawer.style && mcpAppDrawer.style.display && mcpAppDrawer.style.display !== "none") return true;
   if (window.innerWidth <= 900 && chatHistorySidebar && !chatHistorySidebar.classList.contains("collapsed")) return true;
   if (document.querySelector(".edit-msg-textarea")) return true;
   return false;
@@ -36511,4 +37582,945 @@ function setupDeveloperLocalServer() {
   }
 
   _devRenderQuickConnectSnippet();
+}
+
+// =============================================================================
+// INLINE MULTI-MODEL COMPARE (ConversationDAG Sibling Columns + Council Merge)
+// =============================================================================
+
+function _collectConcreteAvailableModels() {
+  const out = [];
+  const seen = new Set();
+  const add = (m) => {
+    const s = String(m || "").trim();
+    if (!s) return;
+    const k = s.toLowerCase();
+    if (k === "auto" || k === "auto:fast" || k === "auto:smart" || k === "fusion") return;
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(s);
+    }
+  };
+  if (typeof activeModel === "string") add(activeModel);
+  (availableModels || []).forEach((m) => add(m && m.name ? m.name : m));
+  const isOffline = Boolean(toggleInternet && !toggleInternet.checked);
+  if (!isOffline) {
+    (window.__cloudProviders || []).forEach((p) => {
+      const hasKeys = (p.key_count && p.key_count > 0) || Boolean(p.zero_key) || Boolean(p.has_key);
+      if (hasKeys) (p.models || []).forEach(add);
+    });
+    (window.__configuredCloudModels || []).forEach((cm) => add(cm && cm.model_name));
+  }
+  return out;
+}
+
+function syncCompareModeUi() {
+  const toggleBtn = document.getElementById("btn-compare-mode-toggle");
+  const toggleLabel = document.getElementById("compare-mode-toggle-label");
+  if (toggleBtn) {
+    toggleBtn.classList.toggle("is-active", Boolean(compareMode));
+    toggleBtn.setAttribute("aria-pressed", compareMode ? "true" : "false");
+  }
+  if (toggleLabel) {
+    if (compareMode) {
+      const count = compareModels.length;
+      toggleLabel.textContent = count > 0
+        ? `Compare · ${count} ${count === 1 ? "model" : "models"}`
+        : "Compare";
+    } else {
+      toggleLabel.textContent = "Compare";
+    }
+  }
+  if (typeof updateUnifiedHeaderTrigger === "function") {
+    updateUnifiedHeaderTrigger();
+  }
+}
+
+function toggleCompareModelSelection(modelValue) {
+  const val = String(modelValue || "").trim();
+  if (!val) return;
+  const idx = compareModels.indexOf(val);
+  if (idx >= 0) {
+    compareModels.splice(idx, 1);
+  } else {
+    if (compareModels.length >= COMPARE_MAX_MODELS) {
+      showToast(`Compare mode supports up to ${COMPARE_MAX_MODELS} models at once.`, "warning", "Compare Limit");
+      return;
+    }
+    compareModels.push(val);
+  }
+  try {
+    localStorage.setItem("hugur_compare_models", JSON.stringify(compareModels));
+  } catch (_) {}
+  syncCompareModeUi();
+  populateModelSelectors(availableModels);
+}
+
+function setupCompareModeToggle() {
+  const toggleBtn = document.getElementById("btn-compare-mode-toggle");
+  if (!toggleBtn || toggleBtn._boundCompareToggle) return;
+  toggleBtn._boundCompareToggle = true;
+
+  toggleBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    compareMode = !compareMode;
+    if (compareMode) {
+      const concrete = _collectConcreteAvailableModels();
+      compareModels = compareModels.filter((m) => concrete.includes(m));
+      if (compareModels.length < COMPARE_MIN_MODELS) {
+        for (const cand of concrete) {
+          if (!compareModels.includes(cand)) {
+            compareModels.push(cand);
+          }
+          if (compareModels.length >= COMPARE_MIN_MODELS) break;
+        }
+      }
+      try {
+        localStorage.setItem("hugur_compare_models", JSON.stringify(compareModels));
+      } catch (_) {}
+    }
+    syncCompareModeUi();
+    populateModelSelectors(availableModels);
+    if (compareMode && compareModels.length < COMPARE_MIN_MODELS) {
+      openCustomModelMenu({ focusMode: "initial" });
+    }
+  });
+
+  syncCompareModeUi();
+}
+
+function _formatCompareTelemetryText(tel) {
+  if (!tel || typeof tel !== "object") return "";
+  const parts = [];
+  if (tel.latency_ms != null && Number.isFinite(Number(tel.latency_ms))) {
+    const secs = (Number(tel.latency_ms) / 1000).toFixed(1);
+    parts.push(`${secs}s`);
+  }
+  if (tel.tokens_per_sec != null && Number.isFinite(Number(tel.tokens_per_sec)) && Number(tel.tokens_per_sec) > 0) {
+    parts.push(`${Math.round(Number(tel.tokens_per_sec))} tok/s`);
+  }
+  return parts.join(" · ");
+}
+
+function getCompareSiblingsForDagNode(node, turnsMap) {
+  if (!node || node.role !== "assistant" || !node.compare_group_id || !turnsMap || typeof turnsMap !== "object") {
+    return [];
+  }
+  const gid = String(node.compare_group_id || "");
+  const pid = node.parent_turn_id || null;
+  if (!gid) return [];
+  const sibs = [];
+  Object.values(turnsMap).forEach((t) => {
+    if (!t || t.role !== "assistant") return;
+    if (String(t.compare_group_id || "") !== gid) return;
+    if ((t.parent_turn_id || null) !== pid) return;
+    if (t.model === "Model Council (Merged)") return;
+    sibs.push(t);
+  });
+  sibs.sort((a, b) => (Number(a.created_at || 0) - Number(b.created_at || 0)) || String(a.turn_id).localeCompare(String(b.turn_id)));
+  return sibs;
+}
+
+function getMergedCouncilSiblingForDagNode(node, turnsMap) {
+  if (!node || !node.compare_group_id || !turnsMap || typeof turnsMap !== "object") return null;
+  const gid = String(node.compare_group_id || "");
+  const pid = node.parent_turn_id || null;
+  const found = Object.values(turnsMap).find(
+    (t) =>
+      t &&
+      t.role === "assistant" &&
+      String(t.compare_group_id || "") === gid &&
+      (t.parent_turn_id || null) === pid &&
+      t.model === "Model Council (Merged)"
+  );
+  return found || null;
+}
+
+function _renderCompareMarkdownInto(el, rawText) {
+  if (!el) return;
+  const txt = String(rawText || "");
+  if (typeof formatMarkdown === "function") {
+    el.innerHTML = formatMarkdown(txt);
+  } else if (typeof renderMarkdown === "function") {
+    el.innerHTML = renderMarkdown(txt);
+  } else {
+    el.textContent = txt;
+  }
+}
+
+function _updateCompareCardFooterState(cardEl) {
+  if (!cardEl) return;
+  const state = cardEl._compareState;
+  if (!state) return;
+  const mergeBtn = cardEl.querySelector(".compare-merge-btn");
+  if (!mergeBtn) return;
+  const completedCount = state.columns.filter(
+    (c) => c.status === "completed" && String(c.text || "").trim().length > 0
+  ).length;
+  const anyRunning = state.columns.some((c) => c.status === "running" || c.status === "queued");
+  mergeBtn.disabled = completedCount < 2 || anyRunning || Boolean(state.merging);
+  mergeBtn.textContent = state.merging ? "Synthesizing..." : "Merge with Council";
+}
+
+function _renderCompareCouncilSynthesis(cardEl, councilResult) {
+  if (!cardEl || !councilResult) return;
+  const host = cardEl.querySelector(".compare-council-host");
+  if (!host) return;
+  const modelsList = Array.isArray(councilResult.models) ? councilResult.models.join(" + ") : "";
+  const synthText = String(councilResult.synthesis || councilResult.formatted_markdown || "");
+  const agreements = Array.isArray(councilResult.agreements) ? councilResult.agreements : [];
+  const disagreements = Array.isArray(councilResult.disagreements) ? councilResult.disagreements : [];
+
+  const block = document.createElement("div");
+  block.className = "compare-council-block";
+
+  const hdr = document.createElement("div");
+  hdr.className = "compare-council-header";
+  const badge = document.createElement("span");
+  badge.className = "compare-council-badge";
+  badge.textContent = modelsList ? `Model Council Synthesis · ${modelsList}` : "Model Council Synthesis";
+  hdr.appendChild(badge);
+
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "compare-col-btn";
+  copyBtn.textContent = "Copy";
+  copyBtn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(synthText);
+      copyBtn.textContent = "Copied";
+      setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
+    } catch (_) {}
+  });
+  hdr.appendChild(copyBtn);
+  block.appendChild(hdr);
+
+  const bodyDiv = document.createElement("div");
+  bodyDiv.className = "compare-council-body";
+  _renderCompareMarkdownInto(bodyDiv, synthText);
+  block.appendChild(bodyDiv);
+
+  if (agreements.length > 0 || disagreements.length > 0) {
+    const details = document.createElement("details");
+    details.className = "council-collapsible";
+    details.style.marginTop = "10px";
+    const summary = document.createElement("summary");
+    summary.textContent = `Consensus Matrix (${agreements.length} agreements, ${disagreements.length} divergences)`;
+    details.appendChild(summary);
+    const listWrap = document.createElement("div");
+    listWrap.style.marginTop = "6px";
+    agreements.slice(0, 4).forEach((ag) => {
+      const p = document.createElement("p");
+      p.textContent = `✓ ${ag.point || ag.summary || JSON.stringify(ag)}`;
+      listWrap.appendChild(p);
+    });
+    disagreements.slice(0, 4).forEach((dg) => {
+      const p = document.createElement("p");
+      p.textContent = `≠ ${dg.topic || dg.point || dg.summary || JSON.stringify(dg)}`;
+      listWrap.appendChild(p);
+    });
+    details.appendChild(listWrap);
+    block.appendChild(details);
+  }
+
+  host.innerHTML = "";
+  host.appendChild(block);
+}
+
+function _applyCompareColumnUiState(cardEl, colIdx) {
+  if (!cardEl || !cardEl._compareState) return;
+  const state = cardEl._compareState;
+  const col = state.columns[colIdx];
+  const colEl = cardEl.querySelector(`.compare-column[data-col-index="${colIdx}"]`);
+  if (!col || !colEl) return;
+
+  const isSelected = Boolean(col.turnId && state.selectedTurnId && col.turnId === state.selectedTurnId);
+  colEl.classList.toggle("is-selected", isSelected);
+
+  const telEl = colEl.querySelector(".compare-col-telemetry");
+  if (telEl) {
+    if (col.status === "queued") {
+      telEl.textContent = "Queued (VRAM)";
+    } else if (col.status === "running") {
+      const sec = ((Date.now() - (col.startTime || Date.now())) / 1000).toFixed(1);
+      telEl.textContent = `Streaming · ${sec}s`;
+    } else if (col.status === "aborted") {
+      telEl.textContent = "Stopped";
+    } else if (col.status === "error") {
+      telEl.textContent = "Error";
+    } else {
+      telEl.textContent = _formatCompareTelemetryText(col.telemetry) || "Done";
+    }
+  }
+
+  const actionsEl = colEl.querySelector(".compare-col-actions");
+  if (actionsEl) {
+    actionsEl.innerHTML = "";
+    if (col.status === "running" || col.status === "queued") {
+      const stopBtn = document.createElement("button");
+      stopBtn.type = "button";
+      stopBtn.className = "compare-col-btn compare-btn-stop";
+      stopBtn.textContent = "Stop";
+      stopBtn.addEventListener("click", () => {
+        if (col.taskId) stopCompareColumnJob(col.taskId);
+      });
+      actionsEl.appendChild(stopBtn);
+    } else {
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "compare-col-btn compare-btn-retry";
+      retryBtn.textContent = "Retry";
+      retryBtn.title = `Retry ${col.model} without changing sibling columns`;
+      retryBtn.addEventListener("click", () => {
+        retryCompareColumn(cardEl, colIdx);
+      });
+      actionsEl.appendChild(retryBtn);
+
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "compare-col-btn compare-btn-copy";
+      copyBtn.textContent = "Copy";
+      copyBtn.disabled = !String(col.text || "").trim();
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(col.text || "");
+          copyBtn.textContent = "Copied";
+          setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
+        } catch (_) {}
+      });
+      actionsEl.appendChild(copyBtn);
+
+      const contBtn = document.createElement("button");
+      contBtn.type = "button";
+      contBtn.className = `compare-col-btn compare-btn-continue ${isSelected ? "is-selected" : ""}`;
+      contBtn.textContent = "Continue with this";
+      contBtn.disabled = !col.turnId || col.status !== "completed";
+      contBtn.addEventListener("click", () => {
+        if (col.turnId) selectCompareWinner(cardEl, col.turnId);
+      });
+      actionsEl.appendChild(contBtn);
+    }
+  }
+
+  const bodyEl = colEl.querySelector(".compare-col-body");
+  if (bodyEl) {
+    if (col.status === "error") {
+      bodyEl.innerHTML = `<div class="compare-col-error">${escapeHtml(col.error || "Model execution failed.")}</div>`;
+    } else if (col.status === "running" || col.status === "queued") {
+      const liveText = String(col.text || "");
+      if (liveText) {
+        _renderCompareMarkdownInto(bodyEl, liveText);
+      } else {
+        bodyEl.innerHTML = `<div class="compare-col-status-line">${escapeHtml(col.phase || (col.status === "queued" ? "Queued (VRAM safety)..." : "Generating..."))}</div>`;
+      }
+    } else if (col.status === "aborted") {
+      const partial = String(col.text || "").trim();
+      if (partial) {
+        _renderCompareMarkdownInto(bodyEl, partial + "\n\n*[Generation stopped]*");
+      } else {
+        bodyEl.innerHTML = `<div class="compare-col-status-line">Generation stopped. Click Retry to run this model again.</div>`;
+      }
+    } else {
+      _renderCompareMarkdownInto(bodyEl, col.text || "");
+    }
+  }
+
+  _updateCompareCardFooterState(cardEl);
+}
+
+function createCompareTurnCardElement({
+  cardId,
+  compareGroupId,
+  userTurnId,
+  topicId,
+  sessionId,
+  prompt,
+  columns,
+  selectedTurnId = "",
+  mergedCouncilResult = null,
+}) {
+  const wrapper = document.createElement("div");
+  wrapper.id = cardId;
+  wrapper.className = "message assistant compare-turn-message";
+  wrapper.setAttribute("data-compare-group-id", compareGroupId || "");
+  if (selectedTurnId) {
+    wrapper.setAttribute("data-turn-id", selectedTurnId);
+  }
+
+  const card = document.createElement("div");
+  card.className = "compare-turn-card";
+
+  const state = {
+    cardId,
+    compareGroupId: compareGroupId || "",
+    userTurnId: userTurnId || "",
+    topicId: topicId || "",
+    sessionId: sessionId || activeSessionId,
+    prompt: prompt || "",
+    selectedTurnId: selectedTurnId || "",
+    activeTabIndex: 0,
+    isTabView: false,
+    merging: false,
+    columns: columns.map((c) => ({
+      model: c.model,
+      taskId: c.taskId || "",
+      turnId: c.turnId || "",
+      status: c.status || "running",
+      phase: c.phase || "Connecting...",
+      text: c.text || "",
+      error: c.error || "",
+      telemetry: c.telemetry || null,
+      startTime: c.startTime || Date.now(),
+    })),
+  };
+  wrapper._compareState = state;
+
+  const toolbar = document.createElement("div");
+  toolbar.className = "compare-toolbar";
+  if (state.columns.length <= 2) {
+    toolbar.style.display = "none";
+  }
+
+  const pillsWrap = document.createElement("div");
+  pillsWrap.className = "compare-tab-pills";
+
+  const scrollWrap = document.createElement("div");
+  scrollWrap.className = "compare-columns-scroll";
+
+  const grid = document.createElement("div");
+  grid.className = `compare-columns-grid ${state.columns.length > 2 ? "is-multi-scroll" : ""}`;
+
+  const syncTabViewUi = () => {
+    grid.classList.toggle("is-tab-view", state.isTabView);
+    const cols = grid.querySelectorAll(".compare-column");
+    cols.forEach((cEl, i) => {
+      cEl.classList.toggle("is-tab-visible", i === state.activeTabIndex);
+    });
+    const pills = pillsWrap.querySelectorAll(".compare-tab-pill");
+    pills.forEach((pEl, i) => {
+      pEl.classList.toggle("is-active", i === state.activeTabIndex);
+    });
+    viewToggleBtn.textContent = state.isTabView ? "Columns view" : "Tab view";
+  };
+
+  state.columns.forEach((col, idx) => {
+    const pill = document.createElement("button");
+    pill.type = "button";
+    pill.className = `compare-tab-pill ${idx === 0 ? "is-active" : ""}`;
+    pill.textContent = col.model;
+    pill.addEventListener("click", () => {
+      state.activeTabIndex = idx;
+      syncTabViewUi();
+      if (!state.isTabView) {
+        const targetCol = grid.querySelector(`.compare-column[data-col-index="${idx}"]`);
+        if (targetCol && typeof targetCol.scrollIntoView === "function") {
+          targetCol.scrollIntoView({ behavior: "smooth", inline: "start", block: "nearest" });
+        }
+      }
+    });
+    pillsWrap.appendChild(pill);
+
+    const colEl = document.createElement("article");
+    colEl.className = `compare-column ${idx === 0 ? "is-tab-visible" : ""}`;
+    colEl.setAttribute("data-col-index", String(idx));
+    colEl.setAttribute("data-model", col.model);
+    colEl.innerHTML = `
+      <div class="compare-col-header">
+        <div class="compare-col-meta">
+          <span class="compare-col-model" title="${escapeHtml(col.model)}">${escapeHtml(col.model)}</span>
+          <span class="compare-col-telemetry"></span>
+        </div>
+        <div class="compare-col-actions"></div>
+      </div>
+      <div class="compare-col-body"></div>
+    `;
+    grid.appendChild(colEl);
+  });
+
+  const viewToggleBtn = document.createElement("button");
+  viewToggleBtn.type = "button";
+  viewToggleBtn.className = "compare-view-toggle-btn";
+  viewToggleBtn.textContent = "Tab view";
+  viewToggleBtn.addEventListener("click", () => {
+    state.isTabView = !state.isTabView;
+    syncTabViewUi();
+  });
+
+  toolbar.appendChild(pillsWrap);
+  toolbar.appendChild(viewToggleBtn);
+  card.appendChild(toolbar);
+
+  scrollWrap.appendChild(grid);
+  card.appendChild(scrollWrap);
+
+  const footer = document.createElement("div");
+  footer.className = "compare-footer-bar";
+  const hintText = state.columns.length === 2
+    ? "Pick a reply to continue this branch, or synthesize both."
+    : `Pick a reply to continue this branch, or synthesize all ${state.columns.length}.`;
+  footer.innerHTML = `
+    <span class="compare-footer-hint">${escapeHtml(hintText)}</span>
+    <button type="button" class="compare-merge-btn" disabled>Merge with Council</button>
+  `;
+  const mergeBtn = footer.querySelector(".compare-merge-btn");
+  if (mergeBtn) {
+    mergeBtn.addEventListener("click", () => mergeCompareWithCouncil(wrapper));
+  }
+  card.appendChild(footer);
+
+  const councilHost = document.createElement("div");
+  councilHost.className = "compare-council-host";
+  card.appendChild(councilHost);
+
+  wrapper.appendChild(card);
+
+  state.columns.forEach((_, idx) => _applyCompareColumnUiState(wrapper, idx));
+  if (mergedCouncilResult) {
+    _renderCompareCouncilSynthesis(wrapper, mergedCouncilResult);
+  }
+  return wrapper;
+}
+
+function renderHydratedCompareTurnCard({
+  activeNode,
+  siblings,
+  mergedCouncilNode,
+  userPrompt,
+  sessionId,
+  metaByTurnId,
+}) {
+  const cols = siblings.map((sib) => {
+    const localM = metaByTurnId ? (metaByTurnId.get(sib.turn_id) || {}) : {};
+    return {
+      model: sib.model || localM.model || "Model",
+      turnId: sib.turn_id,
+      status: "completed",
+      text: sib.content || localM.text || "",
+      telemetry: sib.compare_telemetry || localM.compare_telemetry || null,
+    };
+  });
+  let mergedCouncilResult = null;
+  if (mergedCouncilNode) {
+    const mMeta = metaByTurnId ? (metaByTurnId.get(mergedCouncilNode.turn_id) || {}) : {};
+    mergedCouncilResult = mMeta.council_result || {
+      models: (mergedCouncilNode.compare_telemetry && mergedCouncilNode.compare_telemetry.models) || cols.map((c) => c.model),
+      synthesis: mergedCouncilNode.content || "",
+      agreements: [],
+      disagreements: [],
+    };
+  }
+  const el = createCompareTurnCardElement({
+    cardId: `compare-turn-${activeNode.compare_group_id || activeNode.turn_id}`,
+    compareGroupId: activeNode.compare_group_id || "",
+    userTurnId: activeNode.parent_turn_id || "",
+    topicId: activeNode.topic_id || "",
+    sessionId,
+    prompt: userPrompt,
+    columns: cols,
+    selectedTurnId: activeNode.turn_id,
+    mergedCouncilResult,
+  });
+  const sig = `${activeNode.compare_group_id || ""}|${activeNode.turn_id || ""}|${siblings.map((s) => s.turn_id).join(",")}|${mergedCouncilNode ? mergedCouncilNode.turn_id : ""}`;
+  el.setAttribute("data-compare-sig", sig);
+  return el;
+}
+
+async function dispatchCompareChatRequest(promptToSend, sentAttachments, userMsgRecord) {
+  const targetSessionId = activeSessionId;
+  const modelsToCompare = [...compareModels].slice(0, COMPARE_MAX_MODELS);
+  const cardId = "compare-" + Date.now();
+
+  let effectiveHistory = [];
+  try {
+    const activeSesObj = chatSessions.find((s) => s.id === targetSessionId);
+    if (activeSesObj && Array.isArray(activeSesObj.messages) && activeSesObj.messages.length > 0) {
+      const userIdx = userMsgRecord ? activeSesObj.messages.lastIndexOf(userMsgRecord) : -1;
+      effectiveHistory = buildCleanHistoryFromMessages(
+        activeSesObj.messages,
+        userIdx >= 0 ? userIdx : activeSesObj.messages.length
+      );
+    } else if (Array.isArray(chatHistory)) {
+      effectiveHistory = chatHistory.filter(
+        (m) => m && (m.role === "user" || (m.role === "assistant" && !/^(?:Error:|Server connection error:)/i.test(String(m.content || "").trim())))
+      );
+    }
+  } catch (_) {
+    effectiveHistory = [];
+  }
+
+  const cardEl = createCompareTurnCardElement({
+    cardId,
+    compareGroupId: "",
+    userTurnId: "",
+    topicId: activeDagState?.activeTopicId || "",
+    sessionId: targetSessionId,
+    prompt: promptToSend,
+    columns: modelsToCompare.map((m) => ({
+      model: m,
+      status: "running",
+      phase: "Submitting compare turn...",
+      startTime: Date.now(),
+    })),
+  });
+  if (messagesList) {
+    messagesList.querySelectorAll(".message.welcome").forEach((el) => el.remove());
+    messagesList.appendChild(cardEl);
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
+  }
+
+  const uiModeSelect = document.getElementById("select-openui-mode");
+  const uiModeVal = (uiModeSelect && uiModeSelect.value) || localStorage.getItem("hugur_openui_mode") || "auto";
+  const activeInfParams = getActiveSessionInferenceParams();
+  const payload = {
+    prompt: promptToSend,
+    model: modelsToCompare[0],
+    models: modelsToCompare,
+    history: effectiveHistory,
+    session_id: targetSessionId,
+    project_path: activeProjectPath,
+    is_team_mode: false,
+    is_deep_think: false,
+    is_council_mode: false,
+    pc_control_mode: false,
+    ui_mode: uiModeVal,
+    client_surface: "desktop_studio",
+    attachments: sentAttachments,
+    temperature: activeInfParams.temperature,
+    top_p: activeInfParams.top_p,
+    max_tokens: activeInfParams.max_tokens,
+    num_ctx: activeInfParams.num_ctx,
+    custom_system_prompt: activeInfParams.custom_system_prompt,
+    collection_ids: [...activeRagCollectionIds],
+  };
+
+  try {
+    const submitRes = await fetch(`${API_BASE}/api/chat/submit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const submitData = await submitRes.json();
+    if (!submitRes.ok || !submitData.success || !Array.isArray(submitData.tasks)) {
+      const errMsg = submitData.error || "Compare submit failed.";
+      cardEl._compareState.columns.forEach((c, idx) => {
+        c.status = "error";
+        c.error = errMsg;
+        _applyCompareColumnUiState(cardEl, idx);
+      });
+      showToast(errMsg, "error", "Compare Failed");
+      return;
+    }
+
+    cardEl._compareState.compareGroupId = submitData.compare_group_id || "";
+    cardEl._compareState.userTurnId = submitData.user_turn_id || "";
+    cardEl._compareState.topicId = submitData.topic_id || "";
+    cardEl.setAttribute("data-compare-group-id", submitData.compare_group_id || "");
+
+    const streamPromises = submitData.tasks.map((taskInfo, idx) => {
+      const col = cardEl._compareState.columns[idx];
+      if (!col) return Promise.resolve();
+      col.taskId = taskInfo.task_id;
+      col.status = taskInfo.queued ? "queued" : "running";
+      col.phase = taskInfo.queued
+        ? "Queued (VRAM safety) — waiting for local GPU headroom..."
+        : `Generating with ${col.model}...`;
+      col.startTime = Date.now();
+      _applyCompareColumnUiState(cardEl, idx);
+
+      const jobInfo = {
+        taskId: taskInfo.task_id,
+        isCompareChild: true,
+        compareGroupId: submitData.compare_group_id || "",
+        compareCardId: cardId,
+        compareColIndex: idx,
+        compareModel: col.model,
+        sharedUserTurnId: submitData.user_turn_id || "",
+        targetSessionId,
+        promptToSend,
+        userMsgRecord,
+        abortController: new AbortController(),
+        streamText: "",
+        streamOffset: 0,
+        startTime: Date.now(),
+      };
+      activeChatJobs.set(taskInfo.task_id, jobInfo);
+      return streamCompareColumnJob(taskInfo.task_id, cardEl, idx);
+    });
+
+    syncSendButtonForActiveSession();
+    renderChatHistorySidebar();
+    await Promise.allSettled(streamPromises);
+    syncSendButtonForActiveSession();
+    renderChatHistorySidebar();
+  } catch (err) {
+    cardEl._compareState.columns.forEach((c, idx) => {
+      c.status = "error";
+      c.error = err.message || "Network error during compare submit";
+      _applyCompareColumnUiState(cardEl, idx);
+    });
+    syncSendButtonForActiveSession();
+  }
+}
+
+async function streamCompareColumnJob(taskId, cardEl, colIdx) {
+  const jobInfo = activeChatJobs.get(taskId);
+  if (!jobInfo || !cardEl || !cardEl._compareState) return;
+  const col = cardEl._compareState.columns[colIdx];
+  if (!col) return;
+
+  try {
+    const res = await fetch(
+      `${API_BASE}/api/chat/stream?task_id=${encodeURIComponent(taskId)}&offset=${Number(jobInfo.streamOffset || 0)}`,
+      { signal: jobInfo.abortController ? jobInfo.abortController.signal : undefined }
+    );
+    if (!res.ok || !res.body) {
+      throw new Error(`Stream failed (HTTP ${res.status})`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let sseBuf = "";
+    let finished = false;
+
+    const handleEvent = (evName, rawData) => {
+      if (!rawData) return;
+      let payload = {};
+      try { payload = JSON.parse(rawData); } catch (_) { return; }
+      jobInfo.streamOffset = (jobInfo.streamOffset || 0) + 1;
+
+      if (evName === "phase" && payload.phase) {
+        col.phase = payload.phase;
+        if (/queued/i.test(payload.phase)) {
+          col.status = "queued";
+        } else {
+          col.status = "running";
+        }
+        _applyCompareColumnUiState(cardEl, colIdx);
+      } else if (evName === "token" && payload.delta) {
+        col.status = "running";
+        col.text = (col.text || "") + payload.delta;
+        jobInfo.streamText = col.text;
+        _applyCompareColumnUiState(cardEl, colIdx);
+      } else if (evName === "done") {
+        finished = true;
+        activeChatJobs.delete(taskId);
+        const r = payload.result || {};
+        col.status = "completed";
+        col.text = r.response || col.text || "";
+        col.turnId = r.assistant_turn_id || col.turnId || "";
+        col.telemetry = r.compare_telemetry || {
+          latency_ms: r.latency_ms || Math.max(1, Date.now() - (col.startTime || Date.now())),
+          tokens_per_sec: r.tokens_per_sec || null,
+        };
+        if (!cardEl._compareState.selectedTurnId && col.turnId) {
+          cardEl._compareState.selectedTurnId = col.turnId;
+          cardEl.setAttribute("data-turn-id", col.turnId);
+        }
+        if (r.topic_routing && Array.isArray(r.topic_routing.branches)) {
+          activeDagState = {
+            ...activeDagState,
+            sessionId: jobInfo.targetSessionId,
+            activeTopicId: r.topic_routing.topic_id || activeDagState.activeTopicId,
+            branches: r.topic_routing.branches,
+            activePath: Array.isArray(r.dag_active_path) ? r.dag_active_path : activeDagState.activePath,
+          };
+          renderBranchesDrawer();
+          if (Array.isArray(r.dag_active_path) && r.dag_active_path.length > 0) {
+            syncLocalSessionFromDagPath(jobInfo.targetSessionId, r.dag_active_path, { forceSave: true });
+            chatHistory = r.dag_active_path
+              .filter((n) => n && (n.role === "user" || n.role === "assistant"))
+              .map((n) => ({ role: n.role, content: n.content || "" }));
+          }
+        }
+        _applyCompareColumnUiState(cardEl, colIdx);
+        syncSendButtonForActiveSession();
+      } else if (evName === "aborted") {
+        finished = true;
+        activeChatJobs.delete(taskId);
+        col.status = "aborted";
+        if (payload.partial_text) col.text = payload.partial_text;
+        _applyCompareColumnUiState(cardEl, colIdx);
+        syncSendButtonForActiveSession();
+      } else if (evName === "error") {
+        finished = true;
+        activeChatJobs.delete(taskId);
+        col.status = "error";
+        col.error = payload.error || "Execution failed";
+        _applyCompareColumnUiState(cardEl, colIdx);
+        syncSendButtonForActiveSession();
+      }
+    };
+
+    while (!finished) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      sseBuf += decoder.decode(value, { stream: true });
+      const blocks = sseBuf.split(/\r?\n\r?\n/);
+      sseBuf = blocks.pop() || "";
+      for (const blk of blocks) {
+        if (!blk.trim() || blk.startsWith(":")) continue;
+        let evName = "message";
+        const dataLines = [];
+        for (const line of blk.split(/\r?\n/)) {
+          if (line.startsWith("event:")) evName = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+        }
+        if (dataLines.length > 0) handleEvent(evName, dataLines.join("\n"));
+      }
+    }
+  } catch (err) {
+    activeChatJobs.delete(taskId);
+    if (err && err.name === "AbortError") {
+      col.status = "aborted";
+    } else {
+      col.status = "error";
+      col.error = err.message || "Stream connection interrupted";
+    }
+    _applyCompareColumnUiState(cardEl, colIdx);
+    syncSendButtonForActiveSession();
+  }
+}
+
+function stopCompareColumnJob(taskId, options = {}) {
+  const jobInfo = activeChatJobs.get(taskId);
+  if (!jobInfo) return;
+  try { jobInfo.abortController?.abort(); } catch (_) {}
+  fetch(`${API_BASE}/api/chat/stop`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ task_id: taskId }),
+  }).catch(() => {});
+  activeChatJobs.delete(taskId);
+  const cardEl = document.getElementById(jobInfo.compareCardId);
+  if (cardEl && cardEl._compareState) {
+    const col = cardEl._compareState.columns[jobInfo.compareColIndex];
+    if (col) {
+      col.status = "aborted";
+      _applyCompareColumnUiState(cardEl, jobInfo.compareColIndex);
+    }
+  }
+  syncSendButtonForActiveSession();
+  if (!options.silentToast) {
+    showToast(`Stopped ${jobInfo.compareModel}`, "info");
+  }
+}
+
+async function retryCompareColumn(cardEl, colIdx) {
+  if (!cardEl || !cardEl._compareState) return;
+  const state = cardEl._compareState;
+  const col = state.columns[colIdx];
+  if (!col) return;
+
+  col.status = "running";
+  col.text = "";
+  col.error = "";
+  col.phase = `Retrying ${col.model}...`;
+  col.startTime = Date.now();
+  _applyCompareColumnUiState(cardEl, colIdx);
+
+  const payload = {
+    prompt: state.prompt,
+    model: col.model,
+    session_id: state.sessionId || activeSessionId,
+    project_path: activeProjectPath,
+    parent_turn_id: state.userTurnId || null,
+    topic_id: state.topicId || "",
+    compare_group_id: state.compareGroupId || "",
+    regenerate: Boolean(state.userTurnId),
+    is_council_mode: false,
+  };
+
+  try {
+    const res = await fetch(`${API_BASE}/api/chat/submit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success || !data.task_id) {
+      col.status = "error";
+      col.error = data.error || "Retry submission failed";
+      _applyCompareColumnUiState(cardEl, colIdx);
+      return;
+    }
+    col.taskId = data.task_id;
+    const jobInfo = {
+      taskId: data.task_id,
+      isCompareChild: true,
+      compareGroupId: state.compareGroupId,
+      compareCardId: state.cardId,
+      compareColIndex: colIdx,
+      compareModel: col.model,
+      sharedUserTurnId: state.userTurnId,
+      targetSessionId: state.sessionId || activeSessionId,
+      promptToSend: state.prompt,
+      abortController: new AbortController(),
+      streamText: "",
+      streamOffset: 0,
+      startTime: Date.now(),
+    };
+    activeChatJobs.set(data.task_id, jobInfo);
+    syncSendButtonForActiveSession();
+    await streamCompareColumnJob(data.task_id, cardEl, colIdx);
+  } catch (err) {
+    col.status = "error";
+    col.error = err.message || "Retry request failed";
+    _applyCompareColumnUiState(cardEl, colIdx);
+  }
+}
+
+async function selectCompareWinner(cardEl, turnId) {
+  if (!cardEl || !cardEl._compareState || !turnId) return;
+  const state = cardEl._compareState;
+  state.selectedTurnId = turnId;
+  cardEl.setAttribute("data-turn-id", turnId);
+  state.columns.forEach((_, idx) => _applyCompareColumnUiState(cardEl, idx));
+  await switchDagBranch({ turn_id: turnId });
+}
+
+async function mergeCompareWithCouncil(cardEl) {
+  if (!cardEl || !cardEl._compareState) return;
+  const state = cardEl._compareState;
+  if (state.merging) return;
+
+  const responses = {};
+  state.columns.forEach((c) => {
+    if (c.status === "completed" && String(c.text || "").trim()) {
+      responses[c.model] = c.text.trim();
+    }
+  });
+  if (Object.keys(responses).length < 2) {
+    showToast("At least 2 completed model replies are required to merge with Council.", "info");
+    return;
+  }
+
+  state.merging = true;
+  _updateCompareCardFooterState(cardEl);
+  try {
+    const res = await fetch(`${API_BASE}/api/chat/compare/merge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: state.sessionId || activeSessionId,
+        compare_group_id: state.compareGroupId || "",
+        user_turn_id: state.userTurnId || "",
+        prompt: state.prompt || "",
+        responses,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success || !data.council_result) {
+      showToast(data.error || "Failed to synthesize with Model Council.", "error");
+      return;
+    }
+    _renderCompareCouncilSynthesis(cardEl, data.council_result);
+  } catch (err) {
+    showToast(`Council merge error: ${err.message}`, "error");
+  } finally {
+    state.merging = false;
+    _updateCompareCardFooterState(cardEl);
+  }
 }

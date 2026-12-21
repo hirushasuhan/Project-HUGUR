@@ -327,6 +327,109 @@ ctypes.string_at(0)
         self.assertIn(res.status, ("crash", "error"))
         self.assertNotEqual(res.exit_code, 0)
 
+    def test_unicode_env_block_live_appcontainer_execution_and_negative_controls(self):
+        """Windows integration: AppContainer child receives UTF-16LE extra_env without mutating host os.environ, and rejects malformed extra_env."""
+        import json
+
+        nonce_val = f"nonce_{uuid.uuid4().hex[:8]}"
+        hmac_val = f"hmac_{uuid.uuid4().hex[:8]}"
+        unicode_val = "héllo-🌍"
+        os.environ.pop("PAI_SESSION_NONCE", None)
+        os.environ.pop("PAI_HMAC_KEY", None)
+        os.environ.pop("PAI_UNICODE_CHECK", None)
+
+        script = self._write_script("""
+import json, os
+data = {
+    "nonce": os.environ.get("PAI_SESSION_NONCE"),
+    "hmac": os.environ.get("PAI_HMAC_KEY"),
+    "unicode": os.environ.get("PAI_UNICODE_CHECK"),
+}
+with open("std_output.txt", "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False)
+""")
+        res = self.sandbox.execute(
+            script,
+            extra_env={
+                "PAI_SESSION_NONCE": nonce_val,
+                "PAI_HMAC_KEY": hmac_val,
+                "PAI_UNICODE_CHECK": unicode_val,
+            },
+        )
+        self.assertNotIn("PAI_SESSION_NONCE", os.environ)
+        self.assertNotIn("PAI_HMAC_KEY", os.environ)
+        self.assertNotIn("PAI_UNICODE_CHECK", os.environ)
+
+        self.assertEqual(res.status, "ok", f"Unexpected sandbox failure: {res.stderr}")
+        parsed = json.loads(res.stdout.strip())
+        self.assertEqual(parsed["nonce"], nonce_val)
+        self.assertEqual(parsed["hmac"], hmac_val)
+        self.assertEqual(parsed["unicode"], unicode_val)
+
+        # Negative controls: malformed extra_env must fail closed before CreateProcessW
+        for bad_extra in ({"BAD=KEY": "1"}, {"KEY": "bad\x00value"}, {"": "empty"}):
+            with self.subTest(bad_extra=bad_extra):
+                with self.assertRaises(ValueError):
+                    self.sandbox.execute(script, extra_env=bad_extra)
+                self.assertNotIn("BAD=KEY", os.environ)
+                self.assertNotIn("KEY", os.environ)
+
+    def test_behavioural_capability_probe_with_unicode_env_block_and_negative_control(
+        self,
+    ):
+        """Windows CI: actual probe_win32_boundary() succeeds with explicit UTF-16LE lpEnvironment and fails closed on invalid env / CreateProcessW error."""
+        from unittest import mock
+
+        probe_key = f"PAI_PROBE_UNICODE_ENV_{uuid.uuid4().hex[:8]}"
+        probe_val = f"probe_ok_{uuid.uuid4().hex[:8]}"
+        os.environ.pop(probe_key, None)
+        orig_execute = Win32Sandbox.execute
+
+        def _exec_with_extra(sb_self, script_path, args=None, extra_env=None):
+            merged = dict(extra_env) if extra_env else {}
+            merged[probe_key] = probe_val
+            return orig_execute(sb_self, script_path, args=args, extra_env=merged)
+
+        # Positive live probe with explicit UTF-16LE lpEnvironment + CREATE_UNICODE_ENVIRONMENT
+        with mock.patch.object(Win32Sandbox, "execute", _exec_with_extra):
+            ok, msg = probe_win32_boundary()
+        self.assertTrue(
+            ok, f"Behavioural probe failed with explicit Unicode env block: {msg}"
+        )
+        self.assertNotIn(probe_key, os.environ)
+
+        # Negative control 1: malformed extra_env must fail probe_win32_boundary() closed
+        def _exec_with_bad_extra(sb_self, script_path, args=None, extra_env=None):
+            return orig_execute(
+                sb_self, script_path, args=args, extra_env={"BAD=KEY": "1"}
+            )
+
+        with mock.patch.object(Win32Sandbox, "execute", _exec_with_bad_extra):
+            with self.assertRaises(ValueError):
+                probe_win32_boundary()
+        self.assertNotIn("BAD=KEY", os.environ)
+
+        # Negative control 2: CreateProcessW failure (e.g. error 203) must fail probe_win32_boundary() closed
+        def _exec_failing_create_process(
+            sb_self, script_path, args=None, extra_env=None
+        ):
+            with (
+                mock.patch.object(sb_self.k32, "CreateProcessW", return_value=0),
+                mock.patch("sandbox_win32._get_last_error", return_value=203),
+            ):
+                return orig_execute(
+                    sb_self,
+                    script_path,
+                    args=args,
+                    extra_env={probe_key: probe_val},
+                )
+
+        with mock.patch.object(Win32Sandbox, "execute", _exec_failing_create_process):
+            with self.assertRaises(OSError) as cm:
+                probe_win32_boundary()
+        self.assertIn("203", str(cm.exception))
+        self.assertNotIn(probe_key, os.environ)
+
 
 class TestPaiDirResolution(unittest.TestCase):
     """Slice 4/5: Tests for _get_pai_dir resolution, PAI_DIR override, and fail-closed security across platforms."""

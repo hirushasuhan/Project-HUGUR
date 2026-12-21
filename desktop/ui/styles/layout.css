@@ -1235,6 +1235,19 @@
     display: none;
   }
 
+  @media (max-width: 1320px) {
+    .vram-inspector-drawer:not(.hidden) {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: min(320px, calc(100vw - 88px));
+      max-width: 100%;
+      z-index: var(--z-drawer);
+      box-shadow: var(--shadow-lg);
+    }
+  }
+
   .vram-drawer-scroll {
     padding: 14px;
     display: flex;

@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="styles/reset.css?v=20261212" />
   <link rel="stylesheet" href="styles/layout.css?v=20261212" />
   <link rel="stylesheet" href="styles/components.css?v=20261212" />
+  <link rel="stylesheet" href="assets/vendor/katex.min.css?v=20261221" />
   <link rel="stylesheet" href="styles/views.css?v=20261212" />
   <link rel="stylesheet" href="openui_theme.css?v=20261212" />
   <!-- FINDING-09: Removed external Google Fonts links; using system font stack in CSS -->
@@ -177,6 +178,10 @@
               <select id="header-model-select" class="nav-control-select hidden-accessible" aria-labelledby="header-model-select-label" aria-label="Select AI Model or Strategy" title="Select AI Model or Strategy">
                 <option value="">Loading installed models...</option>
               </select>
+              <button type="button" class="compare-mode-toggle" id="btn-compare-mode-toggle" aria-pressed="false" title="Compare 2 to 4 models side by side">
+                <svg class="compare-toggle-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="7" height="16" rx="1"></rect><rect x="14" y="4" width="7" height="16" rx="1"></rect></svg>
+                <span id="compare-mode-toggle-label">Compare</span>
+              </button>
               <div class="custom-model-dropdown" id="custom-model-dropdown">
                 <button type="button" class="custom-model-trigger" id="custom-model-trigger" aria-haspopup="dialog" aria-controls="custom-model-menu" aria-expanded="false" title="Select AI model, inspect VRAM fit, switch KV profile, and optimize memory">
                   <span class="cmd-trigger-summary">
@@ -432,8 +437,12 @@
                   <span>Branches (<span id="branches-count-badge">0</span>)</span>
                 </button>
                 <button type="button" id="btn-toggle-documents-drawer" class="btn-toggle-branches btn-toggle-documents" aria-expanded="false" aria-controls="documents-drawer" title="Toggle Documents &amp; Collections Drawer">
-                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
                   <span>Docs (<span id="documents-active-count-badge">0</span>)</span>
+                </button>
+                <button type="button" id="btn-toggle-preview-drawer" class="btn-toggle-branches btn-toggle-preview" aria-expanded="false" aria-controls="artifact-preview-drawer" title="Toggle Sandboxed HTML/SVG Preview Drawer">
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+                  <span>Preview (<span id="preview-count-badge">0</span>)</span>
                 </button>
                 <div class="chat-header-actions flex-center-gap">
                   <button type="button" id="btn-toggle-params-inspector" class="btn-msg-action btn-toggle-params" aria-pressed="false" aria-controls="chat-params-inspector" title="Toggle per-chat Inference Parameters Inspector">
@@ -508,6 +517,11 @@
                             <option value="markdown">Text Only</option>
                           </select>
                         </div>
+                        <label class="chat-opt-row" id="label-auto-open-preview" title="Automatically open the side Preview drawer when a reply finishes with HTML or SVG code">
+                          <span class="chat-opt-label">Auto-open Preview</span>
+                          <input type="checkbox" id="chk-auto-open-preview" class="chat-opt-checkbox" checked />
+                          <span class="chat-opt-switch" aria-hidden="true"></span>
+                        </label>
                       </div>
 
                       <div class="chat-options-divider"></div>
@@ -936,6 +950,53 @@
             <div class="documents-drawer-footer">
               <span class="rag-footer-status" id="rag-footer-status">Local Docs · Keyword Search</span>
               <span class="rag-status-dot" aria-hidden="true"></span>
+            </div>
+          </aside>
+          <!-- Right-side Collapsible Sandboxed Artifact Preview Drawer -->
+          <aside class="artifact-preview-drawer collapsed" id="artifact-preview-drawer" aria-label="Sandboxed Artifact Preview" aria-hidden="true" inert>
+            <div class="preview-drawer-header">
+              <div class="preview-drawer-title-group">
+                <h2 class="preview-drawer-title" id="artifact-preview-title">Preview</h2>
+                <label class="sr-only" for="preview-version-select">Preview version</label>
+                <select id="preview-version-select" class="preview-version-select" aria-label="Select preview version" disabled>
+                  <option value="">No versions</option>
+                </select>
+              </div>
+              <button type="button" class="btn-close-preview-drawer" id="btn-close-preview-drawer" title="Close preview drawer" aria-label="Close preview drawer">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+            <div class="preview-drawer-toolbar">
+              <div class="preview-mode-tabs" role="tablist" aria-label="Preview display mode">
+                <button type="button" id="btn-preview-tab-live" class="preview-mode-tab active" role="tab" aria-selected="true" aria-controls="artifact-preview-stage">Preview</button>
+                <button type="button" id="btn-preview-tab-source" class="preview-mode-tab" role="tab" aria-selected="false" aria-controls="artifact-preview-source">Source</button>
+              </div>
+              <div class="preview-svg-controls hidden" id="preview-svg-controls" role="group" aria-label="SVG zoom controls">
+                <button type="button" id="btn-preview-svg-zoom-out" class="preview-toolbar-btn preview-zoom-btn" title="Zoom out SVG" aria-label="Zoom out SVG">&minus;</button>
+                <button type="button" id="btn-preview-svg-zoom-reset" class="preview-toolbar-btn preview-zoom-reset" title="Reset SVG zoom and pan" aria-label="Reset SVG zoom and pan"><span id="preview-svg-zoom-label">100%</span></button>
+                <button type="button" id="btn-preview-svg-zoom-in" class="preview-toolbar-btn preview-zoom-btn" title="Zoom in SVG" aria-label="Zoom in SVG">+</button>
+              </div>
+              <div class="preview-toolbar-actions">
+                <button type="button" id="btn-preview-reload" class="preview-toolbar-btn" title="Reload preview iframe" disabled>Reload</button>
+                <button type="button" id="btn-preview-fullscreen" class="preview-toolbar-btn" aria-pressed="false" title="Toggle fullscreen preview">Fullscreen</button>
+                <button type="button" id="btn-preview-download" class="preview-toolbar-btn" title="Download artifact file" disabled>Download</button>
+              </div>
+            </div>
+            <div class="preview-drawer-body">
+              <div id="artifact-preview-empty" class="preview-drawer-empty">
+                <p>No HTML or SVG previews in this conversation yet.</p>
+                <p class="preview-drawer-empty-hint">Click <strong>Preview</strong> on any fenced <code>html</code> or <code>svg</code> code block to render it in a local-only sandbox.</p>
+              </div>
+              <div id="artifact-preview-stage" class="artifact-preview-stage hidden" role="tabpanel" aria-labelledby="btn-preview-tab-live">
+                <iframe id="artifact-preview-iframe" class="artifact-preview-iframe" sandbox="allow-scripts" title="Sandboxed artifact preview"></iframe>
+              </div>
+              <div id="artifact-preview-source" class="artifact-preview-source hidden" role="tabpanel" aria-labelledby="btn-preview-tab-source">
+                <pre class="artifact-preview-source-pre a11y-scroll-region" tabindex="0" role="region" aria-label="Artifact source code"><code id="artifact-preview-source-code" class="font-mono-target"></code></pre>
+              </div>
+            </div>
+            <div class="preview-drawer-footer">
+              <span class="preview-footer-status">Sandboxed &middot; Local-only</span>
+              <span class="preview-footer-dimensions" id="preview-footer-dimensions">&mdash;</span>
             </div>
           </aside>
         </div>
@@ -2933,7 +2994,7 @@
             <div class="glass-card office-stage-card mb-4" id="virtual-office-card">
               <div class="office-topbar">
                 <div class="office-topbar-left">
-                  <span class="office-live-badge" id="office-overall-status">IDLE</span>
+                  <span class="office-live-badge" id="office-overall-status" role="status" aria-live="polite" aria-atomic="true">IDLE</span>
                   <span class="office-baton-label" id="office-baton-label">Ready — assign a goal above or pick a desk to inspect</span>
                 </div>
                 <div class="office-topbar-right">
@@ -2943,11 +3004,11 @@
                   </label>
                   <div class="office-overall-meter" title="Overall Sprint Completion">
                     <span class="font-mono text-xs" id="office-overall-pct">0%</span>
-                    <div class="office-progress-track">
+                    <div class="office-progress-track" id="office-overall-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Overall sprint completion">
                       <div class="office-progress-fill" id="office-overall-bar-fill" style="width: 0%;"></div>
                     </div>
                   </div>
-                  <button type="button" class="btn btn-secondary btn-xs" id="btn-office-hire-agent" title="Hire a new specialist onto the Org Chart">+ Hire Specialist</button>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-office-hire-agent" aria-expanded="false" aria-controls="office-hire-drawer" title="Hire a new specialist onto the Org Chart">+ Hire Specialist</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-office-preview-web" title="Open live web preview or index.html in browser">Preview Web App</button>
                   <button type="button" class="btn btn-secondary btn-xs hidden" id="btn-office-cancel-run" title="Stop active sprint">Stop</button>
                 </div>
@@ -2958,10 +3019,10 @@
                 <div class="office-budget-left">
                   <span class="office-budget-label">BUDGET</span>
                   <span class="font-mono text-xs" id="office-budget-text">0 / 28 calls · 0 / 120k est. tok</span>
-                  <div class="office-budget-track"><div class="office-budget-fill" id="office-budget-fill" style="width: 0%;"></div></div>
+                  <div class="office-budget-track" id="office-budget-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Sprint budget utilization"><div class="office-budget-fill" id="office-budget-fill" style="width: 0%;"></div></div>
                 </div>
                 <div class="office-budget-actions">
-                  <span class="office-budget-pill" id="office-budget-status">OK</span>
+                  <span class="office-budget-pill" id="office-budget-status" role="status" aria-live="polite" aria-atomic="true">OK</span>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-office-raise-budget" title="Raise sprint call & token guardrails">+ Cap</button>
                 </div>
               </div>
@@ -2974,12 +3035,11 @@
                     <select id="hire-catalog-division" class="select-field" aria-label="Filter catalog roles by division">
                       <option value="all">All Divisions</option>
                     </select>
-                    <span class="office-hire-catalog-meta text-xs text-muted" id="hire-catalog-meta">Pick a catalog role or enter a custom specialist below</span>
+                    <span class="office-hire-catalog-meta text-xs text-muted" id="hire-catalog-meta" role="status" aria-live="polite" aria-atomic="true">Pick a catalog role or enter a custom specialist below</span>
                     <button type="button" class="btn btn-secondary btn-xs hidden" id="btn-clear-hire-catalog" title="Clear selected catalog role">Clear</button>
                   </div>
-                  <div class="office-hire-catalog-list" id="hire-catalog-results" role="listbox" aria-label="Catalog specialist roles">
-                    <div class="text-xs text-muted p-2">Loading specialist catalog...</div>
-                  </div>
+                  <div class="office-hire-catalog-empty text-xs text-muted p-2" id="hire-catalog-empty">Loading specialist catalog...</div>
+                  <div class="office-hire-catalog-list hidden" id="hire-catalog-results" role="listbox" aria-label="Catalog specialist roles"></div>
                 </div>
                 <div class="office-hire-grid">
                   <div class="form-group mb-0">
@@ -3036,7 +3096,7 @@
                   </div>
                   <div class="flex-center-gap">
                     <button type="button" class="btn btn-secondary btn-xs" id="btn-office-toggle-pause" title="Pause or resume this specialist desk">Pause Desk</button>
-                    <span class="office-role-status-pill" id="office-insp-status">WAITING</span>
+                    <span class="office-role-status-pill" id="office-insp-status" role="status" aria-live="polite" aria-atomic="true">WAITING</span>
                     <span class="font-mono text-xs" id="office-insp-pct">0%</span>
                   </div>
                 </div>
@@ -3271,17 +3331,17 @@
 
       </main>
       <!-- Persistent Collapsible Right-Side Security & Verification Drawer -->
-      <aside id="security-verification-drawer" class="security-drawer collapsed" aria-label="Security &amp; Verification Drawer">
+      <aside id="security-verification-drawer" class="security-drawer collapsed" aria-label="Security &amp; Verification Drawer" aria-hidden="true" inert>
         <div class="sd-header">
           <div class="sd-header-title">
-            <svg class="sd-shield-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <svg class="sd-shield-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 3l7 4v5c0 5-3.5 8.5-7 9-3.5-.5-7-4-7-9V7l7-4z"></path>
             </svg>
             <h2>Security &amp; Verification</h2>
           </div>
           <div class="sd-header-controls">
-            <span class="sd-mode-pill" id="sd-mode-pill">DOCKED</span>
-            <button type="button" id="btn-close-security-drawer" class="sd-close-btn" title="Collapse Security Drawer" aria-label="Collapse Security Drawer">&times;</button>
+            <kbd class="sd-esc-hint" aria-hidden="true">Esc</kbd>
+            <button type="button" id="btn-close-security-drawer" class="sd-close-btn" title="Collapse Security Drawer (Esc)" aria-label="Collapse Security Drawer">&times;</button>
           </div>
         </div>
 
@@ -3322,34 +3382,20 @@
             </div>
           </section>
 
-          <!-- Section 3: Interactive MCP Policy Matrix -->
+          <!-- Section 3: Read-Only MCP Policy Summary -->
           <section class="sd-section" id="sd-mcp-section">
             <div class="sd-section-head">
-              <h3 class="sd-section-title">MCP POLICY MATRIX</h3>
+              <h3 class="sd-section-title">MCP POLICY SUMMARY</h3>
             </div>
-            <div class="sd-mcp-table-wrap">
-              <table class="sd-mcp-table" aria-label="MCP Policy Matrix">
-                <thead>
-                  <tr>
-                    <th>SERVER</th>
-                    <th class="sd-col-center">ENABLED</th>
-                    <th class="sd-col-center">READ-ONLY</th>
-                    <th class="sd-col-center">LOCKDOWN</th>
-                  </tr>
-                </thead>
-                <tbody id="sd-mcp-matrix-body">
-                  <tr>
-                    <td colspan="4" class="sd-mcp-empty">No MCP servers configured.</td>
-                  </tr>
-                </tbody>
-              </table>
+            <div id="sd-mcp-matrix-body" class="sd-mcp-summary-list" role="list" aria-label="MCP Policy Summary">
+              <div class="sd-mcp-empty">No MCP servers configured.</div>
             </div>
           </section>
         </div>
       </aside>
 
       <!-- Collapsible Right-Side VRAM & Engine Inspector Drawer -->
-      <aside id="vram-inspector-drawer" class="vram-inspector-drawer hidden" aria-label="VRAM and Engine Inspector">
+      <aside id="vram-inspector-drawer" class="vram-inspector-drawer hidden" aria-label="VRAM and Engine Inspector" aria-hidden="true" inert>
         <div class="vram-drawer-scroll">
           <div class="vram-drawer-header">
             <h2 class="vram-drawer-title">VRAM &amp; Engine Inspector</h2>
@@ -3399,7 +3445,7 @@
       </div>
 
       <!-- Global Collapsible Bottom Developer Log Drawer -->
-      <section class="developer-log-drawer hidden" id="developer-log-drawer" aria-label="Developer Logs Drawer">
+      <section class="developer-log-drawer hidden" id="developer-log-drawer" aria-label="Developer Logs Drawer" aria-hidden="true" inert>
         <div class="log-drawer-toolbar">
           <div class="log-drawer-toolbar-left">
             <div class="log-drawer-title-group">
@@ -4220,9 +4266,14 @@
   <div id="toast-container" class="toast-container" role="region" aria-label="Notifications" data-a11y-inert-exempt="true"></div>
 
   <script src="a11y_live.js?v=20261212"></script>
-  <script src="markdown_core.js?v=20261212"></script>
+  <script src="assets/vendor/hljs.min.js?v=20261221"></script>
+  <script src="assets/vendor/katex.min.js?v=20261221"></script>
+  <script src="assets/vendor/mermaid.min.js?v=20261221"></script>
+  <script src="markdown_core.js?v=20261221"></script>
+  <script src="rich_render.js?v=20261221"></script>
   <script src="openui_host.js?v=20261210"></script>
   <script src="mcp_app_host.js?v=20261209b"></script>
+  <script src="assets/artifact_preview_host.js?v=20261221"></script>
   <script src="poller.js?v=20261212"></script>
   <script src="keyboard_menu_helper.js?v=20261212"></script>
   <script src="app.js?v=20261209b"></script>
