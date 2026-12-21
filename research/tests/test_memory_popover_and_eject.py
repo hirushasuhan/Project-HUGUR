@@ -125,6 +125,75 @@ class TestLiveVramTelemetryAndModelEject(unittest.TestCase):
                 },
             )
 
+    def test_memory_status_and_prepare_cap_vram_failure_cascade_to_one_subprocess(
+        self,
+    ) -> None:
+        fake_ram = {
+            "total_ram_mb": 16384.0,
+            "avail_ram_mb": 8192.0,
+            "memory_load_pct": 50.0,
+            "page_avail_mb": 4096.0,
+        }
+        fake_mgr = MagicMock()
+        fake_mgr.is_llama_server_running.return_value = False
+        fake_mgr._llama_proc = None
+        fake_mgr._sd_proc = None
+        fail_proc = SimpleNamespace(returncode=1, stdout="", stderr="nvidia-smi error")
+
+        ls_mod = memory_optimizer.local_sidecars
+        ls_mod.reset_nvidia_vram_probe_cache()
+        with (
+            patch.object(ls_mod.sys, "platform", "linux"),
+            patch.object(memory_optimizer, "get_host_ram_stats", return_value=fake_ram),
+            patch.object(
+                memory_optimizer, "fetch_ollama_ps", return_value={"models": []}
+            ),
+            patch.object(
+                memory_optimizer, "trim_own_and_sidecar_working_sets", return_value=0
+            ),
+            patch.object(
+                ls_mod.hardware_deep_probe,
+                "_query_gpu_vram_via_nvml",
+                return_value=None,
+            ) as mock_nvml,
+            patch.object(
+                ls_mod,
+                "_find_nvidia_smi_binary",
+                return_value=Path("/usr/bin/nvidia-smi"),
+            ),
+            patch.object(ls_mod.subprocess, "run", return_value=fail_proc) as mock_run,
+        ):
+            # 1. Status call on failing nvidia-smi must spawn at most 1 subprocess (no 4-subprocess cascade)
+            status = memory_optimizer.get_memory_optimizer_status(
+                sidecar_mgr=fake_mgr, include_top_apps=False
+            )
+            self.assertIsNone(status["vram_total_mb"])
+            self.assertIsNone(status["vram_used_mb"])
+            self.assertIsNone(status["vram_free_mb"])
+            self.assertEqual(mock_run.call_count, 1)
+            self.assertEqual(mock_nvml.call_count, 1)
+
+            # 2. Repeated status + prepare_memory_for_engine within negative backoff spawn 0 extra subprocesses
+            for _ in range(4):
+                status2 = memory_optimizer.get_memory_optimizer_status(
+                    sidecar_mgr=fake_mgr, include_top_apps=False
+                )
+                self.assertIsNone(status2["vram_total_mb"])
+            prep = memory_optimizer.prepare_memory_for_engine(
+                "manual", sidecar_mgr=fake_mgr, include_post_telemetry=True
+            )
+            self.assertIsNone(prep["vram_total_mb"])
+            self.assertEqual(mock_run.call_count, 1)
+            self.assertEqual(mock_nvml.call_count, 1)
+
+            # 3. Resetting cache allows a fresh probe
+            ls_mod.reset_nvidia_vram_probe_cache()
+            memory_optimizer.get_memory_optimizer_status(
+                sidecar_mgr=fake_mgr, include_top_apps=False
+            )
+            self.assertEqual(mock_run.call_count, 2)
+            self.assertEqual(mock_nvml.call_count, 2)
+
     def test_memory_status_includes_live_vram_and_per_model_allocations(self) -> None:
         ps_payload = {
             "models": [
@@ -430,6 +499,64 @@ class TestLiveVramTelemetryAndModelEject(unittest.TestCase):
             )
             self.assertEqual(evicted_others, ["llama3.2:3b"])
             self.assertEqual(evicted_calls, ["llama3.2:3b"])
+
+    def test_evict_ollama_preserves_multiple_exempt_models_and_embeddings_with_latest_tags(
+        self,
+    ) -> None:
+        """Negative control: except_model, except_models, preserve_embedding_models,
+        and preserve_all_loaded protect all exempt models across ':latest' normalization.
+        """
+        evicted_calls: list[str] = []
+
+        def _fake_evict(model_name, timeout=2.0):
+            evicted_calls.append(model_name)
+            return True
+
+        loaded_models = [
+            "qwen2.5:latest",
+            "llama3.2:latest",
+            "mistral:7b",
+            "nomic-embed-text:latest",
+            "gemma3:4b",
+        ]
+        with (
+            patch.object(
+                memory_optimizer,
+                "list_loaded_ollama_models",
+                return_value=loaded_models,
+            ),
+            patch.object(
+                memory_optimizer,
+                "_evict_single_ollama_model",
+                side_effect=_fake_evict,
+            ),
+        ):
+            # Preserve except_model ('qwen2.5'), except_models (['llama3.2', 'mistral:7b']),
+            # and embedding model ('nomic-embed-text:latest'); evict only 'gemma3:4b'.
+            evicted = memory_optimizer.evict_ollama_loaded_models(
+                except_model="qwen2.5",
+                except_models=["llama3.2", "mistral:7b"],
+                preserve_embedding_models=True,
+            )
+            self.assertEqual(evicted, ["gemma3:4b"])
+            self.assertEqual(evicted_calls, ["gemma3:4b"])
+
+            # Negative control: only_model matching an exempt model via ':latest' is NOT evicted
+            evicted_calls.clear()
+            blocked = memory_optimizer.evict_ollama_loaded_models(
+                only_model="llama3.2",
+                except_models=["llama3.2:latest"],
+            )
+            self.assertEqual(blocked, [])
+            self.assertEqual(evicted_calls, [])
+
+            # Negative control: preserve_all_loaded=True evicts nothing
+            evicted_calls.clear()
+            preserved_all = memory_optimizer.evict_ollama_loaded_models(
+                preserve_all_loaded=True
+            )
+            self.assertEqual(preserved_all, [])
+            self.assertEqual(evicted_calls, [])
 
     def test_eject_resident_model_returns_evicted_count_and_nothing_evicted(
         self,

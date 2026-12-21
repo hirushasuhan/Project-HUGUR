@@ -367,13 +367,29 @@
 
   /**
    * Split assistant text into ordered `{ type: "markdown" | "openui", content, complete }` segments.
+   * Supports both fenced ```openui-lang blocks (including unclosed blocks while streaming)
+   * and bare top-level `root = Card(...)` programs if the model omits fences.
+   * When an optional `scanState` object is supplied during streaming, completed prefix segments
+   * are reused without re-splitting from line 0.
    */
-  function parseHybridSegments(rawText, isStreaming) {
+  function parseHybridSegments(rawText, isStreaming, scanState) {
     const text = String(rawText || "");
-    if (!text.trim()) return [];
+    if (!text.trim()) {
+      if (scanState && typeof scanState === "object") {
+        scanState.committedOffset = 0;
+        scanState.committedPrefix = "";
+        scanState.committedSegments = [];
+      }
+      return [];
+    }
 
     // Fast path: bare openui-lang program without fences
     if (!text.includes("```") && /^\s*root\s*=\s*(?:Card|Stack)\s*\(/m.test(text)) {
+      if (scanState && typeof scanState === "object") {
+        scanState.committedOffset = 0;
+        scanState.committedPrefix = "";
+        scanState.committedSegments = [];
+      }
       const m = text.match(/^\s*root\s*=\s*(?:Card|Stack)\s*\(/m);
       const idx = m ? m.index : 0;
       const prefix = text.slice(0, idx).trim();
@@ -384,12 +400,31 @@
       return segs;
     }
 
-    const lines = text.split(/\r?\n/);
-    const segments = [];
+    let startOffset = 0;
+    let segments = [];
+    if (
+      scanState &&
+      typeof scanState === "object" &&
+      scanState.committedOffset > 0 &&
+      typeof scanState.committedPrefix === "string" &&
+      scanState.committedPrefix.length === scanState.committedOffset &&
+      Array.isArray(scanState.committedSegments) &&
+      text.startsWith(scanState.committedPrefix)
+    ) {
+      startOffset = scanState.committedOffset;
+      segments = scanState.committedSegments.slice();
+    } else if (scanState && typeof scanState === "object") {
+      scanState.committedOffset = 0;
+      scanState.committedPrefix = "";
+      scanState.committedSegments = [];
+    }
+
     let mdBuf = [];
     let uiBuf = [];
     let inOpenUI = false;
     let inOtherFence = false;
+    let nextCommittedOffset = startOffset;
+    let nextCommittedSegments = null;
 
     const flushMd = () => {
       const joined = mdBuf.join("\n").trim();
@@ -403,17 +438,30 @@
       if (cleaned) segments.push({ type: "openui", content: cleaned, complete: !!complete });
     };
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
+    let pos = startOffset;
+    const len = text.length;
+    while (pos < len) {
+      const nlIdx = text.indexOf("\n", pos);
+      const hasNewline = nlIdx !== -1;
+      const lineEnd = hasNewline ? nlIdx + 1 : len;
+      const rawEnd = hasNewline && nlIdx > pos && text.charCodeAt(nlIdx - 1) === 13
+        ? nlIdx - 1
+        : (hasNewline ? nlIdx : len);
+      const line = text.slice(pos, rawEnd);
       const trimmed = line.trim();
 
       if (inOpenUI) {
         if (_FENCE_CLOSE.test(trimmed)) {
           inOpenUI = false;
           flushUi(true);
+          if (scanState && typeof scanState === "object" && (hasNewline || !isStreaming)) {
+            nextCommittedOffset = lineEnd;
+            nextCommittedSegments = segments.slice();
+          }
         } else {
           uiBuf.push(line);
         }
+        pos = lineEnd;
         continue;
       }
 
@@ -422,22 +470,30 @@
         if (_FENCE_CLOSE.test(trimmed)) {
           inOtherFence = false;
         }
+        pos = lineEnd;
         continue;
       }
 
       if (_OPENUI_FENCE_START.test(trimmed)) {
         flushMd();
+        if (scanState && typeof scanState === "object" && hasNewline) {
+          nextCommittedOffset = pos;
+          nextCommittedSegments = segments.slice();
+        }
         inOpenUI = true;
+        pos = lineEnd;
         continue;
       }
 
       if (trimmed.startsWith("```")) {
         inOtherFence = true;
         mdBuf.push(line);
+        pos = lineEnd;
         continue;
       }
 
       mdBuf.push(line);
+      pos = lineEnd;
     }
 
     if (inOpenUI) {
@@ -445,6 +501,13 @@
     } else {
       flushMd();
     }
+
+    if (scanState && typeof scanState === "object" && nextCommittedSegments && nextCommittedOffset > startOffset) {
+      scanState.committedOffset = nextCommittedOffset;
+      scanState.committedPrefix = text.slice(0, nextCommittedOffset);
+      scanState.committedSegments = nextCommittedSegments;
+    }
+
     return segments;
   }
 

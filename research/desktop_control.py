@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__:
-    from . import ingest
+    from . import automation, ingest
     from .capabilities import (
         Grant,
         PermissionDenied,
@@ -29,6 +29,7 @@ if __package__:
     )
     from .subprocess_win32 import no_window_kwargs
 else:
+    import automation
     import ingest
     from capabilities import (
         Grant,
@@ -169,6 +170,8 @@ class DesktopController:
             Tool("desktop_hotkey", Risk.DESTRUCTIVE, self._raw_hotkey),
             Tool("desktop_uia_click", Risk.DESTRUCTIVE, self._raw_uia_click),
             Tool("desktop_uia_set_text", Risk.DESTRUCTIVE, self._raw_uia_set_text),
+            Tool("desktop_launch_app", Risk.DESTRUCTIVE, self._raw_launch_app),
+            Tool("desktop_clipboard_copy", Risk.WRITE, self._raw_copy_to_clipboard),
         ]
         grants = [Grant(t.name, max_calls=max_calls, expires=expires) for t in tools]
         self.broker = ToolBroker(tools=tools, grants=grants, confirm=confirm)
@@ -364,6 +367,14 @@ class DesktopController:
             args.extend(["--hwnd", str(int(hwnd))])
         return self._run_helper(args)
 
+    def _raw_launch_app(self, app_key: str) -> Tuple[bool, str]:
+        self._check_abort()
+        return automation._launch_app(str(app_key or "").strip().lower())
+
+    def _raw_copy_to_clipboard(self, text: str) -> bool:
+        self._check_abort()
+        return automation.copy_to_clipboard(str(text or ""))
+
     # ------------------------------------------------------------------ public brokered API
     def get_state(
         self, hwnd: int = 0, max_nodes: int = _MAX_UIA_NODES
@@ -439,5 +450,19 @@ class DesktopController:
         return self.broker.invoke(
             "desktop_uia_set_text",
             {"query": query, "text": text, "hwnd": hwnd},
+            tainted=tainted,
+        )
+
+    def launch_app(self, app_key: str, tainted: bool = True) -> Tuple[bool, str]:
+        return self.broker.invoke(
+            "desktop_launch_app",
+            {"app_key": str(app_key or "").strip().lower()},
+            tainted=tainted,
+        )
+
+    def copy_to_clipboard(self, text: str, tainted: bool = True) -> bool:
+        return self.broker.invoke(
+            "desktop_clipboard_copy",
+            {"text": str(text or "")},
             tainted=tainted,
         )

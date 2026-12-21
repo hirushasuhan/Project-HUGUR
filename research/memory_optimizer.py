@@ -11,6 +11,7 @@ Reduces OOM blocks and inference timeouts on 16 GB RAM + 6–8 GB VRAM systems b
 
 from __future__ import annotations
 
+import atexit
 import concurrent.futures
 import gc
 import json
@@ -19,8 +20,9 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 try:
     from research import local_sidecars, memory_probe
@@ -45,6 +47,23 @@ RUNTIME_STATES = ("IDLE", "LOADING", "RESIDENT", "EVICTING", "ERROR")
 VALID_EJECT_ENGINES = frozenset(
     {"", "all", "ollama", "llama.cpp", "sd.cpp", "stable-diffusion.cpp"}
 )
+CORESIDENCY_MIN_AVAIL_RAM_MB = 1500.0
+EMBEDDING_MODEL_TOKENS: Tuple[str, ...] = (
+    "nomic-embed",
+    "mxbai-embed",
+    "all-minilm",
+    "bge-",
+    "snowflake-arctic-embed",
+    "qwen3-embedding",
+    "granite-embedding",
+    "embed",
+)
+
+
+def is_embedding_model_name(model_name: Optional[str]) -> bool:
+    """Return True if model_name matches a known local embedding model token."""
+    low = (model_name or "").strip().lower()
+    return bool(low and any(tok in low for tok in EMBEDDING_MODEL_TOKENS))
 
 
 def _read_linux_ram_stats(
@@ -257,29 +276,8 @@ def _probe_vram_metrics() -> Dict[str, Any]:
         metrics = local_sidecars.detect_nvidia_vram_metrics()
         return _format_vram_stats_dict(metrics) if isinstance(metrics, dict) else empty
 
-    vram_stats = local_sidecars._detect_nvidia_vram_stats()
-    if isinstance(vram_stats, dict) and vram_stats.get("vram_total_mb") is not None:
-        return _format_vram_stats_dict(vram_stats)
-
     metrics = local_sidecars.detect_nvidia_vram_metrics()
-    if isinstance(metrics, dict) and metrics.get("vram_total_mb") is not None:
-        return _format_vram_stats_dict(metrics)
-
-    vram_total = local_sidecars._detect_nvidia_vram_mb()
-    if vram_total is not None:
-        return {
-            "vram_total_mb": vram_total,
-            "vram_used_mb": metrics.get("vram_used_mb")
-            if isinstance(metrics, dict)
-            else None,
-            "vram_free_mb": metrics.get("vram_free_mb")
-            if isinstance(metrics, dict)
-            else None,
-            "vram_used_pct": float(metrics.get("vram_used_pct") or 0.0)
-            if isinstance(metrics, dict)
-            else 0.0,
-        }
-    return metrics if isinstance(metrics, dict) else empty
+    return _format_vram_stats_dict(metrics) if isinstance(metrics, dict) else empty
 
 
 def _probe_ollama_loaded_details(timeout: float = 0.5) -> List[Dict[str, Any]]:
@@ -342,12 +340,18 @@ def evict_ollama_loaded_models(
     only_model: Optional[str] = None,
     target_model: Optional[str] = None,
     timeout: float = 2.0,
+    except_models: Optional[Iterable[str]] = None,
+    preserve_embedding_models: bool = False,
+    preserve_all_loaded: bool = False,
 ) -> List[str]:
     """Evicts resident Ollama models from VRAM/RAM immediately using keep_alive=0.
 
     When `target_model` is provided, only that matching resident model is evicted.
     When `only_model` is provided, only that model is evicted.
-    Otherwise all resident models except `except_model` (if any) are evicted.
+    When `preserve_all_loaded` is True (without `target_model` or `only_model`),
+    `/api/ps` is still probed to refresh online status, but no models are evicted.
+    Otherwise all resident models except `except_model`, `except_models`, and
+    (when `preserve_embedding_models` is True) resident embedding models are evicted.
     """
     target_clean = (target_model or "").strip()
     if target_clean and (
@@ -359,6 +363,22 @@ def evict_ollama_loaded_models(
         return []
     loaded = list_loaded_ollama_models(timeout=1.0)
     except_clean = (except_model or "").strip()
+
+    preserved_names: List[str] = []
+    if except_clean:
+        preserved_names.append(except_clean)
+    if except_models:
+        for m in except_models:
+            cleaned = str(m or "").strip()
+            if cleaned:
+                preserved_names.append(cleaned)
+
+    def _is_preserved(m_name: str) -> bool:
+        if any(_model_names_match(m_name, p) for p in preserved_names):
+            return True
+        if preserve_embedding_models and is_embedding_model_name(m_name):
+            return True
+        return False
 
     if target_clean:
         targets = [
@@ -374,16 +394,13 @@ def evict_ollama_loaded_models(
             m_name
             for m_name in candidates
             if m_name
-            and not (except_clean and _model_names_match(m_name, except_clean))
+            and not _is_preserved(m_name)
             and _model_names_match(m_name, only_clean)
         ]
+    elif preserve_all_loaded:
+        targets = []
     else:
-        targets = [
-            m_name
-            for m_name in loaded
-            if m_name
-            and not (except_clean and _model_names_match(m_name, except_clean))
-        ]
+        targets = [m_name for m_name in loaded if m_name and not _is_preserved(m_name)]
     if not targets:
         return []
     if len(targets) == 1:
@@ -565,8 +582,18 @@ def prepare_memory_for_engine(
     target_model: str = "",
     stop_all_sidecars: bool = False,
     include_post_telemetry: bool = True,
+    preserve_models: Optional[Iterable[str]] = None,
+    preserve_embedding_models: bool = False,
+    allow_embedding_coresidency: bool = False,
 ) -> Dict[str, Any]:
-    """Prepares host RAM + VRAM before launching heavy inference (`llama.cpp`, `sd.cpp`, `ollama`, `manual`)."""
+    """Prepares host RAM + VRAM before launching heavy inference (`llama.cpp`, `sd.cpp`, `ollama`, `manual`).
+
+    Co-residency (`preserve_models`, `preserve_embedding_models`, `allow_embedding_coresidency`)
+    only applies to `target_engine == "ollama"` when `stop_all_sidecars` is False and
+    host free RAM is at least `CORESIDENCY_MIN_AVAIL_RAM_MB` (1500 MB). Under low RAM or
+    cross-engine switches (`sd.cpp`, `llama.cpp`, `manual`, `stop_all_sidecars=True`),
+    strict eviction is always enforced.
+    """
     before = get_host_ram_stats()
     actions: List[str] = []
     mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
@@ -578,10 +605,24 @@ def prepare_memory_for_engine(
     )
     has_local_llama_proc = getattr(mgr, "_llama_proc", None) is not None
     except_model = target_model if target_engine == "ollama" else None
+    can_coreside = bool(
+        target_engine == "ollama"
+        and not stop_all_sidecars
+        and before["avail_ram_mb"] >= CORESIDENCY_MIN_AVAIL_RAM_MB
+    )
+
+    evict_kwargs: Dict[str, Any] = {"except_model": except_model}
+    if can_coreside:
+        if preserve_models:
+            evict_kwargs["except_models"] = preserve_models
+        if preserve_embedding_models:
+            evict_kwargs["preserve_embedding_models"] = True
+        if allow_embedding_coresidency:
+            evict_kwargs["preserve_all_loaded"] = True
 
     def _run_ollama_evict() -> Tuple[List[str], bool]:
         _OLLAMA_PROBE_STATE.online = None
-        evicted = evict_ollama_loaded_models(except_model=except_model)
+        evicted = evict_ollama_loaded_models(**evict_kwargs)
         return evicted, bool(getattr(_OLLAMA_PROBE_STATE, "online", False))
 
     if need_llama_check and not has_local_llama_proc:
@@ -624,18 +665,31 @@ def prepare_memory_for_engine(
     if include_post_telemetry:
         after = get_host_ram_stats()
         freed_mb = round(max(0.0, after["avail_ram_mb"] - before["avail_ram_mb"]), 1)
-        vram_stats = local_sidecars._detect_nvidia_vram_stats()
-        vram_total_mb = (
-            vram_stats["vram_total_mb"]
-            if isinstance(vram_stats, dict)
-            else local_sidecars._detect_nvidia_vram_mb()
+        stats_patched = (
+            local_sidecars._detect_nvidia_vram_stats
+            is not _ORIG_DETECT_NVIDIA_VRAM_STATS
         )
-        vram_used_mb = (
-            vram_stats.get("vram_used_mb") if isinstance(vram_stats, dict) else None
+        mb_patched = (
+            local_sidecars._detect_nvidia_vram_mb is not _ORIG_DETECT_NVIDIA_VRAM_MB
         )
-        vram_free_mb = (
-            vram_stats.get("vram_free_mb") if isinstance(vram_stats, dict) else None
-        )
+        if stats_patched or mb_patched:
+            vram_stats = local_sidecars._detect_nvidia_vram_stats()
+            vram_total_mb = (
+                vram_stats["vram_total_mb"]
+                if isinstance(vram_stats, dict)
+                else local_sidecars._detect_nvidia_vram_mb()
+            )
+            vram_used_mb = (
+                vram_stats.get("vram_used_mb") if isinstance(vram_stats, dict) else None
+            )
+            vram_free_mb = (
+                vram_stats.get("vram_free_mb") if isinstance(vram_stats, dict) else None
+            )
+        else:
+            vram_metrics = _probe_vram_metrics()
+            vram_total_mb = vram_metrics["vram_total_mb"]
+            vram_used_mb = vram_metrics["vram_used_mb"]
+            vram_free_mb = vram_metrics["vram_free_mb"]
     else:
         after = before
         freed_mb = 0.0
@@ -838,6 +892,42 @@ class RuntimeLifecycleManager:
         self._error: str = ""
         self._version: int = 1
         self._updated_at: float = time.time()
+        self._probe_pool_lock = threading.Lock()
+        self._probe_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        self._atexit_registered: bool = False
+
+    def _get_probe_pool(self) -> concurrent.futures.ThreadPoolExecutor:
+        """Lazily initializes and returns the bounded probe worker pool."""
+        with self._probe_pool_lock:
+            if self._probe_pool is None:
+                self._probe_pool = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=4,
+                    thread_name_prefix="pai-mem-probe",
+                )
+                if not self._atexit_registered:
+                    self._atexit_registered = True
+                    mgr_ref = weakref.ref(self)
+
+                    def _cleanup_probe_pool() -> None:
+                        mgr = mgr_ref()
+                        if mgr is not None:
+                            mgr.shutdown_probe_pool(wait=False)
+
+                    atexit.register(_cleanup_probe_pool)
+            return self._probe_pool
+
+    def shutdown_probe_pool(self, wait: bool = False) -> None:
+        """Cleanly shuts down the persistent probe worker pool if initialized."""
+        with self._probe_pool_lock:
+            pool = self._probe_pool
+            self._probe_pool = None
+        if pool is not None:
+            try:
+                pool.shutdown(wait=wait, cancel_futures=True)
+            except TypeError:
+                pool.shutdown(wait=wait)
+            except Exception:
+                pass
 
     def _transition_locked(
         self,
@@ -973,6 +1063,11 @@ class RuntimeLifecycleManager:
                 self._cond.wait(timeout=max(0.05, float(timeout)))
             return self._version
 
+    def wake_waiters(self) -> None:
+        """Wakes any threads blocked in wait_for_change without bumping version."""
+        with self._cond:
+            self._cond.notify_all()
+
     def get_lifecycle_dict(self) -> Dict[str, Any]:
         with self._lock:
             return {
@@ -994,42 +1089,51 @@ class RuntimeLifecycleManager:
         """Builds a complete live telemetry snapshot combining RAM, VRAM, engines, and lifecycle state."""
         ram = get_host_ram_stats()
         mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
-        max_workers = 4 if include_top_apps else 3
-        with concurrent.futures.ThreadPoolExecutor(
-            max_workers=max_workers,
-            thread_name_prefix="pai-mem-probe",
-        ) as pool:
-            f_vram = pool.submit(_probe_vram_metrics)
-            is_llama_fn = getattr(mgr, "is_llama_server_running", None)
-            f_llama = (
+        is_llama_fn = getattr(mgr, "is_llama_server_running", None)
+
+        def _submit_probes(
+            pool: concurrent.futures.ThreadPoolExecutor,
+        ) -> Tuple[
+            concurrent.futures.Future,
+            Optional[concurrent.futures.Future],
+            concurrent.futures.Future,
+            Optional[concurrent.futures.Future],
+        ]:
+            return (
+                pool.submit(_probe_vram_metrics),
                 pool.submit(is_llama_fn, timeout=0.35)
                 if callable(is_llama_fn)
-                else None
-            )
-            f_ollama = pool.submit(_probe_ollama_loaded_details, timeout=0.5)
-            f_apps = (
+                else None,
+                pool.submit(_probe_ollama_loaded_details, timeout=0.5),
                 pool.submit(get_top_external_memory_consumers, limit=4)
                 if include_top_apps
-                else None
+                else None,
             )
-            vram_metrics = _safe_future_result(
-                f_vram,
-                {
-                    "vram_total_mb": None,
-                    "vram_used_mb": None,
-                    "vram_free_mb": None,
-                    "vram_used_pct": 0.0,
-                },
-            )
-            llama_up = (
-                bool(_safe_future_result(f_llama, False))
-                if f_llama is not None
-                else False
-            )
-            ollama_raw = _safe_future_result(f_ollama, [])
-            ollama_details = list(ollama_raw) if isinstance(ollama_raw, list) else []
-            top_apps_raw = _safe_future_result(f_apps, []) if f_apps is not None else []
-            top_apps = list(top_apps_raw) if isinstance(top_apps_raw, list) else []
+
+        pool = self._get_probe_pool()
+        try:
+            f_vram, f_llama, f_ollama, f_apps = _submit_probes(pool)
+        except RuntimeError:
+            # Handle race if shutdown_probe_pool() ran concurrently
+            pool = self._get_probe_pool()
+            f_vram, f_llama, f_ollama, f_apps = _submit_probes(pool)
+
+        vram_metrics = _safe_future_result(
+            f_vram,
+            {
+                "vram_total_mb": None,
+                "vram_used_mb": None,
+                "vram_free_mb": None,
+                "vram_used_pct": 0.0,
+            },
+        )
+        llama_up = (
+            bool(_safe_future_result(f_llama, False)) if f_llama is not None else False
+        )
+        ollama_raw = _safe_future_result(f_ollama, [])
+        ollama_details = list(ollama_raw) if isinstance(ollama_raw, list) else []
+        top_apps_raw = _safe_future_result(f_apps, []) if f_apps is not None else []
+        top_apps = list(top_apps_raw) if isinstance(top_apps_raw, list) else []
 
         inv = _build_engine_inventory(mgr, llama_up, ollama_details)
 
@@ -1117,6 +1221,11 @@ _DEFAULT_LIFECYCLE_MGR = RuntimeLifecycleManager()
 def get_runtime_lifecycle_manager() -> RuntimeLifecycleManager:
     """Returns the process-wide RuntimeLifecycleManager singleton."""
     return _DEFAULT_LIFECYCLE_MGR
+
+
+def shutdown_default_probe_pool(wait: bool = False) -> None:
+    """Shuts down the default RuntimeLifecycleManager's persistent probe pool."""
+    _DEFAULT_LIFECYCLE_MGR.shutdown_probe_pool(wait=wait)
 
 
 def evict_engine(

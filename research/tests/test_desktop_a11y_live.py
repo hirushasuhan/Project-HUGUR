@@ -154,7 +154,8 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
         self.assertIn('"aria-live": "polite"', self.openui_js)
         self.assertIn('"aria-busy": !!isStreaming', self.openui_js)
         self.assertIn(
-            'class="hugur-openui-source-pre a11y-scroll-region"', self.openui_js
+            'pre.className = "hugur-openui-source-pre a11y-scroll-region"',
+            self.openui_js,
         )
         self.assertIn("announceAlert(", self.openui_js)
         self.assertIn(

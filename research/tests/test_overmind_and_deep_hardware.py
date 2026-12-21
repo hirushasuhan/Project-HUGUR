@@ -1550,6 +1550,90 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
             },
         )
 
+    def test_gguf_metadata_cache_hit_invalidation_defensive_copy_and_symlink_fail_closed(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as td:
+            model_file = Path(td) / "cached-model.gguf"
+            _build_minimal_gguf(
+                model_file, arch="qwen3", layers=36, kv_heads=8, key_len=128, ctx=32768
+            )
+
+            # 1. Cold parse populates cache
+            first = model_resource_manager.inspect_gguf_metadata(model_file)
+            self.assertTrue(first["valid"])
+            self.assertEqual(first["arch"], "qwen3")
+            self.assertEqual(first["num_layers"], 36)
+            self.assertEqual(first["native_ctx"], 32768)
+
+            # 2. Mutating caller's dict and raw_keys must not pollute cached entry
+            first["arch"] = "mutated"
+            first["raw_keys"]["general.architecture"] = "mutated"
+            first["raw_keys"]["injected"] = 123
+
+            # 3. Warm call hits cache with 0 binary file opens and clean metadata
+            orig_open = Path.open
+            open_calls = 0
+
+            def _counting_open(self_path, *args, **kwargs):
+                nonlocal open_calls
+                if self_path.resolve() == model_file.resolve():
+                    open_calls += 1
+                return orig_open(self_path, *args, **kwargs)
+
+            with mock.patch.object(Path, "open", _counting_open):
+                second = model_resource_manager.inspect_gguf_metadata(model_file)
+
+            self.assertEqual(open_calls, 0)
+            self.assertTrue(second["valid"])
+            self.assertEqual(second["arch"], "qwen3")
+            self.assertEqual(second["raw_keys"].get("general.architecture"), "qwen3")
+            self.assertNotIn("injected", second["raw_keys"])
+
+            # 4. Overwriting file with new metadata and bumped mtime_ns/size invalidates cache
+            old_stat = model_file.stat()
+            _build_minimal_gguf(
+                model_file, arch="llama", layers=64, kv_heads=4, key_len=128, ctx=131072
+            )
+            new_mtime_ns = old_stat.st_mtime_ns + 1_000_000_000
+            os.utime(model_file, ns=(new_mtime_ns, new_mtime_ns))
+
+            updated = model_resource_manager.inspect_gguf_metadata(model_file)
+            self.assertTrue(updated["valid"])
+            self.assertEqual(updated["arch"], "llama")
+            self.assertEqual(updated["num_layers"], 64)
+            self.assertEqual(updated["num_kv_heads"], 4)
+            self.assertEqual(updated["native_ctx"], 131072)
+
+            # 5. Replacing cached file with a symlink fails closed and returns valid: False
+            target_file = Path(td) / "real-target.gguf"
+            _build_minimal_gguf(
+                target_file,
+                arch="mistral",
+                layers=32,
+                kv_heads=8,
+                key_len=128,
+                ctx=16384,
+            )
+            model_file.unlink()
+            try:
+                os.symlink(target_file, model_file)
+            except OSError:
+                # Fallback negative control when OS lacks symlink creation privileges
+                _build_minimal_gguf(model_file, arch="llama", layers=64)
+                with mock.patch.object(
+                    model_resource_manager.ingest,
+                    "_is_symlink_or_reparse",
+                    return_value=True,
+                ):
+                    sym_meta = model_resource_manager.inspect_gguf_metadata(model_file)
+                self.assertFalse(sym_meta["valid"])
+                self.assertIn("symlink", sym_meta["error"].lower())
+            else:
+                sym_meta = model_resource_manager.inspect_gguf_metadata(model_file)
+                self.assertFalse(sym_meta["valid"])
+                self.assertIn("symlink", sym_meta["error"].lower())
+
 
 class TestOvermindTraceChassisReplayAndEvals(unittest.TestCase):
     def test_t51_trace_redaction_and_otel_attributes(self):
@@ -1573,6 +1657,196 @@ class TestOvermindTraceChassisReplayAndEvals(unittest.TestCase):
             self.assertEqual(rec["input_redacted"], "[REDACTED_SECRET]")
             self.assertNotIn("gen_ai.usage.input_tokens", rec["otel_attributes"])
             self.assertEqual(rec["otel_attributes"]["gen_ai.agent.id"], "chat.general")
+
+    def test_reverse_chunk_reader_utf8_boundaries_malformed_and_symlinks(self):
+        with tempfile.TemporaryDirectory() as td:
+            tdir = Path(td)
+            jsonl_path = tdir / "2026-12-21.jsonl"
+            # Multi-byte UTF-8 (3-byte CJK + 4-byte symbols) positioned to cross small and 64 KiB chunk boundaries
+            utf8_payload_1 = ("日本語テスト" * 20) + ("🚀🔥✨" * 15)
+            utf8_payload_2 = "A" * 65530 + "日本語🚀境界" + "B" * 100
+            rec1 = {
+                "trace_id": "tr_1",
+                "span_id": "sp_1",
+                "capability_id": "chat.general",
+                "conversation_id": "conv_1",
+                "status": "ok",
+                "started_at": 100.0,
+                "output_redacted": utf8_payload_1,
+            }
+            rec2 = {
+                "trace_id": "tr_2",
+                "span_id": "sp_2",
+                "capability_id": "code.edit",
+                "conversation_id": "conv_2",
+                "status": "error",
+                "started_at": 200.0,
+                "output_redacted": utf8_payload_2,
+            }
+            rec3 = {
+                "trace_id": "tr_3",
+                "span_id": "sp_3",
+                "capability_id": "chat.general",
+                "conversation_id": "conv_1",
+                "status": "ok",
+                "started_at": 300.0,
+                "output_redacted": "tail-no-newline-λ",
+            }
+            content = (
+                json.dumps(rec1, ensure_ascii=False)
+                + "\n"
+                + "{not valid json\n"
+                + "\n"
+                + json.dumps(rec2, ensure_ascii=False)
+                + "\r\n"
+                + json.dumps(rec3, ensure_ascii=False)
+            )
+            jsonl_path.write_bytes(content.encode("utf-8"))
+
+            # Verify small chunk sizes split multi-byte UTF-8 sequences cleanly without corruption
+            for csize in (7, 64, 4096, 65536):
+                lines = list(
+                    agent_trace_otel._iter_jsonl_lines_reverse(
+                        jsonl_path, chunk_size=csize
+                    )
+                )
+                self.assertEqual(len(lines), 4)
+                self.assertEqual(
+                    json.loads(lines[0])["output_redacted"], "tail-no-newline-λ"
+                )
+                self.assertEqual(
+                    json.loads(lines[1])["output_redacted"], utf8_payload_2
+                )
+                self.assertEqual(lines[2], "{not valid json")
+                self.assertEqual(
+                    json.loads(lines[3])["output_redacted"], utf8_payload_1
+                )
+
+            tc = agent_trace_otel.TraceCollector(traces_dir=tdir)
+            spans = tc.query_recent_spans(limit=2)
+            self.assertEqual([s["span_id"] for s in spans], ["sp_3", "sp_2"])
+            self.assertEqual(spans[1]["output_redacted"], utf8_payload_2)
+
+            # Negative control: symlinked JSONL file is skipped on reads
+            outside_dir = Path(td) / "outside"
+            outside_dir.mkdir()
+            outside = outside_dir / "outside_secret.jsonl"
+            outside.write_text(
+                json.dumps(
+                    {
+                        "trace_id": "tr_sym",
+                        "span_id": "sp_sym",
+                        "capability_id": "chat.general",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            sym_path = tdir / "2099-01-01.jsonl"
+            try:
+                os.symlink(str(outside), sym_path)
+            except OSError:
+                self.skipTest("OS lacks symlink creation privileges")
+
+            self.assertEqual(
+                list(agent_trace_otel._iter_jsonl_lines_reverse(sym_path)), []
+            )
+            all_spans = tc.query_recent_spans(limit=10)
+            self.assertNotIn("sp_sym", [s["span_id"] for s in all_spans])
+
+    def test_trace_offset_index_incremental_seek_and_recovery(self):
+        with tempfile.TemporaryDirectory() as td:
+            tdir = Path(td)
+            tc = agent_trace_otel.TraceCollector(traces_dir=tdir)
+            for i in range(12):
+                tc.record_span(
+                    agent_trace_otel.TraceSpan(
+                        trace_id=f"tr_{i % 4}",
+                        span_id=f"sp_{i:02d}",
+                        capability_id="Code.Review" if i % 3 == 0 else "chat.general",
+                        conversation_id=f"conv_{i % 2}",
+                        status="error" if i == 5 else "ok",
+                        started_at=1000.0 + i,
+                        input_redacted=f"in-{i}",
+                        output_redacted=f"out-{i}",
+                    )
+                )
+
+            jsonl_files = list(tdir.glob("*.jsonl"))
+            self.assertEqual(len(jsonl_files), 1)
+            idx_file = tc._index_path_for(jsonl_files[0])
+            self.assertTrue(idx_file.is_file())
+
+            # Fresh collector loads persisted .idx and bounds json.loads to matching spans only
+            tc_fresh = agent_trace_otel.TraceCollector(traces_dir=tdir)
+            real_loads = json.loads
+            with mock.patch.object(
+                agent_trace_otel.json, "loads", wraps=real_loads
+            ) as spy_loads:
+                tr1_spans = tc_fresh.get_trace_spans("tr_1")
+                self.assertEqual(
+                    [s["span_id"] for s in tr1_spans], ["sp_01", "sp_05", "sp_09"]
+                )
+                self.assertEqual(spy_loads.call_count, 3)
+
+            # Case-insensitive capability_id + exact conversation_id combined filter
+            combo = tc_fresh.query_recent_spans(
+                limit=10, capability_id="code.review", conversation_id="conv_0"
+            )
+            self.assertEqual([s["span_id"] for s in combo], ["sp_06", "sp_00"])
+
+            # Recovery 1: Missing index file is rebuilt automatically
+            idx_file.unlink()
+            tc_missing = agent_trace_otel.TraceCollector(traces_dir=tdir)
+            self.assertEqual(
+                [s["span_id"] for s in tc_missing.get_trace_spans("tr_2")],
+                ["sp_02", "sp_06", "sp_10"],
+            )
+            self.assertTrue(idx_file.is_file())
+
+            # Recovery 2: Corrupt index file is rejected and rebuilt automatically
+            idx_file.write_text("CORRUPT_HEADER\nbad\tline\n", encoding="utf-8")
+            tc_corrupt = agent_trace_otel.TraceCollector(traces_dir=tdir)
+            self.assertEqual(
+                [s["span_id"] for s in tc_corrupt.get_trace_spans("tr_3")],
+                ["sp_03", "sp_07", "sp_11"],
+            )
+            self.assertTrue(
+                idx_file.read_text(encoding="utf-8").startswith(
+                    agent_trace_otel._INDEX_HEADER
+                )
+            )
+
+            # Recovery 3: Externally modified JSONL file invalidates stale index
+            extra = agent_trace_otel.TraceSpan(
+                trace_id="tr_external",
+                span_id="sp_ext",
+                capability_id="external.cap",
+                conversation_id="conv_ext",
+                started_at=2000.0,
+            ).to_otel_record()
+            with jsonl_files[0].open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(extra, ensure_ascii=False) + "\n")
+            ext_spans = tc_corrupt.get_trace_spans("tr_external")
+            self.assertEqual([s["span_id"] for s in ext_spans], ["sp_ext"])
+
+            # Negative control: symlinked index file is never read or overwritten
+            idx_file.unlink()
+            decoy_target = tdir / "decoy_target.txt"
+            decoy_target.write_text("DO_NOT_OVERWRITE", encoding="utf-8")
+            try:
+                os.symlink(str(decoy_target), idx_file)
+            except OSError:
+                self.skipTest("OS lacks symlink creation privileges")
+
+            tc_sym_idx = agent_trace_otel.TraceCollector(traces_dir=tdir)
+            self.assertEqual(
+                [s["span_id"] for s in tc_sym_idx.get_trace_spans("tr_external")],
+                ["sp_ext"],
+            )
+            self.assertEqual(
+                decoy_target.read_text(encoding="utf-8"), "DO_NOT_OVERWRITE"
+            )
 
     def test_ast_chassis_anchor_matching_and_unmatched_stamping(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1949,6 +2223,46 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
         c_tr, tr = self._req("/api/traces/recent")
         self.assertEqual(c_tr, 200)
         self.assertIn("spans", tr)
+
+        # Verify summary=1 mode matches full endpoint counts and omits full span payloads
+        with tempfile.TemporaryDirectory() as td_tr:
+            tc_http = agent_trace_otel.TraceCollector(traces_dir=Path(td_tr))
+            tc_http.record_span(
+                agent_trace_otel.TraceSpan(
+                    trace_id="http_tr_1",
+                    span_id="http_sp_1",
+                    capability_id="chat.general",
+                    status="error",
+                    started_at=100.0,
+                    input_redacted="x" * 4000,
+                    output_redacted="y" * 4000,
+                )
+            )
+            tc_http.record_span(
+                agent_trace_otel.TraceSpan(
+                    trace_id="http_tr_2",
+                    span_id="http_sp_2",
+                    capability_id="code.inspect",
+                    status="ok",
+                    started_at=200.0,
+                    input_redacted="z" * 4000,
+                    output_redacted="w" * 4000,
+                )
+            )
+            from desktop import bridge_server as _bs
+
+            with mock.patch.object(_bs, "_trace_collector", tc_http):
+                c_full, full_tr = self._req("/api/traces/recent")
+                c_sum, sum_tr = self._req("/api/traces/recent?summary=1")
+            self.assertEqual(c_full, 200)
+            self.assertEqual(c_sum, 200)
+            self.assertTrue(sum_tr["success"])
+            self.assertNotIn("spans", sum_tr)
+            self.assertNotIn("input_redacted", json.dumps(sum_tr))
+            self.assertEqual(sum_tr["count"], len(full_tr["spans"]))
+            self.assertEqual(sum_tr["count"], 2)
+            self.assertEqual(sum_tr["error_count"], 1)
+            self.assertEqual(sum_tr["latest_capability_id"], "code.inspect")
 
         # 6. SEP-1865 MCP Apps Hardware Inspector & destructive confirm gate
         c_res, res_p = self._req(

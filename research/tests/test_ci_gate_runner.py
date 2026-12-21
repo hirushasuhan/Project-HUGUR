@@ -476,5 +476,219 @@ class TestCIGateRunnerModes(unittest.TestCase):
             self.assertTrue(pai_core_bridge.HUGUR_USE_RUST_CORE)
 
 
+class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
+    def test_discover_browser_test_files_finds_all_playwright_suites_only(self):
+        discovered = ci_gate_runner.discover_browser_test_files()
+        rel_paths = {
+            p.relative_to(ci_gate_runner.REPO_ROOT).as_posix() for p in discovered
+        }
+        expected = {
+            "research/tests/test_desktop_accessibility.py",
+            "research/tests/test_desktop_command_palette.py",
+            "research/tests/test_desktop_dag_reconciliation.py",
+            "research/tests/test_modular_css_browser_regression.py",
+            "tests/test_desktop_context_menu_a11y.py",
+            "tests/test_desktop_modal_a11y.py",
+        }
+        self.assertTrue(
+            expected.issubset(rel_paths),
+            f"Missing expected Playwright suites: {expected - rel_paths}",
+        )
+        # Non-browser suites that merely mention "playwright" in strings must not be discovered.
+        for non_browser in (
+            "research/tests/test_autonomy_and_skill_eval.py",
+            "research/tests/test_ci_gate_runner.py",
+            "research/tests/test_skill_learner_and_coref.py",
+        ):
+            self.assertNotIn(non_browser, rel_paths)
+
+    def test_discover_browser_test_files_auto_discovers_new_playwright_module(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "research" / "tests").mkdir(parents=True)
+            (root / "tests").mkdir(parents=True)
+            pw_file = root / "research" / "tests" / "test_dummy_browser.py"
+            pw_file.write_text(
+                "from playwright.sync_api import sync_playwright\n",
+                encoding="utf-8",
+            )
+            helper_file = root / "tests" / "test_dummy_helper_browser.py"
+            helper_file.write_text(
+                "from tools.playwright_test_helper import start_playwright_chromium\n",
+                encoding="utf-8",
+            )
+            plain_file = root / "research" / "tests" / "test_plain_unit.py"
+            plain_file.write_text(
+                "MSG = 'playwright is not installed'\n",
+                encoding="utf-8",
+            )
+            discovered = ci_gate_runner.discover_browser_test_files(repo_root=root)
+            self.assertEqual(discovered, [pw_file, helper_file])
+
+    def test_browser_suite_sets_require_env_and_enforces_zero_skips_and_floor(self):
+        seen_env: list[str | None] = []
+
+        def fake_run(_self, _suite):
+            seen_env.append(os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS"))
+            return _make_result(tests_run=32)
+
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_browser_test_module",
+                return_value=types.ModuleType("dummy_browser"),
+            ),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(unittest.TextTestRunner, "run", new=fake_run),
+        ):
+            rc = ci_gate_runner.main(
+                ["browser-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen_env, ["1"])
+
+        # Sub-floor (< 27) fails closed.
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_browser_test_module",
+                return_value=types.ModuleType("dummy_browser"),
+            ),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(
+                unittest.TextTestRunner,
+                "run",
+                return_value=_make_result(tests_run=26),
+            ),
+        ):
+            rc_floor = ci_gate_runner.main(
+                ["browser-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertNotEqual(rc_floor, 0)
+
+        # Any skip fails closed even if the skip reason is allowlisted in full-suite.
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_browser_test_module",
+                return_value=types.ModuleType("dummy_browser"),
+            ),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(
+                unittest.TextTestRunner,
+                "run",
+                return_value=_make_result(
+                    tests_run=32,
+                    skipped=[
+                        (
+                            "test_browser",
+                            "playwright is not installed in this environment",
+                        )
+                    ],
+                ),
+            ),
+        ):
+            rc_skip = ci_gate_runner.main(
+                ["browser-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertNotEqual(rc_skip, 0)
+
+    def test_playwright_helper_fail_closed_and_canonical_skip_reasons(self):
+        import importlib
+
+        if str(REPO_ROOT) not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT))
+        playwright_test_helper = importlib.import_module("tools.playwright_test_helper")
+
+        orig_import = __import__
+
+        def _block_playwright(name, *args, **kwargs):
+            if name == "playwright" or name.startswith("playwright."):
+                raise ImportError("blocked playwright")
+            return orig_import(name, *args, **kwargs)
+
+        # Missing playwright with HUGUR_REQUIRE_BROWSER_TESTS=1 -> AssertionError.
+        with (
+            mock.patch.dict(os.environ, {"HUGUR_REQUIRE_BROWSER_TESTS": "1"}),
+            mock.patch("builtins.__import__", side_effect=_block_playwright),
+        ):
+            with self.assertRaises(AssertionError):
+                playwright_test_helper.start_playwright_chromium()
+
+        # Missing playwright without HUGUR_REQUIRE_BROWSER_TESTS -> canonical SkipTest.
+        env_without = {
+            k: v for k, v in os.environ.items() if k != "HUGUR_REQUIRE_BROWSER_TESTS"
+        }
+        with (
+            mock.patch.dict(os.environ, env_without, clear=True),
+            mock.patch("builtins.__import__", side_effect=_block_playwright),
+        ):
+            with self.assertRaises(unittest.SkipTest) as skip_ctx:
+                playwright_test_helper.start_playwright_chromium()
+            reason = str(skip_ctx.exception)
+            for plat in ("win32", "linux"):
+                self.assertTrue(
+                    any(
+                        allowed in reason
+                        for allowed in ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS[plat]
+                    ),
+                    f"Skip reason {reason!r} not allowlisted on {plat}",
+                )
+
+        # Chromium launch failure cleans up pw.stop() and fails closed / skips cleanly.
+        fake_pw = mock.MagicMock()
+        fake_pw.chromium.launch.side_effect = RuntimeError("missing browser binary")
+        fake_sync_pw = mock.MagicMock()
+        fake_sync_pw.return_value.start.return_value = fake_pw
+
+        with (
+            mock.patch.dict(os.environ, {"HUGUR_REQUIRE_BROWSER_TESTS": "1"}),
+            mock.patch.object(
+                playwright_test_helper,
+                "require_sync_playwright",
+                return_value=fake_sync_pw,
+            ),
+        ):
+            with self.assertRaises(AssertionError):
+                playwright_test_helper.start_playwright_chromium()
+            fake_pw.stop.assert_called_once()
+
+        fake_pw.stop.reset_mock()
+        with (
+            mock.patch.dict(os.environ, env_without, clear=True),
+            mock.patch.object(
+                playwright_test_helper,
+                "require_sync_playwright",
+                return_value=fake_sync_pw,
+            ),
+        ):
+            with self.assertRaises(unittest.SkipTest) as launch_skip_ctx:
+                playwright_test_helper.start_playwright_chromium()
+            fake_pw.stop.assert_called_once()
+            launch_reason = str(launch_skip_ctx.exception)
+            for plat in ("win32", "linux"):
+                self.assertTrue(
+                    any(
+                        allowed in launch_reason
+                        for allowed in ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS[plat]
+                    ),
+                    f"Launch skip reason {launch_reason!r} not allowlisted on {plat}",
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
